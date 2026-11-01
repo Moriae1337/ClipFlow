@@ -1,0 +1,1 @@
+"""Catalog storage ownership boundary."""

@@ -1,0 +1,145 @@
+{
+  "schemas": {
+    "CueUnderstanding": {
+      "additionalProperties": false,
+      "description": "One phrase's meaning and the selected evidence needed to understand it.",
+      "properties": {
+        "cue_id": {
+          "minLength": 1,
+          "title": "Cue Id",
+          "type": "string"
+        },
+        "meaning": {
+          "minLength": 1,
+          "title": "Meaning",
+          "type": "string"
+        },
+        "context_cue_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Context Cue Ids",
+          "type": "array"
+        },
+        "context_unit_ids": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Context Unit Ids",
+          "type": "array"
+        },
+        "context_explanation": {
+          "minLength": 1,
+          "title": "Context Explanation",
+          "type": "string"
+        },
+        "unresolved_context": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Unresolved Context",
+          "type": "array"
+        }
+      },
+      "required": [
+        "cue_id",
+        "meaning",
+        "context_cue_ids",
+        "context_unit_ids",
+        "context_explanation",
+        "unresolved_context"
+      ],
+      "title": "CueUnderstanding",
+      "type": "object"
+    },
+    "DialogueClarityAudit": {
+      "$defs": {
+        "CueUnderstanding": {
+          "additionalProperties": false,
+          "description": "One phrase's meaning and the selected evidence needed to understand it.",
+          "properties": {
+            "cue_id": {
+              "minLength": 1,
+              "title": "Cue Id",
+              "type": "string"
+            },
+            "meaning": {
+              "minLength": 1,
+              "title": "Meaning",
+              "type": "string"
+            },
+            "context_cue_ids": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Context Cue Ids",
+              "type": "array"
+            },
+            "context_unit_ids": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Context Unit Ids",
+              "type": "array"
+            },
+            "context_explanation": {
+              "minLength": 1,
+              "title": "Context Explanation",
+              "type": "string"
+            },
+            "unresolved_context": {
+              "items": {
+                "type": "string"
+              },
+              "title": "Unresolved Context",
+              "type": "array"
+            }
+          },
+          "required": [
+            "cue_id",
+            "meaning",
+            "context_cue_ids",
+            "context_unit_ids",
+            "context_explanation",
+            "unresolved_context"
+          ],
+          "title": "CueUnderstanding",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "A proposed audience takeaway and phrase-by-phrase context assessment.",
+      "properties": {
+        "audience_takeaway": {
+          "minLength": 1,
+          "title": "Audience Takeaway",
+          "type": "string"
+        },
+        "beats": {
+          "items": {
+            "$ref": "#/$defs/CueUnderstanding"
+          },
+          "title": "Beats",
+          "type": "array"
+        }
+      },
+      "required": [
+        "audience_takeaway",
+        "beats"
+      ],
+      "title": "DialogueClarityAudit",
+      "type": "object"
+    }
+  },
+  "prompts": {},
+  "recognition_settings": {
+    "version": 1,
+    "model": "turbo",
+    "language": null,
+    "word_timestamps": true,
+    "beam_size": 5,
+    "vad_filter": true,
+    "audio_channels": 2,
+    "audio_sample_rate": 44100
+  }
+}

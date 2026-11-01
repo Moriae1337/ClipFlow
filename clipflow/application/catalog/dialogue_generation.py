@@ -1,0 +1,523 @@
+"""Compose source-backed dialogue reviews into an ordinary editable catalog plan."""
+
+import json
+import math
+import os
+import shutil
+import wave
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from clipflow.application.catalog.dialogue_timing import _catalog_stamp, build_dialogue_timing_review
+from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted, _digest
+from clipflow.application.catalog.planning.outline import outline_source
+from clipflow.application.dialogue_music_reviews import build_dialogue_music_review, load_music_review
+from clipflow.application.dialogue_reviews import build_dialogue_review
+from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+from clipflow.catalog import SourceCatalog, fingerprint_source
+from clipflow.catalog.cache import description_lock
+from clipflow.contracts.plan import DialogueOverlay, EditPlan
+from clipflow.contracts.speech import SpeechAnalysis
+from clipflow.dialogue import DialogueOption, isolate_selected_dialogue
+from clipflow.dialogue.preparation.validation import validate_transcript
+from clipflow.dialogue.storage.store import save_transcript
+from clipflow.infrastructure.cache import VideoAnalysisCache
+from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.music import analyze_music_with_activity
+from clipflow.rendering import render_preview
+
+
+def generate_dialogue_edit(
+    video,
+    audio,
+    output,
+    *,
+    catalog_path,
+    theme,
+    provider,
+    duration,
+    max_model_dispatches,
+    chapter_count=1,
+    interpretation_path=None,
+    transcript_path=None,
+    render=False,
+    encoder=None,
+    check_cancelled=None,
+    dialogue_retrieval=False,
+    voice_budget_seconds=None,
+    dialogue_keywords=None,
+):
+    """Build a complete voice-over trial with cumulative budgeting and verified stems.
+
+    :param check_cancelled: Raises before new inference and after native operations.
+    :returns: Planned/rendered trial or an explicit unsuccessful editorial outcome.
+    """
+    from clipflow.bootstrap import create_dialogue_preparation_service, create_dialogue_separator
+
+    if type(chapter_count) is not int or not 1 <= chapter_count <= 8:
+        raise ValueError("Use 1-8 dialogue chapters")
+
+    video, audio, output = (Path(p).resolve() for p in (video, audio, output))
+    directory = output.with_suffix(".catalog-job")
+    transcript_path = Path(transcript_path).resolve() if transcript_path else None
+    check = check_cancelled or (lambda: None)
+    identity = dict(
+        version=3,
+        operation="dialogue-generation",
+        source=fingerprint_source(video),
+        audio=fingerprint_source(audio),
+        theme=theme,
+        duration=duration,
+        catalog=str(catalog_path),
+        provider=provider.name,
+        model=provider.model,
+        transcript_sha256=_digest(transcript_path) if transcript_path else None,
+        interpretation_sha256=_digest(interpretation_path) if interpretation_path else None,
+        mix="existing-ffmpeg-speech-v1-voice075-music1",
+    )
+    if dialogue_retrieval:
+        budget = voice_budget_seconds if voice_budget_seconds is not None else min(duration, 8.0)
+        if type(budget) not in (int, float) or not math.isfinite(budget) or not 0 < budget <= duration:
+            raise ValueError("Voice budget must be positive and not exceed clip duration")
+        identity.update(version=4, retrieval=True, voice_budget_seconds=budget, keywords=dialogue_keywords)
+    identity["story_context_recipe"] = 1
+    state_path = directory / "state.json"
+    if chapter_count != 1:
+        identity["chapter_count"] = chapter_count
+    with description_lock(state_path):
+        state: dict[str, Any] = (
+            json.loads(state_path.read_text(encoding="utf-8"))
+            if state_path.exists()
+            else dict(identity=identity, attempts=[], stages={}, published={})
+        )
+        if state["identity"] != identity:
+            raise ValueError("Dialogue generation inputs changed; use a new output")
+        run = CatalogJob(directory, state_path, state)
+        run.save()
+        budgeted = run.budgeted_provider(provider, max_model_dispatches)
+        stem_proofs: dict[str, str] = {}
+
+        def unchanged():
+            check()
+            for asset_path, digest in stem_proofs.items():
+                asset = Path(asset_path)
+                if asset.is_symlink() or not asset.is_file() or _digest(asset) != digest:
+                    raise ValueError("Selected voice stem changed")
+            if (
+                fingerprint_source(video) != identity["source"]
+                or fingerprint_source(audio) != identity["audio"]
+                or (transcript_path and _digest(transcript_path) != identity["transcript_sha256"])
+                or (interpretation_path and _digest(interpretation_path) != identity["interpretation_sha256"])
+            ):
+                raise ValueError("Dialogue source, transcript or music changed")
+            proof = state.get("story_catalog")
+            if proof is not None:
+                snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
+                current = dict(
+                    analysis_id=snapshot["analysis_id"],
+                    descriptions_sha256=stamp,
+                )
+                if current != proof:
+                    raise ValueError("Story catalog evidence changed; use a new output")
+
+        class GuardedProvider:
+            name, model = provider.name, provider.model
+
+            def generate(self, request, repair_hint=None):
+                unchanged()
+                return budgeted.generate(request, repair_hint)
+
+        guarded = GuardedProvider()
+
+        for name in ("moments", "stories", "fit", "joint", "cache"):
+            target = directory / name
+            if target.is_symlink() or target.resolve().parent != directory:
+                raise ValueError("Nested review directory escaped the job")
+            owned = state.setdefault("children", [])
+            if name not in owned:
+                if target.exists():
+                    raise ValueError("Unowned nested review directory: " + name)
+                owned.append(name)
+                run.save()
+            target.mkdir(exist_ok=True)
+            for child in target.rglob("*"):
+                if child.is_symlink() or not child.resolve().is_relative_to(directory):
+                    raise ValueError("Nested review artifact escaped the job")
+        for destination, digest in state["published"].items():
+            if (
+                Path(destination).is_symlink()
+                or not Path(destination).is_file()
+                or _digest(destination) != digest
+            ):
+                raise ValueError("Published dialogue output changed")
+
+        def step(name, operation, proof=None):
+            unchanged()
+            value = run.step(name, operation, proof)
+            unchanged()
+            return value
+
+        def transcribe(path):
+            attribution = None
+            if transcript_path:
+                document = json.loads(transcript_path.read_text(encoding="utf-8"))
+                analysis = SpeechAnalysis.model_validate(document)
+                attribution = document.get("speaker_attribution")
+                if attribution is not None:
+                    from clipflow.dialogue.speakers import validate_attribution
+
+                    validate_attribution(attribution, analysis, identity["source"])
+            else:
+                service = create_dialogue_preparation_service(VideoAnalysisCache(directory / "cache"))
+                try:
+                    analysis = service.transcribe_sources([video])[str(video)]
+                finally:
+                    service.close()
+                if isinstance(analysis, Exception):
+                    raise analysis
+                if analysis is None:
+                    raise ValueError("Source has no readable dialogue audio")
+            if Path(analysis.file_path).resolve() != video:
+                raise ValueError("Transcript belongs to a different source")
+            unchanged()
+            document = analysis.model_dump()
+            if attribution is not None:
+                document["speaker_attribution"] = attribution
+            write_json_atomic(path, document, overwrite=False)
+
+        def measure(path):
+            music = analyze_music_with_activity(str(audio), target_window=duration).music
+            if music.best_start + duration > music.duration + 1e-6:
+                raise ValueError("Requested dialogue music window exceeds available audio")
+            window = dict(start=music.best_start, end=music.best_start + duration)
+            if dialogue_retrieval:
+                window["music_context"] = dict(
+                    start=window["start"],
+                    end=window["end"],
+                    axis="original_music_seconds",
+                    bpm=getattr(music, "bpm", None),
+                    sections=[
+                        section.model_dump(mode="json")
+                        for section in getattr(music, "sections", [])
+                        if section.start < window["end"] and section.end > window["start"]
+                    ][:8],
+                    evidence_kind="computed_timing_and_structure",
+                )
+            write_json_atomic(path, window, overwrite=False)
+
+        def failed(result, stage):
+            return run.result(result["status"], stage=stage, evidence=result.get("report", result.get("job")))
+
+        try:
+            _, transcript = step("transcript", transcribe)
+            analysis = SpeechAnalysis.model_validate(transcript)
+            validate_transcript(analysis)
+            unchanged()
+
+            with SourceCatalog(catalog_path) as catalog:
+                transcript_id = save_transcript(
+                    catalog.connection,
+                    identity["source"],
+                    analysis,
+                )
+
+            unchanged()
+
+            saved_id = state.get("transcript_id")
+            if saved_id is not None and saved_id != transcript_id:
+                raise ValueError("Stored transcript revision changed")
+
+            if saved_id is None:
+                state["transcript_id"] = transcript_id
+                run.save()
+
+            retrieval = None
+            if dialogue_retrieval:
+                _, window = step("music-window", measure)
+                retrieval = dict(
+                    catalog_path=str(catalog_path),
+                    transcript_ids=[transcript_id],
+                    keywords=dialogue_keywords,
+                    brief=theme,
+                    target_duration_seconds=duration,
+                    voice_budget_seconds=budget,
+                    voice_budget_source="explicit"
+                    if voice_budget_seconds is not None
+                    else "default_max_8_seconds",
+                    music_context=window["music_context"],
+                )
+            moments = build_dialogue_review(
+                video,
+                analysis,
+                directory / "moments",
+                provider=guarded,
+                cache_root=directory / "cache",
+                max_model_requests=100,
+                max_duration=min(20, duration),
+                check_cancelled=unchanged,
+                **({"retrieval": retrieval} if retrieval is not None else {}),
+                **(
+                    {"speaker_attribution": transcript["speaker_attribution"]}
+                    if transcript.get("speaker_attribution") is not None
+                    else {}
+                ),
+            )
+            unchanged()
+            if moments["status"] != "review_ready":
+                return failed(moments, "moments")
+            if moments["moment_count"] == 0:
+                return run.result("no_usable_voice", stage="moments", evidence=moments["report"])
+            snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
+            state.setdefault(
+                "story_catalog",
+                dict(
+                    analysis_id=snapshot["analysis_id"],
+                    descriptions_sha256=stamp,
+                ),
+            )
+            run.save()
+            _, prepared = step(
+                "story-scene-context",
+                lambda path: outline_source(
+                    video,
+                    catalog_path,
+                    theme=theme,
+                    output_path=path,
+                    duration=duration,
+                    chapter_count=chapter_count,
+                    prepare_only=True,
+                ),
+            )
+            if not prepared["request"]["scenes"]:
+                return run.result("insufficient_context", stage="story_scene_context")
+            stories = build_dialogue_story_review(
+                moments["report"],
+                theme,
+                directory / "stories",
+                provider=guarded,
+                cache_root=directory / "cache",
+                max_model_requests=100,
+                scene_context=prepared["request"],
+            )
+            unchanged()
+            if stories["status"] != "review_ready":
+                return failed(stories, "stories")
+            if not dialogue_retrieval:
+                _, window = step("music-window", measure)
+            fit = build_dialogue_music_review(
+                stories["report"],
+                audio,
+                window["start"],
+                window["end"],
+                directory / "fit",
+                provider=guarded,
+                cache_root=directory / "cache",
+                interpretation_path=interpretation_path,
+                max_model_requests=100,
+                check_cancelled=unchanged,
+            )
+            if fit["status"] != "review_ready":
+                return failed(fit, "music_fit")
+            fit_data, story, _ = load_music_review(Path(fit["report"]), audio)
+            index = fit_data["fit"]["selected_proposal"]
+            if index is None:
+                index = next(
+                    (
+                        a["proposal_index"]
+                        for a in fit_data["fit"]["assessments"]
+                        if a["verdict"] != "reject" and a["region_start"] is not None
+                    ),
+                    None,
+                )
+            if index is None:
+                return run.result("no_usable_voice", stage="music_fit", evidence=fit["report"])
+            joint = build_dialogue_timing_review(
+                fit["report"],
+                audio,
+                index,
+                catalog_path,
+                directory / "joint",
+                provider=guarded,
+                max_model_requests=100,
+                encoder=encoder,
+                render=False,
+                chapter_count=chapter_count,
+                check_cancelled=unchanged,
+            )
+            if joint["status"] != "review_ready":
+                return failed(joint, "joint_timing")
+            joint_path = Path(joint["report"])
+            joint_data = json.loads(joint_path.read_text(encoding="utf-8"))
+            by_id = {m["option"]["cue_id"]: m["option"] for m in story["moments"]}
+            options = [DialogueOption(**by_id[v["cue_id"]]) for v in joint_data["voices"]]
+
+            def isolate(path):
+                target = directory / ("stems-" + uuid4().hex)
+                target.mkdir()
+                stems = isolate_selected_dialogue(
+                    options, [o.cue_id for o in options], target, separator=create_dialogue_separator()
+                )
+                unchanged()
+                if set(stems) != {o.cue_id for o in options}:
+                    raise ValueError("Complete selected-story stem coverage is required")
+                records = {}
+                for option in options:
+                    stem = stems[option.cue_id]
+                    asset = Path(stem.asset_path)
+                    if (
+                        asset.is_symlink()
+                        or not asset.is_file()
+                        or asset.resolve().parent != target.resolve()
+                    ):
+                        raise ValueError("Voice stem must be an owned local asset")
+                    if (
+                        not all(math.isfinite(t) for t in (stem.source_start, stem.source_end))
+                        or stem.source_start < 0
+                        or abs(
+                            stem.source_end - stem.source_start - (option.source_end - option.source_start)
+                        )
+                        > 1e-6
+                    ):
+                        raise ValueError("Voice stem must preserve the complete selected interval")
+                    with wave.open(str(asset)) as wav:
+                        length = wav.getnframes() / wav.getframerate()
+                        tolerance = 2 / wav.getframerate()
+                    if stem.source_end > length + tolerance:
+                        raise ValueError("Voice stem is truncated; complete interval required")
+                    # CatalogJob artifacts are flat; keep proof here and validate the owned subdirectory on reuse.
+                    records[option.cue_id] = dict(asdict(stem), sha256=_digest(asset))
+                write_json_atomic(
+                    path,
+                    dict(
+                        stems=records,
+                        selected=[asdict(o) for o in options],
+                        joint_sha256=_digest(joint_path),
+                    ),
+                    overwrite=False,
+                )
+
+            _, isolated = step(
+                "isolated",
+                isolate,
+                dict(joint_sha256=_digest(joint_path), selected=[asdict(o) for o in options]),
+            )
+            overlays = []
+            for voice in joint_data["voices"]:
+                stem = isolated["stems"][voice["cue_id"]]
+                asset = Path(stem["asset_path"])
+                asset.resolve().relative_to(directory)
+                if asset.is_symlink() or _digest(asset) != stem["sha256"]:
+                    raise ValueError("Selected voice stem changed")
+                stem_proofs[str(asset)] = stem["sha256"]
+                overlays.append(
+                    DialogueOverlay(
+                        **{k: stem[k] for k in ("asset_path", "source_start", "source_end")},
+                        timeline_start=voice["timeline_start"],
+                        gain=0.75,
+                    )
+                )
+            plan = EditPlan.model_validate(
+                dict(joint_data["plan"], dialogue_overlays=[o.model_dump() for o in overlays])
+            )
+            report = dict(
+                version=1,
+                quality_status="needs_audition",
+                semantic_approval=False,
+                selection_source="automatic_fit_hypothesis"
+                if fit_data["fit"]["selected_proposal"] is not None
+                else "automatic_trial",
+                proposal_index=index,
+                voices=[
+                    dict(
+                        v,
+                        original_audio_asset=v["audio_asset"],
+                        audio_asset=isolated["stems"][v["cue_id"]]["asset_path"],
+                        mix_kind="selected_separated_stem",
+                    )
+                    for v in joint_data["voices"]
+                ],
+                stems=isolated["stems"],
+                source_id=identity["source"],
+                **({"retrieval": retrieval, "voice_budget_seconds": budget} if dialogue_retrieval else {}),
+                audio_id=identity["audio"],
+                evidence=dict(
+                    moments=moments["report"],
+                    stories=stories["report"],
+                    music_fit=fit["report"],
+                    joint=joint["report"],
+                ),
+                mix=dict(
+                    music_gain=1.0,
+                    voice_gain=0.75,
+                    voice_kind="demucs_selected_stems",
+                    ffmpeg="highpass/lowpass/dynaudnorm/fades and 0.95 limiter; no ducking",
+                    after_effects="Editable stems and linear gains; FFmpeg DSP/limiter are not applied",
+                    intelligibility="Human listening required; separation can alter delivery",
+                ),
+            )
+
+            def ready(path):
+                write_json_atomic(
+                    path,
+                    dict(plan=plan.model_dump(), report=report, timing=joint_data["timing"]),
+                    ensure_ascii=False,
+                    overwrite=False,
+                )
+
+            _, prepared = step("ready", ready)
+            rendered = None
+            if render:
+
+                def render_operation(path):
+                    target = directory / ("preview-" + uuid4().hex + ".mp4")
+                    render_preview(plan, str(target))
+                    unchanged()
+                    write_json_atomic(
+                        path,
+                        dict(preview=str(target), artifacts={target.name: _digest(target)}),
+                        overwrite=False,
+                    )
+
+                _, rendered = step("render", render_operation)
+            unchanged()
+            destinations = {
+                "plan": output.with_suffix(".edit_plan.json"),
+                "timing": output.with_suffix(".timing.json"),
+                "report": output.with_suffix(".dialogue.json"),
+            }
+            for key, destination in destinations.items():
+                if destination.is_symlink():
+                    raise ValueError("Dialogue publication changed to a symlink")
+                if destination.exists():
+                    if json.loads(destination.read_text(encoding="utf-8")) != prepared[key]:
+                        raise ValueError("Refusing to overwrite changed dialogue output")
+                else:
+                    write_json_atomic(destination, prepared[key], ensure_ascii=False, overwrite=False)
+                state["published"][str(destination)] = _digest(destination)
+                run.save()
+                unchanged()
+            if rendered:
+                if output.exists() and _digest(output) != _digest(rendered["preview"]):
+                    raise ValueError("Refusing to overwrite changed preview")
+                if not output.exists():
+                    staging = output.with_name(output.name + "." + uuid4().hex + ".pending")
+                    try:
+                        shutil.copyfile(rendered["preview"], staging)
+                        unchanged()
+                        os.link(staging, output)
+                    finally:
+                        staging.unlink(missing_ok=True)
+                state["published"][str(output)] = _digest(output)
+                run.save()
+            unchanged()
+            return run.result(
+                "rendered" if rendered else "planned",
+                plan=str(destinations["plan"]),
+                timing=str(destinations["timing"]),
+                dialogue_report=str(destinations["report"]),
+                **({"preview": str(output)} if rendered else {}),
+            )
+        except _BudgetExhausted:
+            return run.result("budget_exhausted")

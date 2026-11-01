@@ -1,0 +1,58 @@
+# Python & Virtual Environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ClipFlow Local Storage & Outputs
+.clipflow-cache/
+.clipflow-library/
+.clipflow-models/
+output/
+
+# Temporary Artifacts
+.tmp/
+.superpowers/
+.pytest-review-*/
+.tmp-review-*/
+.test-tmp-*/
+*.log
+
+# Media, Renders & Archives
+*.mp4
+*.mp3
+*.mov
+*.wav
+*.avi
+*.mkv
+*.webm
+*.flac
+*.aac
+*.zip
+*.zxp
+extensions/clipflow-cep/worker/ClipFlow.exe
+
+# Images (contact sheets, frame dumps)
+*.jpg
+*.jpeg
+*.png
+*.gif
+!docs/**
+
+# JSON files (exclude runtime artifacts, preserve config & fixtures)
+*.json
+!pyproject.toml
+!tests/fixtures/**
+
+# IDE & Environment
+.env
+.vscode/
+.idea/
+.DS_Store
+*.swp

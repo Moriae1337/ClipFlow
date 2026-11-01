@@ -1,0 +1,99 @@
+"""Long edits retain chapter identity without tying chapters to single shots."""
+
+import copy
+import json
+
+import pytest
+from tests.catalog_fixtures import library
+
+from clipflow.interfaces.commands import providers as command_providers
+
+
+def payload(ids):
+    return dict(status="ready",summary="A portrait in two chapters",chapters=[
+        dict(purpose="Introduce the subject",duration_budget_seconds=2,needs=[
+            dict(purpose="Show presence",visual_query="Blond man",supporting_shot_ids=[ids[0]]),
+            dict(purpose="Show gesture",visual_query="Raised hand",supporting_shot_ids=[ids[1]])]),
+        dict(purpose="Close the portrait",duration_budget_seconds=3,needs=[
+            dict(purpose="Return to the subject",visual_query="Blond man",supporting_shot_ids=[ids[2]])])])
+
+
+def test_normalized_chapters_keep_multiple_needs_and_source_links():
+    from clipflow.application.catalog.validation import validate_sequence_outline
+    original=payload(["a","b","c"])
+    saved=copy.deepcopy(original)
+    outline,parts=validate_sequence_outline(json.dumps(original),{"a","b","c"},40,2)
+    assert [c.duration_budget_seconds for c in outline.chapters]==pytest.approx([16,24])
+    assert original==saved
+    assert len(parts)==3
+    assert [p["chapter_index"] for p in parts]==[0,0,1]
+    assert [p["part_index"] for p in parts]==[0,1,2]
+    assert parts[1]["supporting_shot_ids"]==["b"]
+
+
+def test_unknown_ids_and_inconsistent_status_are_not_accepted():
+    from clipflow.application.catalog.validation import validate_sequence_outline
+    for changed in (payload(["a","unknown","c"]),dict(payload(["a","b","c"]),status="insufficient_context")):
+        with pytest.raises(ValueError):
+            validate_sequence_outline(json.dumps(changed),{"a","b","c"},40,2)
+    outline,parts=validate_sequence_outline(json.dumps(dict(status="insufficient_context",summary="Not enough evidence",chapters=[])),set(),40,2)
+    assert not outline.chapters and not parts
+
+
+def test_prepare_only_does_not_dispatch_or_claim_a_generated_story(library):
+    from clipflow.application.catalog.planning.outline import outline_source
+    class Forbidden:
+        def generate(self,request): raise AssertionError("No API is authorized")
+    r=outline_source(library[0],library[1],theme="Portrait",output_path=library[2],duration=40,
+                     chapter_count=2,prepare_only=True,provider=Forbidden())
+    prepared=json.loads(library[2].read_text())
+    assert r["status"]=="prepared" and r["model_dispatches"]==0
+    assert prepared["capacity"]["ready_shots"]==3
+    assert prepared["capacity"]["ready_raw_seconds"]==pytest.approx(6)
+    assert prepared["capacity"]["raw_capacity_below_target"]
+    assert len(prepared["request"]["scenes"])==3
+    assert not prepared.get("shots") and not prepared.get("chapters")
+
+
+def test_generated_outline_uses_cached_text_request_and_preserves_chapters(library):
+    from clipflow.application.catalog.planning.outline import outline_source
+    class Provider:
+        name,model="fake","outline"
+        calls=0
+        def generate(self,request):
+            self.calls+=1
+            assert not request.scene_cards
+            return json.dumps(payload([s["shot_id"] for s in request.storyboard["scenes"]]))
+    p=Provider()
+    for i in range(2):
+        output=library[2].with_name(f"outline-{i}.json")
+        r=outline_source(library[0],library[1],theme="Portrait",output_path=output,duration=4,
+                         chapter_count=2,provider=p)
+        report=json.loads(output.read_text())
+        assert r["model_dispatches"]==(1 if i==0 else 0)
+        assert len(report["chapters"])==2 and len(report["parts"])==3
+    assert p.calls==1
+
+
+
+
+def test_insufficient_raw_material_stops_before_model_dispatch(library):
+    from clipflow.application.catalog.planning.outline import outline_source
+    class Forbidden:
+        def generate(self,request): raise AssertionError("Known capacity shortage should not incur a call")
+    result=outline_source(library[0],library[1],theme="Portrait",output_path=library[2],duration=40,
+                          chapter_count=2,provider=Forbidden())
+    assert result["status"]=="insufficient_context" and result["model_dispatches"]==0
+
+
+@pytest.mark.parametrize("change",[
+    lambda p:p["chapters"].pop(),
+    lambda p:p["chapters"][0].update(duration_budget_seconds=0),
+    lambda p:p["chapters"][0]["needs"][0].update(visual_query=" ".join(f"word{i}" for i in range(30))),
+])
+def test_invalid_chapter_contracts_are_rejected(change):
+    from clipflow.application.catalog.validation import validate_sequence_outline
+    p=payload(["a","b","c"])
+    change(p)
+    with pytest.raises(ValueError):
+        validate_sequence_outline(json.dumps(p),{"a","b","c"},40,2)

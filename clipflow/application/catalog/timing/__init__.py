@@ -1,0 +1,1 @@
+"""Catalog timing use cases."""
