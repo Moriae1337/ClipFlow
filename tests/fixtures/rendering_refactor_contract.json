@@ -1,0 +1,452 @@
+{
+  "signatures": {
+    "build_preview_command": "(edit_plan: clipflow.contracts.plan.EditPlan, output_path: str, source_clocks: Mapping[str, clipflow.rendering.source_clock.SourceVideoClock], scale_width: int = 1280, scale_height: int = 720, fps: int = 30) -> list[str]",
+    "render_preview": "(edit_plan: clipflow.contracts.plan.EditPlan, output_path: str, scale_width: int = 1280, scale_height: int = 720, fps: int = 30) -> str"
+  },
+  "timeline_cases": [
+    {
+      "name": "single",
+      "fps": 24,
+      "plan": {
+        "music_path": "music.wav",
+        "music_start": 2.0,
+        "music_end": 3.0,
+        "clips": [
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.0,
+            "source_end": 1.0,
+            "timeline_start": 2.0,
+            "timeline_end": 3.0
+          }
+        ],
+        "dialogue_overlays": [],
+        "sfx_overlays": []
+      },
+      "parts": [
+        {
+          "input_index": 0,
+          "frame_count": 24
+        }
+      ],
+      "frames": 24
+    },
+    {
+      "name": "single",
+      "fps": 30,
+      "plan": {
+        "music_path": "music.wav",
+        "music_start": 2.0,
+        "music_end": 3.0,
+        "clips": [
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.0,
+            "source_end": 1.0,
+            "timeline_start": 2.0,
+            "timeline_end": 3.0
+          }
+        ],
+        "dialogue_overlays": [],
+        "sfx_overlays": []
+      },
+      "parts": [
+        {
+          "input_index": 0,
+          "frame_count": 30
+        }
+      ],
+      "frames": 30
+    },
+    {
+      "name": "gaps",
+      "fps": 24,
+      "plan": {
+        "music_path": "music.wav",
+        "music_start": 2.0,
+        "music_end": 6.0,
+        "clips": [
+          {
+            "asset_path": "second.mp4",
+            "source_start": 1.25,
+            "source_end": 2.0,
+            "timeline_start": 4.0,
+            "timeline_end": 4.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.1,
+            "source_end": 0.6,
+            "timeline_start": 2.25,
+            "timeline_end": 2.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 2.0,
+            "source_end": 2.5,
+            "timeline_start": 3.0,
+            "timeline_end": 3.5
+          }
+        ],
+        "dialogue_overlays": [],
+        "sfx_overlays": []
+      },
+      "parts": [
+        {
+          "input_index": null,
+          "frame_count": 6
+        },
+        {
+          "input_index": 1,
+          "frame_count": 12
+        },
+        {
+          "input_index": null,
+          "frame_count": 6
+        },
+        {
+          "input_index": 2,
+          "frame_count": 12
+        },
+        {
+          "input_index": null,
+          "frame_count": 12
+        },
+        {
+          "input_index": 0,
+          "frame_count": 18
+        },
+        {
+          "input_index": null,
+          "frame_count": 30
+        }
+      ],
+      "frames": 96
+    },
+    {
+      "name": "gaps",
+      "fps": 30,
+      "plan": {
+        "music_path": "music.wav",
+        "music_start": 2.0,
+        "music_end": 6.0,
+        "clips": [
+          {
+            "asset_path": "second.mp4",
+            "source_start": 1.25,
+            "source_end": 2.0,
+            "timeline_start": 4.0,
+            "timeline_end": 4.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.1,
+            "source_end": 0.6,
+            "timeline_start": 2.25,
+            "timeline_end": 2.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 2.0,
+            "source_end": 2.5,
+            "timeline_start": 3.0,
+            "timeline_end": 3.5
+          }
+        ],
+        "dialogue_overlays": [],
+        "sfx_overlays": []
+      },
+      "parts": [
+        {
+          "input_index": null,
+          "frame_count": 8
+        },
+        {
+          "input_index": 1,
+          "frame_count": 14
+        },
+        {
+          "input_index": null,
+          "frame_count": 8
+        },
+        {
+          "input_index": 2,
+          "frame_count": 15
+        },
+        {
+          "input_index": null,
+          "frame_count": 15
+        },
+        {
+          "input_index": 0,
+          "frame_count": 22
+        },
+        {
+          "input_index": null,
+          "frame_count": 38
+        }
+      ],
+      "frames": 120
+    },
+    {
+      "name": "overlays",
+      "fps": 24,
+      "plan": {
+        "music_path": "music.wav",
+        "music_start": 2.0,
+        "music_end": 6.0,
+        "clips": [
+          {
+            "asset_path": "second.mp4",
+            "source_start": 1.25,
+            "source_end": 2.0,
+            "timeline_start": 4.0,
+            "timeline_end": 4.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.1,
+            "source_end": 0.6,
+            "timeline_start": 2.25,
+            "timeline_end": 2.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 2.0,
+            "source_end": 2.5,
+            "timeline_start": 3.0,
+            "timeline_end": 3.5
+          }
+        ],
+        "dialogue_overlays": [
+          {
+            "asset_path": "voice.wav",
+            "source_start": 0.05,
+            "source_end": 0.55,
+            "timeline_start": 2.123,
+            "gain": 1.2
+          },
+          {
+            "asset_path": "voice2.wav",
+            "source_start": 0.0,
+            "source_end": 0.02,
+            "timeline_start": 1.9,
+            "gain": 0.8
+          }
+        ],
+        "sfx_overlays": [
+          {
+            "origin": "source",
+            "asset_path": "effect.wav",
+            "source_start": 0.2,
+            "source_end": 0.8,
+            "timeline_start": 3.1234,
+            "gain": 0.7,
+            "fade_in": 0.02,
+            "fade_out": 0.03,
+            "event_id": "impact",
+            "description": "Impact",
+            "original_source": "video.mp4",
+            "original_start": 0.2,
+            "original_end": 0.8
+          },
+          {
+            "origin": "source",
+            "asset_path": "effect2.wav",
+            "source_start": 0.0,
+            "source_end": 0.5,
+            "timeline_start": 4.0,
+            "gain": 0.5,
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "event_id": "noise",
+            "description": "Noise",
+            "original_source": "video.mp4",
+            "original_start": 0.0,
+            "original_end": 0.5
+          }
+        ]
+      },
+      "parts": [
+        {
+          "input_index": null,
+          "frame_count": 6
+        },
+        {
+          "input_index": 1,
+          "frame_count": 12
+        },
+        {
+          "input_index": null,
+          "frame_count": 6
+        },
+        {
+          "input_index": 2,
+          "frame_count": 12
+        },
+        {
+          "input_index": null,
+          "frame_count": 12
+        },
+        {
+          "input_index": 0,
+          "frame_count": 18
+        },
+        {
+          "input_index": null,
+          "frame_count": 30
+        }
+      ],
+      "frames": 96
+    },
+    {
+      "name": "overlays",
+      "fps": 30,
+      "plan": {
+        "music_path": "music.wav",
+        "music_start": 2.0,
+        "music_end": 6.0,
+        "clips": [
+          {
+            "asset_path": "second.mp4",
+            "source_start": 1.25,
+            "source_end": 2.0,
+            "timeline_start": 4.0,
+            "timeline_end": 4.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.1,
+            "source_end": 0.6,
+            "timeline_start": 2.25,
+            "timeline_end": 2.75
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 2.0,
+            "source_end": 2.5,
+            "timeline_start": 3.0,
+            "timeline_end": 3.5
+          }
+        ],
+        "dialogue_overlays": [
+          {
+            "asset_path": "voice.wav",
+            "source_start": 0.05,
+            "source_end": 0.55,
+            "timeline_start": 2.123,
+            "gain": 1.2
+          },
+          {
+            "asset_path": "voice2.wav",
+            "source_start": 0.0,
+            "source_end": 0.02,
+            "timeline_start": 1.9,
+            "gain": 0.8
+          }
+        ],
+        "sfx_overlays": [
+          {
+            "origin": "source",
+            "asset_path": "effect.wav",
+            "source_start": 0.2,
+            "source_end": 0.8,
+            "timeline_start": 3.1234,
+            "gain": 0.7,
+            "fade_in": 0.02,
+            "fade_out": 0.03,
+            "event_id": "impact",
+            "description": "Impact",
+            "original_source": "video.mp4",
+            "original_start": 0.2,
+            "original_end": 0.8
+          },
+          {
+            "origin": "source",
+            "asset_path": "effect2.wav",
+            "source_start": 0.0,
+            "source_end": 0.5,
+            "timeline_start": 4.0,
+            "gain": 0.5,
+            "fade_in": 0.0,
+            "fade_out": 0.0,
+            "event_id": "noise",
+            "description": "Noise",
+            "original_source": "video.mp4",
+            "original_start": 0.0,
+            "original_end": 0.5
+          }
+        ]
+      },
+      "parts": [
+        {
+          "input_index": null,
+          "frame_count": 8
+        },
+        {
+          "input_index": 1,
+          "frame_count": 14
+        },
+        {
+          "input_index": null,
+          "frame_count": 8
+        },
+        {
+          "input_index": 2,
+          "frame_count": 15
+        },
+        {
+          "input_index": null,
+          "frame_count": 15
+        },
+        {
+          "input_index": 0,
+          "frame_count": 22
+        },
+        {
+          "input_index": null,
+          "frame_count": 38
+        }
+      ],
+      "frames": 120
+    },
+    {
+      "name": "subframe_gap",
+      "fps": 24,
+      "plan": {
+        "music_path": "song.wav",
+        "music_start": 2.0,
+        "music_end": 3.0,
+        "clips": [
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.0,
+            "source_end": 0.5,
+            "timeline_start": 2.0,
+            "timeline_end": 2.5
+          },
+          {
+            "asset_path": "video.mp4",
+            "source_start": 0.0,
+            "source_end": 0.49,
+            "timeline_start": 2.51,
+            "timeline_end": 3.0
+          }
+        ],
+        "dialogue_overlays": [],
+        "sfx_overlays": []
+      },
+      "parts": [
+        {
+          "input_index": 0,
+          "frame_count": 12
+        },
+        {
+          "input_index": 1,
+          "frame_count": 12
+        }
+      ],
+      "frames": 24
+    }
+  ]
+}

@@ -1,0 +1,184 @@
+"""Background edits remain responsive and publish only uncancelled results."""
+
+from pathlib import Path
+from threading import Event
+import time
+
+import pytest
+from pydantic import BaseModel
+from test_ae_bridge import panel
+
+from clipflow.contracts.inference import ModelRequest
+from clipflow.contracts.media import SceneCard
+
+
+class Choice(BaseModel):
+    scene: int
+
+
+class FakeOperations:
+    def __init__(self):
+        self.block = None
+        self.entered = Event()
+        self.fail_render = False
+
+    def generate(self, job, progress):
+        progress(10, "Analyzing")
+        self.entered.set()
+        if self.block is not None:
+            assert self.block.wait(5)
+        for hint in (None, "Repair editorial choice"):
+            job.model.generate(ModelRequest("Choose", {"time": 4}, [SceneCard(2, b"image", "image/jpeg")], Choice), hint)
+        return "validated edit"
+
+    def publish(self, job, result):
+        destination = job.directory / "edit.edit_plan.json"
+        destination.write_text(result, encoding="utf-8")
+        return {"plan": str(destination)}
+
+    def render(self, job):
+        self.entered.set()
+        if self.block is not None:
+            assert self.block.wait(5)
+        if self.fail_render:
+            raise RuntimeError("Encoder failed")
+        staging = job.directory / "preview.pending.mp4"
+        staging.write_bytes(b"rendered")
+        return staging
+
+    def inspect(self, job):
+        staging = job.directory / "inspection.pending"
+        staging.mkdir()
+        (staging / "index.html").write_text("review", encoding="utf-8")
+        return staging
+
+
+def manager(tmp_path, operations=None):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "source.mp4").touch()
+    (tmp_path / "music.wav").touch()
+    return EditJobs(Workspace(tmp_path), operations=operations or FakeOperations())
+
+
+def until(jobs, job_id, predicate):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        status = jobs.status(job_id, wait_seconds=0.02)
+        if status["state"] in {"completed", "failed", "cancelled"}:
+            assert not status["active"], "A terminal result must release the operation slot atomically"
+        if predicate(status):
+            return status
+    pytest.fail(f"Job did not reach expected state: {jobs.status(job_id)}")
+
+
+def complete(jobs):
+    job_id = jobs.start_edit(["source.mp4"], "music.wav", brief="Fight")['job_id']
+    ids = []
+    for _ in range(2):
+        until(jobs, job_id, lambda status: status["state"] == "awaiting_model")
+        pending = jobs.request(job_id)
+        ids.append(pending["request_id"])
+        assert jobs.card(job_id, pending["request_id"], 2).image_bytes == b"image"
+        jobs.submit(job_id, pending["request_id"], '{"scene":2}')
+    assert len(set(ids)) == 2
+    return until(jobs, job_id, lambda status: status["state"] == "completed")
+
+
+def test_edit_answer_render_and_inspection_cycle(tmp_path):
+    jobs = manager(tmp_path)
+    try:
+        completed = complete(jobs)
+        assert Path(completed["outputs"]["plan"]).read_text() == "validated edit"
+        jobs.render(completed["job_id"])
+        rendered = until(jobs, completed["job_id"], lambda status: status["operation_state"] == "completed")
+        assert Path(rendered["outputs"]["preview"]).read_bytes() == b"rendered"
+        jobs.inspect(completed["job_id"])
+        inspected = until(jobs, completed["job_id"], lambda status: status["operation_state"] == "completed")
+        assert Path(inspected["outputs"]["review"]).read_text() == "review"
+    finally:
+        jobs.close()
+
+
+def test_ae_import_requires_completed_plan_and_reuses_receipt(panel, tmp_path):
+    from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
+
+    jobs = manager(tmp_path)
+    jobs._ae_bridge = AfterEffectsBridge(panel[0])
+    try:
+        started = jobs.start_edit(["source.mp4"], "music.wav")
+        with pytest.raises(ValueError, match="completed"):
+            jobs.import_to_ae(started["job_id"])
+        jobs.cancel(started["job_id"])
+        until(jobs, started["job_id"], lambda status: not status["active"])
+        completed = complete(jobs)
+        job_id = completed["job_id"]
+        assert jobs.import_to_ae(job_id)["state"] == "pending"
+        time.sleep(0.25)
+        assert jobs.import_to_ae(job_id)["state"] == "completed"
+        assert len(panel[1].read_text().splitlines()) == 1
+    finally:
+        jobs.close()
+
+
+def test_cancelled_native_work_retains_slot_and_never_publishes(tmp_path):
+    operations = FakeOperations()
+    operations.block = Event()
+    jobs = manager(tmp_path, operations)
+    try:
+        started = jobs.start_edit(["source.mp4"], "music.wav", brief="Fight")
+        assert operations.entered.wait(2)
+        jobs.cancel(started["job_id"])
+        with pytest.raises(RuntimeError, match="active"):
+            jobs.start_edit(["source.mp4"], "music.wav", brief="Other")
+        operations.block.set()
+        cancelled = until(jobs, started["job_id"], lambda status: status["state"] == "cancelled")
+        assert cancelled["outputs"] == {}
+        assert not list((tmp_path / "output").rglob("*.edit_plan.json"))
+    finally:
+        operations.block.set()
+        jobs.close()
+
+
+def test_render_failure_and_cancellation_preserve_plan(tmp_path):
+    operations = FakeOperations()
+    jobs = manager(tmp_path, operations)
+    try:
+        completed = complete(jobs)
+        job_id = completed["job_id"]
+        operations.fail_render = True
+        jobs.render(job_id)
+        failed = until(jobs, job_id, lambda status: status["operation_state"] == "failed")
+        assert failed["state"] == "completed"
+        assert "Encoder failed" in failed["error"]
+        assert Path(failed["outputs"]["plan"]).is_file()
+        operations.fail_render = False
+        operations.block = Event()
+        operations.entered.clear()
+        jobs.render(job_id)
+        assert operations.entered.wait(2)
+        jobs.cancel(job_id)
+        operations.block.set()
+        cancelled = until(jobs, job_id, lambda status: status["operation_state"] == "cancelled")
+        assert cancelled["state"] == "completed"
+        assert "preview" not in cancelled["outputs"]
+    finally:
+        if operations.block is not None:
+            operations.block.set()
+        jobs.close()
+
+
+@pytest.mark.parametrize("duration", [0, float("nan"), float("inf")])
+def test_invalid_settings_create_no_job_or_run_directory(tmp_path, duration):
+    jobs = manager(tmp_path)
+    try:
+        with pytest.raises(ValueError):
+            jobs.start_edit(["source.mp4"], "music.wav", brief="Fight", duration=duration)
+        assert not (tmp_path / "output").exists()
+        with pytest.raises(ValueError):
+            jobs.status("unknown")
+    finally:
+        jobs.close()
+
+

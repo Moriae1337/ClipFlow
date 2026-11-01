@@ -1,0 +1,262 @@
+"""Generate edits exclusively through persistent catalog retrieval and musical timing."""
+
+import json
+import math
+from pathlib import Path
+from typing import Callable
+
+from clipflow.application.catalog.edit import catalog_edit
+from clipflow.application.catalog.job import _BudgetExhausted
+from clipflow.application.catalog.preflight import _check_interpretation
+from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+from clipflow.application.sources.descriptions import describe_source, has_ready_description
+from clipflow.application.sources.indexing import index_source
+from clipflow.catalog import SourceCatalog, fingerprint_source
+from clipflow.catalog.adapters.local_encoder import LocalTextEncoder
+from clipflow.catalog.cache import description_lock
+from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+
+
+def generate_edit(
+    video_path,
+    audio_path,
+    output_path,
+    *,
+    provider,
+    catalog_path,
+    theme=DEFAULT_TARGET_THEME,
+    duration=40,
+    max_model_dispatches=0,
+    interpretation_path=None,
+    render=False,
+    progress=None,
+    encoder=None,
+    dialogue=False,
+    transcript_path=None,
+    check_cancelled=None,
+    dialogue_retrieval=False,
+    voice_budget_seconds=None,
+    dialogue_keywords=None,
+):
+    """Prepare source evidence and build a catalog edit under one cumulative request limit.
+
+    :param max_model_dispatches: Fresh requests across preparation and planning, including failed attempts and resumes.
+    :param interpretation_path: Existing audio interpretation cache; no audio inference is started.
+    :returns: Catalog result with preparation included in dispatch counts.
+    """
+    if (
+        type(duration) not in (int, float)
+        or not math.isfinite(duration)
+        or duration <= 0
+        or type(max_model_dispatches) is not int
+        or max_model_dispatches < 0
+        or not isinstance(theme, str)
+        or not theme.strip()
+    ):
+        raise ValueError("Use positive duration, a nonempty brief and a nonnegative request budget")
+    requested = [Path(p) for p in (video_path, audio_path, output_path, catalog_path)]
+    if type(dialogue) is not bool or (transcript_path is not None and not dialogue):
+        raise ValueError("A transcript requires explicit dialogue=True")
+    if type(dialogue_retrieval) is not bool or (dialogue_retrieval and not dialogue):
+        raise ValueError("Dialogue retrieval requires explicit dialogue=True")
+    if (voice_budget_seconds is not None or dialogue_keywords is not None) and not dialogue_retrieval:
+        raise ValueError("Voice budget and dialogue keywords require dialogue_retrieval=True")
+    if voice_budget_seconds is not None and (
+        type(voice_budget_seconds) not in (int, float)
+        or not math.isfinite(voice_budget_seconds)
+        or not 0 < voice_budget_seconds <= duration
+    ):
+        raise ValueError("Voice budget must be positive and not exceed clip duration")
+    check = check_cancelled or (lambda: None)
+    if dialogue_retrieval:
+        from clipflow.dialogue.retrieval.lexical import compile_keyword_query
+        from clipflow.dialogue.retrieval.requests import validate_retrieval_constraints
+
+        validate_retrieval_constraints(
+            theme, duration, voice_budget_seconds if voice_budget_seconds is not None else min(duration, 8.0)
+        )
+        if dialogue_keywords is not None:
+            compile_keyword_query(dialogue_keywords)
+    check()
+    if any(p.is_symlink() for p in requested):
+        raise ValueError("Generation paths must not be symlinks")
+    video, audio, output, database = [p.resolve() for p in requested]
+    interpretation = Path(interpretation_path).resolve() if interpretation_path else None
+    job = output.with_suffix(".catalog-job")
+    inputs = [video, audio, database] + ([interpretation] if interpretation else [])
+    destinations = [output, output.with_suffix(".edit_plan.json"), output.with_suffix(".timing.json"), job]
+    if dialogue:
+        destinations.append(output.with_suffix(".dialogue.json"))
+    if transcript_path is not None:
+        _digest_file(transcript_path)
+        inputs.append(Path(transcript_path).resolve())
+    if (
+        not video.is_file()
+        or not audio.is_file()
+        or output.suffix.lower() != ".mp4"
+        or database.suffix.lower() not in (".sqlite", ".sqlite3", ".db")
+        or database in (video, audio)
+        or database.is_dir()
+        or any(p in inputs or p.is_symlink() for p in destinations)
+        or any(job in p.parents for p in inputs)
+    ):
+        raise ValueError("Use existing source media, a SQLite catalog and a separate MP4 output")
+    if video.with_suffix(".edit_plan.json").is_file():
+        raise ValueError("Refusing a generated preview as source; select original footage")
+    if not (job / "state.json").exists() and any(p.exists() for p in destinations if p != job):
+        raise ValueError("Refusing to overwrite existing output without a matching catalog job")
+    if encoder is None:
+        try:
+            encoder = LocalTextEncoder()
+            encoder.encode(["catalog readiness check"])
+        except (ImportError, OSError, ValueError) as error:
+            raise ValueError(
+                "Catalog search needs a local semantic runtime and cached MiniLM weights; "
+                "see docs/catalog-edit.md#local-search-setup. No model request was made."
+            ) from error
+    report = progress or (lambda percent, message: None)
+    source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)
+    if interpretation:
+        _check_interpretation(interpretation, audio, audio_id, duration)
+    sample = min(100, max(30, math.ceil(duration * 1.5)))
+    chapters = min(8, max(1, math.ceil(duration / 10)))
+    identity = dict(
+        source_id=source_id,
+        audio_id=audio_id,
+        source=str(video),
+        audio=str(audio),
+        catalog=str(database),
+        theme=theme.strip(),
+        duration=duration,
+        provider=provider.name,
+        model=provider.model,
+        sample=sample,
+    )
+    if dialogue:
+        identity.update(
+            dialogue=True, transcript_sha256=_digest_file(transcript_path) if transcript_path else None
+        )
+    if dialogue_retrieval:
+        identity.update(
+            dialogue_retrieval=True,
+            voice_budget_seconds=voice_budget_seconds,
+            dialogue_keywords=dialogue_keywords,
+        )
+    job.mkdir(parents=True, exist_ok=True)
+    preparation_path = job / "preparation.json"
+    if preparation_path.is_symlink():
+        raise ValueError("Preparation ledger must not be a symlink")
+    with description_lock(preparation_path):
+        if preparation_path.exists():
+            preparation = json.loads(preparation_path.read_text(encoding="utf-8"))
+            if preparation["identity"] != identity:
+                raise ValueError("Preparation identity changed; use a new output")
+        else:
+            preparation = dict(identity=identity, attempts=[])
+            write_json_atomic(preparation_path, preparation, overwrite=False)
+        before = len(preparation["attempts"])
+        planning_attempts = 0
+        planning_state = job / "state.json"
+        if planning_state.is_symlink():
+            raise ValueError("Job state must not be a symlink")
+        if planning_state.exists():
+            planning_attempts = len(json.loads(planning_state.read_text(encoding="utf-8"))["attempts"])
+
+        class PreparationProvider:
+            name, model = provider.name, provider.model
+
+            def generate(self, request):
+                check()
+                if len(preparation["attempts"]) + planning_attempts >= max_model_dispatches:
+                    raise _BudgetExhausted("Preparation request budget exhausted")
+                preparation["attempts"].append(request.response_schema.__name__)
+                write_json_atomic(preparation_path, preparation)
+                attempts = getattr(provider, "attempts", None)
+                if attempts is not None:
+                    provider.attempts = 1
+                try:
+                    return provider.generate(request)
+                finally:
+                    if attempts is not None:
+                        provider.attempts = attempts
+
+        try:
+            report(5, "Loading source catalog")
+            snapshot = None
+            if database.is_file():
+                with SourceCatalog(database) as catalog:
+                    snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+            if snapshot is None and planning_state.exists():
+                raise ValueError("Catalog analysis changed after planning began; use a new output")
+            if snapshot is None:
+                index_source(video, database)
+                with SourceCatalog(database) as catalog:
+                    snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+            if Path(snapshot["source_path"]).resolve() != video:
+                raise ValueError(
+                    "Catalog source path differs from selected video; reindex the selected source"
+                )
+            with SourceCatalog(database) as catalog:
+                ready = sum(
+                    has_ready_description(catalog, shot, database.parent) for shot in snapshot["shots"]
+                )
+                declared_ready = sum(
+                    any(r["status"] == "ready" for r in catalog.descriptions_for(shot["shot_id"]))
+                    for shot in snapshot["shots"]
+                )
+            if planning_state.exists() and ready != declared_ready:
+                raise ValueError(
+                    "Catalog evidence changed after planning began; repair it separately or use a new output"
+                )
+            if not planning_state.exists() and ready < min(sample, len(snapshot["shots"])):
+                report(15, "Preparing reusable scene descriptions")
+                describe_source(video, database, PreparationProvider(), limit=sample, reuse_ready=True)
+        except _BudgetExhausted:
+            return dict(
+                status="budget_exhausted",
+                stage="preparation",
+                job=str(job),
+                model_dispatches=len(preparation["attempts"]) + planning_attempts,
+                new_model_dispatches=len(preparation["attempts"]) - before,
+            )
+        report(35, "Planning verified catalog scenes and music timing")
+        operation: Callable = catalog_edit
+        extra = dict(chapter_count=chapters)
+        if dialogue:
+            from clipflow.application.catalog.dialogue_generation import generate_dialogue_edit
+
+            operation = generate_dialogue_edit
+            extra = dict(transcript_path=transcript_path, check_cancelled=check, chapter_count=chapters)
+            if dialogue_retrieval:
+                extra.update(
+                    dialogue_retrieval=True,
+                    voice_budget_seconds=voice_budget_seconds,
+                    dialogue_keywords=dialogue_keywords,
+                )
+        result = operation(
+            video,
+            audio,
+            output,
+            catalog_path=database,
+            theme=theme,
+            provider=provider,
+            duration=duration,
+            max_model_dispatches=max(0, max_model_dispatches - len(preparation["attempts"])),
+            interpretation_path=interpretation,
+            render=render,
+            encoder=encoder,
+            **extra,
+        )
+        result["model_dispatches"] += len(preparation["attempts"])
+        result["new_model_dispatches"] += len(preparation["attempts"]) - before
+        return result
+
+
+def _digest_file(path):
+    """Hash a caller-supplied transcript before preparation can dispatch."""
+    from clipflow.application.catalog.job import _digest
+
+    if Path(path).is_symlink() or not Path(path).is_file():
+        raise ValueError("Transcript must be an existing regular JSON file")
+    return _digest(path)

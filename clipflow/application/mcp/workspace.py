@@ -1,0 +1,55 @@
+"""Constrain MCP media and output paths to an explicit local workspace."""
+
+import re
+from pathlib import Path
+
+VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
+AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".opus"}
+
+
+class Workspace:
+    """Resolve local media and allocate new runs without following external links."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root).resolve(strict=True)
+        if not self.root.is_dir():
+            raise ValueError("Workspace root must be a directory")
+
+    def contained(self, path: Path) -> Path:
+        """Resolve a path and reject traversal, symlinks, or junctions outside root."""
+        resolved = path.resolve()
+        try:
+            resolved.relative_to(self.root)
+        except ValueError:
+            raise ValueError("Path must remain inside the configured workspace") from None
+        return resolved
+
+    def _media(self, path: str, suffixes: set) -> Path:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = self.root / candidate
+        resolved = self.contained(candidate)
+        if resolved.suffix.lower() not in suffixes:
+            raise ValueError("Expected a supported media file")
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Media file not found: {resolved}")
+        return resolved
+
+    def video(self, path: str, allow_generated: bool = False) -> Path:
+        """Resolve source video; generated previews require explicit opt-in."""
+        source = self._media(path, VIDEO_SUFFIXES)
+        if not allow_generated and source.with_suffix(".edit_plan.json").is_file():
+            raise ValueError("Refusing generated preview as source; enable allow_generated_inputs explicitly")
+        return source
+
+    def audio(self, path: str) -> Path:
+        """Resolve a music source from the audio-file allowlist."""
+        return self._media(path, AUDIO_SUFFIXES)
+
+    def create_run(self, job_id: str) -> Path:
+        """Create a fresh output directory without reusing existing results."""
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", job_id):
+            raise ValueError("Invalid run identifier")
+        directory = self.contained(self.root / "output" / "mcp" / job_id)
+        directory.mkdir(parents=True, exist_ok=False)
+        return self.contained(directory)

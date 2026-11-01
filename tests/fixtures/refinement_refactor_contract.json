@@ -1,0 +1,7 @@
+{
+  "SelectedShotRefiner": "(candidates: 'Sequence[CandidateSegment]') -> 'None'",
+  "SelectedShotRefiner.refine": "(self, plan: 'EditPlan', selected_ids: 'Sequence[int]', *, parallel: 'bool' = False, scene_workers: 'Optional[int]' = None) -> 'None'",
+  "prepare_selected_shots": "(candidates: 'Sequence[CandidateSegment]', selected_ids: 'Sequence[int]', *, scene_workers: 'Optional[int]' = None, stopped: 'Optional[Event]' = None) -> 'SelectedShotRefiner'",
+  "refine_selected_shots": "(plan: 'EditPlan', candidates: 'Sequence[CandidateSegment]', selected_ids: 'Sequence[int]', *, parallel: 'bool' = True, scene_workers: 'Optional[int]' = None, prepared: 'Optional[SelectedShotRefiner]' = None) -> 'EditPlan'",
+  "inspect_visual_sources": "(selected_ids: 'Sequence[int]', candidates: 'Sequence[CandidateSegment]', *, scene_workers: 'Optional[int]' = None) -> 'dict[str, list[tuple[float, float]]]'"
+}

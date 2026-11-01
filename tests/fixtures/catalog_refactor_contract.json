@@ -1,0 +1,75 @@
+{
+  "migrations": {
+    "1": [
+      "CREATE TABLE sources(source_id TEXT PRIMARY KEY, path TEXT NOT NULL)",
+      "CREATE TABLE analyses(analysis_id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(source_id), version TEXT NOT NULL, UNIQUE(source_id, version))",
+      "CREATE TABLE shots(shot_id TEXT PRIMARY KEY, analysis_id TEXT NOT NULL REFERENCES analyses(analysis_id), source_start REAL NOT NULL, source_end REAL NOT NULL, candidate_json TEXT NOT NULL, motion_json TEXT)",
+      "CREATE INDEX shots_analysis ON shots(analysis_id, source_start)"
+    ],
+    "2": [
+      "CREATE TABLE description_recipes(recipe_id TEXT PRIMARY KEY, recipe_json TEXT NOT NULL)",
+      "CREATE TABLE shot_descriptions(\n            shot_id TEXT NOT NULL REFERENCES shots(shot_id),\n            recipe_id TEXT NOT NULL REFERENCES description_recipes(recipe_id),\n            evidence_id TEXT NOT NULL, evidence_json TEXT NOT NULL,\n            status TEXT NOT NULL CHECK(status IN ('pending','ready','failed')),\n            description_json TEXT, error TEXT, raw_response TEXT,\n            response_index INTEGER, response_ids_json TEXT,\n            PRIMARY KEY(shot_id,recipe_id,evidence_id),\n            CHECK((status='ready' AND description_json IS NOT NULL AND error IS NULL)\n               OR (status IN ('pending','failed') AND description_json IS NULL)),\n            CHECK(status<>'failed' OR error IS NOT NULL))"
+    ],
+    "3": [
+      "CREATE VIRTUAL TABLE description_search USING fts5(\n            shot_id UNINDEXED,recipe_id UNINDEXED,evidence_id UNINDEXED,\n            subject,action,final_state,tokenize='unicode61')"
+    ],
+    "4": [
+      "CREATE TABLE embedding_models(model_key TEXT PRIMARY KEY,recipe_json TEXT NOT NULL)",
+      "CREATE TABLE text_embeddings(model_key TEXT NOT NULL REFERENCES embedding_models(model_key),\n            text_hash TEXT NOT NULL,dimension INTEGER NOT NULL CHECK(dimension>0),vector_json TEXT NOT NULL,\n            PRIMARY KEY(model_key,text_hash))"
+    ]
+  },
+  "identities": [
+    {
+      "input": {},
+      "json": "{}",
+      "identity": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+    },
+    {
+      "input": [
+        "source-id",
+        "v1"
+      ],
+      "json": "[\"source-id\",\"v1\"]",
+      "identity": "d7bce1d8239c0f79e569aa7faf47aa6ff000b07e019bdfad3ca9ada17803657f"
+    },
+    {
+      "input": {
+        "model": "тест",
+        "nested": {
+          "z": 2,
+          "a": [
+            1.5,
+            true,
+            null
+          ]
+        }
+      },
+      "json": "{\"model\":\"\\u0442\\u0435\\u0441\\u0442\",\"nested\":{\"a\":[1.5,true,null],\"z\":2}}",
+      "identity": "6e353ac466f52ada5947ad7707edfdfe296505c75c162ca1a557fc57ce085275"
+    },
+    {
+      "input": [
+        "analysis-id",
+        0.0,
+        2.0
+      ],
+      "json": "[\"analysis-id\",0.0,2.0]",
+      "identity": "1f74e2d05e5d8a4b4706a1ae88f17c3e9b738cf7b666d59a426d632a35af9b04"
+    }
+  ],
+  "signatures": {
+    "__init__": "(self, path: pathlib.Path)",
+    "__enter__": "(self)",
+    "__exit__": "(self, *args)",
+    "prepare_description": "(self, shot_id, recipe, evidence)",
+    "get_description": "(self, key)",
+    "descriptions_for": "(self, shot_id, recipe=None)",
+    "save_description_responses": "(self, keys, raw_response)",
+    "save_description_response": "(self, key, raw_response)",
+    "finish_description": "(self, key, *, description=None, error=None)",
+    "rebuild_search_index": "(self)",
+    "check_search_index": "(self)",
+    "get_analysis": "(self, source_id: str, analysis_version: str)",
+    "import_source": "(self, path: pathlib.Path, candidates, *, analysis_version: str, motion_profiles=None, expected_digest=None)"
+  }
+}

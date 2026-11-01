@@ -1,0 +1,1 @@
+"""planning adapters ownership boundary."""

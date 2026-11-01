@@ -1,0 +1,672 @@
+{
+  "openai": {
+    "url": "https://api.openai.com/v1/responses",
+    "headers": {
+      "Authorization": "Bearer offline",
+      "Content-type": "application/json"
+    },
+    "body": {
+      "model": "offline-model",
+      "instructions": "Keep the exact system prompt.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Storyboard metadata:\n{\"brief\": \"Нанамі\", \"version\": \"offline\"}\nThe following labelled images are scene cards."
+            },
+            {
+              "type": "input_text",
+              "text": "SCENE_CARD scene_id=2"
+            },
+            {
+              "type": "input_image",
+              "image_url": "data:image/jpeg;base64,Zmlyc3Q=",
+              "detail": "high"
+            },
+            {
+              "type": "input_text",
+              "text": "SCENE_CARD scene_id=9"
+            },
+            {
+              "type": "input_image",
+              "image_url": "data:image/png;base64,c2Vjb25k",
+              "detail": "high"
+            }
+          ]
+        }
+      ],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "director_plan",
+          "strict": true,
+          "schema": {
+            "$defs": {
+              "MusicPacingPart": {
+                "additionalProperties": false,
+                "description": "One desired beat stride ending on the original music clock.",
+                "properties": {
+                  "end": {
+                    "title": "End",
+                    "type": "number"
+                  },
+                  "beat_stride": {
+                    "maximum": 32,
+                    "minimum": 1,
+                    "title": "Beat Stride",
+                    "type": "integer"
+                  },
+                  "energy": {
+                    "enum": [
+                      "low",
+                      "rising",
+                      "high"
+                    ],
+                    "title": "Energy",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "minLength": 1,
+                    "title": "Reason",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "beat_stride",
+                  "energy",
+                  "reason"
+                ],
+                "title": "MusicPacingPart",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Ordered cut-density intentions covering the selected music window.",
+            "properties": {
+              "parts": {
+                "items": {
+                  "$ref": "#/$defs/MusicPacingPart"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "title": "Parts",
+                "type": "array"
+              }
+            },
+            "required": [
+              "parts"
+            ],
+            "title": "MusicPacingPlan",
+            "type": "object"
+          }
+        }
+      }
+    },
+    "timeout": 17,
+    "usage": {
+      "openai_calls": 1,
+      "input_tokens": 7,
+      "output_tokens": 3
+    },
+    "result": "chosen"
+  },
+  "openai_repair": {
+    "url": "https://api.openai.com/v1/responses",
+    "headers": {
+      "Authorization": "Bearer offline",
+      "Content-type": "application/json"
+    },
+    "body": {
+      "model": "offline-model",
+      "instructions": "Keep the exact system prompt.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Repair the invalid plan.\nStoryboard metadata:\n{\"brief\": \"Нанамі\", \"version\": \"offline\"}\nThe following labelled images are scene cards."
+            },
+            {
+              "type": "input_text",
+              "text": "SCENE_CARD scene_id=2"
+            },
+            {
+              "type": "input_image",
+              "image_url": "data:image/jpeg;base64,Zmlyc3Q=",
+              "detail": "high"
+            },
+            {
+              "type": "input_text",
+              "text": "SCENE_CARD scene_id=9"
+            },
+            {
+              "type": "input_image",
+              "image_url": "data:image/png;base64,c2Vjb25k",
+              "detail": "high"
+            }
+          ]
+        }
+      ],
+      "text": {
+        "format": {
+          "type": "json_schema",
+          "name": "director_plan",
+          "strict": true,
+          "schema": {
+            "$defs": {
+              "MusicPacingPart": {
+                "additionalProperties": false,
+                "description": "One desired beat stride ending on the original music clock.",
+                "properties": {
+                  "end": {
+                    "title": "End",
+                    "type": "number"
+                  },
+                  "beat_stride": {
+                    "maximum": 32,
+                    "minimum": 1,
+                    "title": "Beat Stride",
+                    "type": "integer"
+                  },
+                  "energy": {
+                    "enum": [
+                      "low",
+                      "rising",
+                      "high"
+                    ],
+                    "title": "Energy",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "minLength": 1,
+                    "title": "Reason",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "beat_stride",
+                  "energy",
+                  "reason"
+                ],
+                "title": "MusicPacingPart",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Ordered cut-density intentions covering the selected music window.",
+            "properties": {
+              "parts": {
+                "items": {
+                  "$ref": "#/$defs/MusicPacingPart"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "title": "Parts",
+                "type": "array"
+              }
+            },
+            "required": [
+              "parts"
+            ],
+            "title": "MusicPacingPlan",
+            "type": "object"
+          }
+        }
+      }
+    },
+    "timeout": 17,
+    "usage": {
+      "openai_calls": 1,
+      "input_tokens": 7,
+      "output_tokens": 3
+    },
+    "result": "chosen"
+  },
+  "anthropic": {
+    "url": "https://api.anthropic.com/v1/messages",
+    "headers": {
+      "X-api-key": "offline",
+      "Anthropic-version": "2023-06-01",
+      "Content-type": "application/json"
+    },
+    "body": {
+      "model": "offline-model",
+      "max_tokens": 16000,
+      "system": "Keep the exact system prompt.",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Storyboard metadata:\n{\"brief\": \"Нанамі\", \"version\": \"offline\"}\nThe following labelled images are the scene cards."
+            },
+            {
+              "type": "text",
+              "text": "SCENE_CARD scene_id=2"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": "Zmlyc3Q="
+              }
+            },
+            {
+              "type": "text",
+              "text": "SCENE_CARD scene_id=9"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "c2Vjb25k"
+              }
+            }
+          ]
+        }
+      ],
+      "output_config": {
+        "format": {
+          "type": "json_schema",
+          "schema": {
+            "$defs": {
+              "MusicPacingPart": {
+                "additionalProperties": false,
+                "description": "One desired beat stride ending on the original music clock.",
+                "properties": {
+                  "end": {
+                    "title": "End",
+                    "type": "number"
+                  },
+                  "beat_stride": {
+                    "title": "Beat Stride",
+                    "type": "integer"
+                  },
+                  "energy": {
+                    "enum": [
+                      "low",
+                      "rising",
+                      "high"
+                    ],
+                    "title": "Energy",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "minLength": 1,
+                    "title": "Reason",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "beat_stride",
+                  "energy",
+                  "reason"
+                ],
+                "title": "MusicPacingPart",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Ordered cut-density intentions covering the selected music window.",
+            "properties": {
+              "parts": {
+                "items": {
+                  "$ref": "#/$defs/MusicPacingPart"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "title": "Parts",
+                "type": "array"
+              }
+            },
+            "required": [
+              "parts"
+            ],
+            "title": "MusicPacingPlan",
+            "type": "object"
+          }
+        }
+      }
+    },
+    "timeout": 17,
+    "usage": {
+      "anthropic_calls": 1,
+      "input_tokens": 7,
+      "output_tokens": 3
+    },
+    "result": "chosen"
+  },
+  "anthropic_repair": {
+    "url": "https://api.anthropic.com/v1/messages",
+    "headers": {
+      "X-api-key": "offline",
+      "Anthropic-version": "2023-06-01",
+      "Content-type": "application/json"
+    },
+    "body": {
+      "model": "offline-model",
+      "max_tokens": 16000,
+      "system": "Keep the exact system prompt.",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Repair the invalid plan.\nStoryboard metadata:\n{\"brief\": \"Нанамі\", \"version\": \"offline\"}\nThe following labelled images are the scene cards."
+            },
+            {
+              "type": "text",
+              "text": "SCENE_CARD scene_id=2"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": "Zmlyc3Q="
+              }
+            },
+            {
+              "type": "text",
+              "text": "SCENE_CARD scene_id=9"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "c2Vjb25k"
+              }
+            }
+          ]
+        }
+      ],
+      "output_config": {
+        "format": {
+          "type": "json_schema",
+          "schema": {
+            "$defs": {
+              "MusicPacingPart": {
+                "additionalProperties": false,
+                "description": "One desired beat stride ending on the original music clock.",
+                "properties": {
+                  "end": {
+                    "title": "End",
+                    "type": "number"
+                  },
+                  "beat_stride": {
+                    "title": "Beat Stride",
+                    "type": "integer"
+                  },
+                  "energy": {
+                    "enum": [
+                      "low",
+                      "rising",
+                      "high"
+                    ],
+                    "title": "Energy",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "minLength": 1,
+                    "title": "Reason",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "beat_stride",
+                  "energy",
+                  "reason"
+                ],
+                "title": "MusicPacingPart",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "description": "Ordered cut-density intentions covering the selected music window.",
+            "properties": {
+              "parts": {
+                "items": {
+                  "$ref": "#/$defs/MusicPacingPart"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "title": "Parts",
+                "type": "array"
+              }
+            },
+            "required": [
+              "parts"
+            ],
+            "title": "MusicPacingPlan",
+            "type": "object"
+          }
+        }
+      }
+    },
+    "timeout": 17,
+    "usage": {
+      "anthropic_calls": 1,
+      "input_tokens": 7,
+      "output_tokens": 3
+    },
+    "result": "chosen"
+  },
+  "gemini": {
+    "api_key": "offline",
+    "timeout": 17000,
+    "retry": {
+      "attempts": 1,
+      "http_status_codes": [
+        408,
+        429,
+        500,
+        502,
+        503,
+        504
+      ]
+    },
+    "model": "offline-model",
+    "contents": [
+      "Storyboard metadata:\n```json\n{\"brief\": \"Нанамі\", \"version\": \"offline\"}\n```\nThe following labelled image parts are the scene cards.",
+      "SCENE_CARD scene_id=2",
+      {
+        "inline_data": {
+          "data": "Zmlyc3Q=",
+          "mime_type": "image/jpeg"
+        }
+      },
+      "SCENE_CARD scene_id=9",
+      {
+        "inline_data": {
+          "data": "c2Vjb25k",
+          "mime_type": "image/png"
+        }
+      }
+    ],
+    "config": {
+      "system_instruction": "Keep the exact system prompt.",
+      "response_mime_type": "application/json",
+      "response_schema": {
+        "$defs": {
+          "MusicPacingPart": {
+            "additionalProperties": false,
+            "description": "One desired beat stride ending on the original music clock.",
+            "properties": {
+              "end": {
+                "title": "End",
+                "type": "number"
+              },
+              "beat_stride": {
+                "maximum": 32,
+                "minimum": 1,
+                "title": "Beat Stride",
+                "type": "integer"
+              },
+              "energy": {
+                "enum": [
+                  "low",
+                  "rising",
+                  "high"
+                ],
+                "title": "Energy",
+                "type": "string"
+              },
+              "reason": {
+                "minLength": 1,
+                "title": "Reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "end",
+              "beat_stride",
+              "energy",
+              "reason"
+            ],
+            "title": "MusicPacingPart",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Ordered cut-density intentions covering the selected music window.",
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/$defs/MusicPacingPart"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Parts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "MusicPacingPlan",
+        "type": "object"
+      }
+    },
+    "usage": {
+      "gemini_calls": 1,
+      "input_tokens": 7,
+      "output_tokens": 3
+    },
+    "result": "chosen"
+  },
+  "gemini_repair": {
+    "api_key": "offline",
+    "timeout": 17000,
+    "retry": {
+      "attempts": 1,
+      "http_status_codes": [
+        408,
+        429,
+        500,
+        502,
+        503,
+        504
+      ]
+    },
+    "model": "offline-model",
+    "contents": [
+      "Repair the invalid plan.\nStoryboard metadata:\n```json\n{\"brief\": \"Нанамі\", \"version\": \"offline\"}\n```\nThe following labelled image parts are the scene cards.",
+      "SCENE_CARD scene_id=2",
+      {
+        "inline_data": {
+          "data": "Zmlyc3Q=",
+          "mime_type": "image/jpeg"
+        }
+      },
+      "SCENE_CARD scene_id=9",
+      {
+        "inline_data": {
+          "data": "c2Vjb25k",
+          "mime_type": "image/png"
+        }
+      }
+    ],
+    "config": {
+      "system_instruction": "Keep the exact system prompt.",
+      "response_mime_type": "application/json",
+      "response_schema": {
+        "$defs": {
+          "MusicPacingPart": {
+            "additionalProperties": false,
+            "description": "One desired beat stride ending on the original music clock.",
+            "properties": {
+              "end": {
+                "title": "End",
+                "type": "number"
+              },
+              "beat_stride": {
+                "maximum": 32,
+                "minimum": 1,
+                "title": "Beat Stride",
+                "type": "integer"
+              },
+              "energy": {
+                "enum": [
+                  "low",
+                  "rising",
+                  "high"
+                ],
+                "title": "Energy",
+                "type": "string"
+              },
+              "reason": {
+                "minLength": 1,
+                "title": "Reason",
+                "type": "string"
+              }
+            },
+            "required": [
+              "end",
+              "beat_stride",
+              "energy",
+              "reason"
+            ],
+            "title": "MusicPacingPart",
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Ordered cut-density intentions covering the selected music window.",
+        "properties": {
+          "parts": {
+            "items": {
+              "$ref": "#/$defs/MusicPacingPart"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Parts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "parts"
+        ],
+        "title": "MusicPacingPlan",
+        "type": "object"
+      }
+    },
+    "usage": {
+      "gemini_calls": 1,
+      "input_tokens": 7,
+      "output_tokens": 3
+    },
+    "result": "chosen"
+  }
+}

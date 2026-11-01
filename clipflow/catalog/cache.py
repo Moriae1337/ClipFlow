@@ -1,0 +1,106 @@
+"""Content-addressed source/image assets and a process-scoped writer lock."""
+
+import hashlib
+import os
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, cast
+
+
+@contextmanager
+def description_lock(catalog_path):
+    """Reject overlapping writers; the operating system releases the lock on exit."""
+    path = Path(catalog_path).with_suffix(".describe.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    locked = False
+    try:
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                posix_lock = cast(Any, fcntl)
+                posix_lock.flock(handle.fileno(), posix_lock.LOCK_EX | posix_lock.LOCK_NB)
+            locked = True
+        except OSError as error:
+            raise RuntimeError("Another description job is already using this catalog") from error
+        yield
+    finally:
+        if locked:
+            handle.seek(0)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                posix_lock = cast(Any, fcntl)
+                posix_lock.flock(handle.fileno(), posix_lock.LOCK_UN)
+        handle.close()
+
+
+def _image_path(root, digest):
+    root = Path(root).resolve()
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        raise ValueError("Invalid evidence image digest")
+    path = root / "assets" / f"{digest}.jpg"
+    if path.resolve().parent != root / "assets" or path.is_symlink():
+        raise ValueError("Evidence image must remain inside catalog assets")
+    return path
+
+
+def read_evidence_image(root, evidence):
+    """Read verified image bytes; missing or corrupt assets require regeneration."""
+    digest = evidence["sha256"]
+    path = _image_path(root, digest)
+    if evidence["image"] != f"assets/{digest}.jpg":
+        raise ValueError("Evidence image path does not match its digest")
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == digest else None
+
+
+def save_evidence_image(root, data):
+    """Publish a sampled JPEG atomically and return its content identity."""
+    digest = hashlib.sha256(data).hexdigest()
+    path = _image_path(root, digest)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        descriptor, temporary = tempfile.mkstemp(prefix="image-", suffix=".tmp", dir=path.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(data)
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    return {"sha256": digest, "image": f"assets/{digest}.jpg"}
+
+
+def fingerprint_source(path: Path) -> str:
+    """Hash complete source bytes, rejecting detectable mutation during reading."""
+    path = Path(path)
+    before = path.stat()
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+        after.st_size,
+        after.st_mtime_ns,
+        after.st_ctime_ns,
+    ):
+        raise ValueError("Source changed while hashing")
+    return digest.hexdigest()
