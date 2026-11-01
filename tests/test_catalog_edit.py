@@ -1,0 +1,247 @@
+"""Catalog orchestration conserves paid requests and completed work across resumes."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from tests.catalog_fixtures import library
+from tests.test_semantic_catalog_search import Encoder
+
+from clipflow.contracts.music import BeatPoint, MusicAnalysis
+from clipflow.interfaces.commands import generation as generation_commands
+from clipflow.interfaces.commands import providers as command_providers
+
+
+class Provider:
+    name, model = 'fake', 'catalog-command'
+    attempts = 2
+
+    def __init__(self, short=False):
+        self.requests = []
+        self.short = short
+
+    def generate(self, request):
+        self.requests.append(request)
+        kind = request.response_schema.__name__
+        if kind == 'SequenceOutline':
+            scenes = request.storyboard['scenes']
+            count = 1 if self.short and len(self.requests) == 1 else 3
+            return json.dumps(dict(status='ready', summary='Supported portrait', chapters=[dict(
+                purpose='Show the portrait', duration_budget_seconds=4.5, needs=[dict(
+                    purpose='Show the man', visual_query='Blond man raises hand',
+                    supporting_shot_ids=[s['shot_id']]) for s in scenes[:count]])]))
+        if kind == 'SearchVerification':
+            return json.dumps(dict(decisions=[dict(p, verdict='confirmed', reason='Visible hand')
+                                             for p in request.storyboard['pairs']]))
+        if kind == 'AssemblyDecision':
+            return json.dumps(dict(status='ready', proposal_index=0, summary='Whole portrait', reasons=[
+                dict(part_index=i,purpose='Show the man',transition_reason='Continue the portrait')
+                for i in range(3)]))
+        raise AssertionError(kind)
+
+
+@pytest.fixture
+def setup(library, monkeypatch, tmp_path):
+    from clipflow.application.catalog import edit as module
+    from clipflow.application.catalog import preflight
+    from clipflow.application.catalog.planning import assembly as assemble_outline
+    from clipflow.application.catalog.timing import service as time_sequence
+    inspect = lambda ids,shots,**k: {str(i):[(s.source_start,s.source_end)] for i,s in enumerate(shots)}
+    for owner in (preflight, assemble_outline, time_sequence):
+        monkeypatch.setattr(owner,'inspect_visual_sources',inspect)
+    audio = tmp_path/'song.mp3'
+    audio.write_bytes(b'audio')
+    music = MusicAnalysis(file_path=str(audio),duration=30,bpm=120,best_start=10,best_end=20,
+        beats=[BeatPoint(time=10+i*.5) for i in range(21)])
+    monkeypatch.setattr(time_sequence,'analyze_music_with_activity',lambda *a,**k:SimpleNamespace(music=music))
+    renders = []
+    def render(plan,path):
+        renders.append(plan)
+        Path(path).write_bytes(b'rendered')
+    monkeypatch.setattr(module,'render_preview',render)
+    return module, dict(video_path=library[0],audio_path=audio,catalog_path=library[1],
+        output_path=tmp_path/'edit.mp4',theme='Portrait',duration=4.5,chapter_count=1,encoder=Encoder()),renders
+
+
+def test_one_command_and_resume_do_not_repeat_completed_paid_stages(setup):
+    module,options,renders=setup
+    provider=Provider()
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=3,render=True)
+    assert result['status']=='rendered' and result['clips']==3
+    assert result['model_dispatches']==3 and len(renders)==1
+    resumed=module.catalog_edit(**options,provider=provider,max_model_dispatches=0,render=True)
+    assert resumed['status']=='rendered' and resumed['new_model_dispatches']==0
+    assert len(provider.requests)==3 and len(renders)==1
+    assert Path(result['plan']).is_file() and Path(result['timing']).is_file()
+
+
+def test_budget_is_durable_and_resumes_from_completed_outline(setup):
+    module,options,_=setup
+    provider=Provider()
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=1)
+    assert result['status']=='budget_exhausted' and len(provider.requests)==1
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    assert result['status']=='planned' and len(provider.requests)==3
+    assert result['new_model_dispatches']==2
+
+
+def test_capacity_repair_precedes_paid_visual_checks(setup):
+    module,options,_=setup
+    provider=Provider(short=True)
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=4)
+    assert result['status']=='planned'
+    assert [r.response_schema.__name__ for r in provider.requests]==[
+        'SequenceOutline','SequenceOutline','SearchVerification','AssemblyDecision']
+    assert 'capacity' in provider.requests[1].storyboard['theme'].lower()
+
+
+def test_changed_inputs_or_completed_artifacts_are_not_silently_reused(setup):
+    module,options,_=setup
+    provider=Provider()
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    with pytest.raises(ValueError,match='identity'):
+        module.catalog_edit(**dict(options,theme='Another story'),provider=provider,max_model_dispatches=3)
+    Path(result['plan']).write_text('{}')
+    with pytest.raises(ValueError,match='changed|overwrite'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    assert len(provider.requests)==3
+
+
+def test_failed_dispatch_consumes_budget_but_not_a_second_hidden_attempt(setup):
+    module,options,_=setup
+    class Broken(Provider):
+        def generate(self,request):
+            assert self.attempts==1
+            self.requests.append(request)
+            raise RuntimeError('provider unavailable')
+    provider=Broken()
+    with pytest.raises(RuntimeError,match='unavailable'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=1)
+    assert provider.attempts==2
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=1)
+    assert result['status']=='budget_exhausted' and len(provider.requests)==1
+
+
+def test_zero_budget_and_disabled_repair_never_force_a_selection(setup):
+    module,options,_=setup
+    provider=Provider(short=True)
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=0,max_outline_repairs=0)
+    assert result['status']=='budget_exhausted' and not provider.requests
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=1,max_outline_repairs=0)
+    assert result['status']=='insufficient_capacity'
+    assert [r.response_schema.__name__ for r in provider.requests]==['SequenceOutline']
+
+
+def test_render_failure_can_resume_without_new_model_calls(setup,monkeypatch):
+    module,options,renders=setup
+    provider=Provider()
+    original=module.render_preview
+    monkeypatch.setattr(module,'render_preview',lambda *a:(_ for _ in ()).throw(RuntimeError('renderer unavailable')))
+    with pytest.raises(RuntimeError,match='renderer unavailable'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3,render=True)
+    monkeypatch.setattr(module,'render_preview',original)
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=0,render=True)
+    assert result['status']=='rendered' and len(provider.requests)==3 and len(renders)==1
+
+
+def test_interrupted_timing_preserves_orphaned_sidecars_and_reuses_paid_stages(setup,monkeypatch):
+    module,options,_=setup
+    provider=Provider()
+    original=module.time_sequence
+    def interrupted(*args,**kwargs):
+        original(*args,**kwargs)
+        raise RuntimeError('interrupted after timing publication')
+    monkeypatch.setattr(module,'time_sequence',interrupted)
+    with pytest.raises(RuntimeError,match='interrupted'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    job=options['output_path'].with_suffix('.catalog-job')
+    orphan=(job/'timed-0.edit_plan.json').read_bytes()
+    monkeypatch.setattr(module,'time_sequence',original)
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=0)
+    assert result['status']=='planned' and len(provider.requests)==3
+    assert (job/'timed-0.edit_plan.json').read_bytes()==orphan
+    assert (job/'timed-1.edit_plan.json').is_file()
+
+
+def test_partial_final_publication_can_resume_without_replanning(setup,monkeypatch):
+    module,options,_=setup
+    provider=Provider()
+    original=module.write_json_atomic
+    def fail_timing(path,*args,**kwargs):
+        if path==options['output_path'].with_suffix('.timing.json'):
+            raise OSError('disk unavailable')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(module,'write_json_atomic',fail_timing)
+    with pytest.raises(OSError,match='disk unavailable'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    monkeypatch.setattr(module,'write_json_atomic',original)
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=0)
+    assert result['status']=='planned' and len(provider.requests)==3
+
+
+def test_existing_outputs_and_wrong_audio_cache_fail_before_any_dispatch(setup,tmp_path):
+    module,options,_=setup
+    provider=Provider()
+    cache=tmp_path/'wrong-audio.json'
+    cache.write_text(json.dumps(dict(identity=dict(content_sha256='other-audio'))))
+    with pytest.raises(ValueError,match='different audio'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3,interpretation_path=cache)
+    options['output_path'].write_bytes(b'valuable video')
+    with pytest.raises(ValueError,match='overwrite'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    assert not provider.requests
+
+
+def test_too_short_same_track_interpretation_is_rejected_before_paid_planning(setup,tmp_path):
+    from clipflow.catalog import fingerprint_source
+    module,options,_=setup
+    provider=Provider()
+    cache=tmp_path/'short.json'
+    cache.write_text(json.dumps(dict(identity=dict(content_sha256=fingerprint_source(options['audio_path']),
+        requested_start=10,requested_end=12,model='audio-model'))))
+    with pytest.raises(ValueError,match='cover'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3,interpretation_path=cache)
+    assert not provider.requests
+
+
+def test_exact_request_caches_can_build_a_new_job_with_zero_dispatches(setup):
+    module,options,_=setup
+    provider=Provider()
+    module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    options['output_path']=options['output_path'].with_name('cached-edit.mp4')
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=0)
+    assert result['status']=='planned' and result['model_dispatches']==0
+    assert len(provider.requests)==3
+
+
+def test_successful_raw_response_reaches_cache_before_post_dispatch_ledger_writes(setup,monkeypatch):
+    from clipflow.application.catalog import job
+    module,options,_=setup
+    provider=Provider()
+    original=job.write_json_atomic
+    state_path=options['output_path'].with_suffix('.catalog-job')/'state.json'
+    def interrupt_after_response(path,value,**kwargs):
+        if path==state_path and any(x['status']=='received' for x in value['attempts']):
+            raise OSError('ledger unavailable after response')
+        return original(path,value,**kwargs)
+    monkeypatch.setattr(job,'write_json_atomic',interrupt_after_response)
+    with pytest.raises(OSError,match='ledger unavailable'):
+        module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    assert list((options['catalog_path'].parent/'sequence-outlines').glob('*.json'))
+    monkeypatch.setattr(job,'write_json_atomic',original)
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
+    assert result['status']=='planned' and len(provider.requests)==3
+
+
+def test_cli_routes_existing_catalog_and_explicit_budget(monkeypatch,tmp_path,capsys):
+    from clipflow.application.catalog import edit as module
+    from clipflow.interfaces import cli
+    seen=[]
+    monkeypatch.setattr(command_providers, 'create_director_provider',lambda *a,**k:Provider())
+    monkeypatch.setattr(generation_commands, 'generate_edit',lambda **k:seen.append(k) or dict(status='planned'))
+    assert cli.main(['generate','--video','video.mp4','--audio','song.mp3',
+        '--output',str(tmp_path/'edit.mp4'),'--theme','Portrait','--duration','40',
+        '--max-model-dispatches','7','--render-preview'])==0
+    assert seen[0]['max_model_dispatches']==7 and seen[0]['render'] is True
+    assert json.loads(capsys.readouterr().out)['status']=='planned'

@@ -1,0 +1,306 @@
+"""Scene and description contact-sheet card generation for visual models."""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Optional
+
+import cv2
+import numpy as np
+
+from clipflow.contracts.media import CandidateSegment
+from clipflow.scenes.models import SceneCard
+from clipflow.scenes.refinement.shot_bounds import inclusive_frame_bounds, scene_anchor_times, scene_peak_time
+from clipflow.scenes.settings import (
+    SCENE_CARD_HEIGHT,
+    SCENE_CARD_JPEG_QUALITY,
+    SCENE_CARD_WIDTH,
+)
+from clipflow.tracing import annotate_trace, traced
+
+logger = logging.getLogger(__name__)
+
+
+# --- Frame sampling helpers ---
+
+
+def sample_scene_times(candidate: CandidateSegment) -> tuple[float, float, float]:
+    """Return start, impact, and end anchors in video-relative seconds.
+
+    :param candidate: Candidate segment with source bounds.
+    :returns: Three anchor timestamps in seconds.
+    """
+    return scene_anchor_times(candidate)
+
+
+def sample_trim_times(candidate: CandidateSegment, fps: float) -> tuple[float, float, float]:
+    """Return first, middle, and last frame times in video-relative seconds.
+
+    :param candidate: Candidate segment with source bounds.
+    :param fps: Video frame rate.
+    :returns: Three frame timestamps in seconds.
+    """
+    first, last = inclusive_frame_bounds(candidate, fps)
+    return first / fps, ((first + last) // 2) / fps, last / fps
+
+
+def sample_description_times(candidate: CandidateSegment, fps: float, max_frames: int = 12) -> list[float]:
+    """Sample three anchors plus bounded 2 fps evidence for longer shots.
+
+    :param candidate: Candidate segment to sample.
+    :param fps: Video frame rate.
+    :param max_frames: Sample cap from 3 to 24, retaining all distinct anchors.
+    :returns: Unique video-frame timestamps in chronological, video-relative seconds.
+    :raises ValueError: If frame rate or sample cap is invalid.
+    """
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("Source frame rate must be positive and finite.")
+    if not 3 <= max_frames <= 24:
+        raise ValueError("Frame limit must be between 3 and 24.")
+    first, last = inclusive_frame_bounds(candidate, fps)
+    anchors = sorted({max(first, min(last, round(t * fps))) for t in sample_scene_times(candidate)})
+    if candidate.duration <= 1.5:
+        return [frame / fps for frame in anchors]
+    start, end = anchors[0] / fps, anchors[-1] / fps
+    step_count = math.floor((end - start) * 2)
+    slots = max_frames - len(anchors)
+    if slots == 0:
+        return [frame / fps for frame in anchors]
+    sample_indices: Sequence[int]
+    if step_count <= max_frames:
+        sample_indices = range(1, step_count + 1)
+    else:
+        sample_indices = [round(1 + i * (step_count - 1) / max(1, slots - 1)) for i in range(slots)]
+    regular = sorted(
+        {max(first, min(last, round((start + i / 2) * fps))) for i in sample_indices} - set(anchors)
+    )
+    if len(regular) > slots:
+        regular = [regular[round(i * (len(regular) - 1) / max(1, slots - 1))] for i in range(slots)]
+    frames = set(anchors) | set(regular)
+    return [frame / fps for frame in sorted(frames)]
+
+
+# --- Frame decoding and image comparison ---
+
+
+def _read_frame(capture: cv2.VideoCapture, timestamp: float, fps: float) -> np.ndarray:
+    """Seek to a source frame and decode it.
+
+    :param capture: Open OpenCV video capture object.
+    :param timestamp: Video-relative seconds.
+    :param fps: Video frame rate.
+    :returns: Decoded BGR image frame.
+    :raises ValueError: If the frame cannot be decoded.
+    """
+    capture.set(cv2.CAP_PROP_POS_FRAMES, round(timestamp * fps))
+    ok, frame = capture.read()
+    if not ok or frame is None:
+        raise ValueError(f"Could not extract frame at {timestamp:.3f}s.")
+    return frame
+
+
+def _frame_proxy(frame: np.ndarray) -> np.ndarray:
+    """Keep colour and enough spatial detail to notice small local changes."""
+    return cv2.resize(frame, (320, 180), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def _almost_identical(first: np.ndarray, second: np.ndarray, anchor: bool) -> bool:
+    """Require low global, changed-area and local differences simultaneously."""
+    difference = np.max(np.abs(first - second), axis=2)
+    mean_limit, area_limit, local_limit = (0.3, 0.001, 1.5) if anchor else (0.6, 0.005, 3.0)
+    local_means = cv2.resize(difference, (20, 12), interpolation=cv2.INTER_AREA)
+    return bool(
+        difference.mean() <= mean_limit
+        and np.mean(difference > 4.0) <= area_limit
+        and float(np.max(local_means)) <= local_limit
+    )
+
+
+def filter_description_frames(
+    frames: list[np.ndarray], times: list[float], peak_time: float
+) -> tuple[list[np.ndarray], list[float]]:
+    """Remove redundant samples, retaining peak and final anchors conservatively.
+
+    :param frames: Decoded BGR frames.
+    :param times: Chronological video-relative seconds aligned with ``frames``.
+    :param peak_time: Video-relative peak-motion time in seconds.
+    :returns: Retained frames and aligned timestamps.
+    :raises ValueError: If frames and times are empty or misaligned.
+    """
+    if not frames or len(frames) != len(times):
+        raise ValueError("Provide matching, nonempty frames and timestamps.")
+    peak_index = min(range(len(times)), key=lambda i: abs(times[i] - peak_time))
+    kept = [0]
+    proxies = [_frame_proxy(frame) for frame in frames]
+    for index in range(1, len(frames)):
+        previous = kept[-1]
+        final = index == len(frames) - 1
+        protected = final or index == peak_index or previous == peak_index
+        if not _almost_identical(proxies[previous], proxies[index], protected):
+            kept.append(index)
+        elif final or index == peak_index:
+            kept[-1] = index
+    return [frames[i] for i in kept], [times[i] for i in kept]
+
+
+# --- Contact sheet rendering ---
+
+
+def _make_contact_sheet(
+    frames: list[np.ndarray], width: int, height: int, labels: Sequence[str]
+) -> np.ndarray:
+    """Compose ordered frames into a labelled scene card."""
+    panel_width = width // len(frames)
+    panels = []
+    for frame, label in zip(frames, labels):
+        scale = min(panel_width / frame.shape[1], height / frame.shape[0])
+        resized = cv2.resize(
+            frame,
+            (round(frame.shape[1] * scale), round(frame.shape[0] * scale)),
+            interpolation=cv2.INTER_AREA,
+        )
+        panel = np.zeros((height, panel_width, 3), dtype=np.uint8)
+        offset_y = (height - resized.shape[0]) // 2
+        offset_x = (panel_width - resized.shape[1]) // 2
+        panel[offset_y : offset_y + resized.shape[0], offset_x : offset_x + resized.shape[1]] = resized
+        cv2.putText(panel, label, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2, cv2.LINE_AA)
+        cv2.putText(panel, label, (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (20, 20, 20), 1, cv2.LINE_AA)
+        panels.append(panel)
+    return cv2.hconcat(panels)
+
+
+# --- Public card creation APIs ---
+
+
+@traced("video.create_scene_cards")
+def create_scene_cards(
+    candidates: list[CandidateSegment],
+    width: int = SCENE_CARD_WIDTH,
+    height: int = SCENE_CARD_HEIGHT,
+    jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
+    labels: tuple[str, str, str] = ("START", "PEAK", "END"),
+    sample_times: Optional[Callable[[CandidateSegment, float], tuple[float, float, float]]] = None,
+) -> list[SceneCard]:
+    """Create one three-panel JPEG card per candidate.
+
+    :param candidates: Candidate segments to render.
+    :param width: Contact-sheet width in pixels.
+    :param height: Contact-sheet height in pixels.
+    :param jpeg_quality: JPEG quality from 0 to 100.
+    :param labels: Labels for start, peak, and end panels.
+    :param sample_times: Rule returning three video-relative seconds for a candidate and its frame rate.
+    :returns: Cards in candidate order, carrying zero-based indices.
+    :raises ValueError: If settings, source decoding, or encoding are invalid.
+    """
+    if width < 3 or height < 1:
+        raise ValueError("Scene-card dimensions must be positive and fit three panels.")
+    if not 0 <= jpeg_quality <= 100:
+        raise ValueError("jpeg_quality must be between 0 and 100.")
+    if len(labels) != 3:
+        raise ValueError("Scene cards need exactly three panel labels.")
+
+    cards: list[SceneCard] = []
+    captures: dict[str, cv2.VideoCapture] = {}
+    logger.info("Creating %d scene cards at %dx%d", len(candidates), width, height)
+    try:
+        for index, candidate in enumerate(candidates):
+            capture = captures.get(candidate.file_path)
+            if capture is None:
+                capture = cv2.VideoCapture(candidate.file_path)
+                if not capture.isOpened():
+                    raise ValueError(f"Could not open video '{candidate.file_path}'.")
+                captures[candidate.file_path] = capture
+
+            fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+            times = sample_times(candidate, fps) if sample_times else sample_scene_times(candidate)
+            frames = [_read_frame(capture, timestamp, fps) for timestamp in times]
+            sheet = _make_contact_sheet(frames, width, height, labels)
+            ok, encoded = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+            if not ok:
+                raise ValueError(f"Could not encode scene card for candidate {index}.")
+            cards.append(SceneCard(index, encoded.tobytes(), "image/jpeg"))
+            if (index + 1) % 25 == 0 or index + 1 == len(candidates):
+                logger.info("Created %d/%d scene cards", index + 1, len(candidates))
+    finally:
+        for capture in captures.values():
+            capture.release()
+
+    return cards
+
+
+@traced("video.create_description_cards")
+def create_description_cards(
+    candidates: list[CandidateSegment], max_frames: int = 12
+) -> tuple[list[SceneCard], list[list[float]]]:
+    """Create chronological grids, read left to right and then top to bottom.
+
+    :param candidates: Candidate segments to render.
+    :param max_frames: Maximum frames sampled per scene card.
+    :returns: Cards and retained video-relative seconds, both in candidate order.
+    :raises ValueError: If sampling limits, source decoding, or encoding are invalid.
+    """
+    if not 3 <= max_frames <= 24:
+        raise ValueError("Frame limit must be between 3 and 24.")
+    cards, sampled_times = [], []
+    total_sampled, total_retained = 0, 0
+    captures: dict[str, cv2.VideoCapture] = {}
+    try:
+        for index, candidate in enumerate(candidates):
+            capture = captures.get(candidate.file_path)
+            if capture is None:
+                capture = cv2.VideoCapture(candidate.file_path)
+                captures[candidate.file_path] = capture
+                if not capture.isOpened():
+                    raise ValueError(f"Could not open video '{candidate.file_path}'.")
+            fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+            times = sample_description_times(candidate, fps, max_frames)
+            frames = [_read_frame(capture, t, fps) for t in times]
+            before = len(frames)
+            peak = scene_peak_time(candidate)
+            frames, times = filter_description_frames(frames, times, peak)
+            total_sampled += before
+            total_retained += len(frames)
+            logger.info("Description candidate %d: kept %d/%d frames", index, len(frames), before)
+            panels = [
+                _make_contact_sheet([frame], 384, 240, (f"{t:.3f}s",)) for frame, t in zip(frames, times)
+            ]
+            columns = min(3, len(panels))
+            while len(panels) % columns:
+                panels.append(np.zeros_like(panels[0]))
+            sheet = cv2.vconcat(
+                [cv2.hconcat(panels[i : i + columns]) for i in range(0, len(panels), columns)]
+            )
+            ok, encoded = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, SCENE_CARD_JPEG_QUALITY])
+            if not ok:
+                raise ValueError(f"Could not encode description card for candidate {index}.")
+            cards.append(SceneCard(index, encoded.tobytes(), "image/jpeg"))
+            sampled_times.append(times)
+    finally:
+        for capture in captures.values():
+            capture.release()
+    annotate_trace(
+        sampled_frames=total_sampled,
+        retained_frames=total_retained,
+        removed_frames=total_sampled - total_retained,
+    )
+    return cards, sampled_times
+
+
+def export_scene_cards(cards: list[SceneCard], directory: Path) -> list[Path]:
+    """Write in-memory scene images for visual inspection.
+
+    :param cards: List of SceneCard objects.
+    :param directory: Destination directory path.
+    :returns: Written paths sorted by candidate index.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for card in sorted(cards, key=lambda item: item.candidate_index):
+        path = directory / f"scene_{card.candidate_index:04d}.jpg"
+        path.write_bytes(card.image_bytes)
+        paths.append(path)
+    logger.info("Exported %d Gemini scene cards to %s", len(paths), directory)
+    return paths

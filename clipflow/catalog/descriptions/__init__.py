@@ -1,0 +1,1 @@
+"""Catalog descriptions ownership boundary."""

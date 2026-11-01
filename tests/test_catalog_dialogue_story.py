@@ -1,0 +1,439 @@
+"""Ordered voice proposals preserve selected source speech and heard context."""
+
+import json
+import wave
+from copy import deepcopy
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from tests.test_dialogue_moments import proposal, resolve
+
+
+def moments():
+    first, second = proposal(), proposal((3,))
+    second.update(context_status="requires_context", context_segment_indexes=[0, 1, 2])
+    return [asdict(m) for m in resolve(dict(status="ready", moments=[first, second]))]
+
+
+def selection(rows, ids=None):
+    ids = ids or [m["option"]["cue_id"] for m in rows]
+    beats = [
+        dict(
+            cue_id=cue,
+            meaning="The original words support this thought.",
+            context_cue_ids=[ids[index - 1]] if index else [cue],
+            context_unit_ids=[],
+            context_explanation="This follows the selected earlier words."
+            if index
+            else "Self-contained words.",
+            unresolved_context=[],
+        )
+        for index, cue in enumerate(ids)
+    ]
+    return dict(
+        status="ready",
+        explanation="An admission followed by a reason to act.",
+        proposals=[dict(audience_takeaway="A person finds a reason to continue.", beats=beats)],
+    )
+
+
+def validate(raw, rows=None):
+    from clipflow.dialogue.models import DialogueSequenceSelection
+    from clipflow.dialogue.story.sequences import validate_sequence_selection
+
+    rows = rows or moments()
+    parsed = DialogueSequenceSelection.model_validate(raw)
+    validate_sequence_selection(parsed, rows)
+    return parsed
+
+
+def test_coherent_sequence_and_single_standalone_moment_are_allowed():
+    rows = moments()
+    assert len(validate(selection(rows), rows).proposals[0].beats) == 2
+    assert len(validate(selection(rows[:1]), rows).proposals[0].beats) == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["missing_setup", "late_setup", "unknown", "repeat", "unselected", "visual", "unresolved", "self_only"],
+)
+def test_missing_heard_context_and_invalid_cues_fail(case):
+    rows = moments()
+    ids = [m["option"]["cue_id"] for m in rows]
+    raw = selection(rows)
+    beats = raw["proposals"][0]["beats"]
+    if case == "missing_setup":
+        raw = selection(rows[1:])
+    elif case == "late_setup":
+        raw = selection(rows, list(reversed(ids)))
+    elif case == "unknown":
+        beats[0]["cue_id"] = "invented"
+    elif case == "repeat":
+        beats.append(beats[0].copy())
+    elif case == "unselected":
+        beats[1]["context_cue_ids"] = ["omitted"]
+    elif case == "visual":
+        beats[1]["context_unit_ids"] = ["imaginary shot"]
+    elif case == "unresolved":
+        beats[1]["unresolved_context"] = ["This claims a conversation the source does not establish."]
+    else:
+        beats[1]["context_cue_ids"] = [ids[1]]
+    with pytest.raises(ValueError):
+        validate(raw, rows)
+
+
+def test_overlapping_source_alternatives_cannot_repeat_speech():
+    rows = [asdict(m) for m in resolve(dict(status="ready", moments=[proposal(), proposal((1, 2))]))]
+    with pytest.raises(ValueError, match="overlap"):
+        validate(selection(rows), rows)
+
+
+def test_no_story_and_status_mismatch_are_explicit():
+    assert (
+        validate(dict(status="insufficient_context", explanation="Missing setup.", proposals=[])).proposals
+        == []
+    )
+    with pytest.raises(ValueError):
+        validate(dict(status="ready", explanation="No usable selection.", proposals=[]))
+
+
+def test_request_uses_brief_source_context_and_excludes_private_paths():
+    from tests.test_dialogue_moments import transcript
+
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    request = prepare_sequence_request(
+        dict(moments=moments(), transcript=transcript().model_dump()), "Find resolve"
+    )
+    assert request.storyboard["brief"] == "Find resolve"
+    assert request.storyboard["transcript"][0]["text"] == "I thought..."
+    assert "source_video_path" not in json.dumps(request.storyboard)
+    assert "file_path" not in json.dumps(request.storyboard)
+    assert not request.scene_cards
+
+
+@pytest.fixture
+def scene_story_inputs():
+    from tests.test_dialogue_moments import transcript
+
+    report = dict(source_id="source", moments=moments(), transcript=transcript().model_dump())
+    context = dict(
+        source_id="source",
+        analysis_id="analysis-1",
+        capacity=dict(ready_shots=1, ready_raw_seconds=4.0),
+        scenes=[
+            dict(
+                shot_id="shot-1",
+                source_start=0.0,
+                source_end=4.0,
+                description=dict(summary="A person walks away."),
+            )
+        ],
+        local_catalog_path="private/catalog.sqlite3",
+    )
+    return report, context
+
+
+def test_scene_context_is_included_without_changing_original_inputs(scene_story_inputs):
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    report, context = scene_story_inputs
+    original_report, original_context = deepcopy(report), deepcopy(context)
+    request = prepare_sequence_request(report, "Find resolve", scene_context=context)
+    supplied = request.storyboard["scene_context"]
+    assert request.storyboard["version"] == 3
+    assert supplied["source_id"] == "source"
+    assert supplied["analysis_id"] == "analysis-1"
+    assert supplied["scenes"][0]["shot_id"] == "shot-1"
+    assert supplied["capacity"] == dict(ready_shots=1, ready_raw_seconds=4.0)
+    assert "local_catalog_path" not in supplied
+    assert not request.scene_cards
+    assert "no visual evidence has been supplied" not in request.system_prompt
+    assert "scene descriptions cannot replace required audible context" in request.system_prompt
+    assert report == original_report and context == original_context
+    context["scenes"][0]["description"]["summary"] = "Changed after preparation."
+    context["capacity"]["ready_shots"] = 99
+    assert supplied["scenes"][0]["description"]["summary"] == "A person walks away."
+    assert supplied["capacity"]["ready_shots"] == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [("source_id", "other-source", "different source"), ("analysis_id", "", "analysis identity")],
+)
+def test_scene_context_rejects_incompatible_identity(scene_story_inputs, field, value, message):
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    report, context = scene_story_inputs
+    context[field] = value
+    with pytest.raises(ValueError, match=message):
+        prepare_sequence_request(report, "Find resolve", scene_context=context)
+
+
+@pytest.mark.parametrize("count", [0, 101])
+def test_scene_context_rejects_unsupported_scene_counts(scene_story_inputs, count):
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    report, context = scene_story_inputs
+    context["scenes"] *= count
+    with pytest.raises(ValueError, match="1-100"):
+        prepare_sequence_request(report, "Find resolve", scene_context=context)
+
+
+def test_scene_context_accepts_upper_scene_count_boundary(scene_story_inputs):
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    report, context = scene_story_inputs
+    context["scenes"] = [dict(context["scenes"][0], shot_id=f"shot-{i}") for i in range(100)]
+    request = prepare_sequence_request(report, "Find resolve", scene_context=context)
+    assert len(request.storyboard["scene_context"]["scenes"]) == 100
+
+
+def test_scene_context_is_counted_in_total_request_budget(scene_story_inputs):
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    report, context = scene_story_inputs
+    context["scenes"][0]["description"]["summary"] = "x" * 120000
+    with pytest.raises(ValueError, match="budget"):
+        prepare_sequence_request(report, "Find resolve", scene_context=context)
+
+
+def test_absent_scene_context_preserves_text_only_request(scene_story_inputs):
+    from clipflow.dialogue.story.sequences import SEQUENCE_PROMPT, prepare_sequence_request
+
+    report, _ = scene_story_inputs
+    implicit = prepare_sequence_request(report, "Find resolve")
+    explicit = prepare_sequence_request(report, "Find resolve", scene_context=None)
+    assert implicit.storyboard == explicit.storyboard
+    assert implicit.storyboard["version"] == 1
+    assert "scene_context" not in implicit.storyboard
+    assert implicit.system_prompt == explicit.system_prompt == SEQUENCE_PROMPT
+    assert not implicit.scene_cards and not explicit.scene_cards
+
+
+class Provider:
+    name, model = "fixture", "sequence-review"
+
+    def __init__(self, response):
+        self.response, self.calls = response, 0
+
+    def generate(self, request, repair_hint=None):
+        self.calls += 1
+        return json.dumps(self.response)
+
+
+def build(tmp_path, provider, **kwargs):
+    from tests.test_dialogue_moment_review import Provider as MomentProvider
+    from tests.test_dialogue_moment_review import run
+
+    from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+
+    input_review = run(tmp_path, MomentProvider(), max_model_requests=1)
+    real_id = json.loads(Path(input_review["report"]).read_text(encoding="utf-8"))["moments"][0]["option"][
+        "cue_id"
+    ]
+    provider.response = json.loads(json.dumps(provider.response).replace("moment_v1_source_0_2", real_id))
+    return build_dialogue_story_review(
+        Path(input_review["report"]),
+        "Find resolve",
+        tmp_path / "story",
+        provider=provider,
+        cache_root=tmp_path / "cache",
+        export_audio=False,
+        **kwargs,
+    )
+
+
+def test_story_review_has_ordered_original_text_and_resumes_without_model(tmp_path):
+    provider = Provider(selection(moments()[:1]))
+    result = build(tmp_path, provider, max_model_requests=1)
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert data["semantic_approval"] is False and len(data["stories"]) == 1
+    assert (Path(result["review"]).parent / data["stories"][0]["text"]).read_text(
+        encoding="utf-8"
+    ) == "I thought... I could not fight again."
+    assert "I thought... I could not fight again." in Path(result["review"]).read_text(encoding="utf-8")
+    assert build(tmp_path, provider, max_model_requests=0)["status"] == "review_ready"
+    assert provider.calls == 1
+
+
+@pytest.fixture
+def scene_story_review(tmp_path, scene_story_inputs):
+    from tests.test_dialogue_moment_review import Provider as MomentProvider
+    from tests.test_dialogue_moment_review import run
+
+    result = run(tmp_path, MomentProvider(), max_model_requests=1)
+    report_path = Path(result["report"])
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    _, context = scene_story_inputs
+    context["source_id"] = report["source_id"]
+
+    class RecordingProvider(Provider):
+        def generate(self, request, repair_hint=None):
+            self.request = request
+            return super().generate(request, repair_hint)
+
+    provider = RecordingProvider(selection(report["moments"][:1]))
+    return dict(
+        moments_report=report_path,
+        brief="Find resolve",
+        directory=tmp_path / "story",
+        provider=provider,
+        cache_root=tmp_path / "cache",
+        max_model_requests=1,
+        export_audio=False,
+        scene_context=context,
+    )
+
+
+def test_story_service_dispatches_and_records_scene_context_and_resumes(scene_story_review):
+    from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+
+    arguments = scene_story_review
+    result = build_dialogue_story_review(**arguments)
+    provider = arguments["provider"]
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert result["status"] == "review_ready"
+    assert provider.request.storyboard["scene_context"]["scenes"][0]["shot_id"] == "shot-1"
+    assert data["scene_context"] == provider.request.storyboard["scene_context"]
+    assert "local_catalog_path" not in data["scene_context"]
+    assert provider.calls == 1
+    resumed = build_dialogue_story_review(**dict(arguments, max_model_requests=0))
+    assert resumed["status"] == "review_ready"
+    assert provider.calls == 1
+    replay = build_dialogue_story_review(
+        **dict(arguments, directory=arguments["directory"].with_name("replay"))
+    )
+    assert replay["status"] == "review_ready"
+    assert provider.calls == 1
+
+
+@pytest.mark.parametrize("change", ["description", "analysis"])
+def test_changed_scene_evidence_rejects_resume_and_cannot_reuse_old_answer(scene_story_review, change):
+    from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+
+    arguments = scene_story_review
+    build_dialogue_story_review(**arguments)
+    context = arguments["scene_context"]
+    if change == "description":
+        context["scenes"][0]["description"]["summary"] = "A person remains seated."
+    else:
+        context["analysis_id"] = "analysis-2"
+    with pytest.raises(ValueError, match="input or configuration changed"):
+        build_dialogue_story_review(**arguments)
+    assert arguments["provider"].calls == 1
+    result = build_dialogue_story_review(
+        **dict(arguments, directory=arguments["directory"].with_name("updated-story"))
+    )
+    assert result["status"] == "review_ready"
+    assert arguments["provider"].calls == 2
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert data["scene_context"]["analysis_id"] == context["analysis_id"]
+    assert data["scene_context"]["scenes"] == context["scenes"]
+
+
+def test_zero_budget_and_invalid_raw_are_durable(tmp_path):
+    provider = Provider(selection(moments()[:1]))
+    assert build(tmp_path, provider, max_model_requests=0)["status"] == "budget_exhausted"
+    assert provider.calls == 0
+    provider.response["proposals"][0]["beats"][0]["cue_id"] = "unknown"
+    with pytest.raises(ValueError):
+        build(tmp_path, provider, max_model_requests=1)
+    assert len(list((tmp_path / "cache" / "dialogue-sequences").glob("*.json"))) == 1
+    with pytest.raises(ValueError):
+        build(tmp_path, provider, max_model_requests=0)
+    assert provider.calls == 1
+
+
+def test_ordered_audio_retains_samples_and_adds_only_inter_phrase_silence(tmp_path):
+    from clipflow.dialogue.reviews import export_story_audio
+
+    paths = []
+    for index, value in enumerate((100, 200)):
+        path = tmp_path / f"{index}.wav"
+        with wave.open(str(path), "wb") as output:
+            output.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+            output.writeframes(value.to_bytes(2, "little", signed=True) * 8000)
+        paths.append(path)
+    destination = tmp_path / "story.wav"
+    export_story_audio(list(reversed(paths)), destination)
+    with wave.open(str(destination), "rb") as output:
+        assert output.getnframes() == 18000
+        assert output.readframes(8000) == (200).to_bytes(2, "little", signed=True) * 8000
+        assert output.readframes(2000) == b"\0" * 4000
+        assert output.readframes(8000) == (100).to_bytes(2, "little", signed=True) * 8000
+
+
+def test_no_story_result_is_reviewable_without_audio_or_hidden_fallback(tmp_path):
+    result = build(
+        tmp_path,
+        Provider(
+            dict(status="insufficient_context", explanation="Missing an audible antecedent.", proposals=[])
+        ),
+        max_model_requests=1,
+    )
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert result["outcome"] == "no_story" and data["stories"] == []
+    assert not list(Path(result["review"]).parent.glob("*.wav"))
+
+
+def test_report_mutation_during_answer_is_rejected_after_raw_is_cached(tmp_path):
+    class MutatingProvider(Provider):
+        def generate(self, request, repair_hint=None):
+            (tmp_path / "review" / "moments.json").write_text("changed", encoding="utf-8")
+            return super().generate(request, repair_hint)
+
+    with pytest.raises(ValueError, match="changed"):
+        build(tmp_path, MutatingProvider(selection(moments()[:1])), max_model_requests=1)
+    assert len(list((tmp_path / "cache" / "dialogue-sequences").glob("*.json"))) == 1
+    assert not (tmp_path / "story" / "stories.json").exists()
+
+
+def test_owned_story_output_is_verified_on_resume(tmp_path):
+    provider = Provider(selection(moments()[:1]))
+    result = build(tmp_path, provider, max_model_requests=1)
+    Path(result["review"]).write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="changed"):
+        build(tmp_path, provider, max_model_requests=0)
+    assert provider.calls == 1
+
+
+def test_empty_moment_catalog_does_not_invoke_model(tmp_path):
+    from tests.test_dialogue_moment_review import Provider as MomentProvider
+    from tests.test_dialogue_moment_review import run
+
+    from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+
+    source = run(
+        tmp_path, MomentProvider('{"status":"insufficient_context","moments":[]}'), max_model_requests=1
+    )
+    provider = Provider({})
+    result = build_dialogue_story_review(
+        source["report"],
+        "Find resolve",
+        tmp_path / "story",
+        provider=provider,
+        cache_root=tmp_path / "cache",
+        max_model_requests=0,
+    )
+    assert result["outcome"] == "no_story" and provider.calls == 0
+
+
+def test_story_html_escapes_brief_and_takeaway(tmp_path):
+    raw = selection(moments()[:1])
+    raw["proposals"][0]["audience_takeaway"] = "<script>alert(1)</script>"
+    result = build(tmp_path, Provider(raw), max_model_requests=1)
+    text = Path(result["review"]).read_text(encoding="utf-8")
+    assert "&lt;script&gt;" in text and "<script>" not in text
+
+
+def test_oversized_story_evidence_is_rejected_without_silent_candidate_loss():
+    from tests.test_dialogue_moments import transcript
+
+    from clipflow.dialogue.story.sequences import prepare_sequence_request
+
+    with pytest.raises(ValueError, match="budget"):
+        prepare_sequence_request(
+            dict(moments=moments()[:1] * 97, transcript=transcript().model_dump()), "Find resolve"
+        )

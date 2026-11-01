@@ -1,0 +1,187 @@
+"""MCP ownership preserves SDK-visible contracts and process lifecycle."""
+
+import inspect
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+def test_mcp_operations_have_canonical_owners_and_supported_exports():
+    from clipflow.interfaces import mcp_server
+    from clipflow.interfaces.mcp import tools, transport
+
+    assert mcp_server.create_server is tools.create_server
+    assert mcp_server.run_stdio is transport.run_stdio
+    assert tools.create_server.__module__ == tools.__name__
+    assert transport.run_stdio.__module__ == transport.__name__
+
+
+def test_mcp_imports_do_not_load_optional_sdk_or_media():
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from clipflow.interfaces.mcp_server import create_server, run_stdio, main
+from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
+assert not any(name in sys.modules for name in (
+    'mcp', 'anyio', 'cv2', 'librosa', 'clipflow.application.mcp.jobs',
+))
+""",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_mcp_sdk_contract_matches_original():
+    pytest.importorskip("mcp")
+    import anyio
+
+    from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
+    from clipflow.interfaces.mcp_server import create_server, main, run_stdio
+
+    expected = json.loads(
+        (Path(__file__).parent / "fixtures" / "mcp_refactor_contract.json").read_text(encoding="utf-8")
+    )
+
+    async def check():
+        server = create_server(object())
+        assert SERVER_INSTRUCTIONS == expected["instructions"]
+        tools = [
+            tool.model_dump(mode="json", by_alias=True)
+            for tool in await server.list_tools()
+            if tool.name
+            not in (
+                "start_dialogue_review",
+                "start_dialogue_story_review",
+                "start_dialogue_music_review",
+                "start_dialogue_timing_review",
+            )
+        ]
+        edit = next(tool for tool in tools if tool["name"] == "start_edit")
+        properties = edit["inputSchema"]["properties"]
+        additions = {"dialogue_retrieval", "voice_budget_seconds", "dialogue_keywords"}
+        assert additions <= properties.keys()
+        assert not additions & set(edit["inputSchema"].get("required", []))
+        assert properties["dialogue_retrieval"]["type"] == "boolean"
+        assert properties["dialogue_retrieval"]["default"] is False
+        for field in additions:
+            properties.pop(field)
+        edit["description"] = edit["description"].replace(
+            "        dialogue_retrieval=True uses scoped keyword planning and bounded original context.\n"
+            "        voice_budget_seconds limits total story speech; dialogue_keywords skips query planning.\n",
+            "",
+        )
+        assert {
+            "name": server.name,
+            "instructions": server.instructions,
+            "tools": tools,
+            "signatures": {f.__name__: str(inspect.signature(f)) for f in (create_server, run_stdio, main)},
+        } == expected
+
+    anyio.run(check)
+
+
+def test_all_registered_tools_forward_to_the_same_job_operations():
+    pytest.importorskip("mcp")
+    import anyio
+
+    from clipflow.contracts.media import SceneCard
+    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+
+    calls = []
+
+    class Jobs:
+        def __getattr__(self, name):
+            def call(*args, **kwargs):
+                calls.append((name, args, kwargs))
+                return SceneCard(3, b"offline jpeg", "image/jpeg") if name == "card" else {"operation": name}
+
+            return call
+
+    async def check():
+        server = create_server(Jobs())
+        await server.call_tool("start_edit", {"videos": ["video.mp4"], "audio": "music.mp3"})
+        await server.call_tool("get_edit_status", {"job_id": "job", "wait_seconds": 0.5})
+        await server.call_tool("get_model_request", {"job_id": "job"})
+        await server.call_tool("get_scene_card", {"job_id": "job", "request_id": "request", "scene_id": 3})
+        await server.call_tool(
+            "submit_model_response", {"job_id": "job", "request_id": "request", "response": "{}"}
+        )
+        for tool in ("cancel_edit", "render_edit", "inspect_edit", "import_edit_to_ae"):
+            await server.call_tool(tool, {"job_id": "job"})
+
+    anyio.run(check)
+    assert calls == [
+        (
+            "start_edit",
+            (["video.mp4"], "music.mp3"),
+            {
+                "brief": DEFAULT_TARGET_THEME,
+                "duration": 40,
+                "model": None,
+                "catalog_path": None,
+                "music_interpretation_path": None,
+                "max_model_requests": 16,
+                "dialogue": False,
+                "transcript_path": None,
+            },
+        ),
+        ("status", ("job", 0.5), {}),
+        ("request", ("job",), {}),
+        ("card", ("job", "request", 3), {}),
+        ("submit", ("job", "request", "{}"), {}),
+        ("cancel", ("job",), {}),
+        ("render", ("job",), {}),
+        ("inspect", ("job",), {}),
+        ("import_to_ae", ("job",), {}),
+    ]
+
+
+@pytest.mark.parametrize("failure_stage", [None, "create", "transport"])
+def test_main_closes_jobs_after_success_or_server_failure(monkeypatch, failure_stage):
+    pytest.importorskip("mcp")
+    from clipflow.application.mcp import jobs, workspace
+    from clipflow.interfaces import mcp_server
+
+    events = []
+    monkeypatch.setattr(workspace, "Workspace", lambda path: events.append("workspace") or object())
+    monkeypatch.setattr(
+        jobs,
+        "EditJobs",
+        lambda scope: events.append("jobs") or SimpleNamespace(close=lambda: events.append("close")),
+    )
+
+    def create(manager):
+        events.append("create")
+        if failure_stage == "create":
+            raise RuntimeError("offline failure")
+        return object()
+
+    def run(server):
+        events.append("transport")
+        if failure_stage == "transport":
+            raise RuntimeError("offline failure")
+
+    monkeypatch.setattr(mcp_server, "create_server", create)
+    monkeypatch.setattr(mcp_server, "run_stdio", run)
+    if failure_stage:
+        with pytest.raises(RuntimeError, match="offline failure"):
+            mcp_server.main(["--workspace", "offline"])
+    else:
+        assert mcp_server.main(["--workspace", "offline"]) == 0
+    assert events == [
+        "workspace",
+        "jobs",
+        "create",
+        *([] if failure_stage == "create" else ["transport"]),
+        "close",
+    ]

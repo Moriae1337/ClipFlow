@@ -1,0 +1,243 @@
+"""Compose persistent catalog planning stages under one resumable dispatch budget."""
+
+import hashlib
+import json
+import math
+from pathlib import Path
+
+from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted, _digest
+from clipflow.application.catalog.planning.assembly import assemble_outline
+from clipflow.application.catalog.planning.outline import outline_source
+from clipflow.application.catalog.preflight import _capacity_preflight, _check_interpretation
+from clipflow.application.catalog.retrieval.service import retrieve_outline
+from clipflow.application.catalog.timing.service import time_sequence
+from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+from clipflow.catalog import SourceCatalog, fingerprint_source
+from clipflow.catalog.cache import description_lock
+from clipflow.contracts.plan import EditPlan
+from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.rendering import render_preview
+
+
+def catalog_edit(
+    video_path,
+    audio_path,
+    output_path,
+    *,
+    catalog_path,
+    theme,
+    provider,
+    duration=40,
+    chapter_count=4,
+    max_model_dispatches=0,
+    max_outline_repairs=1,
+    interpretation_path=None,
+    render=False,
+    encoder=None,
+):
+    """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
+
+    :param max_model_dispatches: Total fresh dispatch ceiling across this job's resumes; failed calls count.
+    :param interpretation_path: Optional existing audio interpretation; new audio requests are forbidden.
+    :returns: Planned/rendered result or explicit budget, capacity or editorial status.
+    :raises ValueError: Changed job identity, changed artifacts or unsafe output destinations.
+    """
+    if (
+        type(duration) not in (int, float)
+        or not math.isfinite(duration)
+        or duration <= 0
+        or type(chapter_count) is not int
+        or not 1 <= chapter_count <= 8
+        or type(max_model_dispatches) is not int
+        or max_model_dispatches < 0
+        or type(max_outline_repairs) is not int
+        or not 0 <= max_outline_repairs <= 2
+        or not isinstance(theme, str)
+        or not theme.strip()
+    ):
+        raise ValueError("Use positive duration, 1–8 chapters, 0–2 repairs and a nonnegative dispatch budget")
+    if Path(output_path).is_symlink():
+        raise ValueError("Output must not be a symlink")
+    video, audio, output, database = (
+        Path(p).resolve() for p in (video_path, audio_path, output_path, catalog_path)
+    )
+    interpretation = Path(interpretation_path).resolve() if interpretation_path is not None else None
+    plan_path, timing_path = output.with_suffix(".edit_plan.json"), output.with_suffix(".timing.json")
+    job = output.with_suffix(".catalog-job")
+    inputs = [video, audio, database] + ([interpretation] if interpretation else [])
+    if (
+        output.suffix.lower() != ".mp4"
+        or any(not p.is_file() for p in inputs)
+        or any(p in inputs or p.is_symlink() for p in (output, plan_path, timing_path, job))
+        or any(job in p.parents for p in inputs)
+    ):
+        raise ValueError("Use existing inputs and a separate MP4 output/job directory")
+    source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)
+    with SourceCatalog(database) as catalog:
+        snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        if snapshot is None:
+            raise ValueError("Run index-source and describe-source before catalog-edit")
+        observations = []
+        for shot in snapshot["shots"]:
+            ready = next(
+                (r for r in catalog.descriptions_for(shot["shot_id"]) if r["status"] == "ready"), None
+            )
+            if ready:
+                observations.append(ready)
+    identity = dict(
+        version=1,
+        source_id=source_id,
+        audio_id=audio_id,
+        source=str(video),
+        audio=str(audio),
+        catalog=str(database),
+        analysis_id=snapshot["analysis_id"],
+        theme=theme.strip(),
+        duration=duration,
+        chapter_count=chapter_count,
+        max_outline_repairs=max_outline_repairs,
+        provider=provider.name,
+        model=provider.model,
+        observations=hashlib.sha256(json.dumps(observations, sort_keys=True).encode()).hexdigest(),
+        interpretation_sha256=_digest(interpretation) if interpretation else None,
+    )
+    job.mkdir(parents=True, exist_ok=True)
+    state_path = job / "state.json"
+    if state_path.is_symlink():
+        raise ValueError("Job state must not be a symlink")
+    with description_lock(state_path):
+        if state_path.exists():
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            if state["identity"] != identity:
+                raise ValueError("Job identity changed; use the original inputs/settings or a new output")
+        else:
+            if any(p.exists() for p in (output, plan_path, timing_path)):
+                raise ValueError("Refusing to overwrite an existing output without a matching job")
+            if interpretation:
+                _check_interpretation(interpretation, audio, audio_id, duration)
+            state = dict(identity=identity, attempts=[], stages={}, published={})
+            write_json_atomic(state_path, state, ensure_ascii=False, overwrite=False)
+        run = CatalogJob(job, state_path, state)
+        save, result, step = run.save, run.result, run.step
+
+        budgeted = run.budgeted_provider(provider, max_model_dispatches)
+
+        for path, digest in state["published"].items():
+            if not Path(path).is_file() or _digest(path) != digest:
+                raise ValueError("Published output changed")
+        if output.exists() and str(output) not in state["published"]:
+            raise ValueError("Refusing to overwrite an unrecorded render")
+        feedback = ""
+        try:
+            for revision in range(max_outline_repairs + 1):
+                outline, outlined = step(
+                    f"outline-{revision}",
+                    lambda p, feedback=feedback: outline_source(
+                        video,
+                        database,
+                        theme=theme.strip() + feedback,
+                        output_path=p,
+                        duration=duration,
+                        chapter_count=chapter_count,
+                        provider=budgeted,
+                    ),
+                    dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
+                )
+                if outlined["status"] != "ready":
+                    return result("insufficient_context", stage="outline", outline=str(outline))
+                retrieved, _ = step(
+                    f"preflight-retrieval-{revision}",
+                    lambda p, outline=outline: retrieve_outline(
+                        outline, database, output_path=p, encoder=encoder
+                    ),
+                    dict(outline_sha256=_digest(outline)),
+                )
+                _, preflight = step(
+                    f"capacity-{revision}",
+                    lambda p, retrieved=retrieved: _capacity_preflight(retrieved, database, p),
+                    dict(retrieval_sha256=_digest(retrieved)),
+                )
+                if preflight["status"] == "feasible":
+                    break
+                if preflight["status"] == "search_budget_exhausted" or revision == max_outline_repairs:
+                    return result(preflight["status"], stage="preflight", outline=str(outline))
+                feedback = (
+                    "\nLocal capacity feedback: the previous outline cannot cover "
+                    + str(duration)
+                    + " seconds with distinct retrieved shots at the minimum hold. Each need becomes exactly "
+                    "one shot. Revise the full outline with enough distinct supported needs and a supported "
+                    "ending; never repeat or stretch footage. Inspected source capacities in seconds: "
+                    + json.dumps(preflight["capacities"], sort_keys=True)
+                )
+            verified, checks = step(
+                f"verified-{revision}",
+                lambda p: retrieve_outline(
+                    outline,
+                    database,
+                    output_path=p,
+                    provider=budgeted,
+                    encoder=encoder,
+                    max_model_dispatches=8,
+                ),
+                dict(outline_sha256=_digest(outline)),
+            )
+            if not checks["distinct_assignment_possible"]:
+                return result("needs_more_evidence", stage="verification", candidates=str(verified))
+            assembly, assembled = step(
+                "assembly",
+                lambda p: assemble_outline(
+                    verified, database, output_path=p, provider=budgeted, max_model_dispatches=1
+                ),
+                dict(retrieval_sha256=_digest(verified)),
+            )
+            if assembled["status"] != "assembled_untimed":
+                return result(assembled["status"], stage="assembly", assembly=str(assembly))
+
+            def timing_operation(path):
+                index = 0
+                while any(
+                    (job / f"timed-{index}").with_suffix(s).exists()
+                    for s in (".mp4", ".edit_plan.json", ".timing.json")
+                ):
+                    index += 1
+                timed = time_sequence(
+                    assembly,
+                    audio,
+                    job / f"timed-{index}.mp4",
+                    catalog_path=database,
+                    duration=duration,
+                    pacing_provider=budgeted if interpretation else None,
+                    interpretation_path=interpretation,
+                )
+                artifacts = {Path(timed[k]).name: _digest(timed[k]) for k in ("plan", "timing")}
+                write_json_atomic(
+                    path, dict(timed, artifacts=artifacts, assembly_sha256=_digest(assembly)), overwrite=False
+                )
+
+            _, timed = step("timing", timing_operation, dict(assembly_sha256=_digest(assembly)))
+        except _BudgetExhausted:
+            return result("budget_exhausted", message="Increase --max-model-dispatches to resume this job")
+        if fingerprint_source(video) != source_id or fingerprint_source(audio) != audio_id:
+            raise ValueError("Source or audio changed during catalog planning")
+        for source, destination in ((Path(timed["plan"]), plan_path), (Path(timed["timing"]), timing_path)):
+            data = json.loads(source.read_text(encoding="utf-8"))
+            if destination.exists():
+                if json.loads(destination.read_text(encoding="utf-8")) != data:
+                    raise ValueError("Refusing to overwrite a changed plan/timing output")
+            else:
+                write_json_atomic(destination, data, ensure_ascii=False, overwrite=False)
+            state["published"][str(destination)] = _digest(destination)
+            save()
+        plan = EditPlan.model_validate_json(plan_path.read_text(encoding="utf-8"))
+        if render and not output.exists():
+            render_preview(plan, str(output))
+            state["published"][str(output)] = _digest(output)
+            save()
+        return result(
+            "rendered" if output.exists() else "planned",
+            output=str(output),
+            plan=str(plan_path),
+            timing=str(timing_path),
+            clips=len(plan.clips),
+            duration=duration,
+        )

@@ -1,0 +1,335 @@
+"""Coordinate background edit jobs while model decisions arrive through MCP."""
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Condition, Thread
+from typing import TYPE_CHECKING, Any, Optional
+from uuid import uuid4
+
+from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
+from clipflow.application.mcp.workspace import Workspace
+from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+
+if TYPE_CHECKING:
+    from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
+
+
+@dataclass
+class EditJob:
+    """Mutable run state protected by the owning registry's condition lock."""
+
+    job_id: str
+    workspace: Workspace
+    directory: Path
+    videos: list
+    audio: Optional[Path]
+    brief: str
+    duration: float
+    model: ConnectedModel
+    catalog_path: Optional[Path] = None
+    music_interpretation_path: Optional[Path] = None
+    max_model_requests: int = 16
+    transcript_path: Optional[Path] = None
+    dialogue_enabled: bool = False
+    dialogue_retrieval: bool = False
+    voice_budget_seconds: Optional[float] = None
+    dialogue_keywords: Optional[str] = None
+    state: str = "running"
+    operation: str = "generate"
+    operation_state: str = "running"
+    percent: int = 0
+    message: str = "Starting edit"
+    error: Optional[str] = None
+    cancelled: bool = False
+    result: object = None
+    outputs: dict = field(default_factory=dict)
+    thread: Optional[Thread] = None
+
+
+class EditJobs:
+    """Keep one active native operation and synchronize its model handoffs."""
+
+    def __init__(self, workspace: Workspace, operations=None):
+        if operations is None:
+            from clipflow.application.mcp.operations import EditOperations
+
+            operations = EditOperations()
+        self.workspace = workspace
+        self.operations = operations
+        self._condition = Condition()
+        self._jobs: dict[str, EditJob] = {}
+        self._active = None
+        self._closed = False
+        self._revision = 0
+        self._ae_bridge: Optional[AfterEffectsBridge] = None
+
+    def _changed(self):
+        with self._condition:
+            self._revision += 1
+            self._condition.notify_all()
+
+    def _job(self, job_id: str) -> EditJob:
+        try:
+            return self._jobs[job_id]
+        except KeyError:
+            raise ValueError("Unknown edit job") from None
+
+    def _require_idle(self):
+        if self._closed:
+            raise RuntimeError("Edit server is closed")
+        if self._active is not None:
+            raise RuntimeError("Another media operation is still active")
+
+    def start_edit(
+        self,
+        videos: list,
+        audio: str,
+        *,
+        brief: str = DEFAULT_TARGET_THEME,
+        duration: float = 40,
+        model: Optional[str] = None,
+        catalog_path: Optional[str] = None,
+        music_interpretation_path: Optional[str] = None,
+        max_model_requests: int = 16,
+        dialogue: bool = False,
+        transcript_path: Optional[str] = None,
+        dialogue_retrieval: bool = False,
+        voice_budget_seconds: Optional[float] = None,
+        dialogue_keywords: Optional[str] = None,
+    ) -> dict:
+        """Start one catalog edit; source preparation shares the connected request limit."""
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("Duration must be finite and positive")
+        if len(videos) != 1 or not isinstance(brief, str) or not brief.strip():
+            raise ValueError("Provide one source video and a nonempty creative brief")
+        if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
+            raise ValueError("Use 1-100 model requests")
+
+        def contained_file(value):
+            path = Path(value)
+            return self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+
+        catalog = contained_file(catalog_path or ".clipflow-library/catalog.sqlite3")
+        if type(dialogue) is not bool or (transcript_path is not None and not dialogue):
+            raise ValueError("A transcript requires explicit dialogue=True")
+        if type(dialogue_retrieval) is not bool or (dialogue_retrieval and not dialogue):
+            raise ValueError("Dialogue retrieval requires explicit dialogue=True")
+        if (voice_budget_seconds is not None or dialogue_keywords is not None) and not dialogue_retrieval:
+            raise ValueError("Voice budget and keywords require dialogue_retrieval=True")
+        if voice_budget_seconds is not None and (
+            type(voice_budget_seconds) not in (int, float)
+            or not math.isfinite(voice_budget_seconds)
+            or not 0 < voice_budget_seconds <= duration
+        ):
+            raise ValueError("Voice budget must be positive and not exceed clip duration")
+        if dialogue_retrieval:
+            from clipflow.dialogue.retrieval.lexical import compile_keyword_query
+            from clipflow.dialogue.retrieval.requests import validate_retrieval_constraints
+
+            validate_retrieval_constraints(
+                brief,
+                duration,
+                voice_budget_seconds if voice_budget_seconds is not None else min(duration, 8.0),
+            )
+            if dialogue_keywords is not None:
+                compile_keyword_query(dialogue_keywords)
+        transcript = contained_file(transcript_path) if transcript_path is not None else None
+        if transcript is not None and (not transcript.is_file() or transcript.suffix.lower() != ".json"):
+            raise ValueError("Transcript must be an existing workspace JSON file")
+        if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
+            raise ValueError("Catalog path must identify a SQLite file")
+        interpretation = None
+        if music_interpretation_path is not None:
+            interpretation = contained_file(music_interpretation_path)
+            if not interpretation.is_file() or interpretation.suffix.lower() != ".json":
+                raise ValueError("Music interpretation must be an existing workspace JSON cache")
+        sources = [self.workspace.video(videos[0])]
+        music = self.workspace.audio(audio)
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            connected = ConnectedModel(model=model, on_change=self._changed, max_requests=max_model_requests)
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id,
+                self.workspace,
+                directory,
+                sources,
+                music,
+                brief,
+                duration,
+                connected,
+                catalog_path=catalog,
+                music_interpretation_path=interpretation,
+                max_model_requests=max_model_requests,
+                dialogue_enabled=dialogue,
+                dialogue_retrieval=dialogue_retrieval,
+                voice_budget_seconds=voice_budget_seconds,
+                dialogue_keywords=dialogue_keywords,
+                transcript_path=transcript,
+            )
+            self._jobs[job_id] = job
+            self._launch(job, "generate")
+            return self._snapshot(job)
+
+    def _launch(self, job, operation):
+        self._active = job.job_id
+        job.operation = operation
+        job.operation_state = job.state = "running"
+        job.cancelled = False
+        job.error = None
+        job.percent = 0
+        job.thread = Thread(target=self._execute, args=(job,), name=f"clipflow-{operation}", daemon=True)
+        job.thread.start()
+        self._changed()
+
+    def _progress(self, job, percent, message):
+        with self._condition:
+            if job.cancelled:
+                raise EditCancelled("Edit cancelled")
+            job.percent, job.message = percent, str(message)[:1000]
+            self._changed()
+
+    def _execute(self, job):
+        result: Any = None
+        failure = None
+        try:
+            if job.operation == "generate":
+                result = self.operations.generate(
+                    job, lambda percent, message: self._progress(job, percent, message)
+                )
+            else:
+                result = getattr(self.operations, job.operation)(job)
+        except BaseException as error:
+            failure = error
+        with self._condition:
+            try:
+                if failure is not None:
+                    raise failure
+                if job.cancelled:
+                    raise EditCancelled("Edit cancelled")
+                # Completion and cancellation linearize here, including final publication.
+                self.workspace.contained(job.directory)
+                if job.operation == "generate":
+                    job.outputs.update(self.operations.publish(job, result))
+                    job.result = result
+                elif job.operation == "render":
+                    destination = self.workspace.contained(job.directory / "preview.mp4")
+                    self.workspace.contained(Path(result)).replace(destination)
+                    job.outputs["preview"] = str(destination)
+                else:
+                    destination = self.workspace.contained(job.directory / f"inspection-{uuid4().hex}")
+                    self.workspace.contained(Path(result)).replace(destination)
+                    job.outputs["review"] = str(destination / "index.html")
+                job.state = job.operation_state = "completed"
+                job.percent, job.message = 100, f"{job.operation.capitalize()} completed"
+            except BaseException as error:
+                cancelled = job.cancelled or isinstance(error, EditCancelled)
+                job.operation_state = "cancelled" if cancelled else "failed"
+                job.state = "completed" if job.result is not None else job.operation_state
+                job.error = None if cancelled else f"{type(error).__name__}: {error}"[:2000]
+                job.message = "Operation cancelled" if cancelled else "Operation failed"
+            finally:
+                self._active = None
+                self._changed()
+
+    def _snapshot(self, job) -> dict:
+        pending_id = job.model.pending_id()
+        return {
+            "job_id": job.job_id,
+            "state": "awaiting_model" if pending_id and job.state == "running" else job.state,
+            "operation": job.operation,
+            "operation_state": job.operation_state,
+            "percent": job.percent,
+            "message": job.message,
+            "error": job.error,
+            "cancel_requested": job.cancelled,
+            "active": self._active == job.job_id,
+            "pending_request_id": pending_id,
+            "directory": str(job.directory),
+            "outputs": dict(job.outputs),
+        }
+
+    def status(self, job_id: str, wait_seconds: float = 0) -> dict:
+        """Read progress, optionally waiting up to twenty seconds for a change."""
+        if not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 20:
+            raise ValueError("Status wait must be between 0 and 20 seconds")
+        with self._condition:
+            job = self._job(job_id)
+            if wait_seconds and self._active == job_id and job.model.pending_id() is None:
+                revision = self._revision
+                self._condition.wait_for(lambda: self._revision != revision, wait_seconds)
+            return self._snapshot(job)
+
+    def request(self, job_id: str) -> dict:
+        """Read the exact unanswered model request for this job."""
+        with self._condition:
+            pending = self._job(job_id).model.pending()
+            if pending is None:
+                raise ValueError("No model request is pending")
+            return pending
+
+    def card(self, job_id: str, request_id: str, scene_id: int):
+        """Return a scene card belonging to the current request."""
+        with self._condition:
+            return self._job(job_id).model.card(request_id, scene_id)
+
+    def submit(self, job_id: str, request_id: str, response: str) -> dict:
+        """Deliver a response only to the named pending request."""
+        with self._condition:
+            job = self._job(job_id)
+            job.model.submit(request_id, response)
+            return self._snapshot(job)
+
+    def cancel(self, job_id: str) -> dict:
+        """Cancel cooperatively while retaining the active slot until worker exit."""
+        with self._condition:
+            job = self._job(job_id)
+            if self._active == job_id:
+                job.cancelled = True
+                job.model.cancel()
+            return self._snapshot(job)
+
+    def _followup(self, job_id, operation):
+        with self._condition:
+            self._require_idle()
+            job = self._job(job_id)
+            if job.result is None:
+                raise ValueError("A completed edit plan is required")
+            self._launch(job, operation)
+            return self._snapshot(job)
+
+    def render(self, job_id: str) -> dict:
+        """Start a preview render while preserving the completed plan."""
+        return self._followup(job_id, "render")
+
+    def inspect(self, job_id: str) -> dict:
+        """Start selected-cut evidence export while preserving the completed plan."""
+        return self._followup(job_id, "inspect")
+
+    def import_to_ae(self, job_id: str) -> dict:
+        """Import a completed plan once per job, or read its pending AE receipt."""
+        with self._condition:
+            if self._closed:
+                raise RuntimeError("Edit server is closed")
+            job = self._job(job_id)
+            if job.result is None or self._active == job_id:
+                raise ValueError("A completed, idle edit plan is required")
+            plan = self.workspace.contained(Path(job.outputs["plan"]))
+            if not plan.is_file():
+                raise FileNotFoundError("Completed edit plan no longer exists")
+            if self._ae_bridge is None:
+                from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
+
+                self._ae_bridge = AfterEffectsBridge()
+            return self._ae_bridge.import_plan(plan, job_id)
+
+    def close(self) -> None:
+        """Cancel outstanding work; native operations observe cancellation when able."""
+        with self._condition:
+            self._closed = True
+            if self._active is not None:
+                self.cancel(self._active)
