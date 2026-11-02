@@ -46,8 +46,13 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
         return json.loads(result.content[0].text)
 
     async def check():
-        parameters = StdioServerParameters(command=sys.executable, args=[str(fixture), str(tmp_path)],
-                                           cwd=str(Path(__file__).resolve().parents[1]))
+        import os
+        parameters = StdioServerParameters(
+            command=sys.executable,
+            args=[str(fixture), str(tmp_path)],
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
+            cwd=str(Path(__file__).resolve().parents[1]),
+        )
         with anyio.fail_after(20), (tmp_path / "server-stderr.log").open("w", encoding="utf-8") as errlog:
             async with stdio_client(parameters, errlog=errlog) as (read, write):
                 async with ClientSession(read, write) as session:
