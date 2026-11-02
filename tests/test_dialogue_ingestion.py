@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 from tests.catalog_fixtures import library as library
-from tests.test_catalog_dialogue_generation import Provider
-from tests.test_catalog_dialogue_generation import generation as generation
-from tests.test_catalog_dialogue_timing import prepared as prepared
+from tests.test_editing_dialogue_generation import Provider
+from tests.test_editing_dialogue_generation import generation as generation
+from tests.test_editing_dialogue_timing import prepared as prepared
 
 from clipflow.contracts.speech import SpeechAnalysis
 

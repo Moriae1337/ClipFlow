@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import math
-import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -436,15 +435,6 @@ def parse_search_verification(
     return [by_pair[pair] for pair in expected_pairs]
 
 
-# Compatibility aliases for legacy import paths
-_this_module = sys.modules.get(__name__)
-descriptions = _this_module
-verification = _this_module
-prompts = _this_module
-sys.modules.setdefault("clipflow.scenes.vlm.descriptions", _this_module)
-sys.modules.setdefault("clipflow.scenes.vlm.verification", _this_module)
-sys.modules.setdefault("clipflow.scenes.vlm.prompts", _this_module)
-
 __all__ = [
     "DESCRIPTION_PROMPT",
     "DescriptionCache",
@@ -456,7 +446,4 @@ __all__ = [
     "SEARCH_VERIFICATION_PROMPT",
     "parse_search_verification",
     "prepare_search_verification",
-    "descriptions",
-    "verification",
-    "prompts",
 ]

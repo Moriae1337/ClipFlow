@@ -1,10 +1,12 @@
-import os
 import json
+import os
 import subprocess
+
 import cv2
-import pytest
 import numpy as np
+import pytest
 import soundfile as sf
+
 from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.rendering.renderer import render_preview
 
@@ -67,10 +69,11 @@ def test_render_preview_empty_clips_error(tmp_path):
 
 
 def test_dialogue_mix_limits_peaks_without_normalizing_music(synthetic_render_assets, monkeypatch):
+    from fractions import Fraction
     from types import SimpleNamespace
+
     import clipflow.rendering.renderer as renderer
     from clipflow.rendering.source_clock import SourceVideoClock
-    from fractions import Fraction
 
     video, audio, output = synthetic_render_assets
     commands = []
@@ -118,11 +121,12 @@ def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets
     assert result.returncode == 0, result.stderr
     metadata = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=start_time,avg_frame_rate", "-of", "json", str(source),
+        "-show_entries", "stream=start_time,avg_frame_rate,r_frame_rate", "-of", "json", str(source),
     ]))
     # MP4 edit lists may quantize the initial stream offset to milliseconds.
     assert abs(float(metadata["streams"][0]["start_time"]) - offset - container_offset) < 1e-3
-    assert abs(float(Fraction(metadata["streams"][0]["avg_frame_rate"])) - float(Fraction(rate))) < 0.01
+    stream_rate = metadata["streams"][0].get("r_frame_rate") or metadata["streams"][0]["avg_frame_rate"]
+    assert abs(float(Fraction(stream_rate)) - float(Fraction(rate))) < 0.01
     start = round(3 * frame_duration, 6)
     plan = EditPlan(music_path=audio_path, music_start=0, music_end=0.2, clips=[
         TimelineClip(asset_path=str(source), source_start=start, source_end=start + 0.2,

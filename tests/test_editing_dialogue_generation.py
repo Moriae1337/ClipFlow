@@ -5,12 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from tests.test_catalog_dialogue_story import selection
-from tests.test_catalog_dialogue_timing import JointProvider
-from tests.test_catalog_dialogue_timing import prepared as prepared
 from tests.catalog_fixtures import library as library
 from tests.test_dialogue_moments import proposal, transcript
 from tests.test_dialogue_music_fit import wav
+from tests.test_editing_dialogue_story import selection
+from tests.test_editing_dialogue_timing import JointProvider
+from tests.test_editing_dialogue_timing import prepared as prepared
 from tests.test_semantic_catalog_search import Encoder
 
 from clipflow.dialogue.models import IsolatedDialogue

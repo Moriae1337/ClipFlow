@@ -6,7 +6,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from clipflow.catalog.cache import description_lock
-from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 
 
 def cached_catalog_request(root, request, provider, namespace):
@@ -39,11 +39,7 @@ def cached_catalog_request(root, request, provider, namespace):
             images=[hashlib.sha256(c.image_bytes).hexdigest() for c in request.scene_cards],
         )
     )
-    key = hashlib.sha256(
-        json.dumps(
-            identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-        ).encode()
-    ).hexdigest()
+    key = digest_json(identity, ensure_ascii=False)
     path = Path(root) / namespace / f"{key}.json"
     with description_lock(path):
         cached = path.exists()

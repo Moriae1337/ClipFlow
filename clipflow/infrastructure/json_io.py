@@ -1,13 +1,31 @@
-"""Atomic JSON publication shared across feature workflows."""
+"""Atomic JSON publication and canonical serialization shared across features."""
 
+import hashlib
 import json
 import logging
 import os
 import tempfile
 import time
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def canonical_json_dumps(value: Any, *, ensure_ascii: bool = True) -> str:
+    """Serialize value to compact canonical JSON with sorted keys and no NaN."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=ensure_ascii,
+        allow_nan=False,
+    )
+
+
+def digest_json(value: Any, *, ensure_ascii: bool = True) -> str:
+    """Compute sha256 hex digest of the canonical JSON representation of value."""
+    return hashlib.sha256(canonical_json_dumps(value, ensure_ascii=ensure_ascii).encode("utf-8")).hexdigest()
 
 
 def write_json_atomic(path: Path, value, *, ensure_ascii: bool = True, overwrite: bool = True):

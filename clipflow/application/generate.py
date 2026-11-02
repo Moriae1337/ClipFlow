@@ -1,9 +1,9 @@
-"""Generate edits exclusively through persistent catalog retrieval and musical timing."""
+from __future__ import annotations
 
 import json
 import math
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable, Dict, Optional, Union
 
 from clipflow.application.editing.edit import catalog_edit
 from clipflow.application.editing.job import _BudgetExhausted
@@ -19,26 +19,26 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
 
 def generate_edit(
-    video_path,
-    audio_path,
-    output_path,
+    video_path: Union[Path, str],
+    audio_path: Union[Path, str],
+    output_path: Union[Path, str],
     *,
-    provider,
-    catalog_path,
-    theme=DEFAULT_TARGET_THEME,
-    duration=40,
-    max_model_dispatches=0,
-    interpretation_path=None,
-    render=False,
-    progress=None,
-    encoder=None,
-    dialogue=False,
-    transcript_path=None,
-    check_cancelled=None,
-    dialogue_retrieval=False,
-    voice_budget_seconds=None,
-    dialogue_keywords=None,
-):
+    provider: Any,
+    catalog_path: Union[Path, str],
+    theme: str = DEFAULT_TARGET_THEME,
+    duration: float = 40,
+    max_model_dispatches: int = 0,
+    interpretation_path: Optional[Union[Path, str]] = None,
+    render: bool = False,
+    progress: Optional[Callable[[float, str], None]] = None,
+    encoder: Optional[Any] = None,
+    dialogue: bool = False,
+    transcript_path: Optional[Union[Path, str]] = None,
+    check_cancelled: Optional[Callable[[], None]] = None,
+    dialogue_retrieval: bool = False,
+    voice_budget_seconds: Optional[float] = None,
+    dialogue_keywords: Optional[Any] = None,
+) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
     :param max_model_dispatches: Fresh requests across preparation and planning, including failed attempts and resumes.
@@ -253,7 +253,7 @@ def generate_edit(
         return result
 
 
-def _digest_file(path):
+def _digest_file(path: Union[Path, str]) -> str:
     """Hash a caller-supplied transcript before preparation can dispatch."""
     from clipflow.application.editing.job import _digest
 

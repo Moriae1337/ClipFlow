@@ -5,10 +5,10 @@ from pathlib import Path
 
 import pytest
 from tests.catalog_fixtures import library as library
-from tests.test_catalog_dialogue_generation import Provider
-from tests.test_catalog_dialogue_generation import generation as generation
-from tests.test_catalog_dialogue_timing import prepared as prepared
 from tests.test_dialogue_moments import proposal
+from tests.test_editing_dialogue_generation import Provider
+from tests.test_editing_dialogue_generation import generation as generation
+from tests.test_editing_dialogue_timing import prepared as prepared
 
 
 class IndexedProvider(Provider):
@@ -63,7 +63,7 @@ def test_manual_keywords_skip_query_planning(generation):
 
 
 def test_story_budget_rejects_sum_of_individually_fitting_cues():
-    from tests.test_catalog_dialogue_story import moments, selection
+    from tests.test_editing_dialogue_story import moments, selection
 
     from clipflow.dialogue.models import DialogueSequenceSelection
     from clipflow.dialogue.story.sequences import validate_sequence_selection

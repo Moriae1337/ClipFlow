@@ -5,7 +5,7 @@ import wave
 from pathlib import Path
 
 import pytest
-from tests.test_catalog_dialogue_story import moments, selection
+from tests.test_editing_dialogue_story import moments, selection
 
 
 def source():
@@ -104,9 +104,9 @@ def wav(path, seconds=1, rate=44100):
 
 
 def story_review(tmp_path, monkeypatch, include_second=False, source_bytes=b"unchanged source"):
-    from tests.test_catalog_dialogue_story import Provider
     from tests.test_dialogue_moment_review import Provider as MomentProvider
     from tests.test_dialogue_moments import proposal, transcript
+    from tests.test_editing_dialogue_story import Provider
 
     from clipflow.application.dialogue_reviews import build_dialogue_review
     from clipflow.application.dialogue_story_reviews import build_dialogue_story_review

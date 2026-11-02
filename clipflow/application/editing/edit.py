@@ -1,9 +1,12 @@
 """Compose persistent catalog planning stages under one resumable dispatch budget."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import math
 from pathlib import Path
+from typing import Any, Dict, Optional, Union
 
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.editing.planning import assemble_outline, outline_source
@@ -19,21 +22,21 @@ from clipflow.rendering import render_preview
 
 
 def catalog_edit(
-    video_path,
-    audio_path,
-    output_path,
+    video_path: Union[Path, str],
+    audio_path: Union[Path, str],
+    output_path: Union[Path, str],
     *,
-    catalog_path,
-    theme,
-    provider,
-    duration=40,
-    chapter_count=4,
-    max_model_dispatches=0,
-    max_outline_repairs=1,
-    interpretation_path=None,
-    render=False,
-    encoder=None,
-):
+    catalog_path: Union[Path, str],
+    theme: str,
+    provider: Any,
+    duration: float = 40,
+    chapter_count: int = 4,
+    max_model_dispatches: int = 0,
+    max_outline_repairs: int = 1,
+    interpretation_path: Optional[Union[Path, str]] = None,
+    render: bool = False,
+    encoder: Optional[Any] = None,
+) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
     :param max_model_dispatches: Total fresh dispatch ceiling across this job's resumes; failed calls count.
@@ -240,3 +243,7 @@ def catalog_edit(
             clips=len(plan.clips),
             duration=duration,
         )
+
+
+create_edit = catalog_edit
+__all__ = ["catalog_edit", "create_edit"]
