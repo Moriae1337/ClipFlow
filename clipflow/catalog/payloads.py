@@ -2,24 +2,23 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import math
 from collections.abc import Container, Iterable
 from pathlib import Path
 from typing import Any, Optional
 
 from clipflow.contracts.media import CandidateSegment
+from clipflow.infrastructure.json_io import canonical_json_dumps, digest_json
 
 
 def encode_json(value: Any) -> str:
     """Serialize canonical catalog JSON without accepting nonfinite values."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return canonical_json_dumps(value)
 
 
 def payload_identity(value: Any) -> str:
     """Hash the exact canonical JSON bytes used by durable catalog identities."""
-    return hashlib.sha256(encode_json(value).encode("utf-8")).hexdigest()
+    return digest_json(value)
 
 
 def _finite(value: Any) -> bool:

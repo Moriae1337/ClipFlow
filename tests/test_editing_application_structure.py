@@ -1,4 +1,4 @@
-"""Catalog stage boundaries preserve ordering, evidence gates and independent ownership."""
+"""Editing stage boundaries preserve ordering, evidence gates and independent ownership."""
 
 import copy
 import importlib
@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 
-def test_catalog_stage_operations_have_cohesive_owners():
+def test_editing_stage_operations_have_cohesive_owners():
     owners = {
         "planning": ["outline_source", "assemble_outline"],
         "retrieval": ["retrieve_outline", "prepare_retrieval_batch", "verify_search_pool"],

@@ -3,6 +3,7 @@
 import importlib
 import inspect
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -129,3 +130,35 @@ def test_application_cache_key_matches_the_original_owner(tmp_path):
     assert first["cache_key"] == second["cache_key"] == expected["cache_key"]
     assert first["model_dispatches"] == 1 and second["model_dispatches"] == 0
     assert provider.calls == 1
+
+
+def test_top_level_package_facade_and_lightweight_imports():
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+import clipflow
+assert not any(name in sys.modules for name in ('cv2', 'librosa', 'torch', 'google.genai', 'sentence_transformers'))
+assert clipflow.__version__ == "0.0.1"
+assert clipflow.EditPlan.__name__ == "EditPlan"
+assert clipflow.CandidateSegment.__name__ == "CandidateSegment"
+assert callable(clipflow.generate_edit)
+assert callable(clipflow.create_edit)
+assert callable(clipflow.catalog_edit)
+try:
+    _ = clipflow.non_existent_attribute
+    raise AssertionError("Should have raised AttributeError")
+except AttributeError:
+    pass
+""",
+        ],
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+
+

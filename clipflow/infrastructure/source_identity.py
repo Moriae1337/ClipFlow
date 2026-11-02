@@ -1,16 +1,16 @@
 """Stable source identity and JSON key material for retained analysis entries."""
 
 import hashlib
-import json
 from pathlib import Path
+
+from clipflow.infrastructure.json_io import digest_json
 
 _FINGERPRINT_BYTES = 65536
 
 
 def _digest(value: object) -> str:
     """Hash sorted compact JSON using the existing cache-key encoding."""
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    return digest_json(value)
 
 
 def _source_signature(path: Path) -> str:
