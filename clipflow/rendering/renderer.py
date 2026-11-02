@@ -65,6 +65,8 @@ def render_preview(
     ):
         raise ValueError("Preview output must not overwrite an input asset")
     annotate_trace(
+        resource_lane="render",
+        media_seconds=total_frames / fps,
         clip_count=len(edit_plan.clips),
         frame_count=total_frames,
         fps=fps,
