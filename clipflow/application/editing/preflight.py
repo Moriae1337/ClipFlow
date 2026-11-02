@@ -4,12 +4,11 @@ import json
 import math
 from pathlib import Path
 
-from clipflow.application.catalog.job import _digest
+from clipflow.application.editing.job import _digest
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.music import analyze_music_with_activity, interpret_music
 from clipflow.planning import prepare_assembly_proposals
 from clipflow.scenes import inspect_visual_sources
 
@@ -59,6 +58,8 @@ def _check_interpretation(path, audio, audio_id, duration):
         or end - start + 1e-8 < duration
     ):
         raise ValueError("Cached interpretation cannot cover the requested duration")
+    from clipflow.music import analyze_music_with_activity, interpret_music
+
     music = analyze_music_with_activity(str(audio), target_window=max(15, duration)).music
     if start > music.best_start or end + 1e-8 < music.best_start + duration:
         raise ValueError("Cached interpretation does not cover the selected music window")

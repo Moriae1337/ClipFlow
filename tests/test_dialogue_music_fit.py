@@ -24,7 +24,7 @@ def evidence(description="restrained"):
 
 def request(delivery=None, music_known=True):
     from clipflow.dialogue.story.music_fit import prepare_music_fit_request
-    from clipflow.music.interpretation.service import unknown_music_interpretation
+    from clipflow.music import unknown_music_interpretation
 
     music = unknown_music_interpretation(
         10, 30, description="Measured, tense buildup" if music_known else None

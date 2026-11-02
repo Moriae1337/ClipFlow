@@ -19,7 +19,7 @@ def payload(ids):
 
 
 def test_normalized_chapters_keep_multiple_needs_and_source_links():
-    from clipflow.application.catalog.validation import validate_sequence_outline
+    from clipflow.application.editing.validation import validate_sequence_outline
     original=payload(["a","b","c"])
     saved=copy.deepcopy(original)
     outline,parts=validate_sequence_outline(json.dumps(original),{"a","b","c"},40,2)
@@ -32,7 +32,7 @@ def test_normalized_chapters_keep_multiple_needs_and_source_links():
 
 
 def test_unknown_ids_and_inconsistent_status_are_not_accepted():
-    from clipflow.application.catalog.validation import validate_sequence_outline
+    from clipflow.application.editing.validation import validate_sequence_outline
     for changed in (payload(["a","unknown","c"]),dict(payload(["a","b","c"]),status="insufficient_context")):
         with pytest.raises(ValueError):
             validate_sequence_outline(json.dumps(changed),{"a","b","c"},40,2)
@@ -41,7 +41,7 @@ def test_unknown_ids_and_inconsistent_status_are_not_accepted():
 
 
 def test_prepare_only_does_not_dispatch_or_claim_a_generated_story(library):
-    from clipflow.application.catalog.planning.outline import outline_source
+    from clipflow.application.editing.planning import outline_source
     class Forbidden:
         def generate(self,request): raise AssertionError("No API is authorized")
     r=outline_source(library[0],library[1],theme="Portrait",output_path=library[2],duration=40,
@@ -56,7 +56,7 @@ def test_prepare_only_does_not_dispatch_or_claim_a_generated_story(library):
 
 
 def test_generated_outline_uses_cached_text_request_and_preserves_chapters(library):
-    from clipflow.application.catalog.planning.outline import outline_source
+    from clipflow.application.editing.planning import outline_source
     class Provider:
         name,model="fake","outline"
         calls=0
@@ -78,7 +78,7 @@ def test_generated_outline_uses_cached_text_request_and_preserves_chapters(libra
 
 
 def test_insufficient_raw_material_stops_before_model_dispatch(library):
-    from clipflow.application.catalog.planning.outline import outline_source
+    from clipflow.application.editing.planning import outline_source
     class Forbidden:
         def generate(self,request): raise AssertionError("Known capacity shortage should not incur a call")
     result=outline_source(library[0],library[1],theme="Portrait",output_path=library[2],duration=40,
@@ -92,7 +92,7 @@ def test_insufficient_raw_material_stops_before_model_dispatch(library):
     lambda p:p["chapters"][0]["needs"][0].update(visual_query=" ".join(f"word{i}" for i in range(30))),
 ])
 def test_invalid_chapter_contracts_are_rejected(change):
-    from clipflow.application.catalog.validation import validate_sequence_outline
+    from clipflow.application.editing.validation import validate_sequence_outline
     p=payload(["a","b","c"])
     change(p)
     with pytest.raises(ValueError):

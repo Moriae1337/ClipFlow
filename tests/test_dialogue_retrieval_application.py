@@ -8,7 +8,7 @@ import pytest
 from tests.test_dialogue_context import transcript as transcript
 from tests.test_dialogue_retrieval_validation import candidate
 
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 from clipflow.infrastructure.migrations import migrate
 
 
@@ -125,7 +125,7 @@ def test_corrupted_original_is_rejected_before_dispatch(library, tmp_path):
 
 
 def test_budget_wrapper_is_not_reset_and_cache_hit_works_with_zero_budget(library, tmp_path):
-    from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted
+    from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 
     directory = tmp_path / "job"
     job = CatalogJob(directory, directory / "state.json", dict(attempts=[], stages={}, published={}))
@@ -214,7 +214,7 @@ def test_weak_brief_has_explicit_outcome_without_excerpt_selection(library, tmp_
 
 def test_oversized_evidence_is_explicit_and_has_no_excerpt_call(library, tmp_path):
     path, tid = library
-    from clipflow.dialogue.storage.store import get_transcript
+    from clipflow.dialogue.store import get_transcript
 
     with closing(sqlite3.connect(path)) as connection:
         original = get_transcript(connection, tid)

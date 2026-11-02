@@ -4,7 +4,7 @@ import re
 from itertools import zip_longest
 from typing import Sequence
 
-from clipflow.dialogue.storage.store import find_segment_rows
+from clipflow.dialogue.store import find_segment_rows
 
 
 def search_segments(

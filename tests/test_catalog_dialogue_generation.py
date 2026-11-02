@@ -94,7 +94,7 @@ def test_annotated_transcript_reaches_moment_story_visual_and_final_voice_report
 @pytest.fixture
 def generation(prepared, monkeypatch, tmp_path):
     from clipflow.application import generate
-    from clipflow.application.catalog import dialogue_generation as coordinator
+    from clipflow.application.editing import dialogue_generation as coordinator
 
     _, previous = prepared
     source = tmp_path / "source.mp4"
@@ -218,7 +218,7 @@ def test_catalog_change_during_story_answer_blocks_publication(generation):
 
 
 def test_missing_scene_descriptions_stops_before_story_choice(generation):
-    from clipflow.application.catalog.dialogue_generation import generate_dialogue_edit
+    from clipflow.application.editing.dialogue_generation import generate_dialogue_edit
     from clipflow.catalog import SourceCatalog
 
     _, args, separator = generation
@@ -299,7 +299,7 @@ def test_transcript_is_protected_as_an_input(generation, location):
 
 
 def test_stem_changed_during_render_blocks_publication(generation, monkeypatch):
-    from clipflow.application.catalog import dialogue_generation
+    from clipflow.application.editing import dialogue_generation
 
     run, args, _ = generation
 
@@ -314,7 +314,7 @@ def test_stem_changed_during_render_blocks_publication(generation, monkeypatch):
 
 
 def test_interrupted_publication_reuses_stems_and_model_answers(generation, monkeypatch):
-    from clipflow.application.catalog import dialogue_generation
+    from clipflow.application.editing import dialogue_generation
 
     run, args, separator = generation
     original = dialogue_generation.write_json_atomic
@@ -416,7 +416,7 @@ def test_cli_and_mcp_expose_explicit_opt_in():
 
 
 def test_ordinary_dialogue_forwards_chapters_for_longer_edits(generation, monkeypatch):
-    from clipflow.application.catalog import dialogue_generation
+    from clipflow.application.editing import dialogue_generation
 
     run, args, _ = generation
     seen = []

@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from clipflow.scenes.vlm import descriptions
+from clipflow.scenes import vlm as descriptions
 from clipflow.application.model_recording import ModelRecording
 from test_description_stages import Cache, Provider, inputs, observed
 

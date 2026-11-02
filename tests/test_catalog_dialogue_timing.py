@@ -170,15 +170,14 @@ def prepared(library, tmp_path, monkeypatch):
     fit = build_dialogue_music_review(
         stories["report"], audio, 10, 14.5, tmp_path / "fit", provider=provider, cache_root=tmp_path / "cache"
     )
-    from clipflow.application.catalog import dialogue_timing as module
-    from clipflow.application.catalog import preflight
-    from clipflow.application.catalog.planning import assembly
+    from clipflow.application.editing import dialogue_timing as module
+    from clipflow.application.editing import planning, preflight
 
     def inspect(ids, shots, **kw):
         return {str(i): [(s.source_start, s.source_end)] for i, s in enumerate(shots)}
 
     monkeypatch.setattr(preflight, "inspect_visual_sources", inspect)
-    monkeypatch.setattr(assembly, "inspect_visual_sources", inspect)
+    monkeypatch.setattr(planning, "inspect_visual_sources", inspect)
     monkeypatch.setattr(
         module,
         "create_scene_cards",

@@ -6,10 +6,10 @@ from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
+from tests.catalog_fixtures import library as library
 from tests.test_catalog_dialogue_generation import Provider
 from tests.test_catalog_dialogue_generation import generation as generation
 from tests.test_catalog_dialogue_timing import prepared as prepared
-from tests.catalog_fixtures import library as library
 
 from clipflow.contracts.speech import SpeechAnalysis
 
@@ -45,7 +45,7 @@ def test_resume_reuses_transcript_id_and_search_rows_without_model_calls(generat
 
 
 def test_transcript_is_committed_and_save_connection_closed_before_model_call(generation, monkeypatch):
-    from clipflow.application.catalog import dialogue_generation as coordinator
+    from clipflow.application.editing import dialogue_generation as coordinator
 
     run, args, _ = generation
     connections = []
@@ -138,7 +138,7 @@ def test_fresh_recognition_is_saved_without_an_imported_transcript(generation, m
 
 
 def test_resume_after_state_write_failure_reuses_committed_transcript(generation, monkeypatch):
-    from clipflow.application.catalog.job import CatalogJob
+    from clipflow.application.editing.job import CatalogJob
 
     run, args, _ = generation
     original_save = CatalogJob.save

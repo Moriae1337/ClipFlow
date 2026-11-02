@@ -20,7 +20,7 @@ def wait(jobs, job_id):
 
 
 def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_protocol(setup,monkeypatch,tmp_path):
-    from clipflow.application.catalog.retrieval import service as retrieve_outline
+    from clipflow.application.editing import retrieval as retrieve_outline
     from clipflow.application.mcp import operations
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace

@@ -12,8 +12,8 @@ from clipflow.contracts.media import SceneCard
 
 
 def test_application_catalog_schemas_prompts_and_version_are_unchanged():
-    models = importlib.import_module("clipflow.application.catalog.models")
-    prompts = importlib.import_module("clipflow.application.catalog.prompts")
+    models = importlib.import_module("clipflow.application.editing.models")
+    prompts = importlib.import_module("clipflow.application.editing.prompts")
     constants = importlib.import_module("clipflow.application.sources.constants")
     expected = json.loads(
         (Path(__file__).parent / "fixtures/application_refactor_contract.json").read_text(encoding="utf-8")
@@ -33,10 +33,10 @@ def test_application_catalog_values_and_validation_import_without_media():
             "-c",
             """
 import sys
-from clipflow.application.catalog.models import SequenceOutline, AssemblyDecision
-from clipflow.application.catalog.validation import validate_sequence_outline, can_fill_distinct_parts
+from clipflow.application.editing.models import SequenceOutline, AssemblyDecision
+from clipflow.application.editing.validation import validate_sequence_outline, can_fill_distinct_parts
 assert not any(name in sys.modules for name in ('cv2', 'librosa', 'torch', 'google.genai', 'sentence_transformers'))
-assert 'clipflow.catalog.storage.store' not in sys.modules
+assert 'clipflow.catalog.store' not in sys.modules
 """,
         ],
         text=True,
@@ -50,13 +50,11 @@ def test_application_has_grouped_canonical_operations_without_flat_redirects():
         "sources.indexing": "index_source",
         "sources.descriptions": "describe_source",
         "sources.search": "search_source",
-        "catalog.planning.outline": "outline_source",
-        "catalog.retrieval.service": "retrieve_outline",
-        "catalog.planning.assembly": "assemble_outline",
-        "catalog.timing.service": "time_sequence",
-        "catalog.edit": "catalog_edit",
-        "catalog.cache": "cached_catalog_request",
-        "catalog.retrieval.verification": "verify_search_pool",
+        "editing.planning": "outline_source",
+        "editing.retrieval": "retrieve_outline",
+        "editing.timing": "time_sequence",
+        "editing.edit": "catalog_edit",
+        "editing.cache": "cached_catalog_request",
     }
     for suffix, operation in owners.items():
         module = importlib.import_module("clipflow.application." + suffix)
@@ -84,28 +82,28 @@ def test_application_operation_signatures_are_preserved():
         (Path(__file__).parent / "fixtures/application_refactor_contract.json").read_text(encoding="utf-8")
     )
     modules = {
-        "sequence_source": "planning.preview",
-        "retrieved_sequence": "retrieval.preview",
-        "sequence_outline": "planning.outline",
-        "assemble_outline": "planning.assembly",
+        "sequence_source": "planning",
+        "retrieved_sequence": "retrieval",
+        "sequence_outline": "planning",
+        "assemble_outline": "planning",
     }
     for original, signature in expected["signatures"].items():
         owner, name = original.split(".")
         suffix = (
             "validation"
             if name in ("validate_sequence_outline", "can_fill_distinct_parts")
-            else "retrieval.evidence"
+            else "retrieval"
             if name in ("_observations", "prepare_retrieval_batch")
             else modules[owner]
         )
-        module = importlib.import_module("clipflow.application.catalog." + suffix)
+        module = importlib.import_module("clipflow.application.editing." + suffix)
         assert str(inspect.signature(getattr(module, name))) == signature
 
 
 def test_application_cache_key_matches_the_original_owner(tmp_path):
-    from clipflow.application.catalog.cache import cached_catalog_request
-    from clipflow.application.catalog.models import SequenceOutline
-    from clipflow.application.catalog.prompts import OUTLINE_PROMPT
+    from clipflow.application.editing.cache import cached_catalog_request
+    from clipflow.application.editing.models import SequenceOutline
+    from clipflow.application.editing.prompts import OUTLINE_PROMPT
 
     expected = json.loads(
         (Path(__file__).parent / "fixtures/application_refactor_contract.json").read_text(encoding="utf-8")

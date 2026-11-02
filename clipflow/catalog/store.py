@@ -11,7 +11,7 @@ from clipflow.catalog.payloads import (
     prepare_motion_profiles,
     validate_description_result,
 )
-from clipflow.catalog.retrieval.lexical import (
+from clipflow.catalog.search import (
     check_description_index,
     index_ready_description,
     rebuild_description_index,

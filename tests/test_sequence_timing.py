@@ -98,7 +98,7 @@ def test_adaptive_intent_cannot_exceed_capacity_or_invent_cut_events():
 
 
 def prepare_timing_sequence(library, candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
 
     class Provider:
         name, model = "fixture", "timing-assembly"
@@ -113,8 +113,7 @@ def prepare_timing_sequence(library, candidates):
 
 
 def test_timing_application_uses_catalog_ranges_and_publishes_plan(library,candidates,tmp_path,monkeypatch):
-
-    from clipflow.application.catalog.timing import service as module
+    from clipflow.application.editing import timing as module
     prepare_timing_sequence(library,candidates)
     audio=tmp_path/"song.mp3"
     audio.write_bytes(b"audio")
@@ -131,8 +130,7 @@ def test_timing_application_uses_catalog_ranges_and_publishes_plan(library,candi
 
 
 def test_reference_locks_music_excerpt_and_rejects_different_audio(library,candidates,tmp_path,monkeypatch):
-
-    from clipflow.application.catalog.timing import service as module
+    from clipflow.application.editing import timing as module
     prepare_timing_sequence(library,candidates)
     audio=tmp_path/"song.mp3"
     audio.write_bytes(b"audio")
@@ -151,7 +149,7 @@ def test_reference_locks_music_excerpt_and_rejects_different_audio(library,candi
 
 
 def test_cached_pacing_reuses_existing_planner_and_raw_response(tmp_path,monkeypatch):
-    from clipflow.application.catalog.timing import pacing as module
+    from clipflow.application.editing import timing as module
     p=tmp_path/"audio.json"
     p.write_text(json.dumps(dict(identity=dict(requested_start=10,requested_end=20,model="cached"))))
     class Interpretation:
@@ -180,7 +178,7 @@ def test_cached_pacing_reuses_existing_planner_and_raw_response(tmp_path,monkeyp
 
 
 def test_cached_pacing_repair_has_a_separate_reusable_identity(tmp_path,monkeypatch):
-    from clipflow.application.catalog.timing import pacing as module
+    from clipflow.application.editing import timing as module
     p=tmp_path/"audio.json"
     p.write_text(json.dumps(dict(identity=dict(requested_start=10,requested_end=20,model="cached"))))
     interpretation=SimpleNamespace(status="observed",provenance=SimpleNamespace(cache_hit=True),

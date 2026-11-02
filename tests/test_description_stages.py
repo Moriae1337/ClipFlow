@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from clipflow.contracts.media import CandidateSegment, SceneCard
-from clipflow.scenes.vlm import descriptions
+from clipflow.scenes import vlm as descriptions
 
 
 def observed(index):

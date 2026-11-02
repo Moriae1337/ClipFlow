@@ -6,7 +6,7 @@ from pathlib import Path
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock, read_evidence_image, save_evidence_image
-from clipflow.catalog.descriptions.jobs import prepare_additional_job
+from clipflow.catalog.description_jobs import prepare_additional_job
 from clipflow.catalog.reviews import export_description_review
 from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.scenes import (

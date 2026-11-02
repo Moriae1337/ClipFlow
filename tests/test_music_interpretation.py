@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from clipflow.music.interpretation import interpret_music, unknown_music_interpretation
 from clipflow.music.models import AudioInterpretationResponse
-from clipflow.music.interpretation.service import interpret_music, unknown_music_interpretation
 
 
 def audio_file(tmp_path, seconds=85):
@@ -133,7 +133,7 @@ def test_millisecond_response_rounding_is_clamped_without_accepting_real_overflo
 
 
 def test_prompt_and_preprocessing_changes_invalidate_brief_independent_cache(tmp_path, monkeypatch):
-    import clipflow.music.interpretation.service as music
+    import clipflow.music.interpretation as music
 
     requests = []
     audio = audio_file(tmp_path)
@@ -142,7 +142,7 @@ def test_prompt_and_preprocessing_changes_invalidate_brief_independent_cache(tmp
         requests.append(request)
         return description(request)
 
-    for creative_brief in ("quiet hold", "urgent action"):
+    for _creative_brief in ("quiet hold", "urgent action"):
         result = interpret_music(audio, 0, 15, model="gemini-test", dispatch=dispatch,
                                  cache_dir=tmp_path / "cache")
         assert result.status == "observed"
@@ -206,7 +206,8 @@ def test_cache_hit_does_not_report_new_provider_usage(tmp_path):
 @pytest.mark.parametrize("malformed", [False, True])
 def test_gemini_adapter_sends_one_audio_structured_request_with_retries_disabled(tmp_path, monkeypatch, malformed):
     import sys
-    from clipflow.music.interpretation.gemini import analyze_audio_request
+
+    from clipflow.music.interpretation import analyze_audio_request
 
     captures = {}
 
@@ -251,7 +252,8 @@ def test_gemini_adapter_sends_one_audio_structured_request_with_retries_disabled
 def test_real_sdk_can_convert_the_adapter_response_schema_without_network(monkeypatch):
     genai = pytest.importorskip("google.genai")
     from google.genai import _transformers
-    from clipflow.music.interpretation.gemini import analyze_audio_request
+
+    from clipflow.music.interpretation import analyze_audio_request
     from clipflow.music.models import AudioInterpretationRequest
 
     class Client:

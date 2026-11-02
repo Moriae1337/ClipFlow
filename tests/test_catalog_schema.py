@@ -9,7 +9,7 @@ import pytest
 
 
 def test_migration_runner_uses_the_canonical_schema_object():
-    from clipflow.catalog.storage.store import migrate
+    from clipflow.catalog.store import migrate
     from clipflow.infrastructure import migrations
 
     assert migrate is migrations.migrate
@@ -25,8 +25,7 @@ def test_schema_import_does_not_initialize_storage_or_search():
 import sys
 from clipflow.infrastructure.migrations import MIGRATIONS
 assert not any(name in sys.modules for name in (
-    'sqlite3', 'clipflow.catalog.storage.migrations', 'clipflow.catalog.storage.store',
-    'clipflow.catalog.retrieval.lexical', 'numpy', 'torch',
+    'sqlite3', 'clipflow.catalog.store', 'clipflow.catalog.search', 'numpy', 'torch',
 ))
 """,
         ],

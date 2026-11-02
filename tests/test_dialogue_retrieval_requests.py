@@ -10,7 +10,7 @@ from tests.test_dialogue_fts import database as database
 from tests.test_dialogue_moments import proposal
 
 from clipflow.dialogue.retrieval.context import get_context_window
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 
 
 def prepare(windows, brief="Find a complete thought."):

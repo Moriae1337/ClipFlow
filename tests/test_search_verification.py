@@ -31,7 +31,7 @@ def test_exact_pair_coverage_and_uncertainty():
 
 
 def test_verification_cache_reuses_response_and_preserves_invalid_raw(tmp_path):
-    from clipflow.application.catalog.retrieval.verification import verify_search_pool
+    from clipflow.application.editing.retrieval import verify_search_pool
     from clipflow.catalog.cache import save_evidence_image
     evidence = dict(save_evidence_image(tmp_path,b"jpeg"),sample_times=[.1],
                     source_range=[0,1],mime_type="image/jpeg")

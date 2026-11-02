@@ -4,7 +4,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from clipflow.application.catalog.cache import cached_catalog_request
+from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.catalog import SourceCatalog
 from clipflow.contracts.inference import StructuredModel
 from clipflow.dialogue.preparation.validation import validate_transcript
@@ -22,7 +22,7 @@ from clipflow.dialogue.retrieval.materialization import (
 from clipflow.dialogue.retrieval.planning import prepare_query_plan, validate_query_plan
 from clipflow.dialogue.retrieval.requests import prepare_retrieval_request, validate_retrieval_constraints
 from clipflow.dialogue.speakers import transcript_digest
-from clipflow.dialogue.storage.store import get_transcript, get_transcript_record
+from clipflow.dialogue.store import get_transcript, get_transcript_record
 
 
 def select_retrieved_dialogue(

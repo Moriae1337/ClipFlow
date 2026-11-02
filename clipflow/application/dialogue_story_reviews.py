@@ -4,8 +4,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from clipflow.application.catalog.cache import cached_catalog_request
-from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted
+from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.dialogue.models import DialogueSequenceSelection
 from clipflow.dialogue.reviews import export_story_audio, moment_review_html

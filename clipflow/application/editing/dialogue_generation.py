@@ -10,23 +10,28 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from clipflow.application.catalog.dialogue_timing import _catalog_stamp, build_dialogue_timing_review
-from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted, _digest
-from clipflow.application.catalog.planning.outline import outline_source
 from clipflow.application.dialogue_music_reviews import build_dialogue_music_review, load_music_review
 from clipflow.application.dialogue_reviews import build_dialogue_review
 from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+from clipflow.application.editing.dialogue_timing import _catalog_stamp, build_dialogue_timing_review
+from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
+from clipflow.application.editing.planning import outline_source
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.contracts.plan import DialogueOverlay, EditPlan
 from clipflow.contracts.speech import SpeechAnalysis
 from clipflow.dialogue import DialogueOption, isolate_selected_dialogue
 from clipflow.dialogue.preparation.validation import validate_transcript
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 from clipflow.infrastructure.cache import VideoAnalysisCache
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.music import analyze_music_with_activity
 from clipflow.rendering import render_preview
+
+
+def analyze_music_with_activity(*args, **kwargs):
+    from clipflow.music import analyze_music_with_activity as fn
+
+    return fn(*args, **kwargs)
 
 
 def generate_dialogue_edit(

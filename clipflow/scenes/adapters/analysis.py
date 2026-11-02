@@ -11,7 +11,6 @@ from typing import Optional
 
 import cv2
 import numpy as np
-from scenedetect import AdaptiveDetector, detect
 
 from clipflow.contracts.media import CandidateSegment, MediaAsset
 from clipflow.contracts.source_analysis import (
@@ -144,6 +143,8 @@ def detect_scene_changes(
     annotate_trace(
         detector="AdaptiveDetector", adaptive_threshold=threshold, window_width=2, min_content_val=15.0
     )
+
+    from scenedetect import AdaptiveDetector, detect
 
     scenes = detect(
         file_path,

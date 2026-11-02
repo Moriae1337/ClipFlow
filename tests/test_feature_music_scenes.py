@@ -28,7 +28,7 @@ from clipflow.scenes import SceneCard, SceneDescription, SceneDescriptionBatch
 from clipflow.scenes.refinement.edge_cleanup import SceneEdgeRefiner
 from clipflow.scenes.refinement.motion_window import MotionProfile, TemporalWindowSelector
 from clipflow.scenes.refinement.shot_bounds import calculate_color_similarity
-from clipflow.scenes.vlm.descriptions import SceneDescriber
+from clipflow.scenes.vlm import SceneDescriber
 assert SceneDescriptionBatch.model_json_schema()['additionalProperties'] is False
 '''
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -72,7 +72,7 @@ def test_grid_retains_absolute_music_axis_and_final_reserve():
 
 def test_description_workflow_uses_fake_provider_and_warm_cache():
     from clipflow.contracts.media import CandidateSegment
-    from clipflow.scenes.vlm.descriptions import SceneDescriber
+    from clipflow.scenes.vlm import SceneDescriber
     from clipflow.scenes.models import SceneCard
     class Cache:
         entries = {}

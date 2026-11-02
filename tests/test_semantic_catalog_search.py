@@ -22,7 +22,7 @@ class Encoder:
 
 
 def search(library, query, encoder, **kwargs):
-    from clipflow.catalog.retrieval.semantic import semantic_search
+    from clipflow.catalog.search import semantic_search
     return semantic_search(library[0].connection,library[1]["analysis_id"],query,encoder,**kwargs)
 
 
@@ -76,7 +76,7 @@ def test_semantic_uses_latest_recipe_and_raw_duration_scope(library):
 
 
 def test_hybrid_keeps_deduplicated_provenance(library):
-    from clipflow.catalog.retrieval.semantic import hybrid_search
+    from clipflow.catalog.search import hybrid_search
     hits = hybrid_search(library[0].connection,library[1]["analysis_id"],"goggles",Encoder())
     assert len(hits) == 1 and hits[0]["retrieval"] == "hybrid"
     assert hits[0]["lexical_rank"] is not None and hits[0]["semantic_similarity"] == 1

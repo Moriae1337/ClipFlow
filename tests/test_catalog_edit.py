@@ -43,10 +43,10 @@ class Provider:
 
 @pytest.fixture
 def setup(library, monkeypatch, tmp_path):
-    from clipflow.application.catalog import edit as module
-    from clipflow.application.catalog import preflight
-    from clipflow.application.catalog.planning import assembly as assemble_outline
-    from clipflow.application.catalog.timing import service as time_sequence
+    from clipflow.application.editing import edit as module
+    from clipflow.application.editing import preflight
+    from clipflow.application.editing import planning as assemble_outline
+    from clipflow.application.editing import timing as time_sequence
     inspect = lambda ids,shots,**k: {str(i):[(s.source_start,s.source_end)] for i,s in enumerate(shots)}
     for owner in (preflight, assemble_outline, time_sequence):
         monkeypatch.setattr(owner,'inspect_visual_sources',inspect)
@@ -216,7 +216,7 @@ def test_exact_request_caches_can_build_a_new_job_with_zero_dispatches(setup):
 
 
 def test_successful_raw_response_reaches_cache_before_post_dispatch_ledger_writes(setup,monkeypatch):
-    from clipflow.application.catalog import job
+    from clipflow.application.editing import job
     module,options,_=setup
     provider=Provider()
     original=job.write_json_atomic
@@ -235,7 +235,7 @@ def test_successful_raw_response_reaches_cache_before_post_dispatch_ledger_write
 
 
 def test_cli_routes_existing_catalog_and_explicit_budget(monkeypatch,tmp_path,capsys):
-    from clipflow.application.catalog import edit as module
+    from clipflow.application.editing import edit as module
     from clipflow.interfaces import cli
     seen=[]
     monkeypatch.setattr(command_providers, 'create_director_provider',lambda *a,**k:Provider())

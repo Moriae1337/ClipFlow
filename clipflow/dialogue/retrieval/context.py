@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from clipflow.dialogue.storage.store import get_segments
+from clipflow.dialogue.store import get_segments
 
 
 def get_context_window(

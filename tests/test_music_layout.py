@@ -2,39 +2,38 @@
 
 import importlib
 import json
-from pathlib import Path
 import subprocess
 import sys
-
-import pytest
+from pathlib import Path
 
 
 def test_music_models_and_operations_have_canonical_owners():
     models = importlib.import_module('clipflow.music.models')
-    audio = importlib.import_module('clipflow.music.analysis.audio')
-    structure = importlib.import_module('clipflow.music.analysis.structure')
-    service = importlib.import_module('clipflow.music.interpretation.service')
-    gemini = importlib.import_module('clipflow.music.interpretation.gemini')
+    analysis = importlib.import_module('clipflow.music.analysis')
+    interpretation = importlib.import_module('clipflow.music.interpretation')
     for name in ('PreparedMusic', 'MusicActivity', 'ActivitySample', 'PacingSpan',
                  'MusicDescription', 'MusicInterpretation', 'AudioInterpretationRequest',
                  'AudioInterpretationResponse', 'CutGrid'):
         assert getattr(models, name).__module__ == 'clipflow.music.models'
-    assert audio.analyze_music_with_activity.__module__ == audio.__name__
-    assert audio.refine_attack_times.__module__ == audio.__name__
-    assert structure.select_edit_window.__module__ == structure.__name__
-    assert service.interpret_music.__module__ == service.__name__
-    assert gemini.analyze_audio_request.__module__ == gemini.__name__
-    request = service.AudioInterpretationRequest('test', b'audio', 0, 1)
-    assert request.system_prompt == service.SYSTEM_PROMPT
+    assert analysis.analyze_music_with_activity.__module__ == analysis.__name__
+    assert analysis.refine_attack_times.__module__ == analysis.__name__
+    assert analysis.select_edit_window.__module__ == analysis.__name__
+    assert interpretation.interpret_music.__module__ == interpretation.__name__
+    assert interpretation.analyze_audio_request.__module__ == interpretation.__name__
+    request = interpretation.AudioInterpretationRequest('test', b'audio', 0, 1)
+    assert request.system_prompt == interpretation.SYSTEM_PROMPT
     assert request.response_schema is models.MusicDescription
+    root = Path(__file__).parents[1] / 'clipflow/music'
+    for old_pkg in ('analysis', 'interpretation'):
+        assert not (root / old_pkg).is_dir()
 
 
 def test_music_prompt_and_constant_definitions_have_one_owner():
     import ast
-    from clipflow.music import constants, prompts
-    from clipflow.music.interpretation import service
-    assert service.SYSTEM_PROMPT == prompts.SYSTEM_PROMPT
-    assert service.PROMPT_VERSION == constants.PROMPT_VERSION
+
+    from clipflow.music import constants, interpretation, prompts
+    assert interpretation.SYSTEM_PROMPT == prompts.SYSTEM_PROMPT
+    assert interpretation.PROMPT_VERSION == constants.PROMPT_VERSION
     root = Path(__file__).parents[1] / 'clipflow' / 'music'
     for path in root.rglob('*.py'):
         if path.name in ('constants.py', 'prompts.py', '__init__.py'):
@@ -46,14 +45,13 @@ def test_music_prompt_and_constant_definitions_have_one_owner():
 
 
 def test_relocated_music_schemas_and_model_intentions_are_unchanged():
-    from clipflow.music import models
+    from clipflow.music import interpretation, models
     from clipflow.planning.models import MusicPacingPlan
     from clipflow.planning.prompts import PACING_PROMPT
-    from clipflow.music.interpretation import service
     expected = json.loads((Path(__file__).parent / 'fixtures' / 'music_refactor_contract.json')
                           .read_text(encoding='utf-8'))
-    actual = dict(prompt=service.SYSTEM_PROMPT, prompt_version=service.PROMPT_VERSION,
-                  preprocessing=service.PREPROCESSING,
+    actual = dict(prompt=interpretation.SYSTEM_PROMPT, prompt_version=interpretation.PROMPT_VERSION,
+                  preprocessing=interpretation.PREPROCESSING,
                   schemas={name: getattr(models, name).model_json_schema() for name in expected['schemas']},
                   pacing_prompt=PACING_PROMPT, pacing_schema=MusicPacingPlan.model_json_schema())
     assert actual == expected
