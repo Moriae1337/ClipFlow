@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 from clipflow.infrastructure.migrations import MIGRATIONS, migrate
 
 

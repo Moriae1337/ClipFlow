@@ -3,8 +3,14 @@
 from importlib import import_module
 
 _EXPORTS = {
-    "SourceCatalog": "clipflow.catalog.storage.store",
+    "SourceCatalog": "clipflow.catalog.store",
     "fingerprint_source": "clipflow.catalog.cache",
+    "LocalTextEncoder": "clipflow.catalog.encoder",
+    "search_descriptions": "clipflow.catalog.search",
+    "semantic_search": "clipflow.catalog.search",
+    "hybrid_search": "clipflow.catalog.search",
+    "prepare_additional_job": "clipflow.catalog.description_jobs",
+    "export_description_review": "clipflow.catalog.reviews",
 }
 __all__ = list(_EXPORTS)
 

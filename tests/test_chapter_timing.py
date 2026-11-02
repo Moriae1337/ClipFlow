@@ -30,13 +30,13 @@ class Selector:
 
 
 def assembled(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     assemble_outline(candidates,library[1],output_path=library[2],provider=Selector(),max_model_dispatches=1)
     return library[2]
 
 
 def test_selected_assembly_flows_into_standard_edit_plan(library,candidates,tmp_path,monkeypatch):
-    from clipflow.application.catalog.timing import service as module
+    from clipflow.application.editing import timing as module
     sequence=assembled(library,candidates)
     audio=tmp_path/"song.mp3"
     audio.write_bytes(b"audio")
@@ -57,7 +57,7 @@ def test_selected_assembly_flows_into_standard_edit_plan(library,candidates,tmp_
 
 
 def test_missing_ending_or_invalid_budget_fails_before_any_pacing_request(library,candidates,tmp_path):
-    from clipflow.application.catalog.timing.service import time_sequence
+    from clipflow.application.editing.timing import time_sequence
     sequence=assembled(library,candidates)
     original=json.loads(sequence.read_text())
     changed=dict(original,chapter_durations=[1,1,1])

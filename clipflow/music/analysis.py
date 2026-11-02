@@ -1,35 +1,93 @@
-"""Analyze track energy, beats, and candidate edit windows."""
+"""Analyze track energy, beats, candidate edit windows, and structural sections."""
 
-from typing import Iterable, List, Optional, cast
+from __future__ import annotations
 
-import librosa
+from typing import Any, Iterable, List, Optional, Tuple, cast
+
 import numpy as np
 from numpy.typing import ArrayLike
 
 from clipflow.contracts.music import BeatPoint, MusicAnalysis, MusicSection
-from clipflow.music.analysis.structure import (
-    _bass_envelope as _sections_bass_envelope,
-)
-from clipflow.music.analysis.structure import (
-    extract_track_macro_sections as _extract_track_macro_sections,
-)
-from clipflow.music.analysis.structure import select_edit_window
 from clipflow.music.constants import (
     ANALYSIS_HOP_LENGTH,
     BASS_ACCENT_WEIGHT,
+    BASS_MAX_HZ,
+    BASS_MEL_BANDS,
+    BASS_MIN_HZ,
     DEFAULT_SAMPLE_RATE,
     DEFAULT_WINDOW_SECONDS,
     DOWNBEAT_ACCENT_THRESHOLD,
     FALLBACK_BPM,
+    MACRO_SECTION_SECONDS,
+    MACRO_TAIL_TOLERANCE,
+    MAX_MACRO_SECTIONS,
+    MIN_MACRO_AUDIO_SECONDS,
+    MIN_MACRO_DURATION,
     ONSET_ACCENT_WEIGHT,
 )
 from clipflow.music.models import ActivitySample, MusicActivity, PreparedMusic
 from clipflow.tracing import traced
 
+try:
+    import librosa
+except Exception:
+    librosa = None
 
-def _bass_envelope(y: np.ndarray, sr: int) -> np.ndarray:
+
+def select_edit_window(
+    onset_env: np.ndarray,
+    duration: float,
+    target_window: float,
+    sr: int,
+    hop_length: int = ANALYSIS_HOP_LENGTH,
+) -> Tuple[float, float]:
+    """Choose a measured energy window without assuming a narrative arc."""
+    if duration <= target_window:
+        return 0.0, duration
+
+    frames_per_sec = float(sr) / float(hop_length)
+    window_frames = int(target_window * frames_per_sec)
+
+    if window_frames >= len(onset_env):
+        return 0.0, duration
+
+    kernel = np.ones(window_frames) / float(window_frames)
+    smoothed_energy = np.convolve(onset_env, kernel, mode="valid")
+
+    best_frame_idx = int(np.argmax(smoothed_energy))
+
+    best_start = float(best_frame_idx / frames_per_sec)
+    best_end = min(duration, best_start + target_window)
+
+    if best_end - best_start < target_window and best_start > 0:
+        best_start = max(0.0, best_end - target_window)
+
+    return float(best_start), float(best_end)
+
+
+def _bass_envelope(y: np.ndarray, sr: int, *, librosa_module: Any = None) -> np.ndarray:
     """Measure low-frequency energy for both beats and macro sections."""
-    return _sections_bass_envelope(y, sr, librosa_module=librosa)
+    lib = librosa_module if librosa_module is not None else librosa
+    if lib is None:
+        import librosa as lib
+    spectrum = lib.feature.melspectrogram(
+        y=y, sr=sr, fmin=BASS_MIN_HZ, fmax=BASS_MAX_HZ, n_mels=BASS_MEL_BANDS
+    )
+    return np.mean(spectrum, axis=0)
+
+
+def _macro_sections(bound_times: List[float], norm_e: List[float]) -> List[MusicSection]:
+    """Assign structural labels to normalized segment energies."""
+    return [
+        MusicSection(
+            start=round(float(a), 2),
+            end=round(float(b), 2),
+            label="acoustic_section",
+            energy_level="unknown",
+            mean_energy=float(energy),
+        )
+        for a, b, energy in zip(bound_times, bound_times[1:], norm_e)
+    ]
 
 
 def extract_track_macro_sections(
@@ -38,6 +96,8 @@ def extract_track_macro_sections(
     duration: float,
     rms: Optional[np.ndarray] = None,
     bass_env: Optional[np.ndarray] = None,
+    *,
+    librosa_module: Any = None,
 ) -> List[MusicSection]:
     """Extract structural sections across the full track.
 
@@ -45,16 +105,78 @@ def extract_track_macro_sections(
     :param rms: Optional frame energy aligned with ``bass_env`` on the analysis hop.
     :returns: Neutral measured sections; missing structure remains empty.
     """
-    return _extract_track_macro_sections(y, sr, duration, rms=rms, bass_env=bass_env, librosa_module=librosa)
+    if duration < MIN_MACRO_DURATION or len(y) < sr * MIN_MACRO_AUDIO_SECONDS:
+        return []
+
+    try:
+        lib = librosa_module if librosa_module is not None else librosa
+        if lib is None:
+            import librosa as lib
+
+        if rms is None:
+            rms = lib.feature.rms(y=y)[0]
+        if bass_env is None:
+            bass_env = _bass_envelope(y, sr, librosa_module=lib)
+
+        chroma = lib.feature.chroma_stft(y=y, sr=sr)
+        mfcc = lib.feature.mfcc(y=y, sr=sr, n_mfcc=12)
+        n_frames = chroma.shape[1]
+        rms_res = rms[:n_frames] if len(rms) >= n_frames else np.pad(rms, (0, n_frames - len(rms)))
+        features = np.vstack([chroma, mfcc, rms_res])
+
+        k = max(2, min(MAX_MACRO_SECTIONS, int(duration / MACRO_SECTION_SECONDS)))
+        if features.shape[1] <= k:
+            raise ValueError("Too few frames for clustering")
+
+        bound_frames = lib.segment.agglomerative(features, k=k)
+        bound_times = list(lib.frames_to_time(bound_frames, sr=sr))
+        bound_times[0] = 0.0
+        if bound_times[-1] < duration - MACRO_TAIL_TOLERANCE:
+            bound_times.append(duration)
+        else:
+            bound_times[-1] = duration
+
+        times = lib.times_like(rms, sr=sr)
+        max_rms = float(np.max(rms)) if np.max(rms) > 0 else 1.0
+        norm_rms = rms / max_rms
+        max_bass = float(np.max(bass_env)) if np.max(bass_env) > 0 else 1.0
+        norm_bass = bass_env / max_bass
+
+        raw_energies = []
+        for i in range(len(bound_times) - 1):
+            t0, t1 = bound_times[i], bound_times[i + 1]
+            mask = (times >= t0) & (times < t1)
+            seg_rms = float(np.mean(norm_rms[mask])) if np.any(mask) else 0.0
+            seg_bass = float(np.mean(norm_bass[mask])) if np.any(mask) else 0.0
+            seg_energy = 0.5 * seg_rms + 0.5 * seg_bass
+            raw_energies.append(seg_energy)
+
+        min_e = min(raw_energies) if raw_energies else 0.0
+        max_e = max(raw_energies) if raw_energies else 1.0
+        range_e = max_e - min_e if max_e > min_e else 1.0
+        norm_e = [(e - min_e) / range_e for e in raw_energies]
+
+        return _macro_sections(bound_times, norm_e)
+    except Exception:
+        return []
 
 
 def _beat_points(
-    beat_times: np.ndarray, onset_env_norm: np.ndarray, bass_norm: np.ndarray, sr: int
+    beat_times: np.ndarray,
+    onset_env_norm: np.ndarray,
+    bass_norm: np.ndarray,
+    sr: int,
+    *,
+    librosa_module: Any = None,
 ) -> List[BeatPoint]:
     """Build beat strengths and 4/4 accents from aligned feature envelopes."""
+    lib = librosa_module if librosa_module is not None else librosa
+    if lib is None:
+        import librosa as lib
+
     beats: List[BeatPoint] = []
     for idx, b_time in enumerate(beat_times):
-        frame_idx = int(librosa.time_to_frames(b_time, sr=sr))
+        frame_idx = int(lib.time_to_frames(b_time, sr=sr))
         frame_idx = min(max(0, frame_idx), len(onset_env_norm) - 1)
         strength = float(onset_env_norm[frame_idx]) if frame_idx >= 0 else 0.5
 
@@ -83,38 +205,42 @@ def analyze_music_with_activity(
     sr: int = DEFAULT_SAMPLE_RATE,
 ) -> PreparedMusic:
     """Measure beats, attacks and raw acoustic evidence on the original music clock."""
-    y, loaded_sr = librosa.load(file_path, sr=sr)
+    lib = librosa
+    if lib is None:
+        import librosa as lib
+
+    y, loaded_sr = lib.load(file_path, sr=sr)
     # Librosa widens this return type even when an integer resampling rate was supplied.
     loaded_sr = cast(int, loaded_sr)
-    duration = float(librosa.get_duration(y=y, sr=loaded_sr))
+    duration = float(lib.get_duration(y=y, sr=loaded_sr))
 
-    tempo, beat_frames = librosa.beat.beat_track(y=y, sr=loaded_sr)
+    tempo, beat_frames = lib.beat.beat_track(y=y, sr=loaded_sr)
     bpm = float(np.atleast_1d(tempo)[0])
 
     if bpm <= 0:
         bpm = FALLBACK_BPM
 
-    beat_times = librosa.frames_to_time(beat_frames, sr=loaded_sr)
-    onset_env = librosa.onset.onset_strength(y=y, sr=loaded_sr)
+    beat_times = lib.frames_to_time(beat_frames, sr=loaded_sr)
+    onset_env = lib.onset.onset_strength(y=y, sr=loaded_sr)
     gap = float(np.max(np.diff(np.r_[0.0, beat_times, duration])))
     if gap > 3 * 60 / bpm:
         # The tracker's internal median-band onset can lose clipped/dense audio.
         # Retry with measured mean-band evidence, never a synthetic BPM grid.
-        alt_tempo, alt_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=loaded_sr)
-        alt_times = librosa.frames_to_time(alt_frames, sr=loaded_sr)
+        alt_tempo, alt_frames = lib.beat.beat_track(onset_envelope=onset_env, sr=loaded_sr)
+        alt_times = lib.frames_to_time(alt_frames, sr=loaded_sr)
         alt_bpm = float(np.atleast_1d(alt_tempo)[0])
         alt_gap = float(np.max(np.diff(np.r_[0.0, alt_times, duration])))
         if len(alt_times) > len(beat_times) and alt_gap < gap and np.isfinite(alt_bpm) and alt_bpm > 0:
             bpm, beat_frames, beat_times = alt_bpm, alt_frames, alt_times
 
-    rms = librosa.feature.rms(y=y)[0]
+    rms = lib.feature.rms(y=y)[0]
 
     max_env = float(np.max(onset_env)) if len(onset_env) > 0 else 1.0
     onset_env_norm = onset_env / max_env if max_env > 0 else onset_env
 
     bass_available = True
     try:
-        bass_env = _bass_envelope(y, loaded_sr)
+        bass_env = _bass_envelope(y, loaded_sr, librosa_module=lib)
         max_bass = float(np.max(bass_env)) if len(bass_env) > 0 else 1.0
         bass_norm = bass_env / max_bass if max_bass > 0 else bass_env
     except Exception:
@@ -122,12 +248,12 @@ def analyze_music_with_activity(
         bass_norm = onset_env_norm
         bass_env = onset_env
 
-    beats = _beat_points(beat_times, onset_env_norm, bass_norm, loaded_sr)
+    beats = _beat_points(beat_times, onset_env_norm, bass_norm, loaded_sr, librosa_module=lib)
 
-    onset_frames = librosa.onset.onset_detect(onset_envelope=onset_env, sr=loaded_sr, units="frames")
+    onset_frames = lib.onset.onset_detect(onset_envelope=onset_env, sr=loaded_sr, units="frames")
     onsets = [
         BeatPoint(
-            time=float(librosa.frames_to_time(frame, sr=loaded_sr)),
+            time=float(lib.frames_to_time(frame, sr=loaded_sr)),
             strength=float(min(1.0, max(0.0, onset_env_norm[min(int(frame), len(onset_env_norm) - 1)]))),
             accent_score=float(min(1.0, max(0.0, onset_env_norm[min(int(frame), len(onset_env_norm) - 1)]))),
         )
@@ -142,7 +268,7 @@ def analyze_music_with_activity(
 
     # Extract macro structural sections for the whole track
     track_sections = extract_track_macro_sections(
-        y=y, sr=loaded_sr, duration=duration, rms=rms, bass_env=bass_env
+        y=y, sr=loaded_sr, duration=duration, rms=rms, bass_env=bass_env, librosa_module=lib
     )
     best_start, best_end = select_edit_window(onset_env_norm, duration, target_window, loaded_sr)
     music = MusicAnalysis(

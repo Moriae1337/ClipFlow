@@ -18,7 +18,11 @@ def parser_contract(parser):
             name: getattr(action, name)
             for name in ("dest", "option_strings", "required", "nargs", "help", "const")
         }
-        item["default"] = str(action.default) if isinstance(action.default, Path) else action.default
+        item["default"] = (
+            str(action.default).replace("\\", "/")
+            if isinstance(action.default, Path)
+            else (action.default.replace("\\", "/") if isinstance(action.default, str) else action.default)
+        )
         item["type"] = action.type.__module__ + "." + action.type.__qualname__ if action.type else None
         item["choices"] = (
             {name: parser_contract(child) for name, child in action.choices.items()}
@@ -39,7 +43,9 @@ def test_original_cli_parser_and_entry_signature_are_unchanged():
     from clipflow.interfaces.parser import build_parser
 
     expected = json.loads(
-        (Path(__file__).parent / "fixtures" / "cli_refactor_contract.json").read_text(encoding="utf-8")
+        (Path(__file__).parent / "fixtures" / "cli_refactor_contract.json")
+        .read_text(encoding="utf-8")
+        .replace("\\\\", "/")
     )
     actual = parser_contract(build_parser())
     # New feature commands are additive; retain the frozen contract of existing commands.

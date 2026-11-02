@@ -29,16 +29,17 @@ _EXPORTS = {
     "inspect_visual_sources": "clipflow.scenes.refinement.inspection",
     "resolve_scene_workers": "clipflow.scenes.refinement.inspection",
     "validate_scene_workers": "clipflow.scenes.refinement.inspection",
-    "SceneDescriber": "clipflow.scenes.vlm.descriptions",
-    "prepare_description_batch": "clipflow.scenes.vlm.descriptions",
-    "parse_description_batch": "clipflow.scenes.vlm.descriptions",
-    "source_description_recipe": "clipflow.scenes.vlm.descriptions",
-    "prepare_search_verification": "clipflow.scenes.vlm.verification",
-    "parse_search_verification": "clipflow.scenes.vlm.verification",
+    "SceneDescriber": "clipflow.scenes.vlm",
+    "prepare_description_batch": "clipflow.scenes.vlm",
+    "parse_description_batch": "clipflow.scenes.vlm",
+    "source_description_recipe": "clipflow.scenes.vlm",
+    "prepare_search_verification": "clipflow.scenes.vlm",
+    "parse_search_verification": "clipflow.scenes.vlm",
     "compute_segment_color_features": "clipflow.scenes.adapters.features",
     "calculate_color_similarity": "clipflow.scenes.refinement.shot_bounds",
     "export_selected_clip_review": "clipflow.scenes.reviews",
     "export_scene_description_review": "clipflow.scenes.reviews",
+    "vlm": "clipflow.scenes.vlm",
 }
 _EXPORTS.update(
     {

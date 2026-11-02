@@ -6,7 +6,7 @@ from contextlib import closing
 import pytest
 
 from clipflow.catalog import SourceCatalog
-from clipflow.catalog.retrieval.semantic import cached_embeddings
+from clipflow.catalog.search import cached_embeddings
 
 
 class Encoder:

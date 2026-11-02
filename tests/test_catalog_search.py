@@ -41,7 +41,7 @@ def library(tmp_path):
 
 
 def search(library, query, **kwargs):
-    from clipflow.catalog.retrieval.lexical import search_descriptions
+    from clipflow.catalog.search import search_descriptions
     return search_descriptions(library[0].connection, library[1]["analysis_id"], query, **kwargs)
 
 
@@ -95,7 +95,7 @@ def test_pending_failed_and_other_analyses_do_not_leak(library):
 
 
 def test_index_and_description_publish_atomically(library, monkeypatch):
-    import clipflow.catalog.storage.store as store
+    import clipflow.catalog.store as store
     catalog, snapshot = library[:2]
     row = catalog.prepare_description(snapshot["shots"][2]["shot_id"], {"model":"one"}, {})
 
@@ -133,7 +133,7 @@ def test_populated_v2_migration_backfills_and_preserves_evidence(tmp_path):
         c.execute("INSERT INTO description_recipes VALUES('r','{}')")
         c.execute("INSERT INTO shot_descriptions(shot_id,recipe_id,evidence_id,evidence_json,status,description_json) VALUES('shot','r','e','{}','ready',?)",(json.dumps(caption()),))
     with SourceCatalog(database) as catalog:
-        from clipflow.catalog.retrieval.lexical import search_descriptions
+        from clipflow.catalog.search import search_descriptions
         assert catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 6
         assert search_descriptions(catalog.connection,"a","goggles")[0]["description_key"] == ["shot","r","e"]
         assert catalog.connection.execute("SELECT motion_json FROM shots").fetchone()[0] == '{"saved":true}'

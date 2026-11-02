@@ -14,7 +14,7 @@ def test_dialogue_has_canonical_subdomain_owners_and_no_compatibility_shim():
     planning = importlib.import_module("clipflow.dialogue.story.sequences")
     validation = importlib.import_module("clipflow.dialogue.story.validation")
     timing = importlib.import_module("clipflow.dialogue.story.timing")
-    voice = importlib.import_module("clipflow.dialogue.voice.service")
+    voice = importlib.import_module("clipflow.dialogue.voice")
     for name in (
         "DialogueOption",
         "IsolatedDialogue",
@@ -30,6 +30,9 @@ def test_dialogue_has_canonical_subdomain_owners_and_no_compatibility_shim():
     assert timing.DialoguePlacementPolicy.__module__ == timing.__name__
     assert voice.isolate_selected_dialogue.__module__ == voice.__name__
     assert not (Path(__file__).parents[1] / "clipflow/dialogue/compatibility.py").exists()
+    root = Path(__file__).parents[1] / "clipflow/dialogue"
+    assert not (root / "storage").is_dir()
+    assert not (root / "voice").is_dir()
 
 
 def test_dialogue_schemas_prompts_and_recognition_cache_settings_are_frozen():

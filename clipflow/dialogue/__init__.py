@@ -14,7 +14,9 @@ _EXPORTS = {
     "IsolatedDialogue": "clipflow.dialogue.models",
     "SourceTranscripts": "clipflow.dialogue.models",
     "dialogue_options_for_llm": "clipflow.dialogue.preparation.phrases",
-    "isolate_selected_dialogue": "clipflow.dialogue.voice.service",
+    "isolate_selected_dialogue": "clipflow.dialogue.voice",
+    "save_transcript": "clipflow.dialogue.store",
+    "get_transcript": "clipflow.dialogue.store",
     "prepare_dialogue_options": "clipflow.dialogue.preparation.service",
 }
 __all__ = list(_EXPORTS)

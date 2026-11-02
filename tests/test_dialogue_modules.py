@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.dialogue.models import DialogueOption, IsolatedDialogue
 from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
+from clipflow.dialogue.models import DialogueOption, IsolatedDialogue
 
 
 def test_canonical_preparation_and_serialization_keep_cues_and_private_paths(tmp_path):
-    from clipflow.dialogue.preparation.service import prepare_dialogue_options
     from clipflow.dialogue.preparation.phrases import dialogue_options_for_llm
+    from clipflow.dialogue.preparation.service import prepare_dialogue_options
 
     class Transcriber:
         def transcribe(self, path):
@@ -47,7 +47,7 @@ assert not any(name in sys.modules for name in (
 
 
 def test_selected_isolation_is_replaceable_and_keeps_option_order(tmp_path):
-    from clipflow.dialogue.voice.service import isolate_selected_dialogue
+    from clipflow.dialogue.voice import isolate_selected_dialogue
 
     options = [DialogueOption(name, "asset", "Hello.", 1, 2, "source.mp4", 10, .9)
                for name in ("first", "second", "third")]
@@ -154,7 +154,7 @@ def test_default_command_runner_controls_transcription(monkeypatch):
 
 
 def test_canonical_isolation_does_not_touch_separator_when_selection_is_empty(tmp_path):
-    from clipflow.dialogue.voice.service import isolate_selected_dialogue
+    from clipflow.dialogue.voice import isolate_selected_dialogue
     from clipflow.tracing import trace_run
 
     class Separator:

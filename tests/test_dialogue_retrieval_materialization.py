@@ -13,7 +13,7 @@ from tests.test_dialogue_retrieval_validation import prepared_request as prepare
 from clipflow.contracts.speech import WordTimestamp
 from clipflow.dialogue.retrieval.context import get_context_window
 from clipflow.dialogue.retrieval.requests import prepare_retrieval_request
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 
 
 @pytest.fixture

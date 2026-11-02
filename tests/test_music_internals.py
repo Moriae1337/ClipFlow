@@ -1,9 +1,12 @@
 """Measured music values and clocks with a deterministic local backend."""
 
 from types import SimpleNamespace
+
 import numpy as np
 import pytest
-from clipflow.music.analysis import audio as analysis, structure
+
+from clipflow.music import analysis
+
 
 @pytest.fixture
 def signal_operations(monkeypatch):
@@ -99,4 +102,4 @@ def test_current_analysis_decodes_once_without_fabricated_profile(signal_operati
     ([1, 2], 6, 3, (0., 6.)),
 ])
 def test_measured_window_retains_ties_and_source_bounds(values, duration, window, expected):
-    assert structure.select_edit_window(np.array(values), duration, window, sr=1, hop_length=1) == expected
+    assert analysis.select_edit_window(np.array(values), duration, window, sr=1, hop_length=1) == expected

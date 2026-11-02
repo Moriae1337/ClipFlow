@@ -1,7 +1,9 @@
 """Raw acoustic measurements have explicit reliability boundaries."""
 import numpy as np
 import pytest
-from clipflow.music.analysis.audio import prepare_music_activity
+
+from clipflow.music.analysis import prepare_music_activity
+
 
 def test_activity_aggregates_original_clock_and_counts_without_mutation():
     rms = np.array([.1, .1, 1, 1, .01, .01])

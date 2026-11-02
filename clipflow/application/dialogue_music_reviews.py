@@ -4,9 +4,9 @@ import json
 import shutil
 from pathlib import Path
 
-from clipflow.application.catalog.cache import cached_catalog_request
-from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.dialogue_story_reviews import load_story_review
+from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.contracts.inference import ModelRequest
 from clipflow.dialogue.models import DialogueMusicFit, VocalDeliveryObservation
@@ -14,8 +14,7 @@ from clipflow.dialogue.music_reviews import mix_story_audition, music_fit_review
 from clipflow.dialogue.reviews import export_moment_audio
 from clipflow.dialogue.story.music_fit import prepare_music_fit_request, validate_music_fit
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.music import interpret_music
-from clipflow.music.interpretation.service import unknown_music_interpretation
+from clipflow.music import interpret_music, unknown_music_interpretation
 
 DELIVERY_PROMPT = """Listen to the attached original-mix WAV and describe the vocal delivery and intelligibility.
 The metadata binds these actual bytes to the cue and original source interval. Do not infer delivery

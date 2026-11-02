@@ -4,7 +4,7 @@ import pytest
 from tests.test_dialogue_fts import database as database
 
 from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 
 
 @pytest.fixture

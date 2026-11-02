@@ -11,29 +11,18 @@ import pytest
 
 def test_catalog_stage_operations_have_cohesive_owners():
     owners = {
-        "planning.outline": "outline_source",
-        "planning.assembly": "assemble_outline",
-        "retrieval.service": "retrieve_outline",
-        "retrieval.evidence": "prepare_retrieval_batch",
-        "retrieval.verification": "verify_search_pool",
-        "timing.service": "time_sequence",
-        "timing.pacing": "cached_sequence_pacing",
+        "planning": ["outline_source", "assemble_outline"],
+        "retrieval": ["retrieve_outline", "prepare_retrieval_batch", "verify_search_pool"],
+        "timing": ["time_sequence", "cached_sequence_pacing"],
     }
-    for owner, operation in owners.items():
-        module = importlib.import_module("clipflow.application.catalog." + owner)
-        assert getattr(module, operation).__module__ == module.__name__
-    root = Path(__file__).parents[1] / "clipflow/application/catalog"
-    for old in (
-        "assembly",
-        "outline",
-        "sequence",
-        "retrieved",
-        "retrieval",
-        "verification",
-        "timing",
-        "pacing",
-    ):
-        assert not (root / (old + ".py")).exists()
+    for owner, operations in owners.items():
+        module = importlib.import_module("clipflow.application.editing." + owner)
+        for operation in operations:
+            assert getattr(module, operation).__module__ == module.__name__
+    root = Path(__file__).parents[1] / "clipflow/application/editing"
+    for old_pkg in ("planning", "retrieval", "timing"):
+        assert not (root / old_pkg).is_dir()
+    assert not (Path(__file__).parents[1] / "clipflow/application/catalog").is_dir()
 
 
 def test_normal_retrieval_does_not_import_preview_workflows():
@@ -43,9 +32,8 @@ def test_normal_retrieval_does_not_import_preview_workflows():
             "-c",
             """
 import sys
-from clipflow.application.catalog.retrieval.service import retrieve_outline
-assert 'clipflow.application.catalog.retrieval.preview' not in sys.modules
-assert 'clipflow.application.catalog.planning.preview' not in sys.modules
+from clipflow.application.editing.retrieval import retrieve_outline
+assert 'clipflow.rendering' not in sys.modules
 """,
         ],
         text=True,
@@ -55,7 +43,7 @@ assert 'clipflow.application.catalog.planning.preview' not in sys.modules
 
 
 def test_confirmed_assembly_candidates_keep_order_without_mutating_reports():
-    from clipflow.application.catalog.validation import confirmed_assembly_candidates
+    from clipflow.application.editing.validation import confirmed_assembly_candidates
 
     parts = [dict(part_index=0, purpose="Open"), dict(part_index=1, purpose="Close")]
     retrieved = dict(
@@ -79,8 +67,8 @@ def test_confirmed_assembly_candidates_keep_order_without_mutating_reports():
 
 
 def test_assembly_selection_validates_positions_and_declines_without_filler():
-    from clipflow.application.catalog.models import AssemblyDecision
-    from clipflow.application.catalog.validation import validate_assembly_selection
+    from clipflow.application.editing.models import AssemblyDecision
+    from clipflow.application.editing.validation import validate_assembly_selection
 
     declined = AssemblyDecision(
         status="insufficient_context", proposal_index=None, summary="No supported ending", reasons=[]
@@ -92,7 +80,7 @@ def test_assembly_selection_validates_positions_and_declines_without_filler():
 
 
 def test_timed_assembly_validation_preserves_canonical_parts_and_failure_priority():
-    from clipflow.application.catalog.validation import timed_assembly_options
+    from clipflow.application.editing.validation import timed_assembly_options
 
     report = dict(
         summary="Portrait",

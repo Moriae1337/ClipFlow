@@ -5,7 +5,7 @@ import pytest
 
 
 def test_delayed_detections_snap_to_measured_attack_not_a_fixed_offset():
-    from clipflow.music.analysis.audio import refine_attack_times
+    from clipflow.music.analysis import refine_attack_times
 
     sr = 22050
     y = np.zeros(sr * 2)
@@ -19,7 +19,7 @@ def test_delayed_detections_snap_to_measured_attack_not_a_fixed_offset():
 
 
 def test_silence_and_steady_audio_do_not_invent_earlier_attacks():
-    from clipflow.music.analysis.audio import refine_attack_times
+    from clipflow.music.analysis import refine_attack_times
 
     assert refine_attack_times(np.zeros(2000), 1000, [.5, 1]) == [.5, 1]
     assert refine_attack_times(np.ones(2000), 1000, [.5, 1]) == [.5, 1]
@@ -27,7 +27,7 @@ def test_silence_and_steady_audio_do_not_invent_earlier_attacks():
 
 @pytest.mark.parametrize("frequency", [20, 30, 50, 70, 137])
 def test_sustained_bass_carrier_phase_is_not_a_new_attack(frequency):
-    from clipflow.music.analysis.audio import refine_attack_times
+    from clipflow.music.analysis import refine_attack_times
 
     sr = 22050
     t = np.arange(sr * 2) / sr
@@ -37,7 +37,7 @@ def test_sustained_bass_carrier_phase_is_not_a_new_attack(frequency):
 
 
 def test_attack_after_detection_cannot_authorize_an_earlier_bass_phase():
-    from clipflow.music.analysis.audio import refine_attack_times
+    from clipflow.music.analysis import refine_attack_times
 
     sr = 22050
     t = np.arange(sr * 2) / sr
@@ -49,7 +49,7 @@ def test_attack_after_detection_cannot_authorize_an_earlier_bass_phase():
 
 
 def test_refinement_keeps_start_and_does_not_follow_a_distant_attack():
-    from clipflow.music.analysis.audio import refine_attack_times
+    from clipflow.music.analysis import refine_attack_times
 
     y = np.zeros(2000)
     y[200:230] = 1
@@ -57,7 +57,7 @@ def test_refinement_keeps_start_and_does_not_follow_a_distant_attack():
 
 
 def test_refinement_never_exceeds_its_search_bound_or_reorders_detections():
-    from clipflow.music.analysis.audio import refine_attack_times
+    from clipflow.music.analysis import refine_attack_times
 
     y = np.zeros(2000)
     y[420:450] = 1
@@ -69,7 +69,8 @@ def test_refinement_never_exceeds_its_search_bound_or_reorders_detections():
 
 def test_real_librosa_detections_are_refined_only_in_adaptive_analysis(tmp_path):
     import soundfile as sf
-    from clipflow.music.analysis.audio import analyze_music_with_activity
+
+    from clipflow.music.analysis import analyze_music_with_activity
 
     sr = 22050
     y = np.zeros(sr * 4, dtype=np.float32)
@@ -96,7 +97,8 @@ def test_real_librosa_detections_are_refined_only_in_adaptive_analysis(tmp_path)
 def test_adaptive_recovers_track_coverage_from_explicit_onset_evidence(tmp_path,monkeypatch):
     import librosa
     import soundfile as sf
-    from clipflow.music.analysis.audio import analyze_music_with_activity
+
+    from clipflow.music.analysis import analyze_music_with_activity
     sr=22050
     y=np.zeros(sr*8,dtype=np.float32)
     for time in np.arange(.5,7.6,.5):
