@@ -3,20 +3,79 @@
 import hashlib
 import json
 import math
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
-from clipflow.application.catalog.validation import timed_assembly_options
+from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.validation import timed_assembly_options
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.contracts.media import CandidateSegment
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.plan import EditPlan, TimelineClip
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.music import analyze_music_with_activity
-from clipflow.planning import time_ordered_sequence
+from clipflow.planning import plan_music_pacing, time_ordered_sequence
 from clipflow.rendering import render_preview
 from clipflow.scenes import inspect_visual_sources
+
+
+def analyze_music_with_activity(*args, **kwargs):
+    from clipflow.music import analyze_music_with_activity as fn
+    return fn(*args, **kwargs)
+
+
+def interpret_music(*args, **kwargs):
+    from clipflow.music import interpret_music as fn
+    return fn(*args, **kwargs)
+
+
+def cached_sequence_pacing(
+    root, provider, music, interpretation_path, brief, *, max_shot_duration, scene_count
+):
+    """Load validated existing audio evidence and cache at most two pacing requests."""
+    path = Path(interpretation_path)
+    identity = json.loads(path.read_text(encoding="utf-8"))["identity"]
+    if identity["requested_start"] > music.best_start or identity["requested_end"] < music.best_end:
+        raise ValueError("Cached audio interpretation does not cover the comparison window")
+
+    def forbidden(request):
+        raise RuntimeError("This operation forbids new audio-model requests")
+
+    interpretation = interpret_music(
+        music.file_path,
+        identity["requested_start"],
+        identity["requested_end"],
+        model=identity["model"],
+        cache_dir=path.parent,
+        dispatch=forbidden,
+    )
+    if interpretation.status != "observed" or not interpretation.provenance.cache_hit:
+        raise ValueError("A valid cached audio interpretation for this track is required")
+    stages = []
+
+    class CachedProvider:
+        def generate(self, request, repair_hint=None):
+            if repair_hint:
+                request = replace(
+                    request, system_prompt=request.system_prompt + "\nRepair guidance: " + repair_hint
+                )
+            raw, metadata = cached_catalog_request(root, request, provider, "sequence-pacing")
+            stages.append(metadata)
+            return raw
+
+    grid = plan_music_pacing(
+        CachedProvider(),
+        music,
+        interpretation.model_dump(mode="json"),
+        brief,
+        max_shot_duration=max_shot_duration,
+        scene_count=scene_count,
+    )
+    return grid, dict(
+        requests=stages,
+        model_dispatches=sum(s["model_dispatches"] for s in stages),
+        interpretation=interpretation.model_dump(mode="json"),
+    )
 
 
 def time_sequence(
@@ -117,7 +176,6 @@ def time_sequence(
     if pacing_provider is not None:
         if interpretation_path is None:
             raise ValueError("Adaptive timing requires a cached music interpretation")
-        from clipflow.application.catalog.timing.pacing import cached_sequence_pacing
 
         max_hold = max((b - a - 1 / 30 for choices in safe.values() for a, b in choices), default=0)
         brief = (

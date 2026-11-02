@@ -4,12 +4,12 @@ import json
 import math
 from typing import Any, Literal
 
-from clipflow.application.catalog.models import AssemblyDecision, SequenceOutline
+from clipflow.application.editing.models import AssemblyDecision, SequenceOutline
 
 
 def validate_sequence_outline(raw, known_ids, duration, chapter_count):
     """Validate evidence references and normalize positive budgets without dropping chapters."""
-    from clipflow.catalog.retrieval.lexical import query_terms
+    from clipflow.catalog.search import query_terms
 
     outline = SequenceOutline.model_validate_json(raw)
     if (

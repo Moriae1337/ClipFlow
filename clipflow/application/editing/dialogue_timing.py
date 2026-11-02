@@ -6,15 +6,14 @@ import json
 import wave
 from pathlib import Path
 
-from clipflow.application.catalog.cache import cached_catalog_request
-from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted, _digest
-from clipflow.application.catalog.models import DialogueTrimAudit, DialogueVisualOutline
-from clipflow.application.catalog.planning.assembly import assemble_outline
-from clipflow.application.catalog.planning.outline import outline_source
-from clipflow.application.catalog.preflight import _capacity_preflight
-from clipflow.application.catalog.retrieval.service import retrieve_outline
-from clipflow.application.catalog.validation import validate_sequence_outline
 from clipflow.application.dialogue_music_reviews import load_music_review
+from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
+from clipflow.application.editing.models import DialogueTrimAudit, DialogueVisualOutline
+from clipflow.application.editing.planning import assemble_outline, outline_source
+from clipflow.application.editing.preflight import _capacity_preflight
+from clipflow.application.editing.retrieval import retrieve_outline
+from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
@@ -24,9 +23,14 @@ from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.dialogue.story.joint_timing import TIMING_POLICY, time_dialogue_sequence
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.music import analyze_music_with_activity
 from clipflow.rendering import render_preview
 from clipflow.scenes import create_scene_cards, sample_trim_times
+
+
+def analyze_music_with_activity(*args, **kwargs):
+    from clipflow.music import analyze_music_with_activity as fn
+
+    return fn(*args, **kwargs)
 
 VOICE_OUTLINE_PROMPT = """Plan a complete visual outline for the supplied locked original voice script and fixed music window.
 Keep every cue in its exact playback order; you cannot remove setup, ending, required context or words.

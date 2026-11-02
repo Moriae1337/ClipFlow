@@ -5,15 +5,15 @@ import math
 from pathlib import Path
 from typing import Callable
 
-from clipflow.application.catalog.edit import catalog_edit
-from clipflow.application.catalog.job import _BudgetExhausted
-from clipflow.application.catalog.preflight import _check_interpretation
+from clipflow.application.editing.edit import catalog_edit
+from clipflow.application.editing.job import _BudgetExhausted
+from clipflow.application.editing.preflight import _check_interpretation
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.application.sources.descriptions import describe_source, has_ready_description
 from clipflow.application.sources.indexing import index_source
 from clipflow.catalog import SourceCatalog, fingerprint_source
-from clipflow.catalog.adapters.local_encoder import LocalTextEncoder
 from clipflow.catalog.cache import description_lock
+from clipflow.catalog.encoder import LocalTextEncoder
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
@@ -224,7 +224,7 @@ def generate_edit(
         operation: Callable = catalog_edit
         extra = dict(chapter_count=chapters)
         if dialogue:
-            from clipflow.application.catalog.dialogue_generation import generate_dialogue_edit
+            from clipflow.application.editing.dialogue_generation import generate_dialogue_edit
 
             operation = generate_dialogue_edit
             extra = dict(transcript_path=transcript_path, check_cancelled=check, chapter_count=chapters)
@@ -255,7 +255,7 @@ def generate_edit(
 
 def _digest_file(path):
     """Hash a caller-supplied transcript before preparation can dispatch."""
-    from clipflow.application.catalog.job import _digest
+    from clipflow.application.editing.job import _digest
 
     if Path(path).is_symlink() or not Path(path).is_file():
         raise ValueError("Transcript must be an existing regular JSON file")

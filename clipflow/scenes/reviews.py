@@ -16,8 +16,7 @@ from clipflow.scenes.adapters.cards import (
     create_scene_cards,
     sample_trim_times,
 )
-from clipflow.scenes.vlm.descriptions import SceneDescriber
-from clipflow.scenes.vlm.prompts import DESCRIPTION_PROMPT
+from clipflow.scenes.vlm import DESCRIPTION_PROMPT, SceneDescriber
 
 
 def _original_candidates(

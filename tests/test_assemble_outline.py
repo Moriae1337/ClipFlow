@@ -13,8 +13,8 @@ from clipflow.interfaces.commands import providers as command_providers
 
 @pytest.fixture
 def candidates(library,monkeypatch):
-    from clipflow.application.catalog.planning import assembly as module
-    from clipflow.application.catalog.retrieval.service import retrieve_outline
+    from clipflow.application.editing import planning as module
+    from clipflow.application.editing.retrieval import retrieve_outline
     path=outline(library)
     p=json.loads(path.read_text())
     p["target_duration"]=4.5
@@ -28,7 +28,7 @@ def candidates(library,monkeypatch):
 
 
 def test_preparation_needs_no_provider_and_preserves_all_chapters(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     result=assemble_outline(candidates,library[1],output_path=library[2])
     r=json.loads(library[2].read_text())
     assert result["status"]=="assembly_prepared" and result["model_dispatches"]==0
@@ -38,7 +38,7 @@ def test_preparation_needs_no_provider_and_preserves_all_chapters(library,candid
 
 
 def test_optional_editorial_selection_is_cached_and_explains_each_position(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     class Provider:
         name,model="fake","assembly"
         calls=0
@@ -59,7 +59,7 @@ def test_optional_editorial_selection_is_cached_and_explains_each_position(libra
 
 
 def test_safe_capacity_shortage_does_not_call_a_model(library,candidates,monkeypatch):
-    from clipflow.application.catalog.planning import assembly as module
+    from clipflow.application.editing import planning as module
     monkeypatch.setattr(module,"inspect_visual_sources",lambda ids,shots,**k:
         {str(i):[(s.source_start,s.source_start+.3)] for i,s in enumerate(shots)})
     class Forbidden:
@@ -69,7 +69,7 @@ def test_safe_capacity_shortage_does_not_call_a_model(library,candidates,monkeyp
 
 
 def test_unconfirmed_or_tampered_position_is_rejected(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     r=json.loads(candidates.read_text())
     r["parts"][0]["verified_shot_ids"].append("invented")
     candidates.write_text(json.dumps(r))
@@ -78,7 +78,7 @@ def test_unconfirmed_or_tampered_position_is_rejected(library,candidates):
 
 
 def test_zero_budget_keeps_proposals_without_selecting_one(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     class Forbidden:
         name,model="fake","no-selection"
         def generate(self,request): raise AssertionError("Zero budget forbids dispatch")
@@ -89,7 +89,7 @@ def test_zero_budget_keeps_proposals_without_selecting_one(library,candidates):
 
 @pytest.mark.parametrize("choice",[99,0])
 def test_invalid_editorial_choice_is_not_published_but_raw_is_cached(library,candidates,choice):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     class Broken:
         name,model="fake","invalid-selection"
         def generate(self,request):
@@ -101,8 +101,8 @@ def test_invalid_editorial_choice_is_not_published_but_raw_is_cached(library,can
 
 
 def test_prepared_assembly_is_not_accepted_as_a_timed_sequence(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
-    from clipflow.application.catalog.timing.service import time_sequence
+    from clipflow.application.editing.planning import assemble_outline
+    from clipflow.application.editing.timing import time_sequence
     assemble_outline(candidates,library[1],output_path=library[2])
     with pytest.raises(ValueError,match="ready retrieved"):
         time_sequence(library[2],"unused.mp3",library[2].with_suffix(".mp4"),catalog_path=library[1])
@@ -111,7 +111,7 @@ def test_prepared_assembly_is_not_accepted_as_a_timed_sequence(library,candidate
 
 
 def test_disconnected_safe_ranges_are_not_added_as_one_hold(library,candidates,monkeypatch):
-    from clipflow.application.catalog.planning import assembly as module
+    from clipflow.application.editing import planning as module
     monkeypatch.setattr(module,"inspect_visual_sources",lambda ids,shots,**k:{str(i):[
         (s.source_start,s.source_start+.9),(s.source_start+1.1,s.source_end)] for i,s in enumerate(shots)})
     r=module.assemble_outline(candidates,library[1],output_path=library[2])
@@ -119,7 +119,7 @@ def test_disconnected_safe_ranges_are_not_added_as_one_hold(library,candidates,m
 
 
 def test_editorial_model_can_decline_all_feasible_assignments(library,candidates):
-    from clipflow.application.catalog.planning.assembly import assemble_outline
+    from clipflow.application.editing.planning import assemble_outline
     class Decline:
         name,model="fake","decline"
         def generate(self,request):

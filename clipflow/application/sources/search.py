@@ -3,14 +3,13 @@
 from pathlib import Path
 from typing import Any
 
-from clipflow.application.catalog.retrieval.verification import verify_search_pool
+from clipflow.application.editing.retrieval import verify_search_pool
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
-from clipflow.catalog.adapters.local_encoder import LocalTextEncoder
 from clipflow.catalog.cache import read_evidence_image
-from clipflow.catalog.retrieval.lexical import query_terms, search_descriptions
-from clipflow.catalog.retrieval.semantic import hybrid_search, semantic_search
+from clipflow.catalog.encoder import LocalTextEncoder
 from clipflow.catalog.reviews import export_description_review
+from clipflow.catalog.search import hybrid_search, query_terms, search_descriptions, semantic_search
 from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.scenes import SceneDescription, prepare_description_batch

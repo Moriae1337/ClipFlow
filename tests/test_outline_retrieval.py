@@ -30,7 +30,7 @@ class Provider:
 
 
 def run(library,path,provider=None,**kwargs):
-    from clipflow.application.catalog.retrieval.service import retrieve_outline
+    from clipflow.application.editing.retrieval import retrieve_outline
     return retrieve_outline(path,library[1],output_path=library[2],provider=provider,encoder=Encoder(),**kwargs)
 
 
@@ -51,7 +51,7 @@ def test_nine_needs_keep_chapter_identity_and_cross_batch_shared_candidates(libr
 
 
 def test_budget_exhaustion_is_unchecked_not_rejected_and_cached_resume_is_free(library):
-    from clipflow.application.catalog.retrieval.service import retrieve_outline
+    from clipflow.application.editing.retrieval import retrieve_outline
     path=outline(library)
     provider=Provider()
     result=run(library,path,provider,max_model_dispatches=1)

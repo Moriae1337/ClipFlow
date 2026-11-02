@@ -6,19 +6,128 @@ import math
 from pathlib import Path
 from typing import Any
 
-from clipflow.application.catalog.models import SequenceNeed, SequenceNeeds
-from clipflow.application.catalog.retrieval.evidence import prepare_retrieval_batch
-from clipflow.application.catalog.retrieval.verification import verify_search_pool
-from clipflow.application.catalog.validation import can_fill_distinct_parts, validate_sequence_outline
+from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.models import SequenceNeed, SequenceNeeds
+from clipflow.application.editing.validation import can_fill_distinct_parts, validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
-from clipflow.catalog.adapters.local_encoder import LocalTextEncoder
-from clipflow.catalog.cache import description_lock
+from clipflow.catalog.cache import description_lock, read_evidence_image
+from clipflow.catalog.encoder import LocalTextEncoder
+from clipflow.catalog.search import hybrid_search
+from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.scenes import (
+    SceneDescription,
+    parse_search_verification,
+    prepare_description_batch,
+    prepare_search_verification,
+)
 
 
 class _DispatchBudgetExhausted(RuntimeError):
     pass
+
+
+def _observations(catalog, snapshot, minimum_shot_duration=0):
+    rows: list[dict[str, Any]] = []
+    for shot in snapshot["shots"]:
+        capacity = shot["candidate"]["source_end"] - shot["candidate"]["source_start"]
+        if capacity < minimum_shot_duration:
+            continue
+        record = next((r for r in catalog.descriptions_for(shot["shot_id"]) if r["status"] == "ready"), None)
+        if record is not None:
+            description = SceneDescription.model_validate(dict(scene_id=len(rows), **record["description"]))
+            rows.append(
+                dict(
+                    shot_id=shot["shot_id"],
+                    description_key=record["key"],
+                    description=description.model_dump(exclude={"scene_id"}),
+                    **({"available_duration": capacity} if minimum_shot_duration else {}),
+                )
+            )
+    # ponytail: bounded text-only outline; larger catalogs need a summary/retrieval stage.
+    if len(rows) > 100:
+        raise ValueError("Retrieved preview currently supports at most 100 described scenes")
+    return rows
+
+
+def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_shot_duration=0):
+    """Prepare six hits per need and at most twenty validated source evidence assets."""
+    groups = [
+        dict(
+            query=p.visual_query,
+            hits=hybrid_search(
+                catalog.connection,
+                snapshot["analysis_id"],
+                p.visual_query,
+                encoder,
+                limit=6,
+                min_similarity=0.30,
+                min_duration=minimum_shot_duration,
+            ),
+        )
+        for p in needs.parts
+    ]
+    pool: dict[str, dict[str, Any]] = {}
+    for rank in range(6):
+        for group in groups:
+            if rank < len(group["hits"]) and len(pool) < 20:
+                hit = group["hits"][rank]
+                pool.setdefault(hit["shot_id"], hit)
+    shots = {s["shot_id"]: s for s in snapshot["shots"]}
+    cards: list[SceneCard] = []
+    for sid, hit in pool.items():
+        candidate = CandidateSegment.model_validate(shots[sid]["candidate"])
+        evidence = hit["evidence"]
+        image = read_evidence_image(root, evidence)
+        if image is None or evidence["source_range"] != [candidate.source_start, candidate.source_end]:
+            raise ValueError("Missing, corrupt or misaligned candidate evidence")
+        prepare_description_batch(
+            [candidate], [SceneCard(0, image, evidence["mime_type"])], [evidence["sample_times"]]
+        )
+        cards.append(SceneCard(len(cards), image, evidence["mime_type"]))
+    return groups, pool, cards
+
+
+def verify_search_pool(root, groups, pool, provider):
+    """Verify only budgeted query-shot pairs; cache raw output before validation.
+
+    :raises ValueError: Missing/corrupt evidence or incomplete model decisions.
+    """
+    root = Path(root)
+    shots = list(pool)
+    indices = {sid: i for i, sid in enumerate(shots)}
+    pairs = [
+        (q, indices[h["shot_id"]]) for q, g in enumerate(groups) for h in g["hits"] if h["shot_id"] in indices
+    ]
+    if not pairs:
+        return dict(decisions=[], model_dispatches=0, cache_hit=False, cache_key=None)
+    scenes, cards = [], []
+    for i, sid in enumerate(shots):
+        hit = pool[sid]
+        evidence = hit["evidence"]
+        image = read_evidence_image(root, evidence)
+        if image is None:
+            raise ValueError("Verification evidence is missing or corrupt")
+        scenes.append(
+            dict(
+                shot_id=sid,
+                description_key=hit["description_key"],
+                source_range=evidence["source_range"],
+                sample_times=evidence["sample_times"],
+            )
+        )
+        cards.append(SceneCard(i, image, evidence["mime_type"]))
+    request = prepare_search_verification([g["query"] for g in groups], scenes, cards, pairs)
+    raw, metadata = cached_catalog_request(root, request, provider, "search-verifications")
+    decisions = parse_search_verification(raw, pairs)
+    return dict(
+        decisions=[
+            dict(query_index=d.query_index, shot_id=shots[d.scene_id], verdict=d.verdict, reason=d.reason)
+            for d in decisions
+        ],
+        **metadata,
+    )
 
 
 def _record_part_candidates(

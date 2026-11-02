@@ -22,7 +22,7 @@ def test_catalog_and_transcript_share_one_file_and_migration_head(tmp_path):
     from clipflow.catalog import SourceCatalog
     from clipflow.contracts.media import CandidateSegment
     from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")

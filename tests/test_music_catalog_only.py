@@ -7,21 +7,20 @@ import numpy as np
 
 def test_only_current_music_analysis_and_model_pacing_are_exposed():
     import clipflow.music as music
-    from clipflow.music import models, pacing
-    from clipflow.music.analysis import audio, structure
+    from clipflow.music import analysis, models, pacing
 
     assert not hasattr(music, 'analyze_music')
-    assert not hasattr(audio, 'analyze_music')
+    assert not hasattr(analysis, 'analyze_music')
     assert not hasattr(models, 'StorySlot')
     assert not hasattr(models.CutGrid, 'from_music')
     assert not hasattr(pacing, 'build_pacing_spans')
-    assert not hasattr(structure, 'find_contrast_buildup_window')
+    assert not hasattr(analysis, 'find_contrast_buildup_window')
     assert 'pacing' not in inspect.signature(models.CutGrid).parameters
-    assert 'mode' not in inspect.signature(audio.analyze_music_with_activity).parameters
+    assert 'mode' not in inspect.signature(analysis.analyze_music_with_activity).parameters
 
 
 def test_section_observations_do_not_invent_drop_or_narrative_roles():
-    from clipflow.music.analysis import structure
+    from clipflow.music import analysis
 
     class Features:
         def chroma_stft(self, **kwargs):
@@ -43,7 +42,7 @@ def test_section_observations_do_not_invent_drop_or_narrative_roles():
         def times_like(self, values, sr):
             return np.arange(len(values))
 
-    sections = structure.extract_track_macro_sections(
+    sections = analysis.extract_track_macro_sections(
         np.zeros(512 * 30), 512, 30,
         rms=np.array([1, 1, 1, 1, 4, 4, 4, 4]),
         bass_env=np.array([1, 1, 1, 1, 4, 4, 4, 4]), librosa_module=Backend())
@@ -53,11 +52,11 @@ def test_section_observations_do_not_invent_drop_or_narrative_roles():
 
 
 def test_failed_section_detection_returns_missing_evidence_not_two_fake_halves():
-    from clipflow.music.analysis import structure
+    from clipflow.music import analysis
 
     class BrokenBackend:
         def __getattr__(self, name):
             raise RuntimeError('unavailable evidence')
 
-    assert structure.extract_track_macro_sections(
+    assert analysis.extract_track_macro_sections(
         np.zeros(512 * 30), 512, 30, librosa_module=BrokenBackend()) == []

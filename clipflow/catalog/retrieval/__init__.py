@@ -1,1 +1,0 @@
-"""Catalog retrieval ownership boundary."""

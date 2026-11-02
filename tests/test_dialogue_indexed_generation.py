@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.catalog_fixtures import library as library
 from tests.test_catalog_dialogue_generation import Provider
 from tests.test_catalog_dialogue_generation import generation as generation
 from tests.test_catalog_dialogue_timing import prepared as prepared
-from tests.catalog_fixtures import library as library
 from tests.test_dialogue_moments import proposal
 
 
@@ -151,7 +151,7 @@ def test_cli_exposes_retrieval_options():
 def direct_review(generation):
     from clipflow.catalog import SourceCatalog, fingerprint_source
     from clipflow.contracts.speech import SpeechAnalysis
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     _, args, _ = generation
     analysis = SpeechAnalysis.model_validate_json(args["transcript_path"].read_text())

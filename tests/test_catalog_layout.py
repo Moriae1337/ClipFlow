@@ -31,7 +31,7 @@ def test_catalog_frozen_identities_migrations_and_signatures():
 
 def test_payload_preparation_and_fingerprint_have_canonical_owners():
     from clipflow.catalog import cache, fingerprint_source, payloads
-    from clipflow.catalog.storage.store import fingerprint_source as supported_store_export
+    from clipflow.catalog.store import fingerprint_source as supported_store_export
 
     assert fingerprint_source is cache.fingerprint_source
     assert supported_store_export is fingerprint_source
@@ -49,7 +49,7 @@ def test_catalog_preparation_does_not_load_storage_or_optional_models():
 import sys
 from clipflow.catalog import fingerprint_source
 from clipflow.catalog.payloads import prepare_candidates, prepare_motion_profiles
-assert 'clipflow.catalog.storage.store' not in sys.modules
+assert 'clipflow.catalog.store' not in sys.modules
 assert not any(name in sys.modules for name in ('sqlite3', 'numpy', 'torch', 'cv2'))
 """,
         ],

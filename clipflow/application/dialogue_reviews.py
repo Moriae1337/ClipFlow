@@ -7,8 +7,8 @@ from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
-from clipflow.application.catalog.cache import cached_catalog_request
-from clipflow.application.catalog.job import CatalogJob, _BudgetExhausted
+from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.dialogue.models import DialogueMomentSelection
 from clipflow.dialogue.preparation.moments import PreparedMomentReview

@@ -4,7 +4,7 @@ import subprocess
 import sys
 from typing import Optional, get_type_hints
 
-from clipflow.dialogue.voice.service import isolate_selected_dialogue
+from clipflow.dialogue.voice import isolate_selected_dialogue
 from clipflow.tracing import trace_run
 
 

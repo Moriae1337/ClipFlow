@@ -4,8 +4,7 @@ import numpy as np
 import soundfile as sf
 import pytest
 
-from clipflow.music.analysis.audio import analyze_music_with_activity
-from clipflow.music.analysis.structure import select_edit_window
+from clipflow.music.analysis import analyze_music_with_activity, select_edit_window
 from clipflow.contracts.music import MusicAnalysis
 
 
@@ -93,7 +92,7 @@ def test_analyze_music_synthetic():
 
 def test_extract_track_macro_sections_synthetic():
     """Verify macro structural segmentation on a longer multi-section track."""
-    from clipflow.music.analysis.audio import extract_track_macro_sections
+    from clipflow.music.analysis import extract_track_macro_sections
 
     sr = 22050
     duration = 30.0

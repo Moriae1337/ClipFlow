@@ -41,9 +41,9 @@ def test_incomplete_lines_and_overlong_options_are_excluded():
 
 
 def test_legacy_phrase_imports_share_authoritative_definitions():
-    from clipflow.dialogue.preparation.phrases import DialoguePhrasePolicy
     from clipflow.dialogue.models import DialoguePhraseSpan
     from clipflow.dialogue.preparation import phrases as legacy
+    from clipflow.dialogue.preparation.phrases import DialoguePhrasePolicy
 
     assert legacy.DialoguePhrasePolicy is DialoguePhrasePolicy
     assert legacy.DialoguePhraseSpan is DialoguePhraseSpan

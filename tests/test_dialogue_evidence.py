@@ -8,7 +8,7 @@ from tests.test_dialogue_context import transcript as transcript
 from tests.test_dialogue_fts import database as database
 
 from clipflow.dialogue.retrieval.context import get_context_window
-from clipflow.dialogue.storage.store import save_transcript
+from clipflow.dialogue.store import save_transcript
 
 
 def merge(windows):

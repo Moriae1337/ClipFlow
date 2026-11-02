@@ -43,7 +43,7 @@ def analysis():
 
 def test_transcript_and_original_segments_are_committed_exactly(database, analysis):
     from clipflow.dialogue.speakers import transcript_digest
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     connection, path = database
     before = analysis.model_dump(mode="json")
@@ -64,7 +64,7 @@ def test_transcript_and_original_segments_are_committed_exactly(database, analys
 
 
 def test_duplicate_import_reuses_the_revision_without_duplicating_segments(database, analysis):
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     connection, _ = database
     first = save_transcript(connection, "source", analysis)
@@ -74,7 +74,7 @@ def test_duplicate_import_reuses_the_revision_without_duplicating_segments(datab
 
 
 def test_changed_words_create_a_new_revision_and_retain_the_original(database, analysis):
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     connection, _ = database
     first = save_transcript(connection, "source", analysis)
@@ -93,7 +93,7 @@ def test_changed_words_create_a_new_revision_and_retain_the_original(database, a
 
 
 def test_segment_write_failure_rolls_back_the_entire_new_revision(database, analysis):
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     connection, _ = database
     connection.execute(
@@ -108,7 +108,7 @@ def test_segment_write_failure_rolls_back_the_entire_new_revision(database, anal
 
 
 def test_transcript_save_preserves_the_outer_transaction(database, analysis):
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     connection, _ = database
     connection.execute("BEGIN")
@@ -121,7 +121,7 @@ def test_transcript_save_preserves_the_outer_transaction(database, analysis):
 
 @pytest.mark.parametrize("source_id", ["", "  ", None])
 def test_missing_source_identity_is_rejected_before_writing(database, analysis, source_id):
-    from clipflow.dialogue.storage.store import save_transcript
+    from clipflow.dialogue.store import save_transcript
 
     connection, _ = database
     with pytest.raises(ValueError, match="Source identity"):
@@ -130,7 +130,7 @@ def test_missing_source_identity_is_rejected_before_writing(database, analysis, 
 
 
 def test_get_transcript_restores_the_requested_revision_after_reopening(database, analysis):
-    from clipflow.dialogue.storage.store import get_transcript, save_transcript
+    from clipflow.dialogue.store import get_transcript, save_transcript
 
     connection, path = database
     first = save_transcript(connection, "source", analysis)
@@ -155,7 +155,7 @@ def test_get_transcript_restores_the_requested_revision_after_reopening(database
 def test_get_segments_preserves_original_indexes_and_half_open_bounds(
     database, analysis, start, stop, indexes
 ):
-    from clipflow.dialogue.storage.store import get_segments, save_transcript
+    from clipflow.dialogue.store import get_segments, save_transcript
 
     connection, _ = database
     transcript_id = save_transcript(connection, "source", analysis)
@@ -174,7 +174,7 @@ def test_get_segments_preserves_original_indexes_and_half_open_bounds(
 
 
 def test_missing_transcript_returns_none_and_no_segments(database):
-    from clipflow.dialogue.storage.store import get_segments, get_transcript
+    from clipflow.dialogue.store import get_segments, get_transcript
 
     connection, _ = database
     assert get_transcript(connection, "missing") is None
@@ -183,7 +183,7 @@ def test_missing_transcript_returns_none_and_no_segments(database):
 
 @pytest.mark.parametrize("start,stop", [(True, 2), (0, False), ("0", 1), (0, 1.5), (-1, 1), (2, 1)])
 def test_invalid_segment_range_is_rejected_before_querying(database, start, stop):
-    from clipflow.dialogue.storage.store import get_segments
+    from clipflow.dialogue.store import get_segments
 
     connection, _ = database
     trace = []
@@ -195,7 +195,7 @@ def test_invalid_segment_range_is_rejected_before_querying(database, start, stop
 
 @pytest.mark.parametrize("outer_transaction", [False, True])
 def test_transcript_reads_do_not_write_or_finish_a_transaction(database, analysis, outer_transaction):
-    from clipflow.dialogue.storage.store import get_segments, get_transcript, save_transcript
+    from clipflow.dialogue.store import get_segments, get_transcript, save_transcript
 
     connection, _ = database
     transcript_id = save_transcript(connection, "source", analysis)
