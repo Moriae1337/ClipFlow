@@ -121,12 +121,15 @@ def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets
     assert result.returncode == 0, result.stderr
     metadata = json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=start_time,avg_frame_rate,r_frame_rate", "-of", "json", str(source),
+        "-show_entries", "stream=start_time,avg_frame_rate,r_frame_rate:frame=best_effort_timestamp_time", "-of", "json", str(source),
     ]))
     # MP4 edit lists may quantize the initial stream offset to milliseconds.
     assert abs(float(metadata["streams"][0]["start_time"]) - offset - container_offset) < 1e-3
     stream_rate = metadata["streams"][0].get("r_frame_rate") or metadata["streams"][0]["avg_frame_rate"]
     assert abs(float(Fraction(stream_rate)) - float(Fraction(rate))) < 0.01
+    pts = [float(frame["best_effort_timestamp_time"]) for frame in metadata["frames"]]
+    assert len(pts) == 15
+    assert all(abs((b - a) - frame_duration) < 2e-6 for a, b in zip(pts, pts[1:]))
     start = round(3 * frame_duration, 6)
     plan = EditPlan(music_path=audio_path, music_start=0, music_end=0.2, clips=[
         TimelineClip(asset_path=str(source), source_start=start, source_end=start + 0.2,
@@ -141,3 +144,84 @@ def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets
     blue, green, red = first.mean(axis=(0, 1))
     assert green > 200 and red < 30 and blue < 30, "Preview missed the single green boundary frame"
     assert count == 6
+
+
+@pytest.fixture
+def mixed_rate_sources(tmp_path, synthetic_render_assets):
+    """Three silent camera files with distinct rates and media-clock origins."""
+    sources = []
+    for index, (color, rate) in enumerate(zip(("red", "lime", "blue"), ("24", "30", "30000/1001"))):
+        source = tmp_path / f"camera-{index}.mp4"
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"color=c={color}:s=320x180:r={rate}:d=2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+            "-output_ts_offset", str(index), str(source),
+        ], check=True, capture_output=True, text=True)
+        sources.append(str(source))
+    return sources, synthetic_render_assets[1]
+
+
+def _decoded_colors(path):
+    capture = cv2.VideoCapture(str(path))
+    assert capture.isOpened()
+    colors = []
+    try:
+        while True:
+            ok, frame = capture.read()
+            if not ok:
+                break
+            bgr = frame.mean(axis=(0, 1))
+            assert max(bgr) > 200, "Missing or unexpected dark frame"
+            colors.append(int(np.argmax(bgr)))
+    finally:
+        capture.release()
+    return colors
+
+
+@pytest.mark.parametrize("fps,frame_budgets", [
+    (24, (8, 9, 8, 9, 8, 8, 9, 8, 9)),
+    (30, (10, 11, 10, 11, 10, 11, 10, 11, 10)),
+])
+def test_multisource_output_decoded_frame_budget(mixed_rate_sources, tmp_path, fps, frame_budgets):
+    """Output rate inference must not discard a final frame after concatenation."""
+    from fractions import Fraction
+
+    sources, music = mixed_rate_sources
+    clips = [TimelineClip(
+        asset_path=sources[i % 3], source_start=.2, source_end=.55,
+        timeline_start=i * .35, timeline_end=(i + 1) * .35,
+    ) for i in range(9)]
+    plan = EditPlan(music_path=music, music_start=0, music_end=9 * .35, clips=clips)
+    output = tmp_path / "mixed-preview.mp4"
+    render_preview(plan, str(output), scale_width=320, scale_height=180, fps=fps)
+
+    # Literal budgets are independently calculated from global output boundaries.
+    expected = [(2, 1, 0)[i % 3] for i, count in enumerate(frame_budgets) for _ in range(count)]
+    assert _decoded_colors(output) == expected
+    probe = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+        "-show_entries", "stream=nb_read_frames,avg_frame_rate,duration:frame=best_effort_timestamp_time",
+        "-of", "json", str(output),
+    ]))
+    stream = probe["streams"][0]
+    assert int(stream["nb_read_frames"]) == sum(frame_budgets)
+    assert Fraction(stream["avg_frame_rate"]) == fps
+    assert abs(float(stream["duration"]) - sum(frame_budgets) / fps) < 1e-5
+    pts = [float(frame["best_effort_timestamp_time"]) for frame in probe["frames"]]
+    assert pts[0] == 0
+    assert all(abs((b - a) - 1 / fps) < 2e-6 for a, b in zip(pts, pts[1:]))
+
+
+def test_video_alignment_with_nonzero_music_origin_and_silent_sources(mixed_rate_sources, tmp_path):
+    """Silent camera inputs keep their order when the music starts later."""
+    sources, music = mixed_rate_sources
+    origin = 1.25
+    clips = [TimelineClip(
+        asset_path=source, source_start=.2, source_end=.7,
+        timeline_start=origin + i * .5, timeline_end=origin + (i + 1) * .5,
+    ) for i, source in enumerate(sources)]
+    plan = EditPlan(music_path=music, music_start=origin, music_end=origin + 1.5, clips=clips)
+    output = tmp_path / "music-origin-preview.mp4"
+    render_preview(plan, str(output), scale_width=320, scale_height=180, fps=30)
+    assert _decoded_colors(output) == [2] * 15 + [1] * 15 + [0] * 15

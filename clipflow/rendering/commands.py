@@ -169,6 +169,10 @@ def _assemble_preview_command(
             "[outv]",
             "-map",
             "[outa]",
+            # concat uses a microsecond time base; declare the encoder cadence
+            # so MP4 keeps the final frame instead of inferring its duration.
+            "-r",
+            str(fps),
             "-frames:v",
             str(total_frames),
             "-c:v",
