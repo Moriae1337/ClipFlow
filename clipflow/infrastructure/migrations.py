@@ -178,6 +178,25 @@ MIGRATIONS: dict[int, Migration] = {
         ),
         tables=("indexing_jobs",),
     ),
+    9: Migration(
+        statements=(
+            "ALTER TABLE indexing_jobs ADD COLUMN last_dispatch INTEGER NOT NULL DEFAULT 0",
+            """CREATE TABLE window_manifests(
+                job_id INTEGER PRIMARY KEY REFERENCES indexing_jobs(job_id),
+                signature_json TEXT NOT NULL,frame_count INTEGER NOT NULL CHECK(frame_count>0),
+                fps REAL NOT NULL CHECK(fps>0),window_frames INTEGER NOT NULL CHECK(window_frames>0),
+                recipe_json TEXT NOT NULL)""",
+            """CREATE TABLE window_tasks(
+                window_id INTEGER PRIMARY KEY,job_id INTEGER NOT NULL REFERENCES indexing_jobs(job_id),
+                start_frame INTEGER NOT NULL CHECK(start_frame>=0),end_frame INTEGER NOT NULL CHECK(end_frame>start_frame),
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','succeeded','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0),error TEXT,result_json TEXT,
+                UNIQUE(job_id,start_frame),CHECK(status<>'failed' OR error IS NOT NULL),
+                CHECK(status<>'succeeded' OR result_json IS NOT NULL))""",
+            "CREATE INDEX window_pending ON window_tasks(status,job_id,start_frame)",
+        ),
+        tables=("window_manifests", "window_tasks"),
+    ),
 }
 
 

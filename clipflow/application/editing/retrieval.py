@@ -235,7 +235,7 @@ def retrieve_outline(
             return provider.generate(request)
 
     with description_lock(database), SourceCatalog(database) as catalog:
-        snapshot = catalog.get_analysis(original["source_id"], SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(original["source_id"], SOURCE_ANALYSIS_VERSION)
         if snapshot is None or snapshot["analysis_id"] != original["analysis_id"]:
             raise ValueError("Outline does not match the current indexed source")
         source = Path(snapshot["source_path"])

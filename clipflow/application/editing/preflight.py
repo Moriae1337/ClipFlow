@@ -18,7 +18,7 @@ def _capacity_preflight(retrieval_path, catalog_path, output_path):
     report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
     ids = list(dict.fromkeys(h["shot_id"] for p in report["parts"] for h in p["candidates"]))
     with SourceCatalog(catalog_path) as catalog:
-        snapshot = catalog.get_analysis(report["source_id"], SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(report["source_id"], SOURCE_ANALYSIS_VERSION)
         if snapshot is None or snapshot["analysis_id"] != report["analysis_id"]:
             raise ValueError("Preflight analysis changed")
         if fingerprint_source(snapshot["source_path"]) != report["source_id"]:

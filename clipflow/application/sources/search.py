@@ -47,7 +47,7 @@ def search_source(
     if any(p in (source, database) or p.exists() or p.is_symlink() for p in (output, review)):
         raise ValueError("Output exists or would overwrite source/catalog; choose a new output")
     with SourceCatalog(database) as catalog:
-        snapshot = catalog.get_analysis(fingerprint_source(source), SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(fingerprint_source(source), SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
             raise ValueError("Run index-source for this source before searching")
         if rebuild_index:

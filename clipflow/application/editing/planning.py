@@ -66,7 +66,7 @@ def outline_source(
         raise ValueError("Choose a new JSON output separate from source and catalog")
     with description_lock(database), SourceCatalog(database) as catalog:
         source_id = fingerprint_source(source)
-        snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
             raise ValueError("Run index-source before preparing an outline")
         scenes: list[dict[str, Any]] = []
@@ -219,7 +219,7 @@ def assemble_outline(
             return provider.generate(request)
 
     with description_lock(database), SourceCatalog(database) as catalog:
-        snapshot = catalog.get_analysis(retrieved["source_id"], SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(retrieved["source_id"], SOURCE_ANALYSIS_VERSION)
         if snapshot is None or snapshot["analysis_id"] != retrieved["analysis_id"]:
             raise ValueError("Candidate report does not match the indexed source")
         source = Path(snapshot["source_path"])

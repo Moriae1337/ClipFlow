@@ -161,6 +161,21 @@ class SourceCatalog:
         """Compare all indexed rows with authoritative ready descriptions."""
         return check_description_index(self.connection)
 
+    def get_source_analysis(self, source_id: str, legacy_version: str):
+        """Prefer an existing legacy snapshot, otherwise the first completed window analysis.
+
+        Exact-version get_analysis remains unchanged; partial window evidence stays private.
+        Selecting the first completed window recipe keeps existing consumers stable on reruns.
+        """
+        existing = self.get_analysis(source_id, legacy_version)
+        if existing is not None:
+            return existing
+        row = self.connection.execute(
+            """SELECT j.analysis_version FROM indexing_jobs j JOIN window_manifests USING(job_id)
+            WHERE j.source_id=? AND j.status='succeeded' ORDER BY j.job_id LIMIT 1""", (source_id,)
+        ).fetchone()
+        return self.get_analysis(source_id, row[0]) if row else None
+
     def get_analysis(self, source_id: str, analysis_version: str):
         """Read a complete published snapshot in chronological source order."""
         row = self.connection.execute(

@@ -93,6 +93,12 @@ def save_evidence_image(root, data):
     return {"sha256": digest, "image": f"assets/{digest}.jpg"}
 
 
+def source_signature(path):
+    """Cheap detectable-mutation guard; content identity still comes from full hashing."""
+    stat = Path(path).stat()
+    return {name: getattr(stat, name) for name in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")}
+
+
 def fingerprint_source(path: Path) -> str:
     """Hash complete source bytes, rejecting detectable mutation during reading."""
     path = Path(path)
