@@ -9,7 +9,7 @@ from clipflow.contracts.media import CandidateSegment
 from clipflow.scenes import extract_source_analysis
 
 
-def index_source(video_path: Path, catalog_path: Path, *, measure_motion=False):
+def index_source(video_path: Path, catalog_path: Path, *, measure_motion=False, expected_digest=None):
     """Persist one source, reusing only content-verified catalog evidence.
 
     :raises ValueError: Changed source, incomplete new evidence or unsafe destination.
@@ -18,6 +18,8 @@ def index_source(video_path: Path, catalog_path: Path, *, measure_motion=False):
     if source == Path(catalog_path).resolve():
         raise ValueError("Catalog destination must differ from the source video")
     digest = fingerprint_source(source)
+    if expected_digest is not None and digest != expected_digest:
+        raise ValueError("Source changed since indexing was queued; import it again")
     with SourceCatalog(catalog_path) as catalog:
         existing = catalog.get_analysis(digest, SOURCE_ANALYSIS_VERSION)
         profiles = None

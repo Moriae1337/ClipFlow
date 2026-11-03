@@ -66,6 +66,15 @@ def build_parser() -> argparse.ArgumentParser:
     import_parser.add_argument("--folder", type=Path, required=True)
     import_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
 
+    library_parser = subparsers.add_parser(
+        "index-library", help="Inventory a folder and resume durable scene indexing without AI calls."
+    )
+    library_parser.add_argument("--folder", type=Path, required=True)
+    library_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    library_parser.add_argument("--retry-failed", action="store_true", help="Retry failed jobs once this run.")
+    status_parser = subparsers.add_parser("library-status", help="Show durable indexing progress and failures.")
+    status_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+
     index_parser = subparsers.add_parser(
         "index-source", help="Persist reusable source analysis without model calls."
     )
