@@ -20,6 +20,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         parser.print_help()
         return 0
     handlers = {
+        "generate-library": ("library", "handle_generate_library"),
         "attribute-speakers": ("speakers", "handle_attribute_speakers"),
         "generate": ("generation", "handle_generate"),
         "inspect-plan": ("reviews", "handle_inspect_plan"),
