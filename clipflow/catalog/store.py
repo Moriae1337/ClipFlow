@@ -39,6 +39,30 @@ class SourceCatalog:
     def __exit__(self, *args):
         self.connection.close()
 
+    def get_media_file(self, path: Path):
+        """Read one inventoried location without claiming any scene analysis exists."""
+        row = self.connection.execute(
+            "SELECT source_id, signature_json, metadata_json FROM media_files WHERE path=?",
+            (str(Path(path).resolve()),),
+        ).fetchone()
+        if row is None:
+            return None
+        return {"source_id": row[0], "signature": json.loads(row[1]), **json.loads(row[2])}
+
+    def save_media_file(self, path: Path, source_id: str, signature, metadata):
+        """Commit one checked file without changing existing source analyses or paths."""
+        path = str(Path(path).resolve())
+        with atomic_write(self.connection):
+            self.connection.execute(
+                "INSERT INTO sources VALUES (?, ?) ON CONFLICT(source_id) DO NOTHING", (source_id, path)
+            )
+            self.connection.execute(
+                """INSERT INTO media_files VALUES (?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET source_id=excluded.source_id,
+                    signature_json=excluded.signature_json, metadata_json=excluded.metadata_json""",
+                (path, source_id, encode_json(signature), encode_json(metadata)),
+            )
+
     def prepare_description(self, shot_id, recipe, evidence):
         """Register exact evidence, retaining ready results and raw failed responses."""
         recipe_id = payload_identity(recipe)

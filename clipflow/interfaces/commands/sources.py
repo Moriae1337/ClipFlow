@@ -5,7 +5,20 @@ import logging
 
 from clipflow.application.sources.descriptions import describe_source, review_source
 from clipflow.application.sources.indexing import index_source
+from clipflow.application.sources.inventory import import_videos
 from clipflow.interfaces.commands.providers import create_provider
+
+
+def handle_import_videos(args) -> int:
+    """Print a per-file inventory report; partial failures produce exit status one."""
+    try:
+        report = import_videos(args.folder, args.catalog)
+        print(json.dumps(report))
+        return int(report["counts"]["errors"] > 0)
+    except Exception as error:
+        logging.error("Video import failed: %s", error)
+        print(json.dumps({"status": "error", "message": str(error)}))
+        return 1
 
 
 def handle_index_source(args) -> int:
