@@ -60,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--prepare-only", action="store_true", help="Export cards without making any API requests."
     )
 
+    import_parser = subparsers.add_parser(
+        "import-videos", help="Inventory videos recursively without scene analysis or model calls."
+    )
+    import_parser.add_argument("--folder", type=Path, required=True)
+    import_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+
     index_parser = subparsers.add_parser(
         "index-source", help="Persist reusable source analysis without model calls."
     )
