@@ -9,9 +9,9 @@ from typing import Any, cast
 
 
 @contextmanager
-def description_lock(catalog_path):
+def catalog_lock(catalog_path, purpose):
     """Reject overlapping writers; the operating system releases the lock on exit."""
-    path = Path(catalog_path).with_suffix(".describe.lock")
+    path = Path(catalog_path).with_suffix(".describe.lock" if purpose == "description" else f".{purpose}.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+b")
     locked = False
@@ -32,7 +32,7 @@ def description_lock(catalog_path):
                 posix_lock.flock(handle.fileno(), posix_lock.LOCK_EX | posix_lock.LOCK_NB)
             locked = True
         except OSError as error:
-            raise RuntimeError("Another description job is already using this catalog") from error
+            raise RuntimeError(f"Another {purpose} job is already using this catalog") from error
         yield
     finally:
         if locked:
@@ -47,6 +47,11 @@ def description_lock(catalog_path):
                 posix_lock = cast(Any, fcntl)
                 posix_lock.flock(handle.fileno(), posix_lock.LOCK_UN)
         handle.close()
+
+
+def description_lock(catalog_path):
+    """Preserve the existing description-job lock path and error contract."""
+    return catalog_lock(catalog_path, "description")
 
 
 def _image_path(root, digest):

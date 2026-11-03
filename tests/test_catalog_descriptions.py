@@ -35,7 +35,7 @@ def test_populated_v1_migrates_without_losing_source_evidence(tmp_path):
         connection.execute("INSERT INTO analyses VALUES ('analysis', 'source', 'v1')")
         connection.execute("INSERT INTO shots VALUES ('shot', 'analysis', 0, 2, '{}', '{\"saved\":true}')")
     with SourceCatalog(path) as catalog:
-        assert catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        assert catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 8
         assert catalog.connection.execute("SELECT shot_id,motion_json FROM shots").fetchone() == (
             "shot", '{"saved":true}')
         assert catalog.connection.execute("SELECT count(*) FROM shot_descriptions").fetchone()[0] == 0

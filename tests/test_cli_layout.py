@@ -51,6 +51,8 @@ def test_original_cli_parser_and_entry_signature_are_unchanged():
     # New feature commands are additive; retain the frozen contract of existing commands.
     next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("attribute-speakers")
     next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("import-videos")
+    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("index-library")
+    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("library-status")
     generation = next(a for a in actual["actions"] if a["dest"] == "command")["choices"]["generate"]
     additions = {"dialogue_retrieval", "voice_budget", "dialogue_keywords"}
     fields = {a["dest"]: a for a in generation["actions"] if a["dest"] in additions}

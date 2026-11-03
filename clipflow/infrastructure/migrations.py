@@ -156,6 +156,28 @@ MIGRATIONS: dict[int, Migration] = {
         ),
         tables=("media_files",),
     ),
+    8: Migration(
+        statements=(
+            """CREATE TABLE indexing_jobs(
+                job_id INTEGER PRIMARY KEY,
+                source_id TEXT NOT NULL REFERENCES sources(source_id),
+                analysis_version TEXT NOT NULL,
+                path TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','running','succeeded','failed')),
+                attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts>=0),
+                error TEXT,
+                analysis_id TEXT REFERENCES analyses(analysis_id),
+                shot_count INTEGER,
+                started_at TEXT,
+                finished_at TEXT,
+                UNIQUE(source_id,analysis_version),
+                CHECK(status<>'failed' OR error IS NOT NULL),
+                CHECK(status<>'succeeded' OR (analysis_id IS NOT NULL AND shot_count>0)))""",
+            "CREATE INDEX indexing_pending ON indexing_jobs(analysis_version,status,job_id)",
+            "CREATE INDEX media_content_locations ON media_files(source_id,path)",
+        ),
+        tables=("indexing_jobs",),
+    ),
 }
 
 
