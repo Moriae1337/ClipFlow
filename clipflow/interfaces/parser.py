@@ -292,6 +292,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fraction of frames per content identity, rounded up to one frame.",
     )
     library.add_argument("--fps", type=int, choices=[24, 30, 60], default=30)
+    library.add_argument("--scene-workers", type=int, help="Parallel scene inspectors: 1–8; default auto (up to 4).")
     library.add_argument("--render-preview", action="store_true")
 
     return parser

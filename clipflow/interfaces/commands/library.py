@@ -19,6 +19,7 @@ def handle_generate_library(args):
             max_candidates=args.max_candidates,
             max_source_share=args.max_source_share,
             fps=args.fps,
+            scene_workers=args.scene_workers,
         )
         print(json.dumps(result))
         return 0 if result["status"] in ("planned", "rendered") else 1
