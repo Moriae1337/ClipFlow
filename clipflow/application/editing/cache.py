@@ -19,6 +19,7 @@ def cached_catalog_request(root, request, provider, namespace):
         "sequence-outlines",
         "chapter-assembly",
         "library-fusion",
+        "library-cut-audit",
         "dialogue-moments",
         "dialogue-retrieved-moments",
         "dialogue-query-plan",

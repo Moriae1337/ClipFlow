@@ -59,6 +59,10 @@ def test_mcp_sdk_contract_matches_original():
             for tool in await server.list_tools()
             if tool.name
             not in (
+                "prepare_cut_audit",
+                "get_cut_audit_request",
+                "get_cut_audit_card",
+                "submit_cut_audit_response",
                 "start_dialogue_review",
                 "start_dialogue_story_review",
                 "start_dialogue_music_review",
