@@ -16,8 +16,7 @@ def plan_library_cut(candidates, *, query_count, music_path, total_frames, fps, 
     source_limit = math.ceil(total_frames * max_source_share)
     usable = []
     for item in candidates:
-        start, end = item["safe_span"]
-        capacity = min(4 * fps, math.floor((end - start) * fps + 1e-8) - 1, source_limit)
+        capacity = library_candidate_capacity(item, fps, source_limit)
         if capacity >= minimum:
             usable.append({**item, "capacity": capacity, "frames": minimum})
     chosen = []
@@ -79,6 +78,17 @@ def plan_library_cut(candidates, *, query_count, music_path, total_frames, fps, 
         last = ordered[-1]["source_id"] if ordered else None
         index = next((i for i, c in enumerate(pending) if c["source_id"] != last), 0)
         ordered.append(pending.pop(index))
+    return _build_library_timeline(ordered, music_path, total_frames, fps)
+
+
+def library_candidate_capacity(item, fps, source_limit):
+    """Whole output frames inside a measured span, retaining one endpoint guard."""
+    start, end = item["safe_span"]
+    return min(4 * fps, math.floor((end - start) * fps + 1e-8) - 1, source_limit)
+
+
+def _build_library_timeline(ordered, music_path, total_frames, fps):
+    """Build source-clock trims from a validated ordered frame allocation."""
     clips, selected, cursor = [], [], 0
     for c in ordered:
         start, end = c["safe_span"]
