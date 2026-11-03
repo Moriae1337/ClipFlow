@@ -15,12 +15,13 @@ def handle_library_indexing(args) -> int:
     """Keep machine-readable results on stdout and per-video progress on stderr."""
     try:
         if args.command == "library-status":
-            print(json.dumps(library_status(args.catalog)))
+            print(json.dumps(library_status(args.catalog, windowed=args.windowed)))
             return 0
         def progress(job):
-            print(json.dumps({key: job[key] for key in ("job_id", "path", "status", "attempts")}),
+            print(json.dumps({key: job[key] for key in ("job_id", "window_id", "path", "status", "attempts", "start_frame", "end_frame") if key in job}),
                   file=sys.stderr, flush=True)
-        report = index_library(args.folder, args.catalog, retry_failed=args.retry_failed, progress=progress)
+        report = index_library(args.folder, args.catalog, retry_failed=args.retry_failed, progress=progress,
+                               workers=args.workers, window_seconds=args.window_seconds)
         print(json.dumps(report))
         return int(report["inventory"]["counts"]["errors"] > 0 or report["queue"]["counts"]["failed"] > 0)
     except Exception as error:

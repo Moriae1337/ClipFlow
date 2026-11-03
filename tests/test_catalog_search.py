@@ -134,7 +134,7 @@ def test_populated_v2_migration_backfills_and_preserves_evidence(tmp_path):
         c.execute("INSERT INTO shot_descriptions(shot_id,recipe_id,evidence_id,evidence_json,status,description_json) VALUES('shot','r','e','{}','ready',?)",(json.dumps(caption()),))
     with SourceCatalog(database) as catalog:
         from clipflow.catalog.search import search_descriptions
-        assert catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 8
+        assert catalog.connection.execute("PRAGMA user_version").fetchone()[0] == 9
         assert search_descriptions(catalog.connection,"a","goggles")[0]["description_key"] == ["shot","r","e"]
         assert catalog.connection.execute("SELECT motion_json FROM shots").fetchone()[0] == '{"saved":true}'
 

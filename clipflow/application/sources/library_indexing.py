@@ -10,20 +10,31 @@ from clipflow.catalog.cache import catalog_lock
 from clipflow.catalog.index_queue import IndexQueue
 
 
-def library_status(catalog_path: Path):
+def library_status(catalog_path: Path, *, windowed=False):
     """Read current-content/recipe progress without taking the worker lock or creating a database."""
     if not Path(catalog_path).is_file():
         raise ValueError("Catalog must exist; run import-videos or index-library first")
+    if windowed:
+        from clipflow.application.sources.windowed_indexing import window_status
+
+        return window_status(catalog_path)
     with SourceCatalog(catalog_path) as catalog:
         return IndexQueue(catalog.connection, SOURCE_ANALYSIS_VERSION).report()
 
 
-def index_library(folder: Path, catalog_path: Path, *, retry_failed=False, progress=None):
+def index_library(folder: Path, catalog_path: Path, *, retry_failed=False, progress=None, workers=1, window_seconds=None):
     """Commit one video at a time; interrupted videos restart, completed analyses are reused.
 
     No AI calls. The lock prevents a second worker from reclaiming active work.
     A kill after analysis publication is safe: index_source verifies and reuses it.
     """
+    from clipflow.application.sources.windowed_indexing import index_windows, validate_limits
+
+    seconds = 60 if window_seconds is None else window_seconds
+    validate_limits(workers, seconds)
+    if window_seconds is not None or workers != 1:
+        return index_windows(folder, catalog_path, window_seconds=seconds, workers=workers,
+                             retry_failed=retry_failed, progress=progress)
     catalog_path = Path(catalog_path).resolve()
     with catalog_lock(catalog_path, "indexing"):
         inventory = import_videos(folder, catalog_path)
