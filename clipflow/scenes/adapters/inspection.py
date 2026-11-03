@@ -66,9 +66,14 @@ class SelectedSceneInspector:
             raise first_error
 
     def capture(self, path: str) -> cv2.VideoCapture:
-        """Get or open a cached video capture decoder for the given file path."""
+        """Reuse the current decoder; retain at most one open source per worker."""
         capture = self.captures.get(path)
         if capture is None:
+            try:
+                self.close()
+            except Exception as error:
+                # Defer release failures so the next source still gets inspected.
+                self.cleanup_errors.append(error)
             capture = cv2.VideoCapture(path)
             try:
                 if not capture.isOpened():

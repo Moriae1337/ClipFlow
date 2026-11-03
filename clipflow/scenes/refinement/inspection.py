@@ -51,6 +51,26 @@ def inspect_visual_sources(
     :returns: Original-video seconds keyed by candidate index; empty means unusable.
     :raises ValueError: If candidate indices are invalid or inspection fails.
     """
+    evidence, _ = _inspect_visual_sources(selected_ids, candidates, scene_workers, collect_errors=False)
+    return evidence
+
+
+def inspect_visual_sources_batch(
+    selected_ids: Sequence[int],
+    candidates: Sequence[CandidateSegment],
+    *,
+    scene_workers: Optional[int] = None,
+) -> tuple[dict[str, list[tuple[float, float]]], dict[int, Exception]]:
+    """Inspect scenes together, returning ordered evidence and per-scene failures.
+
+    Decoders stay worker-local and are released before results are returned.
+    Pool/infrastructure failures still raise; ordinary scene failures are isolated.
+    """
+    return _inspect_visual_sources(selected_ids, candidates, scene_workers, collect_errors=True)
+
+
+def _inspect_visual_sources(selected_ids, candidates, scene_workers, *, collect_errors):
+    """Share decoding while retaining strict callers' original failure precedence."""
     if any(type(index) is not int or not 0 <= index < len(candidates) for index in selected_ids):
         raise ValueError("Selected candidate IDs must be valid integer indices")
     selected = list(dict.fromkeys(selected_ids))
@@ -60,15 +80,20 @@ def inspect_visual_sources(
     try:
         if prepared._preparation_error is not None:
             raise prepared._preparation_error
-        evidence = {}
+        evidence, errors = {}, {}
         for index in selected:
-            spans = prepared._inspection.stable_spans(index)
-            safe_start, safe_end = prepared._inspection.edges[index]
-            evidence[str(index)] = [
-                (start, end)
-                for start, end in trimmed_source_spans(spans, safe_start, safe_end)
-                if end > start
-            ]
-        return evidence
+            try:
+                spans = prepared._inspection.stable_spans(index)
+                safe_start, safe_end = prepared._inspection.edges[index]
+                evidence[str(index)] = [
+                    (start, end)
+                    for start, end in trimmed_source_spans(spans, safe_start, safe_end)
+                    if end > start
+                ]
+            except Exception as error:
+                if not collect_errors:
+                    raise
+                errors[index] = error
+        return evidence, errors
     finally:
         prepared.close()

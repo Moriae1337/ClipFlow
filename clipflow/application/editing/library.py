@@ -5,6 +5,7 @@ import json
 import math
 import subprocess
 from pathlib import Path
+from time import perf_counter
 
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.application.sources.descriptions import _reusable_evidence
@@ -16,7 +17,7 @@ from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.library_cut import plan_library_cut
 from clipflow.rendering.renderer import render_preview
-from clipflow.scenes.refinement.inspection import inspect_visual_sources
+from clipflow.scenes.refinement.inspection import inspect_visual_sources_batch, resolve_scene_workers
 
 
 def _probe(path, *, count_frames=False):
@@ -170,6 +171,7 @@ def generate_library_cut(
     max_candidates=32,
     max_source_share=0.5,
     fps=30,
+    scene_workers=None,
 ):
     """Publish a plan only after measured capacity and input identities pass checks.
 
@@ -195,6 +197,8 @@ def generate_library_cut(
         or not 0 < max_source_share <= 1
     ):
         raise ValueError("Source share must be finite and in (0,1]")
+    if scene_workers is not None and (type(scene_workers) is not int or not 1 <= scene_workers <= 8):
+        raise ValueError("scene_workers must be None (auto) or an integer from 1 to 8")
     if output.exists():
         raise FileExistsError(f"Output directory already exists: {output}")
     frames = round(duration * fps)
@@ -208,6 +212,12 @@ def generate_library_cut(
         "selected": [],
         "excluded": [],
         "coverage": {},
+        "inspection": {
+            "workers_requested": "auto" if scene_workers is None else scene_workers,
+            "workers": 0,
+            "candidates": 0,
+            "wall_seconds": 0,
+        },
         "fps": fps,
         "total_frames": frames,
         "max_candidates": max_candidates,
@@ -253,7 +263,7 @@ def generate_library_cut(
             else:
                 paths, excluded = _resolve_sources(catalog.connection, pool.values())
                 report["excluded"].extend(excluded)
-                inspected = []
+                ready = []
                 for hit in pool.values():
                     path = paths[hit["source_id"]]
                     if path is None:
@@ -266,27 +276,46 @@ def generate_library_cut(
                             database.parent,
                         ):
                             raise ValueError("Cached evidence is corrupt or not aligned with the candidate")
-                        spans = inspect_visual_sources(
-                            [0], [_inspection_candidate(candidate)], scene_workers=1
-                        )["0"]
-                        valid = [
-                            (a, b)
-                            for a, b in spans
-                            if math.isfinite(a)
-                            and math.isfinite(b)
-                            and candidate.source_start <= a < b <= candidate.source_end
-                        ]
-                        if not valid:
-                            raise ValueError("No measured safe source span")
-                        inspected.append(
-                            {
-                                **hit,
-                                "candidate": candidate.model_dump(),
-                                "safe_span": max(valid, key=lambda span: span[1] - span[0]),
-                            }
-                        )
+                        ready.append((hit, candidate))
                     except (OSError, ValueError, RuntimeError, KeyError) as error:
                         report["excluded"].append({"shot_id": hit["shot_id"], "reason": str(error)})
+                workers = resolve_scene_workers(len(ready), scene_workers) if ready else 0
+                report["inspection"].update(workers=workers, candidates=len(ready))
+                started = perf_counter()
+                spans_by_id, errors = (
+                    inspect_visual_sources_batch(
+                        list(range(len(ready))),
+                        [_inspection_candidate(c) for _, c in ready],
+                        scene_workers=workers,
+                    )
+                    if ready
+                    else ({}, {})
+                )
+                report["inspection"]["wall_seconds"] = perf_counter() - started
+                inspected = []
+                for index, (hit, candidate) in enumerate(ready):
+                    if index in errors:
+                        report["excluded"].append({"shot_id": hit["shot_id"], "reason": str(errors[index])})
+                        continue
+                    valid = [
+                        (a, b)
+                        for a, b in spans_by_id.get(str(index), [])
+                        if math.isfinite(a)
+                        and math.isfinite(b)
+                        and candidate.source_start <= a < b <= candidate.source_end
+                    ]
+                    if not valid:
+                        report["excluded"].append(
+                            {"shot_id": hit["shot_id"], "reason": "No measured safe source span"}
+                        )
+                        continue
+                    inspected.append(
+                        {
+                            **hit,
+                            "candidate": candidate.model_dump(),
+                            "safe_span": max(valid, key=lambda span: span[1] - span[0]),
+                        }
+                    )
                 planned = plan_library_cut(
                     inspected,
                     query_count=len(queries),

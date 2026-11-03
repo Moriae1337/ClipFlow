@@ -100,6 +100,8 @@ def test_cli_renders_two_sources_and_records_exact_clip_provenance(library, caps
                 "--duration",
                 "2",
                 "--render-preview",
+                "--scene-workers",
+                "2",
             ]
         )
         == 0
@@ -109,6 +111,7 @@ def test_cli_renders_two_sources_and_records_exact_clip_provenance(library, caps
     report = json.loads((output / "report.json").read_text())
     plan = EditPlan.model_validate_json((output / "plan.json").read_text())
     assert report["model_dispatches"] == 0
+    assert report["inspection"]["workers"] == 2
     assert len({s["source_id"] for s in report["selected"]}) == 2
     assert sum(s["frames"] for s in report["selected"]) == 60
     assert all(s["frames"] <= 30 and s["analysis_id"] and s["description_key"] for s in report["selected"])
@@ -314,13 +317,13 @@ def test_inspection_is_bounded_for_a_long_cached_scene(library, monkeypatch):
     root, db, audio, add = library
     add("red.mp4", (0, 0, 240), ["person"], shot_seconds=10)
     add("blue.mp4", (240, 0, 0), ["person"])
-    original = module.inspect_visual_sources
+    original = module.inspect_visual_sources_batch
 
     def inspect(ids, candidates, **options):
         assert all(c.duration <= 6 for c in candidates)
         return original(ids, candidates, **options)
 
-    monkeypatch.setattr(module, "inspect_visual_sources", inspect)
+    monkeypatch.setattr(module, "inspect_visual_sources_batch", inspect)
     assert draft(db, audio, root / "bounded", ["person"])["status"] == "planned"
 
 
