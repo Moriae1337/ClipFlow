@@ -6,16 +6,26 @@ import math
 import subprocess
 from pathlib import Path
 from time import perf_counter
+from types import SimpleNamespace
 
+from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.application.sources.descriptions import _reusable_evidence
 from clipflow.catalog import SourceCatalog
 from clipflow.catalog.cache import fingerprint_source
 from clipflow.catalog.library_search import library_coverage, search_library_descriptions
 from clipflow.catalog.search import query_terms
+from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.library_cut import plan_library_cut
+from clipflow.planning.library_fusion import (
+    FUSION_PROMPT,
+    LibraryFusionDecision,
+    apply_library_fusion,
+    build_library_context,
+    context_has_capacity,
+)
 from clipflow.rendering.renderer import render_preview
 from clipflow.scenes.refinement.inspection import inspect_visual_sources_batch, resolve_scene_workers
 
@@ -57,9 +67,11 @@ def _review(output, report):
     table{width:100%;font-size:14px}pre{white-space:pre-wrap;overflow-wrap:anywhere}video{width:100%}
     .table{overflow:auto}</style><h1>ClipFlow: чернетка з бібліотеки</h1>"""
     document += "<p>Стан: <strong>" + escape(report["status"]) + "</strong></p>"
-    document += "<p>Пошук зіставляє слова із збереженими описами. Нових AI-запитів: 0. "
-    document += "Це технічна чернетка: сюжет і синхронізацію з бітами ще не побудовано. "
+    document += "<p>Нових логічних AI-запитів: " + escape(report["model_dispatches"]) + ". "
+    document += "Це чернетка: запропонований порядок потребує перегляду; синхронізації з бітами немає. "
     document += "Опис стосується вибірки кадрів сцени; зміст конкретного trim не перевірено моделлю.</p>"
+    if (output / "context.json").exists():
+        document += '<p><a href="context.json">Спільний контекст</a></p>'
     if report["status"] == "rendered":
         document += '<video controls src="preview.mp4"></video>'
     if report["status"] in ("planned", "rendered"):
@@ -160,6 +172,75 @@ def _verify_preview(path, frames, fps):
         raise ValueError("Preview duration differs from the plan")
 
 
+def _verify_library_inputs(audio, audio_digest, sources):
+    if fingerprint_source(audio) != audio_digest:
+        raise ValueError("Music content changed during generation")
+    for sid, path in sources.items():
+        if fingerprint_source(Path(path)) != sid:
+            raise ValueError("Source content changed during generation")
+
+
+def _global_library_plan(
+    inspected, audio, output, report, *, brief, prepare, provider, response, catalog_root
+):
+    context = build_library_context(
+        inspected,
+        queries=report["queries"],
+        brief=brief,
+        frames=report["total_frames"],
+        fps=report["fps"],
+        max_source_share=report["max_source_share"],
+        coverage=report["coverage"],
+        search_truncated=report["search_truncated"],
+    )
+    report["fusion"] = dict(
+        mode="prepare" if prepare else "response" if response else "model",
+        context_id=context["context_id"],
+        capacity_upper_bound_sufficient=context_has_capacity(context),
+        actual_trim_review="not_performed",
+        context_candidate_count=len(context["candidates"]),
+    )
+    write_json_atomic(output / "context.json", context, ensure_ascii=False, overwrite=False)
+    write_json_atomic(
+        output / "fusion-request.json",
+        dict(
+            system_prompt=FUSION_PROMPT,
+            storyboard=context,
+            response_schema=LibraryFusionDecision.model_json_schema(),
+        ),
+        ensure_ascii=False,
+        overwrite=False,
+    )
+    if prepare:
+        report["status"] = "prepared"
+        return None
+    if not context_has_capacity(context):
+        report["status"] = "insufficient_capacity"
+        return None
+    if response is not None:
+        if Path(response).stat().st_size > 256 * 1024:
+            raise ValueError("Fusion response exceeds 256 KiB")
+        raw = Path(response).read_text(encoding="utf-8")
+    else:
+
+        def dispatch(request):
+            report["model_dispatches"] += 1
+            return provider.generate(request)
+
+        tracked = SimpleNamespace(name=provider.name, model=provider.model, generate=dispatch)
+        request = ModelRequest(FUSION_PROMPT, context, [], LibraryFusionDecision)
+        raw, metadata = cached_catalog_request(catalog_root, request, tracked, "library-fusion")
+        report["fusion"].update(metadata)
+    if not isinstance(raw, str) or len(raw.encode("utf-8")) > 256 * 1024:
+        raise ValueError("Fusion response must be a JSON string within 256 KiB")
+    write_json_atomic(output / "fusion-response.json", json.loads(raw), ensure_ascii=False, overwrite=False)
+    decision, planned = apply_library_fusion(raw, context, inspected, audio)
+    report["fusion"]["decision"] = decision.model_dump()
+    if planned is None:
+        report["status"] = "insufficient_context"
+    return planned
+
+
 def generate_library_cut(
     catalog_path,
     audio_path,
@@ -172,6 +253,10 @@ def generate_library_cut(
     max_source_share=0.5,
     fps=30,
     scene_workers=None,
+    brief="",
+    prepare_fusion=False,
+    fusion_provider=None,
+    fusion_response=None,
 ):
     """Publish a plan only after measured capacity and input identities pass checks.
 
@@ -199,6 +284,15 @@ def generate_library_cut(
         raise ValueError("Source share must be finite and in (0,1]")
     if scene_workers is not None and (type(scene_workers) is not int or not 1 <= scene_workers <= 8):
         raise ValueError("scene_workers must be None (auto) or an integer from 1 to 8")
+    if type(prepare_fusion) is not bool:
+        raise ValueError("prepare_fusion must be a boolean")
+    if not isinstance(brief, str) or len(brief) > 4000:
+        raise ValueError("Brief must be text of at most 4000 characters")
+    fusion_enabled = prepare_fusion or fusion_provider is not None or fusion_response is not None
+    if sum((bool(prepare_fusion), fusion_provider is not None, fusion_response is not None)) > 1:
+        raise ValueError("Choose exactly one fusion mode")
+    if prepare_fusion and render:
+        raise ValueError("Prepare-only fusion cannot render a preview")
     if output.exists():
         raise FileExistsError(f"Output directory already exists: {output}")
     frames = round(duration * fps)
@@ -229,6 +323,10 @@ def generate_library_cut(
         "audio_sha256": audio_digest,
         "limitations": "Lexical cached evidence; no narrative/beat synchronization; trim content unverified; bounded greedy selection.",
     }
+    if fusion_enabled:
+        report["limitations"] = (
+            "Text-only editorial proposal from cached sampled descriptions; no transcript, beat sync, or actual-trim/transition audit."
+        )
     preview = output / "preview.mp4"
     try:
         with SourceCatalog(database) as catalog:
@@ -262,6 +360,8 @@ def generate_library_cut(
                 report["status"] = "search_budget_exhausted"
             else:
                 paths, excluded = _resolve_sources(catalog.connection, pool.values())
+                # Snapshot reads are complete; do not block writers during inspection or model calls.
+                catalog.connection.commit()
                 report["excluded"].extend(excluded)
                 ready = []
                 for hit in pool.values():
@@ -316,27 +416,39 @@ def generate_library_cut(
                             "safe_span": max(valid, key=lambda span: span[1] - span[0]),
                         }
                     )
-                planned = plan_library_cut(
-                    inspected,
-                    query_count=len(queries),
-                    music_path=audio,
-                    total_frames=frames,
-                    fps=fps,
-                    max_source_share=max_source_share,
-                )
-                if planned is None:
-                    report["status"] = "insufficient_capacity"
+                if fusion_enabled:
+                    sources = {c["source_id"]: c["candidate"]["file_path"] for c in inspected}
+                    _verify_library_inputs(audio, audio_digest, sources)
+                    planned = _global_library_plan(
+                        inspected,
+                        audio,
+                        output,
+                        report,
+                        brief=brief,
+                        prepare=prepare_fusion,
+                        provider=fusion_provider,
+                        response=fusion_response,
+                        catalog_root=database.parent,
+                    )
+                    _verify_library_inputs(audio, audio_digest, sources)
                 else:
+                    planned = plan_library_cut(
+                        inspected,
+                        query_count=len(queries),
+                        music_path=audio,
+                        total_frames=frames,
+                        fps=fps,
+                        max_source_share=max_source_share,
+                    )
+                    if planned is None:
+                        report["status"] = "insufficient_capacity"
+                if planned is not None:
                     plan, selected = planned
                     report["selected"] = selected
                     used = {c["source_id"]: c["asset_path"] for c in selected}
 
                     def verify_inputs():
-                        if fingerprint_source(audio) != audio_digest:
-                            raise ValueError("Music content changed during generation")
-                        for sid, path in used.items():
-                            if fingerprint_source(Path(path)) != sid:
-                                raise ValueError("Source content changed during generation")
+                        _verify_library_inputs(audio, audio_digest, used)
 
                     verify_inputs()
                     if render:
