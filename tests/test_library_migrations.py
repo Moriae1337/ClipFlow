@@ -40,7 +40,7 @@ def test_catalog_and_transcript_share_one_file_and_migration_head(tmp_path):
         )
         transcript_id = save_transcript(catalog.connection, snapshot["source_id"], analysis)
     with SourceCatalog(path) as reopened:
-        assert reopened.connection.execute("PRAGMA user_version").fetchone() == (8,)
+        assert reopened.connection.execute("PRAGMA user_version").fetchone() == (9,)
         assert reopened.get_analysis(snapshot["source_id"], "v1") == snapshot
         stored = reopened.connection.execute(
             "SELECT original_json FROM transcripts WHERE transcript_id=?", (transcript_id,)
@@ -78,7 +78,7 @@ def test_v4_upgrade_preserves_all_existing_catalog_rows(tmp_path):
             table: connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables
         }
         migrate(connection)
-        assert connection.execute("PRAGMA user_version").fetchone() == (8,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (9,)
         assert {
             table: connection.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall() for table in tables
         } == before

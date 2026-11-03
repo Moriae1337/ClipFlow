@@ -76,7 +76,7 @@ def catalog_edit(
         raise ValueError("Use existing inputs and a separate MP4 output/job directory")
     source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)
     with SourceCatalog(database) as catalog:
-        snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
             raise ValueError("Run index-source and describe-source before catalog-edit")
         observations = []

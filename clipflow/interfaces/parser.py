@@ -72,8 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
     library_parser.add_argument("--folder", type=Path, required=True)
     library_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
     library_parser.add_argument("--retry-failed", action="store_true", help="Retry failed jobs once this run.")
+    library_parser.add_argument("--workers", type=int, default=1, help="Concurrent CPU windows: 1–16 (default: 1).")
+    library_parser.add_argument("--window-seconds", type=float,
+                                help="Enable resumable windows; 0–600 seconds. Existing plans keep their size.")
     status_parser = subparsers.add_parser("library-status", help="Show durable indexing progress and failures.")
     status_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+
+    status_parser.add_argument("--windowed", action="store_true", help="Show windowed indexing progress.")
 
     index_parser = subparsers.add_parser(
         "index-source", help="Persist reusable source analysis without model calls."

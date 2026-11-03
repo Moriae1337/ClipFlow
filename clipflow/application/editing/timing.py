@@ -110,7 +110,7 @@ def time_sequence(
         raise ValueError("Timing needs a ready retrieved sequence or a selected chapter assembly")
     chapter_options = {}
     with SourceCatalog(database) as catalog:
-        snapshot = catalog.get_analysis(report["source_id"], SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_source_analysis(report["source_id"], SOURCE_ANALYSIS_VERSION)
         if snapshot is None or snapshot["analysis_id"] != report["analysis_id"]:
             raise ValueError("Sequence does not match the current indexed source")
         source = Path(snapshot["source_path"])

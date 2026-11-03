@@ -8,13 +8,9 @@ from fractions import Fraction
 from pathlib import Path
 
 from clipflow.catalog import SourceCatalog, fingerprint_source
+from clipflow.catalog.cache import source_signature as _signature
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
-
-
-def _signature(path):
-    stat = path.stat()
-    return {name: getattr(stat, name) for name in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")}
 
 
 def _probe_video(path):

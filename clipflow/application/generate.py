@@ -186,13 +186,13 @@ def generate_edit(
             snapshot = None
             if database.is_file():
                 with SourceCatalog(database) as catalog:
-                    snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+                    snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
             if snapshot is None and planning_state.exists():
                 raise ValueError("Catalog analysis changed after planning began; use a new output")
             if snapshot is None:
                 index_source(video, database)
                 with SourceCatalog(database) as catalog:
-                    snapshot = catalog.get_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+                    snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
             if Path(snapshot["source_path"]).resolve() != video:
                 raise ValueError(
                     "Catalog source path differs from selected video; reindex the selected source"

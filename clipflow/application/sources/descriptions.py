@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 def _snapshot(catalog, source):
     digest = fingerprint_source(source)
-    snapshot = catalog.get_analysis(digest, SOURCE_ANALYSIS_VERSION)
+    snapshot = catalog.get_source_analysis(digest, SOURCE_ANALYSIS_VERSION)
     if snapshot is None:
         raise ValueError("Run index-source for this source before describing it")
     return snapshot

@@ -21,7 +21,7 @@ def index_source(video_path: Path, catalog_path: Path, *, measure_motion=False, 
     if expected_digest is not None and digest != expected_digest:
         raise ValueError("Source changed since indexing was queued; import it again")
     with SourceCatalog(catalog_path) as catalog:
-        existing = catalog.get_analysis(digest, SOURCE_ANALYSIS_VERSION)
+        existing = catalog.get_source_analysis(digest, SOURCE_ANALYSIS_VERSION)
         profiles = None
         if existing and (
             not measure_motion or all(s["motion_profile"] is not None for s in existing["shots"])
@@ -43,7 +43,7 @@ def index_source(video_path: Path, catalog_path: Path, *, measure_motion=False, 
         snapshot = catalog.import_source(
             source,
             candidates,
-            analysis_version=SOURCE_ANALYSIS_VERSION,
+            analysis_version=existing["analysis_version"] if origin == "catalog" else SOURCE_ANALYSIS_VERSION,
             motion_profiles=profiles,
             expected_digest=digest,
         )
