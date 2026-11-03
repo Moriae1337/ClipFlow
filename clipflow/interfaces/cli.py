@@ -24,6 +24,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         "generate": ("generation", "handle_generate"),
         "inspect-plan": ("reviews", "handle_inspect_plan"),
         "describe-scenes": ("reviews", "handle_describe_scenes"),
+        "index-library": ("sources", "handle_library_indexing"),
+        "library-status": ("sources", "handle_library_indexing"),
         "import-videos": ("sources", "handle_import_videos"),
         "index-source": ("sources", "handle_index_source"),
         "describe-source": ("sources", "handle_source_descriptions"),
