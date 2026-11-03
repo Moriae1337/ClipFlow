@@ -270,4 +270,28 @@ def build_parser() -> argparse.ArgumentParser:
     speakers.add_argument("--api-key")
     speakers.add_argument("--request-timeout", type=float)
 
+    library = subparsers.add_parser(
+        "generate-library", help="Local first cut across cached library descriptions; no AI calls."
+    )
+    library.add_argument("--catalog", type=Path, required=True)
+    library.add_argument("--audio", type=Path, required=True)
+    library.add_argument(
+        "--output-dir", type=Path, required=True, help="New directory for plan, report and HTML review."
+    )
+    library.add_argument(
+        "--query", action="append", required=True, help="Plain-text need; repeat for 1–8 needs."
+    )
+    library.add_argument(
+        "--duration", type=float, default=40, help="Target seconds, rounded to frames: 1–120."
+    )
+    library.add_argument("--max-candidates", type=int, default=32, help="Shared inspected-shot budget: 1–64.")
+    library.add_argument(
+        "--max-source-share",
+        type=float,
+        default=0.5,
+        help="Fraction of frames per content identity, rounded up to one frame.",
+    )
+    library.add_argument("--fps", type=int, choices=[24, 30, 60], default=30)
+    library.add_argument("--render-preview", action="store_true")
+
     return parser
