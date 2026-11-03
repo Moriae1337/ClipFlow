@@ -271,7 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
     speakers.add_argument("--request-timeout", type=float)
 
     library = subparsers.add_parser(
-        "generate-library", help="Local first cut across cached library descriptions; no AI calls."
+        "generate-library", help="First cut across library descriptions; optional explicit global AI fusion."
     )
     library.add_argument("--catalog", type=Path, required=True)
     library.add_argument("--audio", type=Path, required=True)
@@ -293,6 +293,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     library.add_argument("--fps", type=int, choices=[24, 30, 60], default=30)
     library.add_argument("--scene-workers", type=int, help="Parallel scene inspectors: 1–8; default auto (up to 4).")
+    library.add_argument("--brief", default="", help="Global editorial intent, up to 4000 characters.")
+    fusion = library.add_mutually_exclusive_group()
+    fusion.add_argument("--prepare-fusion", action="store_true", help="Export global context/request without AI calls or a plan.")
+    fusion.add_argument("--fusion-response", type=Path, help="Apply a saved context-bound fusion response.")
+    fusion.add_argument("--ai-fusion", action="store_true", help="Request global editorial selection; may incur API charges.")
+    library.add_argument("--director-provider", choices=["openai", "gemini", "anthropic"], default="openai")
+    library.add_argument("--model")
+    library.add_argument("--api-key")
+    library.add_argument("--request-timeout", type=float)
     library.add_argument("--render-preview", action="store_true")
 
     return parser

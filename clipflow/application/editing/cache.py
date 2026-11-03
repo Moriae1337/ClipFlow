@@ -18,6 +18,7 @@ def cached_catalog_request(root, request, provider, namespace):
         "sequence-pacing",
         "sequence-outlines",
         "chapter-assembly",
+        "library-fusion",
         "dialogue-moments",
         "dialogue-retrieved-moments",
         "dialogue-query-plan",
