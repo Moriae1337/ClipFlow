@@ -54,6 +54,7 @@ def test_original_cli_parser_and_entry_signature_are_unchanged():
     next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("index-library")
     next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("library-status")
     next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("generate-library")
+    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("audit-library-cut")
     generation = next(a for a in actual["actions"] if a["dest"] == "command")["choices"]["generate"]
     additions = {"dialogue_retrieval", "voice_budget", "dialogue_keywords"}
     fields = {a["dest"]: a for a in generation["actions"] if a["dest"] in additions}

@@ -304,4 +304,15 @@ def build_parser() -> argparse.ArgumentParser:
     library.add_argument("--request-timeout", type=float)
     library.add_argument("--render-preview", action="store_true")
 
+    audit=subparsers.add_parser("audit-library-cut",help="Prepare final trim/cut image evidence; optional explicit AI review.")
+    audit.add_argument("--cut-dir",type=Path,required=True,help="Library output containing plan.json and report.json.")
+    audit.add_argument("--output-dir",type=Path,required=True,help="New audit directory; source edit remains unchanged.")
+    audit_mode=audit.add_mutually_exclusive_group()
+    audit_mode.add_argument("--ai-audit",action="store_true",help="Review all sampled cards with a model; may incur API charges.")
+    audit_mode.add_argument("--audit-response",type=Path,help="Apply a saved response bound to the exact prepared evidence.")
+    audit.add_argument("--director-provider",choices=["openai","gemini","anthropic"],default="openai")
+    audit.add_argument("--model")
+    audit.add_argument("--api-key")
+    audit.add_argument("--request-timeout",type=float)
+
     return parser

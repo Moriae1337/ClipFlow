@@ -125,4 +125,7 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(lambda: jobs.import_to_ae(job_id))
 
+    from clipflow.interfaces.mcp.cut_audit import register_cut_audit_tools
+
+    register_cut_audit_tools(server, getattr(jobs, "workspace", None))
     return server
