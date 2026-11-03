@@ -145,6 +145,17 @@ MIGRATIONS: dict[int, Migration] = {
         ),
         tables=("speech_search",),
     ),
+    # File locations and cheap inventory metadata, independent of scene analyses.
+    7: Migration(
+        statements=(
+            """CREATE TABLE media_files(
+                path TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL REFERENCES sources(source_id),
+                signature_json TEXT NOT NULL,
+                metadata_json TEXT NOT NULL)""",
+        ),
+        tables=("media_files",),
+    ),
 }
 
 

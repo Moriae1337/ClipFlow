@@ -68,7 +68,7 @@ def test_v5_backfill_preserves_original_transcript_and_segment_rows(tmp_path, an
 
         migrate(connection)
 
-        assert connection.execute("PRAGMA user_version").fetchone() == (6,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (7,)
         assert {table: connection.execute(f"SELECT * FROM {table}").fetchall() for table in before} == before
         assert hits(connection, "dead") == [(transcript_id, 0, "She's probably dead.", 1.0, 2.5)]
         assert len(index_rows(connection)) == 2
