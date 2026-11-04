@@ -25,6 +25,7 @@ def handle_generate_library(args):
             max_source_share=args.max_source_share,
             fps=args.fps,
             scene_workers=args.scene_workers,
+            refresh_inspection=args.refresh_inspection,
             brief=args.brief,
             prepare_fusion=args.prepare_fusion,
             fusion_provider=fusion_provider,
