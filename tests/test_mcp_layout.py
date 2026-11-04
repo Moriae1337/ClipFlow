@@ -63,14 +63,23 @@ def test_mcp_sdk_contract_matches_original():
                 "get_cut_audit_request",
                 "get_cut_audit_card",
                 "submit_cut_audit_response",
-                "start_batch", "list_batch_jobs", "get_batch_status", "resume_batch", "cancel_batch",
-                "get_batch_model_request", "get_batch_scene_card", "submit_batch_model_response",
+                "start_batch",
+                "list_batch_jobs",
+                "get_batch_status",
+                "resume_batch",
+                "cancel_batch",
+                "get_batch_model_request",
+                "get_batch_scene_card",
+                "submit_batch_model_response",
                 "start_dialogue_review",
                 "start_dialogue_story_review",
                 "start_dialogue_music_review",
                 "start_dialogue_timing_review",
             )
         ]
+        # SDK releases may clean docstring indentation; retain all actual wording.
+        for tool in [*tools, *expected["tools"]]:
+            tool["description"] = inspect.cleandoc(tool["description"])
         edit = next(tool for tool in tools if tool["name"] == "start_edit")
         properties = edit["inputSchema"]["properties"]
         additions = {"dialogue_retrieval", "voice_budget_seconds", "dialogue_keywords"}
@@ -80,11 +89,12 @@ def test_mcp_sdk_contract_matches_original():
         assert properties["dialogue_retrieval"]["default"] is False
         for field in additions:
             properties.pop(field)
-        edit["description"] = edit["description"].replace(
-            "        dialogue_retrieval=True uses scoped keyword planning and bounded original context.\n"
-            "        voice_budget_seconds limits total story speech; dialogue_keywords skips query planning.\n",
-            "",
+        extension = (
+            "dialogue_retrieval=True uses scoped keyword planning and bounded original context.\n"
+            "voice_budget_seconds limits total story speech; dialogue_keywords skips query planning.\n"
         )
+        assert extension in edit["description"]
+        edit["description"] = edit["description"].replace(extension, "")
         assert {
             "name": server.name,
             "instructions": server.instructions,
