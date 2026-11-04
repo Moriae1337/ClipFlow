@@ -195,7 +195,9 @@ def test_existing_window_plan_survives_changed_worker_and_window_settings(footag
             raise KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         index_library(folder, db, window_seconds=1, workers=1, progress=interrupt)
-    report = index_library(folder, db, window_seconds=2, workers=2)['queue']
+    resumed = index_library(folder, db, window_seconds=2, workers=2, decoder_threads=1)
+    assert resumed['execution']['decoder_threads'] == 1
+    report = resumed['queue']
     assert report['counts']['succeeded'] == 1
     assert [(w['start_frame'], w['end_frame']) for w in report['windows']] == [(0, 12), (12, 24), (24, 36)]
 
@@ -278,3 +280,74 @@ def test_nonfinite_decoder_timestamps_are_rejected(footage, monkeypatch):
             return float('nan') if prop == cv2.CAP_PROP_POS_MSEC else self.inner.get(prop)
     monkeypatch.setattr(module.cv2, 'VideoCapture', Capture)
     assert index_library(folder, db, window_seconds=1)['queue']['counts']['failed'] == 1
+
+
+def test_window_decoder_is_bounded_without_changing_global_opencv_threads(footage):
+    from clipflow.scenes.adapters import windows as module
+    _, _, make = footage
+    source = make('bounded.mp4', 12)
+    global_threads = cv2.getNumThreads()
+    cap = module._open_window_capture(str(source), decoder_threads=1)
+    try:
+        assert cap.isOpened()
+        assert cap.getBackendName() == 'FFMPEG'
+        assert cap.get(cv2.CAP_PROP_N_THREADS) == 1
+        assert cap.read()[0]
+    finally:
+        cap.release()
+    assert cv2.getNumThreads() == global_threads
+
+
+@pytest.mark.parametrize('opened,actual_threads', [(False, 0), (True, 16)])
+def test_window_decoder_rejects_unenforced_budget_and_releases(monkeypatch, opened, actual_threads):
+    from clipflow.scenes.adapters import windows as module
+    released = []
+    class Capture:
+        def isOpened(self): return opened
+        def get(self, prop): return actual_threads
+        def release(self): released.append(True)
+    monkeypatch.setattr(module.cv2, 'VideoCapture', lambda *args: Capture())
+    with pytest.raises(ValueError, match='decoder'):
+        module._open_window_capture('unsupported.mp4', decoder_threads=1)
+    assert released == [True]
+
+
+@pytest.mark.parametrize('decoder_threads', [-1, 17, True])
+def test_invalid_decoder_budget_fails_before_creating_catalog(tmp_path, decoder_threads):
+    database = tmp_path / 'missing.sqlite3'
+    with pytest.raises(ValueError, match='Decoder threads'):
+        index_library(tmp_path, database, decoder_threads=decoder_threads)
+    assert not database.exists()
+
+
+def test_cli_passes_explicit_decoder_budget_to_planning_and_all_windows(footage, monkeypatch, capsys):
+    import json
+
+    from clipflow.interfaces.cli import main
+    from clipflow.scenes.adapters import windows as module
+    folder, db, make = footage
+    make('first.mp4', 24)
+    make('second.mp4', 12)
+    original = module._open_window_capture
+    budgets = []
+    def capture(path, decoder_threads=0):
+        budgets.append(decoder_threads)
+        return original(path, decoder_threads=decoder_threads)
+    monkeypatch.setattr(module, '_open_window_capture', capture)
+    assert main(['index-library', '--folder', str(folder), '--catalog', str(db),
+                 '--window-seconds', '1', '--workers', '2', '--decoder-threads', '2']) == 0
+    assert json.loads(capsys.readouterr().out)['queue']['counts']['succeeded'] == 2
+    assert len(budgets) == 5 and set(budgets) == {2}
+    implicit = index_library(folder, db.with_name('budget-only.sqlite3'), decoder_threads=1)
+    assert implicit['execution'] == {'workers': 1, 'decoder_threads': 1, 'decoder_policy': 'explicit_ffmpeg_budget'}
+    assert implicit['queue']['counts']['succeeded'] == 2
+    assert implicit['queue']['window_counts']['succeeded'] == 2
+
+
+def test_default_decoder_retains_existing_backend_selection(monkeypatch):
+    from clipflow.scenes.adapters import windows as module
+    calls = []
+    sentinel = object()
+    monkeypatch.setattr(module.cv2, 'VideoCapture', lambda *args: (calls.append(args) or sentinel))
+    assert module._open_window_capture('source.mp4') is sentinel
+    assert calls == [('source.mp4',)]
