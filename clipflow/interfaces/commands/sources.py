@@ -21,7 +21,7 @@ def handle_library_indexing(args) -> int:
             print(json.dumps({key: job[key] for key in ("job_id", "window_id", "path", "status", "attempts", "start_frame", "end_frame") if key in job}),
                   file=sys.stderr, flush=True)
         report = index_library(args.folder, args.catalog, retry_failed=args.retry_failed, progress=progress,
-                               workers=args.workers, window_seconds=args.window_seconds)
+                               workers=args.workers, window_seconds=args.window_seconds, decoder_threads=args.decoder_threads)
         print(json.dumps(report))
         return int(report["inventory"]["counts"]["errors"] > 0 or report["queue"]["counts"]["failed"] > 0)
     except Exception as error:
