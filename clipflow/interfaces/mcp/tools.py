@@ -128,4 +128,7 @@ def create_server(jobs):
     from clipflow.interfaces.mcp.cut_audit import register_cut_audit_tools
 
     register_cut_audit_tools(server, getattr(jobs, "workspace", None))
+    from clipflow.interfaces.mcp.batch import register_batch_tools
+
+    register_batch_tools(server, jobs)
     return server

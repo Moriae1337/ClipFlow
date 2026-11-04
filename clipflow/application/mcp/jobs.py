@@ -63,6 +63,9 @@ class EditJobs:
         self._closed = False
         self._revision = 0
         self._ae_bridge: Optional[AfterEffectsBridge] = None
+        from clipflow.application.batch.jobs import BatchJobs
+
+        self.batches = BatchJobs(workspace, condition=self._condition, require_idle=self._require_idle)
 
     def _changed(self):
         with self._condition:
@@ -78,7 +81,7 @@ class EditJobs:
     def _require_idle(self):
         if self._closed:
             raise RuntimeError("Edit server is closed")
-        if self._active is not None:
+        if self._active is not None or self.batches.active:
             raise RuntimeError("Another media operation is still active")
 
     def start_edit(
@@ -333,3 +336,4 @@ class EditJobs:
             self._closed = True
             if self._active is not None:
                 self.cancel(self._active)
+        self.batches.close()
