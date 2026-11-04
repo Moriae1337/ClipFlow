@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 
@@ -64,7 +65,15 @@ def test_original_cli_parser_and_entry_signature_are_unchanged():
     assert all(not field["required"] for field in fields.values())
     generation["actions"] = [a for a in generation["actions"] if a["dest"] not in additions]
     assert actual == expected["parser"]
-    assert str(inspect.signature(main)) == expected["main_signature"]
+    # Compare the callable contract, not Python-version-dependent annotation repr.
+    assert inspect.signature(main) == inspect.Signature(
+        [
+            inspect.Parameter(
+                "argv", inspect.Parameter.POSITIONAL_OR_KEYWORD, default=None, annotation=Optional[list[str]]
+            )
+        ],
+        return_annotation=int,
+    )
 
 
 def test_cli_help_does_not_load_command_backends():
