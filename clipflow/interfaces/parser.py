@@ -294,6 +294,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fraction of frames per content identity, rounded up to one frame.",
     )
     library.add_argument("--fps", type=int, choices=[24, 30, 60], default=30)
+    library.add_argument("--refresh-inspection", action="store_true", help="Re-measure selected safe spans instead of reusing verified inspection cache.")
     library.add_argument("--scene-workers", type=int, help="Parallel scene inspectors: 1–8; default auto (up to 4).")
     library.add_argument("--brief", default="", help="Global editorial intent, up to 4000 characters.")
     fusion = library.add_mutually_exclusive_group()

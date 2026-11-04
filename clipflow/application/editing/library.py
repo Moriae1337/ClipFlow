@@ -9,10 +9,11 @@ from time import perf_counter
 from types import SimpleNamespace
 
 from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.inspection_cache import inspect_cached_sources
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.application.sources.descriptions import _reusable_evidence
 from clipflow.catalog import SourceCatalog
-from clipflow.catalog.cache import fingerprint_source
+from clipflow.catalog.cache import fingerprint_source, source_signature
 from clipflow.catalog.library_search import library_coverage, search_library_descriptions
 from clipflow.catalog.search import query_terms
 from clipflow.contracts.inference import ModelRequest
@@ -87,7 +88,7 @@ def _review(output, report):
 
 def _resolve_sources(connection, hits):
     """Resolve each content identity once, including registered identical copies."""
-    resolved, excluded = {}, []
+    resolved, excluded, signatures = {}, [], {}
     for hit in hits:
         sid = hit["source_id"]
         if sid in resolved:
@@ -101,8 +102,10 @@ def _resolve_sources(connection, hits):
         ]
         for path in dict.fromkeys(paths):
             try:
-                if fingerprint_source(Path(path)) == sid:
+                before = source_signature(path)
+                if fingerprint_source(Path(path)) == sid and source_signature(path) == before:
                     resolved[sid] = str(Path(path).resolve())
+                    signatures[resolved[sid]] = before
                     break
             except (OSError, ValueError):
                 pass
@@ -110,7 +113,7 @@ def _resolve_sources(connection, hits):
             excluded.append(
                 {"source_id": sid, "reason": "Content identity unavailable: missing or changed file"}
             )
-    return resolved, excluded
+    return resolved, excluded, signatures
 
 
 def _verify_audio(path, duration):
@@ -257,6 +260,7 @@ def generate_library_cut(
     prepare_fusion=False,
     fusion_provider=None,
     fusion_response=None,
+    refresh_inspection=False,
 ):
     """Publish a plan only after measured capacity and input identities pass checks.
 
@@ -284,6 +288,8 @@ def generate_library_cut(
         raise ValueError("Source share must be finite and in (0,1]")
     if scene_workers is not None and (type(scene_workers) is not int or not 1 <= scene_workers <= 8):
         raise ValueError("scene_workers must be None (auto) or an integer from 1 to 8")
+    if type(refresh_inspection) is not bool:
+        raise ValueError("refresh_inspection must be a boolean")
     if type(prepare_fusion) is not bool:
         raise ValueError("prepare_fusion must be a boolean")
     if not isinstance(brief, str) or len(brief) > 4000:
@@ -359,7 +365,7 @@ def generate_library_cut(
             elif any(not any(q in h["queries"] for h in pool.values()) for q in range(len(queries))):
                 report["status"] = "search_budget_exhausted"
             else:
-                paths, excluded = _resolve_sources(catalog.connection, pool.values())
+                paths, excluded, signatures = _resolve_sources(catalog.connection, pool.values())
                 # Snapshot reads are complete; do not block writers during inspection or model calls.
                 catalog.connection.commit()
                 report["excluded"].extend(excluded)
@@ -382,15 +388,16 @@ def generate_library_cut(
                 workers = resolve_scene_workers(len(ready), scene_workers) if ready else 0
                 report["inspection"].update(workers=workers, candidates=len(ready))
                 started = perf_counter()
-                spans_by_id, errors = (
-                    inspect_visual_sources_batch(
-                        list(range(len(ready))),
-                        [_inspection_candidate(c) for _, c in ready],
-                        scene_workers=workers,
-                    )
-                    if ready
-                    else ({}, {})
+                spans_by_id, errors, cache_metrics = inspect_cached_sources(
+                    [_inspection_candidate(c) for _, c in ready],
+                    [hit["source_id"] for hit, _ in ready],
+                    signatures,
+                    database.parent,
+                    scene_workers=scene_workers,
+                    inspect=inspect_visual_sources_batch,
+                    refresh=refresh_inspection,
                 )
+                report["inspection"].update(cache_metrics)
                 report["inspection"]["wall_seconds"] = perf_counter() - started
                 inspected = []
                 for index, (hit, candidate) in enumerate(ready):
