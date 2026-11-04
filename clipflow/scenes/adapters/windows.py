@@ -34,8 +34,22 @@ def window_version():
     return "source-window-v1-" + payload_identity(window_recipe())[:16]
 
 
-def inspect_frames(path, metadata):
-    cap = cv2.VideoCapture(str(path))
+def _open_window_capture(path, decoder_threads=0):
+    """Open normally or enforce an explicit per-worker FFmpeg thread budget."""
+    if decoder_threads == 0:
+        return cv2.VideoCapture(str(path))
+    cap = cv2.VideoCapture(str(path), cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, decoder_threads])
+    try:
+        if not cap.isOpened() or cap.get(cv2.CAP_PROP_N_THREADS) != decoder_threads:
+            raise ValueError("Window decoder requires FFmpeg with the requested decoder thread budget")
+    except BaseException:
+        release_capture(cap)
+        raise
+    return cap
+
+
+def inspect_frames(path, metadata, decoder_threads=0):
+    cap = _open_window_capture(path, decoder_threads)
     try:
         if not cap.isOpened():
             raise ValueError("Cannot open source for window planning")
@@ -60,7 +74,7 @@ def analyze_window(job):
     detector = AdaptiveDetector(adaptive_threshold=DEFAULT_ADAPTIVE_THRESHOLD,
                                 min_scene_len=1, window_width=2, min_content_val=15)
     modern_clock = not scenedetect.__version__.startswith("0.6.")
-    cap, cuts, samples, previous = cv2.VideoCapture(path), [], [], None
+    cap, cuts, samples, previous = _open_window_capture(path, job.get("decoder_threads", 0)), [], [], None
     try:
         if not cap.isOpened():
             raise ValueError("Cannot open window source")

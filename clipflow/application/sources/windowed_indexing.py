@@ -22,7 +22,9 @@ from clipflow.scenes.adapters.windows import (
 from clipflow.tracing import submit_with_trace
 
 
-def validate_limits(workers, window_seconds):
+def validate_limits(workers, window_seconds, decoder_threads=0):
+    if type(decoder_threads) is not int or not 0 <= decoder_threads <= 16:
+        raise ValueError("Decoder threads must be an integer from 0 (automatic) to 16")
     if type(workers) is not int or not 1 <= workers <= 16:
         raise ValueError("Workers must be an integer from 1 to 16")
     if type(window_seconds) not in (int, float) or not math.isfinite(window_seconds) or not 0 < window_seconds <= 600:
@@ -54,8 +56,8 @@ def _publish_terminal(catalog, queue):
             queue.finish(job, result=snapshot)
 
 
-def index_windows(folder, catalog_path, *, window_seconds, workers, retry_failed=False, progress=None):
-    validate_limits(workers, window_seconds)
+def index_windows(folder, catalog_path, *, window_seconds, workers, retry_failed=False, progress=None, decoder_threads=0):
+    validate_limits(workers, window_seconds, decoder_threads)
     catalog_path = Path(catalog_path).resolve()
     with catalog_lock(catalog_path, "indexing"):
         inventory = import_videos(folder, catalog_path)
@@ -70,7 +72,7 @@ def index_windows(folder, catalog_path, *, window_seconds, workers, retry_failed
                     media = catalog.get_media_file(Path(job["path"]))
                     if source_signature(job["path"]) != media["signature"]:
                         raise ValueError("Source changed since inventory")
-                    count, fps = inspect_frames(job["path"], media)
+                    count, fps = inspect_frames(job["path"], media, decoder_threads)
                     queue.prepare(job, signature=media["signature"], frame_count=count, fps=fps,
                                   window_frames=max(1, round(window_seconds * fps)), recipe=window_recipe())
                 except Exception as error:
@@ -85,6 +87,7 @@ def index_windows(folder, catalog_path, *, window_seconds, workers, retry_failed
                         job = queue.claim(tuple({j["job_id"] for j in futures.values()}))
                         if job is None:
                             break
+                        job["decoder_threads"] = decoder_threads
                         if progress:
                             progress(job)
                         futures[submit_with_trace(pool, analyze_window, job)] = job
@@ -107,4 +110,6 @@ def index_windows(folder, catalog_path, *, window_seconds, workers, retry_failed
                         _publish_terminal(catalog, queue)
                         if progress:
                             progress({**job, "status": status})
-            return {"inventory": inventory, "queue": queue.report()}
+            return {"inventory": inventory, "queue": queue.report(),
+                    "execution": {"workers": workers, "decoder_threads": decoder_threads,
+                                  "decoder_policy": "automatic" if decoder_threads == 0 else "explicit_ffmpeg_budget"}}

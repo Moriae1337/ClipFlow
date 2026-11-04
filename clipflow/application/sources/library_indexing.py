@@ -22,7 +22,7 @@ def library_status(catalog_path: Path, *, windowed=False):
         return IndexQueue(catalog.connection, SOURCE_ANALYSIS_VERSION).report()
 
 
-def index_library(folder: Path, catalog_path: Path, *, retry_failed=False, progress=None, workers=1, window_seconds=None):
+def index_library(folder: Path, catalog_path: Path, *, retry_failed=False, progress=None, workers=1, window_seconds=None, decoder_threads=0):
     """Commit one video at a time; interrupted videos restart, completed analyses are reused.
 
     No AI calls. The lock prevents a second worker from reclaiming active work.
@@ -31,10 +31,10 @@ def index_library(folder: Path, catalog_path: Path, *, retry_failed=False, progr
     from clipflow.application.sources.windowed_indexing import index_windows, validate_limits
 
     seconds = 60 if window_seconds is None else window_seconds
-    validate_limits(workers, seconds)
-    if window_seconds is not None or workers != 1:
+    validate_limits(workers, seconds, decoder_threads)
+    if window_seconds is not None or workers != 1 or decoder_threads != 0:
         return index_windows(folder, catalog_path, window_seconds=seconds, workers=workers,
-                             retry_failed=retry_failed, progress=progress)
+                             retry_failed=retry_failed, progress=progress, decoder_threads=decoder_threads)
     catalog_path = Path(catalog_path).resolve()
     with catalog_lock(catalog_path, "indexing"):
         inventory = import_videos(folder, catalog_path)
