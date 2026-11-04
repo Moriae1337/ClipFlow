@@ -111,8 +111,8 @@ def context_has_capacity(context):
     ] and matched == set(range(len(context["queries"])))
 
 
-def apply_library_fusion(raw, context, candidates, music_path):
-    """Reject invented IDs, stale contexts and infeasible edits; preserve proposed order."""
+def validate_library_fusion(raw, context):
+    """Validate the proposal against public measured context before accepting an answer."""
     decision = LibraryFusionDecision.model_validate_json(raw)
     if decision.context_id != context["context_id"]:
         raise ValueError("Fusion response belongs to a different context")
@@ -123,7 +123,6 @@ def apply_library_fusion(raw, context, candidates, music_path):
     if not decision.clips:
         raise ValueError("Ready fusion response must contain clips")
     known = {c["shot_id"]: c for c in context["candidates"]}
-    originals = {c["shot_id"]: c for c in candidates}
     ids = [c.shot_id for c in decision.clips]
     if len(set(ids)) != len(ids) or not set(ids) <= known.keys():
         raise ValueError("Fusion must use distinct supplied shot IDs")
@@ -146,15 +145,26 @@ def apply_library_fusion(raw, context, candidates, music_path):
             raise ValueError("Fusion exceeds the source frame cap")
         if any(
             other["source_id"] == c["source_id"]
-            and max(other["candidate"]["source_start"], c["source_range"][0])
-            < min(other["candidate"]["source_end"], c["source_range"][1])
+            and max(other["source_range"][0], c["source_range"][0])
+            < min(other["source_range"][1], c["source_range"][1])
             for other in selected
         ):
             raise ValueError("Fusion contains overlapping source candidates")
-        selected.append({**originals[proposal.shot_id], "frames": count})
+        selected.append({**c, "frames": count})
         covered.update(c["queries"])
     if covered != set(range(len(context["queries"]))) or sum(counts) != total:
         raise ValueError("Fusion must cover every query and the exact frame budget")
+    return decision, selected
+
+
+def apply_library_fusion(raw, context, candidates, music_path):
+    """Apply the same validated allocation to private original-source candidates."""
+    decision, allocation = validate_library_fusion(raw, context)
+    if allocation is None:
+        return decision, None
+    originals = {c["shot_id"]: c for c in candidates}
+    selected = [{**originals[c["shot_id"]], "frames": c["frames"]} for c in allocation]
+    total, fps = context["target_frames"], context["fps"]
     plan, provenance = _build_library_timeline(selected, music_path, total, fps)
     for clip, proposal in zip(provenance, decision.clips):
         clip.update(

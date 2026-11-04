@@ -63,6 +63,8 @@ def test_mcp_sdk_contract_matches_original():
                 "get_cut_audit_request",
                 "get_cut_audit_card",
                 "submit_cut_audit_response",
+                "start_batch", "list_batch_jobs", "get_batch_status", "resume_batch", "cancel_batch",
+                "get_batch_model_request", "get_batch_scene_card", "submit_batch_model_response",
                 "start_dialogue_review",
                 "start_dialogue_story_review",
                 "start_dialogue_music_review",
