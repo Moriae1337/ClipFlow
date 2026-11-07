@@ -201,3 +201,18 @@ def test_cached_pacing_repair_has_a_separate_reusable_identity(tmp_path,monkeypa
 
 
 from tests.catalog_fixtures import library
+
+
+def test_cut_preferences_move_a_cut_from_a_word_to_a_nearby_boundary():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+    spans=[[(0,3)],[(4,7)]]
+    plain=time_ordered_sequence(music(),spans,duration=4,min_hold=.8,fixed_start=10)
+    unchanged=time_ordered_sequence(music(),spans,duration=4,min_hold=.8,fixed_start=10,
+                                    avoid_spans=(),preferred_cuts=None)
+    assert unchanged==plain
+    cut=plain["boundaries"][1]
+    moved=time_ordered_sequence(music(),spans,duration=4,min_hold=.8,fixed_start=10,
+                                avoid_spans=[(cut-.2,cut+.2,.5)],preferred_cuts={cut+.25:.25})
+    assert moved["boundaries"][1]==pytest.approx(cut+.25)
+    with pytest.raises(ValueError,match="Cut preferences"):
+        time_ordered_sequence(music(),spans,duration=4,fixed_start=10,avoid_spans=[(12,11,.5)])

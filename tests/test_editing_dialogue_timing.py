@@ -339,7 +339,7 @@ def test_previous_timing_policy_cannot_resume_as_soft_region(prepared):
     assert result["status"] == "review_ready"
     state_path = options["directory"] / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    assert state["identity"]["timing_policy"] == "joint-source-voice-v2-soft-region"
+    assert state["identity"]["timing_policy"] == "joint-source-voice-v3-speech-cuts"
     state["identity"].pop("timing_policy")
     state_path.write_text(json.dumps(state), encoding="utf-8")
     calls = len(provider.requests)
@@ -363,6 +363,9 @@ def test_voice_outline_request_advertises_visual_search_limits(prepared):
                 assert "at most 512 characters in the full query" in request.system_prompt
                 assert "preferred_region is a soft audition preference" in request.system_prompt
                 assert "Choose voice anchors across the full supplied music window" in request.system_prompt
+                assert "prefer low source_speech shots" in request.system_prompt
+                scenes = request.storyboard["scenes"]
+                assert scenes and all(0 <= s["source_speech"] <= 1 for s in scenes)
             return super().generate(request, repair_hint)
 
     provider = InspectingProvider()
@@ -371,3 +374,20 @@ def test_voice_outline_request_advertises_visual_search_limits(prepared):
     )
     assert result["status"] == "review_ready"
     assert any(r.response_schema.__name__ == "DialogueVisualOutline" for r in provider.requests)
+
+
+def test_words_move_cuts_under_voice_out_of_word_cores():
+    plain = joint(region=(11, 18))
+    cue = plain["voices"][0]
+    shift = cue["timeline_start"] - cue["source_start"]
+    under = [b for b in plain["boundaries"][1:-1] if cue["timeline_start"] < b < cue["timeline_end"]]
+    assert under
+    words = []
+    for b in under:
+        src = b - shift
+        words += [(src - 0.3, src + 0.3, "word"), (src + 0.35, src + 0.6, "end.")]
+    words.sort()
+    result = joint(region=(11, 18), words_by_cue={cue["cue_id"]: words})
+    cores = [(s + shift + 0.04, e + shift - 0.04) for s, e, _ in words]
+    assert result["voices"] == plain["voices"]
+    assert not any(a < b < c for b in result["boundaries"][1:-1] for a, c in cores)
