@@ -122,6 +122,40 @@ def prepare_sequence_request(
     return ModelRequest(prompt, payload, [], DialogueSequenceSelection)
 
 
+def split_valid_proposals(
+    selection: DialogueSequenceSelection,
+    moments: list[dict[str, Any]],
+    *,
+    voice_budget_seconds: Optional[float] = None,
+) -> tuple[list, list[dict[str, Any]]]:
+    """Validate each proposal separately so one invalid story cannot discard valid ones.
+
+    :returns: Valid proposals in original order and ``{proposal_index, reason}`` rejections.
+    :raises ValueError: If the budget is invalid or the overall status disagrees with proposals.
+    """
+    if voice_budget_seconds is not None and (
+        type(voice_budget_seconds) not in (int, float)
+        or not math.isfinite(voice_budget_seconds)
+        or voice_budget_seconds <= 0
+    ):
+        raise ValueError("Voice budget must be finite and positive")
+    if (selection.status == "ready") != bool(selection.proposals):
+        raise ValueError("Story status and proposals disagree")
+    valid, rejected = [], []
+    for index, proposal in enumerate(selection.proposals):
+        try:
+            validate_sequence_selection(
+                selection.model_copy(update=dict(proposals=[proposal])),
+                moments,
+                voice_budget_seconds=voice_budget_seconds,
+            )
+        except ValueError as error:
+            rejected.append(dict(proposal_index=index, reason=str(error)))
+        else:
+            valid.append(proposal)
+    return valid, rejected
+
+
 def validate_sequence_selection(
     selection: DialogueSequenceSelection,
     moments: list[dict[str, Any]],
