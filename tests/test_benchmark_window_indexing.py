@@ -19,8 +19,8 @@ def test_batch_benchmark_runs_real_indexing_and_verifies_equal_results(tmp_path,
     assert len({run["analysis_digest"] for run in result["runs"]}) == 1
     assert all(run["sources_succeeded"] == 3 for run in result["runs"])
     assert all(len(run["source_completion_seconds"]) == 3 for run in result["runs"])
-    assert json.loads((output / "benchmark.json").read_text())["results_identical"]
-    assert "OpenCV" in (output / "review.html").read_text()
+    assert json.loads((output / "benchmark.json").read_text(encoding="utf-8"))["results_identical"]
+    assert "OpenCV" in (output / "review.html").read_text(encoding="utf-8")
     original = (output / "benchmark.json").read_bytes()
     with pytest.raises(FileExistsError):
         module.benchmark(output, repeats=1)
