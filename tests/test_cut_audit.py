@@ -79,8 +79,8 @@ def test_saved_response_reviews_all_clips_and_cuts_and_is_idempotent(cut):
     assert review_cut_audit(directory, response=raw)["overall_verdict"] == "supported"
     assert review_cut_audit(directory, response=raw)["overall_verdict"] == "supported"
     assert (cut[1] / "plan.json").read_bytes() == before
-    assert "supported" in (directory / "review.html").read_text()
-    assert "cards/002.jpg" in (directory / "review.html").read_text()
+    assert "supported" in (directory / "review.html").read_text(encoding="utf-8")
+    assert "cards/002.jpg" in (directory / "review.html").read_text(encoding="utf-8")
 
 
 def test_uncertainty_does_not_become_an_approval(cut):

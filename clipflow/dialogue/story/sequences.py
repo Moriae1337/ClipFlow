@@ -122,6 +122,40 @@ def prepare_sequence_request(
     return ModelRequest(prompt, payload, [], DialogueSequenceSelection)
 
 
+def split_valid_proposals(
+    selection: DialogueSequenceSelection,
+    moments: list[dict[str, Any]],
+    *,
+    voice_budget_seconds: Optional[float] = None,
+) -> tuple[list, list[dict[str, Any]]]:
+    """Validate each proposal separately so one invalid story cannot discard valid ones.
+
+    :returns: Valid proposals in original order and ``{proposal_index, reason}`` rejections.
+    :raises ValueError: If the budget is invalid or the overall status disagrees with proposals.
+    """
+    if voice_budget_seconds is not None and (
+        type(voice_budget_seconds) not in (int, float)
+        or not math.isfinite(voice_budget_seconds)
+        or voice_budget_seconds <= 0
+    ):
+        raise ValueError("Voice budget must be finite and positive")
+    if (selection.status == "ready") != bool(selection.proposals):
+        raise ValueError("Story status and proposals disagree")
+    valid, rejected = [], []
+    for index, proposal in enumerate(selection.proposals):
+        try:
+            validate_sequence_selection(
+                selection.model_copy(update=dict(proposals=[proposal])),
+                moments,
+                voice_budget_seconds=voice_budget_seconds,
+            )
+        except ValueError as error:
+            rejected.append(dict(proposal_index=index, reason=str(error)))
+        else:
+            valid.append(proposal)
+    return valid, rejected
+
+
 def validate_sequence_selection(
     selection: DialogueSequenceSelection,
     moments: list[dict[str, Any]],
@@ -163,7 +197,10 @@ def validate_sequence_selection(
                 if cue in seen and by_id[cue]["option"]["source_id"] == option["source_id"]
                 for index in by_id[cue]["option"]["segment_indexes"]
             }
-            if not set(moment["context_segment_indexes"]) <= covered:
+            # A later segment cannot be needed to understand earlier words; it is a continuation.
+            first = option["segment_indexes"][0]
+            required = {i for i in moment["context_segment_indexes"] if i < first}
+            if not required <= covered:
                 raise ValueError("Story omits required earlier source context")
             current = dict(option, duration=option["source_end"] - option["source_start"])
             end, issue = DialoguePlacementPolicy().check(current, start, float("inf"), [], used)

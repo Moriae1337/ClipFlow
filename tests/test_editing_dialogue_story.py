@@ -338,11 +338,13 @@ def test_zero_budget_and_invalid_raw_are_durable(tmp_path):
     assert build(tmp_path, provider, max_model_requests=0)["status"] == "budget_exhausted"
     assert provider.calls == 0
     provider.response["proposals"][0]["beats"][0]["cue_id"] = "unknown"
-    with pytest.raises(ValueError):
-        build(tmp_path, provider, max_model_requests=1)
+    # An only-invalid story becomes an explicit no-story outcome instead of a crash.
+    rejected = build(tmp_path, provider, max_model_requests=1)
+    data = json.loads(Path(rejected["report"]).read_text(encoding="utf-8"))
+    assert rejected["outcome"] == "no_story" and data["stories"] == []
+    assert data["rejected_proposals"] == [dict(proposal_index=0, reason="Story needs known, unique cues")]
     assert len(list((tmp_path / "cache" / "dialogue-sequences").glob("*.json"))) == 1
-    with pytest.raises(ValueError):
-        build(tmp_path, provider, max_model_requests=0)
+    assert build(tmp_path, provider, max_model_requests=0)["outcome"] == "no_story"
     assert provider.calls == 1
 
 
@@ -437,3 +439,43 @@ def test_oversized_story_evidence_is_rejected_without_silent_candidate_loss():
         prepare_sequence_request(
             dict(moments=moments()[:1] * 97, transcript=transcript().model_dump()), "Find resolve"
         )
+
+
+def test_invalid_proposal_is_rejected_without_discarding_valid_ones():
+    from clipflow.dialogue.models import DialogueSequenceSelection
+    from clipflow.dialogue.story.sequences import split_valid_proposals
+
+    rows = moments()
+    good = selection(rows[:1])["proposals"][0]
+    missing_setup = selection(rows[1:])["proposals"][0]
+    raw = dict(status="ready", explanation="Three single-line options.", proposals=[missing_setup, good])
+    valid, rejected = split_valid_proposals(DialogueSequenceSelection.model_validate(raw), rows)
+    assert [p.beats[0].cue_id for p in valid] == [rows[0]["option"]["cue_id"]]
+    assert rejected == [dict(proposal_index=0, reason="Story omits required earlier source context")]
+    only_bad = DialogueSequenceSelection.model_validate(dict(raw, proposals=[missing_setup]))
+    assert split_valid_proposals(only_bad, rows) == ([], rejected)
+    with pytest.raises(ValueError, match="disagree"):
+        split_valid_proposals(DialogueSequenceSelection.model_validate(dict(raw, proposals=[])), rows)
+
+
+def test_story_review_keeps_valid_proposals_and_records_rejections(tmp_path):
+    good = selection(moments()[:1])
+    bad = deepcopy(good["proposals"][0])
+    bad["beats"][0]["cue_id"] = "invented"
+    provider = Provider(dict(good, proposals=[bad, good["proposals"][0]]))
+    result = build(tmp_path, provider, max_model_requests=1)
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert result["status"] == "review_ready" and data["outcome"] == "proposals_ready"
+    assert len(data["stories"]) == 1
+    assert data["rejected_proposals"] == [dict(proposal_index=0, reason="Story needs known, unique cues")]
+
+
+def test_following_segments_are_continuation_not_required_context():
+    rows = moments()
+    first, second = rows
+    assert max(first["option"]["segment_indexes"]) < min(second["option"]["segment_indexes"])
+    # The model marked the next line as "required"; a listener cannot need later words first.
+    first.update(context_status="requires_context", context_segment_indexes=list(second["option"]["segment_indexes"]))
+    assert len(validate(selection(rows[:1]), rows).proposals) == 1
+    with pytest.raises(ValueError, match="earlier source context"):
+        validate(selection(rows[1:]), rows)

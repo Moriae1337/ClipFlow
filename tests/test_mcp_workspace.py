@@ -46,3 +46,39 @@ def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path):
     (root / "output").symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="workspace"):
         workspace.create_run("abc123")
+
+
+def _fake_resolution(monkeypatch, name, result):
+    from pathlib import Path
+
+    real = Path.resolve
+
+    def resolve(self, strict=False):
+        return Path(result(real(self))) if self.name == name else real(self, strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+
+
+def test_extended_length_windows_paths_stay_inside_workspace(tmp_path, monkeypatch):
+    from clipflow.application.mcp.workspace import Workspace
+
+    workspace = Workspace(tmp_path)
+    journal = tmp_path / "output" / "batch.sqlite3-wal"
+    journal.parent.mkdir()
+    journal.touch()
+    _fake_resolution(monkeypatch, journal.name, lambda real: "\\\\?\\" + str(real))
+    assert workspace.contained(journal) == journal
+
+
+def test_file_deleted_during_check_is_judged_by_its_folder(tmp_path, monkeypatch):
+    from clipflow.application.mcp.workspace import Workspace
+
+    inside, outside = tmp_path / "workspace", tmp_path / "outside"
+    inside.mkdir()
+    outside.mkdir()
+    workspace = Workspace(inside)
+    # NTFS reports open files being deleted under a hidden system folder.
+    _fake_resolution(monkeypatch, "batch.sqlite3-shm", lambda real: r"\\?\C:\$Extend\$Deleted\0001")
+    assert workspace.contained(inside / "batch.sqlite3-shm") == inside / "batch.sqlite3-shm"
+    with pytest.raises(ValueError, match="inside the configured workspace"):
+        workspace.contained(outside / "batch.sqlite3-shm")

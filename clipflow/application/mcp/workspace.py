@@ -17,7 +17,15 @@ class Workspace:
 
     def contained(self, path: Path) -> Path:
         """Resolve a path and reject traversal, symlinks, or junctions outside root."""
+        path = Path(path)
         resolved = path.resolve()
+        text = str(resolved)
+        # Windows may report a local path in extended-length form (\\?\C:\...); it is the same path.
+        if text.startswith("\\\\?\\") and not text.startswith("\\\\?\\UNC\\"):
+            resolved = Path(text[4:])
+        # A file deleted during the check (NTFS: \\?\C:\$Extend\$Deleted\...) is judged by its folder.
+        if not resolved.exists() and not path.is_symlink():
+            resolved = path.absolute().parent.resolve() / path.name
         try:
             resolved.relative_to(self.root)
         except ValueError:

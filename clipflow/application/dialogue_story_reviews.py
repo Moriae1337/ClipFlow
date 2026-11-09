@@ -9,7 +9,7 @@ from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.dialogue.models import DialogueSequenceSelection
 from clipflow.dialogue.reviews import export_story_audio, moment_review_html
-from clipflow.dialogue.story.sequences import prepare_sequence_request, validate_sequence_selection
+from clipflow.dialogue.story.sequences import prepare_sequence_request, split_valid_proposals
 from clipflow.infrastructure.json_io import write_json_atomic
 
 
@@ -116,10 +116,14 @@ def build_dialogue_story_review(
                     "dialogue-sequences",
                 )
                 selection = DialogueSequenceSelection.model_validate_json(raw)
-                validate_sequence_selection(
+                valid, rejected = split_valid_proposals(
                     selection, source["moments"], voice_budget_seconds=source.get("voice_budget_seconds")
                 )
+                selection = selection.model_copy(
+                    update=dict(proposals=valid, status="ready" if valid else "insufficient_context")
+                )
             else:
+                rejected = []
                 selection = DialogueSequenceSelection(
                     status="insufficient_context",
                     explanation="The moment review contains no usable candidates.",
@@ -161,6 +165,7 @@ def build_dialogue_story_review(
                 stories=stories,
                 brief=brief.strip(),
                 explanation=selection.explanation,
+                rejected_proposals=rejected,
                 outcome="proposals_ready" if stories else "no_story",
                 semantic_approval=False,
                 selection_provider=provider.name,
