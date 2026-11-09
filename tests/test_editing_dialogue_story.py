@@ -468,3 +468,14 @@ def test_story_review_keeps_valid_proposals_and_records_rejections(tmp_path):
     assert result["status"] == "review_ready" and data["outcome"] == "proposals_ready"
     assert len(data["stories"]) == 1
     assert data["rejected_proposals"] == [dict(proposal_index=0, reason="Story needs known, unique cues")]
+
+
+def test_following_segments_are_continuation_not_required_context():
+    rows = moments()
+    first, second = rows
+    assert max(first["option"]["segment_indexes"]) < min(second["option"]["segment_indexes"])
+    # The model marked the next line as "required"; a listener cannot need later words first.
+    first.update(context_status="requires_context", context_segment_indexes=list(second["option"]["segment_indexes"]))
+    assert len(validate(selection(rows[:1]), rows).proposals) == 1
+    with pytest.raises(ValueError, match="earlier source context"):
+        validate(selection(rows[1:]), rows)

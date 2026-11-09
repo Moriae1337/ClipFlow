@@ -197,7 +197,10 @@ def validate_sequence_selection(
                 if cue in seen and by_id[cue]["option"]["source_id"] == option["source_id"]
                 for index in by_id[cue]["option"]["segment_indexes"]
             }
-            if not set(moment["context_segment_indexes"]) <= covered:
+            # A later segment cannot be needed to understand earlier words; it is a continuation.
+            first = option["segment_indexes"][0]
+            required = {i for i in moment["context_segment_indexes"] if i < first}
+            if not required <= covered:
                 raise ValueError("Story omits required earlier source context")
             current = dict(option, duration=option["source_end"] - option["source_start"])
             end, issue = DialoguePlacementPolicy().check(current, start, float("inf"), [], used)
