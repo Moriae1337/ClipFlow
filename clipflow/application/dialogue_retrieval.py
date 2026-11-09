@@ -8,7 +8,7 @@ from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.catalog import SourceCatalog
 from clipflow.contracts.inference import StructuredModel
 from clipflow.dialogue.preparation.validation import validate_transcript
-from clipflow.dialogue.retrieval.context import get_context_window
+from clipflow.dialogue.retrieval.context import full_transcript_window, get_context_window
 from clipflow.dialogue.retrieval.lexical import (
     compile_keyword_query,
     merge_search_hits,
@@ -19,7 +19,12 @@ from clipflow.dialogue.retrieval.materialization import (
     materialize_retrieved_excerpts,
     validate_retrieved_sources,
 )
-from clipflow.dialogue.retrieval.planning import prepare_query_plan, validate_query_plan
+from clipflow.dialogue.retrieval.planning import (
+    prepare_informed_query_plan,
+    prepare_query_plan,
+    prepare_query_repair,
+    validate_query_plan,
+)
 from clipflow.dialogue.retrieval.requests import prepare_retrieval_request, validate_retrieval_constraints
 from clipflow.dialogue.speakers import transcript_digest
 from clipflow.dialogue.store import get_transcript, get_transcript_record
@@ -37,10 +42,13 @@ def select_retrieved_dialogue(
     cache_root: Path,
     check_cancelled: Optional[Callable[[], None]] = None,
     music_context: Optional[dict] = None,
+    full_transcript: bool = True,
 ) -> dict:
     """Find and validate excerpt candidates without assembling an edit.
 
     :param provider: Caller-supplied provider; job budgeting remains caller-owned.
+    :param full_transcript: Without keywords, supply whole transcripts that fit the evidence
+        budget, or else plan keywords from transcript text that fits; False always plans blind.
     """
     check = check_cancelled or (lambda: None)
     check()
@@ -54,8 +62,9 @@ def select_retrieved_dialogue(
         raise ValueError("Keyword planning supports 1–50 explicit transcript revisions")
     originals = {}
     query_inference = None
+    query_mode = "manual"
     if keywords is None:
-        metadata = []
+        metadata, texts = [], []
         with SourceCatalog(catalog_path) as catalog:
             for transcript_id in ids:
                 check()
@@ -65,9 +74,44 @@ def select_retrieved_dialogue(
                     raise ValueError("Original transcript revision changed")
                 originals[transcript_id] = (source_id, analysis)
                 metadata.append(dict(transcript_id=transcript_id, language=analysis.language))
+                texts.append(
+                    dict(
+                        transcript_id=transcript_id,
+                        language=analysis.language,
+                        segments=[segment.text for segment in analysis.segments],
+                    )
+                )
+            # Short sources: show every segment instead of guessing keywords blind.
+            full = [full_transcript_window(catalog.connection, t) for t in ids] if full_transcript else []
         check()
+        full_request = (
+            prepare_retrieval_request(
+                full,
+                brief,
+                target_duration_seconds=target_duration_seconds,
+                voice_budget_seconds=voice_budget_seconds,
+                music_context=music_context,
+            )
+            if full
+            else None
+        )
+        if full_request is not None and full_request.storyboard["evidence"]["status"] == "ready":
+            return _select_from_request(
+                full_request,
+                originals,
+                provider,
+                cache_root,
+                check,
+                hit_count=0,
+                queries=[],
+                query_inference=None,
+                evidence_mode="full_transcript",
+            )
+        # Mid-size sources: plan keywords from the transcript text; long ones still plan blind.
+        plan_request = prepare_informed_query_plan(brief, texts) if full_transcript else None
+        query_mode = "informed" if plan_request is not None else "blind"
         raw_plan, query_inference = cached_catalog_request(
-            cache_root, prepare_query_plan(brief, metadata), provider, "dialogue-query-plan"
+            cache_root, plan_request or prepare_query_plan(brief, metadata), provider, "dialogue-query-plan"
         )
         check()
         plan = validate_query_plan(raw_plan)
@@ -78,6 +122,7 @@ def select_retrieved_dialogue(
                 hit_count=0,
                 explanation=plan.explanation,
                 query_inference=query_inference,
+                query_mode=query_mode,
             )
         queries = list(dict.fromkeys(plan.queries))
     else:
@@ -86,6 +131,48 @@ def select_retrieved_dialogue(
     with SourceCatalog(catalog_path) as catalog:
         batches = [search_segments(catalog.connection, ids, query) for query in queries]
         hits = merge_search_hits(batches)
+        repair_sources = []
+        # Only manual keywords are repaired: planned ones were already informed or cannot fit.
+        repairable = not hits and query_mode == "manual"
+        if repairable:
+            for transcript_id in ids:
+                check()
+                source_id, analysis = get_transcript_record(catalog.connection, transcript_id)
+                validate_transcript(analysis)
+                if transcript_id != f"{source_id}:{transcript_digest(analysis)}":
+                    raise ValueError("Original transcript revision changed")
+                originals[transcript_id] = (source_id, analysis)
+                repair_sources.append(
+                    dict(
+                        transcript_id=transcript_id,
+                        language=analysis.language,
+                        segments=[segment.text for segment in analysis.segments],
+                    )
+                )
+
+    recovery = {}
+    if repairable:
+        recovery = dict(original_queries=list(queries), query_repair=dict(status="evidence_too_large"))
+        repair_request = prepare_query_repair(brief, queries, repair_sources)
+        check()
+        if repair_request is not None:
+            raw_plan, repair_inference = cached_catalog_request(
+                cache_root, repair_request, provider, "dialogue-query-plan"
+            )
+            check()
+            repair_plan = validate_query_plan(raw_plan)
+            recovery["query_repair"] = dict(
+                status=repair_plan.status,
+                explanation=repair_plan.explanation,
+                inference=repair_inference,
+            )
+            if repair_plan.status == "ready":
+                queries = list(dict.fromkeys(repair_plan.queries))
+                with SourceCatalog(catalog_path) as catalog:
+                    batches = [search_segments(catalog.connection, ids, query) for query in queries]
+                    hits = merge_search_hits(batches)
+
+    with SourceCatalog(catalog_path) as catalog:
         windows = [
             get_context_window(catalog.connection, h["transcript_id"], h["segment_index"]) for h in hits
         ]
@@ -103,6 +190,8 @@ def select_retrieved_dialogue(
                 hit_count=len(hits),
                 queries=queries,
                 query_inference=query_inference,
+                query_mode=query_mode,
+                **recovery,
             )
 
         source_ids = {hit["transcript_id"]: hit["source_id"] for hit in hits}
@@ -115,6 +204,22 @@ def select_retrieved_dialogue(
                     raise ValueError("Original transcript revision is missing")
                 originals[transcript_id] = (source_ids[transcript_id], loaded_analysis)
 
+    return _select_from_request(
+        request,
+        originals,
+        provider,
+        cache_root,
+        check,
+        hit_count=len(hits),
+        queries=queries,
+        query_inference=query_inference,
+        query_mode=query_mode,
+        **recovery,
+    )
+
+
+def _select_from_request(request, originals, provider, cache_root, check, **report) -> dict:
+    """Dispatch one validated evidence request and materialize its original excerpts."""
     check()
     validate_retrieved_sources(request, originals)
     raw, inference = cached_catalog_request(
@@ -126,9 +231,7 @@ def select_retrieved_dialogue(
     return dict(
         status="candidates_ready" if excerpts else "insufficient_context",
         excerpts=excerpts,
-        hit_count=len(hits),
         evidence=request.storyboard["evidence"],
         inference=inference,
-        queries=queries,
-        query_inference=query_inference,
+        **report,
     )

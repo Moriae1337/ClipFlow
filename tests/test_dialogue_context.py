@@ -141,3 +141,36 @@ def test_modifying_returned_context_does_not_change_stored_text(database, transc
     result = window(database, transcript_id, 5)
     result["segments"][0]["text"] = "Rewritten."
     assert window(database, transcript_id, 5)["segments"][0]["text"] == "Original line 3."
+
+
+def _timed(starts_and_ends):
+    return SpeechAnalysis(
+        file_path="source.mp4",
+        duration=200,
+        segments=[SpeechSegment(text=f"Line {i}.", start=a, end=b) for i, (a, b) in enumerate(starts_and_ends)],
+    )
+
+
+def test_window_finishes_a_phrase_cut_at_its_edge(database):
+    # Like Zabuza 42-44: the window would stop at 3, but 4 and 5 follow with sub-second pauses.
+    spans = [(0, 1), (3, 4), (6, 7), (9, 10), (10.3, 11), (11.3, 12), (15, 16), (19, 20)]
+    transcript_id = save_transcript(database, "source", _timed(spans))
+    result = window(database, transcript_id, 1)
+    assert [row["segment_index"] for row in result["segments"]] == [0, 1, 2, 3, 4, 5]
+    assert result["clipped_after"] is True
+
+
+def test_phrase_extension_is_bounded_and_symmetric(database):
+    spans = [(i * 0.5, i * 0.5 + 0.4) for i in range(20)]
+    transcript_id = save_transcript(database, "source", _timed(spans))
+    result = window(database, transcript_id, 10)
+    assert [row["segment_index"] for row in result["segments"]] == list(range(4, 17))
+    assert result["clipped_before"] and result["clipped_after"]
+
+
+def test_phrase_extension_stops_at_transcript_edges(database):
+    spans = [(i * 0.5, i * 0.5 + 0.4) for i in range(5)]
+    transcript_id = save_transcript(database, "source", _timed(spans))
+    result = window(database, transcript_id, 2)
+    assert [row["segment_index"] for row in result["segments"]] == [0, 1, 2, 3, 4]
+    assert not result["clipped_before"] and not result["clipped_after"]

@@ -106,6 +106,37 @@ def _build_video_filtergraph(
     return filter_parts
 
 
+MUSIC_DUCK_GAIN = 0.25
+MUSIC_DUCK_ATTACK_SECONDS = 0.2
+MUSIC_DUCK_RELEASE_SECONDS = 0.5
+
+
+def _music_duck_filter(edit_plan: EditPlan) -> str:
+    """Return a music gain filter that lowers music under every dialogue overlay.
+
+    Gain is 0.25 (about -12 dB) while a line plays, ramping down 0.2 s before it
+    and back up over 0.5 s after it; times are edit-relative seconds.
+    :returns: A filter with a trailing comma, or an empty string without dialogue.
+    """
+    if not edit_plan.dialogue_overlays:
+        return ""
+    attack, release = MUSIC_DUCK_ATTACK_SECONDS, MUSIC_DUCK_RELEASE_SECONDS
+    depths = []
+    for overlay in edit_plan.dialogue_overlays:
+        start = max(0.0, overlay.timeline_start - edit_plan.music_start)
+        end = start + overlay.source_end - overlay.source_start
+        # Rising ramp before the line and falling ramp after it; min() keeps the plateau.
+        depths.append(
+            f"min(clip((t{attack - start:+.3f})/{attack},0,1),clip(({end + release:.3f}-t)/{release},0,1))"
+        )
+    # FFmpeg's max() is binary, so nest it for several lines.
+    depth = depths[0]
+    for other in depths[1:]:
+        depth = f"max({depth},{other})"
+    # Quotes keep the expression's commas from splitting the filter chain.
+    return f"volume='1-{1 - MUSIC_DUCK_GAIN}*{depth}':eval=frame,"
+
+
 def _build_audio_filtergraph(
     edit_plan: EditPlan,
     music_idx: int,
@@ -117,7 +148,8 @@ def _build_audio_filtergraph(
     m_end = edit_plan.music_end
     filter_parts.append(
         f"[{music_idx}:a]atrim=start={m_start:.6f}:end={m_end:.6f},"
-        "asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo[music]" + ";"
+        f"asetpts=PTS-STARTPTS,{_music_duck_filter(edit_plan)}"
+        "aresample=44100,aformat=channel_layouts=stereo[music]" + ";"
     )
     audio_labels = ["[music]"]
     for index, overlay in enumerate(edit_plan.dialogue_overlays):

@@ -125,7 +125,7 @@ def test_cli_renders_two_sources_and_records_exact_clip_provenance(library, caps
         colors.append(int(np.argmax(frame.mean(axis=(0, 1)))))
     capture.release()
     assert colors == [2] * 30 + [0] * 30
-    assert "red" in (output / "review.html").read_text()
+    assert "red" in (output / "review.html").read_text(encoding="utf-8")
 
 
 def test_global_retrieval_balances_sources_and_excludes_old_analysis(library):
@@ -306,7 +306,7 @@ def test_review_escapes_catalog_and_query_text(library):
     add("blue.mp4", (240, 0, 0), ["person"])
     result = draft(db, audio, root / "escaped", ["person"])
     assert result["status"] == "planned"
-    review = (root / "escaped" / "review.html").read_text()
+    review = (root / "escaped" / "review.html").read_text(encoding="utf-8")
     assert "<script>" not in review
     assert "&lt;script&gt;" in review
 

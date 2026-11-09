@@ -17,6 +17,8 @@ def time_ordered_sequence(
     chapter_indices=None,
     chapter_durations=None,
     required_times=None,
+    avoid_spans=(),
+    preferred_cuts=None,
 ):
     """Choose musical cuts without reordering shots, crossing source cuts or stretching.
 
@@ -24,6 +26,8 @@ def time_ordered_sequence(
     :param pacing_spans: Optional beat-stride intentions covering the music window.
     :param chapter_durations: Optional soft chapter budgets summing to the target seconds.
     :param required_times: Optional per-shot cue anchors on the original music clock.
+    :param avoid_spans: Optional (start, end, penalty) music-clock spans where a cut costs extra.
+    :param preferred_cuts: Optional music-clock times mapped to a cut bonus; added as candidates.
     :returns: Placements and boundaries on the original music clock.
     :raises ValueError: Invalid input or no complete feasible timing assignment.
     """
@@ -44,6 +48,17 @@ def time_ordered_sequence(
         )
     ):
         raise ValueError("Required music times must align with every ordered shot")
+    preferred = dict(preferred_cuts or {})
+    if any(
+        len(span) != 3 or not all(math.isfinite(v) for v in span) or span[1] <= span[0] or span[2] < 0
+        for span in avoid_spans
+    ) or any(not math.isfinite(t) or not math.isfinite(b) or b < 0 for t, b in preferred.items()):
+        raise ValueError("Cut preferences need finite times and nonnegative costs")
+
+    @lru_cache(maxsize=None)
+    def cut_cost(time):
+        return sum(p for a, b, p in avoid_spans if a < time < b) - preferred.get(time, 0.0)
+
     for choices in safe_spans:
         if any(
             len(s) != 2 or any(not math.isfinite(v) for v in s) or s[0] < 0 or s[1] <= s[0] for s in choices
@@ -126,7 +141,7 @@ def time_ordered_sequence(
         end = start + duration
         if end > music.best_end + 1e-8:
             continue
-        points = [start, *sorted(t for t in events if start < t < end), end]
+        points = [start, *sorted({t for t in events if start < t < end} | {t for t in preferred if start < t < end}), end]
         states = {0: (0.0, [start])}
         for slot, capacity in enumerate(capacities):
             ideal = (
@@ -148,7 +163,12 @@ def time_ordered_sequence(
                             if pacing_spans
                             else (hold - ideal) / ideal
                         )
-                        value = cost + deviation**2 - 0.25 * events.get(points[right], 0)
+                        value = (
+                            cost
+                            + deviation**2
+                            - 0.25 * events.get(points[right], 0)
+                            + cut_cost(points[right])
+                        )
                         if has_chapters and (
                             slot == len(spans) - 1 or chapter_indices[slot + 1] != chapter_indices[slot]
                         ):

@@ -1,14 +1,15 @@
 """Couple full source-voice placement to measured-event visual timing."""
 
 import math
-from typing import Any
+from typing import Any, Mapping, Optional, Sequence
 
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
+from clipflow.dialogue.story.speech_cuts import speech_cut_preferences
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
 from clipflow.planning import time_ordered_sequence
 
-TIMING_POLICY = "joint-source-voice-v2-soft-region"
+TIMING_POLICY = "joint-source-voice-v3-speech-cuts"
 
 
 def time_dialogue_sequence(
@@ -19,12 +20,14 @@ def time_dialogue_sequence(
     *,
     region: tuple[float, float],
     max_nodes: int = 512,
+    words_by_cue: Optional[Mapping[str, Sequence[tuple[float, float, str]]]] = None,
     **timing_options: Any,
 ) -> dict:
     """Find a complete bounded voice/visual placement, keeping every cue in source form.
 
     :param anchors: Per-cue visual part indexes, in playback order; voice may cross cuts.
     :param region: Soft placement preference in original music-file seconds, not a boundary.
+    :param words_by_cue: Optional source-time words per cue; cuts then prefer word boundaries.
     :raises ValueError: Invalid obligations, infeasibility or explicit search-budget exhaustion.
     """
     if (
@@ -79,6 +82,7 @@ def time_dialogue_sequence(
             required: list[list[float]] = [[] for _ in safe_spans]
             for part, voice in zip(anchors, voices):
                 required[part].append(voice["timeline_start"])
+            avoid, preferred = speech_cut_preferences(voices, words_by_cue) if words_by_cue else ((), None)
             try:
                 timing = time_ordered_sequence(
                     music,
@@ -86,6 +90,8 @@ def time_dialogue_sequence(
                     duration=music.best_duration,
                     fixed_start=music.best_start,
                     required_times=required,
+                    avoid_spans=avoid,
+                    preferred_cuts=preferred,
                     **timing_options,
                 )
             except ValueError:
