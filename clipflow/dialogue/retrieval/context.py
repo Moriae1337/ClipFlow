@@ -4,13 +4,19 @@ from copy import deepcopy
 
 from clipflow.dialogue.store import get_segments
 
+UTTERANCE_GAP_SECONDS = 1.0
+MAX_UTTERANCE_EXTENSION = 4
+
 
 def get_context_window(
     connection,
     transcript_id: str,
     segment_index: int,
 ) -> dict:
-    """Read a match and up to two neighboring segments on each side."""
+    """Read a match, two neighbors on each side, and the rest of any phrase cut at an edge.
+
+    Edges grow while the neighboring segment is less than 1 s away, by at most four segments.
+    """
     if not isinstance(transcript_id, str) or not transcript_id.strip():
         raise ValueError("Provide a transcript ID")
     if type(segment_index) is not int or segment_index < 0:
@@ -22,9 +28,21 @@ def get_context_window(
     rows = get_segments(
         connection,
         transcript_id,
-        max(0, start - 1),
-        stop + 1,
+        max(0, start - 1 - MAX_UTTERANCE_EXTENSION),
+        stop + 1 + MAX_UTTERANCE_EXTENSION,
     )
+    by_index = {row["segment_index"]: row for row in rows}
+    # Finish the spoken phrase at both edges: neighbours closer than 1 s belong to it.
+    for _ in range(MAX_UTTERANCE_EXTENSION):
+        last, following = by_index.get(stop - 1), by_index.get(stop)
+        if not last or not following or following["start"] - last["end"] >= UTTERANCE_GAP_SECONDS:
+            break
+        stop += 1
+    for _ in range(MAX_UTTERANCE_EXTENSION):
+        first, previous = by_index.get(start), by_index.get(start - 1)
+        if not first or not previous or first["start"] - previous["end"] >= UTTERANCE_GAP_SECONDS:
+            break
+        start -= 1
 
     if not any(row["segment_index"] == segment_index for row in rows):
         raise ValueError("The requested transcript segment does not exist")
@@ -40,6 +58,23 @@ def get_context_window(
         "segments": segments,
         "clipped_before": any(row["segment_index"] < start for row in rows),
         "clipped_after": any(row["segment_index"] >= stop for row in rows),
+    }
+
+
+def full_transcript_window(connection, transcript_id: str) -> dict:
+    """Return every segment of one revision as a single window with no search hits."""
+    if not isinstance(transcript_id, str) or not transcript_id.strip():
+        raise ValueError("Provide a transcript ID")
+    rows = get_segments(connection, transcript_id, 0, 1_000_000)
+    if not rows:
+        raise ValueError("The selected transcript has no segments")
+    return {
+        "transcript_id": transcript_id,
+        "match_segment_indexes": [],
+        "context_segment_indexes": [row["segment_index"] for row in rows],
+        "segments": rows,
+        "clipped_before": False,
+        "clipped_after": False,
     }
 
 

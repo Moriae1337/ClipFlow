@@ -39,7 +39,10 @@ def test_indexed_generation_produces_an_edit_and_resumes_without_dispatch(genera
     assert report["voice_budget_seconds"] == 4.5
     assert report["retrieval"]["voice_budget_source"] == "explicit"
     source = json.loads((Path(result["job"]) / "moments" / "moments.json").read_text())
-    assert source["retrieval"]["queries"] == ["thought fight"]
+    # A short transcript fits the evidence budget, so no keywords are planned.
+    assert source["retrieval"]["queries"] == []
+    assert source["retrieval"]["evidence_mode"] == "full_transcript"
+    assert not any(r.response_schema.__name__ == "DialogueQueryPlan" for r in provider.requests)
     sequence = next(r for r in provider.requests if r.response_schema.__name__ == "DialogueSequenceSelection")
     assert sequence.storyboard["voice_budget_seconds"] == 4.5
     assert sequence.storyboard["version"] == 3
@@ -119,7 +122,7 @@ def test_connected_agent_can_complete_indexed_generation(generation, monkeypatch
             if not state["active"]:
                 break
         assert state["state"] == "completed", state
-        assert any(r.response_schema.__name__ == "DialogueQueryPlan" for r in provider.requests)
+        assert not any(r.response_schema.__name__ == "DialogueQueryPlan" for r in provider.requests)
         assert any(r.response_schema.__name__ == "RetrievedMomentSelection" for r in provider.requests)
     finally:
         jobs.close()
