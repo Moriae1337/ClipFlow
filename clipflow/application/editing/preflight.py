@@ -13,7 +13,7 @@ from clipflow.planning import prepare_assembly_proposals
 from clipflow.scenes import inspect_visual_sources
 
 
-def _capacity_preflight(retrieval_path, catalog_path, output_path):
+def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_workers=1):
     """Check optimistic distinct capacity before paying to verify candidate images."""
     report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
     ids = list(dict.fromkeys(h["shot_id"] for p in report["parts"] for h in p["candidates"]))
@@ -25,7 +25,11 @@ def _capacity_preflight(retrieval_path, catalog_path, output_path):
             raise ValueError("Preflight source changed")
         by_id = {s["shot_id"]: s for s in snapshot["shots"]}
         candidates = [CandidateSegment.model_validate(by_id[sid]["candidate"]) for sid in ids]
-    safe = inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=1) if ids else {}
+    safe = (
+        inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=scene_workers)
+        if ids
+        else {}
+    )
     capacities = {sid: max((b - a - 1 / 30 for a, b in safe[str(i)]), default=0) for i, sid in enumerate(ids)}
     search = prepare_assembly_proposals(
         [

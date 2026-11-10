@@ -76,6 +76,26 @@ def test_one_command_and_resume_do_not_repeat_completed_paid_stages(setup):
     assert Path(result['plan']).is_file() and Path(result['timing']).is_file()
 
 
+@pytest.mark.parametrize("workers", [1, 4])
+def test_catalog_inspections_receive_scene_workers(setup, monkeypatch, workers):
+    from clipflow.application.editing import planning, preflight
+
+    module, options, _ = setup
+    calls = []
+
+    def inspect(ids, shots, **kwargs):
+        calls.append(kwargs["scene_workers"])
+        return {str(i): [(s.source_start, s.source_end)] for i, s in enumerate(shots)}
+
+    for owner in (planning, preflight):
+        monkeypatch.setattr(owner, "inspect_visual_sources", inspect)
+    result = module.catalog_edit(
+        **options, provider=Provider(), max_model_dispatches=3, scene_workers=workers
+    )
+    assert result["status"] == "planned"
+    assert calls == [workers, workers]
+
+
 def test_budget_is_durable_and_resumes_from_completed_outline(setup):
     module,options,_=setup
     provider=Provider()

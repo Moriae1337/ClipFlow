@@ -73,6 +73,28 @@ def until(jobs, job_id, predicate):
     pytest.fail(f"Job did not reach expected state: {jobs.status(job_id)}")
 
 
+@pytest.mark.parametrize("workers", [0, 9, True, 1.5])
+def test_invalid_scene_workers_do_not_start_a_job(tmp_path, workers):
+    jobs = manager(tmp_path)
+    try:
+        with pytest.raises(ValueError, match="Scene workers"):
+            jobs.start_edit(["source.mp4"], "music.wav", scene_workers=workers)
+        assert not jobs._jobs
+    finally:
+        jobs.close()
+
+
+@pytest.mark.parametrize("options, expected", [({}, 4), ({"scene_workers": 1}, 1)])
+def test_scene_workers_are_retained_in_job_and_status(tmp_path, options, expected):
+    jobs = manager(tmp_path)
+    try:
+        started = jobs.start_edit(["source.mp4"], "music.wav", **options)
+        assert started["scene_workers"] == expected
+        assert jobs._jobs[started["job_id"]].scene_workers == expected
+    finally:
+        jobs.close()
+
+
 def complete(jobs):
     job_id = jobs.start_edit(["source.mp4"], "music.wav", brief="Fight")['job_id']
     ids = []

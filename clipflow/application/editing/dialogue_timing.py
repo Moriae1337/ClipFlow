@@ -129,6 +129,7 @@ def build_dialogue_timing_review(
     render=True,
     workspace_root=None,
     check_cancelled=None,
+    scene_workers: int = 1,
 ):
     """Render one complete voice-over trial under a durable model budget and one replan."""
     if (
@@ -346,7 +347,9 @@ def build_dialogue_timing_review(
                 )
                 _, capacity = step(
                     f"capacity-{revision}",
-                    lambda p, retrieved=retrieved: _capacity_preflight(retrieved, database, p),
+                    lambda p, retrieved=retrieved: _capacity_preflight(
+                        retrieved, database, p, scene_workers=scene_workers
+                    ),
                 )
                 if capacity["status"] != "feasible":
                     feedback.append(dict(stage="capacity", details=capacity))
@@ -368,7 +371,8 @@ def build_dialogue_timing_review(
                 _, assembled = step(
                     f"assembled-{revision}",
                     lambda p, verified=verified: assemble_outline(
-                        verified, database, output_path=p, provider=guarded, max_model_dispatches=1
+                        verified, database, output_path=p, provider=guarded, max_model_dispatches=1,
+                        scene_workers=scene_workers,
                     ),
                 )
                 if assembled["status"] != "assembled_untimed":

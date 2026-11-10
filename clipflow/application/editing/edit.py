@@ -36,6 +36,7 @@ def catalog_edit(
     interpretation_path: Optional[Union[Path, str]] = None,
     render: bool = False,
     encoder: Optional[Any] = None,
+    scene_workers: int = 1,
 ) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
@@ -156,7 +157,9 @@ def catalog_edit(
                 )
                 _, preflight = step(
                     f"capacity-{revision}",
-                    lambda p, retrieved=retrieved: _capacity_preflight(retrieved, database, p),
+                    lambda p, retrieved=retrieved: _capacity_preflight(
+                        retrieved, database, p, scene_workers=scene_workers
+                    ),
                     dict(retrieval_sha256=_digest(retrieved)),
                 )
                 if preflight["status"] == "feasible":
@@ -188,7 +191,8 @@ def catalog_edit(
             assembly, assembled = step(
                 "assembly",
                 lambda p: assemble_outline(
-                    verified, database, output_path=p, provider=budgeted, max_model_dispatches=1
+                    verified, database, output_path=p, provider=budgeted, max_model_dispatches=1,
+                    scene_workers=scene_workers,
                 ),
                 dict(retrieval_sha256=_digest(verified)),
             )

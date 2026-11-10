@@ -82,19 +82,45 @@ def test_mcp_sdk_contract_matches_original():
             tool["description"] = inspect.cleandoc(tool["description"])
         edit = next(tool for tool in tools if tool["name"] == "start_edit")
         properties = edit["inputSchema"]["properties"]
-        additions = {"dialogue_retrieval", "voice_budget_seconds", "dialogue_keywords"}
+        additions = {"dialogue_retrieval", "voice_budget_seconds", "dialogue_keywords",
+                     "scene_workers", "description_workers"}
         assert additions <= properties.keys()
         assert not additions & set(edit["inputSchema"].get("required", []))
         assert properties["dialogue_retrieval"]["type"] == "boolean"
         assert properties["dialogue_retrieval"]["default"] is False
+        assert properties["scene_workers"]["type"] == "integer"
+        assert properties["scene_workers"]["default"] == 4
+        assert properties["description_workers"]["type"] == "integer"
+        assert properties["description_workers"]["default"] == 4
         for field in additions:
             properties.pop(field)
         extension = (
             "dialogue_retrieval=True uses scoped keyword planning and bounded original context.\n"
             "voice_budget_seconds limits total story speech; dialogue_keywords skips query planning.\n"
+            "scene_workers controls local scene inspection (1–8); 1 runs sequentially.\n"
+            "description_workers bounds simultaneous independent description batches (1–8).\n"
+            "Use pending_request_ids from status and fetch each request by its request_id.\n"
+            "Dependent editorial stages remain ordered; 1 keeps description calls sequential.\n"
         )
         assert extension in edit["description"]
         edit["description"] = edit["description"].replace(extension, "")
+        request = next(tool for tool in tools if tool["name"] == "get_model_request")
+        assert request["inputSchema"]["properties"]["request_id"]["default"] is None
+        assert "request_id" not in request["inputSchema"]["required"]
+        request["inputSchema"]["properties"].pop("request_id")
+        assert request["description"] == (
+            "Read a named pending request; omitted request_id selects the oldest unanswered one."
+        )
+        request["description"] = next(
+            tool["description"] for tool in expected["tools"] if tool["name"] == "get_model_request"
+        )
+        status = next(tool for tool in tools if tool["name"] == "get_edit_status")
+        assert status["description"] == (
+            "Read progress, pending request IDs, errors, and outputs; wait at most 20 seconds."
+        )
+        status["description"] = next(
+            tool["description"] for tool in expected["tools"] if tool["name"] == "get_edit_status"
+        )
         assert {
             "name": server.name,
             "instructions": server.instructions,
@@ -149,6 +175,8 @@ def test_all_registered_tools_forward_to_the_same_job_operations():
                 "max_model_requests": 16,
                 "dialogue": False,
                 "transcript_path": None,
+                "scene_workers": 4,
+                "description_workers": 4,
             },
         ),
         ("status", ("job", 0.5), {}),

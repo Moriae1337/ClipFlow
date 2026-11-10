@@ -3,6 +3,7 @@
 import json
 import math
 from copy import deepcopy
+from dataclasses import dataclass
 from threading import Condition
 from typing import Callable, Optional, cast
 from uuid import uuid4
@@ -28,11 +29,21 @@ def _finite_float(value):
     return number
 
 
+@dataclass
+class _PendingRequest:
+    """Keep one model handoff independent from sibling requests."""
+
+    request: ModelRequest
+    repair_hint: Optional[str]
+    answer: Optional[str] = None
+
+
 class ConnectedModel:
     """Pause model calls until the connected agent submits a validated answer.
 
     :param timeout_seconds: Maximum wall-clock wait per request, in seconds.
     :param max_requests: Optional lifetime cap on published requests, including repairs.
+    :param max_pending: Maximum concurrent handoffs; each has its own deadline and answer.
     """
 
     name = "codex-mcp"
@@ -43,11 +54,15 @@ class ConnectedModel:
         timeout_seconds: float = 1800,
         on_change: Optional[Callable[[], None]] = None,
         max_requests: Optional[int] = None,
+        max_pending: int = 1,
     ):
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("Model response deadline must be finite and positive")
         if max_requests is not None and (type(max_requests) is not int or max_requests < 1):
             raise ValueError("Connected request limit must be a positive integer")
+        if type(max_pending) is not int or not 1 <= max_pending <= 8:
+            raise ValueError("Pending request limit must be an integer from 1 to 8")
+        self._max_pending = max_pending
         self._max_requests = max_requests
         self._requests_started = 0
         self.model = model or "connected-agent"
@@ -55,97 +70,97 @@ class ConnectedModel:
         self.timeout_seconds = timeout_seconds
         self._condition = Condition()
         self._on_change = on_change or (lambda: None)
-        self._request: Optional[ModelRequest] = None
-        self._request_id: Optional[str] = None
-        self._repair_hint: Optional[str] = None
-        self._answer: Optional[str] = None
+        self._requests: dict[str, _PendingRequest] = {}
         self._cancelled = False
 
+    @property
+    def supports_concurrent_requests(self) -> bool:
+        """Report whether this bridge accepts independent simultaneous requests."""
+        return self._max_pending > 1
+
     def generate(self, request: ModelRequest, repair_hint: Optional[str] = None) -> str:
-        """Publish one request and wait for its answer, cancellation, or deadline."""
+        """Publish one bounded handoff and wait only for its matching answer."""
         with self._condition:
             if self._cancelled:
                 raise EditCancelled("Edit cancelled")
-            if self._request is not None:
-                raise RuntimeError("A model request is already pending")
+            if len(self._requests) >= self._max_pending:
+                raise RuntimeError("Connected model pending request limit exhausted")
             if self._max_requests is not None and self._requests_started >= self._max_requests:
                 raise RuntimeError("Connected model request limit exhausted")
             self._requests_started += 1
-            self._request = request
-            self._request_id = uuid4().hex
-            self._repair_hint = repair_hint
-            self._answer = None
-        # Never call job notifications while holding the bridge lock.
-        self._on_change()
+            request_id = uuid4().hex
+            pending = _PendingRequest(request, repair_hint)
+            self._requests[request_id] = pending
         try:
+            self._on_change()
             with self._condition:
                 ready = self._condition.wait_for(
-                    lambda: self._cancelled or self._answer is not None, self.timeout_seconds
+                    lambda: self._cancelled or pending.answer is not None, self.timeout_seconds
                 )
                 if self._cancelled:
                     raise EditCancelled("Edit cancelled")
                 if not ready:
                     raise TimeoutError("Connected agent did not answer before the model deadline")
-                return cast(str, self._answer)
+                return cast(str, pending.answer)
         finally:
             with self._condition:
-                self._request = None
-                self._request_id = None
-                self._answer = None
+                self._requests.pop(request_id, None)
             self._on_change()
 
-    def pending(self) -> Optional[dict]:
-        """Return an isolated snapshot of the unanswered request and card inventory."""
+    def pending_ids(self) -> list[str]:
+        """List unanswered IDs in publication order without copying evidence."""
         with self._condition:
-            if self._request is None or self._answer is not None or self._cancelled:
-                return None
+            if self._cancelled:
+                return []
+            return [key for key, item in self._requests.items() if item.answer is None]
+
+    def pending(self, request_id: Optional[str] = None) -> Optional[dict]:
+        """Snapshot a named handoff, or the oldest unanswered one for older clients."""
+        with self._condition:
+            if request_id is None:
+                request_id = next(iter(self.pending_ids()), None)
+                if request_id is None:
+                    return None
+            item = self._require_request(request_id)
+            request = item.request
             return {
-                "request_id": self._request_id,
-                "system_prompt": self._request.system_prompt,
-                "storyboard": deepcopy(self._request.storyboard),
-                "response_schema": cast(type[BaseModel], self._request.response_schema).model_json_schema(),
-                "repair_hint": self._repair_hint,
+                "request_id": request_id,
+                "system_prompt": request.system_prompt,
+                "storyboard": deepcopy(request.storyboard),
+                "response_schema": cast(type[BaseModel], request.response_schema).model_json_schema(),
+                "repair_hint": item.repair_hint,
                 "scene_cards": [
                     {"scene_id": card.candidate_index, "mime_type": card.mime_type}
-                    for card in sorted(self._request.scene_cards, key=lambda card: card.candidate_index)
+                    for card in sorted(request.scene_cards, key=lambda card: card.candidate_index)
                 ],
             }
 
-    def _require_request(self, request_id: str):
-        if (
-            self._request is None
-            or self._request_id != request_id
-            or self._answer is not None
-            or self._cancelled
-        ):
+    def _require_request(self, request_id: str) -> _PendingRequest:
+        item = self._requests.get(request_id)
+        if item is None or item.answer is not None or self._cancelled:
             raise ValueError("Unknown, stale, or already answered model request")
-        return self._request
+        return item
 
     def pending_id(self) -> Optional[str]:
-        """Return an unanswered request ID without copying its visual metadata."""
-        with self._condition:
-            return (
-                self._request_id
-                if self._request is not None and self._answer is None and not self._cancelled
-                else None
-            )
+        """Return the oldest unanswered ID for the sequential client protocol."""
+        return next(iter(self.pending_ids()), None)
 
     def card(self, request_id: str, scene_id: int) -> SceneCard:
-        """Return evidence only from the named pending request."""
+        """Return evidence only from the named unanswered request."""
         with self._condition:
-            request = self._require_request(request_id)
+            request = self._require_request(request_id).request
             for card in request.scene_cards:
                 if card.candidate_index == scene_id:
                     return card
             raise ValueError("Unknown scene card for this request")
 
     def submit(self, request_id: str, response: str) -> None:
-        """Accept schema-valid JSON once; semantic checks remain in the pipeline."""
+        """Validate and deliver an answer once, without changing sibling handoffs."""
         with self._condition:
-            request = self._require_request(request_id)
+            item = self._require_request(request_id)
             payload = json.loads(response, parse_constant=_reject_constant, parse_float=_finite_float)
-            request.response_schema.model_validate(payload)
-            self._answer = response
+            item.request.response_schema.model_validate(payload)
+            item.answer = response
             self._condition.notify_all()
         self._on_change()
 

@@ -31,6 +31,9 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert tools["start_edit"].annotations.readOnlyHint is False
             assert tools["get_edit_status"].inputSchema["properties"]["wait_seconds"]["default"] == 0
             assert "api_key" not in tools["start_edit"].inputSchema["properties"]
+            assert tools["start_edit"].inputSchema["properties"]["scene_workers"]["default"] == 4
+            assert tools["start_edit"].inputSchema["properties"]["description_workers"]["default"] == 4
+            assert "request_id" not in tools["get_model_request"].inputSchema["required"]
         finally:
             jobs.close()
 
