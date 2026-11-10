@@ -98,7 +98,15 @@ def test_application_operation_signatures_are_preserved():
             else modules[owner]
         )
         module = importlib.import_module("clipflow.application.editing." + suffix)
-        assert str(inspect.signature(getattr(module, name))) == signature
+        actual = inspect.signature(getattr(module, name))
+        if name == "assemble_outline":
+            workers = actual.parameters["scene_workers"]
+            assert workers.kind is inspect.Parameter.KEYWORD_ONLY
+            assert workers.default == 1
+            actual = actual.replace(parameters=[
+                parameter for parameter in actual.parameters.values() if parameter.name != "scene_workers"
+            ])
+        assert str(actual) == signature
 
 
 def test_application_cache_key_matches_the_original_owner(tmp_path):

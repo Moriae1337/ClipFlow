@@ -1,7 +1,9 @@
 """Fresh model choices remain stochastic while explicit replay stays offline."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Barrier
 
 import pytest
 from pydantic import BaseModel
@@ -101,6 +103,38 @@ def test_invalid_model_output_is_saved_before_downstream_validation(tmp_path):
         Choice.model_validate_json(recorder.generate(request()))
     assert len(list((tmp_path / "run").glob("*.json"))) == 1
     assert ModelRecording(Provider(), tmp_path / "run", replay=True).generate(request()) == "invalid JSON"
+
+
+def test_parallel_recordings_keep_exact_requests_and_replay_independently(tmp_path):
+    from clipflow.application.model_recording import ModelRecording
+
+    barrier = Barrier(4, timeout=3)
+
+    class Parallel:
+        name, model = "offline", "parallel"
+        supports_concurrent_requests = True
+
+        def generate(self, prepared, repair_hint=None):
+            barrier.wait()
+            return json.dumps({"scene_id": prepared.storyboard["index"]})
+
+    requests = [replace(request(), storyboard={"index": i}) for i in range(4)]
+    recorder = ModelRecording(Parallel(), tmp_path / "parallel")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(recorder.generate, requests))
+    assert [json.loads(raw)["scene_id"] for raw in results] == list(range(4))
+    records = list((tmp_path / "parallel").glob("*.json"))
+    assert len(records) == 4
+    assert {json.loads(p.read_text(encoding="utf-8"))["request"]["storyboard"]["index"]
+            for p in records} == set(range(4))
+
+    class Forbidden(Parallel):
+        def generate(self, *args, **kwargs):
+            pytest.fail("Replay must not call the provider")
+
+    replay = ModelRecording(Forbidden(), tmp_path / "parallel", replay=True)
+    assert [json.loads(replay.generate(prepared))["scene_id"]
+            for prepared in reversed(requests)] == [3, 2, 1, 0]
 
 
 def test_corrupted_record_is_rejected_without_network(tmp_path):

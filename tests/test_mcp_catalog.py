@@ -208,7 +208,8 @@ def test_catalog_options_are_exposed_on_the_existing_mcp_tool(tmp_path):
     anyio.run(check)
 
 
-def test_mcp_tool_forwards_catalog_mode_and_limits():
+@pytest.mark.parametrize("workers", [1, 4])
+def test_mcp_tool_forwards_catalog_mode_and_limits(workers):
     pytest.importorskip('mcp')
     import anyio
 
@@ -220,7 +221,10 @@ def test_mcp_tool_forwards_catalog_mode_and_limits():
     async def check():
         server=create_server(SimpleNamespace(start_edit=start))
         await server.call_tool('start_edit',dict(videos=['source.mp4'],audio='song.mp3',
-            catalog_path='catalog.sqlite3',max_model_requests=12))
+            catalog_path='catalog.sqlite3',max_model_requests=12,scene_workers=workers,
+            description_workers=workers))
     anyio.run(check)
     assert seen[0][2]['catalog_path']=='catalog.sqlite3'
     assert seen[0][2]['max_model_requests']==12
+    assert seen[0][2]['scene_workers']==workers
+    assert seen[0][2]['description_workers']==workers

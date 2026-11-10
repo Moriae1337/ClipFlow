@@ -32,6 +32,8 @@ def create_server(jobs):
         dialogue_retrieval: bool = False,
         voice_budget_seconds: Optional[float] = None,
         dialogue_keywords: Optional[str] = None,
+        scene_workers: int = 4,
+        description_workers: int = 4,
     ) -> dict:
         """Start a catalog edit from one workspace video and music track.
 
@@ -45,6 +47,10 @@ def create_server(jobs):
         Optional transcript_path supplies source SpeechAnalysis JSON instead of local ASR.
         dialogue_retrieval=True uses scoped keyword planning and bounded original context.
         voice_budget_seconds limits total story speech; dialogue_keywords skips query planning.
+        scene_workers controls local scene inspection (1–8); 1 runs sequentially.
+        description_workers bounds simultaneous independent description batches (1–8).
+        Use pending_request_ids from status and fetch each request by its request_id.
+        Dependent editorial stages remain ordered; 1 keeps description calls sequential.
         Unknown delivery remains needs_audition in the dialogue report. Inspect all
         scene cards, including final trims; render_edit/import_edit_to_ae remain available.
         """
@@ -59,6 +65,8 @@ def create_server(jobs):
             max_model_requests=max_model_requests,
             dialogue=dialogue,
             transcript_path=transcript_path,
+            scene_workers=scene_workers,
+            description_workers=description_workers,
             **(
                 dict(
                     dialogue_retrieval=dialogue_retrieval,
@@ -72,13 +80,13 @@ def create_server(jobs):
 
     @server.tool(annotations=read, structured_output=False)
     async def get_edit_status(job_id: str, wait_seconds: float = 0) -> dict:
-        """Read progress, pending request ID, errors, and outputs; wait at most 20 seconds."""
+        """Read progress, pending request IDs, errors, and outputs; wait at most 20 seconds."""
         return await anyio.to_thread.run_sync(lambda: jobs.status(job_id, wait_seconds))
 
     @server.tool(annotations=read, structured_output=False)
-    def get_model_request(job_id: str) -> dict:
-        """Read the pending prompt, storyboard, JSON Schema, repair hint, and scene-card IDs."""
-        return jobs.request(job_id)
+    def get_model_request(job_id: str, request_id: Optional[str] = None) -> dict:
+        """Read a named pending request; omitted request_id selects the oldest unanswered one."""
+        return jobs.request(job_id, request_id) if request_id is not None else jobs.request(job_id)
 
     @server.tool(annotations=read, structured_output=False)
     def get_scene_card(job_id: str, request_id: str, scene_id: int):

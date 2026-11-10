@@ -42,6 +42,8 @@ class EditOperations:
             provider=model,
             duration=job.duration,
             max_model_dispatches=job.max_model_requests,
+            scene_workers=job.scene_workers,
+            description_workers=job.description_workers,
             interpretation_path=job.music_interpretation_path,
             progress=progress,
             **(

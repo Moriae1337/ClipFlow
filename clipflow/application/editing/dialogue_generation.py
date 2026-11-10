@@ -53,6 +53,7 @@ def generate_dialogue_edit(
     dialogue_retrieval=False,
     voice_budget_seconds=None,
     dialogue_keywords=None,
+    scene_workers: int = 1,
 ):
     """Build a complete voice-over trial with cumulative budgeting and verified stems.
 
@@ -350,6 +351,7 @@ def generate_dialogue_edit(
                 render=False,
                 chapter_count=chapter_count,
                 check_cancelled=unchanged,
+                scene_workers=scene_workers,
             )
             if joint["status"] != "review_ready":
                 return failed(joint, "joint_timing")

@@ -174,6 +174,7 @@ def assemble_outline(
     min_hold=0.8,
     fps=30,
     max_nodes=20000,
+    scene_workers=1,
 ):
     """Prepare complete safe assignments; default operation makes no provider requests."""
     if (
@@ -265,7 +266,7 @@ def assemble_outline(
                 source_end=candidate.source_end,
             )
         safe = (
-            inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=1)
+            inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=scene_workers)
             if candidates
             else {}
         )

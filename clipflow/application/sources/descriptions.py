@@ -1,6 +1,8 @@
 """Describe indexed source evidence in bounded, durably resumable batches."""
 
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -15,6 +17,7 @@ from clipflow.scenes import (
     prepare_description_batch,
     source_description_recipe,
 )
+from clipflow.tracing import annotate_trace, span, submit_with_trace
 
 logger = logging.getLogger(__name__)
 
@@ -88,10 +91,12 @@ def describe_source(
     additional=None,
     job_path=None,
     reuse_ready=False,
+    workers=1,
 ):
     """Prepare or describe a bounded sample; retain every completed response on disk.
 
     :param reuse_ready: Reuse intact ready observations across model recipes during automatic fill.
+    :param workers: Concurrent independent provider calls; catalog writes remain on this thread.
     """
     if (
         type(limit) is not int
@@ -100,6 +105,8 @@ def describe_source(
         or not 1 <= batch_size <= 10
     ):
         raise ValueError("Use limit 1–1000 and batch_size 1–10")
+    if type(workers) is not int or not 1 <= workers <= 8:
+        raise ValueError("Description workers must be an integer from 1 to 8")
     source, database = Path(video_path).resolve(), Path(catalog_path).resolve()
     if source == database:
         raise ValueError("Catalog must differ from the source")
@@ -196,44 +203,72 @@ def describe_source(
                 for (shot, _), row in zip(prepared, rows)
                 if catalog.get_description(row["key"])["status"] != "ready"
             ]
-            for offset in range(0, len(pending), batch_size):
-                group = pending[offset : offset + batch_size]
-                candidates = [
-                    CandidateSegment.model_validate({**s["candidate"], "file_path": str(source)})
-                    for s, _ in group
-                ]
-                cards = [
-                    SceneCard(
-                        i, read_evidence_image(database.parent, r["evidence"]), r["evidence"]["mime_type"]
+            capable = getattr(provider, "supports_concurrent_requests", False) is True
+            worker_count = min(workers, max(1, planned_batches)) if capable else 1
+            logger.info("Description scheduling: %d workers, %d batches", worker_count, planned_batches)
+            with span("scene_descriptions.scheduling"):
+                annotate_trace(requested_workers=workers, resolved_workers=worker_count,
+                               concurrent_provider=capable, batches=planned_batches)
+            pool_context = (
+                ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="clipflow-catalog-describe")
+                if worker_count > 1
+                else nullcontext()
+            )
+            with pool_context as pool:
+                for wave in range(0, len(pending), batch_size * worker_count):
+                    requests = []
+                    for offset in range(wave, min(len(pending), wave + batch_size * worker_count), batch_size):
+                        group = pending[offset : offset + batch_size]
+                        candidates = [
+                            CandidateSegment.model_validate({**s["candidate"], "file_path": str(source)})
+                            for s, _ in group
+                        ]
+                        cards = [
+                            SceneCard(
+                                i, read_evidence_image(database.parent, r["evidence"]), r["evidence"]["mime_type"]
+                            )
+                            for i, (_, r) in enumerate(group)
+                        ]
+                        if any(c.image_bytes is None for c in cards):
+                            raise ValueError("Evidence image disappeared before dispatch")
+                        request = prepare_description_batch(
+                            candidates, cards, [r["evidence"]["sample_times"] for _, r in group]
+                        )
+                        keys = [r["key"] for _, r in group]
+                        logger.info(
+                            "Describing %d scenes (%d/%d pending)", len(group), offset + len(group), len(pending)
+                        )
+                        requests.append((keys, request, len(group)))
+                    futures = (
+                        [submit_with_trace(pool, provider.generate, request) for _, request, _ in requests]
+                        if pool is not None
+                        else [None] * len(requests)
                     )
-                    for i, (_, r) in enumerate(group)
-                ]
-                if any(c.image_bytes is None for c in cards):
-                    raise ValueError("Evidence image disappeared before dispatch")
-                request = prepare_description_batch(
-                    candidates, cards, [r["evidence"]["sample_times"] for _, r in group]
-                )
-                keys = [r["key"] for _, r in group]
-                logger.info(
-                    "Describing %d scenes (%d/%d pending)", len(group), offset + len(group), len(pending)
-                )
-                try:
-                    model_dispatches += 1
-                    raw = provider.generate(request)
-                except Exception as error:
-                    for key in keys:
-                        catalog.finish_description(key, error=str(error) or type(error).__name__)
-                    raise
-                catalog.save_description_responses(keys, raw)
-                try:
-                    parsed = parse_description_batch(raw, range(len(group)))
-                except ValueError as error:
-                    for key in keys:
-                        catalog.finish_description(key, error=str(error))
-                    raise
-                by_id = {d.scene_id: d for d in parsed}
-                for i, key in enumerate(keys):
-                    catalog.finish_description(key, description=by_id[i].model_dump(exclude={"scene_id"}))
+                    first_error = None
+                    for (keys, request, group_size), future in zip(requests, futures):
+                        try:
+                            model_dispatches += 1
+                            raw = future.result() if future is not None else provider.generate(request)
+                        except Exception as error:
+                            for key in keys:
+                                catalog.finish_description(key, error=str(error) or type(error).__name__)
+                            if first_error is None:
+                                first_error = error
+                            continue
+                        catalog.save_description_responses(keys, raw)
+                        try:
+                            parsed = parse_description_batch(raw, range(group_size))
+                        except ValueError as error:
+                            for key in keys:
+                                catalog.finish_description(key, error=str(error))
+                            if first_error is None:
+                                first_error = error
+                            continue
+                        by_id = {description.scene_id: description for description in parsed}
+                        for i, key in enumerate(keys):
+                            catalog.finish_description(key, description=by_id[i].model_dump(exclude={"scene_id"}))
+                    if first_error is not None:
+                        raise first_error
         records = [catalog.get_description(row["key"]) for row in rows]
         review = export_description_review(
             snapshot,

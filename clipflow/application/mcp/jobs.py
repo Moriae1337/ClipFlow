@@ -35,6 +35,8 @@ class EditJob:
     dialogue_retrieval: bool = False
     voice_budget_seconds: Optional[float] = None
     dialogue_keywords: Optional[str] = None
+    scene_workers: int = 4
+    description_workers: int = 4
     state: str = "running"
     operation: str = "generate"
     operation_state: str = "running"
@@ -100,6 +102,8 @@ class EditJobs:
         dialogue_retrieval: bool = False,
         voice_budget_seconds: Optional[float] = None,
         dialogue_keywords: Optional[str] = None,
+        scene_workers: int = 4,
+        description_workers: int = 4,
     ) -> dict:
         """Start one catalog edit; source preparation shares the connected request limit."""
         if not math.isfinite(duration) or duration <= 0:
@@ -108,6 +112,10 @@ class EditJobs:
             raise ValueError("Provide one source video and a nonempty creative brief")
         if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
             raise ValueError("Use 1-100 model requests")
+        if type(scene_workers) is not int or not 1 <= scene_workers <= 8:
+            raise ValueError("Scene workers must be an integer from 1 to 8")
+        if type(description_workers) is not int or not 1 <= description_workers <= 8:
+            raise ValueError("Description workers must be an integer from 1 to 8")
 
         def contained_file(value):
             path = Path(value)
@@ -153,7 +161,10 @@ class EditJobs:
             self._require_idle()
             job_id = uuid4().hex
             directory = self.workspace.create_run(job_id)
-            connected = ConnectedModel(model=model, on_change=self._changed, max_requests=max_model_requests)
+            connected = ConnectedModel(
+                model=model, on_change=self._changed, max_requests=max_model_requests,
+                max_pending=description_workers,
+            )
             if model is None:
                 connected.model = "connected-agent-" + job_id
             job = EditJob(
@@ -173,6 +184,8 @@ class EditJobs:
                 voice_budget_seconds=voice_budget_seconds,
                 dialogue_keywords=dialogue_keywords,
                 transcript_path=transcript,
+                scene_workers=scene_workers,
+                description_workers=description_workers,
             )
             self._jobs[job_id] = job
             self._launch(job, "generate")
@@ -240,7 +253,8 @@ class EditJobs:
                 self._changed()
 
     def _snapshot(self, job) -> dict:
-        pending_id = job.model.pending_id()
+        pending_ids = job.model.pending_ids()
+        pending_id = next(iter(pending_ids), None)
         return {
             "job_id": job.job_id,
             "state": "awaiting_model" if pending_id and job.state == "running" else job.state,
@@ -252,8 +266,11 @@ class EditJobs:
             "cancel_requested": job.cancelled,
             "active": self._active == job.job_id,
             "pending_request_id": pending_id,
+            "pending_request_ids": pending_ids,
             "directory": str(job.directory),
             "outputs": dict(job.outputs),
+            "scene_workers": job.scene_workers,
+            "description_workers": job.description_workers,
         }
 
     def status(self, job_id: str, wait_seconds: float = 0) -> dict:
@@ -267,10 +284,10 @@ class EditJobs:
                 self._condition.wait_for(lambda: self._revision != revision, wait_seconds)
             return self._snapshot(job)
 
-    def request(self, job_id: str) -> dict:
+    def request(self, job_id: str, request_id: Optional[str] = None) -> dict:
         """Read the exact unanswered model request for this job."""
         with self._condition:
-            pending = self._job(job_id).model.pending()
+            pending = self._job(job_id).model.pending(request_id)
             if pending is None:
                 raise ValueError("No model request is pending")
             return pending

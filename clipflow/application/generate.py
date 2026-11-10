@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+from threading import Lock
 from typing import Any, Callable, Dict, Optional, Union
 
 from clipflow.application.editing.edit import catalog_edit
@@ -38,6 +39,8 @@ def generate_edit(
     dialogue_retrieval: bool = False,
     voice_budget_seconds: Optional[float] = None,
     dialogue_keywords: Optional[Any] = None,
+    scene_workers: int = 1,
+    description_workers: int = 1,
 ) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
@@ -68,6 +71,8 @@ def generate_edit(
         or not 0 < voice_budget_seconds <= duration
     ):
         raise ValueError("Voice budget must be positive and not exceed clip duration")
+    if type(description_workers) is not int or not 1 <= description_workers <= 8:
+        raise ValueError("Description workers must be an integer from 1 to 8")
     check = check_cancelled or (lambda: None)
     if dialogue_retrieval:
         from clipflow.dialogue.retrieval.lexical import compile_keyword_query
@@ -163,15 +168,25 @@ def generate_edit(
         if planning_state.exists():
             planning_attempts = len(json.loads(planning_state.read_text(encoding="utf-8"))["attempts"])
 
+        preparation_gate = Lock()
+
         class PreparationProvider:
             name, model = provider.name, provider.model
+            # Providers with mutable retry settings retain the serial retry boundary.
+            supports_concurrent_requests = (
+                getattr(provider, "supports_concurrent_requests", False) is True
+                and getattr(provider, "attempts", None) is None
+            )
 
             def generate(self, request):
                 check()
-                if len(preparation["attempts"]) + planning_attempts >= max_model_dispatches:
-                    raise _BudgetExhausted("Preparation request budget exhausted")
-                preparation["attempts"].append(request.response_schema.__name__)
-                write_json_atomic(preparation_path, preparation)
+                with preparation_gate:
+                    if len(preparation["attempts"]) + planning_attempts >= max_model_dispatches:
+                        raise _BudgetExhausted("Preparation request budget exhausted")
+                    preparation["attempts"].append(request.response_schema.__name__)
+                    write_json_atomic(preparation_path, preparation)
+                if self.supports_concurrent_requests:
+                    return provider.generate(request)
                 attempts = getattr(provider, "attempts", None)
                 if attempts is not None:
                     provider.attempts = 1
@@ -211,7 +226,10 @@ def generate_edit(
                 )
             if not planning_state.exists() and ready < min(sample, len(snapshot["shots"])):
                 report(15, "Preparing reusable scene descriptions")
-                describe_source(video, database, PreparationProvider(), limit=sample, reuse_ready=True)
+                describe_source(
+                    video, database, PreparationProvider(), limit=sample, reuse_ready=True,
+                    workers=description_workers,
+                )
         except _BudgetExhausted:
             return dict(
                 status="budget_exhausted",
@@ -246,6 +264,7 @@ def generate_edit(
             interpretation_path=interpretation,
             render=render,
             encoder=encoder,
+            scene_workers=scene_workers,
             **extra,
         )
         result["model_dispatches"] += len(preparation["attempts"])

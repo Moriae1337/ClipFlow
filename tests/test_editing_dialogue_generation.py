@@ -125,6 +125,24 @@ def generation(prepared, monkeypatch, tmp_path):
     )
 
 
+@pytest.mark.parametrize("workers", [1, 4])
+def test_dialogue_inspections_receive_scene_workers(generation, monkeypatch, workers):
+    from clipflow.application.editing import planning, preflight
+
+    run, args, _ = generation
+    calls = []
+
+    def inspect(ids, shots, **kwargs):
+        calls.append(kwargs["scene_workers"])
+        return {str(i): [(s.source_start, s.source_end)] for i, s in enumerate(shots)}
+
+    for owner in (planning, preflight):
+        monkeypatch.setattr(owner, "inspect_visual_sources", inspect)
+    result = run(**args, provider=Provider(), max_model_dispatches=8, scene_workers=workers)
+    assert result["status"] == "planned"
+    assert calls == [workers, workers]
+
+
 def test_one_opt_in_run_and_zero_budget_resume(generation):
     run, args, separator = generation
     provider = Provider()
