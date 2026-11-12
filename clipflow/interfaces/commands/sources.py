@@ -15,7 +15,7 @@ def handle_library_indexing(args) -> int:
     """Keep machine-readable results on stdout and per-video progress on stderr."""
     try:
         if args.command == "library-status":
-            print(json.dumps(library_status(args.catalog, windowed=args.windowed)))
+            print(json.dumps(library_status(args.catalog)))
             return 0
         def progress(job):
             print(json.dumps({key: job[key] for key in ("job_id", "window_id", "path", "status", "attempts", "start_frame", "end_frame") if key in job}),
@@ -45,7 +45,7 @@ def handle_import_videos(args) -> int:
 def handle_index_source(args) -> int:
     """Index local source evidence and report coverage without making model calls."""
     try:
-        result = index_source(args.video, args.catalog, measure_motion=args.measure_motion)
+        result = index_source(args.video, args.catalog, workers=args.workers)
         print(
             json.dumps(
                 {

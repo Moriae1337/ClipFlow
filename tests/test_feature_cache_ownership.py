@@ -19,16 +19,17 @@ def test_candidate_warm_entry_identity_and_peek_order(monkeypatch, tmp_path):
     source = tmp_path / "source.mp4"
     calls = []
     monkeypatch.setattr(cache, "_source_signature", lambda path: "fixture-source")
-    monkeypatch.setattr(cache, "extract_candidate_segments", lambda path, **kw: calls.append((path, kw)) or
+    monkeypatch.setattr(cache, "_extract_windowed_candidates", lambda path, **kw: calls.append((path, kw)) or
                         [candidate(path, kw["asset_id"], 2, 3), candidate(path, kw["asset_id"], 0, 1)])
     store = cache.VideoAnalysisCache(tmp_path / "cache")
     touches = []
     monkeypatch.setattr(store, "_touch", lambda entry: touches.append(entry.name))
-    expected_key = cache._digest({"format": 1, "source": "fixture-source", "analyzer": 2,
+    expected_key = cache._digest({"format": 1, "source": "fixture-source", "analyzer": 3,
                                   "target_segment_dur": 3.0})
     expected_name = f"cf-candidates-{expected_key}.json"
     first = store.candidates_for(source, "first", 3.0)
-    assert calls == [(str(source.resolve()), {"asset_id": "first", "target_segment_dur": 3.0})]
+    assert calls == [(str(source.resolve()), {"asset_id": "first", "target_segment_dur": 3.0,
+                                              "proxy_dir": store.directory / "proxies"})]
     assert [item.source_start for item in first] == [2, 0]
     assert not touches
     payload = json.loads((store.directory / expected_name).read_text())
@@ -130,7 +131,7 @@ def test_preexisting_candidate_payload_and_corruption_boundary(monkeypatch, tmp_
     entry.write_text('{"candidates":[{"source_start":2,"source_end":3,"motion_score":0.2,'
                      '"quality_score":0.8,"peak_motion_time":2.5}]}', encoding="utf-8")
     calls = []
-    monkeypatch.setattr(cache, "extract_candidate_segments", lambda path, **kw: calls.append(path) or [])
+    monkeypatch.setattr(cache, "_extract_windowed_candidates", lambda path, **kw: calls.append(path) or [])
     warm = store.candidates_for(source, "current")
     assert warm[0].model_dump() == {"asset_id": "current", "file_path": str(source.resolve()),
                                     "source_start": 2, "source_end": 3, "motion_score": 0.2,
@@ -163,7 +164,7 @@ def test_write_failures_keep_extracted_results_and_trace_order(monkeypatch, tmp_
     events = []
     monkeypatch.setattr(cache, "annotate_trace", lambda **values: events.append(("trace", values)))
     items = [candidate(tmp_path / "source.mp4")]
-    monkeypatch.setattr(cache, "extract_candidate_segments", lambda *args, **kw: events.append(("extract",)) or items)
+    monkeypatch.setattr(cache, "_extract_windowed_candidates", lambda *args, **kw: events.append(("extract",)) or items)
 
     def fail_write(entry, content):
         events.append(("write", entry.name))

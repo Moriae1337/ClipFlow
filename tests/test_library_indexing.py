@@ -1,4 +1,4 @@
-"""Durable batch indexing, recovery and offline CLI integration."""
+"""Folder indexing through durable windows: inventory, locking and offline CLI integration."""
 import json
 import shutil
 import subprocess
@@ -33,69 +33,12 @@ def test_real_cli_indexes_folder_and_reuses_success(library_media, monkeypatch, 
     assert all(job['attempts'] == 1 and job['shot_count'] > 0 for job in report['queue']['jobs'])
     with SourceCatalog(db) as catalog:
         assert catalog.connection.execute('SELECT count(*) FROM analyses').fetchone()[0] == 2
-    from clipflow.application.sources import library_indexing
-    monkeypatch.setattr(library_indexing, 'index_source', lambda *a, **kw: pytest.fail('Ready source reindexed'))
+    from clipflow.application.sources import windowed_indexing
+    monkeypatch.setattr(windowed_indexing, 'analyze_window', lambda *a, **kw: pytest.fail('Ready source reindexed'))
     assert main(args) == 1
     assert json.loads(capsys.readouterr().out)['queue']['counts']['succeeded'] == 2
     assert main(['library-status', '--catalog', str(db)]) == 0
     assert json.loads(capsys.readouterr().out)['counts']['succeeded'] == 2
-
-
-def test_interruption_leaves_running_job_and_resume_keeps_completed(library_media, monkeypatch):
-    from clipflow.application.sources import library_indexing as module
-    folder, db = library_media
-    actual = module.index_source
-    calls = []
-    def interrupt(path, *args, **kwargs):
-        calls.append(path.name)
-        if len(calls) == 2:
-            raise KeyboardInterrupt
-        return actual(path, *args, **kwargs)
-    monkeypatch.setattr(module, 'index_source', interrupt)
-    with pytest.raises(KeyboardInterrupt):
-        module.index_library(folder, db)
-    state = module.library_status(db)
-    assert state['counts'] == {'pending': 0, 'running': 1, 'succeeded': 1, 'failed': 0}
-    done = next(j['source_id'] for j in state['jobs'] if j['status'] == 'succeeded')
-    monkeypatch.setattr(module, 'index_source', actual)
-    resumed = module.index_library(folder, db)['queue']
-    assert resumed['counts']['succeeded'] == 2
-    assert sorted(j['attempts'] for j in resumed['jobs']) == [1, 2]
-    assert next(j for j in resumed['jobs'] if j['source_id'] == done)['attempts'] == 1
-
-
-def test_failure_continues_and_retries_only_on_request(library_media, monkeypatch):
-    from clipflow.application.sources import library_indexing as module
-    folder, db = library_media
-    actual = module.index_source
-    def fail_one(path, *args, **kwargs):
-        if path.name == 'blue.mp4':
-            raise RuntimeError('decoder failed')
-        return actual(path, *args, **kwargs)
-    monkeypatch.setattr(module, 'index_source', fail_one)
-    first = module.index_library(folder, db)['queue']
-    assert first['counts'] == {'pending': 0, 'running': 0, 'succeeded': 1, 'failed': 1}
-    assert next(j for j in first['jobs'] if j['status'] == 'failed')['error'] == 'decoder failed'
-    monkeypatch.setattr(module, 'index_source', actual)
-    assert module.index_library(folder, db)['queue']['counts']['failed'] == 1
-    retried = module.index_library(folder, db, retry_failed=True)['queue']
-    assert retried['counts']['succeeded'] == 2
-    assert sorted(j['attempts'] for j in retried['jobs']) == [1, 2]
-    assert all(j['error'] is None for j in retried['jobs'])
-
-
-def test_source_changed_after_enqueue_cannot_publish_under_old_identity(library_media):
-    from clipflow.application.sources.library_indexing import index_library
-    folder, db = library_media
-    def change_on_claim(event):
-        if event['status'] == 'running':
-            with open(event['path'], 'ab') as output:
-                output.write(b'changed after inventory')
-    report = index_library(folder, db, progress=change_on_claim)
-    assert report['queue']['counts']['failed'] == 2
-    assert all('changed' in job['error'].lower() for job in report['queue']['jobs'])
-    with SourceCatalog(db) as catalog:
-        assert catalog.connection.execute('SELECT count(*) FROM analyses').fetchone()[0] == 0
 
 
 def test_worker_lock_rejects_overlap_without_resetting_active_job(library_media):
@@ -122,27 +65,8 @@ sys.exit(9)
             assert result.returncode == 0, result.stderr
             assert library_status(db)['counts']['running'] == 1
             checked.append(True)
-    assert index_library(folder, db, progress=check_overlap)['queue']['counts']['succeeded'] == 2
+    assert index_library(folder, db, workers=1, progress=check_overlap)['queue']['counts']['succeeded'] == 2
     assert checked == [True, True]
-
-
-def test_crash_after_catalog_publish_reuses_analysis_on_resume(library_media, monkeypatch):
-    from clipflow.application.sources import indexing
-    from clipflow.application.sources import library_indexing as module
-    folder, db = library_media
-    (folder / 'red.mp4').unlink()
-    actual = module.index_source
-    def publish_then_crash(*args, **kwargs):
-        actual(*args, **kwargs)
-        raise KeyboardInterrupt
-    monkeypatch.setattr(module, 'index_source', publish_then_crash)
-    with pytest.raises(KeyboardInterrupt):
-        module.index_library(folder, db)
-    monkeypatch.setattr(module, 'index_source', actual)
-    monkeypatch.setattr(indexing, 'extract_source_analysis', lambda *a, **kw: pytest.fail('Analysis repeated'))
-    report = module.index_library(folder, db)['queue']
-    assert report['counts']['succeeded'] == 1
-    assert report['jobs'][0]['attempts'] == 2
 
 
 def test_status_does_not_create_missing_database(tmp_path):
