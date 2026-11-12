@@ -172,3 +172,101 @@ def test_malformed_responses_propagate_schema_errors(prepared_request, raw):
     request, _, _ = prepared_request
     with pytest.raises(ValidationError):
         validate_retrieved_references(request, raw)
+
+
+def test_word_range_requires_matching_supplied_subunit_and_allows_distinct_subunits(prepared_request):
+    request, first, _ = prepared_request
+    with pytest.raises(ValueError, match="word range"):
+        validate(request, [candidate(first, (5,), word_range=[0, 1])])
+
+    payload = deepcopy(request.storyboard)
+    payload["segment_subunits"] = [
+        {
+            "transcript_id": first,
+            "segment_index": 5,
+            "units": [
+                {"word_range": [0, 1], "text": "Part 1.", "start": 9.88, "end": 10.3},
+                {"word_range": [1, 3], "text": "Part 2.", "start": 10.3, "end": 11.18},
+            ],
+        }
+    ]
+    from clipflow.dialogue.retrieval.prompts import RETRIEVED_MOMENT_PROMPT, SUBUNIT_RETRIEVAL_PROMPT
+
+    with_subunits = replace(
+        request,
+        system_prompt=RETRIEVED_MOMENT_PROMPT + SUBUNIT_RETRIEVAL_PROMPT,
+        storyboard=payload,
+    )
+    res = validate(
+        with_subunits,
+        [candidate(first, (5,), word_range=[0, 1]), candidate(first, (5,), word_range=[1, 3])],
+    )
+    assert [m.word_range for m in res.moments] == [[0, 1], [1, 3]]
+    with pytest.raises(ValueError, match="Duplicate retrieved excerpt"):
+        validate(
+            with_subunits,
+            [candidate(first, (5,), word_range=[0, 1]), candidate(first, (5,), word_range=[0, 1])],
+        )
+    with pytest.raises(ValueError, match="word range"):
+        validate(with_subunits, [candidate(first, (5,), word_range=[0, 2])])
+
+
+def _mixed_attribution(analysis, source_id):
+    from clipflow.dialogue.speakers import attribute_speech
+
+    # The voice changes inside segment 5 ([10, 11] s): one mixed segment, others assigned.
+    turns = [
+        dict(start=0.0, end=10.5, speaker_id="voice_00"),
+        dict(start=10.5, end=analysis.duration, speaker_id="voice_01"),
+    ]
+    return attribute_speech(analysis, source_id, turns, method="fixture")
+
+
+def test_retrieval_request_adds_compact_speaker_evidence_only_when_supplied(database, transcript):
+    from clipflow.dialogue.speakers import SPEAKER_CONTEXT_PROMPT
+
+    tid = save_transcript(database, "first-source", transcript)
+    windows = [get_context_window(database, tid, 5)]
+    args = dict(target_duration_seconds=20, voice_budget_seconds=5)
+    originals = {tid: ("first-source", transcript)}
+    plain = prepare_retrieval_request(windows, "Find a thought.", transcripts=originals, **args)
+    voiced = prepare_retrieval_request(
+        windows,
+        "Find a thought.",
+        transcripts=originals,
+        speaker_attributions={tid: _mixed_attribution(transcript, "first-source")},
+        **args,
+    )
+
+    assert "speaker_attribution" not in plain.storyboard
+    assert SPEAKER_CONTEXT_PROMPT not in plain.system_prompt
+    assert voiced.system_prompt == plain.system_prompt + SPEAKER_CONTEXT_PROMPT
+    (context,) = voiced.storyboard["speaker_attribution"]
+    assert context["transcript_id"] == tid
+    rows = {row["segment_index"]: row for row in context["segments"]}
+    assert sorted(rows) == [s["segment_index"] for s in windows[0]["segments"]]
+    assert rows[5]["status"] == "mixed" and "words" in rows[5]
+    assert rows[4] == dict(segment_index=4, speaker_ids=["voice_00"], status="assigned", coverage=1.0)
+    assert {k: v for k, v in voiced.storyboard.items() if k != "speaker_attribution"} == plain.storyboard
+
+
+def test_oversized_speaker_evidence_is_omitted_explicitly(database, transcript, monkeypatch):
+    from clipflow.dialogue.retrieval import requests
+
+    tid = save_transcript(database, "first-source", transcript)
+    windows = [get_context_window(database, tid, 5)]
+    monkeypatch.setattr(requests, "MAX_RETRIEVAL_PAYLOAD_CHARS", 10)
+    request = prepare_retrieval_request(
+        windows,
+        "Find a thought.",
+        target_duration_seconds=20,
+        voice_budget_seconds=5,
+        transcripts={tid: ("first-source", transcript)},
+        speaker_attributions={tid: _mixed_attribution(transcript, "first-source")},
+    )
+
+    assert request.storyboard["evidence"]["status"] == "ready"
+    (context,) = request.storyboard["speaker_attribution"]
+    assert context["segments"] == []
+    assert context["omitted_segments"] == len(windows[0]["segments"])
+

@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.catalog import SourceCatalog
@@ -26,8 +26,21 @@ from clipflow.dialogue.retrieval.planning import (
     validate_query_plan,
 )
 from clipflow.dialogue.retrieval.requests import prepare_retrieval_request, validate_retrieval_constraints
-from clipflow.dialogue.speakers import transcript_digest
+from clipflow.dialogue.speakers import SpeakerAttribution, transcript_digest, validate_attribution
 from clipflow.dialogue.store import get_transcript, get_transcript_record
+
+
+def _validated_speakers(
+    raw: Optional[Mapping[str, dict]], originals: Mapping[str, tuple]
+) -> Optional[dict[str, SpeakerAttribution]]:
+    """Bind supplied voice evidence to loaded original revisions before any prompt uses it."""
+    if not raw:
+        return None
+    return {
+        tid: validate_attribution(raw[tid], originals[tid][1], originals[tid][0])
+        for tid in raw
+        if tid in originals
+    }
 
 
 def select_retrieved_dialogue(
@@ -43,12 +56,15 @@ def select_retrieved_dialogue(
     check_cancelled: Optional[Callable[[], None]] = None,
     music_context: Optional[dict] = None,
     full_transcript: bool = True,
+    speaker_attributions: Optional[Mapping[str, dict]] = None,
 ) -> dict:
     """Find and validate excerpt candidates without assembling an edit.
 
     :param provider: Caller-supplied provider; job budgeting remains caller-owned.
     :param full_transcript: Without keywords, supply whole transcripts that fit the evidence
         budget, or else plan keywords from transcript text that fits; False always plans blind.
+    :param speaker_attributions: Optional raw voice evidence keyed by selected transcript id.
+    :raises ValueError: Voice evidence for an unselected or changed transcript revision.
     """
     check = check_cancelled or (lambda: None)
     check()
@@ -56,6 +72,8 @@ def select_retrieved_dialogue(
     validate_retrieval_constraints(brief, target_duration_seconds, voice_budget_seconds)
     if not Path(catalog_path).is_file() or Path(catalog_path).is_symlink():
         raise ValueError("Provide an existing regular catalog database")
+    if speaker_attributions and not set(speaker_attributions) <= set(ids):
+        raise ValueError("Speaker attribution must belong to a selected transcript revision")
     if keywords is not None:
         compile_keyword_query(keywords)
     elif len(ids) > 50:
@@ -91,6 +109,8 @@ def select_retrieved_dialogue(
                 target_duration_seconds=target_duration_seconds,
                 voice_budget_seconds=voice_budget_seconds,
                 music_context=music_context,
+                transcripts=originals,
+                speaker_attributions=_validated_speakers(speaker_attributions, originals),
             )
             if full
             else None
@@ -176,12 +196,27 @@ def select_retrieved_dialogue(
         windows = [
             get_context_window(catalog.connection, h["transcript_id"], h["segment_index"]) for h in hits
         ]
+        source_ids = {hit["transcript_id"]: hit["source_id"] for hit in hits}
+        for window in windows:
+            transcript_id = window["transcript_id"]
+            if transcript_id not in originals:
+                check()
+                loaded_analysis = get_transcript(catalog.connection, transcript_id)
+                if loaded_analysis is None:
+                    raise ValueError("Original transcript revision is missing")
+                validate_transcript(loaded_analysis)
+                if transcript_id != f"{source_ids[transcript_id]}:{transcript_digest(loaded_analysis)}":
+                    raise ValueError("Original transcript revision changed")
+                originals[transcript_id] = (source_ids[transcript_id], loaded_analysis)
+
         request = prepare_retrieval_request(
             windows,
             brief,
             target_duration_seconds=target_duration_seconds,
             voice_budget_seconds=voice_budget_seconds,
             music_context=music_context,
+            transcripts=originals,
+            speaker_attributions=_validated_speakers(speaker_attributions, originals),
         )
         if request is None:
             return dict(
@@ -193,16 +228,6 @@ def select_retrieved_dialogue(
                 query_mode=query_mode,
                 **recovery,
             )
-
-        source_ids = {hit["transcript_id"]: hit["source_id"] for hit in hits}
-        for window in request.storyboard["evidence"]["windows"]:
-            transcript_id = window["transcript_id"]
-            if transcript_id not in originals:
-                check()
-                loaded_analysis = get_transcript(catalog.connection, transcript_id)
-                if loaded_analysis is None:
-                    raise ValueError("Original transcript revision is missing")
-                originals[transcript_id] = (source_ids[transcript_id], loaded_analysis)
 
     return _select_from_request(
         request,

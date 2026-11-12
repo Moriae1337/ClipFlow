@@ -129,6 +129,11 @@ def build_dialogue_review(
                     cache_root=Path(cache_root),
                     music_context=retrieval.get("music_context"),
                     check_cancelled=check,
+                    speaker_attributions=(
+                        {expected_transcript_id: speaker_attribution}
+                        if speaker_attribution is not None
+                        else None
+                    ),
                 )
             except _BudgetExhausted:
                 return job.result("budget_exhausted")
@@ -145,8 +150,11 @@ def build_dialogue_review(
             for proposal, span in selected["excerpts"]:
                 if proposal.transcript_id != expected_transcript_id:
                     raise ValueError("Retrieved moment belongs to another source revision")
+                w_suffix = (
+                    f"_w{span.word_range[0]}_{span.word_range[1]}" if span.word_range is not None else ""
+                )
                 option = DialogueOption(
-                    cue_id=f"retrieved_v1_{hashlib.sha256(proposal.transcript_id.encode()).hexdigest()[:16]}_{span.indexes[0]}_{span.indexes[-1]}",
+                    cue_id=f"retrieved_v1_{hashlib.sha256(proposal.transcript_id.encode()).hexdigest()[:16]}_{span.indexes[0]}_{span.indexes[-1]}{w_suffix}",
                     source_id=source_id,
                     text=span.text,
                     source_start=span.start,

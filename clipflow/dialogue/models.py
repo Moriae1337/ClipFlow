@@ -58,6 +58,7 @@ class DialoguePhraseSpan:
     start: float
     end: float
     confidence: float
+    word_range: Optional[tuple[int, int]] = None
 
 
 class CueUnderstanding(BaseModel):
@@ -85,6 +86,7 @@ class DialogueMomentProposal(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     segment_indexes: list[StrictInt] = Field(min_length=1, max_length=40)
+    word_range: Optional[list[StrictInt]] = Field(default=None, min_length=2, max_length=2)
     meaning: str = Field(min_length=1, max_length=1200)
     context_status: Literal["standalone", "requires_context", "uncertain"]
     context_segment_indexes: list[StrictInt] = Field(max_length=40)
