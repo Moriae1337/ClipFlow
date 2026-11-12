@@ -1,17 +1,21 @@
 """Bind MCP editing and dialogue-review tools to application job operations."""
 
 import base64
-from typing import Optional
+import json
+from typing import List, Optional, Union
 
 from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+
+# Inline image budget per get_model_requests call; remaining cards are fetched individually.
+MAX_INLINE_CARD_BYTES = 8 * 1024 * 1024
 
 
 def create_server(jobs):
     """Bind MCP tools to application operations without starting a transport."""
     import anyio
     from mcp.server.fastmcp import FastMCP
-    from mcp.types import ImageContent, ToolAnnotations
+    from mcp.types import ImageContent, TextContent, ToolAnnotations
 
     server = FastMCP("ClipFlow", instructions=SERVER_INSTRUCTIONS)
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
@@ -89,6 +93,50 @@ def create_server(jobs):
         return jobs.request(job_id, request_id) if request_id is not None else jobs.request(job_id)
 
     @server.tool(annotations=read, structured_output=False)
+    def get_model_requests(
+        job_id: str, max_requests: int = 1, layout: str = "sheet", include_schema: bool = True
+    ):
+        """Read pending requests with their scene evidence inline.
+
+        layout="sheet" sends one labelled image per request (SCENE <scene_id> headers);
+        layout="cards" sends each scene card separately. include_schema=False keeps only
+        the title of a response_schema you have already seen.
+        """
+        if type(max_requests) is not int or not 1 <= max_requests <= 8:
+            raise ValueError("max_requests must be an integer from 1 to 8")
+        if layout not in ("sheet", "cards"):
+            raise ValueError('layout must be "sheet" or "cards"')
+        content: List[Union[TextContent, ImageContent]] = []
+        inline = 0
+        for request_id in jobs.pending_ids(job_id)[:max_requests]:
+            request = jobs.request(job_id, request_id)
+            if not include_schema:
+                request = {**request, "response_schema": {"title": request["response_schema"].get("title")}}
+            content.append(TextContent(type="text", text=json.dumps(request)))
+            if layout == "sheet" and request["scene_cards"]:
+                # One image per request: agents that inspect each image as a step take one step.
+                from clipflow.scenes.adapters.cards import compose_batch_sheet
+
+                cards = [jobs.card(job_id, request_id, c["scene_id"]) for c in request["scene_cards"]]
+                content.append(TextContent(
+                    type="text", text=f"request_id={request_id} sheet: each SCENE header is the scene_id"))
+                content.append(ImageContent(type="image", mimeType="image/jpeg",
+                                            data=base64.b64encode(compose_batch_sheet(cards)).decode("ascii")))
+                continue
+            for card in request["scene_cards"]:
+                image = jobs.card(job_id, request_id, card["scene_id"])
+                if inline + len(image.image_bytes) > MAX_INLINE_CARD_BYTES:
+                    content.append(TextContent(type="text", text=json.dumps(
+                        {"request_id": request_id, "scene_id": card["scene_id"], "inline": False,
+                         "fetch_with": "get_scene_card"})))
+                    continue
+                inline += len(image.image_bytes)
+                content.append(TextContent(type="text", text=f"request_id={request_id} scene_id={card['scene_id']}"))
+                content.append(ImageContent(type="image", mimeType=image.mime_type,
+                                            data=base64.b64encode(image.image_bytes).decode("ascii")))
+        return content
+
+    @server.tool(annotations=read, structured_output=False)
     def get_scene_card(job_id: str, request_id: str, scene_id: int):
         """View sampled visual evidence for an exact pending request and scene ID."""
         card = jobs.card(job_id, request_id, scene_id)
@@ -106,6 +154,21 @@ def create_server(jobs):
         fail. A semantic validation error can produce a new repair request.
         """
         return jobs.submit(job_id, request_id, response)
+
+    @server.tool(annotations=write, structured_output=False)
+    def submit_model_responses(job_id: str, responses: dict[str, str]) -> dict:
+        """Submit several independent JSON answers; each is validated on its own.
+
+        Invalid answers stay pending and are reported per request_id; valid siblings are delivered.
+        """
+        results = {}
+        for request_id, response in responses.items():
+            try:
+                jobs.submit(job_id, request_id, response)
+                results[request_id] = "accepted"
+            except Exception as error:
+                results[request_id] = f"rejected: {error}"
+        return {"results": results, "status": jobs.status(job_id, 0)}
 
     @server.tool(annotations=write, structured_output=False)
     def cancel_edit(job_id: str) -> dict:

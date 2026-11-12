@@ -284,6 +284,11 @@ class EditJobs:
                 self._condition.wait_for(lambda: self._revision != revision, wait_seconds)
             return self._snapshot(job)
 
+    def pending_ids(self, job_id: str) -> list[str]:
+        """List this job's unanswered request IDs in publication order."""
+        with self._condition:
+            return self._job(job_id).model.pending_ids()
+
     def request(self, job_id: str, request_id: Optional[str] = None) -> dict:
         """Read the exact unanswered model request for this job."""
         with self._condition:
