@@ -20,6 +20,8 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
 # The assembler's minimum on-screen time per shot (prepare_assembly_proposals default).
 MIN_HOLD_SECONDS = 0.8
+# Larger batches halve per-request agent overhead; schema and recipe do not depend on batch size.
+DESCRIPTION_BATCH_SIZE = 10
 
 
 def description_sample_size(duration: float) -> int:
@@ -236,7 +238,7 @@ def generate_edit(
                 report(15, "Preparing reusable scene descriptions")
                 describe_source(
                     video, database, PreparationProvider(), limit=sample, reuse_ready=True,
-                    workers=description_workers,
+                    workers=description_workers, batch_size=DESCRIPTION_BATCH_SIZE,
                     # Same one-frame margin the capacity preflight removes from each shot.
                     min_shot_seconds=MIN_HOLD_SECONDS + 1 / 30,
                 )

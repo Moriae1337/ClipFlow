@@ -175,6 +175,50 @@ def _make_contact_sheet(
 # --- Public card creation APIs ---
 
 
+# Header band height in pixels above each scene in a batch sheet.
+SHEET_HEADER_HEIGHT = 44
+
+
+def compose_batch_sheet(
+    cards: Sequence[SceneCard], *, column_width: int = 576, columns: int = 2, quality: int = 85
+) -> bytes:
+    """Tile one request's scene cards into a single labelled JPEG.
+
+    For agents that inspect one image per step: tiles keep ``scene_id`` order and carry large
+    ``SCENE <scene_id>`` headers; shorter tiles in a row are padded with black.
+
+    :raises ValueError: No cards, an undecodable card or a failed JPEG encode.
+    """
+    if not cards:
+        raise ValueError("A batch sheet needs at least one scene card")
+    if column_width < 64 or not 1 <= columns <= 4:
+        raise ValueError("Use a column width of at least 64 px and 1-4 columns")
+    tiles = []
+    for card in sorted(cards, key=lambda c: c.candidate_index):
+        image = cv2.imdecode(np.frombuffer(card.image_bytes, np.uint8), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Scene card {card.candidate_index} is not a decodable image")
+        height = max(1, round(image.shape[0] * column_width / image.shape[1]))
+        image = cv2.resize(image, (column_width, height), interpolation=cv2.INTER_AREA)
+        band = np.full((SHEET_HEADER_HEIGHT, column_width, 3), 255, np.uint8)
+        cv2.putText(band, f"SCENE {card.candidate_index}", (10, 33), cv2.FONT_HERSHEY_SIMPLEX,
+                    1.1, (0, 0, 0), 3, cv2.LINE_AA)
+        tiles.append(cv2.vconcat([band, image]))
+    rows = []
+    for start in range(0, len(tiles), columns):
+        row = tiles[start:start + columns]
+        tallest = max(tile.shape[0] for tile in row)
+        row = [cv2.copyMakeBorder(t, 0, tallest - t.shape[0], 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+               for t in row]
+        row += [np.zeros_like(row[0])] * (columns - len(row))
+        rows.append(cv2.hconcat([cv2.copyMakeBorder(t, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=(90, 90, 90))
+                                 for t in row]))
+    ok, encoded = cv2.imencode(".jpg", cv2.vconcat(rows), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    if not ok:
+        raise ValueError("Could not encode the batch sheet")
+    return encoded.tobytes()
+
+
 @traced("video.create_scene_cards")
 def create_scene_cards(
     candidates: list[CandidateSegment],

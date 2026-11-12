@@ -1,8 +1,11 @@
 """Exact workflow instructions advertised to connected MCP clients."""
 
 SERVER_INSTRUCTIONS = (
-    "Start an edit, then poll get_edit_status. When awaiting_model, read get_model_request, "
-    "inspect its scene cards with get_scene_card, and submit JSON matching its response_schema. "
+    "Start an edit, then poll get_edit_status. When awaiting_model, prefer get_model_requests: it "
+    "returns a pending request with one labelled sheet image; each SCENE header is the scene_id. "
+    "After the first request of a schema, pass include_schema=false. Answer with submit_model_responses. "
+    "get_model_request, get_scene_card and submit_model_response remain for one request at a time. "
+    "Inspect every scene before answering and submit JSON matching each response_schema. "
     "Repeat for every request, including repairs. You supply creative model answers. "
     "Catalog retrieval and musical timing are the only editing path. "
     "After completion, render_edit or inspect_edit. Inputs must be workspace media files."
