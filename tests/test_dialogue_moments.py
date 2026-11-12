@@ -156,3 +156,63 @@ def test_nested_segment_or_word_clocks_cannot_truncate_selected_speech():
     analysis.segments[0].words.append(WordTimestamp(word="overlap", start=1.2, end=1.3))
     with pytest.raises(ValueError, match="timestamp"):
         prepare_moment_requests(analysis, "source")
+
+
+def test_moment_selection_supports_validated_word_subunits_without_splitting_negation():
+    from clipflow.dialogue.preparation.moments import materialize_moments, prepare_moment_requests
+    from clipflow.dialogue.preparation.prompts import MOMENT_PROMPT
+
+    plain = transcript()
+    assert prepare_moment_requests(plain, "source")[0].system_prompt == MOMENT_PROMPT
+    assert "segment_subunits" not in prepare_moment_requests(plain, "source")[0].storyboard
+
+    analysis = SpeechAnalysis(
+        file_path="source.mp4",
+        duration=12.0,
+        segments=[
+            SpeechSegment(
+                text="Wait. I didn't cut you.",
+                start=1.0,
+                end=5.0,
+                words=[
+                    WordTimestamp(word="Wait.", start=1.1, end=1.5, probability=0.8),
+                    WordTimestamp(word="I", start=2.0, end=2.2, probability=0.9),
+                    WordTimestamp(word="didn't", start=2.2, end=2.6, probability=0.95),
+                    WordTimestamp(word="cut", start=2.6, end=2.9, probability=0.9),
+                    WordTimestamp(word="you.", start=2.9, end=3.4, probability=0.9),
+                ],
+            ),
+            SpeechSegment(text="Stay back.", start=6.0, end=7.0),
+        ],
+    )
+    request = prepare_moment_requests(analysis, "source", max_duration=2.0)[0]
+    assert request.storyboard["segment_subunits"] == [
+        {
+            "segment_index": 0,
+            "units": [
+                {"word_range": [0, 1], "text": "Wait.", "start": 0.98, "end": 1.68},
+                {"word_range": [1, 5], "text": "I didn't cut you.", "start": 1.88, "end": 3.58},
+            ],
+        }
+    ]
+    first_choice = proposal((0,), word_range=[0, 1])
+    first_choice["meaning"] = "A warning"
+    second_choice = proposal((0,), word_range=[1, 5])
+    second_choice["meaning"] = "Negation preserved"
+    raw = json.dumps(dict(status="ready", moments=[first_choice, second_choice]))
+    moments = materialize_moments(analysis, "source", request, raw, max_duration=2.0)
+    assert [m.option.text for m in moments] == ["Wait.", "I didn't cut you."]
+    assert moments[0].option.cue_id != moments[1].option.cue_id
+
+    for bad_proposal in (
+        proposal((0,), word_range=[2, 5]),
+        proposal((0, 1), word_range=[0, 1]),
+    ):
+        with pytest.raises(ValueError, match="word range"):
+            materialize_moments(
+                analysis,
+                "source",
+                request,
+                json.dumps(dict(status="ready", moments=[bad_proposal])),
+                max_duration=2.0,
+            )

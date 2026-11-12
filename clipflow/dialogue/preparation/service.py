@@ -145,6 +145,8 @@ def prepare_dialogue_options(
         for phrase in policy.build(analysis):
             first, last = phrase.indexes[0], phrase.indexes[-1]
             suffix = f"_{last:04d}" if first != last else ""
+            if phrase.word_range is not None:
+                suffix += f"_w{phrase.word_range[0]:04d}_{phrase.word_range[1]:04d}"
             options.append(
                 DialogueOption(
                     cue_id=f"dialogue_{source_index:02d}_{first:04d}{suffix}",

@@ -391,3 +391,61 @@ def test_words_move_cuts_under_voice_out_of_word_cores():
     cores = [(s + shift + 0.04, e + shift - 0.04) for s, e, _ in words]
     assert result["voices"] == plain["voices"]
     assert not any(a < b < c for b in result["boundaries"][1:-1] for a, c in cores)
+
+
+def test_capacity_guidance_counts_one_shot_per_need(tmp_path):
+    import json
+
+    from clipflow.application.editing.preflight import capacity_guidance
+
+    retrieval = tmp_path / "retrieved.json"
+    parts = [dict(candidates=[dict(shot_id="a"), dict(shot_id="b")]), dict(candidates=[dict(shot_id="c")])]
+    retrieval.write_text(json.dumps(dict(target_duration=10.0, parts=parts)), encoding="utf-8")
+    capacity = dict(status="insufficient_capacity", capacities=dict(a=2.0, b=1.5, c=0.5))
+
+    guidance = capacity_guidance(retrieval, capacity)
+    # Two needs can show at most 2.0 + 0.5 s; one more 1.5 s shot needs 6 more needs for 10 s.
+    assert guidance["best_shot_seconds_per_need"] == [2.0, 0.5]
+    assert guidance["optimistic_total_seconds"] == 2.5 and guidance["missing_seconds"] == 7.5
+    assert guidance["typical_shot_seconds"] == 2.0 and guidance["suggested_min_needs"] == 6
+    assert guidance["retrieved_usable_seconds"] == 3.5
+
+
+def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real = module._capacity_preflight
+    calls = []
+
+    def first_infeasible(retrieved, database, output, **kw):
+        real(retrieved, database, output, **kw)
+        calls.append(output)
+        if len(calls) == 1:
+            data = json.loads(Path(output).read_text(encoding="utf-8"))
+            data.update(status="insufficient_capacity", proposals=[])
+            Path(output).unlink()
+            Path(output).write_text(json.dumps(data), encoding="utf-8")
+
+    monkeypatch.setattr(module, "_capacity_preflight", first_infeasible)
+
+    class SnapshotProvider(JointProvider):
+        def generate(self, request, repair_hint=None):
+            if request.response_schema.__name__ == "DialogueVisualOutline":
+                # The live feedback list grows after dispatch; keep what this request saw.
+                seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
+            return super().generate(request, repair_hint)
+
+    seen: list = []
+    module.build_dialogue_timing_review(
+        **options, provider=SnapshotProvider(), max_model_requests=8, encoder=Encoder()
+    )
+
+    assert len(seen) == 2 and seen[0] == []
+    (feedback,) = seen[1]
+    assert feedback["stage"] == "capacity"
+    assert feedback["guidance"]["rule"].startswith("Each visual need becomes exactly one distinct shot")
+    assert feedback["guidance"]["need_count"] == 3

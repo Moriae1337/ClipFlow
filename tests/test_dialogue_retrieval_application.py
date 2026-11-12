@@ -351,3 +351,158 @@ def test_oversized_evidence_is_explicit_and_has_no_excerpt_call(library, tmp_pat
     provider = Provider()
     result = select((path, revised), tmp_path, provider)
     assert result["status"] == "evidence_too_large" and not provider.requests
+
+
+def test_retrieved_dialogue_review_supports_word_subunits_and_cjk(tmp_path):
+    from clipflow.application.dialogue_reviews import build_dialogue_review
+    from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment, WordTimestamp
+    from clipflow.dialogue.story.speech_cuts import speech_cut_preferences
+
+    analysis = SpeechAnalysis(
+        file_path=str(tmp_path / "source.mp4"),
+        language="ja",
+        duration=12.0,
+        segments=[
+            SpeechSegment(text="挨拶", start=0.5, end=1.2),
+            SpeechSegment(
+                text="ごめんね。 約束守れなくて。",
+                start=2.0,
+                end=7.0,
+                words=[
+                    WordTimestamp(word="ごめんね。", start=2.1, end=2.9, probability=0.9),
+                    WordTimestamp(word="約束", start=4.5, end=5.1, probability=0.95),
+                    WordTimestamp(word="守れなくて。", start=5.1, end=6.5, probability=0.95),
+                ],
+            ),
+        ],
+    )
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"cjk-video")
+    from clipflow.catalog.cache import fingerprint_source
+
+    source_id = fingerprint_source(video)
+    db = tmp_path / "catalog.sqlite3"
+    with closing(sqlite3.connect(db)) as connection:
+        migrate(connection)
+        tid = save_transcript(connection, source_id, analysis)
+
+    class SubunitProvider:
+        name, model = "fixture", "cjk-subunit"
+
+        def generate(self, request, repair_hint=None):
+            assert request.storyboard["segment_subunits"][0]["units"][1]["text"] == "約束守れなくて。"
+            return json.dumps(
+                dict(
+                    status="ready",
+                    moments=[
+                        dict(
+                            transcript_id=tid,
+                            segment_indexes=[1],
+                            word_range=[1, 3],
+                            meaning="Apology for failing to keep the promise.",
+                            context_status="requires_context",
+                            context_segment_indexes=[0],
+                            context_explanation="Follows the greeting.",
+                        )
+                    ],
+                )
+            )
+
+    review = build_dialogue_review(
+        video,
+        analysis,
+        tmp_path / "review",
+        provider=SubunitProvider(),
+        cache_root=tmp_path / "cache",
+        max_model_requests=1,
+        export_audio=False,
+        retrieval=dict(
+            catalog_path=str(db),
+            transcript_ids=[tid],
+            keywords=None,
+            brief="Find the apology about the promise.",
+            target_duration_seconds=15.0,
+            voice_budget_seconds=2.5,
+        ),
+    )
+    assert review["status"] == "review_ready" and review["moment_count"] == 1
+    report = json.loads((tmp_path / "review" / "moments.json").read_text(encoding="utf-8"))
+    option = report["moments"][0]["option"]
+    assert option["text"] == "約束守れなくて。"
+    assert option["cue_id"].endswith("_1_1_w1_3")
+    words_for_cue = [
+        (w.start, w.end, w.word)
+        for s in analysis.segments
+        for w in s.words
+        if w.start >= option["source_start"] - 0.05 and w.end <= option["source_end"] + 0.05
+    ]
+    avoid, _ = speech_cut_preferences(
+        [dict(cue_id=option["cue_id"], source_start=option["source_start"], timeline_start=5.0)],
+        {option["cue_id"]: words_for_cue},
+    )
+    assert len(avoid) == 2
+
+
+def test_retrieval_shows_validated_speaker_evidence_and_rejects_foreign_revisions(
+    library, tmp_path, transcript
+):
+    from tests.test_dialogue_retrieval_validation import _mixed_attribution
+
+    _, tid = library
+    raw = _mixed_attribution(transcript, "source").model_dump(mode="json")
+    provider = Provider()
+    result = select(library, tmp_path, provider, speaker_attributions={tid: raw})
+    assert result["status"] == "candidates_ready"
+    (context,) = provider.requests[0].storyboard["speaker_attribution"]
+    assert {row["segment_index"]: row["status"] for row in context["segments"]}[5] == "mixed"
+
+    with pytest.raises(ValueError, match="selected transcript revision"):
+        select(library, tmp_path, Provider(), speaker_attributions={"other:revision": raw})
+    stale = dict(raw, transcript_sha256="0" * 64)
+    with pytest.raises(ValueError):
+        select(library, tmp_path, Provider(), speaker_attributions={tid: stale})
+
+
+
+def test_review_with_retrieval_passes_speaker_evidence_to_the_model(tmp_path, transcript):
+    from tests.test_dialogue_retrieval_validation import _mixed_attribution
+
+    from clipflow.application.dialogue_reviews import build_dialogue_review
+    from clipflow.catalog.cache import fingerprint_source
+
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"speaker-video")
+    source_id = fingerprint_source(video)
+    analysis = transcript.model_copy(update={"file_path": str(video)})
+    db = tmp_path / "catalog.sqlite3"
+    with closing(sqlite3.connect(db)) as connection:
+        migrate(connection)
+        tid = save_transcript(connection, source_id, analysis)
+
+    class FullWindowProvider(Provider):
+        def generate(self, request, repair_hint=None):
+            self.requests.append(request)
+            return json.dumps(dict(status="ready", moments=[candidate(tid, (5,))]))
+
+    provider = FullWindowProvider()
+    review = build_dialogue_review(
+        video,
+        analysis,
+        tmp_path / "review",
+        provider=provider,
+        cache_root=tmp_path / "cache",
+        max_model_requests=1,
+        export_audio=False,
+        speaker_attribution=_mixed_attribution(analysis, source_id).model_dump(mode="json"),
+        retrieval=dict(
+            catalog_path=str(db),
+            transcript_ids=[tid],
+            keywords=None,
+            brief="Find a complete thought.",
+            target_duration_seconds=15.0,
+            voice_budget_seconds=2.5,
+        ),
+    )
+    assert review["status"] == "review_ready"
+    (context,) = provider.requests[0].storyboard["speaker_attribution"]
+    assert context["transcript_id"] == tid

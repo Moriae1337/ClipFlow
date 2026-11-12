@@ -8,8 +8,8 @@ from typing import Any, Optional
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.speech import SpeechAnalysis
 from clipflow.dialogue.models import DialogueMoment, DialogueMomentSelection, DialogueOption
-from clipflow.dialogue.preparation.phrases import DialoguePhrasePolicy
-from clipflow.dialogue.preparation.prompts import MOMENT_PROMPT
+from clipflow.dialogue.preparation.phrases import DialoguePhrasePolicy, segment_word_subunits
+from clipflow.dialogue.preparation.prompts import MOMENT_PROMPT, SUBUNIT_MOMENT_PROMPT
 from clipflow.dialogue.preparation.validation import validate_transcript
 
 MOMENT_VERSION = 1
@@ -64,23 +64,27 @@ def prepare_moment_requests(
         ):
             size += len(rows[right]["text"])
             right += 1
-        requests.append(
-            ModelRequest(
-                MOMENT_PROMPT,
-                dict(
-                    version=MOMENT_VERSION,
-                    source_id=source_id,
-                    language=analysis.language,
-                    max_duration_seconds=max_duration,
-                    start_segment_indexes=list(range(start, stop)),
-                    segments=rows[left:right],
-                    context_clipped_before=left > 0,
-                    context_clipped_after=right < len(rows),
-                ),
-                [],
-                DialogueMomentSelection,
-            )
+        storyboard: dict[str, Any] = dict(
+            version=MOMENT_VERSION,
+            source_id=source_id,
+            language=analysis.language,
+            max_duration_seconds=max_duration,
+            start_segment_indexes=list(range(start, stop)),
+            segments=rows[left:right],
+            context_clipped_before=left > 0,
+            context_clipped_after=right < len(rows),
         )
+        prompt = MOMENT_PROMPT
+        subunits = [
+            {"segment_index": row["segment_index"], "units": units}
+            for row in rows[left:right]
+            for units in (segment_word_subunits(analysis, row["segment_index"], max_duration=max_duration),)
+            if units
+        ]
+        if subunits:
+            storyboard["segment_subunits"] = subunits
+            prompt += SUBUNIT_MOMENT_PROMPT
+        requests.append(ModelRequest(prompt, storyboard, [], DialogueMomentSelection))
         start = stop
     if speaker_attribution is not None:
         from clipflow.dialogue.speakers import SPEAKER_CONTEXT_PROMPT, _context_from_validated
@@ -137,6 +141,10 @@ def _materialize_validated_moments(
         return []
     supplied = {row["segment_index"] for row in request.storyboard["segments"]}
     starts = set(request.storyboard["start_segment_indexes"])
+    allowed_subunits = {
+        item["segment_index"]: {(unit["word_range"][0], unit["word_range"][1]) for unit in item["units"]}
+        for item in request.storyboard.get("segment_subunits", ())
+    }
     transcript = tuple(
         dict(segment_index=i, text=s.text, start=s.start, end=s.end) for i, s in enumerate(analysis.segments)
     )
@@ -151,6 +159,13 @@ def _materialize_validated_moments(
             or indexes != list(range(indexes[0], indexes[-1] + 1))
         ):
             raise ValueError("Moment segment references must be supplied and contiguous")
+        word_range = (
+            (proposal.word_range[0], proposal.word_range[1]) if proposal.word_range is not None else None
+        )
+        if word_range is not None and (
+            len(indexes) != 1 or word_range not in allowed_subunits.get(indexes[0], ())
+        ):
+            raise ValueError("Selected word range was not supplied")
         context = proposal.context_segment_indexes
         if (
             any(type(i) is not int for i in context)
@@ -162,14 +177,16 @@ def _materialize_validated_moments(
         ):
             raise ValueError("Invalid moment context references")
         key = tuple(indexes)
-        if key in seen or any(not analysis.segments[i].text.strip() for i in indexes):
+        seen_key = (key, word_range)
+        if seen_key in seen or any(not analysis.segments[i].text.strip() for i in indexes):
             raise ValueError("Duplicate or empty moment segment selection")
-        seen.add(key)
-        span = policy._span(analysis, key)
+        seen.add(seen_key)
+        span = policy.span_for(analysis, key, word_range=word_range)
         if span.end - span.start > max_duration or span.end <= span.start:
             raise ValueError("Moment duration exceeds the allowed source interval")
+        cue_suffix = f"_w{word_range[0]}_{word_range[1]}" if word_range is not None else ""
         option = DialogueOption(
-            cue_id=f"moment_v{MOMENT_VERSION}_{source_id[:16]}_{indexes[0]}_{indexes[-1]}",
+            cue_id=f"moment_v{MOMENT_VERSION}_{source_id[:16]}_{indexes[0]}_{indexes[-1]}{cue_suffix}",
             source_id=source_id,
             text=span.text,
             source_start=span.start,

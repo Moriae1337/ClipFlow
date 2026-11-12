@@ -49,3 +49,6 @@ MUSIC_CONTEXT_PROMPT ="""Music context contains timing and computed structural m
 Use it as editorial context without claiming you listened or measured vocal delivery.
 Respect the explicit voice budget; clip length is not required speech length.
 """
+
+SUBUNIT_RETRIEVAL_PROMPT = """When segment_subunits lists pre-split units for a single segment, you may pass word_range from its matching transcript_id and segment_index to select one intact thought without exceeding voice_budget_seconds. Otherwise omit word_range or set it to null.
+"""

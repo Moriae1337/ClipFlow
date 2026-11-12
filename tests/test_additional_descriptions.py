@@ -162,3 +162,50 @@ def test_cli_passes_additional_job_to_application(tmp_path, monkeypatch, capsys)
                      "--job", str(tmp_path / "add.json"), "--prepare-only"]) == 0
     assert seen[0]["additional"] == 15 and seen[0]["job_path"] == tmp_path / "add.json"
     assert json.loads(capsys.readouterr().out)["planned_batches"] == 3
+
+
+def test_uniform_sample_prefers_usable_shot_lengths_and_falls_back(tmp_path, monkeypatch):
+    import sqlite3
+
+    from clipflow.application.sources import descriptions as module
+
+    source, database = tmp_path / "mixed.mp4", tmp_path / "catalog.sqlite3"
+    source.write_bytes(b"mixed source")
+    # Alternate 0.5 s flashes with 2 s shots: only the long ones can hold 0.8 s on screen.
+    lengths = [0.5 if i % 2 else 2.0 for i in range(12)]
+    starts = [sum(lengths[:i]) for i in range(12)]
+    candidates = [
+        CandidateSegment(asset_id="m", file_path=str(source), source_start=a, source_end=a + n)
+        for a, n in zip(starts, lengths)
+    ]
+    with SourceCatalog(database) as catalog:
+        catalog.import_source(source, candidates, analysis_version=SOURCE_ANALYSIS_VERSION)
+    monkeypatch.setattr(module, "create_description_cards", lambda rows, max_frames=12: (
+        [SceneCard(i, f"image-{c.source_start}".encode(), "image/jpeg") for i, c in enumerate(rows)],
+        [[c.source_start + .1, c.source_end - .1] for c in rows]))
+
+    def described():
+        with sqlite3.connect(database) as connection:
+            rows = connection.execute("""SELECT s.source_end - s.source_start FROM shot_descriptions d
+                JOIN shots s ON s.shot_id = d.shot_id WHERE d.status = 'ready'""").fetchall()
+        return sorted(round(r[0], 2) for r in rows)
+
+    module.describe_source(source, database, Provider(), limit=4, min_shot_seconds=0.83)
+    assert described() == [2.0] * 4
+
+    # Asking for more than the six usable shots keeps the old uniform sample over all shots.
+    module.describe_source(source, database, Provider(), limit=8, min_shot_seconds=0.83, reuse_ready=True)
+    assert 0.5 in described()
+
+    with pytest.raises(ValueError, match="Minimum shot length"):
+        module.describe_source(source, database, Provider(), limit=4, min_shot_seconds=-1)
+
+
+def test_description_sample_scales_with_target_and_hold_matches_assembler():
+    import inspect
+
+    from clipflow.application.generate import MIN_HOLD_SECONDS, description_sample_size
+    from clipflow.planning import prepare_assembly_proposals
+
+    assert [description_sample_size(d) for d in (5, 30, 45, 127.64, 300)] == [30, 90, 135, 383, 400]
+    assert inspect.signature(prepare_assembly_proposals).parameters["min_hold"].default == MIN_HOLD_SECONDS

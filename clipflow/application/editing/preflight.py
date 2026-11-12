@@ -50,6 +50,32 @@ def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_work
     write_json_atomic(output_path, result, ensure_ascii=False, overwrite=False)
 
 
+def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = 0.8) -> dict:
+    """Explain an infeasible plan in outline terms: one distinct shot per need, held at most its capacity.
+
+    :param capacity: Preflight result whose ``capacities`` are safe seconds by shot id.
+    :returns: Upper-bound arithmetic for the next outline revision, not a feasibility proof.
+    """
+    report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
+    caps = capacity["capacities"]
+    best = [max((caps[h["shot_id"]] for h in p["candidates"]), default=0.0) for p in report["parts"]]
+    target = report["target_duration"]
+    usable = sorted(v for v in caps.values() if v >= min_hold)
+    typical = usable[len(usable) // 2] if usable else min_hold
+    missing = max(0.0, target - sum(best))
+    return dict(
+        rule="Each visual need becomes exactly one distinct shot, shown at most for its safe capacity.",
+        target_seconds=round(target, 2),
+        need_count=len(best),
+        best_shot_seconds_per_need=[round(b, 2) for b in best],
+        optimistic_total_seconds=round(sum(best), 2),
+        missing_seconds=round(missing, 2),
+        typical_shot_seconds=round(typical, 2),
+        suggested_min_needs=len(best) + math.ceil(missing / typical),
+        retrieved_usable_seconds=round(sum(usable), 2),
+    )
+
+
 def _check_interpretation(path, audio, audio_id, duration):
     """Validate cached audio evidence and local window coverage before paid stages."""
     identity = json.loads(path.read_text(encoding="utf-8"))["identity"]

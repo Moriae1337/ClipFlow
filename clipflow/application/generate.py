@@ -18,6 +18,14 @@ from clipflow.catalog.encoder import LocalTextEncoder
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
+# The assembler's minimum on-screen time per shot (prepare_assembly_proposals default).
+MIN_HOLD_SECONDS = 0.8
+
+
+def description_sample_size(duration: float) -> int:
+    """Scenes to describe for a target length; fast-cut sources need several candidates per second."""
+    return min(400, max(30, math.ceil(duration * 3)))
+
 
 def generate_edit(
     video_path: Union[Path, str],
@@ -124,7 +132,7 @@ def generate_edit(
     source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)
     if interpretation:
         _check_interpretation(interpretation, audio, audio_id, duration)
-    sample = min(100, max(30, math.ceil(duration * 1.5)))
+    sample = description_sample_size(duration)
     chapters = min(8, max(1, math.ceil(duration / 10)))
     identity = dict(
         source_id=source_id,
@@ -229,6 +237,8 @@ def generate_edit(
                 describe_source(
                     video, database, PreparationProvider(), limit=sample, reuse_ready=True,
                     workers=description_workers,
+                    # Same one-frame margin the capacity preflight removes from each shot.
+                    min_shot_seconds=MIN_HOLD_SECONDS + 1 / 30,
                 )
         except _BudgetExhausted:
             return dict(

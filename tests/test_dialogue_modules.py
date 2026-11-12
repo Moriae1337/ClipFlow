@@ -166,3 +166,34 @@ def test_canonical_isolation_does_not_touch_separator_when_selection_is_empty(tm
     entry = next(entry for entry in trace.spans if entry.name == "audio.isolate_selected_dialogue")
     assert entry.attributes == {"requested_phrases": 1, "matched_phrases": 0, "isolated_phrases": 0}
 
+
+def test_prepare_dialogue_options_generates_unique_cue_ids_for_word_subspans():
+    from clipflow.contracts.speech import WordTimestamp
+    from clipflow.dialogue.preparation.service import prepare_dialogue_options
+
+    class Transcriber:
+        def transcribe(self, path):
+            return SpeechAnalysis(
+                file_path=path,
+                duration=8.0,
+                segments=[
+                    SpeechSegment(
+                        text="Wait. I understand.",
+                        start=1.0,
+                        end=4.0,
+                        words=[
+                            WordTimestamp(word="Wait.", start=1.0, end=1.5),
+                            WordTimestamp(word="I", start=2.0, end=2.3),
+                            WordTimestamp(word="understand.", start=2.4, end=3.5),
+                        ],
+                    )
+                ],
+            )
+
+    options = prepare_dialogue_options([("source.mp4", ["asset"])], transcriber=Transcriber())
+    assert [(o.cue_id, o.text) for o in options] == [
+        ("dialogue_00_0000", "Wait. I understand."),
+        ("dialogue_00_0000_w0000_0001", "Wait."),
+        ("dialogue_00_0000_w0001_0003", "I understand."),
+    ]
+

@@ -11,7 +11,7 @@ from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.editing.models import DialogueTrimAudit, DialogueVisualOutline
 from clipflow.application.editing.planning import assemble_outline, outline_source
-from clipflow.application.editing.preflight import _capacity_preflight
+from clipflow.application.editing.preflight import _capacity_preflight, capacity_guidance
 from clipflow.application.editing.retrieval import retrieve_outline
 from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -352,7 +352,13 @@ def build_dialogue_timing_review(
                     ),
                 )
                 if capacity["status"] != "feasible":
-                    feedback.append(dict(stage="capacity", details=capacity))
+                    feedback.append(
+                        dict(
+                            stage="capacity",
+                            details=capacity,
+                            guidance=capacity_guidance(retrieved, capacity),
+                        )
+                    )
                     continue
                 verified, checks = step(
                     f"verified-{revision}",

@@ -2,7 +2,12 @@
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.dialogue.models import RetrievedMomentSelection
-from clipflow.dialogue.retrieval.prompts import MUSIC_CONTEXT_PROMPT, RETRIEVED_MOMENT_PROMPT
+from clipflow.dialogue.retrieval.prompts import (
+    MUSIC_CONTEXT_PROMPT,
+    RETRIEVED_MOMENT_PROMPT,
+    SUBUNIT_RETRIEVAL_PROMPT,
+)
+from clipflow.dialogue.speakers import SPEAKER_CONTEXT_PROMPT
 
 
 def validate_retrieved_references(
@@ -14,10 +19,16 @@ def validate_retrieved_references(
     :param request: Request returned by prepare_retrieval_request.
     :param raw: Unmodified model response JSON.
     """
+    has_subunits = "segment_subunits" in request.storyboard
+    expected_prompt = (
+        RETRIEVED_MOMENT_PROMPT
+        + (MUSIC_CONTEXT_PROMPT if request.storyboard.get("version") == 2 else "")
+        + (SPEAKER_CONTEXT_PROMPT if "speaker_attribution" in request.storyboard else "")
+        + (SUBUNIT_RETRIEVAL_PROMPT if has_subunits else "")
+    )
     if (
         request.response_schema is not RetrievedMomentSelection
-        or request.system_prompt
-        != RETRIEVED_MOMENT_PROMPT + (MUSIC_CONTEXT_PROMPT if request.storyboard.get("version") == 2 else "")
+        or request.system_prompt != expected_prompt
         or type(request.storyboard.get("version")) is not int
         or request.storyboard.get("version") not in (1, 2)
     ):
@@ -30,6 +41,22 @@ def validate_retrieved_references(
 
     if not supplied:
         raise ValueError("Retrieval request contains no evidence")
+
+    allowed_subunits: dict[tuple[str, int], set[tuple[int, int]]] = {}
+    for item in request.storyboard.get("segment_subunits", ()):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("transcript_id"), str)
+            or type(item.get("segment_index")) is not int
+        ):
+            raise ValueError("Unexpected retrieval request recipe")
+        ranges: set[tuple[int, int]] = set()
+        for unit in item.get("units", ()):
+            wr = unit.get("word_range") if isinstance(unit, dict) else None
+            if not isinstance(wr, list) or len(wr) != 2 or any(type(i) is not int for i in wr):
+                raise ValueError("Unexpected retrieval request recipe")
+            ranges.add((wr[0], wr[1]))
+        allowed_subunits[(item["transcript_id"], item["segment_index"])] = ranges
 
     selection = RetrievedMomentSelection.model_validate_json(raw)
     if (selection.status == "ready") != bool(selection.moments):
@@ -48,6 +75,15 @@ def validate_retrieved_references(
         if not any(set(indexes) <= window for window in windows):
             raise ValueError("Excerpt must fit inside one supplied window")
 
+        word_range = (
+            (proposal.word_range[0], proposal.word_range[1]) if proposal.word_range is not None else None
+        )
+        if word_range is not None and (
+            len(indexes) != 1
+            or word_range not in allowed_subunits.get((proposal.transcript_id, indexes[0]), ())
+        ):
+            raise ValueError("Selected word range was not supplied")
+
         context = proposal.context_segment_indexes
         available = set().union(*windows)
         if (
@@ -59,7 +95,7 @@ def validate_retrieved_references(
         ):
             raise ValueError("Invalid retrieved context references")
 
-        key = (proposal.transcript_id, tuple(indexes))
+        key = (proposal.transcript_id, tuple(indexes), word_range)
         if key in seen:
             raise ValueError("Duplicate retrieved excerpt")
         seen.add(key)

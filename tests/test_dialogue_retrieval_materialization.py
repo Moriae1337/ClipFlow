@@ -192,3 +192,78 @@ def test_voice_budget_cannot_exceed_target(prepared_request, originals):
     request = with_budgets(request, voice_budget_seconds=21)
     with pytest.raises(ValueError, match="cannot exceed"):
         materialize(request, [candidate(first)], originals)
+
+
+def test_retrieved_word_subunit_fits_tight_budget_when_whole_segment_would_not(database, transcript):
+    transcript.segments[5].text = "Wait. I did not do it."
+    transcript.segments[5].start = 10.0
+    transcript.segments[5].end = 11.8
+    transcript.segments[5].words = [
+        WordTimestamp(word="Wait.", start=10.0, end=10.4, probability=0.8),
+        WordTimestamp(word="I", start=10.7, end=10.8, probability=0.9),
+        WordTimestamp(word="did", start=10.8, end=11.0, probability=0.9),
+        WordTimestamp(word="not", start=11.0, end=11.2, probability=0.9),
+        WordTimestamp(word="do", start=11.2, end=11.4, probability=0.9),
+        WordTimestamp(word="it.", start=11.4, end=11.7, probability=0.9),
+    ]
+    transcript_id = save_transcript(database, "source", transcript)
+    originals = {transcript_id: ("source", transcript)}
+    request = prepare_retrieval_request(
+        [get_context_window(database, transcript_id, 5)],
+        "Find the denial.",
+        target_duration_seconds=20,
+        voice_budget_seconds=1.4,
+        transcripts=originals,
+    )
+    assert request is not None
+    assert "segment_subunits" in request.storyboard
+    _, span = materialize(request, [candidate(transcript_id, (5,), word_range=[1, 6])], originals)[0]
+    assert span.text == "I did not do it."
+    assert span.word_range == (1, 6)
+    assert span.start == pytest.approx(10.58)
+    assert span.end == pytest.approx(11.85)
+    assert span.end - span.start <= 1.4
+
+
+def needs(indexes, context):
+    return dict(
+        candidate(None, indexes),
+        context_status="requires_context",
+        context_segment_indexes=list(context),
+        context_explanation="Earlier speech completes the thought.",
+    )
+
+
+def test_adjacent_required_earlier_context_is_joined_into_the_excerpt(database, transcript):
+    request, tid, originals = from_original(database, transcript)
+
+    ((proposal, span),) = materialize(request, [dict(needs((5,), [4]), transcript_id=tid)], originals)
+    assert span.indexes == (4, 5) and proposal.segment_indexes == [4, 5]
+    assert span.text == "Original line 4. Original line 5."
+    assert proposal.context_status == "standalone" and proposal.context_segment_indexes == []
+
+    # Later context is still cited; only the earlier part becomes audible.
+    ((proposal, span),) = materialize(request, [dict(needs((5,), [4, 6]), transcript_id=tid)], originals)
+    assert span.indexes == (4, 5)
+    assert proposal.context_status == "requires_context" and proposal.context_segment_indexes == [6]
+
+
+def test_unsafe_earlier_context_leaves_the_model_choice_unchanged(database, transcript, prepared_request, originals):
+    request, tid, own = from_original(database, transcript)
+    # A gap before the excerpt, or a joined span over the 5 s budget, is not joined.
+    for context in ([3], [3, 4]):
+        ((proposal, span),) = materialize(request, [dict(needs((5,), context), transcript_id=tid)], own)
+        assert span.indexes == (5,) and proposal.context_segment_indexes == context
+
+    # Adjacent context from another supplied window cannot be joined into one excerpt.
+    shared, first, _ = prepared_request
+    ((proposal, span),) = materialize(shared, [dict(needs((3,), [2]), transcript_id=first)], originals)
+    assert span.indexes == (3,) and proposal.context_status == "requires_context"
+
+
+def test_joined_excerpt_that_duplicates_another_candidate_keeps_first_position(database, transcript):
+    request, tid, originals = from_original(database, transcript)
+    moments = [dict(needs((5,), [4]), transcript_id=tid), candidate(tid, (4, 5))]
+
+    result = materialize(request, moments, originals)
+    assert [span.indexes for _, span in result] == [(4, 5)]
