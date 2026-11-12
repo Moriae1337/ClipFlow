@@ -310,16 +310,16 @@
                 "choices": null
               },
               {
-                "dest": "measure_motion",
+                "dest": "workers",
                 "option_strings": [
-                  "--measure-motion"
+                  "--workers"
                 ],
                 "required": false,
-                "nargs": 0,
-                "help": "Compute missing flow profiles when the catalog contains only source summaries.",
-                "const": true,
-                "default": false,
-                "type": null,
+                "nargs": null,
+                "help": "Concurrent CPU windows: 1–16 (default: 8).",
+                "const": null,
+                "default": 8,
+                "type": "builtins.int",
                 "choices": null
               }
             ]

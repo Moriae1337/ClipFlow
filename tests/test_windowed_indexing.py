@@ -89,7 +89,7 @@ def test_resume_reuses_saved_windows_and_keeps_partial_analysis_hidden(footage, 
             raise KeyboardInterrupt
     with pytest.raises(KeyboardInterrupt):
         index_library(folder, db, window_seconds=1, workers=1, progress=interrupt)
-    state = library_status(db, windowed=True)
+    state = library_status(db)
     assert state['window_counts']['succeeded'] == 1
     with SourceCatalog(db) as catalog:
         assert catalog.get_source_analysis(state['jobs'][0]['source_id'], 'missing') is None
@@ -128,8 +128,8 @@ def test_retry_only_failed_window_and_reuse_from_existing_source_api(footage, mo
     assert calls == []
     assert index_library(folder, db, window_seconds=1, retry_failed=True)['queue']['counts']['succeeded'] == 1
     assert calls == [12]
-    monkeypatch.setattr(indexing, 'extract_source_analysis', lambda *a, **kw: pytest.fail('Whole video decoded again'))
-    assert indexing.index_source(source, db, measure_motion=True)['indexing_origin'] == 'catalog'
+    monkeypatch.setattr(indexing, 'analyze_source_any_rate', lambda *a, **kw: pytest.fail('Whole video decoded again'))
+    assert indexing.index_source(source, db)['indexing_origin'] == 'catalog'
 
 
 def test_source_mutation_cannot_publish_any_complete_analysis(footage):
@@ -169,7 +169,7 @@ def test_cli_window_mode_and_status(footage, capsys):
                  '--window-seconds', '1', '--workers', '2']) == 0
     report = json.loads(capsys.readouterr().out)
     assert report['queue']['window_counts']['succeeded'] == 2
-    assert main(['library-status', '--catalog', str(db), '--windowed']) == 0
+    assert main(['library-status', '--catalog', str(db)]) == 0
     assert json.loads(capsys.readouterr().out)['window_counts']['succeeded'] == 2
 
 
@@ -339,7 +339,7 @@ def test_cli_passes_explicit_decoder_budget_to_planning_and_all_windows(footage,
     assert json.loads(capsys.readouterr().out)['queue']['counts']['succeeded'] == 2
     assert len(budgets) == 5 and set(budgets) == {2}
     implicit = index_library(folder, db.with_name('budget-only.sqlite3'), decoder_threads=1)
-    assert implicit['execution'] == {'workers': 1, 'decoder_threads': 1, 'decoder_policy': 'explicit_ffmpeg_budget'}
+    assert implicit['execution'] == {'workers': 8, 'decoder_threads': 1, 'decoder_policy': 'explicit_ffmpeg_budget'}
     assert implicit['queue']['counts']['succeeded'] == 2
     assert implicit['queue']['window_counts']['succeeded'] == 2
 
@@ -351,3 +351,94 @@ def test_default_decoder_retains_existing_backend_selection(monkeypatch):
     monkeypatch.setattr(module.cv2, 'VideoCapture', lambda *args: (calls.append(args) or sentinel))
     assert module._open_window_capture('source.mp4') is sentinel
     assert calls == [('source.mp4',)]
+
+
+def test_direct_index_source_publishes_a_window_analysis_the_catalog_reuses(footage, monkeypatch):
+    from clipflow.application.sources import indexing
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import fingerprint_source
+
+    folder, db, make = footage
+    source = make('direct.mp4', 36, cuts=(12, 24))
+    first = indexing.index_source(source, db, workers=2)
+    assert first['indexing_origin'] == 'analysis' and len(first['shots']) == 3
+    with SourceCatalog(db) as catalog:
+        found = catalog.get_source_analysis(fingerprint_source(source), SOURCE_ANALYSIS_VERSION)
+    assert found['analysis_version'].startswith('source-window-v1-')
+    assert found['analysis_id'] == first['analysis_id']
+    monkeypatch.setattr(indexing, 'analyze_source_any_rate', lambda *a, **kw: pytest.fail('Source re-cut'))
+    again = indexing.index_source(source, db)
+    assert again['indexing_origin'] == 'catalog' and again['analysis_id'] == first['analysis_id']
+
+
+def _variable_rate_video(folder):
+    """Red until 2.0 s then blue; frames after 1 s are spaced twice as far apart."""
+    import subprocess
+    constant = folder / 'constant-source.mp4'
+    writer = cv2.VideoWriter(str(constant), cv2.VideoWriter_fourcc(*'mp4v'), 12, (160, 90))
+    for index in range(24):
+        writer.write(np.full((90, 160, 3), (0, 0, 220) if index < 18 else (220, 0, 0), dtype=np.uint8))
+    writer.release()
+    variable = folder / 'variable.mp4'
+    subprocess.run([
+        'ffmpeg', '-v', 'error', '-nostdin', '-i', str(constant),
+        '-vf', r'setpts=if(lt(N\,12)\,N/(12*TB)\,(12+2*(N-12))/(12*TB))',
+        '-fps_mode', 'vfr', '-c:v', 'libx264', str(variable),
+    ], check=True, capture_output=True)
+    constant.unlink()
+    return variable
+
+
+def test_variable_frame_rate_source_is_cut_from_a_cfr_proxy_on_the_original_clock(footage):
+    from clipflow.application.sources import indexing
+    from clipflow.application.sources.inventory import _probe_video
+
+    folder, db, _ = footage
+    source = _variable_rate_video(folder)
+    duration = _probe_video(source)['duration_seconds']
+    result = indexing.index_source(source, db, workers=2)
+    shots = [(s['candidate']['source_start'], s['candidate']['source_end']) for s in result['shots']]
+    assert shots[0] == pytest.approx((0.0, 2.0), abs=1 / 12)
+    assert shots[-1][0] == pytest.approx(2.0, abs=1 / 12) and shots[-1][1] <= duration
+    assert all(Path(s['candidate']['file_path']) == source.resolve() for s in result['shots'])
+    (proxy,) = (db.parent / 'proxies').iterdir()
+    assert proxy.suffix == '.mp4' and not list((db.parent / 'proxies').glob('*.tmp.mp4'))
+
+
+def test_cfr_proxy_is_written_once_and_reused(footage, monkeypatch):
+    from clipflow.scenes.adapters import cfr
+    from clipflow.scenes.adapters.windows import analyze_source_any_rate
+
+    folder, db, _ = footage
+    source = _variable_rate_video(folder)
+    metadata = {'duration_seconds': 2.75}
+    first = analyze_source_any_rate(source, 'variable-id', metadata, db.parent / 'proxies', workers=2)
+    encodes = []
+    real_run = cfr.subprocess.run
+    monkeypatch.setattr(cfr.subprocess, 'run', lambda args, **kw: encodes.append(args[0]) or real_run(args, **kw))
+    again = analyze_source_any_rate(source, 'variable-id', metadata, db.parent / 'proxies', workers=2)
+    assert 'ffmpeg' not in encodes
+    assert [c.model_dump() for c in again.candidates] == [c.model_dump() for c in first.candidates]
+
+
+def test_constant_looking_metadata_still_falls_back_to_a_proxy(footage, monkeypatch):
+    from fractions import Fraction
+
+    from clipflow.scenes.adapters import windows
+
+    folder, db, _ = footage
+    source = _variable_rate_video(folder)
+    monkeypatch.setattr(windows, 'probe_frame_rates', lambda path: (Fraction(12), Fraction(12)))
+    measured = windows.analyze_source_any_rate(source, 'variable-id', {'duration_seconds': 2.75},
+                                               db.parent / 'proxies', workers=2)
+    assert measured.candidates[0].source_end == pytest.approx(2.0, abs=1 / 12)
+    assert list((db.parent / 'proxies').glob('*.mp4'))
+
+
+def test_constant_frame_rate_source_needs_no_proxy(footage):
+    from clipflow.application.sources import indexing
+
+    folder, db, make = footage
+    source = make('constant.mp4', 24, cuts=(12,))
+    assert len(indexing.index_source(source, db, workers=2)['shots']) == 2
+    assert not (db.parent / 'proxies').exists()

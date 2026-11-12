@@ -2,6 +2,10 @@
 
 import math
 from bisect import bisect_left
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from fractions import Fraction
+from pathlib import Path
 from statistics import fmean
 from time import perf_counter
 
@@ -17,10 +21,16 @@ from clipflow.contracts.source_analysis import MotionSample, SourceAnalysis, Sou
 from clipflow.scenes.adapters.analysis import (
     calculate_frame_motion,
     calculate_frame_sharpness,
+    extract_video_metadata,
     release_capture,
 )
+from clipflow.scenes.adapters.cfr import normalize_to_cfr, probe_frame_rates
 from clipflow.scenes.settings import DEFAULT_ADAPTIVE_THRESHOLD, MIN_CANDIDATE_DURATION
 from clipflow.tracing import annotate_trace, traced
+
+
+class VariableFrameRateError(ValueError):
+    """The source has no constant frame clock; window analysis needs a CFR proxy."""
 
 
 def window_recipe():
@@ -57,7 +67,7 @@ def inspect_frames(path, metadata, decoder_threads=0):
         if count < 1 or not math.isfinite(fps) or fps <= 0:
             raise ValueError("Missing frame clock")
         if abs(count / fps - metadata["duration_seconds"]) > 1 / fps + .001:
-            raise ValueError("Ambiguous frame clock; normalize the source to CFR first")
+            raise VariableFrameRateError("Ambiguous frame clock; normalize the source to CFR first")
         return count, fps
     finally:
         release_capture(cap)
@@ -88,7 +98,7 @@ def analyze_window(job):
                 raise ValueError("Incomplete window decode")
             timestamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
             if not math.isfinite(timestamp) or abs(timestamp - frame_index / fps) > .001:
-                raise ValueError("Non-CFR or unavailable frame clock; normalize the source first")
+                raise VariableFrameRateError("Non-CFR or unavailable frame clock; normalize the source first")
             stamp = FrameTimecode(frame_index, fps) if modern_clock else frame_index
             found = detector.process_frame(stamp, cv2.resize(frame, (320, 180)))
             for cut in found:
@@ -164,3 +174,73 @@ def assemble_windows(path, source_id, results):
     if not candidates:
         raise ValueError("No usable candidates in complete source")
     return SourceAnalysis(candidates, profiles, complete=True)
+
+
+@traced("video.analyze_source_windows")
+def analyze_source_windows(
+    path, source_id, metadata=None, *, window_seconds=60, workers=8, decoder_threads=0
+) -> SourceAnalysis:
+    """Detect shots in parallel CFR windows and stitch them on the original frame clock.
+
+    :param metadata: Probed media metadata with ``duration_seconds``; OpenCV duration when omitted.
+    :raises ValueError: Variable frame rate, incomplete decode or a source changed during analysis.
+    """
+    if type(workers) is not int or not 1 <= workers <= 16:
+        raise ValueError("Workers must be an integer from 1 to 16")
+    if type(window_seconds) not in (int, float) or not math.isfinite(window_seconds) or not 0 < window_seconds <= 600:
+        raise ValueError("Window seconds must be finite and between 0 and 600")
+    if metadata is None:
+        metadata = {"duration_seconds": extract_video_metadata(str(path)).duration}
+    frame_count, fps = inspect_frames(path, metadata, decoder_threads)
+    size, signature = max(1, round(window_seconds * fps)), source_signature(path)
+    jobs = [
+        dict(window_id=i, path=str(path), start_frame=start, end_frame=min(frame_count, start + size),
+             fps=fps, frame_count=frame_count, signature=signature, decoder_threads=decoder_threads)
+        for i, start in enumerate(range(0, frame_count, size))
+    ]
+    with ThreadPoolExecutor(max_workers=min(workers, len(jobs)), thread_name_prefix="clipflow-window") as pool:
+        results = list(pool.map(analyze_window, jobs))
+    for job, result in zip(jobs, results):
+        validate_window(job, result)
+    annotate_trace(windows=len(jobs), workers=workers, frame_count=frame_count)
+    return assemble_windows(path, source_id, results)
+
+
+# Proxies above this rate only cost decode time; detection needs no finer clock.
+MAX_PROXY_FPS = Fraction(60)
+
+
+def _rebind_to_source(measured: SourceAnalysis, path, duration: float) -> SourceAnalysis:
+    """Point proxy shots at the original file and keep every interval inside its duration."""
+    candidates, profiles = [], []
+    for candidate, profile in zip(measured.candidates, measured.motion_profiles):
+        end = min(candidate.source_end, duration)
+        if end - candidate.source_start < MIN_CANDIDATE_DURATION:
+            continue
+        peak = candidate.peak_motion_time
+        candidates.append(candidate.model_copy(update=dict(
+            file_path=str(path), source_end=end, peak_motion_time=min(peak, end) if peak is not None else None,
+        )))
+        profiles.append(replace(profile, source_end=end,
+                                samples=tuple(s for s in profile.samples if s.time <= end)))
+    if not candidates:
+        raise ValueError("No usable candidates in complete source")
+    return SourceAnalysis(candidates, profiles, complete=measured.complete)
+
+
+def analyze_source_any_rate(path, source_id, metadata, proxy_dir, *, workers=8) -> SourceAnalysis:
+    """Analyze CFR sources directly and VFR sources through a cached CFR proxy on the same time axis.
+
+    :param metadata: Probed metadata of the original with ``duration_seconds``.
+    :param proxy_dir: Directory that keeps reusable CFR proxies.
+    """
+    base, average = probe_frame_rates(path)
+    if base == average:
+        try:
+            return analyze_source_windows(path, source_id, metadata, workers=workers)
+        except VariableFrameRateError:
+            pass  # Constant-looking metadata, but decoded timestamps were not constant.
+    proxy = normalize_to_cfr(path, Path(proxy_dir), source_id, min(base, MAX_PROXY_FPS))
+    annotate_trace(cfr_proxy=True, proxy_fps=str(min(base, MAX_PROXY_FPS)))
+    measured = analyze_source_windows(proxy, source_id, workers=workers)
+    return _rebind_to_source(measured, path, float(metadata["duration_seconds"]))

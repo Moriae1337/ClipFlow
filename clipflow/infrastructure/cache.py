@@ -1,6 +1,7 @@
 """Compatible cache facade forwarding scene and speech work to their features."""
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -10,7 +11,7 @@ from clipflow.dialogue import cache as speech_cache
 from clipflow.infrastructure.cache_store import DiskCacheStore
 from clipflow.infrastructure.source_identity import _digest, _source_signature
 from clipflow.scenes import cache as scene_cache
-from clipflow.scenes import compute_visual_focus_features, create_scene_cards, extract_candidate_segments
+from clipflow.scenes import compute_visual_focus_features, create_scene_cards
 from clipflow.scenes.models import SceneCard
 from clipflow.scenes.refinement.shot_bounds import scene_anchor_times
 from clipflow.scenes.settings import (
@@ -24,7 +25,7 @@ from clipflow.tracing import annotate_trace, traced
 logger = logging.getLogger(__name__)
 _CACHE_FORMAT = 1
 # Bump these when extraction or card sampling/encoding behavior changes.
-_ANALYZER_VERSION = 2
+_ANALYZER_VERSION = 3
 _CARD_VERSION = 1
 
 
@@ -32,6 +33,18 @@ def source_signature(path: Path) -> str:
     """Fingerprint path, metadata and bounded file samples for cache identity."""
     return _source_signature(path)
 
+
+def _extract_windowed_candidates(
+    path: str, asset_id: str, target_segment_dur: Optional[float] = None, *, proxy_dir: Path
+) -> List[CandidateSegment]:
+    """Cut a source with the parallel window detector; long-shot splitting is no longer supported."""
+    if target_segment_dur is not None:
+        raise ValueError("Splitting long shots by target duration is not supported by window indexing")
+    from clipflow.scenes.adapters.analysis import extract_video_metadata
+    from clipflow.scenes.adapters.windows import analyze_source_any_rate
+
+    metadata = {"duration_seconds": extract_video_metadata(path).duration}
+    return analyze_source_any_rate(path, asset_id, metadata, proxy_dir).candidates
 
 class VideoAnalysisCache(DiskCacheStore):
     """Keep source-derived metadata and JPEG cards within one shared LRU budget."""
@@ -174,7 +187,8 @@ class VideoAnalysisCache(DiskCacheStore):
             source_path,
             asset_id,
             target_segment_dur,
-            extract_candidate_segments,
+            # Proxies for variable-frame-rate sources stay inside this cache, never beside user media.
+            partial(_extract_windowed_candidates, proxy_dir=self.directory / "proxies"),
             annotate_trace,
             logger,
         )

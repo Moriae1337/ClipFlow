@@ -174,6 +174,12 @@ class SourceCatalog:
             """SELECT j.analysis_version FROM indexing_jobs j JOIN window_manifests USING(job_id)
             WHERE j.source_id=? AND j.status='succeeded' ORDER BY j.job_id LIMIT 1""", (source_id,)
         ).fetchone()
+        if row is None:
+            # Direct single-source indexing publishes windowed analyses without a queue job.
+            row = self.connection.execute(
+                """SELECT version FROM analyses WHERE source_id=? AND version LIKE 'source-window-v1-%'
+                ORDER BY rowid LIMIT 1""", (source_id,)
+            ).fetchone()
         return self.get_analysis(source_id, row[0]) if row else None
 
     def get_analysis(self, source_id: str, analysis_version: str):

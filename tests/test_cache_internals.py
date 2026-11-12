@@ -51,11 +51,11 @@ def test_cached_candidates_keep_key_and_remap_identity_without_extraction(monkey
     source.write_bytes(b"source fingerprint fixture")
     calls = []
 
-    def extract(path, asset_id, target_segment_dur):
+    def extract(path, asset_id, target_segment_dur, proxy_dir):
         calls.append(path)
         return [CandidateSegment(asset_id=asset_id, file_path=path, source_start=1, source_end=4)]
 
-    monkeypatch.setattr(cache, "extract_candidate_segments", extract)
+    monkeypatch.setattr(cache, "_extract_windowed_candidates", extract)
     store = cache.VideoAnalysisCache(tmp_path / "cache")
     first = store.candidates_for(source, "first")
     original_filename = next(store.directory.glob("cf-candidates-*.json")).name

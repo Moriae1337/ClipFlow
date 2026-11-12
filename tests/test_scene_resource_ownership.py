@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from clipflow.contracts.media import CandidateSegment
-from clipflow.scenes.adapters import analysis, features
+from clipflow.scenes.adapters import analysis, features, windows
 from clipflow.scenes.adapters import inspection as inspector
 from clipflow.scenes.refinement import engine as refine
 
@@ -33,26 +33,27 @@ class Capture:
         self.releases += 1
 
 
+WINDOW_JOB = dict(window_id=0, path="fake", start_frame=0, end_frame=10, fps=30, frame_count=10,
+                  signature="signature")
+
+
 def candidate(start=0, end=3):
     return CandidateSegment(asset_id="v", file_path="fake", source_start=start, source_end=end)
 
 
 @pytest.mark.parametrize("error_type", [RuntimeError, Cancelled])
-@pytest.mark.parametrize("operation", ["metadata", "candidates", "color", "saliency"])
+@pytest.mark.parametrize("operation", ["metadata", "window", "color", "saliency"])
 def test_adapters_release_capture_on_failure_or_cancellation(monkeypatch, error_type, operation):
     capture = Capture(error_type("stop"))
     monkeypatch.setattr(analysis.cv2, "VideoCapture", lambda path: capture)
     monkeypatch.setattr(features.cv2, "VideoCapture", lambda path: capture)
     monkeypatch.setattr(analysis.os.path, "exists", lambda path: True)
-    if operation == "candidates":
-        monkeypatch.setattr(
-            analysis, "extract_video_metadata", lambda *args, **kwargs: SimpleNamespace(fps=30)
-        )
-    monkeypatch.setattr(analysis, "detect_scene_changes", lambda *args, **kwargs: [(0, 1)])
+    monkeypatch.setattr(windows.cv2, "VideoCapture", lambda path: capture)
+    monkeypatch.setattr(windows, "source_signature", lambda path: "signature")
 
     calls = {
         "metadata": lambda: analysis.extract_video_metadata("fake"),
-        "candidates": lambda: analysis.extract_candidate_segments("fake"),
+        "window": lambda: windows.analyze_window(WINDOW_JOB),
         "color": lambda: features.compute_segment_color_features("fake", [candidate()]),
         "saliency": lambda: features.compute_auto_ai_scores("fake", [candidate()]),
     }
@@ -180,7 +181,7 @@ def test_decisions_are_serializable_in_actual_refinement_trace(monkeypatch):
 
 
 @pytest.mark.parametrize("primary", [RuntimeError("decode failed"), KeyboardInterrupt("cancelled")])
-@pytest.mark.parametrize("operation", ["metadata", "candidates", "color", "saliency"])
+@pytest.mark.parametrize("operation", ["metadata", "window", "color", "saliency"])
 def test_cleanup_failure_preserves_active_primary_error(monkeypatch, primary, operation):
     capture = Capture(primary)
 
@@ -192,15 +193,12 @@ def test_cleanup_failure_preserves_active_primary_error(monkeypatch, primary, op
     monkeypatch.setattr(analysis.cv2, "VideoCapture", lambda path: capture)
     monkeypatch.setattr(features.cv2, "VideoCapture", lambda path: capture)
     monkeypatch.setattr(analysis.os.path, "exists", lambda path: True)
-    if operation == "candidates":
-        monkeypatch.setattr(
-            analysis, "extract_video_metadata", lambda *args, **kwargs: SimpleNamespace(fps=30)
-        )
-    monkeypatch.setattr(analysis, "detect_scene_changes", lambda *args, **kwargs: [(0, 1)])
+    monkeypatch.setattr(windows.cv2, "VideoCapture", lambda path: capture)
+    monkeypatch.setattr(windows, "source_signature", lambda path: "signature")
 
     calls = {
         "metadata": lambda: analysis.extract_video_metadata("fake"),
-        "candidates": lambda: analysis.extract_candidate_segments("fake"),
+        "window": lambda: windows.analyze_window(WINDOW_JOB),
         "color": lambda: features.compute_segment_color_features("fake", [candidate()]),
         "saliency": lambda: features.compute_auto_ai_scores("fake", [candidate()]),
     }
