@@ -1,6 +1,7 @@
 """Describe indexed source evidence in bounded, durably resumable batches."""
 
 import logging
+import math
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -92,11 +93,13 @@ def describe_source(
     job_path=None,
     reuse_ready=False,
     workers=1,
+    min_shot_seconds=0.0,
 ):
     """Prepare or describe a bounded sample; retain every completed response on disk.
 
     :param reuse_ready: Reuse intact ready observations across model recipes during automatic fill.
     :param workers: Concurrent independent provider calls; catalog writes remain on this thread.
+    :param min_shot_seconds: Uniform sampling prefers shots at least this long when enough exist.
     """
     if (
         type(limit) is not int
@@ -107,6 +110,8 @@ def describe_source(
         raise ValueError("Use limit 1–1000 and batch_size 1–10")
     if type(workers) is not int or not 1 <= workers <= 8:
         raise ValueError("Description workers must be an integer from 1 to 8")
+    if type(min_shot_seconds) not in (int, float) or not math.isfinite(min_shot_seconds) or min_shot_seconds < 0:
+        raise ValueError("Minimum shot length must be finite and nonnegative")
     source, database = Path(video_path).resolve(), Path(catalog_path).resolve()
     if source == database:
         raise ValueError("Catalog must differ from the source")
@@ -131,13 +136,21 @@ def describe_source(
             selected = [by_id[sid] for sid in job["selected_shot_ids"]]
             count = len(selected)
         else:
-            count = min(limit, len(shots))
+            # Very short shots cannot fill a cut at the minimum hold; prefer usable ones when enough exist.
+            usable = [
+                s
+                for s in shots
+                if s["candidate"]["source_end"] - s["candidate"]["source_start"] >= min_shot_seconds
+            ]
+            if len(usable) < min(limit, len(shots)):
+                usable = shots
+            count = min(limit, len(usable))
             indices = (
-                [len(shots) // 2]
+                [len(usable) // 2]
                 if count == 1
-                else [round(i * (len(shots) - 1) / (count - 1)) for i in range(count)]
+                else [round(i * (len(usable) - 1) / (count - 1)) for i in range(count)]
             )
-            selected = [shots[i] for i in indices]
+            selected = [usable[i] for i in indices]
         if reuse_ready:
             selected = [
                 shot for shot in selected if not has_ready_description(catalog, shot, database.parent)
