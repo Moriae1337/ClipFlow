@@ -13,6 +13,7 @@ from clipflow.application.editing.planning import assemble_outline, outline_sour
 from clipflow.application.editing.preflight import _capacity_preflight, _check_interpretation
 from clipflow.application.editing.retrieval import retrieve_outline
 from clipflow.application.editing.timing import time_sequence
+from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
@@ -37,6 +38,7 @@ def catalog_edit(
     render: bool = False,
     encoder: Optional[Any] = None,
     scene_workers: int = 1,
+    prepared_outline_path: Optional[Union[Path, str]] = None,
 ) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
@@ -61,13 +63,20 @@ def catalog_edit(
         raise ValueError("Use positive duration, 1–8 chapters, 0–2 repairs and a nonnegative dispatch budget")
     if Path(output_path).is_symlink():
         raise ValueError("Output must not be a symlink")
+    if prepared_outline_path is not None and Path(prepared_outline_path).is_symlink():
+        raise ValueError("Prepared outline must not be a symlink")
     video, audio, output, database = (
         Path(p).resolve() for p in (video_path, audio_path, output_path, catalog_path)
     )
     interpretation = Path(interpretation_path).resolve() if interpretation_path is not None else None
+    prepared_outline = Path(prepared_outline_path).resolve() if prepared_outline_path is not None else None
     plan_path, timing_path = output.with_suffix(".edit_plan.json"), output.with_suffix(".timing.json")
     job = output.with_suffix(".catalog-job")
-    inputs = [video, audio, database] + ([interpretation] if interpretation else [])
+    inputs = (
+        [video, audio, database]
+        + ([interpretation] if interpretation else [])
+        + ([prepared_outline] if prepared_outline else [])
+    )
     if (
         output.suffix.lower() != ".mp4"
         or any(not p.is_file() for p in inputs)
@@ -87,6 +96,36 @@ def catalog_edit(
             )
             if ready:
                 observations.append(ready)
+    prepared_report: Optional[Dict[str, Any]] = None
+    if prepared_outline is not None:
+        raw_prepared = json.loads(prepared_outline.read_text(encoding="utf-8"))
+        if (
+            not isinstance(raw_prepared, dict)
+            or raw_prepared.get("status") != "ready"
+            or raw_prepared.get("source_id") != source_id
+            or raw_prepared.get("analysis_id") != snapshot["analysis_id"]
+            or raw_prepared.get("target_duration") != duration
+        ):
+            raise ValueError("Prepared outline provenance or target duration mismatch")
+        outline_obj, validated_parts = validate_sequence_outline(
+            json.dumps(
+                {k: raw_prepared[k] for k in ("status", "summary", "chapters")},
+                ensure_ascii=False,
+            ),
+            {shot["shot_id"] for shot in snapshot["shots"]},
+            duration,
+            chapter_count,
+        )
+        if raw_prepared.get("parts") != validated_parts:
+            raise ValueError("Prepared outline parts do not match canonical sequence outline")
+        prepared_report = {
+            **raw_prepared,
+            "status": outline_obj.status,
+            "summary": outline_obj.summary,
+            "chapters": [c.model_dump() for c in outline_obj.chapters],
+            "parts": validated_parts,
+            "target_duration": duration,
+        }
     identity = dict(
         version=1,
         source_id=source_id,
@@ -104,6 +143,8 @@ def catalog_edit(
         observations=hashlib.sha256(json.dumps(observations, sort_keys=True).encode()).hexdigest(),
         interpretation_sha256=_digest(interpretation) if interpretation else None,
     )
+    if prepared_outline is not None:
+        identity["prepared_outline_sha256"] = _digest(prepared_outline)
     job.mkdir(parents=True, exist_ok=True)
     state_path = job / "state.json"
     if state_path.is_symlink():
@@ -132,48 +173,72 @@ def catalog_edit(
             raise ValueError("Refusing to overwrite an unrecorded render")
         feedback = ""
         try:
-            for revision in range(max_outline_repairs + 1):
+            if prepared_report is not None:
+                revision = 0
                 outline, outlined = step(
-                    f"outline-{revision}",
-                    lambda p, feedback=feedback: outline_source(
-                        video,
-                        database,
-                        theme=theme.strip() + feedback,
-                        output_path=p,
-                        duration=duration,
-                        chapter_count=chapter_count,
-                        provider=budgeted,
-                    ),
+                    "outline-0",
+                    lambda p: write_json_atomic(p, prepared_report, ensure_ascii=False, overwrite=False),
                     dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
                 )
-                if outlined["status"] != "ready":
-                    return result("insufficient_context", stage="outline", outline=str(outline))
                 retrieved, _ = step(
-                    f"preflight-retrieval-{revision}",
+                    "preflight-retrieval-0",
                     lambda p, outline=outline: retrieve_outline(
                         outline, database, output_path=p, encoder=encoder
                     ),
                     dict(outline_sha256=_digest(outline)),
                 )
                 _, preflight = step(
-                    f"capacity-{revision}",
+                    "capacity-0",
                     lambda p, retrieved=retrieved: _capacity_preflight(
                         retrieved, database, p, scene_workers=scene_workers
                     ),
                     dict(retrieval_sha256=_digest(retrieved)),
                 )
-                if preflight["status"] == "feasible":
-                    break
-                if preflight["status"] == "search_budget_exhausted" or revision == max_outline_repairs:
+                if preflight["status"] != "feasible":
                     return result(preflight["status"], stage="preflight", outline=str(outline))
-                feedback = (
-                    "\nLocal capacity feedback: the previous outline cannot cover "
-                    + str(duration)
-                    + " seconds with distinct retrieved shots at the minimum hold. Each need becomes exactly "
-                    "one shot. Revise the full outline with enough distinct supported needs and a supported "
-                    "ending; never repeat or stretch footage. Inspected source capacities in seconds: "
-                    + json.dumps(preflight["capacities"], sort_keys=True)
-                )
+            else:
+                for revision in range(max_outline_repairs + 1):
+                    outline, outlined = step(
+                        f"outline-{revision}",
+                        lambda p, feedback=feedback: outline_source(
+                            video,
+                            database,
+                            theme=theme.strip() + feedback,
+                            output_path=p,
+                            duration=duration,
+                            chapter_count=chapter_count,
+                            provider=budgeted,
+                        ),
+                        dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
+                    )
+                    if outlined["status"] != "ready":
+                        return result("insufficient_context", stage="outline", outline=str(outline))
+                    retrieved, _ = step(
+                        f"preflight-retrieval-{revision}",
+                        lambda p, outline=outline: retrieve_outline(
+                            outline, database, output_path=p, encoder=encoder
+                        ),
+                        dict(outline_sha256=_digest(outline)),
+                    )
+                    _, preflight = step(
+                        f"capacity-{revision}",
+                        lambda p, retrieved=retrieved: _capacity_preflight(
+                            retrieved, database, p, scene_workers=scene_workers
+                        ),
+                        dict(retrieval_sha256=_digest(retrieved)),
+                    )
+                    if preflight["status"] == "feasible":
+                        break
+                    if preflight["status"] == "search_budget_exhausted" or revision == max_outline_repairs:
+                        return result(preflight["status"], stage="preflight", outline=str(outline))
+                    feedback = (
+                        "\nLocal capacity feedback: the previous outline cannot cover "
+                        + str(duration)
+                        + " seconds with distinct retrieved shots at the minimum hold. Each need becomes exactly "
+                        "one shot. Revise the full outline with enough distinct supported needs and a supported "
+                        "ending; never repeat or stretch footage. Inspected source capacities in seconds: "
+                        + json.dumps(preflight["capacities"], sort_keys=True)
+                    )
             verified, checks = step(
                 f"verified-{revision}",
                 lambda p: retrieve_outline(
@@ -191,7 +256,11 @@ def catalog_edit(
             assembly, assembled = step(
                 "assembly",
                 lambda p: assemble_outline(
-                    verified, database, output_path=p, provider=budgeted, max_model_dispatches=1,
+                    verified,
+                    database,
+                    output_path=p,
+                    provider=budgeted,
+                    max_model_dispatches=1,
                     scene_workers=scene_workers,
                 ),
                 dict(retrieval_sha256=_digest(verified)),

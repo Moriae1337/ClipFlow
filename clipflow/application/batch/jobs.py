@@ -433,6 +433,8 @@ class BatchJobs:
         if name == "plan":
             from clipflow.application.editing.library import generate_library_cut
 
+            source_count = len(stages["index"]["files"])
+            max_source_share = 1.0 if source_count <= 1 else 0.5
             result = generate_library_cut(
                 catalog,
                 cfg["audio"],
@@ -440,6 +442,7 @@ class BatchJobs:
                 queries=cfg["queries"],
                 brief=cfg["brief"],
                 duration=cfg["duration"],
+                max_source_share=max_source_share,
                 scene_workers=cfg["scene_workers"],
                 fusion_provider=model,
             )

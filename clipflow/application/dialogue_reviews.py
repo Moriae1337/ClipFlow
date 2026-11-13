@@ -29,6 +29,7 @@ def build_dialogue_review(
     speaker_attribution=None,
     retrieval=None,
     check_cancelled=None,
+    preselected_retrieval=None,
 ):
     """Save a review without assembling a voice story or certifying semantic quality.
 
@@ -36,6 +37,8 @@ def build_dialogue_review(
     """
     if type(max_model_requests) is not int or not 0 <= max_model_requests <= 100:
         raise ValueError("Use 0-100 model requests")
+    if preselected_retrieval is not None and retrieval is None:
+        raise ValueError("preselected_retrieval requires retrieval configuration")
     check = check_cancelled or (lambda: None)
     check()
     analysis = analysis.model_copy(deep=True)
@@ -115,28 +118,30 @@ def build_dialogue_review(
         if retrieval is not None:
             from clipflow.application.dialogue_retrieval import select_retrieved_dialogue
             from clipflow.dialogue.models import DialogueMoment, DialogueOption
-            from clipflow.dialogue.speakers import transcript_digest
 
-            try:
-                selected = select_retrieved_dialogue(
-                    Path(retrieval["catalog_path"]),
-                    retrieval["transcript_ids"],
-                    retrieval.get("keywords"),
-                    retrieval["brief"],
-                    target_duration_seconds=retrieval["target_duration_seconds"],
-                    voice_budget_seconds=min(max_duration, retrieval["voice_budget_seconds"]),
-                    provider=limited,
-                    cache_root=Path(cache_root),
-                    music_context=retrieval.get("music_context"),
-                    check_cancelled=check,
-                    speaker_attributions=(
-                        {expected_transcript_id: speaker_attribution}
-                        if speaker_attribution is not None
-                        else None
-                    ),
-                )
-            except _BudgetExhausted:
-                return job.result("budget_exhausted")
+            if preselected_retrieval is not None:
+                selected = preselected_retrieval
+            else:
+                try:
+                    selected = select_retrieved_dialogue(
+                        Path(retrieval["catalog_path"]),
+                        retrieval["transcript_ids"],
+                        retrieval.get("keywords"),
+                        retrieval["brief"],
+                        target_duration_seconds=retrieval["target_duration_seconds"],
+                        voice_budget_seconds=min(max_duration, retrieval["voice_budget_seconds"]),
+                        provider=limited,
+                        cache_root=Path(cache_root),
+                        music_context=retrieval.get("music_context"),
+                        check_cancelled=check,
+                        speaker_attributions=(
+                            {expected_transcript_id: speaker_attribution}
+                            if speaker_attribution is not None
+                            else None
+                        ),
+                    )
+                except _BudgetExhausted:
+                    return job.result("budget_exhausted")
             if selected["status"] not in ("candidates_ready", "insufficient_context"):
                 return job.result(
                     selected["status"], retrieval={k: v for k, v in selected.items() if k != "excerpts"}

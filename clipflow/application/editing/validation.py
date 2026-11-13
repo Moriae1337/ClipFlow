@@ -86,8 +86,6 @@ def confirmed_assembly_candidates(
             raise ValueError("Only explicitly confirmed candidate IDs may enter assembly")
         confirmed.append(list(dict.fromkeys(eligible)))
     ids = list(dict.fromkeys(sid for group in confirmed for sid in group))
-    if len(ids) > 100:
-        raise ValueError("Assembly preview supports at most 100 confirmed candidates")
     return pool, confirmed, ids
 
 

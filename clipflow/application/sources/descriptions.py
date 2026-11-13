@@ -93,6 +93,7 @@ def describe_source(
     job_path=None,
     reuse_ready=False,
     workers=1,
+    selected_shot_ids=None,
     min_shot_seconds=0.0,
 ):
     """Prepare or describe a bounded sample; retain every completed response on disk.
@@ -130,7 +131,22 @@ def describe_source(
         snapshot = _snapshot(catalog, source)
         shots = snapshot["shots"]
         job = None
-        if additional is not None:
+        if selected_shot_ids is not None:
+            if additional is not None:
+                raise ValueError("Use either additional or selected_shot_ids, not both")
+            if isinstance(selected_shot_ids, (str, bytes)) or not selected_shot_ids:
+                raise ValueError("selected_shot_ids must be a non-empty sequence of shot IDs")
+            by_id = {shot["shot_id"]: shot for shot in shots}
+            selected = []
+            seen = set()
+            for sid in selected_shot_ids:
+                if sid not in by_id:
+                    raise ValueError(f"Unknown selected shot_id: {sid}")
+                if sid not in seen:
+                    seen.add(sid)
+                    selected.append(by_id[sid])
+            count = len(selected)
+        elif additional is not None:
             job = prepare_additional_job(snapshot, catalog, recipe, job_path, additional)
             by_id = {shot["shot_id"]: shot for shot in shots}
             selected = [by_id[sid] for sid in job["selected_shot_ids"]]
@@ -220,8 +236,12 @@ def describe_source(
             worker_count = min(workers, max(1, planned_batches)) if capable else 1
             logger.info("Description scheduling: %d workers, %d batches", worker_count, planned_batches)
             with span("scene_descriptions.scheduling"):
-                annotate_trace(requested_workers=workers, resolved_workers=worker_count,
-                               concurrent_provider=capable, batches=planned_batches)
+                annotate_trace(
+                    requested_workers=workers,
+                    resolved_workers=worker_count,
+                    concurrent_provider=capable,
+                    batches=planned_batches,
+                )
             pool_context = (
                 ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="clipflow-catalog-describe")
                 if worker_count > 1
@@ -230,7 +250,9 @@ def describe_source(
             with pool_context as pool:
                 for wave in range(0, len(pending), batch_size * worker_count):
                     requests = []
-                    for offset in range(wave, min(len(pending), wave + batch_size * worker_count), batch_size):
+                    for offset in range(
+                        wave, min(len(pending), wave + batch_size * worker_count), batch_size
+                    ):
                         group = pending[offset : offset + batch_size]
                         candidates = [
                             CandidateSegment.model_validate({**s["candidate"], "file_path": str(source)})
@@ -238,7 +260,9 @@ def describe_source(
                         ]
                         cards = [
                             SceneCard(
-                                i, read_evidence_image(database.parent, r["evidence"]), r["evidence"]["mime_type"]
+                                i,
+                                read_evidence_image(database.parent, r["evidence"]),
+                                r["evidence"]["mime_type"],
                             )
                             for i, (_, r) in enumerate(group)
                         ]
@@ -249,7 +273,10 @@ def describe_source(
                         )
                         keys = [r["key"] for _, r in group]
                         logger.info(
-                            "Describing %d scenes (%d/%d pending)", len(group), offset + len(group), len(pending)
+                            "Describing %d scenes (%d/%d pending)",
+                            len(group),
+                            offset + len(group),
+                            len(pending),
                         )
                         requests.append((keys, request, len(group)))
                     futures = (
@@ -279,7 +306,9 @@ def describe_source(
                             continue
                         by_id = {description.scene_id: description for description in parsed}
                         for i, key in enumerate(keys):
-                            catalog.finish_description(key, description=by_id[i].model_dump(exclude={"scene_id"}))
+                            catalog.finish_description(
+                                key, description=by_id[i].model_dump(exclude={"scene_id"})
+                            )
                     if first_error is not None:
                         raise first_error
         records = [catalog.get_description(row["key"]) for row in rows]
