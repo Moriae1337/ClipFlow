@@ -59,7 +59,7 @@ def test_grid_retains_absolute_music_axis_and_final_reserve():
     from clipflow.contracts.music import BeatPoint, MusicAnalysis
     music = MusicAnalysis(file_path="fake.wav", duration=30, bpm=120, best_start=10, best_end=13,
                           beats=[BeatPoint(time=t) for t in (10, 10.5, 11, 11.5, 12, 12.5)])
-    spans = (PacingSpan(10, 13, "measured", 1, 0, "test model intention"),)
+    spans = (PacingSpan(10, 13, "measured", 1, "test model intention"),)
     points = select_cut_points(music, spans, .35, .8)
     grid = CutGrid(points, .35, .8, spans)
     assert grid.points[0].time == 10

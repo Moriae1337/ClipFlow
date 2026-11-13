@@ -4,9 +4,28 @@ import hashlib
 import json
 import math
 import re
-from typing import Any
+from typing import Any, Optional, Sequence
 
 from clipflow.infrastructure.sqlite import atomic_write
+
+_SQLITE_IN_CHUNK = 900
+
+
+def _normalize_shot_scope(shot_ids: Optional[Sequence[str]]) -> Optional[tuple]:
+    """Validate optional shot-ID scope without loading SQLite or splitting strings."""
+    if shot_ids is None:
+        return None
+    if isinstance(shot_ids, (str, bytes)):
+        raise ValueError("shot_ids must be a sequence of shot IDs, not a string")
+    scoped = []
+    seen = set()
+    for shot_id in shot_ids:
+        if not isinstance(shot_id, str) or not shot_id.strip():
+            raise ValueError("Scoped shot_ids must contain nonempty strings")
+        if shot_id not in seen:
+            seen.add(shot_id)
+            scoped.append(shot_id)
+    return tuple(scoped)
 
 
 def query_terms(query):
@@ -80,31 +99,48 @@ def check_description_index(connection):
     }
 
 
-def search_descriptions(connection, analysis_id, query, *, limit=6, recipe_id=None, min_duration=0):
+def search_descriptions(
+    connection, analysis_id, query, *, limit=6, recipe_id=None, min_duration=0, shot_ids=None
+):
     """Find latest ready shots in one analysis; lower BM25 ranks are better lexical matches.
 
     :param min_duration: Minimum raw candidate duration in source seconds, not inspected capacity.
+    :param shot_ids: Optional shot-ID scope applied before ranking and LIMIT.
     """
     terms = query_terms(query)
     if type(limit) is not int or not 1 <= limit <= 50:
         raise ValueError("Search limit must be 1–50")
     if type(min_duration) not in (int, float) or not math.isfinite(min_duration) or min_duration < 0:
         raise ValueError("Minimum raw duration must be finite and nonnegative")
-    if not terms:
+    scoped_ids = _normalize_shot_scope(shot_ids)
+    if not terms or scoped_ids == ():
         return []
     match = " AND ".join('"' + t + '"' for t in terms)
-    rows = connection.execute(
-        """SELECT d.shot_id,d.recipe_id,d.evidence_id,s.source_start,
+    base_sql = """SELECT d.shot_id,d.recipe_id,d.evidence_id,s.source_start,
         s.source_end,bm25(description_search),d.description_json,d.evidence_json
         FROM description_search JOIN shot_descriptions d ON d.rowid=description_search.rowid
         JOIN shots s ON s.shot_id=d.shot_id
         WHERE description_search MATCH ? AND s.analysis_id=? AND d.status='ready'
         AND (? IS NULL OR d.recipe_id=?) AND s.source_end-s.source_start>=?
         AND NOT EXISTS(SELECT 1 FROM shot_descriptions newer WHERE newer.shot_id=d.shot_id
-            AND newer.status='ready' AND (? IS NULL OR newer.recipe_id=?) AND newer.rowid>d.rowid)
-        ORDER BY bm25(description_search),d.shot_id,d.recipe_id,d.evidence_id LIMIT ?""",
-        (match, analysis_id, recipe_id, recipe_id, min_duration, recipe_id, recipe_id, limit),
-    ).fetchall()
+            AND newer.status='ready' AND (? IS NULL OR newer.recipe_id=?) AND newer.rowid>d.rowid)"""
+    base_params = (match, analysis_id, recipe_id, recipe_id, min_duration, recipe_id, recipe_id)
+    order_limit = " ORDER BY bm25(description_search),d.shot_id,d.recipe_id,d.evidence_id LIMIT ?"
+    if scoped_ids is None:
+        rows = connection.execute(base_sql + order_limit, (*base_params, limit)).fetchall()
+    else:
+        rows = []
+        for offset in range(0, len(scoped_ids), _SQLITE_IN_CHUNK):
+            chunk = scoped_ids[offset : offset + _SQLITE_IN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                connection.execute(
+                    base_sql + f" AND s.shot_id IN ({placeholders})" + order_limit,
+                    (*base_params, *chunk, limit),
+                ).fetchall()
+            )
+        rows.sort(key=lambda row: (row[5], row[0], row[1], row[2]))
+        rows = rows[:limit]
     return [
         {
             "shot_id": sid,
@@ -172,7 +208,16 @@ def cached_embeddings(connection, encoder, texts):
 
 
 def semantic_search(
-    connection, analysis_id, query, encoder, *, limit=6, recipe_id=None, min_duration=0, min_similarity=0.30
+    connection,
+    analysis_id,
+    query,
+    encoder,
+    *,
+    limit=6,
+    recipe_id=None,
+    min_duration=0,
+    min_similarity=0.30,
+    shot_ids=None,
 ):
     """Rank latest ready observations by cosine; scores do not verify identity or truth."""
     import numpy as np
@@ -188,18 +233,29 @@ def semantic_search(
         or not -1 <= min_similarity <= 1
     ):
         raise ValueError("Minimum similarity must be finite and between -1 and 1")
-    if not terms:
+    scoped_ids = _normalize_shot_scope(shot_ids)
+    if not terms or scoped_ids == ():
         return []
-    rows = connection.execute(
-        """SELECT d.shot_id,d.recipe_id,d.evidence_id,s.source_start,
+    base_sql = """SELECT d.shot_id,d.recipe_id,d.evidence_id,s.source_start,
         s.source_end,d.description_json,d.evidence_json FROM shot_descriptions d
         JOIN shots s ON s.shot_id=d.shot_id WHERE s.analysis_id=? AND d.status='ready'
         AND (? IS NULL OR d.recipe_id=?) AND s.source_end-s.source_start>=?
         AND NOT EXISTS(SELECT 1 FROM shot_descriptions newer WHERE newer.shot_id=d.shot_id
-            AND newer.status='ready' AND (? IS NULL OR newer.recipe_id=?) AND newer.rowid>d.rowid)
-        ORDER BY d.shot_id""",
-        (analysis_id, recipe_id, recipe_id, min_duration, recipe_id, recipe_id),
-    ).fetchall()
+            AND newer.status='ready' AND (? IS NULL OR newer.recipe_id=?) AND newer.rowid>d.rowid)"""
+    base_params = (analysis_id, recipe_id, recipe_id, min_duration, recipe_id, recipe_id)
+    if scoped_ids is None:
+        rows = connection.execute(base_sql + " ORDER BY d.shot_id", base_params).fetchall()
+    else:
+        rows = []
+        for offset in range(0, len(scoped_ids), _SQLITE_IN_CHUNK):
+            chunk = scoped_ids[offset : offset + _SQLITE_IN_CHUNK]
+            placeholders = ",".join("?" for _ in chunk)
+            rows.extend(
+                connection.execute(
+                    base_sql + f" AND s.shot_id IN ({placeholders})", (*base_params, *chunk)
+                ).fetchall()
+            )
+        rows.sort(key=lambda row: row[0])
     if not rows:
         return []
     descriptions = [json.loads(row[5]) for row in rows]
@@ -235,11 +291,26 @@ def semantic_search(
 
 
 def hybrid_search(
-    connection, analysis_id, query, encoder, *, limit=6, recipe_id=None, min_duration=0, min_similarity=0.30
+    connection,
+    analysis_id,
+    query,
+    encoder,
+    *,
+    limit=6,
+    recipe_id=None,
+    min_duration=0,
+    min_similarity=0.30,
+    shot_ids=None,
 ):
     """Fuse two ranked lists without treating BM25 and cosine as comparable scores."""
     lexical = search_descriptions(
-        connection, analysis_id, query, limit=limit, recipe_id=recipe_id, min_duration=min_duration
+        connection,
+        analysis_id,
+        query,
+        limit=limit,
+        recipe_id=recipe_id,
+        min_duration=min_duration,
+        shot_ids=shot_ids,
     )
     semantic = semantic_search(
         connection,
@@ -250,6 +321,7 @@ def hybrid_search(
         recipe_id=recipe_id,
         min_duration=min_duration,
         min_similarity=min_similarity,
+        shot_ids=shot_ids,
     )
     combined: dict[str, dict[str, Any]] = {}
     for method, hits in (("lexical", lexical), ("semantic", semantic)):

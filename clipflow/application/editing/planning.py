@@ -288,6 +288,9 @@ def assemble_outline(
         audit = None
         selection = None
         if provider is not None and search["proposals"]:
+            proposal_ids = list(
+                dict.fromkeys(sid for proposal in search["proposals"] for sid in proposal["shot_ids"])
+            )
             request = ModelRequest(
                 ASSEMBLY_PROMPT,
                 dict(
@@ -298,13 +301,24 @@ def assemble_outline(
                     parts=parts,
                     candidates=[
                         dict(shot_id=sid, description=metadata[sid]["description"], capacity=capacity[sid])
-                        for sid in ids
+                        for sid in proposal_ids
                     ],
                     proposals=search["proposals"],
                 ),
                 [],
                 AssemblyDecision,
             )
+            encoded_request = json.dumps(
+                {
+                    "prompt": request.system_prompt,
+                    "schema": AssemblyDecision.model_json_schema(),
+                    "storyboard": request.storyboard,
+                },
+                ensure_ascii=False,
+                allow_nan=False,
+            ).encode("utf-8")
+            if len(encoded_request) > 128_000:
+                raise ValueError("Assembly selection request exceeds context budget")
             try:
                 response, audit = cached_catalog_request(
                     database.parent, request, BudgetedProvider(), "chapter-assembly"

@@ -5,11 +5,16 @@ import html
 import json
 import wave
 from pathlib import Path
+from typing import Any, Dict, Optional, Union, cast
 
 from clipflow.application.dialogue_music_reviews import load_music_review
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
-from clipflow.application.editing.models import DialogueTrimAudit, DialogueVisualOutline
+from clipflow.application.editing.models import (
+    DialogueTrimAudit,
+    DialogueVisualOutline,
+    VoiceVisualAnchor,
+)
 from clipflow.application.editing.planning import assemble_outline, outline_source
 from clipflow.application.editing.preflight import _capacity_preflight, capacity_guidance
 from clipflow.application.editing.retrieval import retrieve_outline
@@ -32,6 +37,7 @@ def analyze_music_with_activity(*args, **kwargs):
     from clipflow.music import analyze_music_with_activity as fn
 
     return fn(*args, **kwargs)
+
 
 VOICE_OUTLINE_PROMPT = """Plan a complete visual outline for the supplied locked original voice script and fixed music window.
 Keep every cue in its exact playback order; you cannot remove setup, ending, required context or words.
@@ -115,6 +121,32 @@ def validate_dialogue_outline(raw, context, script, duration, chapter_count):
     )
 
 
+def _matching_voice_script(prepared_script: Any, expected_script: list) -> bool:
+    """Verify prepared cues match the locked script without rejecting 2-sample WAV rounding."""
+    if not isinstance(prepared_script, list) or len(prepared_script) != len(expected_script):
+        return False
+    text_fields = (
+        "cue_id",
+        "text",
+        "source_id",
+        "source_start",
+        "source_end",
+        "meaning",
+        "context_cue_ids",
+        "context_explanation",
+        "speaker_attribution",
+    )
+    for actual, expected in zip(prepared_script, expected_script):
+        if not isinstance(actual, dict):
+            return False
+        if any(actual.get(k) != expected.get(k) for k in text_fields):
+            return False
+        dur = actual.get("duration")
+        if type(dur) not in (int, float) or not abs(float(cast(float, dur)) - float(expected["duration"])) <= 2 / 44100:
+            return False
+    return True
+
+
 def build_dialogue_timing_review(
     fit_report,
     audio,
@@ -130,6 +162,7 @@ def build_dialogue_timing_review(
     workspace_root=None,
     check_cancelled=None,
     scene_workers: int = 1,
+    prepared_outline_path: Optional[Union[Path, str]] = None,
 ):
     """Render one complete voice-over trial under a durable model budget and one replan."""
     if (
@@ -140,9 +173,14 @@ def build_dialogue_timing_review(
     ):
         raise ValueError("Use 0-100 model requests and 1-8 chapters")
     check = check_cancelled or (lambda: None)
+    if prepared_outline_path is not None and Path(prepared_outline_path).is_symlink():
+        raise ValueError("Prepared outline must not be a symlink")
     fit_report, audio, database, directory = (
         Path(p).resolve() for p in (fit_report, audio, catalog_path, directory)
     )
+    prepared_outline = Path(prepared_outline_path).resolve() if prepared_outline_path is not None else None
+    if prepared_outline is not None and not prepared_outline.is_file():
+        raise ValueError("Use an existing prepared outline JSON file")
     if not database.is_file():
         raise ValueError("Use an existing indexed source catalog")
     fit, source, origin = load_music_review(fit_report, audio, workspace_root)
@@ -155,7 +193,7 @@ def build_dialogue_timing_review(
     video = Path(source["source"]).resolve()
     snapshot, descriptions = _catalog_stamp(database, source["source_id"])
     if workspace_root is not None:
-        for item in (video, database):
+        for item in (video, database) + ((prepared_outline,) if prepared_outline is not None else ()):
             item.relative_to(Path(workspace_root).resolve())
         for shot in snapshot["shots"]:
             Path(shot["candidate"]["file_path"]).resolve().relative_to(Path(workspace_root).resolve())
@@ -212,6 +250,48 @@ def build_dialogue_timing_review(
     }
     speech = [(s["start"], s["end"]) for s in source["transcript"]["segments"]]
     exempt = [(o["source_start"], o["source_end"]) for o in options]
+    prepared_report: Optional[Dict[str, Any]] = None
+    if prepared_outline is not None:
+        raw_prepared = json.loads(prepared_outline.read_text(encoding="utf-8"))
+        expected_duration = float(fit["music_end"] - fit["music_start"])
+        if (
+            not isinstance(raw_prepared, dict)
+            or raw_prepared.get("status") != "ready"
+            or raw_prepared.get("source_id") != source["source_id"]
+            or raw_prepared.get("analysis_id") != snapshot["analysis_id"]
+            or type(raw_prepared.get("target_duration")) not in (int, float)
+            or abs(float(raw_prepared["target_duration"]) - expected_duration) > 1e-6
+            or not _matching_voice_script(raw_prepared.get("voice_script"), script)
+        ):
+            raise ValueError("Prepared dialogue outline provenance, duration or voice script mismatch")
+        outline_obj, validated_parts = validate_sequence_outline(
+            json.dumps(
+                {k: raw_prepared[k] for k in ("status", "summary", "chapters")},
+                ensure_ascii=False,
+            ),
+            {s["shot_id"] for s in snapshot["shots"]},
+            expected_duration,
+            chapter_count,
+        )
+        if raw_prepared.get("parts") != validated_parts:
+            raise ValueError("Prepared dialogue outline parts do not match canonical sequence outline")
+        anchors = [VoiceVisualAnchor.model_validate(a) for a in raw_prepared.get("voice_anchors", [])]
+        if (
+            [a.cue_id for a in anchors] != [v["cue_id"] for v in script]
+            or any(a.part_index >= len(validated_parts) for a in anchors)
+            or [a.part_index for a in anchors] != sorted(a.part_index for a in anchors)
+        ):
+            raise ValueError("Visual anchors must retain every locked voice cue and its order")
+        prepared_report = {
+            **raw_prepared,
+            "status": outline_obj.status,
+            "summary": outline_obj.summary,
+            "chapters": [c.model_dump() for c in outline_obj.chapters],
+            "parts": validated_parts,
+            "voice_anchors": [a.model_dump() for a in anchors],
+            "voice_script": script,
+            "target_duration": expected_duration,
+        }
     identity = dict(
         version=1,
         fit_sha256=_digest(fit_report),
@@ -230,6 +310,8 @@ def build_dialogue_timing_review(
         trim_prompt=TRIM_PROMPT,
         timing_policy=TIMING_POLICY,
     )
+    if prepared_outline is not None:
+        identity["prepared_outline_sha256"] = _digest(prepared_outline)
     directory.mkdir(parents=True, exist_ok=True)
     state_path = directory / "state.json"
     with description_lock(state_path):
@@ -262,6 +344,10 @@ def build_dialogue_timing_review(
                 or fingerprint_source(video) != source["source_id"]
                 or current["analysis_id"] != snapshot["analysis_id"]
                 or stamp != descriptions
+                or (
+                    prepared_outline is not None
+                    and _digest(prepared_outline) != identity.get("prepared_outline_sha256")
+                )
             ):
                 raise ValueError("Joint voice, music or catalog evidence changed")
 
@@ -289,23 +375,35 @@ def build_dialogue_timing_review(
             _, measured = step("music", measure)
             music = MusicAnalysis.model_validate(dict(measured, file_path=str(audio)))
             duration = music.best_duration
-            _, prepared = step(
-                "outline-context",
-                lambda p: outline_source(
-                    video,
-                    database,
-                    theme=source["brief"],
-                    output_path=p,
-                    duration=duration,
-                    chapter_count=chapter_count,
-                    prepare_only=True,
-                ),
-            )
+            prepared = None
+            if prepared_report is None:
+                _, prepared = step(
+                    "outline-context",
+                    lambda p: outline_source(
+                        video,
+                        database,
+                        theme=source["brief"],
+                        output_path=p,
+                        duration=duration,
+                        chapter_count=chapter_count,
+                        prepare_only=True,
+                    ),
+                )
             feedback: list[dict] = []
             selected = None
-            for revision in range(2):
+            revisions = (0,) if prepared_report is not None else range(2)
+            for revision in revisions:
 
                 def outline_operation(path):
+                    if prepared_report is not None:
+                        write_json_atomic(
+                            path,
+                            {**prepared_report, "target_duration": duration},
+                            ensure_ascii=False,
+                            overwrite=False,
+                        )
+                        return
+                    assert prepared is not None
                     request = ModelRequest(
                         VOICE_OUTLINE_PROMPT,
                         dict(
@@ -377,7 +475,11 @@ def build_dialogue_timing_review(
                 _, assembled = step(
                     f"assembled-{revision}",
                     lambda p, verified=verified: assemble_outline(
-                        verified, database, output_path=p, provider=guarded, max_model_dispatches=1,
+                        verified,
+                        database,
+                        output_path=p,
+                        provider=guarded,
+                        max_model_dispatches=1,
                         scene_workers=scene_workers,
                     ),
                 )

@@ -60,7 +60,6 @@ def generate_dialogue_edit(
     :param check_cancelled: Raises before new inference and after native operations.
     :returns: Planned/rendered trial or an explicit unsuccessful editorial outcome.
     """
-    from clipflow.bootstrap import create_dialogue_preparation_service, create_dialogue_separator
 
     if type(chapter_count) is not int or not 1 <= chapter_count <= 8:
         raise ValueError("Use 1-8 dialogue chapters")
@@ -166,51 +165,19 @@ def generate_dialogue_edit(
             return value
 
         def transcribe(path):
-            attribution = None
-            if transcript_path:
-                document = json.loads(transcript_path.read_text(encoding="utf-8"))
-                analysis = SpeechAnalysis.model_validate(document)
-                attribution = document.get("speaker_attribution")
-                if attribution is not None:
-                    from clipflow.dialogue.speakers import validate_attribution
-
-                    validate_attribution(attribution, analysis, identity["source"])
-            else:
-                service = create_dialogue_preparation_service(VideoAnalysisCache(directory / "cache"))
-                try:
-                    analysis = service.transcribe_sources([video])[str(video)]
-                finally:
-                    service.close()
-                if isinstance(analysis, Exception):
-                    raise analysis
-                if analysis is None:
-                    raise ValueError("Source has no readable dialogue audio")
-            if Path(analysis.file_path).resolve() != video:
-                raise ValueError("Transcript belongs to a different source")
-            unchanged()
-            document = analysis.model_dump()
-            if attribution is not None:
-                document["speaker_attribution"] = attribution
+            document = load_or_transcribe_dialogue_document(
+                video,
+                transcript_path,
+                cache_dir=directory / "cache",
+                source_path_str=identity["source"],
+                check_cancelled=unchanged,
+            )
             write_json_atomic(path, document, overwrite=False)
 
         def measure(path):
-            music = analyze_music_with_activity(str(audio), target_window=duration).music
-            if music.best_start + duration > music.duration + 1e-6:
-                raise ValueError("Requested dialogue music window exceeds available audio")
-            window = dict(start=music.best_start, end=music.best_start + duration)
-            if dialogue_retrieval:
-                window["music_context"] = dict(
-                    start=window["start"],
-                    end=window["end"],
-                    axis="original_music_seconds",
-                    bpm=getattr(music, "bpm", None),
-                    sections=[
-                        section.model_dump(mode="json")
-                        for section in getattr(music, "sections", [])
-                        if section.start < window["end"] and section.end > window["start"]
-                    ][:8],
-                    evidence_kind="computed_timing_and_structure",
-                )
+            window = measure_dialogue_music_window(
+                audio, duration, include_music_context=bool(dialogue_retrieval)
+            )
             write_json_atomic(path, window, overwrite=False)
 
         def failed(result, stage):
@@ -361,108 +328,34 @@ def generate_dialogue_edit(
             options = [DialogueOption(**by_id[v["cue_id"]]) for v in joint_data["voices"]]
 
             def isolate(path):
-                target = directory / ("stems-" + uuid4().hex)
-                target.mkdir()
-                stems = isolate_selected_dialogue(
-                    options, [o.cue_id for o in options], target, separator=create_dialogue_separator()
+                payload = isolate_verified_dialogue_stems(
+                    options,
+                    directory,
+                    check_cancelled=unchanged,
+                    joint_sha256=_digest(joint_path),
                 )
-                unchanged()
-                if set(stems) != {o.cue_id for o in options}:
-                    raise ValueError("Complete selected-story stem coverage is required")
-                records = {}
-                for option in options:
-                    stem = stems[option.cue_id]
-                    asset = Path(stem.asset_path)
-                    if (
-                        asset.is_symlink()
-                        or not asset.is_file()
-                        or asset.resolve().parent != target.resolve()
-                    ):
-                        raise ValueError("Voice stem must be an owned local asset")
-                    if (
-                        not all(math.isfinite(t) for t in (stem.source_start, stem.source_end))
-                        or stem.source_start < 0
-                        or abs(
-                            stem.source_end - stem.source_start - (option.source_end - option.source_start)
-                        )
-                        > 1e-6
-                    ):
-                        raise ValueError("Voice stem must preserve the complete selected interval")
-                    with wave.open(str(asset)) as wav:
-                        length = wav.getnframes() / wav.getframerate()
-                        tolerance = 2 / wav.getframerate()
-                    if stem.source_end > length + tolerance:
-                        raise ValueError("Voice stem is truncated; complete interval required")
-                    # CatalogJob artifacts are flat; keep proof here and validate the owned subdirectory on reuse.
-                    records[option.cue_id] = dict(asdict(stem), sha256=_digest(asset))
-                write_json_atomic(
-                    path,
-                    dict(
-                        stems=records,
-                        selected=[asdict(o) for o in options],
-                        joint_sha256=_digest(joint_path),
-                    ),
-                    overwrite=False,
-                )
+                write_json_atomic(path, payload, overwrite=False)
 
             _, isolated = step(
                 "isolated",
                 isolate,
                 dict(joint_sha256=_digest(joint_path), selected=[asdict(o) for o in options]),
             )
-            overlays = []
-            for voice in joint_data["voices"]:
-                stem = isolated["stems"][voice["cue_id"]]
-                asset = Path(stem["asset_path"])
-                asset.resolve().relative_to(directory)
-                if asset.is_symlink() or _digest(asset) != stem["sha256"]:
-                    raise ValueError("Selected voice stem changed")
-                stem_proofs[str(asset)] = stem["sha256"]
-                overlays.append(
-                    DialogueOverlay(
-                        **{k: stem[k] for k in ("asset_path", "source_start", "source_end")},
-                        timeline_start=voice["timeline_start"],
-                        gain=0.75,
-                    )
-                )
-            plan = EditPlan.model_validate(
-                dict(joint_data["plan"], dialogue_overlays=[o.model_dump() for o in overlays])
-            )
-            report = dict(
-                version=1,
-                quality_status="needs_audition",
-                semantic_approval=False,
-                selection_source="automatic_fit_hypothesis"
-                if fit_data["fit"]["selected_proposal"] is not None
-                else "automatic_trial",
-                proposal_index=index,
-                voices=[
-                    dict(
-                        v,
-                        original_audio_asset=v["audio_asset"],
-                        audio_asset=isolated["stems"][v["cue_id"]]["asset_path"],
-                        mix_kind="selected_separated_stem",
-                    )
-                    for v in joint_data["voices"]
-                ],
-                stems=isolated["stems"],
+            plan, report = build_verified_dialogue_package(
+                directory=directory,
+                joint_data=joint_data,
+                isolated=isolated,
                 source_id=identity["source"],
-                **({"retrieval": retrieval, "voice_budget_seconds": budget} if dialogue_retrieval else {}),
                 audio_id=identity["audio"],
-                evidence=dict(
-                    moments=moments["report"],
-                    stories=stories["report"],
-                    music_fit=fit["report"],
-                    joint=joint["report"],
-                ),
-                mix=dict(
-                    music_gain=1.0,
-                    voice_gain=0.75,
-                    voice_kind="demucs_selected_stems",
-                    ffmpeg="highpass/lowpass/dynaudnorm/fades and 0.95 limiter; no ducking",
-                    after_effects="Editable stems and linear gains; FFmpeg DSP/limiter are not applied",
-                    intelligibility="Human listening required; separation can alter delivery",
-                ),
+                index=index,
+                selected_proposal=fit_data["fit"]["selected_proposal"],
+                retrieval=retrieval if dialogue_retrieval else None,
+                voice_budget_seconds=budget if dialogue_retrieval else None,
+                moments_report=moments["report"],
+                stories_report=stories["report"],
+                fit_report=fit["report"],
+                joint_report=joint["report"],
+                stem_proofs=stem_proofs,
             )
 
             def ready(path):
@@ -528,3 +421,190 @@ def generate_dialogue_edit(
             )
         except _BudgetExhausted:
             return run.result("budget_exhausted")
+
+
+def load_or_transcribe_dialogue_document(
+    video,
+    transcript_path,
+    *,
+    cache_dir,
+    source_path_str,
+    check_cancelled=None,
+):
+    """Load and validate an explicit transcript JSON or transcribe the owned video source."""
+    check = check_cancelled or (lambda: None)
+    attribution = None
+    if transcript_path:
+        document = json.loads(Path(transcript_path).read_text(encoding="utf-8"))
+        analysis = SpeechAnalysis.model_validate(document)
+        attribution = document.get("speaker_attribution")
+        if attribution is not None:
+            from clipflow.dialogue.speakers import validate_attribution
+
+            validate_attribution(attribution, analysis, source_path_str)
+    else:
+        from clipflow.bootstrap import create_dialogue_preparation_service
+
+        service = create_dialogue_preparation_service(VideoAnalysisCache(Path(cache_dir)))
+        try:
+            analysis = service.transcribe_sources([Path(video)])[str(Path(video))]
+        finally:
+            service.close()
+        if isinstance(analysis, Exception):
+            raise analysis
+        if analysis is None:
+            raise ValueError("Source has no readable dialogue audio")
+    if Path(analysis.file_path).resolve() != Path(video).resolve():
+        raise ValueError("Transcript belongs to a different source")
+    check()
+    document = analysis.model_dump()
+    if attribution is not None:
+        document["speaker_attribution"] = attribution
+    return document
+
+
+def measure_dialogue_music_window(audio, duration, *, include_music_context=False):
+    """Analyze the target music track window and optionally extract compact music structure facts."""
+    music = analyze_music_with_activity(str(audio), target_window=duration).music
+    if music.best_start + duration > music.duration + 1e-6:
+        raise ValueError("Requested dialogue music window exceeds available audio")
+    window = dict(start=music.best_start, end=music.best_start + duration)
+    if include_music_context:
+        window["music_context"] = dict(
+            start=window["start"],
+            end=window["end"],
+            axis="original_music_seconds",
+            bpm=getattr(music, "bpm", None),
+            sections=[
+                section.model_dump(mode="json")
+                for section in getattr(music, "sections", [])
+                if section.start < window["end"] and section.end > window["start"]
+            ][:8],
+            evidence_kind="computed_timing_and_structure",
+        )
+    return window
+
+
+def isolate_verified_dialogue_stems(
+    options,
+    directory,
+    *,
+    check_cancelled=None,
+    joint_sha256,
+):
+    """Isolate selected dialogue stems into an owned directory and verify complete WAV coverage."""
+    from clipflow.bootstrap import create_dialogue_separator
+
+    check = check_cancelled or (lambda: None)
+    directory = Path(directory)
+    target = directory / ("stems-" + uuid4().hex)
+    target.mkdir()
+    stems = isolate_selected_dialogue(
+        options, [o.cue_id for o in options], target, separator=create_dialogue_separator()
+    )
+    check()
+    if set(stems) != {o.cue_id for o in options}:
+        raise ValueError("Complete selected-story stem coverage is required")
+    records = {}
+    for option in options:
+        stem = stems[option.cue_id]
+        asset = Path(stem.asset_path)
+        if asset.is_symlink() or not asset.is_file() or asset.resolve().parent != target.resolve():
+            raise ValueError("Voice stem must be an owned local asset")
+        if (
+            not all(math.isfinite(t) for t in (stem.source_start, stem.source_end))
+            or stem.source_start < 0
+            or abs(stem.source_end - stem.source_start - (option.source_end - option.source_start)) > 1e-6
+        ):
+            raise ValueError("Voice stem must preserve the complete selected interval")
+        with wave.open(str(asset)) as wav:
+            length = wav.getnframes() / wav.getframerate()
+            tolerance = 2 / wav.getframerate()
+        if stem.source_end > length + tolerance:
+            raise ValueError("Voice stem is truncated; complete interval required")
+        records[option.cue_id] = dict(asdict(stem), sha256=_digest(asset))
+    return dict(stems=records, selected=[asdict(o) for o in options], joint_sha256=joint_sha256)
+
+
+def build_verified_dialogue_package(
+    *,
+    directory,
+    joint_data,
+    isolated,
+    source_id,
+    audio_id,
+    index,
+    selected_proposal,
+    retrieval,
+    voice_budget_seconds,
+    moments_report,
+    stories_report,
+    fit_report,
+    joint_report,
+    stem_proofs=None,
+):
+    """Verify isolated stem digests and build the validated EditPlan and dialogue report payload."""
+    directory = Path(directory)
+    overlays = []
+    for voice in joint_data["voices"]:
+        stem = isolated["stems"][voice["cue_id"]]
+        asset = Path(stem["asset_path"])
+        asset.resolve().relative_to(directory.resolve())
+        if asset.is_symlink() or _digest(asset) != stem["sha256"]:
+            raise ValueError("Selected voice stem changed")
+        if stem_proofs is not None:
+            stem_proofs[str(asset)] = stem["sha256"]
+        overlays.append(
+            DialogueOverlay(
+                **{k: stem[k] for k in ("asset_path", "source_start", "source_end")},
+                timeline_start=voice["timeline_start"],
+                gain=0.75,
+            )
+        )
+    plan = EditPlan.model_validate(
+        dict(joint_data["plan"], dialogue_overlays=[o.model_dump() for o in overlays])
+    )
+    report = dict(
+        version=1,
+        quality_status="needs_audition",
+        semantic_approval=False,
+        selection_source="automatic_fit_hypothesis" if selected_proposal is not None else "automatic_trial",
+        proposal_index=index,
+        voices=[
+            dict(
+                v,
+                original_audio_asset=v["audio_asset"],
+                audio_asset=isolated["stems"][v["cue_id"]]["asset_path"],
+                mix_kind="selected_separated_stem",
+            )
+            for v in joint_data["voices"]
+        ],
+        stems=isolated["stems"],
+        source_id=source_id,
+        **(
+            {"retrieval": retrieval, "voice_budget_seconds": voice_budget_seconds}
+            if retrieval is not None
+            else {}
+        ),
+        audio_id=audio_id,
+        evidence=dict(
+            moments=moments_report,
+            stories=stories_report,
+            music_fit=fit_report,
+            joint=joint_report,
+        ),
+        mix=dict(
+            music_gain=1.0,
+            voice_gain=0.75,
+            voice_kind="demucs_selected_stems",
+            ffmpeg="highpass/lowpass/dynaudnorm/fades and 0.95 limiter; no ducking",
+            after_effects="Editable stems and linear gains; FFmpeg DSP/limiter are not applied",
+            intelligibility="Human listening required; separation can alter delivery",
+        ),
+    )
+    return plan, report
+
+
+def render_dialogue_preview(plan, target):
+    """Render a dialogue EditPlan through the module preview renderer hook."""
+    render_preview(plan, str(target))

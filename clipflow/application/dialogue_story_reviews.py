@@ -68,6 +68,7 @@ def build_dialogue_story_review(
     max_model_requests=1,
     export_audio=True,
     scene_context=None,
+    overview_context=None,
 ):
     """Propose ordered original voice stories without musical or visual acceptance.
 
@@ -82,6 +83,7 @@ def build_dialogue_story_review(
         source,
         brief,
         scene_context=scene_context,
+        overview_context=overview_context,
     )
     identity = dict(
         version=1,

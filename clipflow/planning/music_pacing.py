@@ -43,7 +43,7 @@ def plan_music_pacing(provider, music, interpretation, brief, *, max_shot_durati
                 stop = end if abs(part.end - end) <= 1e-6 else part.end
                 if not start < stop <= end:
                     raise ValueError("Pacing parts must increase within the music window")
-                spans.append(PacingSpan(start, stop, part.energy, part.beat_stride, 0, part.reason))
+                spans.append(PacingSpan(start, stop, part.energy, part.beat_stride, part.reason))
                 start = stop
             if start != end:
                 raise ValueError("Pacing parts must cover the full music window")

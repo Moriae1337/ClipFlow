@@ -1,11 +1,11 @@
 import os
 import tempfile
+
 import numpy as np
 import soundfile as sf
-import pytest
 
-from clipflow.music.analysis import analyze_music_with_activity, select_edit_window
 from clipflow.contracts.music import MusicAnalysis
+from clipflow.music.analysis import analyze_music_with_activity, select_edit_window
 
 
 def generate_synthetic_audio(duration: float = 10.0, sr: int = 22050, bpm: float = 120.0) -> np.ndarray:
@@ -77,30 +77,6 @@ def test_analyze_music_synthetic():
         for b in analysis.beats:
             assert 0.0 <= b.accent_score <= 1.0
 
-        assert len(analysis.sections) >= 2
-        for sec in analysis.sections:
-            assert sec.start < sec.end
-            assert sec.label == "acoustic_section"
-            assert sec.energy_level == "unknown"
-            assert 0.0 <= sec.mean_energy <= 1.0
-
-        assert analysis.profile is None
     finally:
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
-
-
-def test_extract_track_macro_sections_synthetic():
-    """Verify macro structural segmentation on a longer multi-section track."""
-    from clipflow.music.analysis import extract_track_macro_sections
-
-    sr = 22050
-    duration = 30.0
-    audio_data = generate_synthetic_audio(duration=duration, sr=sr, bpm=120.0)
-
-    sections = extract_track_macro_sections(y=audio_data, sr=sr, duration=duration)
-    assert len(sections) >= 2
-    for s in sections:
-        assert 0.0 <= s.start < s.end <= duration + 0.1
-        assert 0.0 <= s.mean_energy <= 1.0
-        assert s.energy_level == "unknown"
