@@ -73,7 +73,7 @@ def test_no_music_events_means_explicit_failure():
 def test_adaptive_stride_changes_holds_in_the_same_music_window():
     from clipflow.planning.sequence_timing import time_ordered_sequence
     m=music().model_copy(update={"best_end":16})
-    spans=(PacingSpan(10,13,"low",4,0,"longer"),PacingSpan(13,16,"high",2,0,"shorter"))
+    spans=(PacingSpan(10,13,"low",4,"longer"),PacingSpan(13,16,"high",2,"shorter"))
     ranges=[[(0,4)],[(5,9)],[(10,14)],[(15,19)]]
     baseline=time_ordered_sequence(m,ranges,duration=6,min_hold=.8,fixed_start=10)
     adaptive=time_ordered_sequence(m,ranges,duration=6,min_hold=.8,fixed_start=10,pacing_spans=spans)
@@ -87,14 +87,14 @@ def test_adaptive_stride_changes_holds_in_the_same_music_window():
 def test_adaptive_intent_cannot_exceed_capacity_or_invent_cut_events():
     from clipflow.planning.sequence_timing import time_ordered_sequence
     m=music().model_copy(update={"best_end":14.5})
-    spans=(PacingSpan(10,14.5,"low",8,0,"long holds"),)
+    spans=(PacingSpan(10,14.5,"low",8,"long holds"),)
     r=time_ordered_sequence(m,[[(0,1.7)],[(3,4.7)],[(6,7.7)]],duration=4.5,
                             fixed_start=10,pacing_spans=spans)
     assert all(p["source_end"]-p["source_start"]<1.7 for p in r["placements"])
     assert all(t in {b.time for b in m.beats} for t in r["boundaries"][1:-1])
     with pytest.raises(ValueError,match="cover"):
         time_ordered_sequence(m,[[(0,5)]],duration=4.5,pacing_spans=spans[:0]+(
-            PacingSpan(11,14.5,"low",4,0,"missing start"),))
+            PacingSpan(11,14.5,"low",4,"missing start"),))
 
 
 def prepare_timing_sequence(library, candidates):

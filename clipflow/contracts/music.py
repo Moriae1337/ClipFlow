@@ -2,7 +2,7 @@
 Music analysis schemas.
 """
 
-from typing import List, Optional
+from typing import List
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -29,35 +29,6 @@ class BeatPoint(BaseModel):
     )
 
 
-class MusicSection(BaseModel):
-    """
-    Macro acoustic section of the track (e.g. intro, buildup, drop, action, cooldown).
-    """
-
-    start: float = Field(..., ge=0.0, description="Start timestamp of the section in seconds")
-    end: float = Field(..., gt=0.0, description="End timestamp of the section in seconds")
-    label: str = Field(..., description="Section label: intro, buildup, drop, action, cooldown")
-    energy_level: str = Field(default="medium", description="Energy category: low, rising, high, peak")
-    mean_energy: float = Field(
-        default=0.5, ge=0.0, le=1.0, description="Normalized average RMS/onset energy (0.0 to 1.0)"
-    )
-
-
-class MusicProfile(BaseModel):
-    """
-    High-level summary of the track's structure and dynamics for planning and VLM prompt context.
-    """
-
-    bpm: float = Field(..., gt=0.0, description="Detected tempo in BPM")
-    drop_time: Optional[float] = Field(
-        default=None, description="Timestamp of detected major drop/climax in seconds"
-    )
-    energy_arc: str = Field(
-        default="buildup_drop", description="Description of dynamic arc (e.g. buildup_drop, steady_action)"
-    )
-    sections: List[MusicSection] = Field(default_factory=list, description="Macro structural sections")
-
-
 class MusicAnalysis(BaseModel):
     """
     Music track analysis result.
@@ -69,8 +40,6 @@ class MusicAnalysis(BaseModel):
     :ivar onsets: Detected transient accents for aggressive cuts.
     :ivar best_start: Start of best 15-30s section.
     :ivar best_end: End of best 15-30s section.
-    :ivar sections: Detected macro musical sections within the track.
-    :ivar profile: High-level music profile for narrative planning.
     """
 
     file_path: str = Field(..., description="File path to the analyzed music track")
@@ -87,12 +56,6 @@ class MusicAnalysis(BaseModel):
         default=0.0, ge=0.0, description="Start timestamp of the most edit-worthy 15-30s section"
     )
     best_end: float = Field(..., gt=0.0, description="End timestamp of the most edit-worthy section")
-    sections: List[MusicSection] = Field(
-        default_factory=list, description="Macro acoustic sections in the selected window"
-    )
-    profile: Optional[MusicProfile] = Field(
-        default=None, description="High-level music profile for editorial planning"
-    )
 
     @property
     def best_duration(self) -> float:

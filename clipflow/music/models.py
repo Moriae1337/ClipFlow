@@ -52,7 +52,6 @@ class PacingSpan:
     end: float
     state: str
     beat_stride: int
-    activity_score: float
     reason: str
 
 
