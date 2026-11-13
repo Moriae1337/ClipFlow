@@ -37,6 +37,8 @@ class EditJob:
     dialogue_keywords: Optional[str] = None
     scene_workers: int = 4
     description_workers: int = 4
+    block_indexes: Optional[list] = None
+    speech: bool = False
     state: str = "running"
     operation: str = "generate"
     operation_state: str = "running"
@@ -191,6 +193,50 @@ class EditJobs:
             self._launch(job, "generate")
             return self._snapshot(job)
 
+    def start_block_map(
+        self,
+        video: str,
+        *,
+        catalog_path: Optional[str] = None,
+        block_indexes: Optional[list] = None,
+        model: Optional[str] = None,
+        max_model_requests: int = 100,
+        speech: bool = False,
+    ) -> dict:
+        """Start a block map over an indexed source; requests are published one at a time."""
+        if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
+            raise ValueError("Use 1-100 model requests")
+        if block_indexes is not None and (
+            not isinstance(block_indexes, list) or any(type(i) is not int for i in block_indexes)
+        ):
+            raise ValueError("Block indexes must be a list of integers")
+        if type(speech) is not bool:
+            raise ValueError("Speech must be true or false")
+        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
+        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
+            raise ValueError("Catalog path must identify an existing SQLite file")
+        source = self.workspace.video(video)
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            # One request at a time: connected agents rate-limit concurrent model calls.
+            connected = ConnectedModel(
+                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=1
+            )
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [source], None, "block map", 0.0, connected,
+                catalog_path=catalog, max_model_requests=max_model_requests, block_indexes=block_indexes,
+                speech=speech,
+            )
+            job.message = "Mapping source blocks"
+            self._jobs[job_id] = job
+            self._launch(job, "block_map")
+            return self._snapshot(job)
+
     def _launch(self, job, operation):
         self._active = job.job_id
         job.operation = operation
@@ -236,6 +282,8 @@ class EditJobs:
                     destination = self.workspace.contained(job.directory / "preview.mp4")
                     self.workspace.contained(Path(result)).replace(destination)
                     job.outputs["preview"] = str(destination)
+                elif job.operation == "block_map":
+                    job.outputs["block_map"] = str(self.workspace.contained(Path(result)))
                 else:
                     destination = self.workspace.contained(job.directory / f"inspection-{uuid4().hex}")
                     self.workspace.contained(Path(result)).replace(destination)

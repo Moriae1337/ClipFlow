@@ -82,6 +82,30 @@ def create_server(jobs):
             ),
         )
 
+    @server.tool(annotations=write, structured_output=False)
+    def start_block_map(
+        video: str,
+        catalog_path: Optional[str] = None,
+        block_indexes: Optional[list[int]] = None,
+        model: Optional[str] = None,
+        max_model_requests: int = 100,
+        speech: bool = False,
+    ) -> dict:
+        """Summarize ~30 s blocks of an indexed source, one sheet request at a time.
+
+        block_indexes limits a bounded trial; omit it to map every block.
+        speech=True adds lines of the latest stored transcript to each block.
+        Answer each request with get_model_requests and submit_model_responses.
+        """
+        return jobs.start_block_map(
+            video,
+            catalog_path=catalog_path,
+            block_indexes=block_indexes,
+            model=model,
+            max_model_requests=max_model_requests,
+            speech=speech,
+        )
+
     @server.tool(annotations=read, structured_output=False)
     async def get_edit_status(job_id: str, wait_seconds: float = 0) -> dict:
         """Read progress, pending request IDs, errors, and outputs; wait at most 20 seconds."""

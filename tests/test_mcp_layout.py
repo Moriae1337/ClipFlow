@@ -61,6 +61,7 @@ def test_mcp_sdk_contract_matches_original():
             not in (
                 "get_model_requests",
                 "submit_model_responses",
+                "start_block_map",
                 "prepare_cut_audit",
                 "get_cut_audit_request",
                 "get_cut_audit_card",
