@@ -84,6 +84,15 @@ def get_segments(
     return [dict(segment_index=index, start=start, end=end, text=text) for index, start, end, text in rows]
 
 
+def latest_transcript_id(connection, source_id: str) -> Optional[str]:
+    """Return the most recently stored transcript revision of a source, or None."""
+    row = connection.execute(
+        "SELECT transcript_id FROM transcripts WHERE source_id=? ORDER BY rowid DESC LIMIT 1",
+        (source_id,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def find_segment_rows(
     connection,
     transcript_ids: tuple[str, ...],

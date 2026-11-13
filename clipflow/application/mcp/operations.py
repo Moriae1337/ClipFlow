@@ -71,6 +71,21 @@ class EditOperations:
         progress(95, "Catalog plan ready; awaiting final publication")
         return EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
 
+    def block_map(self, job) -> Path:
+        """Summarize source blocks with connected-agent answers, recording every exchange."""
+        from clipflow.application.editing.block_map import map_source_blocks
+
+        destination = job.directory / "block_map.json"
+        map_source_blocks(
+            job.videos[0],
+            job.workspace.contained(job.catalog_path),
+            provider=ModelRecording(job.model, job.directory / "model_requests"),
+            output_path=destination,
+            block_indexes=job.block_indexes,
+            speech=job.speech,
+        )
+        return destination
+
     def _cache(self, job):
         return VideoAnalysisCache(job.workspace.contained(job.workspace.root / ".clipflow-cache" / "mcp"))
 
