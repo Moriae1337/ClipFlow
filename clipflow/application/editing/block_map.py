@@ -16,12 +16,13 @@ from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
 
 BLOCK_SECONDS = 30.0
-KEYFRAME_SHOTS = 12
-BLOCK_MAP_RECIPE = "block-sheet-v1"
+KEYFRAME_SHOTS = 24
+BLOCK_MAP_RECIPE = "block-sheet-v2"
 BLOCK_SUMMARY_PROMPT = """Summarize one continuous interval of a source video.
-Tiles are sampled shots in time order; each tile shows start, peak and end frames.
+Tiles are middle frames of sampled shots in time order.
 Describe only what is visible: setting, people, actions and changes across the interval.
-Do not invent names, causes, emotions or events between samples. Short events may be
+Name a person only when the name appears as on-screen text or subtitles in these frames.
+Do not invent causes, emotions or events between samples. Short events may be
 missing between samples; say so in uncertainty."""
 MAX_BLOCK_SPEECH_CHARS = 1500
 SPEECH_CONTEXT_PROMPT = """speech lists original transcript lines overlapping this interval, in any
@@ -133,7 +134,7 @@ def map_source_blocks(
     :raises ValueError: Unindexed or changed source, invalid subset, existing output or invalid answer.
     """
     from clipflow.dialogue.store import get_segments, latest_transcript_id
-    from clipflow.scenes import create_scene_cards
+    from clipflow.scenes import create_frame_cards
 
     source, database, output = (Path(p).resolve() for p in (video_path, catalog_path, output_path))
     if output.suffix.lower() != ".json" or output.exists() or output in (source, database):
@@ -159,8 +160,8 @@ def map_source_blocks(
     for index in sorted(wanted):
         block = blocks[index]
         sampled = keyframe_shots([bounds[sid] for sid in block.shot_ids])
-        # Each card is a start/peak/end strip of one sampled shot on the original clock.
-        cards = create_scene_cards([candidates[sid] for sid in sampled])
+        # Each card is the middle frame of one sampled shot on the original clock.
+        cards = create_frame_cards([candidates[sid] for sid in sampled])
         lines, omitted = block_speech(segments, block) if transcript_id is not None else (None, 0)
         request = prepare_block_summary_request(block, cards, lines, omitted)
         raw, audit = cached_catalog_request(database.parent, request, provider, "block-summaries")
