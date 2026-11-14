@@ -18,4 +18,4 @@ def test_removed_preview_commands_are_rejected(command):
 def test_mcp_jobs_start_only_complete_edits():
     from clipflow.application.mcp.jobs import EditJobs
 
-    assert {name for name in dir(EditJobs) if name.startswith("start_")} == {"start_edit", "start_block_map"}
+    assert {name for name in dir(EditJobs) if name.startswith("start_")} == {"start_edit", "start_block_map", "start_block_selection", "start_block_descriptions"}

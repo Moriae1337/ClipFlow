@@ -106,6 +106,30 @@ def create_server(jobs):
             speech=speech,
         )
 
+    @server.tool(annotations=write, structured_output=False)
+    def start_block_selection(block_map: str, brief: str, model: Optional[str] = None) -> dict:
+        """Choose blocks of a block_map.json for a brief from its closed list of indexes.
+
+        Returns selected blocks and brief parts no block shows; unknown indexes get one repair request.
+        """
+        return jobs.start_block_selection(block_map, brief, model=model)
+
+    @server.tool(annotations=write, structured_output=False)
+    def start_block_descriptions(
+        video: str,
+        block_selection: str,
+        catalog_path: Optional[str] = None,
+        model: Optional[str] = None,
+        max_model_requests: int = 16,
+    ) -> dict:
+        """Describe in detail only shots of the blocks in a block_selection.json.
+
+        Shots too short to cut are skipped; ready descriptions are reused without a request.
+        """
+        return jobs.start_block_descriptions(
+            video, block_selection, catalog_path=catalog_path, model=model, max_model_requests=max_model_requests
+        )
+
     @server.tool(annotations=read, structured_output=False)
     async def get_edit_status(job_id: str, wait_seconds: float = 0) -> dict:
         """Read progress, pending request IDs, errors, and outputs; wait at most 20 seconds."""

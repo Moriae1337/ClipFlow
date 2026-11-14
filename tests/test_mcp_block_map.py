@@ -51,3 +51,64 @@ def test_invalid_block_map_options_fail_before_a_job_starts(indexed, tmp_path, o
             jobs.start_block_map(source.name, catalog_path=database.name, **options)
     finally:
         jobs.close()
+
+
+def test_block_selection_job_answers_one_request_and_publishes_the_selection(tmp_path):
+    block_map = tmp_path / "block_map.json"
+    block_map.write_text(json.dumps(dict(format=1, blocks=[
+        dict(index=3, start=90, end=120, summary="fight", visible_events=["punch"])])), encoding="utf-8")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        job_id = jobs.start_block_selection("block_map.json", "a fight", model="test-agent")["job_id"]
+        wait(jobs, job_id, lambda s: s["pending_request_ids"])
+        request = jobs.request(job_id)
+        assert request["storyboard"]["stage"] == "block_selection"
+        jobs.submit(job_id, request["request_id"], json.dumps(dict(
+            status="ready", selected_block_indexes=[3], unmet_brief_parts=[], rationale="fight")))
+        status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
+        assert status["state"] == "completed", status["error"]
+        report = json.loads(open(status["outputs"]["block_selection"], encoding="utf-8").read())
+        assert [b["index"] for b in report["selected_blocks"]] == [3]
+    finally:
+        jobs.close()
+
+
+@pytest.mark.parametrize("args", [("missing.json", "a fight"), ("block_map.json", " ")])
+def test_invalid_block_selection_options_fail_before_a_job_starts(tmp_path, args):
+    (tmp_path / "block_map.json").write_text("{}", encoding="utf-8")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        with pytest.raises(ValueError):
+            jobs.start_block_selection(*args)
+    finally:
+        jobs.close()
+
+
+def test_block_descriptions_job_publishes_the_description_report(indexed, tmp_path, monkeypatch):  # noqa: F811
+    source, database = indexed
+    selection = tmp_path / "selection.json"
+    selection.write_text("{}", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr("clipflow.application.editing.block_selection.describe_selected_blocks",
+                        lambda video, catalog, chosen, provider: seen.update(chosen=chosen) or dict(ready=3))
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        job_id = jobs.start_block_descriptions(source.name, "selection.json", catalog_path=database.name)["job_id"]
+        status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
+        assert status["state"] == "completed", status["error"]
+        assert json.loads(open(status["outputs"]["block_descriptions"], encoding="utf-8").read()) == dict(ready=3)
+        assert seen["chosen"].name == "selection.json"
+    finally:
+        jobs.close()
+
+
+@pytest.mark.parametrize("args", [("missing.json", {}), ("selection.json", dict(max_model_requests=0))])
+def test_invalid_block_description_options_fail_before_a_job_starts(indexed, tmp_path, args):  # noqa: F811
+    source, database = indexed
+    (tmp_path / "selection.json").write_text("{}", encoding="utf-8")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        with pytest.raises(ValueError):
+            jobs.start_block_descriptions(source.name, args[0], catalog_path=database.name, **args[1])
+    finally:
+        jobs.close()

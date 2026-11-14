@@ -86,6 +86,33 @@ class EditOperations:
         )
         return destination
 
+    def block_selection(self, job) -> Path:
+        """Choose block-map blocks for the job brief, recording every exchange."""
+        from clipflow.application.editing.block_selection import select_map_blocks
+
+        destination = job.directory / "block_selection.json"
+        select_map_blocks(
+            job.workspace.contained(job.block_map_path),
+            job.brief,
+            provider=ModelRecording(job.model, job.directory / "model_requests"),
+            output_path=destination,
+        )
+        return destination
+
+    def block_descriptions(self, job) -> Path:
+        """Describe shots of the chosen blocks with connected-agent answers and write a report."""
+        from clipflow.application.editing.block_selection import describe_selected_blocks
+
+        destination = job.directory / "block_descriptions.json"
+        result = describe_selected_blocks(
+            job.videos[0],
+            job.workspace.contained(job.catalog_path),
+            job.workspace.contained(job.block_selection_path),
+            provider=ModelRecording(job.model, job.directory / "model_requests"),
+        )
+        write_json_atomic(destination, result, ensure_ascii=False, overwrite=False)
+        return destination
+
     def _cache(self, job):
         return VideoAnalysisCache(job.workspace.contained(job.workspace.root / ".clipflow-cache" / "mcp"))
 
