@@ -180,24 +180,35 @@ SHEET_HEADER_HEIGHT = 44
 
 
 def compose_batch_sheet(
-    cards: Sequence[SceneCard], *, column_width: int = 576, columns: int = 2, quality: int = 85
+    cards: Sequence[SceneCard],
+    *,
+    column_width: Optional[int] = None,
+    columns: Optional[int] = None,
+    quality: int = 85,
 ) -> bytes:
     """Tile one request's scene cards into a single labelled JPEG.
 
     For agents that inspect one image per step: tiles keep ``scene_id`` order and carry large
-    ``SCENE <scene_id>`` headers; shorter tiles in a row are padded with black.
+    ``SCENE <scene_id>`` headers; shorter tiles in a row are padded with black. Omitted layout
+    follows the first card: wide multi-panel strips use 2 x 576 px, single frames 4 x 288 px.
 
     :raises ValueError: No cards, an undecodable card or a failed JPEG encode.
     """
     if not cards:
         raise ValueError("A batch sheet needs at least one scene card")
-    if column_width < 64 or not 1 <= columns <= 4:
-        raise ValueError("Use a column width of at least 64 px and 1-4 columns")
-    tiles = []
+    images = []
     for card in sorted(cards, key=lambda c: c.candidate_index):
         image = cv2.imdecode(np.frombuffer(card.image_bytes, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise ValueError(f"Scene card {card.candidate_index} is not a decodable image")
+        images.append((card, image))
+    wide = images[0][1].shape[1] >= 2 * images[0][1].shape[0]
+    columns = columns or (2 if wide else 4)
+    column_width = column_width or (576 if wide else 288)
+    if column_width < 64 or not 1 <= columns <= 4:
+        raise ValueError("Use a column width of at least 64 px and 1-4 columns")
+    tiles = []
+    for card, image in images:
         height = max(1, round(image.shape[0] * column_width / image.shape[1]))
         image = cv2.resize(image, (column_width, height), interpolation=cv2.INTER_AREA)
         band = np.full((SHEET_HEADER_HEIGHT, column_width, 3), 255, np.uint8)
@@ -272,6 +283,45 @@ def create_scene_cards(
         for capture in captures.values():
             capture.release()
 
+    return cards
+
+
+@traced("video.create_frame_cards")
+def create_frame_cards(
+    candidates: list[CandidateSegment],
+    width: int = 384,
+    height: int = 216,
+    jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
+) -> list[SceneCard]:
+    """Create one single-frame JPEG card per candidate, sampled at its middle frame.
+
+    :returns: Cards in candidate order, carrying zero-based indices.
+    :raises ValueError: If settings, source decoding, or encoding are invalid.
+    """
+    if width < 1 or height < 1:
+        raise ValueError("Frame-card dimensions must be positive.")
+    if not 0 <= jpeg_quality <= 100:
+        raise ValueError("jpeg_quality must be between 0 and 100.")
+    cards: list[SceneCard] = []
+    captures: dict[str, cv2.VideoCapture] = {}
+    try:
+        for index, candidate in enumerate(candidates):
+            capture = captures.get(candidate.file_path)
+            if capture is None:
+                capture = cv2.VideoCapture(candidate.file_path)
+                if not capture.isOpened():
+                    raise ValueError(f"Could not open video '{candidate.file_path}'.")
+                captures[candidate.file_path] = capture
+            fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+            frame = _read_frame(capture, sample_trim_times(candidate, fps)[1], fps)
+            tile = _make_contact_sheet([frame], width, height, ("",))
+            ok, encoded = cv2.imencode(".jpg", tile, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+            if not ok:
+                raise ValueError(f"Could not encode frame card for candidate {index}.")
+            cards.append(SceneCard(index, encoded.tobytes(), "image/jpeg"))
+    finally:
+        for capture in captures.values():
+            capture.release()
     return cards
 
 
