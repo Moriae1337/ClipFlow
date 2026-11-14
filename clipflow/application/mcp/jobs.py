@@ -39,6 +39,8 @@ class EditJob:
     description_workers: int = 4
     block_indexes: Optional[list] = None
     speech: bool = False
+    block_map_path: Optional[Path] = None
+    block_selection_path: Optional[Path] = None
     state: str = "running"
     operation: str = "generate"
     operation_state: str = "running"
@@ -237,6 +239,72 @@ class EditJobs:
             self._launch(job, "block_map")
             return self._snapshot(job)
 
+    def start_block_selection(self, block_map: str, brief: str, *, model: Optional[str] = None) -> dict:
+        """Start choosing block-map blocks for a brief: one request plus at most one repair."""
+        from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
+
+        if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
+            raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
+        path = Path(block_map)
+        source = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if source.suffix.lower() != ".json" or not source.is_file():
+            raise ValueError("Block map must identify an existing JSON file")
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            connected = ConnectedModel(model=model, on_change=self._changed, max_requests=2, max_pending=1)
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [], None, brief, 0.0, connected,
+                max_model_requests=2, block_map_path=source,
+            )
+            job.message = "Selecting blocks for the brief"
+            self._jobs[job_id] = job
+            self._launch(job, "block_selection")
+            return self._snapshot(job)
+
+    def start_block_descriptions(
+        self,
+        video: str,
+        block_selection: str,
+        *,
+        catalog_path: Optional[str] = None,
+        model: Optional[str] = None,
+        max_model_requests: int = 16,
+    ) -> dict:
+        """Start detailed descriptions of the shots in blocks chosen for a brief."""
+        if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
+            raise ValueError("Use 1-100 model requests")
+        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
+        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
+            raise ValueError("Catalog path must identify an existing SQLite file")
+        selection = Path(block_selection)
+        selection = self.workspace.contained(selection if selection.is_absolute() else self.workspace.root / selection)
+        if selection.suffix.lower() != ".json" or not selection.is_file():
+            raise ValueError("Block selection must identify an existing JSON file")
+        source = self.workspace.video(video)
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            # One request at a time: connected agents rate-limit concurrent model calls.
+            connected = ConnectedModel(
+                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=1
+            )
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [source], None, "block descriptions", 0.0, connected,
+                catalog_path=catalog, max_model_requests=max_model_requests, block_selection_path=selection,
+            )
+            job.message = "Describing shots in chosen blocks"
+            self._jobs[job_id] = job
+            self._launch(job, "block_descriptions")
+            return self._snapshot(job)
+
     def _launch(self, job, operation):
         self._active = job.job_id
         job.operation = operation
@@ -284,6 +352,8 @@ class EditJobs:
                     job.outputs["preview"] = str(destination)
                 elif job.operation == "block_map":
                     job.outputs["block_map"] = str(self.workspace.contained(Path(result)))
+                elif job.operation in ("block_selection", "block_descriptions"):
+                    job.outputs[job.operation] = str(self.workspace.contained(Path(result)))
                 else:
                     destination = self.workspace.contained(job.directory / f"inspection-{uuid4().hex}")
                     self.workspace.contained(Path(result)).replace(destination)
