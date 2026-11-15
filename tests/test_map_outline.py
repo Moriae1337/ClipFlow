@@ -11,7 +11,7 @@ from clipflow.application.editing.map_outline import (
     chapter_count,
     energy_profile,
     prepare_map_outline_request,
-    usable_shots_per_block,
+    usable_footage_per_block,
     validate_map_outline,
 )
 from clipflow.music.models import ActivitySample, MusicActivity
@@ -19,7 +19,8 @@ from clipflow.music.models import ActivitySample, MusicActivity
 MAP = dict(format=1, source_id="src", analysis_id="a", block_seconds=30.0, blocks=[
     dict(index=i, start=i * 30.0, end=i * 30.0 + 30, summary=f"block {i}", visible_events=[f"event {i}"])
     for i in range(4)])
-USABLE = {0: 20, 1: 30, 2: 40, 3: 70}
+USABLE = {0: dict(shots=20, seconds=30.0), 1: dict(shots=30, seconds=30.0), 2: dict(shots=40, seconds=40.0),
+          3: dict(shots=70, seconds=60.0)}
 
 
 def chapter(end, indexes, title="beat"):
@@ -57,6 +58,8 @@ def test_request_is_text_only_with_usable_shots_and_song_shape():
     assert request.scene_cards == [] and board["brief"] == "Night city" and board["chapter_count"] == 2
     assert board["chapter_seconds"] == dict(min=15.0, max=30.0) and board["bpm"] == 128.0
     assert [b["usable_shots"] for b in board["blocks"]] == [20, 30, 40, 70]
+    assert [b["usable_seconds"] for b in board["blocks"]] == [30.0, 30.0, 40.0, 60.0]
+    assert "at least as many usable_seconds as it lasts" in request.system_prompt
     one = prepare_map_outline_request(MAP, USABLE, "x", dict(music, song_seconds=25.0, chapter_count=1))
     assert one.storyboard["chapter_seconds"] == dict(min=25.0, max=25.0)
 
@@ -87,20 +90,27 @@ def test_invalid_outlines_are_rejected(raw, message):
         validate_map_outline(raw, MAP, USABLE, 45.0, 2, beats=[])
 
 
+def test_a_chapter_needs_as_many_usable_seconds_as_it_lasts():
+    thin = {**USABLE, 0: dict(shots=20, seconds=20.1)}
+    with pytest.raises(ValueError, match="20.1 s of usable footage for 22.0 s; shorten"):
+        validate_map_outline(answer(chapter(22, [0]), chapter(45, [2])), MAP, thin, 45.0, 2, beats=[])
+
+
 def test_insufficient_context_returns_no_chapters():
     outline, chapters = validate_map_outline(answer(status="insufficient_context", unmet=["beach"]), MAP, USABLE,
                                              45.0, 2, beats=[])
     assert chapters == [] and outline.unmet_brief_parts == ["beach"]
 
 
-def test_usable_shots_follow_the_mapped_blocks():
+def test_usable_footage_follows_the_mapped_blocks():
     snapshot = dict(source_id="s", analysis_id="a", shots=[
         dict(shot_id=sid, candidate=dict(source_start=start, source_end=end))
         for sid, start, end in [("a", 0, 0.5), ("b", 10, 12), ("c", 61, 62)]])
     block_map = dict(source_id="s", analysis_id="a", block_seconds=30)
-    assert usable_shots_per_block(snapshot, block_map, 0.8) == {0: 1, 1: 1}
+    assert usable_footage_per_block(snapshot, block_map, 0.8) == {0: dict(shots=1, seconds=2.0),
+                                                                   1: dict(shots=1, seconds=1.0)}
     with pytest.raises(ValueError, match="differs"):
-        usable_shots_per_block(snapshot, {**block_map, "analysis_id": "x"}, 0.8)
+        usable_footage_per_block(snapshot, {**block_map, "analysis_id": "x"}, 0.8)
 
 
 class Provider:
@@ -143,7 +153,8 @@ def test_outline_writes_chapter_selections_and_reuses_the_cache(mapped, tmp_path
     first, second = report["chapters"]
     assert (first["music_start"], first["music_end"], second["music_end"]) == (0.0, 21.8, 45.0)
     assert second["block_indexes"] == [1, 2] and first["enough_source"] is False
-    assert first["usable_shots"] == 6 and report["audio_sha256"]
+    assert first["usable_shots"] == 6 and first["usable_seconds"] == 29.8 and report["audio_sha256"]
+    assert first["coverage"] == round(29.8 / 21.8, 2)
     selection = json.loads((tmp_path / "a" / first["selection"]).read_text(encoding="utf-8"))
     assert selection["status"] == "ready" and selection["brief"] == "grey\nChapter: intro purpose"
     assert [b["index"] for b in selection["selected_blocks"]] == [0] and selection["duration"] == 21.8
@@ -159,7 +170,7 @@ def test_outline_writes_chapter_selections_and_reuses_the_cache(mapped, tmp_path
 
 def test_one_repair_then_failure_writes_nothing(mapped, tmp_path):
     block_map, audio, database = mapped
-    provider = Provider(answer(chapter(22, [9]), chapter(45, [2])), answer(chapter(22, [0]), chapter(45, [2])))
+    provider = Provider(answer(chapter(22, [9]), chapter(45, [2])), answer(chapter(22, [0]), chapter(45, [1, 2])))
     result = module.outline_map(block_map, audio, database, "x", provider=provider, output_dir=tmp_path / "r")
     assert result["model_dispatches"] == 2 and "unknown block indexes" in provider.calls[1][1]
     bad = Provider(answer(chapter(22, [9]), chapter(45, [2])), answer(chapter(22, [8]), chapter(45, [2])))

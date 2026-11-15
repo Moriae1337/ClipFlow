@@ -12,7 +12,7 @@ from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.contracts.inference import ModelRequest
 from clipflow.infrastructure.json_io import write_json_atomic
 
-MAP_OUTLINE_RECIPE = "map-outline-v1"
+MAP_OUTLINE_RECIPE = "map-outline-v2"
 CHAPTER_SECONDS = (15.0, 30.0)
 # The catalog outline and retrieval accept at most 100 described scenes.
 MAX_CHAPTER_SHOTS = 100
@@ -24,6 +24,8 @@ Give each chapter music_end in song seconds; chapters follow each other without 
 storyboard.chapter_seconds, and the last ends at storyboard.song_seconds.
 Choose for each chapter existing block indexes whose summaries show that beat; a block belongs to at most one chapter.
 Keep each chapter within storyboard.max_chapter_shots usable shots.
+Give each chapter at least as many usable_seconds as it lasts; when a story beat has less footage,
+shorten its chapter toward storyboard.chapter_seconds.min, add relevant blocks, or merge the beat into a neighbouring chapter.
 Give each chapter at least storyboard.min_source_ratio times its length in block seconds when relevant blocks exist,
 adding neighbouring blocks with the same characters, build-up or aftermath; never add unrelated blocks.
 Match calm story beats to low energy and action to high energy where the brief allows.
@@ -92,8 +94,12 @@ def energy_profile(activity, song_seconds: float) -> List[Dict[str, Any]]:
     ]
 
 
-def usable_shots_per_block(snapshot: Dict[str, Any], block_map: Dict[str, Any], min_hold: float) -> Dict[int, int]:
-    """Count shots long enough to cut in every mapped block.
+def usable_footage_per_block(
+    snapshot: Dict[str, Any], block_map: Dict[str, Any], min_hold: float
+) -> Dict[int, Dict[str, float]]:
+    """Count usable shots and seconds in every mapped block.
+
+    Seconds drop one frame per shot, as in the capacity preflight and start_edit's coverage check.
 
     :raises ValueError: The snapshot differs from the mapped analysis.
     """
@@ -106,13 +112,15 @@ def usable_shots_per_block(snapshot: Dict[str, Any], block_map: Dict[str, Any], 
         for s in snapshot["shots"]
     }
     blocks = plan_time_blocks(bounds.values(), block_map["block_seconds"])
-    return {
-        b.index: sum(bounds[sid][2] - bounds[sid][1] >= min_hold for sid in b.shot_ids) for b in blocks
-    }
+    footage = {}
+    for block in blocks:
+        usable = [bounds[s][2] - bounds[s][1] for s in block.shot_ids if bounds[s][2] - bounds[s][1] >= min_hold]
+        footage[block.index] = dict(shots=len(usable), seconds=round(sum(d - 1 / 30 for d in usable), 1))
+    return footage
 
 
 def prepare_map_outline_request(
-    block_map: Dict[str, Any], usable: Dict[int, int], brief: str, music: Dict[str, Any]
+    block_map: Dict[str, Any], footage: Dict[int, Dict[str, float]], brief: str, music: Dict[str, Any]
 ) -> ModelRequest:
     """Build one text-only request with every block, the song's shape and the chapter rules.
 
@@ -121,7 +129,9 @@ def prepare_map_outline_request(
     song, count = music["song_seconds"], music["chapter_count"]
     span = dict(min=CHAPTER_SECONDS[0], max=CHAPTER_SECONDS[1]) if count > 1 else dict(min=song, max=song)
     blocks = [
-        dict(index=b["index"], start=b["start"], end=b["end"], usable_shots=usable.get(b["index"], 0),
+        dict(index=b["index"], start=b["start"], end=b["end"],
+             usable_shots=footage.get(b["index"], {}).get("shots", 0),
+             usable_seconds=footage.get(b["index"], {}).get("seconds", 0.0),
              summary=b["summary"], visible_events=b["visible_events"])
         for b in block_map["blocks"]
     ]
@@ -142,7 +152,7 @@ def _snap(time: float, beats: Sequence[float]) -> float:
 def validate_map_outline(
     raw: str,
     block_map: Dict[str, Any],
-    usable: Dict[int, int],
+    footage: Dict[int, Dict[str, float]],
     song_seconds: float,
     count: int,
     beats: Sequence[float],
@@ -151,8 +161,8 @@ def validate_map_outline(
 
     Durations are checked on the model's boundaries; snapping then moves each inner boundary at most 0.5 s.
 
-    :raises ValueError: Schema, unknown or repeated index, a block in two chapters, a gap,
-        a wrong count, a chapter outside 15-30 s or over 100 usable shots.
+    :raises ValueError: Schema, unknown or repeated index, a block in two chapters, a gap, a wrong count,
+        a chapter outside 15-30 s, over 100 usable shots or with fewer usable seconds than it lasts.
     """
     try:
         outline = MapOutline.model_validate_json(raw)
@@ -176,7 +186,7 @@ def validate_map_outline(
             if index in owner:
                 raise ValueError(f"Block {index} is in chapters {owner[index]} and {i}; a block belongs to one chapter")
             owner[index] = i
-        shots = sum(usable.get(index, 0) for index in chapter.block_indexes)
+        shots = sum(footage.get(index, {}).get("shots", 0) for index in chapter.block_indexes)
         if shots > MAX_CHAPTER_SHOTS:
             raise ValueError(f"Chapter {i} has {shots} usable shots; keep at most {MAX_CHAPTER_SHOTS}")
     ends = [c.music_end for c in outline.chapters]
@@ -188,6 +198,14 @@ def validate_map_outline(
         for i, (a, b) in enumerate(zip([0.0] + ends, ends)):
             if not CHAPTER_SECONDS[0] - 1e-6 <= b - a <= CHAPTER_SECONDS[1] + 1e-6:
                 raise ValueError(f"Chapter {i} lasts {b - a:.1f} s; each chapter must last 15-30 s")
+    for i, (chapter, a, b) in enumerate(zip(outline.chapters, [0.0] + ends, ends)):
+        # Same floor start_edit refuses below: a chapter cannot be cut from less footage than it lasts.
+        seconds = sum(footage.get(index, {}).get("seconds", 0.0) for index in chapter.block_indexes)
+        if seconds < b - a:
+            raise ValueError(
+                f"Chapter {i} has {seconds:.1f} s of usable footage for {b - a:.1f} s; shorten it toward "
+                f"{CHAPTER_SECONDS[0]:g} s, add relevant blocks, or move its story into a neighbouring chapter"
+            )
     edges = [0.0] + [_snap(e, beats) for e in ends[:-1]] + [song_seconds]
     chapters = [
         dict(index=i, title=c.title, purpose=c.purpose, music_start=round(edges[i], 3),
@@ -229,24 +247,24 @@ def outline_map(block_map_path, audio_path, catalog_path, brief: str, *, provide
     if snapshot is None:
         raise ValueError("Run index-source before planning chapters")
     # Same one-frame margin start_edit removes from each shot before a cut can use it.
-    usable = usable_shots_per_block(snapshot, block_map, MIN_HOLD_SECONDS + 1 / 30)
+    footage = usable_footage_per_block(snapshot, block_map, MIN_HOLD_SECONDS + 1 / 30)
     prepared = _analyze_music(audio)
     song = prepared.music.duration
     count = chapter_count(song)
     beats = [b.time for b in prepared.music.beats]
     request = prepare_map_outline_request(
-        block_map, usable, brief,
+        block_map, footage, brief,
         dict(song_seconds=song, bpm=prepared.music.bpm, chapter_count=count,
              energy=energy_profile(prepared.activity, song)),
     )
     raw, audit = cached_catalog_request(source.parent, request, provider, "map-outlines")
     dispatches = audit["model_dispatches"]
     try:
-        outline, chapters = validate_map_outline(raw, block_map, usable, song, count, beats)
+        outline, chapters = validate_map_outline(raw, block_map, footage, song, count, beats)
     except ValueError as error:
         raw = provider.generate(request, repair_hint=str(error))
         dispatches += 1
-        outline, chapters = validate_map_outline(raw, block_map, usable, song, count, beats)
+        outline, chapters = validate_map_outline(raw, block_map, footage, song, count, beats)
     clean_brief = request.storyboard["brief"]
     by_index = {b["index"]: b for b in block_map["blocks"]}
     output.mkdir(parents=True, exist_ok=True)
@@ -255,8 +273,11 @@ def outline_map(block_map_path, audio_path, catalog_path, brief: str, *, provide
         seconds = round(sum(b["end"] - b["start"] for b in blocks), 1)
         needed = math.ceil(chapter["duration"] * SELECTION_SOURCE_FACTOR)
         name = f"chapter-{chapter['index']}.block_selection.json"
+        usable_seconds = round(sum(footage[i]["seconds"] for i in chapter["block_indexes"]), 1)
         chapter.update(source_seconds=seconds, min_source_seconds=needed, enough_source=seconds >= needed,
-                       usable_shots=sum(usable.get(i, 0) for i in chapter["block_indexes"]), selection=name)
+                       usable_shots=sum(footage[i]["shots"] for i in chapter["block_indexes"]),
+                       usable_seconds=usable_seconds, coverage=round(usable_seconds / chapter["duration"], 2),
+                       selection=name)
         # Chapter files may be rewritten: the outline is published last and marks a complete plan.
         write_json_atomic(output / name, dict(
             format=1, recipe=MAP_OUTLINE_RECIPE, block_map=str(source), source_id=block_map["source_id"],
