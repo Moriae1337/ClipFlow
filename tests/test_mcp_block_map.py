@@ -151,3 +151,49 @@ def test_invalid_edit_block_selection_fails_before_a_job_starts(indexed, tmp_pat
             jobs.start_edit([source.name], "song.mp3", catalog_path=database.name, **options)
     finally:
         jobs.close()
+
+
+def test_map_outline_job_answers_one_request_and_publishes_the_outline(indexed, tmp_path, monkeypatch):  # noqa: F811
+    from types import SimpleNamespace
+
+    from tests.test_block_map import FakeProvider
+    from tests.test_map_outline import activity, answer, chapter
+
+    from clipflow.application.editing import map_outline
+    from clipflow.application.editing.block_map import map_source_blocks
+
+    source, database = indexed
+    map_source_blocks(source, database, provider=FakeProvider(ANSWER), output_path=tmp_path / "block_map.json")
+    (tmp_path / "song.mp3").write_bytes(b"song")
+    music = SimpleNamespace(duration=45.0, bpm=120.0, beats=[])
+    monkeypatch.setattr(map_outline, "_analyze_music", lambda path: SimpleNamespace(music=music, activity=activity()))
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        job_id = jobs.start_map_outline("block_map.json", "song.mp3", "grey", catalog_path=database.name,
+                                        model="test-agent")["job_id"]
+        wait(jobs, job_id, lambda s: s["pending_request_ids"])
+        request = jobs.request(job_id)
+        assert request["storyboard"]["stage"] == "map_outline" and request["storyboard"]["chapter_count"] == 2
+        jobs.submit(job_id, request["request_id"], answer(chapter(22, [0]), chapter(45, [1, 2])))
+        status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
+        assert status["state"] == "completed", status["error"]
+        report = json.loads(open(status["outputs"]["map_outline"], encoding="utf-8").read())
+        assert [c["block_indexes"] for c in report["chapters"]] == [[0], [1, 2]]
+        assert (tmp_path / status["directory"] / "chapter-1.block_selection.json").is_file()
+    finally:
+        jobs.close()
+
+
+@pytest.mark.parametrize("args", [("missing.json", "song.mp3", "grey"), ("block_map.json", "song.mp3", " "),
+                                  ("block_map.json", "missing.mp3", "grey")])
+def test_invalid_map_outline_options_fail_before_a_job_starts(indexed, tmp_path, args):  # noqa: F811
+    _, database = indexed
+    (tmp_path / "block_map.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "song.mp3").write_bytes(b"song")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        # The workspace reports missing media as FileNotFoundError, as for start_edit.
+        with pytest.raises((ValueError, FileNotFoundError)):
+            jobs.start_map_outline(*args, catalog_path=database.name)
+    finally:
+        jobs.close()

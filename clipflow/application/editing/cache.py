@@ -30,6 +30,7 @@ def cached_catalog_request(root, request, provider, namespace):
         "dialogue-trim-audit",
         "block-summaries",
         "block-selections",
+        "map-outlines",
     ):
         raise ValueError("Unknown catalog request cache")
     identity = deepcopy(

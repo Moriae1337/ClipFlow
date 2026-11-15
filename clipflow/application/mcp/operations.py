@@ -101,6 +101,20 @@ class EditOperations:
         )
         return destination
 
+    def map_outline(self, job) -> Path:
+        """Plan song-length chapters for the job brief, recording every exchange."""
+        from clipflow.application.editing.map_outline import outline_map
+
+        result = outline_map(
+            job.workspace.contained(job.block_map_path),
+            job.audio,
+            job.workspace.contained(job.catalog_path),
+            job.brief,
+            provider=ModelRecording(job.model, job.directory / "model_requests"),
+            output_dir=job.directory,
+        )
+        return Path(result["output"])
+
     def block_descriptions(self, job) -> Path:
         """Describe shots of the chosen blocks with connected-agent answers and write a report."""
         from clipflow.application.editing.block_selection import describe_selected_blocks
