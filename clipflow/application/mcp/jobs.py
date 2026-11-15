@@ -108,6 +108,7 @@ class EditJobs:
         dialogue_keywords: Optional[str] = None,
         scene_workers: int = 4,
         description_workers: int = 4,
+        block_selection: Optional[str] = None,
     ) -> dict:
         """Start one catalog edit; source preparation shares the connected request limit."""
         if not math.isfinite(duration) or duration <= 0:
@@ -159,6 +160,13 @@ class EditJobs:
             interpretation = contained_file(music_interpretation_path)
             if not interpretation.is_file() or interpretation.suffix.lower() != ".json":
                 raise ValueError("Music interpretation must be an existing workspace JSON cache")
+        selection = None
+        if block_selection is not None:
+            if dialogue:
+                raise ValueError("Block selection does not support dialogue edits yet")
+            selection = contained_file(block_selection)
+            if not selection.is_file() or selection.suffix.lower() != ".json":
+                raise ValueError("Block selection must identify an existing workspace JSON file")
         sources = [self.workspace.video(videos[0])]
         music = self.workspace.audio(audio)
         with self._condition:
@@ -190,6 +198,7 @@ class EditJobs:
                 transcript_path=transcript,
                 scene_workers=scene_workers,
                 description_workers=description_workers,
+                block_selection_path=selection,
             )
             self._jobs[job_id] = job
             self._launch(job, "generate")

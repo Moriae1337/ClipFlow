@@ -7,7 +7,7 @@ from threading import Lock
 from typing import Any, Callable, Dict, Optional, Union
 
 from clipflow.application.editing.edit import catalog_edit
-from clipflow.application.editing.job import _BudgetExhausted
+from clipflow.application.editing.job import _BudgetExhausted, _digest
 from clipflow.application.editing.preflight import _check_interpretation
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.application.sources.descriptions import describe_source, has_ready_description
@@ -51,11 +51,13 @@ def generate_edit(
     dialogue_keywords: Optional[Any] = None,
     scene_workers: int = 1,
     description_workers: int = 1,
+    block_selection_path: Optional[Union[Path, str]] = None,
 ) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
     :param max_model_dispatches: Fresh requests across preparation and planning, including failed attempts and resumes.
     :param interpretation_path: Existing audio interpretation cache; no audio inference is started.
+    :param block_selection_path: Ready block selection; only its shots are described and cut.
     :returns: Catalog result with preparation included in dispatch counts.
     """
     if (
@@ -83,6 +85,8 @@ def generate_edit(
         raise ValueError("Voice budget must be positive and not exceed clip duration")
     if type(description_workers) is not int or not 1 <= description_workers <= 8:
         raise ValueError("Description workers must be an integer from 1 to 8")
+    if block_selection_path is not None and dialogue:
+        raise ValueError("Block selection does not support dialogue edits yet")
     check = check_cancelled or (lambda: None)
     if dialogue_retrieval:
         from clipflow.dialogue.retrieval.lexical import compile_keyword_query
@@ -106,6 +110,10 @@ def generate_edit(
     if transcript_path is not None:
         _digest_file(transcript_path)
         inputs.append(Path(transcript_path).resolve())
+    if block_selection_path is not None:
+        if Path(block_selection_path).is_symlink() or not Path(block_selection_path).is_file():
+            raise ValueError("Block selection must be an existing regular JSON file")
+        inputs.append(Path(block_selection_path).resolve())
     if (
         not video.is_file()
         or not audio.is_file()
@@ -158,6 +166,9 @@ def generate_edit(
             voice_budget_seconds=voice_budget_seconds,
             dialogue_keywords=dialogue_keywords,
         )
+    if block_selection_path is not None:
+        # A resumed job must keep the same chosen blocks; unscoped identities stay unchanged.
+        identity["block_selection_sha256"] = _digest(block_selection_path)
     job.mkdir(parents=True, exist_ok=True)
     preparation_path = job / "preparation.json"
     if preparation_path.is_symlink():
@@ -222,25 +233,38 @@ def generate_edit(
                 raise ValueError(
                     "Catalog source path differs from selected video; reindex the selected source"
                 )
+            scope = None
+            pool = snapshot["shots"]
+            if block_selection_path is not None:
+                from clipflow.application.editing.block_selection import selection_shot_ids
+
+                # Same one-frame margin the capacity preflight removes from each shot.
+                scope = selection_shot_ids(snapshot, block_selection_path, MIN_HOLD_SECONDS + 1 / 30)
+                if not scope:
+                    raise ValueError("Chosen blocks have no shot long enough to cut")
+                pool = [s for s in snapshot["shots"] if s["shot_id"] in set(scope)]
             with SourceCatalog(database) as catalog:
-                ready = sum(
-                    has_ready_description(catalog, shot, database.parent) for shot in snapshot["shots"]
-                )
+                ready = sum(has_ready_description(catalog, shot, database.parent) for shot in pool)
                 declared_ready = sum(
                     any(r["status"] == "ready" for r in catalog.descriptions_for(shot["shot_id"]))
-                    for shot in snapshot["shots"]
+                    for shot in pool
                 )
             if planning_state.exists() and ready != declared_ready:
                 raise ValueError(
                     "Catalog evidence changed after planning began; repair it separately or use a new output"
                 )
-            if not planning_state.exists() and ready < min(sample, len(snapshot["shots"])):
+            needed = min(sample, len(pool)) if scope is None else len(pool)
+            if not planning_state.exists() and ready < needed:
                 report(15, "Preparing reusable scene descriptions")
-                describe_source(
-                    video, database, PreparationProvider(), limit=sample, reuse_ready=True,
-                    workers=description_workers, batch_size=DESCRIPTION_BATCH_SIZE,
+                selection = (
                     # Same one-frame margin the capacity preflight removes from each shot.
-                    min_shot_seconds=MIN_HOLD_SECONDS + 1 / 30,
+                    dict(limit=sample, min_shot_seconds=MIN_HOLD_SECONDS + 1 / 30)
+                    if scope is None
+                    else dict(selected_shot_ids=scope)
+                )
+                describe_source(
+                    video, database, PreparationProvider(), reuse_ready=True,
+                    workers=description_workers, batch_size=DESCRIPTION_BATCH_SIZE, **selection,
                 )
         except _BudgetExhausted:
             return dict(
@@ -252,7 +276,9 @@ def generate_edit(
             )
         report(35, "Planning verified catalog scenes and music timing")
         operation: Callable = catalog_edit
-        extra = dict(chapter_count=chapters)
+        extra: Dict[str, Any] = dict(chapter_count=chapters)
+        if scope is not None:
+            extra["shot_scope"] = scope
         if dialogue:
             from clipflow.application.editing.dialogue_generation import generate_dialogue_edit
 

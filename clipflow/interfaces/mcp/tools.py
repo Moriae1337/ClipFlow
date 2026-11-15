@@ -38,6 +38,7 @@ def create_server(jobs):
         dialogue_keywords: Optional[str] = None,
         scene_workers: int = 4,
         description_workers: int = 4,
+        block_selection: Optional[str] = None,
     ) -> dict:
         """Start a catalog edit from one workspace video and music track.
 
@@ -57,6 +58,8 @@ def create_server(jobs):
         Dependent editorial stages remain ordered; 1 keeps description calls sequential.
         Unknown delivery remains needs_audition in the dialogue report. Inspect all
         scene cards, including final trims; render_edit/import_edit_to_ae remain available.
+        block_selection: a ready start_block_selection result; only its blocks' shots
+        are described and cut. Not available with dialogue=True yet.
         """
         return jobs.start_edit(
             videos,
@@ -80,6 +83,7 @@ def create_server(jobs):
                 if dialogue_retrieval or voice_budget_seconds is not None or dialogue_keywords is not None
                 else {}
             ),
+            **({"block_selection": block_selection} if block_selection is not None else {}),
         )
 
     @server.tool(annotations=write, structured_output=False)

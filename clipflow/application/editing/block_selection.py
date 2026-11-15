@@ -134,6 +134,19 @@ def block_shot_ids(
     return [sid for sid in chosen if bounds[sid][2] - bounds[sid][1] >= min_hold]
 
 
+def selection_shot_ids(snapshot: Dict[str, Any], selection_path, min_hold: float) -> List[str]:
+    """Return usable shot IDs of a ready block selection.
+
+    :raises ValueError: The selection is not ``ready`` or its map differs from the snapshot.
+    """
+    selection = json.loads(Path(selection_path).read_text(encoding="utf-8"))
+    if selection.get("status") != "ready" or not selection.get("selected_blocks"):
+        raise ValueError("Block selection has no chosen blocks to describe")
+    block_map = json.loads(Path(selection["block_map"]).read_text(encoding="utf-8"))
+    indexes = [b["index"] for b in selection["selected_blocks"]]
+    return block_shot_ids(snapshot, block_map, indexes, min_hold)
+
+
 def describe_selected_blocks(video_path, catalog_path, selection_path, *, provider, workers: int = 1) -> Dict[str, Any]:
     """Describe in detail only the shots of the blocks chosen for a brief.
 
@@ -158,7 +171,7 @@ def describe_selected_blocks(video_path, catalog_path, selection_path, *, provid
         raise ValueError("Run index-source before describing blocks")
     indexes = [b["index"] for b in selection["selected_blocks"]]
     # Same one-frame margin start_edit removes from each shot before a cut can use it.
-    ids = block_shot_ids(snapshot, block_map, indexes, MIN_HOLD_SECONDS + 1 / 30)
+    ids = selection_shot_ids(snapshot, selection_path, MIN_HOLD_SECONDS + 1 / 30)
     if not ids:
         raise ValueError("Chosen blocks have no shot long enough to cut")
     result = describe_source(source, catalog_path, provider, selected_shot_ids=ids, reuse_ready=True,
