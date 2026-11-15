@@ -6,10 +6,10 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Sequence, Union
 
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
-from clipflow.application.editing.planning import assemble_outline, outline_source
+from clipflow.application.editing.planning import assemble_outline, outline_source, scope_shot_ids
 from clipflow.application.editing.preflight import _capacity_preflight, _check_interpretation
 from clipflow.application.editing.retrieval import retrieve_outline
 from clipflow.application.editing.timing import time_sequence
@@ -39,11 +39,13 @@ def catalog_edit(
     encoder: Optional[Any] = None,
     scene_workers: int = 1,
     prepared_outline_path: Optional[Union[Path, str]] = None,
+    shot_scope: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
     :param max_model_dispatches: Total fresh dispatch ceiling across this job's resumes; failed calls count.
     :param interpretation_path: Optional existing audio interpretation; new audio requests are forbidden.
+    :param shot_scope: Shot IDs the outline and search may use; ``None`` keeps the whole catalog.
     :returns: Planned/rendered result or explicit budget, capacity or editorial status.
     :raises ValueError: Changed job identity, changed artifacts or unsafe output destinations.
     """
@@ -63,6 +65,8 @@ def catalog_edit(
         raise ValueError("Use positive duration, 1–8 chapters, 0–2 repairs and a nonnegative dispatch budget")
     if Path(output_path).is_symlink():
         raise ValueError("Output must not be a symlink")
+    if shot_scope is not None and prepared_outline_path is not None:
+        raise ValueError("Use either a prepared outline or a shot scope")
     if prepared_outline_path is not None and Path(prepared_outline_path).is_symlink():
         raise ValueError("Prepared outline must not be a symlink")
     video, audio, output, database = (
@@ -89,8 +93,11 @@ def catalog_edit(
         snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
             raise ValueError("Run index-source and describe-source before catalog-edit")
+        scope = None if shot_scope is None else scope_shot_ids(snapshot, shot_scope)
         observations = []
         for shot in snapshot["shots"]:
+            if scope is not None and shot["shot_id"] not in scope:
+                continue
             ready = next(
                 (r for r in catalog.descriptions_for(shot["shot_id"]) if r["status"] == "ready"), None
             )
@@ -145,6 +152,9 @@ def catalog_edit(
     )
     if prepared_outline is not None:
         identity["prepared_outline_sha256"] = _digest(prepared_outline)
+    if scope is not None:
+        # A resumed job must keep its scope; unscoped identities stay unchanged.
+        identity["shot_scope_sha256"] = hashlib.sha256(json.dumps(sorted(scope)).encode()).hexdigest()
     job.mkdir(parents=True, exist_ok=True)
     state_path = job / "state.json"
     if state_path.is_symlink():
@@ -208,6 +218,7 @@ def catalog_edit(
                             duration=duration,
                             chapter_count=chapter_count,
                             provider=budgeted,
+                            shot_scope=shot_scope,
                         ),
                         dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
                     )

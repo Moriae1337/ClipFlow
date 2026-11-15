@@ -395,7 +395,7 @@
   },
   "signatures": {
     "sequence_outline.validate_sequence_outline": "(raw, known_ids, duration, chapter_count)",
-    "sequence_outline.outline_source": "(video_path, catalog_path, *, theme, output_path, duration=40, chapter_count=4, provider=None, prepare_only=False)",
+    "sequence_outline.outline_source": "(video_path, catalog_path, *, theme, output_path, duration=40, chapter_count=4, provider=None, prepare_only=False, shot_scope: Optional[Sequence[str]] = None)",
     "assemble_outline.assemble_outline": "(retrieval_path, catalog_path, *, output_path, provider=None, max_model_dispatches=0, min_hold=0.8, fps=30, max_nodes=20000)"
   },
   "source_analysis_version": "source-v1-content-verified-farneback-160x120-step4",

@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Optional, Sequence, cast
 
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.models import AssemblyDecision, SequenceOutline
@@ -28,6 +28,20 @@ class _SelectionBudgetExhausted(RuntimeError):
     pass
 
 
+def scope_shot_ids(snapshot: dict, shot_scope: Sequence[str]) -> set:
+    """Return a nonempty shot scope after checking every ID belongs to the snapshot.
+
+    :raises ValueError: A string instead of a sequence, an empty scope or an unknown shot ID.
+    """
+    if isinstance(shot_scope, (str, bytes)) or not shot_scope:
+        raise ValueError("Shot scope must be a nonempty sequence of shot IDs")
+    scope = set(shot_scope)
+    unknown = scope - {s["shot_id"] for s in snapshot["shots"]}
+    if unknown:
+        raise ValueError(f"Shot scope has {len(unknown)} IDs outside the indexed source")
+    return scope
+
+
 def outline_source(
     video_path,
     catalog_path,
@@ -38,9 +52,11 @@ def outline_source(
     chapter_count=4,
     provider=None,
     prepare_only=False,
+    shot_scope: Optional[Sequence[str]] = None,
 ):
     """Prepare a provider-free request or publish a cached text-only chapter outline.
 
+    :param shot_scope: Shot IDs the outline may see and cite; ``None`` keeps every described shot.
     :raises ValueError: Invalid scope, missing indexed source or an existing output.
     """
     if (
@@ -69,9 +85,12 @@ def outline_source(
         snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
             raise ValueError("Run index-source before preparing an outline")
+        scope = None if shot_scope is None else scope_shot_ids(snapshot, shot_scope)
         scenes: list[dict[str, Any]] = []
         total_raw: float = 0
         for shot in snapshot["shots"]:
+            if scope is not None and shot["shot_id"] not in scope:
+                continue
             candidate = CandidateSegment.model_validate(shot["candidate"])
             total_raw += candidate.duration
             record = next(
@@ -96,10 +115,11 @@ def outline_source(
                 "Outline preview supports at most 100 described scenes; summarize larger catalogs first"
             )
         ready_raw = sum(s["available_duration"] for s in scenes)
+        total_shots = len(snapshot["shots"]) if scope is None else len(scope)
         capacity = dict(
-            total_shots=len(snapshot["shots"]),
+            total_shots=total_shots,
             ready_shots=len(scenes),
-            undescribed_shots=len(snapshot["shots"]) - len(scenes),
+            undescribed_shots=total_shots - len(scenes),
             total_raw_seconds=total_raw,
             ready_raw_seconds=ready_raw,
             raw_capacity_below_target=ready_raw < duration,
@@ -152,6 +172,9 @@ def outline_source(
                 **outline.model_dump(),
                 **metadata,
             )
+        if scope is not None:
+            # Retrieval reads the scope from this report, so later stages search only these shots.
+            report["shot_scope"] = sorted(scope)
         if fingerprint_source(source) != source_id:
             raise ValueError("Source changed while preparing the outline")
         write_json_atomic(output, report, ensure_ascii=False, overwrite=False)
