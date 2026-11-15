@@ -265,3 +265,42 @@ def test_cli_routes_existing_catalog_and_explicit_budget(monkeypatch,tmp_path,ca
         '--max-model-dispatches','7','--render-preview'])==0
     assert seen[0]['max_model_dispatches']==7 and seen[0]['render'] is True
     assert json.loads(capsys.readouterr().out)['status']=='planned'
+
+
+class ScopedProvider(Provider):
+    def generate(self, request):
+        if request.response_schema.__name__ == 'AssemblyDecision':
+            self.requests.append(request)
+            return json.dumps(dict(status='ready', proposal_index=0, summary='Whole portrait', reasons=[
+                dict(part_index=i,purpose='Show the man',transition_reason='Continue the portrait')
+                for i in range(2)]))
+        return super().generate(request)
+
+
+def test_shot_scope_keeps_outline_search_and_cuts_inside_the_scope(setup, library, monkeypatch):
+    from clipflow.application.editing import retrieval
+    module,options,_=setup
+    ids=[s['shot_id'] for s in library[3]['shots']]
+    scope=[ids[0],ids[2]]
+    searched=[]
+    real=retrieval.hybrid_search
+    monkeypatch.setattr(retrieval,'hybrid_search',lambda *a,**k: searched.append(k['shot_ids']) or real(*a,**k))
+    provider=ScopedProvider()
+    result=module.catalog_edit(**dict(options,duration=3.0),provider=provider,max_model_dispatches=3,
+                               shot_scope=scope)
+    assert result['status']=='planned', result
+    outline_request=provider.requests[0]
+    assert [s['shot_id'] for s in outline_request.storyboard['scenes']]==scope
+    assert searched and all(sorted(s)==sorted(scope) for s in searched)
+    plan=json.loads(Path(result['plan']).read_text(encoding='utf-8'))
+    assert plan['clips'] and {c['source_start'] for c in plan['clips']} <= {0.0, 4.0}
+    with pytest.raises(ValueError,match='identity'):
+        module.catalog_edit(**dict(options,duration=3.0),provider=provider,shot_scope=[ids[0],ids[1]])
+
+
+def test_shot_scope_and_prepared_outline_are_exclusive(setup,tmp_path):
+    module,options,_=setup
+    prepared=tmp_path/'prepared.json'
+    prepared.write_text('{}')
+    with pytest.raises(ValueError,match='either'):
+        module.catalog_edit(**options,provider=Provider(),prepared_outline_path=prepared,shot_scope=['x'])

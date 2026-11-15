@@ -108,6 +108,7 @@ class EditJobs:
         dialogue_keywords: Optional[str] = None,
         scene_workers: int = 4,
         description_workers: int = 4,
+        block_selection: Optional[str] = None,
     ) -> dict:
         """Start one catalog edit; source preparation shares the connected request limit."""
         if not math.isfinite(duration) or duration <= 0:
@@ -159,6 +160,13 @@ class EditJobs:
             interpretation = contained_file(music_interpretation_path)
             if not interpretation.is_file() or interpretation.suffix.lower() != ".json":
                 raise ValueError("Music interpretation must be an existing workspace JSON cache")
+        selection = None
+        if block_selection is not None:
+            if dialogue:
+                raise ValueError("Block selection does not support dialogue edits yet")
+            selection = contained_file(block_selection)
+            if not selection.is_file() or selection.suffix.lower() != ".json":
+                raise ValueError("Block selection must identify an existing workspace JSON file")
         sources = [self.workspace.video(videos[0])]
         music = self.workspace.audio(audio)
         with self._condition:
@@ -190,6 +198,7 @@ class EditJobs:
                 transcript_path=transcript,
                 scene_workers=scene_workers,
                 description_workers=description_workers,
+                block_selection_path=selection,
             )
             self._jobs[job_id] = job
             self._launch(job, "generate")
@@ -239,12 +248,18 @@ class EditJobs:
             self._launch(job, "block_map")
             return self._snapshot(job)
 
-    def start_block_selection(self, block_map: str, brief: str, *, model: Optional[str] = None) -> dict:
+    def start_block_selection(
+        self, block_map: str, brief: str, *, model: Optional[str] = None, duration: Optional[float] = None
+    ) -> dict:
         """Start choosing block-map blocks for a brief: one request plus at most one repair."""
         from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
 
         if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
             raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
+        if duration is not None and (
+            type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0
+        ):
+            raise ValueError("Duration must be finite and positive")
         path = Path(block_map)
         source = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
         if source.suffix.lower() != ".json" or not source.is_file():
@@ -257,7 +272,8 @@ class EditJobs:
             if model is None:
                 connected.model = "connected-agent-" + job_id
             job = EditJob(
-                job_id, self.workspace, directory, [], None, brief, 0.0, connected,
+                # Duration 0.0 means the selection was not sized for a clip.
+                job_id, self.workspace, directory, [], None, brief, float(duration or 0.0), connected,
                 max_model_requests=2, block_map_path=source,
             )
             job.message = "Selecting blocks for the brief"

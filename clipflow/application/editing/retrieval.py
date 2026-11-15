@@ -51,8 +51,11 @@ def _observations(catalog, snapshot, minimum_shot_duration=0):
     return rows
 
 
-def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_shot_duration=0):
-    """Prepare six hits per need and at most twenty validated source evidence assets."""
+def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_shot_duration=0, shot_ids=None):
+    """Prepare six hits per need and at most twenty validated source evidence assets.
+
+    :param shot_ids: Optional shot scope applied inside search, before ranking.
+    """
     groups = [
         dict(
             query=p.visual_query,
@@ -64,6 +67,7 @@ def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_sho
                 limit=6,
                 min_similarity=0.30,
                 min_duration=minimum_shot_duration,
+                shot_ids=shot_ids,
             ),
         )
         for p in needs.parts
@@ -241,9 +245,10 @@ def retrieve_outline(
         source = Path(snapshot["source_path"])
         if fingerprint_source(source) != original["source_id"]:
             raise ValueError("Source changed since outline planning")
+        scope = original.get("shot_scope")
         outline, parts = validate_sequence_outline(
             json.dumps({k: original[k] for k in ("status", "summary", "chapters")}),
-            {s["shot_id"] for s in snapshot["shots"]},
+            set(scope) if scope is not None else {s["shot_id"] for s in snapshot["shots"]},
             duration,
             len(original["chapters"]),
         )
@@ -262,7 +267,9 @@ def retrieve_outline(
                     for p in batch
                 ],
             )
-            groups, pool, _ = prepare_retrieval_batch(catalog, snapshot, needs, encoder, database.parent)
+            groups, pool, _ = prepare_retrieval_batch(
+                catalog, snapshot, needs, encoder, database.parent, shot_ids=scope
+            )
             pool_all.update(pool)
             decisions = {}
             audit = dict(model_dispatches=0, cache_hit=False, cache_key=None)

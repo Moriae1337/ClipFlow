@@ -132,3 +132,101 @@ def test_progress_is_derived_and_cannot_overwrite_music(tmp_path, monkeypatch):
     assert cli.main(['generate', '--video', 'source.mp4', '--audio', str(music),
                      '--output', str(tmp_path / 'edit.mp4')]) == 1
     assert music.read_bytes() == b'keep music'
+
+
+def _block_selection(tmp_path, catalog_path, video_path, indexes=(0,)):
+    import json
+
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import SourceCatalog, fingerprint_source
+    with SourceCatalog(catalog_path) as store:
+        snapshot = store.get_source_analysis(fingerprint_source(video_path), SOURCE_ANALYSIS_VERSION)
+    block_map = tmp_path / 'block_map.json'
+    block_map.write_text(json.dumps(dict(source_id=snapshot['source_id'], analysis_id=snapshot['analysis_id'],
+                                         block_seconds=1.0, blocks=[])), encoding='utf-8')
+    selection = tmp_path / 'block_selection.json'
+    selection.write_text(json.dumps(dict(status='ready', block_map=str(block_map),
+                                         selected_blocks=[dict(index=i) for i in indexes])), encoding='utf-8')
+    return snapshot, block_map, selection
+
+
+def test_block_selection_scopes_descriptions_and_edit(setup, monkeypatch, tmp_path):
+    import json
+
+    from clipflow.application import generate
+    from clipflow.application.editing.block_selection import block_shot_ids
+    _, original, _ = setup
+    options = {k: v for k, v in original.items() if k != 'chapter_count'}
+    options['provider'] = Provider()
+    snapshot, block_map, selection = _block_selection(tmp_path, options['catalog_path'], options['video_path'])
+    expected = block_shot_ids(snapshot, json.loads(block_map.read_text(encoding='utf-8')), [0],
+                              generate.MIN_HOLD_SECONDS + 1 / 30)
+    assert expected and len(expected) < len(snapshot['shots'])
+    options['duration'] = _usable(snapshot, expected) / 4
+    described, planned = [], []
+    monkeypatch.setattr(generate, 'has_ready_description', lambda *a: False)
+    monkeypatch.setattr(generate, 'describe_source', lambda *a, **k: described.append(k))
+    def plan(*args, **kwargs):
+        planned.append(kwargs)
+        return dict(status='planned', model_dispatches=0, new_model_dispatches=0)
+    monkeypatch.setattr(generate, 'catalog_edit', plan)
+    result = generate.generate_edit(**options, max_model_dispatches=3, block_selection_path=selection)
+    assert described[0]['selected_shot_ids'] == expected and 'limit' not in described[0]
+    assert planned[0]['shot_scope'] == expected
+    assert 'source_warning' not in result
+    ledger = json.loads(options['output_path'].with_suffix('.catalog-job').joinpath('preparation.json')
+                        .read_text(encoding='utf-8'))
+    assert 'block_selection_sha256' in ledger['identity']
+    (tmp_path / 'other').mkdir()
+    _, _, changed = _block_selection(tmp_path / 'other', options['catalog_path'], options['video_path'], (1,))
+    with pytest.raises(ValueError, match='identity changed'):
+        generate.generate_edit(**options, max_model_dispatches=3, block_selection_path=changed)
+
+
+def test_block_selection_rejects_dialogue_before_any_work(setup, tmp_path):
+    from clipflow.application import generate
+    _, original, _ = setup
+    options = {k: v for k, v in original.items() if k != 'chapter_count'}
+    provider = Provider()
+    options['provider'] = provider
+    _, _, selection = _block_selection(tmp_path, options['catalog_path'], options['video_path'])
+    with pytest.raises(ValueError, match='dialogue'):
+        generate.generate_edit(**options, max_model_dispatches=3, dialogue=True, block_selection_path=selection)
+    assert not provider.requests
+    assert not options['output_path'].with_suffix('.catalog-job').exists()
+
+
+def _usable(snapshot, ids):
+    from clipflow.application.generate import source_coverage
+    return source_coverage([x for x in snapshot['shots'] if x['shot_id'] in set(ids)], 1.0)['usable_seconds']
+
+
+@pytest.mark.parametrize('ratio', [2.0, 0.5])
+def test_short_block_selection_warns_or_refuses_before_any_request(setup, monkeypatch, tmp_path, ratio):
+    import json
+
+    from clipflow.application import generate
+    from clipflow.application.editing.block_selection import block_shot_ids
+    _, original, _ = setup
+    options = {k: v for k, v in original.items() if k != 'chapter_count'}
+    provider = Provider()
+    options['provider'] = provider
+    snapshot, block_map, selection = _block_selection(tmp_path, options['catalog_path'], options['video_path'])
+    ids = block_shot_ids(snapshot, json.loads(block_map.read_text(encoding='utf-8')), [0],
+                         generate.MIN_HOLD_SECONDS + 1 / 30)
+    options['duration'] = _usable(snapshot, ids) / ratio
+    described, messages = [], []
+    monkeypatch.setattr(generate, 'has_ready_description', lambda *a: False)
+    monkeypatch.setattr(generate, 'describe_source', lambda *a, **k: described.append(k))
+    monkeypatch.setattr(generate, 'catalog_edit',
+                        lambda *a, **k: dict(status='planned', model_dispatches=0, new_model_dispatches=0))
+    run = lambda: generate.generate_edit(**options, max_model_dispatches=3, block_selection_path=selection,  # noqa: E731
+                                         progress=lambda percent, message: messages.append(message))
+    if ratio < 1:
+        with pytest.raises(ValueError, match='usable footage'):
+            run()
+        assert not described and not provider.requests
+        return
+    warning = run()['source_warning']
+    assert warning['ratio'] < generate.SOURCE_COVERAGE_TARGET and 'recommended 3x' in warning['message']
+    assert warning['message'] in messages and described

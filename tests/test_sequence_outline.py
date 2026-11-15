@@ -97,3 +97,21 @@ def test_invalid_chapter_contracts_are_rejected(change):
     change(p)
     with pytest.raises(ValueError):
         validate_sequence_outline(json.dumps(p),{"a","b","c"},40,2)
+
+
+def test_shot_scope_limits_the_outline_and_is_recorded_for_retrieval(library):
+    from clipflow.application.editing.planning import outline_source
+    ids=[s["shot_id"] for s in library[3]["shots"]]
+    outline_source(library[0],library[1],theme="Portrait",output_path=library[2],duration=40,
+                   chapter_count=2,prepare_only=True,shot_scope=[ids[2],ids[0]])
+    prepared=json.loads(library[2].read_text())
+    assert [s["shot_id"] for s in prepared["request"]["scenes"]]==[ids[0],ids[2]]
+    assert prepared["capacity"]["total_shots"]==2 and prepared["shot_scope"]==sorted([ids[0],ids[2]])
+    unscoped=library[2].with_name("unscoped.json")
+    outline_source(library[0],library[1],theme="Portrait",output_path=unscoped,duration=40,
+                   chapter_count=2,prepare_only=True)
+    assert "shot_scope" not in json.loads(unscoped.read_text())
+    for bad in (["missing"],[],ids[0]):
+        with pytest.raises(ValueError,match="Shot scope"):
+            outline_source(library[0],library[1],theme="Portrait",output_path=library[2].with_name("x.json"),
+                           duration=40,chapter_count=2,prepare_only=True,shot_scope=bad)

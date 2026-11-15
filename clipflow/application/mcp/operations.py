@@ -45,6 +45,7 @@ class EditOperations:
             scene_workers=job.scene_workers,
             description_workers=job.description_workers,
             interpretation_path=job.music_interpretation_path,
+            block_selection_path=job.block_selection_path,
             progress=progress,
             **(
                 dict(
@@ -96,6 +97,7 @@ class EditOperations:
             job.brief,
             provider=ModelRecording(job.model, job.directory / "model_requests"),
             output_path=destination,
+            duration=job.duration or None,
         )
         return destination
 
