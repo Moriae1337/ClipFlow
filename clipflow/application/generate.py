@@ -29,6 +29,20 @@ def description_sample_size(duration: float) -> int:
     return min(400, max(30, math.ceil(duration * 3)))
 
 
+# Retrieval matches only part of the chosen footage (about half on the Mira run).
+SOURCE_COVERAGE_TARGET = 3.0
+
+
+def source_coverage(shots, duration: float) -> Dict[str, Any]:
+    """Return usable seconds of the given shots and their ratio to the clip duration.
+
+    One frame is removed from each shot, as in the capacity preflight.
+    """
+    usable = sum(s["candidate"]["source_end"] - s["candidate"]["source_start"] - 1 / 30 for s in shots)
+    return dict(usable_seconds=round(usable, 1), duration=duration, ratio=round(usable / duration, 2),
+                target_ratio=SOURCE_COVERAGE_TARGET)
+
+
 def generate_edit(
     video_path: Union[Path, str],
     audio_path: Union[Path, str],
@@ -217,6 +231,7 @@ def generate_edit(
                     if attempts is not None:
                         provider.attempts = attempts
 
+        source_warning: Optional[Dict[str, Any]] = None
         try:
             report(5, "Loading source catalog")
             snapshot = None
@@ -243,6 +258,23 @@ def generate_edit(
                 if not scope:
                     raise ValueError("Chosen blocks have no shot long enough to cut")
                 pool = [s for s in snapshot["shots"] if s["shot_id"] in set(scope)]
+                coverage = source_coverage(pool, duration)
+                if coverage["ratio"] < 1:
+                    raise ValueError(
+                        f"Chosen blocks have {coverage['usable_seconds']} s of usable footage for a "
+                        f"{duration} s edit; choose more blocks or a shorter duration"
+                    )
+                if coverage["ratio"] < SOURCE_COVERAGE_TARGET:
+                    source_warning = dict(
+                        coverage,
+                        recommended_max_duration=math.floor(coverage["usable_seconds"] / SOURCE_COVERAGE_TARGET),
+                        message=(
+                            f"Chosen blocks have {coverage['usable_seconds']} s of usable footage for a "
+                            f"{duration} s edit ({coverage['ratio']}x, recommended {SOURCE_COVERAGE_TARGET:g}x). "
+                            "Planning may stop for lack of distinct shots; choose more blocks or a shorter duration."
+                        ),
+                    )
+                    report(12, source_warning["message"])
             with SourceCatalog(database) as catalog:
                 ready = sum(has_ready_description(catalog, shot, database.parent) for shot in pool)
                 declared_ready = sum(
@@ -267,13 +299,16 @@ def generate_edit(
                     workers=description_workers, batch_size=DESCRIPTION_BATCH_SIZE, **selection,
                 )
         except _BudgetExhausted:
-            return dict(
+            exhausted: Dict[str, Any] = dict(
                 status="budget_exhausted",
                 stage="preparation",
                 job=str(job),
                 model_dispatches=len(preparation["attempts"]) + planning_attempts,
                 new_model_dispatches=len(preparation["attempts"]) - before,
             )
+            if source_warning is not None:
+                exhausted["source_warning"] = source_warning
+            return exhausted
         report(35, "Planning verified catalog scenes and music timing")
         operation: Callable = catalog_edit
         extra: Dict[str, Any] = dict(chapter_count=chapters)
@@ -307,6 +342,8 @@ def generate_edit(
         )
         result["model_dispatches"] += len(preparation["attempts"])
         result["new_model_dispatches"] += len(preparation["attempts"]) - before
+        if source_warning is not None:
+            result["source_warning"] = source_warning
         return result
 
 
