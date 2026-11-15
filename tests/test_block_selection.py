@@ -129,3 +129,27 @@ def test_insufficient_selection_is_refused_before_any_request(tmp_path):
     path.write_text(json.dumps(dict(status="insufficient_context", selected_blocks=[])), encoding="utf-8")
     with pytest.raises(ValueError, match="no chosen blocks"):
         describe_selected_blocks(tmp_path / "v.mp4", tmp_path / "c.sqlite3", path, provider="p")
+
+
+def test_duration_adds_a_capped_source_minimum_and_leaves_plain_requests_unchanged():
+    from clipflow.application.editing.block_selection import BLOCK_SELECTION_PROMPT, DURATION_RULE
+    sized_map = dict(MAP, block_seconds=30.0)
+    plain = prepare_block_selection_request(sized_map, "fight")
+    assert plain.system_prompt == BLOCK_SELECTION_PROMPT and "min_source_seconds" not in plain.storyboard
+    sized = prepare_block_selection_request(sized_map, "fight", 40)
+    assert sized.system_prompt == BLOCK_SELECTION_PROMPT + "\n" + DURATION_RULE
+    assert sized.storyboard["duration"] == 40 and sized.storyboard["min_source_seconds"] == 160
+    assert prepare_block_selection_request(sized_map, "fight", 200).storyboard["min_source_seconds"] == 360
+
+
+def test_sized_selection_reports_whether_the_source_is_enough(tmp_path):
+    path = tmp_path / "block_map.json"
+    path.write_text(json.dumps(dict(MAP, block_seconds=30.0)), encoding="utf-8")
+    result = select_map_blocks(path, "fight", provider=Provider(answer()), output_path=tmp_path / "s.json",
+                               duration=20)
+    assert result["selected_source_seconds"] == 60 and result["min_source_seconds"] == 80
+    assert result["enough_source"] is False
+    report = json.loads((tmp_path / "s.json").read_text(encoding="utf-8"))
+    assert report["enough_source"] is False and report["duration"] == 20
+    with pytest.raises(ValueError, match="Duration"):
+        select_map_blocks(path, "fight", provider=Provider(), output_path=tmp_path / "x.json", duration=0)

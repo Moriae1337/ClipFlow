@@ -97,6 +97,7 @@ class EditOperations:
             job.brief,
             provider=ModelRecording(job.model, job.directory / "model_requests"),
             output_path=destination,
+            duration=job.duration or None,
         )
         return destination
 

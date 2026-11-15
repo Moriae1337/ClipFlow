@@ -55,31 +55,35 @@ def test_invalid_block_map_options_fail_before_a_job_starts(indexed, tmp_path, o
 
 def test_block_selection_job_answers_one_request_and_publishes_the_selection(tmp_path):
     block_map = tmp_path / "block_map.json"
-    block_map.write_text(json.dumps(dict(format=1, blocks=[
+    block_map.write_text(json.dumps(dict(format=1, block_seconds=30.0, blocks=[
         dict(index=3, start=90, end=120, summary="fight", visible_events=["punch"])])), encoding="utf-8")
     jobs = EditJobs(Workspace(tmp_path))
     try:
-        job_id = jobs.start_block_selection("block_map.json", "a fight", model="test-agent")["job_id"]
+        job_id = jobs.start_block_selection("block_map.json", "a fight", model="test-agent", duration=10)["job_id"]
         wait(jobs, job_id, lambda s: s["pending_request_ids"])
         request = jobs.request(job_id)
         assert request["storyboard"]["stage"] == "block_selection"
+        assert request["storyboard"]["min_source_seconds"] == 40
         jobs.submit(job_id, request["request_id"], json.dumps(dict(
             status="ready", selected_block_indexes=[3], unmet_brief_parts=[], rationale="fight")))
         status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert status["state"] == "completed", status["error"]
         report = json.loads(open(status["outputs"]["block_selection"], encoding="utf-8").read())
         assert [b["index"] for b in report["selected_blocks"]] == [3]
+        assert report["enough_source"] is False and report["selected_source_seconds"] == 30
     finally:
         jobs.close()
 
 
-@pytest.mark.parametrize("args", [("missing.json", "a fight"), ("block_map.json", " ")])
+@pytest.mark.parametrize("args", [("missing.json", "a fight", {}), ("block_map.json", " ", {}),
+                                  ("block_map.json", "a fight", dict(duration=0)),
+                                  ("block_map.json", "a fight", dict(duration=-1.0))])
 def test_invalid_block_selection_options_fail_before_a_job_starts(tmp_path, args):
     (tmp_path / "block_map.json").write_text("{}", encoding="utf-8")
     jobs = EditJobs(Workspace(tmp_path))
     try:
         with pytest.raises(ValueError):
-            jobs.start_block_selection(*args)
+            jobs.start_block_selection(args[0], args[1], **args[2])
     finally:
         jobs.close()
 

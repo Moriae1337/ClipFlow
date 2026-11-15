@@ -248,12 +248,18 @@ class EditJobs:
             self._launch(job, "block_map")
             return self._snapshot(job)
 
-    def start_block_selection(self, block_map: str, brief: str, *, model: Optional[str] = None) -> dict:
+    def start_block_selection(
+        self, block_map: str, brief: str, *, model: Optional[str] = None, duration: Optional[float] = None
+    ) -> dict:
         """Start choosing block-map blocks for a brief: one request plus at most one repair."""
         from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
 
         if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
             raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
+        if duration is not None and (
+            type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0
+        ):
+            raise ValueError("Duration must be finite and positive")
         path = Path(block_map)
         source = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
         if source.suffix.lower() != ".json" or not source.is_file():
@@ -266,7 +272,8 @@ class EditJobs:
             if model is None:
                 connected.model = "connected-agent-" + job_id
             job = EditJob(
-                job_id, self.workspace, directory, [], None, brief, 0.0, connected,
+                # Duration 0.0 means the selection was not sized for a clip.
+                job_id, self.workspace, directory, [], None, brief, float(duration or 0.0), connected,
                 max_model_requests=2, block_map_path=source,
             )
             job.message = "Selecting blocks for the brief"

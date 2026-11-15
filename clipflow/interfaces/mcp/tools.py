@@ -111,12 +111,15 @@ def create_server(jobs):
         )
 
     @server.tool(annotations=write, structured_output=False)
-    def start_block_selection(block_map: str, brief: str, model: Optional[str] = None) -> dict:
+    def start_block_selection(
+        block_map: str, brief: str, model: Optional[str] = None, duration: Optional[float] = None
+    ) -> dict:
         """Choose blocks of a block_map.json for a brief from its closed list of indexes.
 
         Returns selected blocks and brief parts no block shows; unknown indexes get one repair request.
+        duration: target clip seconds; asks for enough neighbouring source (about 4x) without unrelated blocks.
         """
-        return jobs.start_block_selection(block_map, brief, model=model)
+        return jobs.start_block_selection(block_map, brief, model=model, duration=duration)
 
     @server.tool(annotations=write, structured_output=False)
     def start_block_descriptions(
