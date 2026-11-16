@@ -41,8 +41,29 @@ def test_block_map_job_publishes_requests_one_by_one_and_records_them(indexed, t
         jobs.close()
 
 
+def test_block_map_workers_publish_requests_together(indexed, tmp_path):  # noqa: F811
+    source, database = indexed
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        job_id = jobs.start_block_map(source.name, catalog_path=database.name, block_indexes=[0, 1, 2],
+                                      model="test-agent", workers=2)["job_id"]
+        status = wait(jobs, job_id, lambda s: len(s["pending_request_ids"]) == 2)
+        for request_id in status["pending_request_ids"]:
+            jobs.submit(job_id, request_id, ANSWER)
+        status = wait(jobs, job_id, lambda s: s["pending_request_ids"] or s["state"] != "running")
+        for request_id in status["pending_request_ids"]:
+            jobs.submit(job_id, request_id, ANSWER)
+        status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
+        assert status["state"] == "completed", status["error"]
+        report = json.loads(open(status["outputs"]["block_map"], encoding="utf-8").read())
+        assert [b["index"] for b in report["blocks"]] == [0, 1, 2]
+    finally:
+        jobs.close()
+
+
 @pytest.mark.parametrize("options", [dict(max_model_requests=0), dict(max_model_requests=101),
-                                     dict(block_indexes=["1"]), dict(speech="yes")])
+                                     dict(block_indexes=["1"]), dict(speech="yes"), dict(workers=0),
+                                     dict(workers=9)])
 def test_invalid_block_map_options_fail_before_a_job_starts(indexed, tmp_path, options):  # noqa: F811
     source, database = indexed
     jobs = EditJobs(Workspace(tmp_path))

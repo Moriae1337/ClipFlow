@@ -213,10 +213,13 @@ class EditJobs:
         model: Optional[str] = None,
         max_model_requests: int = 100,
         speech: bool = False,
+        workers: int = 1,
     ) -> dict:
-        """Start a block map over an indexed source; requests are published one at a time."""
+        """Start a block map over an indexed source; up to ``workers`` requests are published at once."""
         if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
             raise ValueError("Use 1-100 model requests")
+        if type(workers) is not int or not 1 <= workers <= 8:
+            raise ValueError("Use 1-8 block workers")
         if block_indexes is not None and (
             not isinstance(block_indexes, list) or any(type(i) is not int for i in block_indexes)
         ):
@@ -232,16 +235,16 @@ class EditJobs:
             self._require_idle()
             job_id = uuid4().hex
             directory = self.workspace.create_run(job_id)
-            # One request at a time: connected agents rate-limit concurrent model calls.
+            # Several pending requests let one agent answer them in a single batch.
             connected = ConnectedModel(
-                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=1
+                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=workers
             )
             if model is None:
                 connected.model = "connected-agent-" + job_id
             job = EditJob(
                 job_id, self.workspace, directory, [source], None, "block map", 0.0, connected,
                 catalog_path=catalog, max_model_requests=max_model_requests, block_indexes=block_indexes,
-                speech=speech,
+                speech=speech, description_workers=workers,
             )
             job.message = "Mapping source blocks"
             self._jobs[job_id] = job

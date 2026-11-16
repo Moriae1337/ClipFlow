@@ -84,6 +84,7 @@ class EditOperations:
             output_path=destination,
             block_indexes=job.block_indexes,
             speech=job.speech,
+            workers=job.description_workers,
         )
         return destination
 

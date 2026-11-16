@@ -86,6 +86,51 @@ def test_map_summarizes_selected_blocks_and_reuses_the_cache(indexed, tmp_path):
     assert again["model_dispatches"] == 0
 
 
+class ConcurrentProvider(FakeProvider):
+    """Answers each block after the others have started, so workers really overlap."""
+
+    supports_concurrent_requests = True
+
+    def __init__(self, answer, parties):
+        import threading
+
+        super().__init__(answer)
+        self.barrier, self.threads = threading.Barrier(parties, timeout=10), set()
+
+    def generate(self, request):
+        import threading
+
+        self.threads.add(threading.get_ident())
+        self.barrier.wait()
+        return super().generate(request)
+
+
+def test_workers_summarize_blocks_at_once_and_keep_index_order(indexed, tmp_path):
+    source, database = indexed
+    provider = ConcurrentProvider(ANSWER, parties=3)
+    result = map_source_blocks(source, database, provider=provider, output_path=tmp_path / "w.json", workers=3)
+    report = json.loads((tmp_path / "w.json").read_text(encoding="utf-8"))
+    assert result["model_dispatches"] == 3 and len(provider.threads) == 3
+    assert [b["index"] for b in report["blocks"]] == [0, 1, 2]
+    import threading
+
+    serial, threads = FakeProvider(ANSWER), set()
+    serial.model = "serial-model"  # a fresh cache identity, so every block is dispatched again
+    serial.generate = lambda request: threads.add(threading.get_ident()) or FakeProvider.generate(serial, request)
+    map_source_blocks(source, database, provider=serial, output_path=tmp_path / "s.json", workers=4)
+    # Without supports_concurrent_requests the map stays on one worker.
+    assert len(serial.requests) == 3 and len(threads) == 1
+
+
+@pytest.mark.parametrize("workers", [0, 9, 2.0])
+def test_invalid_worker_counts_fail_before_dispatch(indexed, tmp_path, workers):
+    source, database = indexed
+    provider = FakeProvider(ANSWER)
+    with pytest.raises(ValueError, match="workers"):
+        map_source_blocks(source, database, provider=provider, output_path=tmp_path / "m.json", workers=workers)
+    assert provider.requests == []
+
+
 @pytest.mark.parametrize("indexes", [[3], [0, 0], [-1]])
 def test_invalid_block_subsets_fail_before_dispatch(indexed, tmp_path, indexes):
     source, database = indexed

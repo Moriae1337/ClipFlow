@@ -1,6 +1,7 @@
 """Summarize fixed source-time blocks from one keyframe sheet each, before any shot description."""
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -126,16 +127,20 @@ def map_source_blocks(
     block_seconds: float = BLOCK_SECONDS,
     block_indexes: Optional[Sequence[int]] = None,
     speech: bool = False,
+    workers: int = 1,
 ) -> Dict[str, Any]:
     """Summarize source blocks into a new JSON map, reusing cached raw responses.
 
     :param block_indexes: Optional subset for bounded experiments; default maps every block.
     :param speech: Add lines of the latest stored transcript revision; none stored means visual-only.
+    :param workers: Blocks summarized at once (1-8); providers without concurrent requests use one.
     :raises ValueError: Unindexed or changed source, invalid subset, existing output or invalid answer.
     """
     from clipflow.dialogue.store import get_segments, latest_transcript_id
     from clipflow.scenes import create_frame_cards
 
+    if type(workers) is not int or not 1 <= workers <= 8:
+        raise ValueError("Block workers must be an integer from 1 to 8")
     source, database, output = (Path(p).resolve() for p in (video_path, catalog_path, output_path))
     if output.suffix.lower() != ".json" or output.exists() or output in (source, database):
         raise ValueError("Choose a new JSON output separate from source and catalog")
@@ -156,8 +161,8 @@ def map_source_blocks(
     wanted = range(len(blocks)) if block_indexes is None else list(block_indexes)
     if any(type(i) is not int or not 0 <= i < len(blocks) for i in wanted) or len(set(wanted)) != len(wanted):
         raise ValueError(f"Block indexes must be distinct integers from 0 to {len(blocks) - 1}")
-    mapped, dispatches = [], 0
-    for index in sorted(wanted):
+
+    def summarize(index):
         block = blocks[index]
         sampled = keyframe_shots([bounds[sid] for sid in block.shot_ids])
         # Each card is the middle frame of one sampled shot on the original clock.
@@ -165,7 +170,15 @@ def map_source_blocks(
         lines, omitted = block_speech(segments, block) if transcript_id is not None else (None, 0)
         request = prepare_block_summary_request(block, cards, lines, omitted)
         raw, audit = cached_catalog_request(database.parent, request, provider, "block-summaries")
-        summary = BlockSummary.model_validate_json(raw)
+        return block, sampled, lines, audit, BlockSummary.model_validate_json(raw)
+
+    capable = getattr(provider, "supports_concurrent_requests", False) is True
+    count = min(workers, len(wanted)) if capable else 1
+    with ThreadPoolExecutor(max_workers=max(1, count), thread_name_prefix="clipflow-block-map") as pool:
+        # map() yields blocks in index order whatever order the answers arrive in.
+        results = list(pool.map(summarize, sorted(wanted)))
+    mapped, dispatches = [], 0
+    for block, sampled, lines, audit, summary in results:
         dispatches += audit["model_dispatches"]
         mapped.append(dict(
             index=block.index, start=block.start, end=block.end, shot_count=len(block.shot_ids),

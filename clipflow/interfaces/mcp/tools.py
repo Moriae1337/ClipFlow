@@ -94,12 +94,14 @@ def create_server(jobs):
         model: Optional[str] = None,
         max_model_requests: int = 100,
         speech: bool = False,
+        workers: int = 1,
     ) -> dict:
-        """Summarize ~30 s blocks of an indexed source, one sheet request at a time.
+        """Summarize ~30 s blocks of an indexed source, one sheet request per block.
 
         block_indexes limits a bounded trial; omit it to map every block.
         speech=True adds lines of the latest stored transcript to each block.
-        Answer each request with get_model_requests and submit_model_responses.
+        workers (1-8) publishes that many block requests at once; fetch them together with
+        get_model_requests(max_requests=workers) and answer with one submit_model_responses.
         """
         return jobs.start_block_map(
             video,
@@ -108,6 +110,7 @@ def create_server(jobs):
             model=model,
             max_model_requests=max_model_requests,
             speech=speech,
+            workers=workers,
         )
 
     @server.tool(annotations=write, structured_output=False)
