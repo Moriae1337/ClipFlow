@@ -46,6 +46,7 @@ class EditOperations:
             description_workers=job.description_workers,
             interpretation_path=job.music_interpretation_path,
             block_selection_path=job.block_selection_path,
+            music_start=job.music_start,
             progress=progress,
             **(
                 dict(

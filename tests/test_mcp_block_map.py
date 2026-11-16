@@ -153,15 +153,18 @@ def test_edit_job_passes_the_block_selection_to_generation(indexed, tmp_path, mo
     jobs = EditJobs(Workspace(tmp_path))
     try:
         job_id = jobs.start_edit([source.name], "song.mp3", catalog_path=database.name,
-                                 block_selection="selection.json")["job_id"]
+                                 block_selection="selection.json", music_start=75.929)["job_id"]
         wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert seen["block_selection_path"] == (tmp_path / "selection.json").resolve()
+        assert seen["music_start"] == 75.929
     finally:
         jobs.close()
 
 
 @pytest.mark.parametrize("options", [dict(block_selection="missing.json"),
-                                     dict(block_selection="selection.json", dialogue=True)])
+                                     dict(block_selection="selection.json", dialogue=True),
+                                     dict(music_start=-1.0), dict(music_start=float("nan")),
+                                     dict(music_start=5.0, dialogue=True)])
 def test_invalid_edit_block_selection_fails_before_a_job_starts(indexed, tmp_path, options):  # noqa: F811
     source, database = indexed
     (tmp_path / "song.mp3").write_bytes(b"audio")

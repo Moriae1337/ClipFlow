@@ -39,6 +39,7 @@ def create_server(jobs):
         scene_workers: int = 4,
         description_workers: int = 4,
         block_selection: Optional[str] = None,
+        music_start: Optional[float] = None,
     ) -> dict:
         """Start a catalog edit from one workspace video and music track.
 
@@ -60,6 +61,8 @@ def create_server(jobs):
         scene cards, including final trims; render_edit/import_edit_to_ae remain available.
         block_selection: a ready start_block_selection result; only its blocks' shots
         are described and cut. Not available with dialogue=True yet.
+        music_start: song second where this edit's music begins (e.g. a map_outline chapter's
+        music_start); the edit then covers exactly [music_start, music_start + duration].
         """
         return jobs.start_edit(
             videos,
@@ -84,6 +87,7 @@ def create_server(jobs):
                 else {}
             ),
             **({"block_selection": block_selection} if block_selection is not None else {}),
+            **({"music_start": music_start} if music_start is not None else {}),
         )
 
     @server.tool(annotations=write, structured_output=False)

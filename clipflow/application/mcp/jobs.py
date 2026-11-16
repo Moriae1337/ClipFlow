@@ -41,6 +41,7 @@ class EditJob:
     speech: bool = False
     block_map_path: Optional[Path] = None
     block_selection_path: Optional[Path] = None
+    music_start: Optional[float] = None
     state: str = "running"
     operation: str = "generate"
     operation_state: str = "running"
@@ -109,6 +110,7 @@ class EditJobs:
         scene_workers: int = 4,
         description_workers: int = 4,
         block_selection: Optional[str] = None,
+        music_start: Optional[float] = None,
     ) -> dict:
         """Start one catalog edit; source preparation shares the connected request limit."""
         if not math.isfinite(duration) or duration <= 0:
@@ -167,6 +169,12 @@ class EditJobs:
             selection = contained_file(block_selection)
             if not selection.is_file() or selection.suffix.lower() != ".json":
                 raise ValueError("Block selection must identify an existing workspace JSON file")
+        if music_start is not None and (
+            type(music_start) not in (int, float) or not math.isfinite(music_start) or music_start < 0
+            or dialogue or music_interpretation_path is not None
+        ):
+            raise ValueError("Music start must be a finite song second of at least 0, without dialogue or "
+                             "music interpretation")
         sources = [self.workspace.video(videos[0])]
         music = self.workspace.audio(audio)
         with self._condition:
@@ -199,6 +207,7 @@ class EditJobs:
                 scene_workers=scene_workers,
                 description_workers=description_workers,
                 block_selection_path=selection,
+                music_start=music_start,
             )
             self._jobs[job_id] = job
             self._launch(job, "generate")
