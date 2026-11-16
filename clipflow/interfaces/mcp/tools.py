@@ -122,6 +122,18 @@ def create_server(jobs):
         return jobs.start_block_selection(block_map, brief, model=model, duration=duration)
 
     @server.tool(annotations=write, structured_output=False)
+    def start_map_outline(
+        block_map: str, audio: str, brief: str, catalog_path: Optional[str] = None, model: Optional[str] = None
+    ) -> dict:
+        """Plan a song-length edit as chapters over a block_map.json; one request plus one repair.
+
+        Chapters last 15-30 s, follow the song without gaps and never share blocks.
+        Outputs map_outline.json and chapter-<i>.block_selection.json files beside it;
+        pass each chapter file to start_edit as block_selection with its chapter duration.
+        """
+        return jobs.start_map_outline(block_map, audio, brief, catalog_path=catalog_path, model=model)
+
+    @server.tool(annotations=write, structured_output=False)
     def start_block_descriptions(
         video: str,
         block_selection: str,
