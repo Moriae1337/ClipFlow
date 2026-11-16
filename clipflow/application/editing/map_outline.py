@@ -12,12 +12,15 @@ from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.contracts.inference import ModelRequest
 from clipflow.infrastructure.json_io import write_json_atomic
 
-MAP_OUTLINE_RECIPE = "map-outline-v2"
+MAP_OUTLINE_RECIPE = "map-outline-v3"
 CHAPTER_SECONDS = (15.0, 30.0)
 # The catalog outline and retrieval accept at most 100 described scenes.
 MAX_CHAPTER_SHOTS = 100
 ENERGY_WINDOW_SECONDS = 5.0
 BEAT_SNAP_SECONDS = 0.5
+# Shots near the minimum hold rarely fit between music events once the window is fixed
+# (chapter 3 trial, 2026-11-16: 1 of 216 starts at 0.81 s shots, 165 at 1.2 s).
+TIMEABLE_SHOT_SECONDS = 1.2
 MAP_OUTLINE_PROMPT = """Plan a music edit as storyboard.chapter_count ordered chapters over the whole song.
 Each chapter covers one continuous music window and one story beat of the brief.
 Give each chapter music_end in song seconds; chapters follow each other without gaps, each lasts
@@ -95,11 +98,12 @@ def energy_profile(activity, song_seconds: float) -> List[Dict[str, Any]]:
 
 
 def usable_footage_per_block(
-    snapshot: Dict[str, Any], block_map: Dict[str, Any], min_hold: float
+    snapshot: Dict[str, Any], block_map: Dict[str, Any], min_hold: float, timeable_hold: float
 ) -> Dict[int, Dict[str, float]]:
-    """Count usable shots and seconds in every mapped block.
+    """Count usable shots and the seconds of shots long enough to time on the beat in every mapped block.
 
-    Seconds drop one frame per shot, as in the capacity preflight and start_edit's coverage check.
+    Shots count from ``min_hold``; seconds count only shots of at least ``timeable_hold`` and drop
+    one frame per shot, as in the capacity preflight.
 
     :raises ValueError: The snapshot differs from the mapped analysis.
     """
@@ -114,8 +118,10 @@ def usable_footage_per_block(
     blocks = plan_time_blocks(bounds.values(), block_map["block_seconds"])
     footage = {}
     for block in blocks:
-        usable = [bounds[s][2] - bounds[s][1] for s in block.shot_ids if bounds[s][2] - bounds[s][1] >= min_hold]
-        footage[block.index] = dict(shots=len(usable), seconds=round(sum(d - 1 / 30 for d in usable), 1))
+        lengths = [bounds[s][2] - bounds[s][1] for s in block.shot_ids]
+        timeable = [d for d in lengths if d >= timeable_hold]
+        footage[block.index] = dict(shots=sum(d >= min_hold for d in lengths),
+                                    seconds=round(sum(d - 1 / 30 for d in timeable), 1))
     return footage
 
 
@@ -247,7 +253,9 @@ def outline_map(block_map_path, audio_path, catalog_path, brief: str, *, provide
     if snapshot is None:
         raise ValueError("Run index-source before planning chapters")
     # Same one-frame margin start_edit removes from each shot before a cut can use it.
-    footage = usable_footage_per_block(snapshot, block_map, MIN_HOLD_SECONDS + 1 / 30)
+    footage = usable_footage_per_block(
+        snapshot, block_map, MIN_HOLD_SECONDS + 1 / 30, TIMEABLE_SHOT_SECONDS + 1 / 30
+    )
     prepared = _analyze_music(audio)
     song = prepared.music.duration
     count = chapter_count(song)

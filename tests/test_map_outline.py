@@ -105,12 +105,13 @@ def test_insufficient_context_returns_no_chapters():
 def test_usable_footage_follows_the_mapped_blocks():
     snapshot = dict(source_id="s", analysis_id="a", shots=[
         dict(shot_id=sid, candidate=dict(source_start=start, source_end=end))
-        for sid, start, end in [("a", 0, 0.5), ("b", 10, 12), ("c", 61, 62)]])
+        for sid, start, end in [("a", 0, 0.5), ("b", 10, 12), ("c", 61, 62), ("d", 70, 72)]])
     block_map = dict(source_id="s", analysis_id="a", block_seconds=30)
-    assert usable_footage_per_block(snapshot, block_map, 0.8) == {0: dict(shots=1, seconds=2.0),
-                                                                   1: dict(shots=1, seconds=1.0)}
+    # The 1 s shot is cuttable but too short to time on the beat, so it adds a shot and no seconds.
+    assert usable_footage_per_block(snapshot, block_map, 0.8, 1.2) == {0: dict(shots=1, seconds=2.0),
+                                                                        1: dict(shots=2, seconds=2.0)}
     with pytest.raises(ValueError, match="differs"):
-        usable_footage_per_block(snapshot, {**block_map, "analysis_id": "x"}, 0.8)
+        usable_footage_per_block(snapshot, {**block_map, "analysis_id": "x"}, 0.8, 1.2)
 
 
 class Provider:
