@@ -144,6 +144,15 @@ def create_server(jobs):
         return jobs.start_map_outline(block_map, audio, brief, catalog_path=catalog_path, model=model)
 
     @server.tool(annotations=write, structured_output=False)
+    def start_episode_map(block_map: str, catalog_path: Optional[str] = None, model: Optional[str] = None) -> dict:
+        """Group a block_map.json into story episodes: runs of 1-12 neighbouring blocks.
+
+        Text only; one request per 60 blocks plus one repair each. Outputs episode_map.json
+        with each episode's title, summary, blocks, key events, named characters and usable footage.
+        """
+        return jobs.start_episode_map(block_map, catalog_path=catalog_path, model=model)
+
+    @server.tool(annotations=write, structured_output=False)
     def start_block_descriptions(
         video: str,
         block_selection: str,

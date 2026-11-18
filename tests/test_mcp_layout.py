@@ -65,6 +65,7 @@ def test_mcp_sdk_contract_matches_original():
                 "start_block_selection",
                 "start_block_descriptions",
                 "start_map_outline",
+                "start_episode_map",
                 "prepare_cut_audit",
                 "get_cut_audit_request",
                 "get_cut_audit_card",

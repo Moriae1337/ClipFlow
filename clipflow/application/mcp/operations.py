@@ -117,6 +117,18 @@ class EditOperations:
         )
         return Path(result["output"])
 
+    def episode_map(self, job) -> Path:
+        """Group the job's block map into story episodes, recording every exchange."""
+        from clipflow.application.editing.episode_map import map_episodes
+
+        result = map_episodes(
+            job.workspace.contained(job.block_map_path),
+            job.workspace.contained(job.catalog_path),
+            provider=ModelRecording(job.model, job.directory / "model_requests"),
+            output_dir=job.directory,
+        )
+        return Path(result["output"])
+
     def block_descriptions(self, job) -> Path:
         """Describe shots of the chosen blocks with connected-agent answers and write a report."""
         from clipflow.application.editing.block_selection import describe_selected_blocks

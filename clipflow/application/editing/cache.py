@@ -31,6 +31,7 @@ def cached_catalog_request(root, request, provider, namespace):
         "block-summaries",
         "block-selections",
         "map-outlines",
+        "episode-maps",
     ):
         raise ValueError("Unknown catalog request cache")
     identity = deepcopy(

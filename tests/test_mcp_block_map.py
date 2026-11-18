@@ -221,3 +221,39 @@ def test_invalid_map_outline_options_fail_before_a_job_starts(indexed, tmp_path,
             jobs.start_map_outline(*args, catalog_path=database.name)
     finally:
         jobs.close()
+
+
+def test_episode_map_job_answers_one_request_per_page_and_publishes_the_map(indexed, tmp_path):  # noqa: F811
+    from tests.test_block_map import FakeProvider
+    from tests.test_episode_map import episode, page
+
+    from clipflow.application.editing.block_map import map_source_blocks
+
+    source, database = indexed
+    map_source_blocks(source, database, provider=FakeProvider(ANSWER), output_path=tmp_path / "block_map.json")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        job_id = jobs.start_episode_map("block_map.json", catalog_path=database.name, model="test-agent")["job_id"]
+        wait(jobs, job_id, lambda s: s["pending_request_ids"])
+        request = jobs.request(job_id)
+        assert request["storyboard"]["stage"] == "episode_map"
+        jobs.submit(job_id, request["request_id"], page(episode(1), episode(2)))
+        status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
+        assert status["state"] == "completed", status["error"]
+        report = json.loads(open(status["outputs"]["episode_map"], encoding="utf-8").read())
+        assert [e["block_indexes"] for e in report["episodes"]] == [[0, 1], [2]]
+    finally:
+        jobs.close()
+
+
+@pytest.mark.parametrize("content", [None, "{}", '{"blocks": []}'])
+def test_invalid_episode_map_options_fail_before_a_job_starts(indexed, tmp_path, content):  # noqa: F811
+    _, database = indexed
+    if content is not None:
+        (tmp_path / "block_map.json").write_text(content, encoding="utf-8")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        with pytest.raises(ValueError):
+            jobs.start_episode_map("block_map.json", catalog_path=database.name)
+    finally:
+        jobs.close()

@@ -332,6 +332,43 @@ class EditJobs:
             self._launch(job, "map_outline")
             return self._snapshot(job)
 
+    def start_episode_map(
+        self, block_map: str, *, catalog_path: Optional[str] = None, model: Optional[str] = None
+    ) -> dict:
+        """Start grouping a block map into story episodes: one request per page plus at most one repair each."""
+        import json
+
+        from clipflow.application.editing.episode_map import EPISODE_PAGE_BLOCKS
+
+        path = Path(block_map)
+        source = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if source.suffix.lower() != ".json" or not source.is_file():
+            raise ValueError("Block map must identify an existing JSON file")
+        blocks = json.loads(source.read_text(encoding="utf-8")).get("blocks")
+        if not isinstance(blocks, list) or not blocks:
+            raise ValueError("Block map must contain mapped blocks")
+        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
+        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
+            raise ValueError("Catalog path must identify an existing SQLite file")
+        # Each page may need one repair.
+        requests = 2 * math.ceil(len(blocks) / EPISODE_PAGE_BLOCKS)
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            connected = ConnectedModel(model=model, on_change=self._changed, max_requests=requests, max_pending=1)
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [], None, "", 0.0, connected,
+                catalog_path=catalog, max_model_requests=requests, block_map_path=source,
+            )
+            job.message = "Grouping blocks into episodes"
+            self._jobs[job_id] = job
+            self._launch(job, "episode_map")
+            return self._snapshot(job)
+
     def start_block_descriptions(
         self,
         video: str,
@@ -419,7 +456,7 @@ class EditJobs:
                     job.outputs["preview"] = str(destination)
                 elif job.operation == "block_map":
                     job.outputs["block_map"] = str(self.workspace.contained(Path(result)))
-                elif job.operation in ("block_selection", "block_descriptions", "map_outline"):
+                elif job.operation in ("block_selection", "block_descriptions", "map_outline", "episode_map"):
                     job.outputs[job.operation] = str(self.workspace.contained(Path(result)))
                 else:
                     destination = self.workspace.contained(job.directory / f"inspection-{uuid4().hex}")

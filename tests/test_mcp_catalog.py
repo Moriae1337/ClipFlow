@@ -197,7 +197,7 @@ def test_catalog_options_are_exposed_on_the_existing_mcp_tool(tmp_path):
         try:
             server=create_server(jobs)
             tools={t.name:t for t in await server.list_tools()}
-            assert len(tools)==27
+            assert len(tools)==28
             properties=tools['start_edit'].inputSchema['properties']
             assert properties['max_model_requests']['default']==16
             assert 'catalog_description_limit' not in properties
