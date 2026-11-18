@@ -41,6 +41,7 @@ class EditJob:
     speech: bool = False
     block_map_path: Optional[Path] = None
     block_selection_path: Optional[Path] = None
+    music_start: Optional[float] = None
     state: str = "running"
     operation: str = "generate"
     operation_state: str = "running"
@@ -109,6 +110,7 @@ class EditJobs:
         scene_workers: int = 4,
         description_workers: int = 4,
         block_selection: Optional[str] = None,
+        music_start: Optional[float] = None,
     ) -> dict:
         """Start one catalog edit; source preparation shares the connected request limit."""
         if not math.isfinite(duration) or duration <= 0:
@@ -167,6 +169,12 @@ class EditJobs:
             selection = contained_file(block_selection)
             if not selection.is_file() or selection.suffix.lower() != ".json":
                 raise ValueError("Block selection must identify an existing workspace JSON file")
+        if music_start is not None and (
+            type(music_start) not in (int, float) or not math.isfinite(music_start) or music_start < 0
+            or dialogue or music_interpretation_path is not None
+        ):
+            raise ValueError("Music start must be a finite song second of at least 0, without dialogue or "
+                             "music interpretation")
         sources = [self.workspace.video(videos[0])]
         music = self.workspace.audio(audio)
         with self._condition:
@@ -199,6 +207,7 @@ class EditJobs:
                 scene_workers=scene_workers,
                 description_workers=description_workers,
                 block_selection_path=selection,
+                music_start=music_start,
             )
             self._jobs[job_id] = job
             self._launch(job, "generate")
@@ -213,10 +222,13 @@ class EditJobs:
         model: Optional[str] = None,
         max_model_requests: int = 100,
         speech: bool = False,
+        workers: int = 1,
     ) -> dict:
-        """Start a block map over an indexed source; requests are published one at a time."""
+        """Start a block map over an indexed source; up to ``workers`` requests are published at once."""
         if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
             raise ValueError("Use 1-100 model requests")
+        if type(workers) is not int or not 1 <= workers <= 8:
+            raise ValueError("Use 1-8 block workers")
         if block_indexes is not None and (
             not isinstance(block_indexes, list) or any(type(i) is not int for i in block_indexes)
         ):
@@ -232,16 +244,16 @@ class EditJobs:
             self._require_idle()
             job_id = uuid4().hex
             directory = self.workspace.create_run(job_id)
-            # One request at a time: connected agents rate-limit concurrent model calls.
+            # Several pending requests let one agent answer them in a single batch.
             connected = ConnectedModel(
-                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=1
+                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=workers
             )
             if model is None:
                 connected.model = "connected-agent-" + job_id
             job = EditJob(
                 job_id, self.workspace, directory, [source], None, "block map", 0.0, connected,
                 catalog_path=catalog, max_model_requests=max_model_requests, block_indexes=block_indexes,
-                speech=speech,
+                speech=speech, description_workers=workers,
             )
             job.message = "Mapping source blocks"
             self._jobs[job_id] = job

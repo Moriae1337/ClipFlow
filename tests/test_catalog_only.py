@@ -230,3 +230,14 @@ def test_short_block_selection_warns_or_refuses_before_any_request(setup, monkey
     warning = run()['source_warning']
     assert warning['ratio'] < generate.SOURCE_COVERAGE_TARGET and 'recommended 3x' in warning['message']
     assert warning['message'] in messages and described
+
+
+def test_music_start_rejects_dialogue_before_any_work(setup):
+    from clipflow.application import generate
+    _, original, _ = setup
+    options = {k: v for k, v in original.items() if k != 'chapter_count'}
+    provider = Provider()
+    options['provider'] = provider
+    with pytest.raises(ValueError, match='dialogue'):
+        generate.generate_edit(**options, max_model_dispatches=3, dialogue=True, music_start=1.0)
+    assert not provider.requests

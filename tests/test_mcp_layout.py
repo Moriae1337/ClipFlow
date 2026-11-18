@@ -89,7 +89,7 @@ def test_mcp_sdk_contract_matches_original():
         edit = next(tool for tool in tools if tool["name"] == "start_edit")
         properties = edit["inputSchema"]["properties"]
         additions = {"dialogue_retrieval", "voice_budget_seconds", "dialogue_keywords",
-                     "scene_workers", "description_workers", "block_selection"}
+                     "scene_workers", "description_workers", "block_selection", "music_start"}
         assert additions <= properties.keys()
         assert not additions & set(edit["inputSchema"].get("required", []))
         assert properties["dialogue_retrieval"]["type"] == "boolean"
@@ -116,6 +116,12 @@ def test_mcp_sdk_contract_matches_original():
         )
         assert selection in edit["description"]
         edit["description"] = edit["description"].replace(selection, "")
+        window = (
+            "\nmusic_start: song second where this edit's music begins (e.g. a map_outline chapter's\n"
+            "music_start); the edit then covers exactly [music_start, music_start + duration]."
+        )
+        assert window in edit["description"]
+        edit["description"] = edit["description"].replace(window, "")
         request = next(tool for tool in tools if tool["name"] == "get_model_request")
         assert request["inputSchema"]["properties"]["request_id"]["default"] is None
         assert "request_id" not in request["inputSchema"]["required"]

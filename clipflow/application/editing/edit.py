@@ -12,7 +12,7 @@ from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _dige
 from clipflow.application.editing.planning import assemble_outline, outline_source, scope_shot_ids
 from clipflow.application.editing.preflight import _capacity_preflight, _check_interpretation
 from clipflow.application.editing.retrieval import retrieve_outline
-from clipflow.application.editing.timing import time_sequence
+from clipflow.application.editing.timing import fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -40,12 +40,14 @@ def catalog_edit(
     scene_workers: int = 1,
     prepared_outline_path: Optional[Union[Path, str]] = None,
     shot_scope: Optional[Sequence[str]] = None,
+    music_start: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
     :param max_model_dispatches: Total fresh dispatch ceiling across this job's resumes; failed calls count.
     :param interpretation_path: Optional existing audio interpretation; new audio requests are forbidden.
     :param shot_scope: Shot IDs the outline and search may use; ``None`` keeps the whole catalog.
+    :param music_start: Song second where the edit begins; ``None`` lets timing pick the window.
     :returns: Planned/rendered result or explicit budget, capacity or editorial status.
     :raises ValueError: Changed job identity, changed artifacts or unsafe output destinations.
     """
@@ -67,6 +69,8 @@ def catalog_edit(
         raise ValueError("Output must not be a symlink")
     if shot_scope is not None and prepared_outline_path is not None:
         raise ValueError("Use either a prepared outline or a shot scope")
+    if music_start is not None and interpretation_path is not None:
+        raise ValueError("A fixed music window does not support adaptive pacing yet")
     if prepared_outline_path is not None and Path(prepared_outline_path).is_symlink():
         raise ValueError("Prepared outline must not be a symlink")
     video, audio, output, database = (
@@ -88,6 +92,8 @@ def catalog_edit(
         or any(job in p.parents for p in inputs)
     ):
         raise ValueError("Use existing inputs and a separate MP4 output/job directory")
+    # Checked before any request: a window past the song's end fails here, not after planning.
+    music_window = fixed_music_window(audio, music_start, duration) if music_start is not None else None
     source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)
     with SourceCatalog(database) as catalog:
         snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
@@ -155,6 +161,9 @@ def catalog_edit(
     if scope is not None:
         # A resumed job must keep its scope; unscoped identities stay unchanged.
         identity["shot_scope_sha256"] = hashlib.sha256(json.dumps(sorted(scope)).encode()).hexdigest()
+    if music_start is not None:
+        # Unset keeps existing job identities.
+        identity["music_start"] = music_start
     job.mkdir(parents=True, exist_ok=True)
     state_path = job / "state.json"
     if state_path.is_symlink():
@@ -273,6 +282,7 @@ def catalog_edit(
                     provider=budgeted,
                     max_model_dispatches=1,
                     scene_workers=scene_workers,
+                    music_window=music_window,
                 ),
                 dict(retrieval_sha256=_digest(verified)),
             )
@@ -294,6 +304,7 @@ def catalog_edit(
                     duration=duration,
                     pacing_provider=budgeted if interpretation else None,
                     interpretation_path=interpretation,
+                    music_window=music_window,
                 )
                 artifacts = {Path(timed[k]).name: _digest(timed[k]) for k in ("plan", "timing")}
                 write_json_atomic(

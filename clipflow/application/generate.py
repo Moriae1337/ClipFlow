@@ -66,12 +66,14 @@ def generate_edit(
     scene_workers: int = 1,
     description_workers: int = 1,
     block_selection_path: Optional[Union[Path, str]] = None,
+    music_start: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
     :param max_model_dispatches: Fresh requests across preparation and planning, including failed attempts and resumes.
     :param interpretation_path: Existing audio interpretation cache; no audio inference is started.
     :param block_selection_path: Ready block selection; only its shots are described and cut.
+    :param music_start: Song second where the edit begins, e.g. a map-outline chapter's start.
     :returns: Catalog result with preparation included in dispatch counts.
     """
     if (
@@ -101,6 +103,8 @@ def generate_edit(
         raise ValueError("Description workers must be an integer from 1 to 8")
     if block_selection_path is not None and dialogue:
         raise ValueError("Block selection does not support dialogue edits yet")
+    if music_start is not None and dialogue:
+        raise ValueError("A fixed music window does not support dialogue edits yet")
     check = check_cancelled or (lambda: None)
     if dialogue_retrieval:
         from clipflow.dialogue.retrieval.lexical import compile_keyword_query
@@ -314,6 +318,8 @@ def generate_edit(
         extra: Dict[str, Any] = dict(chapter_count=chapters)
         if scope is not None:
             extra["shot_scope"] = scope
+        if music_start is not None:
+            extra["music_start"] = music_start
         if dialogue:
             from clipflow.application.editing.dialogue_generation import generate_dialogue_edit
 

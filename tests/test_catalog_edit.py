@@ -304,3 +304,16 @@ def test_shot_scope_and_prepared_outline_are_exclusive(setup,tmp_path):
     prepared.write_text('{}')
     with pytest.raises(ValueError,match='either'):
         module.catalog_edit(**options,provider=Provider(),prepared_outline_path=prepared,shot_scope=['x'])
+
+
+def test_fixed_music_window_places_the_edit_and_is_checked_before_requests(setup):
+    module, options, _ = setup
+    result = module.catalog_edit(**options, provider=Provider(), max_model_dispatches=3, music_start=12)
+    assert result['status'] == 'planned'
+    plan = json.loads(Path(result['plan']).read_text())
+    assert (plan['music_start'], plan['music_end']) == pytest.approx((12, 16.5))
+    provider = Provider()
+    late = dict(options, output_path=options['output_path'].with_name('late.mp4'))
+    with pytest.raises(ValueError, match='within'):
+        module.catalog_edit(**late, provider=provider, max_model_dispatches=3, music_start=28)
+    assert not provider.requests and not late['output_path'].with_suffix('.catalog-job').exists()

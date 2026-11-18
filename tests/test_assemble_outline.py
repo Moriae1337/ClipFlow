@@ -128,3 +128,31 @@ def test_editorial_model_can_decline_all_feasible_assignments(library,candidates
     r=assemble_outline(candidates,library[1],output_path=library[2],provider=Decline(),max_model_dispatches=1)
     assert r["status"]=="needs_revision" and r["selected"]==0
     assert not json.loads(library[2].read_text()).get("shots")
+
+
+def window(start, end, beats):
+    from clipflow.contracts.music import BeatPoint, MusicAnalysis
+    return MusicAnalysis(file_path="song.mp3", duration=30, bpm=120, best_start=start, best_end=end,
+                         beats=[BeatPoint(time=t) for t in beats])
+
+
+def test_fixed_window_offers_only_assignments_that_time_on_its_events(library, candidates):
+    from clipflow.application.editing.planning import assemble_outline
+    dense = window(10, 14.5, [round(10 + i * .1, 1) for i in range(46)])
+    r = assemble_outline(candidates, library[1], output_path=library[2], music_window=dense)
+    assert r["status"] == "assembly_prepared" and r["proposals"] >= 1
+
+    class Forbidden:
+        name, model = "fake", "no-untimed-selection"
+
+        def generate(self, request):
+            raise AssertionError("An assignment that cannot be timed must not reach the model")
+
+    # Only the window edges are music events, so three shots have nowhere to cut.
+    sparse = window(10, 14.5, [10, 14.5])
+    output = library[2].with_name("sparse.json")
+    r = assemble_outline(candidates, library[1], output_path=output, provider=Forbidden(), max_model_dispatches=1,
+                         music_window=sparse)
+    assert r["status"] == "timing_infeasible" and r["model_dispatches"] == 0
+    saved = json.loads(output.read_text())
+    assert saved["proposals"] == [] and saved["untimed_proposals"] >= 1

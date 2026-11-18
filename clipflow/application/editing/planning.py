@@ -20,7 +20,7 @@ from clipflow.catalog.cache import description_lock, read_evidence_image
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning import prepare_assembly_proposals
+from clipflow.planning import prepare_assembly_proposals, time_ordered_sequence
 from clipflow.scenes import SceneDescription, inspect_visual_sources, prepare_description_batch
 
 
@@ -198,8 +198,12 @@ def assemble_outline(
     fps=30,
     max_nodes=20000,
     scene_workers=1,
+    music_window=None,
 ):
-    """Prepare complete safe assignments; default operation makes no provider requests."""
+    """Prepare complete safe assignments; default operation makes no provider requests.
+
+    :param music_window: Fixed-window analysis; only assignments that time on its music events are offered.
+    """
     if (
         type(max_model_dispatches) is not int
         or not 0 <= max_model_dispatches <= 1
@@ -306,7 +310,36 @@ def assemble_outline(
             duration=duration,
             min_hold=min_hold,
             max_nodes=max_nodes,
+            # A fixed window rejects some sets, so look further before keeping the best three.
+            max_proposals=8 if music_window is not None else 3,
         )
+        if music_window is not None and search["proposals"]:
+            position = {sid: i for i, sid in enumerate(ids)}
+            chapter_indices = [p["chapter_index"] for p in parts]
+
+            def fits(proposal):
+                try:
+                    time_ordered_sequence(
+                        music_window,
+                        [safe[str(position[sid])] for sid in proposal["shot_ids"]],
+                        duration=duration,
+                        min_hold=min_hold,
+                        fps=fps,
+                        fixed_start=music_window.best_start,
+                        chapter_indices=chapter_indices,
+                        chapter_durations=proposal["chapter_durations"],
+                    )
+                    return True
+                except ValueError:
+                    return False
+
+            timed = [p for p in search["proposals"] if fits(p)]
+            search = dict(
+                search,
+                proposals=timed[:3],
+                untimed_proposals=len(search["proposals"]) - len(timed),
+                status=search["status"] if timed else "timing_infeasible",
+            )
         status = "assembly_prepared" if search["proposals"] else search["status"]
         audit = None
         selection = None

@@ -9,6 +9,9 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
 # Inline image budget per get_model_requests call; remaining cards are fetched individually.
 MAX_INLINE_CARD_BYTES = 8 * 1024 * 1024
+# Antigravity moves larger tool results into a file and parses them with scripts
+# (chapter 1 trial, 2026-11-16: 4 sheets ~1.1 MB took ~6 min per batch; one ~270 KB took ~50 s).
+MAX_BATCH_RESPONSE_BYTES = 320 * 1024
 
 
 def create_server(jobs):
@@ -39,6 +42,7 @@ def create_server(jobs):
         scene_workers: int = 4,
         description_workers: int = 4,
         block_selection: Optional[str] = None,
+        music_start: Optional[float] = None,
     ) -> dict:
         """Start a catalog edit from one workspace video and music track.
 
@@ -60,6 +64,8 @@ def create_server(jobs):
         scene cards, including final trims; render_edit/import_edit_to_ae remain available.
         block_selection: a ready start_block_selection result; only its blocks' shots
         are described and cut. Not available with dialogue=True yet.
+        music_start: song second where this edit's music begins (e.g. a map_outline chapter's
+        music_start); the edit then covers exactly [music_start, music_start + duration].
         """
         return jobs.start_edit(
             videos,
@@ -84,6 +90,7 @@ def create_server(jobs):
                 else {}
             ),
             **({"block_selection": block_selection} if block_selection is not None else {}),
+            **({"music_start": music_start} if music_start is not None else {}),
         )
 
     @server.tool(annotations=write, structured_output=False)
@@ -94,12 +101,14 @@ def create_server(jobs):
         model: Optional[str] = None,
         max_model_requests: int = 100,
         speech: bool = False,
+        workers: int = 1,
     ) -> dict:
-        """Summarize ~30 s blocks of an indexed source, one sheet request at a time.
+        """Summarize ~30 s blocks of an indexed source, one sheet request per block.
 
         block_indexes limits a bounded trial; omit it to map every block.
         speech=True adds lines of the latest stored transcript to each block.
-        Answer each request with get_model_requests and submit_model_responses.
+        workers (1-8) publishes that many block requests at once; fetch them together with
+        get_model_requests(max_requests=workers) and answer with one submit_model_responses.
         """
         return jobs.start_block_map(
             video,
@@ -108,6 +117,7 @@ def create_server(jobs):
             model=model,
             max_model_requests=max_model_requests,
             speech=speech,
+            workers=workers,
         )
 
     @server.tool(annotations=write, structured_output=False)
@@ -168,39 +178,49 @@ def create_server(jobs):
         layout="sheet" sends one labelled image per request (SCENE <scene_id> headers);
         layout="cards" sends each scene card separately. include_schema=False keeps only
         the title of a response_schema you have already seen.
+        Stops adding requests past ~320 KB; the reply then says how many remain.
         """
         if type(max_requests) is not int or not 1 <= max_requests <= 8:
             raise ValueError("max_requests must be an integer from 1 to 8")
         if layout not in ("sheet", "cards"):
             raise ValueError('layout must be "sheet" or "cards"')
         content: List[Union[TextContent, ImageContent]] = []
-        inline = 0
-        for request_id in jobs.pending_ids(job_id)[:max_requests]:
+        inline = size = 0
+        pending = jobs.pending_ids(job_id)[:max_requests]
+        for count, request_id in enumerate(pending):
             request = jobs.request(job_id, request_id)
             if not include_schema:
                 request = {**request, "response_schema": {"title": request["response_schema"].get("title")}}
-            content.append(TextContent(type="text", text=json.dumps(request)))
+            parts: List[Union[TextContent, ImageContent]] = [TextContent(type="text", text=json.dumps(request))]
             if layout == "sheet" and request["scene_cards"]:
                 # One image per request: agents that inspect each image as a step take one step.
                 from clipflow.scenes.adapters.cards import compose_batch_sheet
 
                 cards = [jobs.card(job_id, request_id, c["scene_id"]) for c in request["scene_cards"]]
-                content.append(TextContent(
+                parts.append(TextContent(
                     type="text", text=f"request_id={request_id} sheet: each SCENE header is the scene_id"))
-                content.append(ImageContent(type="image", mimeType="image/jpeg",
-                                            data=base64.b64encode(compose_batch_sheet(cards)).decode("ascii")))
-                continue
-            for card in request["scene_cards"]:
-                image = jobs.card(job_id, request_id, card["scene_id"])
-                if inline + len(image.image_bytes) > MAX_INLINE_CARD_BYTES:
-                    content.append(TextContent(type="text", text=json.dumps(
-                        {"request_id": request_id, "scene_id": card["scene_id"], "inline": False,
-                         "fetch_with": "get_scene_card"})))
-                    continue
-                inline += len(image.image_bytes)
-                content.append(TextContent(type="text", text=f"request_id={request_id} scene_id={card['scene_id']}"))
-                content.append(ImageContent(type="image", mimeType=image.mime_type,
-                                            data=base64.b64encode(image.image_bytes).decode("ascii")))
+                parts.append(ImageContent(type="image", mimeType="image/jpeg",
+                                          data=base64.b64encode(compose_batch_sheet(cards)).decode("ascii")))
+            else:
+                for card in request["scene_cards"]:
+                    image = jobs.card(job_id, request_id, card["scene_id"])
+                    if inline + len(image.image_bytes) > MAX_INLINE_CARD_BYTES:
+                        parts.append(TextContent(type="text", text=json.dumps(
+                            {"request_id": request_id, "scene_id": card["scene_id"], "inline": False,
+                             "fetch_with": "get_scene_card"})))
+                        continue
+                    inline += len(image.image_bytes)
+                    parts.append(TextContent(
+                        type="text", text=f"request_id={request_id} scene_id={card['scene_id']}"))
+                    parts.append(ImageContent(type="image", mimeType=image.mime_type,
+                                              data=base64.b64encode(image.image_bytes).decode("ascii")))
+            weight = sum(len(p.text) if isinstance(p, TextContent) else len(p.data) for p in parts)
+            if count and size + weight > MAX_BATCH_RESPONSE_BYTES:
+                content.append(TextContent(type="text", text=json.dumps(
+                    {"more_pending": len(pending) - count, "reason": "response size limit; call again"})))
+                break
+            size += weight
+            content.extend(parts)
         return content
 
     @server.tool(annotations=read, structured_output=False)

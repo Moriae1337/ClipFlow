@@ -24,6 +24,20 @@ def analyze_music_with_activity(*args, **kwargs):
     return fn(*args, **kwargs)
 
 
+def fixed_music_window(audio, start: float, duration: float) -> MusicAnalysis:
+    """Measure the whole song and pin its window to ``[start, start + duration]`` on the song clock.
+
+    :raises ValueError: The window starts before 0 or ends after the song.
+    """
+    music = analyze_music_with_activity(str(audio), target_window=max(15, duration)).music
+    if type(start) not in (int, float) or not math.isfinite(start) or start < 0 or start + duration > music.duration + 1e-6:
+        raise ValueError(
+            f"Music window {start:g}-{start + duration:g} s must lie within the {music.duration:.2f} s song"
+        )
+    # Beats and onsets cover the whole song whatever window the analysis preferred.
+    return music.model_copy(update=dict(best_start=start, best_end=min(start + duration, music.duration)))
+
+
 def interpret_music(*args, **kwargs):
     from clipflow.music import interpret_music as fn
     return fn(*args, **kwargs)
@@ -89,8 +103,12 @@ def time_sequence(
     pacing_provider=None,
     reference_timing_path=None,
     interpretation_path=None,
+    music_window=None,
 ):
-    """Publish safe timing diagnostics, optionally using explicitly enabled adaptive pacing."""
+    """Publish safe timing diagnostics, optionally using explicitly enabled adaptive pacing.
+
+    :param music_window: Analysis from ``fixed_music_window``; the edit then covers exactly its window.
+    """
     sequence, audio, output = (Path(p).resolve() for p in (sequence_path, audio_path, output_path))
     database = Path(catalog_path).resolve()
     if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
@@ -164,6 +182,14 @@ def time_sequence(
         if last > music.duration + 1e-6:
             raise ValueError("Comparison window exceeds the music duration")
         fixed_start = first
+    elif music_window is not None:
+        if (
+            pacing_provider is not None
+            or Path(music_window.file_path).resolve() != audio
+            or abs(music_window.best_end - music_window.best_start - duration) > 1e-6
+        ):
+            raise ValueError("A fixed music window needs plain timing of the same audio at the edit duration")
+        music, fixed_start = music_window, music_window.best_start
     else:
         music = analyze_music_with_activity(str(audio), target_window=max(15, duration)).music
         if pacing_provider is not None:
