@@ -213,3 +213,26 @@ def test_unknown_layout_is_rejected():
     with pytest.raises(Exception, match="layout"):
         call(server, "get_model_requests", {"job_id": "job", "layout": "mosaic"})
 
+
+
+@pytest.mark.parametrize("limit, returned", [(1, 1), (320 * 1024, 3)])
+def test_batches_stop_at_the_response_size_limit_and_report_the_rest(monkeypatch, limit, returned):
+    from clipflow.interfaces.mcp import tools
+
+    model = ConnectedModel(max_pending=3, timeout_seconds=10)
+    answers, threads = publish(model, {t: description_request(t) for t in "abc"})
+    monkeypatch.setattr(tools, "MAX_BATCH_RESPONSE_BYTES", limit)
+    server = tools.create_server(BridgeJobs(model))
+
+    blocks = content_blocks(call(server, "get_model_requests",
+                                 {"job_id": "job", "max_requests": 3, "layout": "cards"}))
+    texts = [json.loads(text) for kind, text in blocks if kind == "text" and text.startswith("{")]
+    assert [r["storyboard"]["tag"] for r in texts if "storyboard" in r] == list("abc")[:returned]
+    assert [kind for kind, _ in blocks].count("image") == 2 * returned
+    more = [r for r in texts if "more_pending" in r]
+    assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
+    for request_id in model.pending_ids():
+        model.submit(request_id, answer(2))
+    for thread in threads:
+        thread.join(5)
+    assert set(answers) == set("abc")
