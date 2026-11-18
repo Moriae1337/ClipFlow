@@ -1,6 +1,7 @@
 """Prepare distinct safe-capacity assignments without making editorial model judgments."""
 
 import math
+from bisect import bisect_left, bisect_right
 from typing import Any, Optional, cast
 
 
@@ -32,14 +33,8 @@ def allocate_chapter_durations(weights, minimums, maximums, duration):
     return values
 
 
-def prepare_assembly_proposals(
-    options, chapter_indices, chapter_weights, *, duration, min_hold=0.8, max_nodes=20000, max_proposals=3
-):
-    """Enumerate a bounded set of complete distinct assignments with safe duration capacity.
-
-    :param options: Per-need candidates with stable shot_id and contiguous capacity in seconds.
-    :returns: Feasible proposals or an explicit capacity/search-limit status; no final editorial selection.
-    """
+def _eligible_options(options, chapter_indices, chapter_weights, duration, min_hold, max_nodes, max_proposals):
+    """Validate assembly inputs and return per-need distinct options of at least ``min_hold`` seconds."""
     if (
         not options
         or len(options) > 64
@@ -55,7 +50,7 @@ def prepare_assembly_proposals(
         or not 1 <= max_proposals <= 8
     ):
         raise ValueError("Assembly needs aligned chapters, finite durations and positive search limits")
-    prepared = []
+    prepared: list[list[dict[str, Any]]] = []
     capacities: dict[str, float] = {}
     for group in options:
         eligible = []
@@ -77,6 +72,33 @@ def prepare_assembly_proposals(
                 eligible.append(dict(shot_id=sid, capacity=capacity))
                 seen.add(sid)
         prepared.append(eligible)
+    return prepared
+
+
+def _proposal(complete, chapter_indices, chapter_weights, duration, min_hold):
+    maximums = [
+        sum(o["capacity"] for o, c in zip(complete, chapter_indices) if c == i) for i in range(len(chapter_weights))
+    ]
+    minimums = [chapter_indices.count(i) * min_hold for i in range(len(chapter_weights))]
+    budgets = allocate_chapter_durations(chapter_weights, minimums, maximums, duration)
+    return dict(
+        shot_ids=[o["shot_id"] for o in complete],
+        capacities=[o["capacity"] for o in complete],
+        chapter_durations=budgets,
+    )
+
+
+def prepare_assembly_proposals(
+    options, chapter_indices, chapter_weights, *, duration, min_hold=0.8, max_nodes=20000, max_proposals=3
+):
+    """Enumerate a bounded set of complete distinct assignments with safe duration capacity.
+
+    :param options: Per-need candidates with stable shot_id and contiguous capacity in seconds.
+    :returns: Feasible proposals or an explicit capacity/search-limit status; no final editorial selection.
+    """
+    prepared = _eligible_options(
+        options, chapter_indices, chapter_weights, duration, min_hold, max_nodes, max_proposals
+    )
     order = sorted(range(len(options)), key=lambda i: (len(prepared[i]), i))
     assigned: list[Optional[dict[str, Any]]] = [None] * len(options)
     used = set()
@@ -97,19 +119,7 @@ def prepare_assembly_proposals(
                 return
             # Every position has been assigned at this search depth.
             complete = cast(list[dict[str, Any]], assigned)
-            maximums = [
-                sum(o["capacity"] for o, c in zip(complete, chapter_indices) if c == i)
-                for i in range(len(chapter_weights))
-            ]
-            minimums = [chapter_indices.count(i) * min_hold for i in range(len(chapter_weights))]
-            budgets = allocate_chapter_durations(chapter_weights, minimums, maximums, duration)
-            proposals.append(
-                dict(
-                    shot_ids=[o["shot_id"] for o in complete],
-                    capacities=[o["capacity"] for o in complete],
-                    chapter_durations=budgets,
-                )
-            )
+            proposals.append(_proposal(complete, chapter_indices, chapter_weights, duration, min_hold))
             return
         upper = capacity
         for index in order[depth:]:
@@ -139,6 +149,94 @@ def prepare_assembly_proposals(
         else "search_budget_exhausted"
         if exhausted
         else "insufficient_capacity",
+        proposals=proposals,
+        visited_nodes=visited,
+        search_budget_exhausted=exhausted,
+        proposal_limit_reached=len(proposals) >= max_proposals,
+        min_hold=min_hold,
+    )
+
+
+def prepare_timed_assembly_proposals(
+    options, chapter_indices, chapter_weights, *, points, duration, min_hold=0.8, max_nodes=20000, max_proposals=3
+):
+    """Enumerate distinct assignments whose every cut can land on a point of one fixed music window.
+
+    Needs are visited in sequence order with the set of reachable cut points; a shot of capacity ``c``
+    moves point ``p`` to every point in ``[p + min_hold, p + c]``. Longer shots are tried first.
+
+    :param points: Sorted music-clock cut points, window start and end included.
+    :returns: Proposals as ``prepare_assembly_proposals``; status ``timing_infeasible`` when none times.
+    """
+    prepared = _eligible_options(
+        options, chapter_indices, chapter_weights, duration, min_hold, max_nodes, max_proposals
+    )
+    if (
+        len(points) < 2
+        or any(not math.isfinite(t) for t in points)
+        or any(b <= a for a, b in zip(points, points[1:]))
+        or abs(points[-1] - points[0] - duration) > 1e-6
+    ):
+        raise ValueError("Cut points must increase and span exactly the edit duration")
+    eligible = [sorted(group, key=lambda o: -o["capacity"]) for group in prepared]
+    longest_rest = [0.0] * (len(eligible) + 1)
+    for i in range(len(eligible) - 1, -1, -1):
+        longest_rest[i] = longest_rest[i + 1] + max((o["capacity"] for o in eligible[i]), default=0)
+    end, last = points[-1], len(points) - 1
+    assigned: list[dict[str, Any]] = []
+    used: set[str] = set()
+    proposals: list[dict[str, Any]] = []
+    visited = 0
+    exhausted = False
+
+    def advance(reach, capacity):
+        # Difference array over point indexes: each reachable point opens one interval of next cuts.
+        marks = [0] * (len(points) + 1)
+        for i in reach:
+            marks[bisect_left(points, points[i] + min_hold - 1e-8)] += 1
+            marks[bisect_right(points, points[i] + capacity + 1e-8)] -= 1
+        following, run = [], 0
+        for i in range(len(points)):
+            run += marks[i]
+            if run > 0:
+                following.append(i)
+        return following
+
+    def search(depth, reach):
+        nonlocal visited, exhausted
+        if len(proposals) >= max_proposals:
+            return
+        if visited >= max_nodes:
+            exhausted = True
+            return
+        visited += 1
+        if depth == len(eligible):
+            if last in reach:
+                proposals.append(_proposal(assigned, chapter_indices, chapter_weights, duration, min_hold))
+            return
+        remaining = len(eligible) - depth
+        if (
+            points[reach[-1]] + longest_rest[depth] < end - 1e-8
+            or points[reach[0]] + remaining * min_hold > end + 1e-8
+        ):
+            return
+        for option in eligible[depth]:
+            if option["shot_id"] in used:
+                continue
+            following = advance(reach, option["capacity"])
+            if not following:
+                continue
+            assigned.append(option)
+            used.add(option["shot_id"])
+            search(depth + 1, following)
+            used.remove(option["shot_id"])
+            assigned.pop()
+            if exhausted or len(proposals) >= max_proposals:
+                return
+
+    search(0, [0])
+    return dict(
+        status="feasible" if proposals else "search_budget_exhausted" if exhausted else "timing_infeasible",
         proposals=proposals,
         visited_nodes=visited,
         search_budget_exhausted=exhausted,

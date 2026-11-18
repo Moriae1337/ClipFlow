@@ -4,7 +4,9 @@ from importlib import import_module
 
 _EXPORTS = {
     "prepare_assembly_proposals": "clipflow.planning.chapter_assembly",
+    "prepare_timed_assembly_proposals": "clipflow.planning.chapter_assembly",
     "time_ordered_sequence": "clipflow.planning.sequence_timing",
+    "music_cut_points": "clipflow.planning.sequence_timing",
     "plan_music_pacing": "clipflow.planning.music_pacing",
 }
 __all__ = list(_EXPORTS)

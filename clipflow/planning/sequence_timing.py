@@ -5,6 +5,15 @@ from bisect import bisect_right
 from functools import lru_cache
 
 
+def music_cut_points(music, start, end, extra=()):
+    """Return sorted music-clock cut points: ``start``, beats and onsets strictly inside, ``end``.
+
+    :param extra: Additional candidate times, such as preferred cuts.
+    """
+    times = {e.time for e in [*music.beats, *music.onsets] if music.best_start <= e.time <= music.best_end}
+    return [start, *sorted({t for t in times | set(extra) if start < t < end}), end]
+
+
 def time_ordered_sequence(
     music,
     safe_spans,
@@ -141,7 +150,7 @@ def time_ordered_sequence(
         end = start + duration
         if end > music.best_end + 1e-8:
             continue
-        points = [start, *sorted({t for t in events if start < t < end} | {t for t in preferred if start < t < end}), end]
+        points = music_cut_points(music, start, end, preferred)
         states = {0: (0.0, [start])}
         for slot, capacity in enumerate(capacities):
             ideal = (
