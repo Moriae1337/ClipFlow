@@ -20,7 +20,12 @@ from clipflow.catalog.cache import description_lock, read_evidence_image
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning import prepare_assembly_proposals, time_ordered_sequence
+from clipflow.planning import (
+    music_cut_points,
+    prepare_assembly_proposals,
+    prepare_timed_assembly_proposals,
+    time_ordered_sequence,
+)
 from clipflow.scenes import SceneDescription, inspect_visual_sources, prepare_description_batch
 
 
@@ -303,19 +308,22 @@ def assemble_outline(
         options = [
             [dict(shot_id=sid, capacity=max(0, capacity[sid])) for sid in group] for group in confirmed
         ]
-        search = prepare_assembly_proposals(
-            options,
-            [p["chapter_index"] for p in parts],
-            [c.duration_budget_seconds for c in outline.chapters],
-            duration=duration,
-            min_hold=min_hold,
-            max_nodes=max_nodes,
-            # A fixed window rejects some sets, so look further before keeping the best three.
-            max_proposals=8 if music_window is not None else 3,
-        )
+        chapter_indices = [p["chapter_index"] for p in parts]
+        weights = [c.duration_budget_seconds for c in outline.chapters]
+        if music_window is None:
+            search = prepare_assembly_proposals(
+                options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes
+            )
+        else:
+            # Shots are chosen together with the music events their cuts land on.
+            start = music_window.best_start
+            search = prepare_timed_assembly_proposals(
+                options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes,
+                points=music_cut_points(music_window, start, start + duration),
+            )
         if music_window is not None and search["proposals"]:
+            # Safety net: the final timing must accept every offered set.
             position = {sid: i for i, sid in enumerate(ids)}
-            chapter_indices = [p["chapter_index"] for p in parts]
 
             def fits(proposal):
                 try:

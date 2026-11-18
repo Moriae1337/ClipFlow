@@ -155,4 +155,5 @@ def test_fixed_window_offers_only_assignments_that_time_on_its_events(library, c
                          music_window=sparse)
     assert r["status"] == "timing_infeasible" and r["model_dispatches"] == 0
     saved = json.loads(output.read_text())
-    assert saved["proposals"] == [] and saved["untimed_proposals"] >= 1
+    # The timed search offers no untimeable set, so nothing is filtered afterwards.
+    assert saved["proposals"] == [] and "untimed_proposals" not in saved

@@ -332,6 +332,43 @@ class EditJobs:
             self._launch(job, "map_outline")
             return self._snapshot(job)
 
+    def start_episode_map(
+        self, block_map: str, *, catalog_path: Optional[str] = None, model: Optional[str] = None
+    ) -> dict:
+        """Start grouping a block map into story episodes: one request per page plus at most one repair each."""
+        import json
+
+        from clipflow.application.editing.episode_map import EPISODE_PAGE_BLOCKS
+
+        path = Path(block_map)
+        source = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if source.suffix.lower() != ".json" or not source.is_file():
+            raise ValueError("Block map must identify an existing JSON file")
+        blocks = json.loads(source.read_text(encoding="utf-8")).get("blocks")
+        if not isinstance(blocks, list) or not blocks:
+            raise ValueError("Block map must contain mapped blocks")
+        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
+        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
+            raise ValueError("Catalog path must identify an existing SQLite file")
+        # Each page may need one repair.
+        requests = 2 * math.ceil(len(blocks) / EPISODE_PAGE_BLOCKS)
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            connected = ConnectedModel(model=model, on_change=self._changed, max_requests=requests, max_pending=1)
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [], None, "", 0.0, connected,
+                catalog_path=catalog, max_model_requests=requests, block_map_path=source,
+            )
+            job.message = "Grouping blocks into episodes"
+            self._jobs[job_id] = job
+            self._launch(job, "episode_map")
+            return self._snapshot(job)
+
     def start_block_descriptions(
         self,
         video: str,
@@ -419,7 +456,7 @@ class EditJobs:
                     job.outputs["preview"] = str(destination)
                 elif job.operation == "block_map":
                     job.outputs["block_map"] = str(self.workspace.contained(Path(result)))
-                elif job.operation in ("block_selection", "block_descriptions", "map_outline"):
+                elif job.operation in ("block_selection", "block_descriptions", "map_outline", "episode_map"):
                     job.outputs[job.operation] = str(self.workspace.contained(Path(result)))
                 else:
                     destination = self.workspace.contained(job.directory / f"inspection-{uuid4().hex}")
@@ -510,6 +547,38 @@ class EditJobs:
             if job.result is None:
                 raise ValueError("A completed edit plan is required")
             self._launch(job, operation)
+            return self._snapshot(job)
+
+    def start_join(self, plans: list) -> dict:
+        """Join completed chapter plans into a new completed job; render it with render_edit."""
+        from clipflow.application.editing.join import join_edit_plans
+        from clipflow.contracts.plan import EditPlan
+        from clipflow.infrastructure.json_io import write_json_atomic
+
+        if not isinstance(plans, list) or not 2 <= len(plans) <= 16 or not all(isinstance(p, str) for p in plans):
+            raise ValueError("Pass 2-16 chapter plan paths")
+        paths = [
+            self.workspace.contained(Path(p) if Path(p).is_absolute() else self.workspace.root / p) for p in plans
+        ]
+        if any(p.suffix.lower() != ".json" or not p.is_file() for p in paths):
+            raise ValueError("Each plan must be an existing edit plan JSON file")
+        joined = join_edit_plans([EditPlan.model_validate_json(p.read_text(encoding="utf-8")) for p in paths])
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            destination = directory / "preview.edit_plan.json"
+            write_json_atomic(destination, joined.model_dump(mode="json"), ensure_ascii=False)
+            # No model is involved; the bridge only satisfies the job shape that status reads.
+            job = EditJob(
+                job_id, self.workspace, directory, [], Path(joined.music_path), "joined chapters",
+                joined.music_end - joined.music_start, ConnectedModel(model="none", max_requests=1),
+                state="completed", operation="join", operation_state="completed", percent=100,
+                message=f"Joined {len(paths)} chapter plans", result=joined,
+                outputs={"plan": str(destination), "chapter_plans": [str(p) for p in paths]},
+            )
+            self._jobs[job_id] = job
+            self._changed()
             return self._snapshot(job)
 
     def render(self, job_id: str) -> dict:

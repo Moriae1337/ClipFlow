@@ -144,6 +144,15 @@ def create_server(jobs):
         return jobs.start_map_outline(block_map, audio, brief, catalog_path=catalog_path, model=model)
 
     @server.tool(annotations=write, structured_output=False)
+    def start_episode_map(block_map: str, catalog_path: Optional[str] = None, model: Optional[str] = None) -> dict:
+        """Group a block_map.json into story episodes: runs of 1-12 neighbouring blocks.
+
+        Text only; one request per 60 blocks plus one repair each. Outputs episode_map.json
+        with each episode's title, summary, blocks, key events, named characters and usable footage.
+        """
+        return jobs.start_episode_map(block_map, catalog_path=catalog_path, model=model)
+
+    @server.tool(annotations=write, structured_output=False)
     def start_block_descriptions(
         video: str,
         block_selection: str,
@@ -261,6 +270,15 @@ def create_server(jobs):
     def cancel_edit(job_id: str) -> dict:
         """Cancel cooperatively; active native media work may finish before stopping."""
         return jobs.cancel(job_id)
+
+    @server.tool(annotations=write, structured_output=False)
+    def join_edits(plans: List[str]) -> dict:
+        """Join chapter preview.edit_plan.json files on one song into a new completed edit.
+
+        Chapters must meet without gaps (each chapter's music_end is the next one's music_start).
+        Then call render_edit, inspect_edit or import_edit_to_ae with the returned job_id.
+        """
+        return jobs.start_join(plans)
 
     @server.tool(annotations=write, structured_output=False)
     def render_edit(job_id: str) -> dict:
