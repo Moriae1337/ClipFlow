@@ -272,6 +272,15 @@ def create_server(jobs):
         return jobs.cancel(job_id)
 
     @server.tool(annotations=write, structured_output=False)
+    def join_edits(plans: List[str]) -> dict:
+        """Join chapter preview.edit_plan.json files on one song into a new completed edit.
+
+        Chapters must meet without gaps (each chapter's music_end is the next one's music_start).
+        Then call render_edit, inspect_edit or import_edit_to_ae with the returned job_id.
+        """
+        return jobs.start_join(plans)
+
+    @server.tool(annotations=write, structured_output=False)
     def render_edit(job_id: str) -> dict:
         """Start rendering a completed plan to preview.mp4; poll status for completion."""
         return jobs.render(job_id)

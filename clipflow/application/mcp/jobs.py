@@ -549,6 +549,38 @@ class EditJobs:
             self._launch(job, operation)
             return self._snapshot(job)
 
+    def start_join(self, plans: list) -> dict:
+        """Join completed chapter plans into a new completed job; render it with render_edit."""
+        from clipflow.application.editing.join import join_edit_plans
+        from clipflow.contracts.plan import EditPlan
+        from clipflow.infrastructure.json_io import write_json_atomic
+
+        if not isinstance(plans, list) or not 2 <= len(plans) <= 16 or not all(isinstance(p, str) for p in plans):
+            raise ValueError("Pass 2-16 chapter plan paths")
+        paths = [
+            self.workspace.contained(Path(p) if Path(p).is_absolute() else self.workspace.root / p) for p in plans
+        ]
+        if any(p.suffix.lower() != ".json" or not p.is_file() for p in paths):
+            raise ValueError("Each plan must be an existing edit plan JSON file")
+        joined = join_edit_plans([EditPlan.model_validate_json(p.read_text(encoding="utf-8")) for p in paths])
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            destination = directory / "preview.edit_plan.json"
+            write_json_atomic(destination, joined.model_dump(mode="json"), ensure_ascii=False)
+            # No model is involved; the bridge only satisfies the job shape that status reads.
+            job = EditJob(
+                job_id, self.workspace, directory, [], Path(joined.music_path), "joined chapters",
+                joined.music_end - joined.music_start, ConnectedModel(model="none", max_requests=1),
+                state="completed", operation="join", operation_state="completed", percent=100,
+                message=f"Joined {len(paths)} chapter plans", result=joined,
+                outputs={"plan": str(destination), "chapter_plans": [str(p) for p in paths]},
+            )
+            self._jobs[job_id] = job
+            self._changed()
+            return self._snapshot(job)
+
     def render(self, job_id: str) -> dict:
         """Start a preview render while preserving the completed plan."""
         return self._followup(job_id, "render")
