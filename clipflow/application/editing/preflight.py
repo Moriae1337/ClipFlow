@@ -13,10 +13,13 @@ from clipflow.planning import prepare_assembly_proposals, prepare_timed_assembly
 from clipflow.scenes import inspect_visual_sources
 
 
-def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_workers=1, points=None):
+def _capacity_preflight(
+    retrieval_path, catalog_path, output_path, *, scene_workers=1, points=None, offbeat_points=None
+):
     """Check optimistic distinct capacity before paying to verify candidate images.
 
     :param points: Music-clock cut points of a fixed window; when given, shots must also time on them.
+    :param offbeat_points: Frame-grid fallback points; tried only when ``points`` cannot time the outline.
     """
     report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
     ids = list(dict.fromkeys(h["shot_id"] for p in report["parts"] for h in p["candidates"]))
@@ -46,6 +49,11 @@ def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_work
         if points is None
         else prepare_timed_assembly_proposals(options, indices, weights, points=points, duration=duration)
     )
+    if offbeat_points is not None and search["status"] == "timing_infeasible":
+        fallback = prepare_timed_assembly_proposals(
+            options, indices, weights, points=offbeat_points, duration=duration
+        )
+        search["offbeat_feasible"] = fallback["status"] == "feasible"
     result = dict(
         source_id=report["source_id"],
         analysis_id=report["analysis_id"],

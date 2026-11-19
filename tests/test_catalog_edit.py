@@ -319,19 +319,40 @@ def test_fixed_music_window_places_the_edit_and_is_checked_before_requests(setup
     assert not provider.requests and not late['output_path'].with_suffix('.catalog-job').exists()
 
 
-def test_fixed_window_capacity_preflight_requires_shots_to_time_on_music_events(setup, monkeypatch):
+def test_fixed_window_preflight_revises_off_music_outline_then_allows_off_beat_cuts(setup, monkeypatch):
     from clipflow.application.editing import timing
 
     module, options, _ = setup
-    # No events inside 12-16.5 s: three shots cannot all start on cut points, though raw capacity fits.
+    # One event inside 12-16.5 s gives two on-beat slots for three shots, though raw capacity fits.
     music = MusicAnalysis(file_path=str(options['audio_path']), duration=30, bpm=120, best_start=10,
-        best_end=20, beats=[BeatPoint(time=10), BeatPoint(time=20)])
+        best_end=20, beats=[BeatPoint(time=10), BeatPoint(time=13), BeatPoint(time=20)])
     monkeypatch.setattr(timing, 'analyze_music_with_activity', lambda *a, **k: SimpleNamespace(music=music))
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4, music_start=12)
+    assert result['status'] == 'planned'
+    assert [r.response_schema.__name__ for r in provider.requests] == [
+        'SequenceOutline', 'SequenceOutline', 'SearchVerification', 'AssemblyDecision']
+    assert 'capacity' in provider.requests[1].storyboard['theme'].lower()
+    timing_report = json.loads(Path(result['timing']).read_text())
+    assert timing_report['timing']['offbeat_cuts']
+
+
+def test_last_outline_stops_at_preflight_when_off_beat_cuts_cannot_time_it(setup, monkeypatch):
+    module, options, _ = setup
+    real = module._capacity_preflight
+
+    def never_times(retrieved, database, output, **kw):
+        real(retrieved, database, output, **kw)
+        data = json.loads(Path(output).read_text(encoding='utf-8'))
+        data.update(status='timing_infeasible', proposals=[], offbeat_feasible=False)
+        Path(output).unlink()
+        Path(output).write_text(json.dumps(data), encoding='utf-8')
+
+    monkeypatch.setattr(module, '_capacity_preflight', never_times)
     provider = Provider()
     result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4, music_start=12)
     assert (result['status'], result['stage']) == ('timing_infeasible', 'preflight')
     assert [r.response_schema.__name__ for r in provider.requests] == ['SequenceOutline', 'SequenceOutline']
-    assert 'capacity' in provider.requests[1].storyboard['theme'].lower()
 
 
 def test_exhausted_capacity_search_revises_the_outline(setup, monkeypatch):
