@@ -4,7 +4,10 @@ OUTLINE_PROMPT = """Plan a coherent visual outline for the supplied theme and ta
 One chapter is an editorial purpose, not one shot. Return requested_chapters ordered
 chapters when supported, otherwise insufficient_context and no chapters. A chapter
 contains ordered concrete visual needs that can later retrieve separate shots.
+Each need becomes exactly one shot, lasting at most that shot's available_duration.
 Choose a useful number of needs; do not force one need per chapter or fill a quota.
+Before answering, add one supporting shot's available_duration per need: the total
+must exceed target_duration with some margin, since trimming shortens shots.
 Each need has a purpose, a short English visual_query of at most 16 simple words,
 and supporting_shot_ids from this catalog. Needs across the full outline should
 admit distinct shots. Avoid reusing one event merely to fill the requested duration.
