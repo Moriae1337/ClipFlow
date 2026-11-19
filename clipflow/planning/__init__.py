@@ -7,6 +7,7 @@ _EXPORTS = {
     "prepare_timed_assembly_proposals": "clipflow.planning.chapter_assembly",
     "time_ordered_sequence": "clipflow.planning.sequence_timing",
     "music_cut_points": "clipflow.planning.sequence_timing",
+    "offbeat_cut_options": "clipflow.planning.sequence_timing",
     "plan_music_pacing": "clipflow.planning.music_pacing",
 }
 __all__ = list(_EXPORTS)

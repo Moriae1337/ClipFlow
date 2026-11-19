@@ -142,18 +142,11 @@ def test_fixed_window_offers_only_assignments_that_time_on_its_events(library, c
     r = assemble_outline(candidates, library[1], output_path=library[2], music_window=dense)
     assert r["status"] == "assembly_prepared" and r["proposals"] >= 1
 
-    class Forbidden:
-        name, model = "fake", "no-untimed-selection"
-
-        def generate(self, request):
-            raise AssertionError("An assignment that cannot be timed must not reach the model")
-
-    # Only the window edges are music events, so three shots have nowhere to cut.
+    # Only the window edges are music events: no set times on events alone,
+    # so the paid off-beat fallback offers sets that the final timing accepts.
     sparse = window(10, 14.5, [10, 14.5])
     output = library[2].with_name("sparse.json")
-    r = assemble_outline(candidates, library[1], output_path=output, provider=Forbidden(), max_model_dispatches=1,
-                         music_window=sparse)
-    assert r["status"] == "timing_infeasible" and r["model_dispatches"] == 0
+    r = assemble_outline(candidates, library[1], output_path=output, music_window=sparse)
+    assert r["status"] == "assembly_prepared" and r["proposals"] >= 1
     saved = json.loads(output.read_text())
-    # The timed search offers no untimeable set, so nothing is filtered afterwards.
-    assert saved["proposals"] == [] and "untimed_proposals" not in saved
+    assert saved["offbeat_fallback"] is True and saved["untimed_proposals"] == 0

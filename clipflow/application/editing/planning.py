@@ -22,6 +22,7 @@ from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import (
     music_cut_points,
+    offbeat_cut_options,
     prepare_assembly_proposals,
     prepare_timed_assembly_proposals,
     time_ordered_sequence,
@@ -321,9 +322,26 @@ def assemble_outline(
                 options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes,
                 points=music_cut_points(music_window, start, start + duration),
             )
+            if search["status"] == "timing_infeasible":
+                # No set lands on music events alone; allow paid off-beat cuts so events still win.
+                offbeat = offbeat_cut_options(music_window, start, start + duration, fps)
+                search = dict(
+                    prepare_timed_assembly_proposals(
+                        options, chapter_indices, weights, duration=duration, min_hold=min_hold,
+                        max_nodes=max_nodes,
+                        points=music_cut_points(music_window, start, start + duration, offbeat["preferred_cuts"]),
+                    ),
+                    offbeat_fallback=True,
+                )
         if music_window is not None and search["proposals"]:
             # Safety net: the final timing must accept every offered set.
             position = {sid: i for i, sid in enumerate(ids)}
+            start = music_window.best_start
+            same_rule = (
+                offbeat_cut_options(music_window, start, start + duration, fps)
+                if search.get("offbeat_fallback")
+                else {}
+            )
 
             def fits(proposal):
                 try:
@@ -336,6 +354,7 @@ def assemble_outline(
                         fixed_start=music_window.best_start,
                         chapter_indices=chapter_indices,
                         chapter_durations=proposal["chapter_durations"],
+                        **same_rule,
                     )
                     return True
                 except ValueError:
