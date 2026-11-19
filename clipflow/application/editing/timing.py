@@ -14,7 +14,7 @@ from clipflow.contracts.media import CandidateSegment
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.plan import EditPlan, TimelineClip
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning import plan_music_pacing, time_ordered_sequence
+from clipflow.planning import music_cut_points, offbeat_cut_options, plan_music_pacing, time_ordered_sequence
 from clipflow.rendering import render_preview
 from clipflow.scenes import inspect_visual_sources
 
@@ -229,6 +229,11 @@ def time_sequence(
         pacing_spans = grid.pacing_spans
         pacing_audit["proposed_grid"] = [p.model_dump() for p in grid.points]
         pacing_audit["spans"] = [asdict(s) for s in pacing_spans]
+    offbeat = {}
+    if report.get("offbeat_fallback") is True:
+        if music_window is None:
+            raise ValueError("Off-beat cuts need the fixed music window they were planned for")
+        offbeat = offbeat_cut_options(music, fixed_start, fixed_start + duration)
     timing = time_ordered_sequence(
         music,
         [safe[str(i)] for i in range(len(candidates))],
@@ -236,7 +241,12 @@ def time_sequence(
         pacing_spans=pacing_spans,
         fixed_start=fixed_start,
         **chapter_options,
+        **offbeat,
     )
+    if offbeat:
+        # Cuts the audience may see off the music; review these first.
+        events = set(music_cut_points(music, fixed_start, fixed_start + duration))
+        timing["offbeat_cuts"] = [t for t in timing["boundaries"][1:-1] if t not in events]
     plan = EditPlan(
         music_path=str(audio),
         music_start=timing["boundaries"][0],

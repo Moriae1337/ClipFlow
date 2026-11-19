@@ -19,6 +19,7 @@ from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.contracts.plan import EditPlan
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning import music_cut_points, offbeat_cut_options
 from clipflow.rendering import render_preview
 
 
@@ -191,6 +192,17 @@ def catalog_edit(
         if output.exists() and str(output) not in state["published"]:
             raise ValueError("Refusing to overwrite an unrecorded render")
         feedback = ""
+        points = offbeat_points = None
+        if music_window is not None:
+            start = music_window.best_start
+            points = music_cut_points(music_window, start, start + duration)
+            # Same fallback rule as assembly, so the preflight never stops what assembly could time.
+            offbeat_points = music_cut_points(
+                music_window,
+                start,
+                start + duration,
+                offbeat_cut_options(music_window, start, start + duration)["preferred_cuts"],
+            )
         try:
             if prepared_report is not None:
                 revision = 0
@@ -209,11 +221,11 @@ def catalog_edit(
                 _, preflight = step(
                     "capacity-0",
                     lambda p, retrieved=retrieved: _capacity_preflight(
-                        retrieved, database, p, scene_workers=scene_workers
+                        retrieved, database, p, scene_workers=scene_workers, points=points, offbeat_points=offbeat_points
                     ),
                     dict(retrieval_sha256=_digest(retrieved)),
                 )
-                if preflight["status"] != "feasible":
+                if preflight["status"] != "feasible" and not preflight.get("offbeat_feasible"):
                     return result(preflight["status"], stage="preflight", outline=str(outline))
             else:
                 for revision in range(max_outline_repairs + 1):
@@ -243,13 +255,16 @@ def catalog_edit(
                     _, preflight = step(
                         f"capacity-{revision}",
                         lambda p, retrieved=retrieved: _capacity_preflight(
-                            retrieved, database, p, scene_workers=scene_workers
+                            retrieved, database, p, scene_workers=scene_workers, points=points, offbeat_points=offbeat_points
                         ),
                         dict(retrieval_sha256=_digest(retrieved)),
                     )
                     if preflight["status"] == "feasible":
                         break
-                    if preflight["status"] == "search_budget_exhausted" or revision == max_outline_repairs:
+                    # An exhausted search found no assignment either; a revised outline can still help.
+                    if revision == max_outline_repairs:
+                        if preflight.get("offbeat_feasible"):
+                            break  # The last outline still times with paid off-beat cuts; assembly applies the same rule.
                         return result(preflight["status"], stage="preflight", outline=str(outline))
                     feedback = (
                         "\nLocal capacity feedback: the previous outline cannot cover "

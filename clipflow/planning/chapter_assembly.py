@@ -235,8 +235,17 @@ def prepare_timed_assembly_proposals(
                 return
 
     search(0, [0])
+    if proposals:
+        status = "feasible"
+    elif exhausted:
+        status = "search_budget_exhausted"
+    elif longest_rest[0] + 1e-8 < duration:
+        # Even the longest shot for every need cannot fill the window: footage, not music.
+        status = "insufficient_capacity"
+    else:
+        status = "timing_infeasible"
     return dict(
-        status="feasible" if proposals else "search_budget_exhausted" if exhausted else "timing_infeasible",
+        status=status,
         proposals=proposals,
         visited_nodes=visited,
         search_budget_exhausted=exhausted,

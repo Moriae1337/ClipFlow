@@ -14,6 +14,22 @@ def music_cut_points(music, start, end, extra=()):
     return [start, *sorted({t for t in times | set(extra) if start < t < end}), end]
 
 
+# Cost of one cut between measured music events: above typical hold deviations, so events win.
+OFFBEAT_CUT_PENALTY = 1.0
+
+
+def offbeat_cut_options(music, start, end, fps=30):
+    """Allow cuts on every frame of ``[start, end]``, each between two events paying a penalty.
+
+    :returns: ``preferred_cuts`` and ``avoid_spans`` keyword arguments for ``time_ordered_sequence``.
+    """
+    events = music_cut_points(music, start, end)
+    return dict(
+        preferred_cuts={round(start + k / fps, 6): 0.0 for k in range(1, round((end - start) * fps))},
+        avoid_spans=[(a, b, OFFBEAT_CUT_PENALTY) for a, b in zip(events, events[1:])],
+    )
+
+
 def time_ordered_sequence(
     music,
     safe_spans,

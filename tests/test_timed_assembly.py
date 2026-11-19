@@ -6,6 +6,7 @@ import pytest
 
 from clipflow.planning import (
     music_cut_points,
+    offbeat_cut_options,
     prepare_assembly_proposals,
     prepare_timed_assembly_proposals,
     time_ordered_sequence,
@@ -60,3 +61,30 @@ def test_node_budget_and_invalid_points_are_explicit():
     assert result["status"] == "search_budget_exhausted" and result["search_budget_exhausted"]
     with pytest.raises(ValueError, match="span exactly"):
         prepare_timed_assembly_proposals(options, [0, 0, 0], [3.0], points=[0.0, 2.0], duration=3.0)
+
+
+def test_short_footage_reports_capacity_not_timing():
+    short = [[option("a", 1.0)], [option("b", 1.0)]]
+    result = prepare_timed_assembly_proposals(short, [0, 0], [3.0], points=POINTS, duration=3.0)
+    assert result["status"] == "insufficient_capacity"
+
+
+def test_offbeat_fallback_times_a_set_that_events_alone_cannot():
+    # 0.9 s + 2.2 s: no event 0.8-0.9 s after the start, so only an off-beat cut works.
+    options = [[option("x", 0.9)], [option("y", 2.2)]]
+    strict = prepare_timed_assembly_proposals(options, [0, 0], [3.0], points=POINTS, duration=3.0)
+    assert strict["status"] == "timing_infeasible"
+    soft = offbeat_cut_options(music(EVENTS), 0.0, 3.0)
+    points = music_cut_points(music(EVENTS), 0.0, 3.0, soft["preferred_cuts"])
+    found = prepare_timed_assembly_proposals(options, [0, 0], [3.0], points=points, duration=3.0)
+    assert [p["shot_ids"] for p in found["proposals"]] == [["x", "y"]]
+    spans = [[(0, 0.9 + 1 / 30)], [(10, 12.2 + 1 / 30)]]
+    timing = time_ordered_sequence(music(EVENTS), spans, duration=3.0, fixed_start=0.0, **soft)
+    assert 0.8 <= timing["boundaries"][1] <= 0.9
+
+
+def test_offbeat_penalty_keeps_cuts_on_events_when_they_fit():
+    spans = [[(0, 1.05 + 1 / 30)], [(10, 12.5 + 1 / 30)]]
+    soft = offbeat_cut_options(music(EVENTS), 0.0, 3.0)
+    timing = time_ordered_sequence(music(EVENTS), spans, duration=3.0, fixed_start=0.0, **soft)
+    assert timing["boundaries"] == [0.0, 1.0, 3.0]
