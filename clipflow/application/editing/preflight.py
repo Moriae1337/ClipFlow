@@ -9,12 +9,15 @@ from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning import prepare_assembly_proposals
+from clipflow.planning import prepare_assembly_proposals, prepare_timed_assembly_proposals
 from clipflow.scenes import inspect_visual_sources
 
 
-def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_workers=1):
-    """Check optimistic distinct capacity before paying to verify candidate images."""
+def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_workers=1, points=None):
+    """Check optimistic distinct capacity before paying to verify candidate images.
+
+    :param points: Music-clock cut points of a fixed window; when given, shots must also time on them.
+    """
     report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
     ids = list(dict.fromkeys(h["shot_id"] for p in report["parts"] for h in p["candidates"]))
     with SourceCatalog(catalog_path) as catalog:
@@ -31,14 +34,17 @@ def _capacity_preflight(retrieval_path, catalog_path, output_path, *, scene_work
         else {}
     )
     capacities = {sid: max((b - a - 1 / 30 for a, b in safe[str(i)]), default=0) for i, sid in enumerate(ids)}
-    search = prepare_assembly_proposals(
-        [
-            [dict(shot_id=h["shot_id"], capacity=capacities[h["shot_id"]]) for h in p["candidates"]]
-            for p in report["parts"]
-        ],
-        [p["chapter_index"] for p in report["parts"]],
-        [c["duration_budget_seconds"] for c in report["chapters"]],
-        duration=report["target_duration"],
+    options = [
+        [dict(shot_id=h["shot_id"], capacity=capacities[h["shot_id"]]) for h in p["candidates"]]
+        for p in report["parts"]
+    ]
+    indices = [p["chapter_index"] for p in report["parts"]]
+    weights = [c["duration_budget_seconds"] for c in report["chapters"]]
+    duration = report["target_duration"]
+    search = (
+        prepare_assembly_proposals(options, indices, weights, duration=duration)
+        if points is None
+        else prepare_timed_assembly_proposals(options, indices, weights, points=points, duration=duration)
     )
     result = dict(
         source_id=report["source_id"],

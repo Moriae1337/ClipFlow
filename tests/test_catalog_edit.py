@@ -317,3 +317,39 @@ def test_fixed_music_window_places_the_edit_and_is_checked_before_requests(setup
     with pytest.raises(ValueError, match='within'):
         module.catalog_edit(**late, provider=provider, max_model_dispatches=3, music_start=28)
     assert not provider.requests and not late['output_path'].with_suffix('.catalog-job').exists()
+
+
+def test_fixed_window_capacity_preflight_requires_shots_to_time_on_music_events(setup, monkeypatch):
+    from clipflow.application.editing import timing
+
+    module, options, _ = setup
+    # No events inside 12-16.5 s: three shots cannot all start on cut points, though raw capacity fits.
+    music = MusicAnalysis(file_path=str(options['audio_path']), duration=30, bpm=120, best_start=10,
+        best_end=20, beats=[BeatPoint(time=10), BeatPoint(time=20)])
+    monkeypatch.setattr(timing, 'analyze_music_with_activity', lambda *a, **k: SimpleNamespace(music=music))
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4, music_start=12)
+    assert (result['status'], result['stage']) == ('timing_infeasible', 'preflight')
+    assert [r.response_schema.__name__ for r in provider.requests] == ['SequenceOutline', 'SequenceOutline']
+    assert 'capacity' in provider.requests[1].storyboard['theme'].lower()
+
+
+def test_exhausted_capacity_search_revises_the_outline(setup, monkeypatch):
+    module, options, _ = setup
+    real = module._capacity_preflight
+    calls = []
+
+    def first_exhausted(retrieved, database, output, **kw):
+        real(retrieved, database, output, **kw)
+        calls.append(output)
+        if len(calls) == 1:
+            data = json.loads(Path(output).read_text(encoding='utf-8'))
+            data.update(status='search_budget_exhausted', proposals=[])
+            Path(output).unlink()
+            Path(output).write_text(json.dumps(data), encoding='utf-8')
+
+    monkeypatch.setattr(module, '_capacity_preflight', first_exhausted)
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4)
+    assert result['status'] == 'planned' and len(calls) == 2
+    assert [r.response_schema.__name__ for r in provider.requests][:2] == ['SequenceOutline', 'SequenceOutline']

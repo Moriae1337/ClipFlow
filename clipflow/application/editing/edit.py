@@ -19,6 +19,7 @@ from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.contracts.plan import EditPlan
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning import music_cut_points
 from clipflow.rendering import render_preview
 
 
@@ -191,6 +192,11 @@ def catalog_edit(
         if output.exists() and str(output) not in state["published"]:
             raise ValueError("Refusing to overwrite an unrecorded render")
         feedback = ""
+        points = (
+            music_cut_points(music_window, music_window.best_start, music_window.best_start + duration)
+            if music_window is not None
+            else None
+        )
         try:
             if prepared_report is not None:
                 revision = 0
@@ -209,7 +215,7 @@ def catalog_edit(
                 _, preflight = step(
                     "capacity-0",
                     lambda p, retrieved=retrieved: _capacity_preflight(
-                        retrieved, database, p, scene_workers=scene_workers
+                        retrieved, database, p, scene_workers=scene_workers, points=points
                     ),
                     dict(retrieval_sha256=_digest(retrieved)),
                 )
@@ -243,13 +249,14 @@ def catalog_edit(
                     _, preflight = step(
                         f"capacity-{revision}",
                         lambda p, retrieved=retrieved: _capacity_preflight(
-                            retrieved, database, p, scene_workers=scene_workers
+                            retrieved, database, p, scene_workers=scene_workers, points=points
                         ),
                         dict(retrieval_sha256=_digest(retrieved)),
                     )
                     if preflight["status"] == "feasible":
                         break
-                    if preflight["status"] == "search_budget_exhausted" or revision == max_outline_repairs:
+                    # An exhausted search found no assignment either; a revised outline can still help.
+                    if revision == max_outline_repairs:
                         return result(preflight["status"], stage="preflight", outline=str(outline))
                     feedback = (
                         "\nLocal capacity feedback: the previous outline cannot cover "
