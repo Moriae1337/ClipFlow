@@ -57,7 +57,7 @@ def handle_generate(args) -> int:
             )
         if result.get("job"):
             trace.write_safely(Path(result["job"]) / "trace.json")
-        success = result["status"] in ("planned", "rendered")
+        success = result["status"] in ("planned", "rendered", "draft_needs_review")
         reporter(100 if success else 0, result["status"], "success" if success else "error")
         print(json.dumps(result))
         return 0 if success else 1

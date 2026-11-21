@@ -93,7 +93,8 @@ def test_catalog_inspections_receive_scene_workers(setup, monkeypatch, workers):
         **options, provider=Provider(), max_model_dispatches=3, scene_workers=workers
     )
     assert result["status"] == "planned"
-    assert calls == [workers, workers]
+    # Preflight, verification-time inspection, then the confirmed-only capacity check.
+    assert calls == [workers, workers, workers]
 
 
 def test_budget_is_durable_and_resumes_from_completed_outline(setup):
@@ -267,6 +268,16 @@ def test_cli_routes_existing_catalog_and_explicit_budget(monkeypatch,tmp_path,ca
     assert json.loads(capsys.readouterr().out)['status']=='planned'
 
 
+
+@pytest.mark.parametrize('status,code', [('draft_needs_review', 0), ('verified_capacity_short', 1)])
+def test_cli_treats_a_review_draft_as_a_delivered_plan(monkeypatch, tmp_path, capsys, status, code):
+    from clipflow.interfaces import cli
+    monkeypatch.setattr(command_providers, 'create_director_provider', lambda *a, **k: Provider())
+    monkeypatch.setattr(generation_commands, 'generate_edit', lambda **k: dict(status=status, review=[]))
+    assert cli.main(['generate', '--video', 'video.mp4', '--audio', 'song.mp3',
+        '--output', str(tmp_path / 'edit.mp4'), '--theme', 'Portrait', '--duration', '40']) == code
+    assert json.loads(capsys.readouterr().out)['status'] == status
+
 class ScopedProvider(Provider):
     def generate(self, request):
         if request.response_schema.__name__ == 'AssemblyDecision':
@@ -337,6 +348,18 @@ def test_fixed_window_preflight_revises_off_music_outline_then_allows_off_beat_c
     assert timing_report['timing']['offbeat_cuts']
 
 
+
+def test_capacity_feedback_names_a_long_eventless_intro(setup, monkeypatch):
+    from clipflow.application.editing import timing
+
+    module, options, _ = setup
+    music = MusicAnalysis(file_path=str(options['audio_path']), duration=30, bpm=120, best_start=10,
+        best_end=20, beats=[BeatPoint(time=10), BeatPoint(time=14), BeatPoint(time=20)])
+    monkeypatch.setattr(timing, 'analyze_music_with_activity', lambda *a, **k: SimpleNamespace(music=music))
+    provider = Provider()
+    module.catalog_edit(**options, provider=provider, max_model_dispatches=4, music_start=12)
+    assert 'no beat or onset for the first 2.00 s' in provider.requests[1].storyboard['theme']
+
 def test_last_outline_stops_at_preflight_when_off_beat_cuts_cannot_time_it(setup, monkeypatch):
     module, options, _ = setup
     real = module._capacity_preflight
@@ -372,5 +395,100 @@ def test_exhausted_capacity_search_revises_the_outline(setup, monkeypatch):
     monkeypatch.setattr(module, '_capacity_preflight', first_exhausted)
     provider = Provider()
     result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4)
-    assert result['status'] == 'planned' and len(calls) == 2
+    # Two outline preflights plus the confirmed-only check after verification.
+    assert result['status'] == 'planned' and len(calls) == 3
     assert [r.response_schema.__name__ for r in provider.requests][:2] == ['SequenceOutline', 'SequenceOutline']
+
+
+def _short_confirmed_capacity(module, monkeypatch, failing_outputs):
+    real = module._capacity_preflight
+
+    def short(retrieved, database, output, **kw):
+        real(retrieved, database, output, **kw)
+        if kw.get('confirmed_only') and Path(output).stem in failing_outputs:
+            data = json.loads(Path(output).read_text(encoding='utf-8'))
+            data.update(status='insufficient_capacity', proposals=[])
+            Path(output).unlink()
+            Path(output).write_text(json.dumps(data), encoding='utf-8')
+
+    monkeypatch.setattr(module, '_capacity_preflight', short)
+
+
+def test_short_verified_capacity_repairs_the_outline_with_feedback(setup, monkeypatch):
+    module, options, _ = setup
+    _short_confirmed_capacity(module, monkeypatch, {'verified-capacity-0'})
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=8)
+    assert result['status'] == 'planned'
+    kinds = [r.response_schema.__name__ for r in provider.requests]
+    # The fake repair repeats the same needs, so the identical verification request is a cache hit.
+    assert kinds == ['SequenceOutline', 'SearchVerification', 'SequenceOutline', 'AssemblyDecision']
+    assert 'Verified capacity feedback' in provider.requests[2].storyboard['theme']
+
+
+def test_short_verified_capacity_without_repairs_left_publishes_a_full_draft(setup, monkeypatch):
+    module, options, _ = setup
+    _short_confirmed_capacity(module, monkeypatch, {'verified-capacity-0'})
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=8, max_outline_repairs=0)
+    assert result['status'] == 'draft_needs_review' and result['review'] == []
+    assert Path(result['plan']).is_file() and result['duration'] == 4.5
+    assert (Path(result['job']) / 'draft-assembly.json').is_file()
+
+
+def test_draft_that_still_cannot_cover_the_song_stops_without_a_plan(setup, monkeypatch):
+    module, options, _ = setup
+    _short_confirmed_capacity(module, monkeypatch, {'verified-capacity-0'})
+    from clipflow.application.editing import planning
+    monkeypatch.setattr(planning, 'inspect_visual_sources', lambda ids, shots, **k:
+        {str(i): [(s.source_start, s.source_start + .3)] for i, s in enumerate(shots)})
+    result = module.catalog_edit(**options, provider=Provider(), max_model_dispatches=8, max_outline_repairs=0)
+    assert (result['status'], result['stage']) == ('verified_capacity_short', 'assembly')
+    assert 'plan' not in result and (Path(result['job']) / 'draft-assembly.json').is_file()
+
+
+
+class RejectFirstNeed(Provider):
+    def generate(self, request):
+        if request.response_schema.__name__ == 'SearchVerification':
+            self.requests.append(request)
+            return json.dumps(dict(decisions=[
+                dict(p, verdict='rejected' if p['query_index'] == 0 else 'confirmed', reason='Checked')
+                for p in request.storyboard['pairs']]))
+        return super().generate(request)
+
+
+def test_need_without_confirmed_shots_becomes_a_flagged_draft_not_an_error(setup):
+    module, options, _ = setup
+    result = module.catalog_edit(**options, provider=RejectFirstNeed(), max_model_dispatches=8,
+                                 max_outline_repairs=0)
+    assert result['status'] == 'draft_needs_review'
+    assert [(x['part_index'], x['verdict']) for x in result['review']] == [(0, 'rejected')]
+
+
+def test_need_without_confirmed_shots_first_asks_for_a_repaired_outline(setup):
+    module, options, _ = setup
+    provider = RejectFirstNeed()
+    module.catalog_edit(**options, provider=provider, max_model_dispatches=8)
+    outlines = [r for r in provider.requests if r.response_schema.__name__ == 'SequenceOutline']
+    assert len(outlines) == 2 and 'Verified capacity feedback' in outlines[1].storyboard['theme']
+
+
+def test_verified_repair_feedback_names_missing_seconds_thin_needs_rejected_shots_and_first_event(tmp_path):
+    from clipflow.application.editing.preflight import verified_repair_feedback
+
+    def shot(sid, start, end, verdict, reason=''):
+        return dict(shot_id=sid, source_start=start, source_end=end, verdict=verdict, reason=reason)
+
+    verified = tmp_path / 'verified.json'
+    verified.write_text(json.dumps(dict(target_duration=5.0, parts=[
+        dict(purpose='Show Mira towering over the assassin', candidates=[
+            shot('a', 0, 1.0, 'confirmed'), shot('long', 10, 13.29, 'rejected', 'No tall man in frame.')]),
+        dict(purpose='Show the assassin striking', candidates=[
+            shot('b', 20, 21.42, 'confirmed'), shot('a', 0, 1.0, 'rejected', 'Already used elsewhere.')]),
+    ])), encoding='utf-8')
+    text = verified_repair_feedback(verified, dict(capacities=dict(a=1.0, b=1.42)), points=[0.0, 2.3, 2.8])
+    assert 'confirmed 2.42 of 5.00 seconds; 2.58 seconds are missing' in text
+    assert 'Show Mira towering over the assassin (1.00)' in text
+    assert '3.29 s shot: No tall man in frame.' in text and 'Already used' not in text
+    assert 'first 2.30 s' in text

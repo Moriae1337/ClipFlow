@@ -69,9 +69,15 @@ def can_fill_distinct_parts(parts):
 
 
 def confirmed_assembly_candidates(
-    retrieved: dict[str, Any], parts: list[dict[str, Any]], known_ids: set[str]
+    retrieved: dict[str, Any],
+    parts: list[dict[str, Any]],
+    known_ids: set[str],
+    verdicts: tuple[str, ...] = ("confirmed",),
 ) -> tuple[dict[str, Any], list[list[str]], list[str]]:
-    """Validate confirmed IDs in canonical need order without mutating the report."""
+    """Validate eligible IDs in canonical need order without mutating the report.
+
+    :param verdicts: Image-check verdicts allowed into assembly; a draft widens this past ``confirmed``.
+    """
     if len(parts) != len(retrieved["parts"]):
         raise ValueError("Candidate report changed the outline need count")
     pool = {h["shot_id"]: h for h in retrieved["retrieval_pool"]}
@@ -79,8 +85,14 @@ def confirmed_assembly_candidates(
     for part, stored in zip(parts, retrieved["parts"]):
         if any(stored.get(k) != v for k, v in part.items()):
             raise ValueError("Candidate positions differ from the original chapter outline")
-        eligible = [d["shot_id"] for d in stored["candidates"] if d["verdict"] == "confirmed"]
-        if set(eligible) != set(stored["verified_shot_ids"]) or any(
+        confirmed_ids = [d["shot_id"] for d in stored["candidates"] if d["verdict"] == "confirmed"]
+        # A draft may use pooled candidates of wider verdicts; unpooled ones have no evidence image.
+        eligible = confirmed_ids + [
+            d["shot_id"]
+            for d in stored["candidates"]
+            if d["verdict"] != "confirmed" and d["verdict"] in verdicts and d["shot_id"] in pool
+        ]
+        if set(confirmed_ids) != set(stored["verified_shot_ids"]) or any(
             sid not in pool or sid not in known_ids for sid in eligible
         ):
             raise ValueError("Only explicitly confirmed candidate IDs may enter assembly")

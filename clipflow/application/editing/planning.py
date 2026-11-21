@@ -205,10 +205,13 @@ def assemble_outline(
     max_nodes=20000,
     scene_workers=1,
     music_window=None,
+    verdicts=("confirmed",),
 ):
     """Prepare complete safe assignments; default operation makes no provider requests.
 
     :param music_window: Fixed-window analysis; only assignments that time on its music events are offered.
+    :param verdicts: Image-check verdicts allowed into assembly; wider sets build a draft whose
+        non-confirmed shots are listed in ``review``.
     """
     if (
         type(max_model_dispatches) is not int
@@ -266,7 +269,7 @@ def assemble_outline(
             duration,
             len(retrieved["chapters"]),
         )
-        pool, confirmed, ids = confirmed_assembly_candidates(retrieved, parts, set(by_id))
+        pool, confirmed, ids = confirmed_assembly_candidates(retrieved, parts, set(by_id), verdicts)
         candidates = []
         metadata = {}
         for sid in ids:
@@ -306,67 +309,99 @@ def assemble_outline(
         capacity = {
             sid: max((b - a - 1 / fps for a, b in safe[str(i)]), default=0) for i, sid in enumerate(ids)
         }
-        options = [
-            [dict(shot_id=sid, capacity=max(0, capacity[sid])) for sid in group] for group in confirmed
-        ]
         chapter_indices = [p["chapter_index"] for p in parts]
         weights = [c.duration_budget_seconds for c in outline.chapters]
-        if music_window is None:
-            search = prepare_assembly_proposals(
-                options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes
-            )
-        else:
-            # Shots are chosen together with the music events their cuts land on.
-            start = music_window.best_start
-            search = prepare_timed_assembly_proposals(
-                options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes,
-                points=music_cut_points(music_window, start, start + duration),
-            )
-            if search["status"] == "timing_infeasible":
-                # No set lands on music events alone; allow paid off-beat cuts so events still win.
-                offbeat = offbeat_cut_options(music_window, start, start + duration, fps)
-                search = dict(
-                    prepare_timed_assembly_proposals(
-                        options, chapter_indices, weights, duration=duration, min_hold=min_hold,
-                        max_nodes=max_nodes,
-                        points=music_cut_points(music_window, start, start + duration, offbeat["preferred_cuts"]),
-                    ),
-                    offbeat_fallback=True,
+
+        # Assignment search for one set of per-need options, with the same off-beat and timing rules.
+        def search_options(options):
+            if music_window is None:
+                search = prepare_assembly_proposals(
+                    options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes
                 )
-        if music_window is not None and search["proposals"]:
-            # Safety net: the final timing must accept every offered set.
-            position = {sid: i for i, sid in enumerate(ids)}
-            start = music_window.best_start
-            same_rule = (
-                offbeat_cut_options(music_window, start, start + duration, fps)
-                if search.get("offbeat_fallback")
-                else {}
-            )
-
-            def fits(proposal):
-                try:
-                    time_ordered_sequence(
-                        music_window,
-                        [safe[str(position[sid])] for sid in proposal["shot_ids"]],
-                        duration=duration,
-                        min_hold=min_hold,
-                        fps=fps,
-                        fixed_start=music_window.best_start,
-                        chapter_indices=chapter_indices,
-                        chapter_durations=proposal["chapter_durations"],
-                        **same_rule,
+            else:
+                # Shots are chosen together with the music events their cuts land on.
+                start = music_window.best_start
+                search = prepare_timed_assembly_proposals(
+                    options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes,
+                    points=music_cut_points(music_window, start, start + duration),
+                )
+                if search["status"] == "timing_infeasible":
+                    # No set lands on music events alone; allow paid off-beat cuts so events still win.
+                    offbeat = offbeat_cut_options(music_window, start, start + duration, fps)
+                    search = dict(
+                        prepare_timed_assembly_proposals(
+                            options, chapter_indices, weights, duration=duration, min_hold=min_hold,
+                            max_nodes=max_nodes,
+                            points=music_cut_points(music_window, start, start + duration, offbeat["preferred_cuts"]),
+                        ),
+                        offbeat_fallback=True,
                     )
-                    return True
-                except ValueError:
-                    return False
+            if music_window is not None and search["proposals"]:
+                # Safety net: the final timing must accept every offered set.
+                position = {sid: i for i, sid in enumerate(ids)}
+                start = music_window.best_start
+                same_rule = (
+                    offbeat_cut_options(music_window, start, start + duration, fps)
+                    if search.get("offbeat_fallback")
+                    else {}
+                )
 
-            timed = [p for p in search["proposals"] if fits(p)]
-            search = dict(
-                search,
-                proposals=timed[:3],
-                untimed_proposals=len(search["proposals"]) - len(timed),
-                status=search["status"] if timed else "timing_infeasible",
-            )
+                def fits(proposal):
+                    try:
+                        time_ordered_sequence(
+                            music_window,
+                            [safe[str(position[sid])] for sid in proposal["shot_ids"]],
+                            duration=duration,
+                            min_hold=min_hold,
+                            fps=fps,
+                            fixed_start=music_window.best_start,
+                            chapter_indices=chapter_indices,
+                            chapter_durations=proposal["chapter_durations"],
+                            **same_rule,
+                        )
+                        return True
+                    except ValueError:
+                        return False
+
+                timed = [p for p in search["proposals"] if fits(p)]
+                search = dict(
+                    search,
+                    proposals=timed[:3],
+                    untimed_proposals=len(search["proposals"]) - len(timed),
+                    status=search["status"] if timed else "timing_infeasible",
+                )
+            return search
+
+        verdict_of = {(i, c["shot_id"]): c["verdict"] for i, p in enumerate(retrieved["parts"]) for c in p["candidates"]}
+        trusted = [[sid for sid in group if verdict_of[i, sid] == "confirmed"] for i, group in enumerate(confirmed)]
+        # First pass: a widened need does not take a shot confirmed for another need, which would
+        # widen that need too. Second pass allows it when the first cannot time the chapter.
+        taken = {sid for group in trusted for sid in group}
+        wide = [[sid for sid in group if sid in trusted[i] or sid not in taken] for i, group in enumerate(confirmed)]
+
+        def options_for(widened):
+            return [
+                [dict(shot_id=sid, capacity=max(0, capacity[sid])) for sid in (wide[i] if i in widened else trusted[i])]
+                for i in range(len(confirmed))
+            ]
+
+        widened: set = set()
+        search = search_options(options_for(widened))
+        if tuple(verdicts) != ("confirmed",) and not search["proposals"]:
+            # Widen one need at a time, largest capacity gain first, so few shots need human review.
+            def gain(i):
+                best = max((capacity[s] for s in wide[i]), default=0)
+                return best - max((capacity[s] for s in trusted[i]), default=0)
+
+            for wide in (wide, confirmed):
+                widened = set()
+                for i in sorted((i for i in range(len(parts)) if gain(i) > 0), key=gain, reverse=True):
+                    widened.add(i)
+                    search = search_options(options_for(widened))
+                    if search["proposals"]:
+                        break
+                if search["proposals"]:
+                    break
         status = "assembly_prepared" if search["proposals"] else search["status"]
         audit = None
         selection = None
@@ -422,7 +457,12 @@ def assemble_outline(
             summary=outline.summary,
             chapters=[c.model_dump() for c in outline.chapters],
             parts=[
-                dict(p, allowed_shot_ids=[sid for sid in confirmed[i] if capacity[sid] >= min_hold])
+                dict(
+                    p,
+                    allowed_shot_ids=[
+                        sid for sid in (wide[i] if i in widened else trusted[i]) if capacity[sid] >= min_hold
+                    ],
+                )
                 for i, p in enumerate(parts)
             ],
             model_dispatches=dispatches,
@@ -451,6 +491,22 @@ def assemble_outline(
                 )
                 for i, (sid, reason) in enumerate(zip(chosen["shot_ids"], selected_decision.reasons))
             ]
+            if tuple(verdicts) != ("confirmed",):
+                checked = {(i, c["shot_id"]): c for i, p in enumerate(retrieved["parts"]) for c in p["candidates"]}
+                report["draft"] = True
+                report["review"] = [
+                    dict(
+                        part_index=i,
+                        purpose=parts[i]["purpose"],
+                        shot_id=s["shot_id"],
+                        source_start=s["source_start"],
+                        source_end=s["source_end"],
+                        verdict=checked[i, s["shot_id"]]["verdict"],
+                        reason=checked[i, s["shot_id"]]["reason"],
+                    )
+                    for i, s in enumerate(report["shots"])
+                    if checked[i, s["shot_id"]]["verdict"] != "confirmed"
+                ]
         if fingerprint_source(source) != retrieved["source_id"] or path.read_bytes() != raw:
             raise ValueError("Source or candidate report changed during assembly")
         write_json_atomic(output, report, ensure_ascii=False, overwrite=False)

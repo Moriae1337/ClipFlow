@@ -1,5 +1,6 @@
 """Coordinate background edit jobs while model decisions arrive through MCP."""
 
+import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -464,6 +465,9 @@ class EditJobs:
                     job.outputs["review"] = str(destination / "index.html")
                 job.state = job.operation_state = "completed"
                 job.percent, job.message = 100, f"{job.operation.capitalize()} completed"
+                if job.operation == "generate" and "draft_review" in job.outputs:
+                    review = json.loads(Path(job.outputs["draft_review"]).read_text(encoding="utf-8"))["review"]
+                    job.message = f"Generate completed as a draft: {len(review)} shot(s) need review"
             except BaseException as error:
                 cancelled = job.cancelled or isinstance(error, EditCancelled)
                 job.operation_state = "cancelled" if cancelled else "failed"

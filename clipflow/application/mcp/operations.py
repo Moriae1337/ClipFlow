@@ -1,5 +1,6 @@
 """Compose existing media operations for a connected-agent editing session."""
 
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -68,7 +69,7 @@ class EditOperations:
             ),
         )
         write_json_atomic(job.directory / "catalog.result.json", result, ensure_ascii=False, overwrite=False)
-        if result["status"] != "planned":
+        if result["status"] not in ("planned", "draft_needs_review"):
             raise ValueError("Catalog planning stopped: " + result["status"] + "; stage evidence is retained")
         progress(95, "Catalog plan ready; awaiting final publication")
         return EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
@@ -159,6 +160,10 @@ class EditOperations:
         }
         if job.dialogue_enabled:
             outputs["dialogue_report"] = str(job.directory / "catalog.dialogue.json")
+        report = job.directory / "catalog.result.json"
+        if report.is_file() and json.loads(report.read_text(encoding="utf-8"))["status"] == "draft_needs_review":
+            # The plan is a full-length draft; flagged shots and reasons live in the catalog report.
+            outputs["draft_review"] = str(report)
         return outputs
 
     def render(self, job) -> Path:

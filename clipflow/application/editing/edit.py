@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional, Sequence, Union
 
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.editing.planning import assemble_outline, outline_source, scope_shot_ids
-from clipflow.application.editing.preflight import _capacity_preflight, _check_interpretation
+from clipflow.application.editing.preflight import _capacity_preflight, verified_repair_feedback, _check_interpretation
 from clipflow.application.editing.retrieval import retrieve_outline
 from clipflow.application.editing.timing import fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
@@ -203,32 +203,17 @@ def catalog_edit(
                 start + duration,
                 offbeat_cut_options(music_window, start, start + duration)["preferred_cuts"],
             )
+        known: dict = {}
+        draft = False
         try:
-            if prepared_report is not None:
-                revision = 0
-                outline, outlined = step(
-                    "outline-0",
-                    lambda p: write_json_atomic(p, prepared_report, ensure_ascii=False, overwrite=False),
-                    dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
-                )
-                retrieved, _ = step(
-                    "preflight-retrieval-0",
-                    lambda p, outline=outline: retrieve_outline(
-                        outline, database, output_path=p, encoder=encoder
-                    ),
-                    dict(outline_sha256=_digest(outline)),
-                )
-                _, preflight = step(
-                    "capacity-0",
-                    lambda p, retrieved=retrieved: _capacity_preflight(
-                        retrieved, database, p, scene_workers=scene_workers, points=points, offbeat_points=offbeat_points
-                    ),
-                    dict(retrieval_sha256=_digest(retrieved)),
-                )
-                if preflight["status"] != "feasible" and not preflight.get("offbeat_feasible"):
-                    return result(preflight["status"], stage="preflight", outline=str(outline))
-            else:
-                for revision in range(max_outline_repairs + 1):
+            for revision in range(max_outline_repairs + 1 if prepared_report is None else 1):
+                if prepared_report is not None:
+                    outline, outlined = step(
+                        "outline-0",
+                        lambda p: write_json_atomic(p, prepared_report, ensure_ascii=False, overwrite=False),
+                        dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
+                    )
+                else:
                     outline, outlined = step(
                         f"outline-{revision}",
                         lambda p, feedback=feedback: outline_source(
@@ -245,51 +230,89 @@ def catalog_edit(
                     )
                     if outlined["status"] != "ready":
                         return result("insufficient_context", stage="outline", outline=str(outline))
-                    retrieved, _ = step(
-                        f"preflight-retrieval-{revision}",
-                        lambda p, outline=outline: retrieve_outline(
-                            outline, database, output_path=p, encoder=encoder
-                        ),
-                        dict(outline_sha256=_digest(outline)),
-                    )
-                    _, preflight = step(
-                        f"capacity-{revision}",
-                        lambda p, retrieved=retrieved: _capacity_preflight(
-                            retrieved, database, p, scene_workers=scene_workers, points=points, offbeat_points=offbeat_points
-                        ),
-                        dict(retrieval_sha256=_digest(retrieved)),
-                    )
-                    if preflight["status"] == "feasible":
-                        break
+                retrieved, _ = step(
+                    f"preflight-retrieval-{revision}",
+                    lambda p, outline=outline: retrieve_outline(
+                        outline, database, output_path=p, encoder=encoder
+                    ),
+                    dict(outline_sha256=_digest(outline)),
+                )
+                _, preflight = step(
+                    f"capacity-{revision}",
+                    lambda p, retrieved=retrieved: _capacity_preflight(
+                        retrieved, database, p, scene_workers=scene_workers, points=points, offbeat_points=offbeat_points
+                    ),
+                    dict(retrieval_sha256=_digest(retrieved)),
+                )
+                last = prepared_report is not None or revision == max_outline_repairs
+                if preflight["status"] != "feasible":
                     # An exhausted search found no assignment either; a revised outline can still help.
-                    if revision == max_outline_repairs:
-                        if preflight.get("offbeat_feasible"):
-                            break  # The last outline still times with paid off-beat cuts; assembly applies the same rule.
+                    if not last:
+                        feedback = (
+                            "\nLocal capacity feedback: the previous outline cannot cover "
+                            + str(duration)
+                            + " seconds with distinct retrieved shots at the minimum hold. Each need becomes exactly "
+                            "one shot. Revise the full outline with enough distinct supported needs and a supported "
+                            "ending; never repeat or stretch footage. Inspected source capacities in seconds: "
+                            + json.dumps(preflight["capacities"], sort_keys=True)
+                        )
+                        if points is not None and len(points) > 1 and points[1] - points[0] > 1:
+                            # Live chapter 0: a 2.3 s eventless intro rejected every short opening shot.
+                            feedback += (
+                                f" The music has no beat or onset for the first {points[1] - points[0]:.2f} s,"
+                                " so the first shot needs at least that long."
+                            )
+                        continue
+                    if not preflight.get("offbeat_feasible"):
                         return result(preflight["status"], stage="preflight", outline=str(outline))
-                    feedback = (
-                        "\nLocal capacity feedback: the previous outline cannot cover "
-                        + str(duration)
-                        + " seconds with distinct retrieved shots at the minimum hold. Each need becomes exactly "
-                        "one shot. Revise the full outline with enough distinct supported needs and a supported "
-                        "ending; never repeat or stretch footage. Inspected source capacities in seconds: "
-                        + json.dumps(preflight["capacities"], sort_keys=True)
-                    )
-            verified, checks = step(
-                f"verified-{revision}",
-                lambda p: retrieve_outline(
-                    outline,
-                    database,
-                    output_path=p,
-                    provider=budgeted,
-                    encoder=encoder,
-                    max_model_dispatches=8,
-                ),
-                dict(outline_sha256=_digest(outline)),
-            )
-            if not checks["distinct_assignment_possible"]:
-                return result("needs_more_evidence", stage="verification", candidates=str(verified))
+                    # The last outline still times with paid off-beat cuts; assembly applies the same rule.
+                verified, checks = step(
+                    f"verified-{revision}",
+                    lambda p, outline=outline, known=dict(known): retrieve_outline(
+                        outline,
+                        database,
+                        output_path=p,
+                        provider=budgeted,
+                        encoder=encoder,
+                        max_model_dispatches=8,
+                        known_decisions=known,
+                    ),
+                    dict(outline_sha256=_digest(outline)),
+                )
+                # Remember checked pairs so a repair revision pays only for new ones.
+                for part in json.loads(Path(verified).read_text(encoding="utf-8"))["parts"]:
+                    for candidate in part["candidates"]:
+                        if candidate["verdict"] != "not_checked":
+                            known[(part["visual_query"], candidate["shot_id"])] = dict(
+                                verdict=candidate["verdict"], reason=candidate["reason"]
+                            )
+                # A need without confirmed shots is a shortfall too: repair it, or let the draft widen it.
+                _, confirmed = step(
+                    f"verified-capacity-{revision}",
+                    lambda p, verified=verified: _capacity_preflight(
+                        verified,
+                        database,
+                        p,
+                        scene_workers=scene_workers,
+                        points=points,
+                        offbeat_points=offbeat_points,
+                        confirmed_only=True,
+                    ),
+                    dict(retrieval_sha256=_digest(verified)),
+                )
+                if checks["distinct_assignment_possible"] and (
+                    confirmed["status"] == "feasible" or confirmed.get("offbeat_feasible")
+                ):
+                    break
+                if last:
+                    draft = True  # Never cut the song: a flagged full-length draft goes to a human.
+                    break
+                # Repair: the next outline sees what verification left and what it rejected.
+                feedback = verified_repair_feedback(verified, confirmed, points=points)
+            # A draft lets assembly widen the weakest needs, one at a time, past confirmed shots.
+            verdicts = ("confirmed",) if not draft else ("confirmed", "uncertain", "not_checked", "rejected")
             assembly, assembled = step(
-                "assembly",
+                "assembly" if not draft else "draft-assembly",
                 lambda p: assemble_outline(
                     verified,
                     database,
@@ -298,11 +321,17 @@ def catalog_edit(
                     max_model_dispatches=1,
                     scene_workers=scene_workers,
                     music_window=music_window,
+                    verdicts=verdicts,
                 ),
                 dict(retrieval_sha256=_digest(verified)),
             )
             if assembled["status"] != "assembled_untimed":
-                return result(assembled["status"], stage="assembly", assembly=str(assembly))
+                return result(
+                    "verified_capacity_short" if draft else assembled["status"],
+                    stage="assembly",
+                    assembly=str(assembly),
+                    **(dict(candidates=str(verified)) if draft else {}),
+                )
 
             def timing_operation(path):
                 index = 0
@@ -345,8 +374,10 @@ def catalog_edit(
             render_preview(plan, str(output))
             state["published"][str(output)] = _digest(output)
             save()
+        review = json.loads(Path(assembly).read_text(encoding="utf-8")).get("review", [])
         return result(
-            "rendered" if output.exists() else "planned",
+            "draft_needs_review" if draft else ("rendered" if output.exists() else "planned"),
+            **(dict(review=review) if draft else {}),
             output=str(output),
             plan=str(plan_path),
             timing=str(timing_path),
