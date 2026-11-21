@@ -97,6 +97,28 @@ def test_adaptive_intent_cannot_exceed_capacity_or_invent_cut_events():
             PacingSpan(11,14.5,"low",4,"missing start"),))
 
 
+def test_locked_shot_keeps_its_exact_off_beat_cuts_and_others_time_around_it():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+    spans=[[(0,10)],[(100,110)],[(200,210)]]
+    r=time_ordered_sequence(music(),spans,duration=10,fixed_start=10,locked_spans=[None,(13.25,15.1),None])
+    # 13.25 and 15.1 fall between beats; only the lock makes them cut points.
+    assert r["placements"][1]["timeline_start"]==pytest.approx(13.25)
+    assert r["placements"][1]["timeline_end"]==pytest.approx(15.1)
+    assert r["placements"][1]["source_start"]==100
+    free=time_ordered_sequence(music(),spans,duration=10,fixed_start=10)
+    assert 13.25 not in free["boundaries"] and 15.1 not in free["boundaries"]
+
+
+def test_invalid_or_unfittable_locks_fail_explicitly():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+    spans=[[(0,10)],[(100,103)],[(200,210)]]
+    for locks in ([None,(13,12),None],[None,(13,14)]):
+        with pytest.raises(ValueError,match="Locked spans"):
+            time_ordered_sequence(music(),spans,duration=10,fixed_start=10,locked_spans=locks)
+    with pytest.raises(ValueError,match="No music-event assignment"):
+        time_ordered_sequence(music(),spans,duration=10,fixed_start=10,locked_spans=[None,(12,18),None])
+
+
 def prepare_timing_sequence(library, candidates):
     from clipflow.application.editing.planning import assemble_outline
 

@@ -5,11 +5,12 @@ from typing import Any, Mapping, Optional, Sequence
 
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
+from clipflow.dialogue.story.source_sync import first_phrase_end, own_shot, sync_window
 from clipflow.dialogue.story.speech_cuts import speech_cut_preferences
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
 from clipflow.planning import time_ordered_sequence
 
-TIMING_POLICY = "joint-source-voice-v3-speech-cuts"
+TIMING_POLICY = "joint-source-voice-v4-source-sync"
 
 
 def time_dialogue_sequence(
@@ -21,6 +22,8 @@ def time_dialogue_sequence(
     region: tuple[float, float],
     max_nodes: int = 512,
     words_by_cue: Optional[Mapping[str, Sequence[tuple[float, float, str]]]] = None,
+    source_shots: Optional[Mapping[str, tuple[float, float]]] = None,
+    sync_marks: Optional[Mapping[str, str]] = None,
     **timing_options: Any,
 ) -> dict:
     """Find a complete bounded voice/visual placement, keeping every cue in source form.
@@ -28,6 +31,9 @@ def time_dialogue_sequence(
     :param anchors: Per-cue visual part indexes, in playback order; voice may cross cuts.
     :param region: Soft placement preference in original music-file seconds, not a boundary.
     :param words_by_cue: Optional source-time words per cue; cuts then prefer word boundaries.
+    :param source_shots: Optional source shot ranges by shot ID; each cue with words then opens on
+        its own shot in sync where that fits, and only if no placement fits do all cues stay voice-over.
+    :param sync_marks: Optional model-marked first phrase per cue ID; see ``first_phrase_end``.
     :raises ValueError: Invalid obligations, infeasibility or explicit search-budget exhaustion.
     """
     if (
@@ -70,7 +76,46 @@ def time_dialogue_sequence(
     if type(fps) is not int or fps <= 0:
         raise ValueError("Frame rate must be a positive integer")
     limit = min(music.best_end, music.best_start + round(music.best_duration * fps) / fps)
+    chapter_indices = timing_options.pop("chapter_indices", None)
+    min_hold = timing_options.get("min_hold", 0.8)
     nodes, exhausted = 0, False
+
+    def sync_clips(voices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        """Return the source-synced opening of every placed cue whose own shot fits one."""
+        syncs: dict[str, dict[str, Any]] = {}
+        for voice in voices:
+            words = (words_by_cue or {}).get(voice["cue_id"], ())
+            shot = own_shot(voice["source_start"], voice["source_end"], list((source_shots or {}).values()))
+            if not words or shot is None:
+                continue
+            shift = voice["timeline_start"] - voice["source_start"]
+            end, rule = first_phrase_end(words, (sync_marks or {}).get(voice["cue_id"]))
+            window = sync_window(shift, voice["timeline_start"], shot, end, events, words)
+            if window is None or window[1] - window[0] < min_hold or window[1] > limit:
+                continue
+            syncs[voice["cue_id"]] = dict(
+                cue_id=voice["cue_id"],
+                shot_id=next(k for k, v in (source_shots or {}).items() if tuple(v) == tuple(shot)),
+                source_start=window[0] - shift,
+                source_end=window[1] - shift,
+                timeline_start=window[0],
+                timeline_end=window[1],
+                phrase_rule=rule,
+            )
+        return syncs
+
+    def slot_order(voices: list[dict[str, Any]], syncs: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+        """Put each sync clip before its anchor part, or after it when that slot is taken or first."""
+        slots: list[dict[str, Any]] = [dict(kind="part", part_index=i) for i in range(len(safe_spans))]
+        for part, voice in zip(anchors, voices):
+            if voice["cue_id"] not in syncs:
+                continue
+            position = next(j for j, s in enumerate(slots) if s.get("part_index") == part)
+            # A sync never opens the edit, and two syncs never touch: the part between them leads in.
+            if position == 0 or slots[position - 1]["kind"] == "sync":
+                position += 1
+            slots.insert(position, dict(kind="sync", cue_id=voice["cue_id"]))
+        return slots
 
     def search(index: int, earliest: float, voices: list[dict[str, Any]]) -> Any:
         nonlocal nodes, exhausted
@@ -79,24 +124,55 @@ def time_dialogue_sequence(
             return None
         nodes += 1
         if index == len(options):
-            required: list[list[float]] = [[] for _ in safe_spans]
-            for part, voice in zip(anchors, voices):
-                required[part].append(voice["timeline_start"])
+            syncs = sync_clips(voices) if use_sync else {}
+            if use_sync and not syncs:
+                return None
+            slots = slot_order(voices, syncs)
+            spans, required, locks, chapters = [], [], [], []
+            for j, slot in enumerate(slots):
+                if slot["kind"] == "part":
+                    part = slot["part_index"]
+                    spans.append(safe_spans[part])
+                    required.append(
+                        [
+                            v["timeline_start"]
+                            for a, v in zip(anchors, voices)
+                            if a == part and v["cue_id"] not in syncs
+                        ]
+                    )
+                    locks.append(None)
+                else:
+                    sync = syncs[slot["cue_id"]]
+                    # One extra frame of capacity: timing keeps a frame of safety inside each span.
+                    spans.append([(sync["source_start"], sync["source_end"] + 1 / fps)])
+                    required.append([])
+                    locks.append((sync["timeline_start"], sync["timeline_end"]))
+                    part = slots[j - 1]["part_index"]
+                if chapter_indices is not None:
+                    chapters.append(chapter_indices[part])
             avoid, preferred = speech_cut_preferences(voices, words_by_cue) if words_by_cue else ((), None)
             try:
                 timing = time_ordered_sequence(
                     music,
-                    safe_spans,
+                    spans,
                     duration=music.best_duration,
                     fixed_start=music.best_start,
                     required_times=required,
                     avoid_spans=avoid,
                     preferred_cuts=preferred,
+                    locked_spans=locks if syncs else None,
+                    **({"chapter_indices": chapters} if chapter_indices is not None else {}),
                     **timing_options,
                 )
             except ValueError:
                 return None
-            return dict(timing, voices=voices, voice_search_nodes=nodes, voice_policy=TIMING_POLICY)
+            return dict(
+                timing,
+                voices=voices,
+                slots=[dict(s, **syncs[s["cue_id"]]) if s["kind"] == "sync" else s for s in slots],
+                voice_search_nodes=nodes,
+                voice_policy=TIMING_POLICY,
+            )
         latest = limit - remaining[index]
         option = options[index]
         candidates = {earliest, latest, region[0], region[1] - remaining[index], *events}
@@ -136,7 +212,13 @@ def time_dialogue_sequence(
                 return None
         return None
 
-    result = search(0, music.best_start, [])
+    result = None
+    # Synced placements first; a fresh voice-over search keeps today's result when none fits.
+    for use_sync in ([True, False] if source_shots and words_by_cue else [False]):
+        nodes, exhausted = 0, False
+        result = search(0, music.best_start, [])
+        if result is not None:
+            break
     if result is None:
         raise ValueError(
             "Joint voice search budget exhausted"

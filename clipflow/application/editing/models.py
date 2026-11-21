@@ -48,6 +48,8 @@ class VoiceVisualAnchor(BaseModel):
     cue_id: str = Field(min_length=1)
     part_index: int = Field(ge=0, strict=True)
     treatment: Literal["voice_over"] = "voice_over"
+    # The model's first-phrase mark; code checks it against word boundaries and falls back silently.
+    sync_until_text: Optional[str] = Field(default=None, max_length=300)
 
 
 class DialogueVisualOutline(BaseModel):

@@ -339,7 +339,7 @@ def test_previous_timing_policy_cannot_resume_as_soft_region(prepared):
     assert result["status"] == "review_ready"
     state_path = options["directory"] / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
-    assert state["identity"]["timing_policy"] == "joint-source-voice-v3-speech-cuts"
+    assert state["identity"]["timing_policy"] == "joint-source-voice-v4-source-sync"
     state["identity"].pop("timing_policy")
     state_path.write_text(json.dumps(state), encoding="utf-8")
     calls = len(provider.requests)
@@ -449,3 +449,33 @@ def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, 
     assert feedback["stage"] == "capacity"
     assert feedback["guidance"]["rule"].startswith("Each visual need becomes exactly one distinct shot")
     assert feedback["guidance"]["need_count"] == 3
+
+
+SYNC_WORDS = {"long": [(101.0, 101.8, "Run"), (101.8, 102.2, "now."), (102.6, 104.0, "Hide")]}
+
+
+def test_line_opens_on_its_own_shot_at_the_voice_offset_then_cuts_away_on_a_beat():
+    result = joint(
+        options=[voice(start=101, end=104)],
+        region=(12, 18),
+        words_by_cue=SYNC_WORDS,
+        source_shots={"before": (95.0, 100.8), "own": (100.8, 103.6)},
+    )
+    assert result["voices"][0]["timeline_start"] == 12
+    assert [s["kind"] for s in result["slots"]] == ["part", "sync", "part", "part"]
+    sync, clip = result["slots"][1], result["placements"][1]
+    assert (sync["shot_id"], sync["phrase_rule"]) == ("own", "pause")
+    # Cut-in on the beat at the voice start, cut-out on the first beat after "now." outside "Hide".
+    assert (clip["timeline_start"], clip["timeline_end"]) == pytest.approx((12.0, 13.5))
+    assert (clip["source_start"], clip["source_end"]) == pytest.approx((101.0, 102.5))
+    assert result["boundaries"][0] == 10 and result["boundaries"][-1] == 18
+
+
+def test_own_shot_too_short_for_a_sync_keeps_the_voice_over_plan():
+    result = joint(
+        options=[voice(start=101, end=104)],
+        region=(12, 18),
+        words_by_cue=SYNC_WORDS,
+        source_shots={"own": (101.0, 101.3)},
+    )
+    assert [s["kind"] for s in result["slots"]] == ["part", "part", "part"]

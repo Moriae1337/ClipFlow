@@ -44,6 +44,7 @@ def time_ordered_sequence(
     required_times=None,
     avoid_spans=(),
     preferred_cuts=None,
+    locked_spans=None,
 ):
     """Choose musical cuts without reordering shots, crossing source cuts or stretching.
 
@@ -53,6 +54,8 @@ def time_ordered_sequence(
     :param required_times: Optional per-shot cue anchors on the original music clock.
     :param avoid_spans: Optional (start, end, penalty) music-clock spans where a cut costs extra.
     :param preferred_cuts: Optional music-clock times mapped to a cut bonus; added as candidates.
+    :param locked_spans: Optional per-shot ``(start, end)`` music-clock times a shot must fill exactly,
+        such as a source-synced dialogue clip; its safe span must cover the hold plus one frame.
     :returns: Placements and boundaries on the original music clock.
     :raises ValueError: Invalid input or no complete feasible timing assignment.
     """
@@ -79,6 +82,16 @@ def time_ordered_sequence(
         for span in avoid_spans
     ) or any(not math.isfinite(t) or not math.isfinite(b) or b < 0 for t, b in preferred.items()):
         raise ValueError("Cut preferences need finite times and nonnegative costs")
+    if locked_spans is not None and (
+        len(locked_spans) != len(safe_spans)
+        or any(
+            lock is not None
+            and not (math.isfinite(lock[0]) and math.isfinite(lock[1]) and lock[0] < lock[1])
+            for lock in locked_spans
+        )
+    ):
+        raise ValueError("Locked spans must map every shot to None or an increasing time pair")
+    lock_times = [t for lock in locked_spans or () if lock for t in lock]
 
     @lru_cache(maxsize=None)
     def cut_cost(time):
@@ -166,9 +179,10 @@ def time_ordered_sequence(
         end = start + duration
         if end > music.best_end + 1e-8:
             continue
-        points = music_cut_points(music, start, end, preferred)
+        points = music_cut_points(music, start, end, [*preferred, *lock_times])
         states = {0: (0.0, [start])}
         for slot, capacity in enumerate(capacities):
+            lock = locked_spans[slot] if locked_spans else None
             ideal = (
                 chapter_durations[chapter_indices[slot]] / chapter_counts[chapter_indices[slot]]
                 if has_chapters
@@ -177,6 +191,11 @@ def time_ordered_sequence(
             following: dict[int, tuple[float, list[float]]] = {}
             for right in range(1, len(points)):
                 for left, (cost, path) in states.items():
+                    # A locked shot keeps its exact cuts, even off-beat ones such as a phrase end.
+                    if lock is not None and (
+                        abs(points[left] - lock[0]) > 1e-6 or abs(points[right] - lock[1]) > 1e-6
+                    ):
+                        continue
                     hold = points[right] - points[left]
                     if required_times is not None and any(
                         not points[left] <= t < points[right] for t in required_times[slot]
