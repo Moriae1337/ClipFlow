@@ -44,7 +44,9 @@ def create_server(jobs):
         block_selection: Optional[str] = None,
         music_start: Optional[float] = None,
     ) -> dict:
-        """Start a catalog edit from one workspace video and music track.
+        """Start a short catalog edit (at most 40 s) from one workspace video and music track.
+
+        For a whole song or any longer music use start_song_edit instead.
 
         Source indexing and bounded descriptions are prepared automatically.
         The connected agent supplies all visual and editorial answers within
@@ -62,9 +64,9 @@ def create_server(jobs):
         Dependent editorial stages remain ordered; 1 keeps description calls sequential.
         Unknown delivery remains needs_audition in the dialogue report. Inspect all
         scene cards, including final trims; render_edit/import_edit_to_ae remain available.
-        block_selection: a ready start_block_selection result; only its blocks' shots
+        block_selection: a ready chapter block selection; only its blocks' shots
         are described and cut. Not available with dialogue=True yet.
-        music_start: song second where this edit's music begins (e.g. a map_outline chapter's
+        music_start: song second where this edit's music begins (e.g. a chapter's
         music_start); the edit then covers exactly [music_start, music_start + duration].
         """
         return jobs.start_edit(
@@ -94,6 +96,35 @@ def create_server(jobs):
         )
 
     @server.tool(annotations=write, structured_output=False)
+    def start_song_edit(
+        video: str,
+        audio: str,
+        brief: str,
+        model: Optional[str] = None,
+        catalog_path: Optional[str] = None,
+        max_model_requests: int = 300,
+        scene_workers: int = 4,
+        description_workers: int = 4,
+    ) -> dict:
+        """Make one edit for the whole song: source map, chapters, join and render in one job.
+
+        Answer every request until the job completes; outputs.preview is the final video.
+        A chapter that ends as a draft is kept; outputs.draft_review lists its shots to check.
+        Pass model only when the connected agent's actual identity is known; the same model
+        lets a repeated run reuse earlier answers.
+        """
+        return jobs.start_song_edit(
+            video,
+            audio,
+            brief,
+            model=model,
+            catalog_path=catalog_path,
+            max_model_requests=max_model_requests,
+            scene_workers=scene_workers,
+            description_workers=description_workers,
+        )
+
+    @server.tool(annotations=write, structured_output=False)
     def start_block_map(
         video: str,
         catalog_path: Optional[str] = None,
@@ -118,54 +149,6 @@ def create_server(jobs):
             max_model_requests=max_model_requests,
             speech=speech,
             workers=workers,
-        )
-
-    @server.tool(annotations=write, structured_output=False)
-    def start_block_selection(
-        block_map: str, brief: str, model: Optional[str] = None, duration: Optional[float] = None
-    ) -> dict:
-        """Choose blocks of a block_map.json for a brief from its closed list of indexes.
-
-        Returns selected blocks and brief parts no block shows; unknown indexes get one repair request.
-        duration: target clip seconds; asks for enough neighbouring source (about 4x) without unrelated blocks.
-        """
-        return jobs.start_block_selection(block_map, brief, model=model, duration=duration)
-
-    @server.tool(annotations=write, structured_output=False)
-    def start_map_outline(
-        block_map: str, audio: str, brief: str, catalog_path: Optional[str] = None, model: Optional[str] = None
-    ) -> dict:
-        """Plan a song-length edit as chapters over a block_map.json; one request plus one repair.
-
-        Chapters last 15-30 s, follow the song without gaps and never share blocks.
-        Outputs map_outline.json and chapter-<i>.block_selection.json files beside it;
-        pass each chapter file to start_edit as block_selection with its chapter duration.
-        """
-        return jobs.start_map_outline(block_map, audio, brief, catalog_path=catalog_path, model=model)
-
-    @server.tool(annotations=write, structured_output=False)
-    def start_episode_map(block_map: str, catalog_path: Optional[str] = None, model: Optional[str] = None) -> dict:
-        """Group a block_map.json into story episodes: runs of 1-12 neighbouring blocks.
-
-        Text only; one request per 60 blocks plus one repair each. Outputs episode_map.json
-        with each episode's title, summary, blocks, key events, named characters and usable footage.
-        """
-        return jobs.start_episode_map(block_map, catalog_path=catalog_path, model=model)
-
-    @server.tool(annotations=write, structured_output=False)
-    def start_block_descriptions(
-        video: str,
-        block_selection: str,
-        catalog_path: Optional[str] = None,
-        model: Optional[str] = None,
-        max_model_requests: int = 16,
-    ) -> dict:
-        """Describe in detail only shots of the blocks in a block_selection.json.
-
-        Shots too short to cut are skipped; ready descriptions are reused without a request.
-        """
-        return jobs.start_block_descriptions(
-            video, block_selection, catalog_path=catalog_path, model=model, max_model_requests=max_model_requests
         )
 
     @server.tool(annotations=read, structured_output=False)
@@ -270,15 +253,6 @@ def create_server(jobs):
     def cancel_edit(job_id: str) -> dict:
         """Cancel cooperatively; active native media work may finish before stopping."""
         return jobs.cancel(job_id)
-
-    @server.tool(annotations=write, structured_output=False)
-    def join_edits(plans: List[str]) -> dict:
-        """Join chapter preview.edit_plan.json files on one song into a new completed edit.
-
-        Chapters must meet without gaps (each chapter's music_end is the next one's music_start).
-        Then call render_edit, inspect_edit or import_edit_to_ae with the returned job_id.
-        """
-        return jobs.start_join(plans)
 
     @server.tool(annotations=write, structured_output=False)
     def render_edit(job_id: str) -> dict:

@@ -15,6 +15,8 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 if TYPE_CHECKING:
     from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
 
+SHORT_EDIT_SECONDS = 40.0
+
 
 @dataclass
 class EditJob:
@@ -163,6 +165,12 @@ class EditJobs:
             interpretation = contained_file(music_interpretation_path)
             if not interpretation.is_file() or interpretation.suffix.lower() != ".json":
                 raise ValueError("Music interpretation must be an existing workspace JSON cache")
+        if block_selection is None and not dialogue and duration > SHORT_EDIT_SECONDS:
+            # Whole-video edits over ~100 described scenes cannot fill long music (Night city, 2026-11-10).
+            raise ValueError(
+                f"start_edit covers at most {SHORT_EDIT_SECONDS:g} s without block_selection; "
+                "for longer music use start_song_edit"
+            )
         selection = None
         if block_selection is not None:
             if dialogue:
@@ -212,6 +220,54 @@ class EditJobs:
             )
             self._jobs[job_id] = job
             self._launch(job, "generate")
+            return self._snapshot(job)
+
+    def start_song_edit(
+        self,
+        video: str,
+        audio: str,
+        brief: str,
+        *,
+        model: Optional[str] = None,
+        catalog_path: Optional[str] = None,
+        max_model_requests: int = 300,
+        scene_workers: int = 4,
+        description_workers: int = 4,
+    ) -> dict:
+        """Start one whole-song edit: block map, chapters, join and render under one request limit."""
+        from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
+
+        if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
+            raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
+        if type(max_model_requests) is not int or not 1 <= max_model_requests <= 1000:
+            raise ValueError("Use 1-1000 model requests")
+        if type(scene_workers) is not int or not 1 <= scene_workers <= 8:
+            raise ValueError("Scene workers must be an integer from 1 to 8")
+        if type(description_workers) is not int or not 1 <= description_workers <= 8:
+            raise ValueError("Description workers must be an integer from 1 to 8")
+        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
+        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
+            raise ValueError("Catalog path must identify a SQLite file")
+        source, music = self.workspace.video(video), self.workspace.audio(audio)
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            connected = ConnectedModel(
+                model=model, on_change=self._changed, max_requests=max_model_requests,
+                max_pending=description_workers,
+            )
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [source], music, brief, 0.0, connected,
+                catalog_path=catalog, max_model_requests=max_model_requests,
+                scene_workers=scene_workers, description_workers=description_workers,
+            )
+            job.message = "Starting the whole-song edit"
+            self._jobs[job_id] = job
+            self._launch(job, "song")
             return self._snapshot(job)
 
     def start_block_map(
@@ -432,8 +488,8 @@ class EditJobs:
         result: Any = None
         failure = None
         try:
-            if job.operation == "generate":
-                result = self.operations.generate(
+            if job.operation in ("generate", "song"):
+                result = getattr(self.operations, job.operation)(
                     job, lambda percent, message: self._progress(job, percent, message)
                 )
             else:
@@ -451,6 +507,10 @@ class EditJobs:
                 if job.operation == "generate":
                     job.outputs.update(self.operations.publish(job, result))
                     job.result = result
+                elif job.operation == "song":
+                    # The song is joined and rendered; render_edit, inspect_edit and AE import reuse its plan.
+                    job.result, outputs = result
+                    job.outputs.update(outputs)
                 elif job.operation == "render":
                     destination = self.workspace.contained(job.directory / "preview.mp4")
                     self.workspace.contained(Path(result)).replace(destination)
@@ -465,9 +525,11 @@ class EditJobs:
                     job.outputs["review"] = str(destination / "index.html")
                 job.state = job.operation_state = "completed"
                 job.percent, job.message = 100, f"{job.operation.capitalize()} completed"
-                if job.operation == "generate" and "draft_review" in job.outputs:
+                if job.operation in ("generate", "song") and "draft_review" in job.outputs:
                     review = json.loads(Path(job.outputs["draft_review"]).read_text(encoding="utf-8"))["review"]
-                    job.message = f"Generate completed as a draft: {len(review)} shot(s) need review"
+                    job.message = (
+                        f"{job.operation.capitalize()} completed as a draft: {len(review)} shot(s) need review"
+                    )
             except BaseException as error:
                 cancelled = job.cancelled or isinstance(error, EditCancelled)
                 job.operation_state = "cancelled" if cancelled else "failed"

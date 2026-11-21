@@ -62,7 +62,7 @@ def _capacity_preflight(
         if points is None
         else prepare_timed_assembly_proposals(options, indices, weights, points=points, duration=duration)
     )
-    if offbeat_points is not None and search["status"] == "timing_infeasible":
+    if offbeat_points is not None and search["status"] in ("timing_infeasible", "search_budget_exhausted"):
         fallback = prepare_timed_assembly_proposals(
             options, indices, weights, points=offbeat_points, duration=duration
         )
@@ -75,6 +75,28 @@ def _capacity_preflight(
         **search,
     )
     write_json_atomic(output_path, result, ensure_ascii=False, overwrite=False)
+
+
+# Supporting seconds per clip second an outline needs before search (chapter 1 built at 1.14, chapter 2 failed at 0.85).
+SUPPORT_MARGIN = 1.1
+
+
+def supporting_capacity(outline_path, snapshot, *, min_hold: float = 0.8) -> float:
+    """Return the most seconds one distinct supporting shot per need can give; 0 when a need has none.
+
+    Uses whole-shot durations minus one frame, as the capacity preflight does.
+    """
+    from clipflow.planning.chapter_assembly import max_distinct_capacity
+
+    outline = json.loads(Path(outline_path).read_text(encoding="utf-8"))
+    length = {
+        s["shot_id"]: s["candidate"]["source_end"] - s["candidate"]["source_start"] - 1 / 30 for s in snapshot["shots"]
+    }
+    groups = [
+        [dict(shot_id=sid, capacity=length[sid]) for sid in part["supporting_shot_ids"] if length[sid] >= min_hold]
+        for part in outline["parts"]
+    ]
+    return (max_distinct_capacity(groups) or 0.0) if all(groups) else 0.0
 
 
 def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = 0.8) -> dict:
@@ -171,6 +193,26 @@ def verified_repair_feedback(verified_path, capacity: dict, *, points=None, thin
         )
         + "."
     )
+    # Live ch2c: the seconds added up, yet three needs had no shot and the feedback said nothing was missing.
+    empty = [p["purpose"].rstrip(".") for p, b in zip(parts, best) if b == 0]
+    if empty:
+        text += (
+            f" {len(empty)} needs have no confirmed shot, so the outline cannot be filled as planned"
+            " even when the seconds add up: "
+            + "; ".join(empty)
+            + ". Rewrite each one to match footage in scope, or drop it if the others still fill the duration."
+        )
+    elif report.get("distinct_assignment_possible") is False:
+        shared = set(report.get("shared_candidates", {}))
+        crowded = [
+            p["purpose"].rstrip(".")
+            for p in parts
+            if p.get("verified_shot_ids") and set(p["verified_shot_ids"]) <= shared
+        ]
+        text += (
+            " Every need has a confirmed shot, but some can only use the same shots, and each need"
+            " needs its own: " + "; ".join(crowded) + ". Give them different footage."
+        )
     if points is not None and len(points) > 1:
         text += (
             f" The music has no beat or onset for the first {points[1] - points[0]:.2f} s,"

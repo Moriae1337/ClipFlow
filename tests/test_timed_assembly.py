@@ -88,3 +88,11 @@ def test_offbeat_penalty_keeps_cuts_on_events_when_they_fit():
     soft = offbeat_cut_options(music(EVENTS), 0.0, 3.0)
     timing = time_ordered_sequence(music(EVENTS), spans, duration=3.0, fixed_start=0.0, **soft)
     assert timing["boundaries"] == [0.0, 1.0, 3.0]
+
+
+def test_best_scored_timed_set_is_offered_first():
+    # Both first shots land on 1.0 s; the search alone would try "plain" first.
+    options = [[dict(shot_id="plain", capacity=1.05, score=0.2), dict(shot_id="apt", capacity=1.05, score=0.9)],
+               [dict(shot_id="long", capacity=2.5, score=0.5)]]
+    result = prepare_timed_assembly_proposals(options, [0, 0], [3.0], points=POINTS, duration=3.0)
+    assert [p["shot_ids"] for p in result["proposals"]] == [["apt", "long"], ["plain", "long"]]

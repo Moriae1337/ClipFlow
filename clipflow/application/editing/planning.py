@@ -325,7 +325,7 @@ def assemble_outline(
                     options, chapter_indices, weights, duration=duration, min_hold=min_hold, max_nodes=max_nodes,
                     points=music_cut_points(music_window, start, start + duration),
                 )
-                if search["status"] == "timing_infeasible":
+                if search["status"] in ("timing_infeasible", "search_budget_exhausted"):
                     # No set lands on music events alone; allow paid off-beat cuts so events still win.
                     offbeat = offbeat_cut_options(music_window, start, start + duration, fps)
                     search = dict(
@@ -373,6 +373,10 @@ def assemble_outline(
             return search
 
         verdict_of = {(i, c["shot_id"]): c["verdict"] for i, p in enumerate(retrieved["parts"]) for c in p["candidates"]}
+        similarity_of = {
+            (i, c["shot_id"]): c.get("semantic_similarity") or 0.0
+            for i, p in enumerate(retrieved["parts"]) for c in p["candidates"]
+        }
         trusted = [[sid for sid in group if verdict_of[i, sid] == "confirmed"] for i, group in enumerate(confirmed)]
         # First pass: a widened need does not take a shot confirmed for another need, which would
         # widen that need too. Second pass allows it when the first cannot time the chapter.
@@ -381,7 +385,10 @@ def assemble_outline(
 
         def options_for(widened):
             return [
-                [dict(shot_id=sid, capacity=max(0, capacity[sid])) for sid in (wide[i] if i in widened else trusted[i])]
+                [
+                    dict(shot_id=sid, capacity=max(0, capacity[sid]), score=similarity_of[i, sid])
+                    for sid in (wide[i] if i in widened else trusted[i])
+                ]
                 for i in range(len(confirmed))
             ]
 

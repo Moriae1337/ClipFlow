@@ -10,7 +10,13 @@ from typing import Any, Dict, Optional, Sequence, Union
 
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.editing.planning import assemble_outline, outline_source, scope_shot_ids
-from clipflow.application.editing.preflight import _capacity_preflight, verified_repair_feedback, _check_interpretation
+from clipflow.application.editing.preflight import (
+    SUPPORT_MARGIN,
+    _capacity_preflight,
+    _check_interpretation,
+    supporting_capacity,
+    verified_repair_feedback,
+)
 from clipflow.application.editing.retrieval import retrieve_outline
 from clipflow.application.editing.timing import fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
@@ -230,6 +236,17 @@ def catalog_edit(
                     )
                     if outlined["status"] != "ready":
                         return result("insufficient_context", stage="outline", outline=str(outline))
+                last = prepared_report is not None or revision == max_outline_repairs
+                support = supporting_capacity(outline, snapshot)
+                if not last and support + 1e-8 < duration * SUPPORT_MARGIN:
+                    # Free check: the outline's own shots cannot fill the edit, so revise it before any search.
+                    feedback = (
+                        f"\nLocal plan feedback: one distinct supporting shot per need gives at most {support:.2f}"
+                        f" of {duration:.2f} s. Each need becomes one shot no longer than its available_duration."
+                        f" Add needs or choose longer supporting shots so they total at least"
+                        f" {duration * SUPPORT_MARGIN:.1f} s; never repeat or stretch footage."
+                    )
+                    continue
                 retrieved, _ = step(
                     f"preflight-retrieval-{revision}",
                     lambda p, outline=outline: retrieve_outline(
@@ -244,7 +261,25 @@ def catalog_edit(
                     ),
                     dict(retrieval_sha256=_digest(retrieved)),
                 )
-                last = prepared_report is not None or revision == max_outline_repairs
+                hits = 6
+                if preflight["status"] == "insufficient_capacity":
+                    # Retrieval is local and free: try more hits per need before paying for a new outline.
+                    wide, _ = step(
+                        f"preflight-retrieval-wide-{revision}",
+                        lambda p, outline=outline: retrieve_outline(
+                            outline, database, output_path=p, encoder=encoder, hits_per_need=10
+                        ),
+                        dict(outline_sha256=_digest(outline)),
+                    )
+                    _, wide_check = step(
+                        f"capacity-wide-{revision}",
+                        lambda p, wide=wide: _capacity_preflight(
+                            wide, database, p, scene_workers=scene_workers, points=points, offbeat_points=offbeat_points
+                        ),
+                        dict(retrieval_sha256=_digest(wide)),
+                    )
+                    if wide_check["status"] == "feasible" or wide_check.get("offbeat_feasible"):
+                        retrieved, preflight, hits = wide, wide_check, 10
                 if preflight["status"] != "feasible":
                     # An exhausted search found no assignment either; a revised outline can still help.
                     if not last:
@@ -262,12 +297,27 @@ def catalog_edit(
                                 f" The music has no beat or onset for the first {points[1] - points[0]:.2f} s,"
                                 " so the first shot needs at least that long."
                             )
+                        best = preflight.get("max_distinct_capacity")
+                        if best is not None and best + 1e-8 < duration:
+                            needs = len(json.loads(Path(retrieved).read_text(encoding="utf-8"))["parts"])
+                            feedback += (
+                                f" Exact check: distinct retrieved shots fill at most {best:.2f} of {duration:.2f} s"
+                                f" ({best / needs:.2f} s per need); plan at least"
+                                f" {math.ceil(duration * needs / best)} needs."
+                            )
                         continue
-                    if not preflight.get("offbeat_feasible"):
-                        return result(preflight["status"], stage="preflight", outline=str(outline))
-                    # The last outline still times with paid off-beat cuts; assembly applies the same rule.
+                    if preflight["status"] == "insufficient_capacity":
+                        # Even unchecked footage is short: paid image checks cannot produce a full draft.
+                        return result(
+                            preflight["status"],
+                            stage="preflight",
+                            outline=str(outline),
+                            max_distinct_capacity=preflight.get("max_distinct_capacity"),
+                        )
+                    # Only timing is in doubt: verification follows, and a failed check becomes a draft.
                 verified, checks = step(
-                    f"verified-{revision}",
+                    # A wide list gets its own stage, so default-width jobs resume unchanged.
+                    f"verified-{revision}" if hits == 6 else f"verified-wide-{revision}",
                     lambda p, outline=outline, known=dict(known): retrieve_outline(
                         outline,
                         database,
@@ -276,6 +326,9 @@ def catalog_edit(
                         encoder=encoder,
                         max_model_dispatches=8,
                         known_decisions=known,
+                        hits_per_need=hits,
+                        # A wide list needs smaller batches so the 20-image cap still checks its candidates.
+                        batch_size=8 if hits == 6 else 4,
                     ),
                     dict(outline_sha256=_digest(outline)),
                 )

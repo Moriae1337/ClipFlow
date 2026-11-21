@@ -4,6 +4,9 @@ import math
 from bisect import bisect_left, bisect_right
 from typing import Any, Optional, cast
 
+import numpy as np
+from scipy.optimize import linear_sum_assignment  # SciPy already comes with librosa
+
 
 def allocate_chapter_durations(weights, minimums, maximums, duration):
     """Fit relative chapter budgets inside measured capacity bounds, retaining all chapters."""
@@ -69,7 +72,7 @@ def _eligible_options(options, chapter_indices, chapter_weights, duration, min_h
                 raise ValueError("The same shot cannot have conflicting measured capacities")
             capacities[sid] = capacity
             if capacity >= min_hold and sid not in seen:
-                eligible.append(dict(shot_id=sid, capacity=capacity))
+                eligible.append(dict(shot_id=sid, capacity=capacity, score=option.get("score", 0.0)))
                 seen.add(sid)
         prepared.append(eligible)
     return prepared
@@ -88,6 +91,38 @@ def _proposal(complete, chapter_indices, chapter_weights, duration, min_hold):
     )
 
 
+def max_distinct_capacity(eligible):
+    """Return the largest summed capacity when every need gets its own shot, or None if impossible.
+
+    Solves the assignment problem exactly instead of searching.
+    """
+    shots = list(dict.fromkeys(o["shot_id"] for group in eligible for o in group))
+    if len(shots) < len(eligible):
+        return None
+    column = {sid: j for j, sid in enumerate(shots)}
+    missing = -1e9  # the shot is not a candidate for this need
+    matrix = np.full((len(eligible), len(shots)), missing)
+    for i, group in enumerate(eligible):
+        for o in group:
+            matrix[i, column[o["shot_id"]]] = o["capacity"]
+    rows, cols = linear_sum_assignment(matrix, maximize=True)
+    values = matrix[rows, cols]
+    return None if (values <= missing / 2).any() else float(values.sum())
+
+
+def _short_of_footage(best_distinct, min_hold):
+    # Exact: no distinct assignment can fill the duration, so a search would only exhaust its budget.
+    return dict(
+        status="insufficient_capacity",
+        proposals=[],
+        visited_nodes=0,
+        search_budget_exhausted=False,
+        proposal_limit_reached=False,
+        min_hold=min_hold,
+        max_distinct_capacity=best_distinct,
+    )
+
+
 def prepare_assembly_proposals(
     options, chapter_indices, chapter_weights, *, duration, min_hold=0.8, max_nodes=20000, max_proposals=3
 ):
@@ -99,6 +134,9 @@ def prepare_assembly_proposals(
     prepared = _eligible_options(
         options, chapter_indices, chapter_weights, duration, min_hold, max_nodes, max_proposals
     )
+    best_distinct = max_distinct_capacity(prepared)
+    if best_distinct is None or best_distinct + 1e-8 < duration:
+        return _short_of_footage(best_distinct, min_hold)
     order = sorted(range(len(options)), key=lambda i: (len(prepared[i]), i))
     assigned: list[Optional[dict[str, Any]]] = [None] * len(options)
     used = set()
@@ -154,6 +192,7 @@ def prepare_assembly_proposals(
         search_budget_exhausted=exhausted,
         proposal_limit_reached=len(proposals) >= max_proposals,
         min_hold=min_hold,
+        max_distinct_capacity=best_distinct,
     )
 
 
@@ -178,6 +217,9 @@ def prepare_timed_assembly_proposals(
         or abs(points[-1] - points[0] - duration) > 1e-6
     ):
         raise ValueError("Cut points must increase and span exactly the edit duration")
+    best_distinct = max_distinct_capacity(prepared)
+    if best_distinct is None or best_distinct + 1e-8 < duration:
+        return _short_of_footage(best_distinct, min_hold)
     eligible = [sorted(group, key=lambda o: -o["capacity"]) for group in prepared]
     longest_rest = [0.0] * (len(eligible) + 1)
     for i in range(len(eligible) - 1, -1, -1):
@@ -211,7 +253,7 @@ def prepare_timed_assembly_proposals(
             return
         visited += 1
         if depth == len(eligible):
-            if last in reach:
+            if last in reach and [o["shot_id"] for o in assigned] not in [p["shot_ids"] for p in proposals]:
                 proposals.append(_proposal(assigned, chapter_indices, chapter_weights, duration, min_hold))
             return
         remaining = len(eligible) - depth
@@ -234,6 +276,11 @@ def prepare_timed_assembly_proposals(
             if exhausted or len(proposals) >= max_proposals:
                 return
 
+    # The table finds the best-scored timed path fast; the search below only adds alternatives.
+    path = best_timed_path(eligible, points, min_hold)
+    if path is not None and len(set(path)) == len(path):
+        chosen = [next(o for o in group if o["shot_id"] == sid) for group, sid in zip(eligible, path)]
+        proposals.append(_proposal(chosen, chapter_indices, chapter_weights, duration, min_hold))
     search(0, [0])
     if proposals:
         status = "feasible"
@@ -251,4 +298,40 @@ def prepare_timed_assembly_proposals(
         search_budget_exhausted=exhausted,
         proposal_limit_reached=len(proposals) >= max_proposals,
         min_hold=min_hold,
+        max_distinct_capacity=best_distinct,
     )
+
+
+def best_timed_path(options, points, min_hold):
+    """Pick one shot per need so every cut lands on a point, maximizing the summed score.
+
+    Ignores the distinct-shot rule; the caller checks repeats.
+
+    :param options: Per-need candidates with shot_id, capacity (seconds) and score.
+    :param points: Sorted music-clock cut points, window start and end included.
+    :returns: Shot IDs in need order, or None when no path reaches the last point.
+    """
+    # Point index -> (best summed score, back pointer); paths reaching one point are interchangeable.
+    best: dict[int, tuple[float, Any]] = {0: (0.0, None)}
+    history = []
+    for group in options:
+        reached: dict[int, tuple[float, Any]] = {}
+        for i, (score, _) in best.items():
+            for option in group:
+                lo = bisect_left(points, points[i] + min_hold - 1e-8)
+                hi = bisect_right(points, points[i] + option["capacity"] + 1e-8)
+                for j in range(lo, hi):
+                    total = score + option["score"]
+                    if j not in reached or total > reached[j][0]:
+                        reached[j] = (total, (i, option["shot_id"]))
+        history.append(reached)
+        best = reached
+    last = len(points) - 1
+    if last not in best:
+        return None
+    path, j = [], last
+    for step in reversed(history):
+        i, sid = step[j][1]
+        path.append(sid)
+        j = i
+    return path[::-1]
