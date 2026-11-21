@@ -57,15 +57,14 @@ def test_verification_cache_reuses_response_and_preserves_invalid_raw(tmp_path):
 
     class Broken(Provider):
         model = "broken"
-        def generate(self,request):
+        def generate(self,request,repair_hint=None):
             self.calls += 1
             return '{"decisions":[]}'
 
     broken = Broken()
-    for _ in range(2):
-        with pytest.raises(ValueError):
-            verify_search_pool(tmp_path,groups,{"a":hit},broken)
-    assert broken.calls == 1
+    # An empty answer is asked once more; still empty, its pairs stay unchecked instead of failing.
+    assert verify_search_pool(tmp_path,groups,{"a":hit},broken)["decisions"] == []
+    assert broken.calls == 2
     assert any(json.loads(p.read_text())["response"] == '{"decisions":[]}'
                for p in (tmp_path/"search-verifications").glob("*.json"))
 
