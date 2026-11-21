@@ -178,3 +178,24 @@ def test_one_repair_then_failure_writes_nothing(mapped, tmp_path):
     with pytest.raises(ValueError, match="unknown"):
         module.outline_map(block_map, audio, database, "y", provider=bad, output_dir=tmp_path / "f")
     assert not (tmp_path / "f").exists()
+
+
+def test_thin_chapters_take_free_neighbour_blocks_only():
+    from clipflow.application.editing.map_outline import widen_chapter_blocks
+    footage = {i: dict(shots=10, seconds=10.0) for i in range(8)}
+    footage[5] = dict(shots=95, seconds=50.0)
+    chapters = [dict(index=0, duration=20.0, block_indexes=[1]),
+                dict(index=1, duration=20.0, block_indexes=[3, 4])]
+    widen_chapter_blocks(chapters, footage, set(range(8)) - {6})
+    # Chapter 0 (0.5x) goes first and takes 0 and 2; chapter 1 cannot take owned 2, too-big 5 or unmapped 6.
+    assert chapters[0]["block_indexes"] == [0, 1, 2] and chapters[0]["added_block_indexes"] == [0, 2]
+    assert chapters[1]["block_indexes"] == [3, 4, 7] and chapters[1]["added_block_indexes"] == [7]
+
+
+def test_a_gap_block_stays_with_the_chapter_around_it():
+    from clipflow.application.editing.map_outline import widen_chapter_blocks
+    footage = {i: dict(shots=5, seconds=5.0) for i in range(10)}
+    # Block 3 sits inside chapter 0 (2 and 4) and three blocks from the thinner chapter 1 (6).
+    chapters = [dict(index=0, duration=10.0, block_indexes=[2, 4]), dict(index=1, duration=20.0, block_indexes=[6])]
+    widen_chapter_blocks(chapters, footage, set(range(10)))
+    assert 3 in chapters[0]["block_indexes"] and 3 not in chapters[1]["block_indexes"]

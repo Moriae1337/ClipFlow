@@ -24,6 +24,9 @@ from clipflow.scenes import (
 )
 
 
+POOL_LIMIT = 20  # Images per verification request.
+
+
 class _DispatchBudgetExhausted(RuntimeError):
     pass
 
@@ -52,9 +55,17 @@ def _observations(catalog, snapshot, minimum_shot_duration=0):
 
 
 def prepare_retrieval_batch(
-    catalog, snapshot, needs, encoder, root, minimum_shot_duration=0, shot_ids=None, known=frozenset()
+    catalog,
+    snapshot,
+    needs,
+    encoder,
+    root,
+    minimum_shot_duration=0,
+    shot_ids=None,
+    known=frozenset(),
+    hits_per_need=6,
 ):
-    """Prepare six hits per need and at most twenty validated source evidence assets.
+    """Prepare ``hits_per_need`` hits per need and at most twenty validated source evidence assets.
 
     :param shot_ids: Optional shot scope applied inside search, before ranking.
     :param known: ``(visual_query, shot_id)`` pairs already decided; they take no image slot.
@@ -67,7 +78,7 @@ def prepare_retrieval_batch(
                 snapshot["analysis_id"],
                 p.visual_query,
                 encoder,
-                limit=6,
+                limit=hits_per_need,
                 min_similarity=0.30,
                 min_duration=minimum_shot_duration,
                 shot_ids=shot_ids,
@@ -76,9 +87,9 @@ def prepare_retrieval_batch(
         for p in needs.parts
     ]
     pool: dict[str, dict[str, Any]] = {}
-    for rank in range(6):
+    for rank in range(hits_per_need):
         for group in groups:
-            if rank < len(group["hits"]) and len(pool) < 20:
+            if rank < len(group["hits"]) and len(pool) < POOL_LIMIT:
                 hit = group["hits"][rank]
                 if (group["query"], hit["shot_id"]) not in known:
                     pool.setdefault(hit["shot_id"], hit)
@@ -204,10 +215,12 @@ def retrieve_outline(
     batch_size=8,
     max_model_dispatches=0,
     known_decisions=None,
+    hits_per_need=6,
 ):
     """Retrieve candidates, optionally checking images within a cache-miss budget.
 
     :param max_model_dispatches: Maximum fresh provider calls in this run; zero allows cache-only checks.
+    :param hits_per_need: Search hits kept per need; image checks still see at most twenty per batch.
     :param known_decisions: Earlier verdicts by ``(visual_query, shot_id)`` for the same catalog
         analysis; those pairs are reused instead of checked again.
     :returns: Retrieval status, not a selected or timed montage.
@@ -217,8 +230,10 @@ def retrieve_outline(
         or not 1 <= batch_size <= 8
         or type(max_model_dispatches) is not int
         or max_model_dispatches < 0
+        or type(hits_per_need) is not int
+        or not 1 <= hits_per_need <= 12
     ):
-        raise ValueError("Use batch size 1–8 and a nonnegative model dispatch budget")
+        raise ValueError("Use batch size 1–8, 1–12 hits per need and a nonnegative model dispatch budget")
     if provider is None and max_model_dispatches:
         raise ValueError("A positive dispatch budget requires an explicit verifier")
     path, database, output = (Path(p).resolve() for p in (outline_path, catalog_path, output_path))
@@ -267,8 +282,8 @@ def retrieve_outline(
         encoder = encoder or LocalTextEncoder()
         batches: list[dict[str, Any]] = []
         pool_all = {}
-        for offset in range(0, len(parts), batch_size):
-            batch = parts[offset : offset + batch_size]
+
+        def check(batch, top_up=False):
             needs = SequenceNeeds(
                 status="ready",
                 summary=outline.summary,
@@ -280,7 +295,8 @@ def retrieve_outline(
                 ],
             )
             groups, pool, _ = prepare_retrieval_batch(
-                catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known)
+                catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known),
+                hits_per_need=hits_per_need,
             )
             pool_all.update(pool)
             decisions = {}
@@ -305,6 +321,8 @@ def retrieve_outline(
                     audit = {k: v for k, v in checked.items() if k != "decisions"}
                     batch_status = "checked"
                 except _DispatchBudgetExhausted:
+                    if top_up:
+                        return  # Keep the earlier verdicts; the unchecked hits stay pending.
                     batch_status = "pending_budget"
             for local, (part, group) in enumerate(zip(batch, groups)):
                 _record_part_candidates(part, group, decisions, pool, len(batches), local)
@@ -316,8 +334,25 @@ def retrieve_outline(
                     status=batch_status,
                     image_shot_ids=list(pool),
                     **audit,
+                    **(dict(top_up=True) if top_up else {}),
                 )
             )
+
+        for offset in range(0, len(parts), batch_size):
+            check(parts[offset : offset + batch_size])
+        if provider is not None:
+            # The image cap can leave lower-ranked hits unchecked; check them only for needs with nothing confirmed.
+            for part in parts:
+                for c in part["candidates"]:
+                    if c["verdict"] != "not_checked":
+                        known[(part["visual_query"], c["shot_id"])] = dict(verdict=c["verdict"], reason=c["reason"])
+            empty = [
+                p
+                for p in parts
+                if not p["verified_shot_ids"] and any(c["verdict"] == "not_checked" for c in p["candidates"])
+            ]
+            for offset in range(0, len(empty), batch_size):
+                check(empty[offset : offset + batch_size], top_up=True)
         pending = any(c["verdict"] == "not_checked" for p in parts for c in p["candidates"])
         uncertain = any(c["verdict"] == "uncertain" for p in parts for c in p["candidates"])
         assignment = (

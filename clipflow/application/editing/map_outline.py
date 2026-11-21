@@ -222,6 +222,39 @@ def validate_map_outline(
     return outline, chapters
 
 
+# Usable seconds per clip second a chapter should reach before planning (start_edit warns below 3x).
+TARGET_COVERAGE = 3.0
+MAX_NEIGHBOUR_DISTANCE = 3
+
+
+def widen_chapter_blocks(chapters, footage, mapped, *, target=TARGET_COVERAGE, max_shots=MAX_CHAPTER_SHOTS):
+    """Add free neighbouring blocks to chapters below ``target`` coverage, nearest blocks first.
+
+    A block joins at most one chapter and a chapter keeps at most ``max_shots`` usable shots.
+
+    :param chapters: Validated chapters; ``block_indexes`` grow in place and ``added_block_indexes`` is set.
+    :param footage: Usable shots and timeable seconds per block index.
+    """
+    owner = {i: c["index"] for c in chapters for i in c["block_indexes"]}
+
+    def coverage(c):
+        return sum(footage.get(i, {}).get("seconds", 0.0) for i in c["block_indexes"]) / c["duration"]
+
+    for chapter in chapters:
+        chapter["added_block_indexes"] = []
+    # Rounds by distance keep a gap block with the chapter around it, not a thinner chapter further away.
+    for distance in range(1, MAX_NEIGHBOUR_DISTANCE + 1):
+        for chapter in sorted(chapters, key=coverage):
+            for index in sorted({i + d for i in chapter["block_indexes"] for d in (-distance, distance)}):
+                if coverage(chapter) >= target:
+                    break
+                shots = sum(footage.get(i, {}).get("shots", 0) for i in chapter["block_indexes"])
+                if index in mapped and index not in owner and shots + footage.get(index, {}).get("shots", 0) <= max_shots:
+                    owner[index] = chapter["index"]
+                    chapter["block_indexes"] = sorted(chapter["block_indexes"] + [index])
+                    chapter["added_block_indexes"].append(index)
+
+
 def _analyze_music(audio_path):
     from clipflow.music import analyze_music_with_activity
 
@@ -273,6 +306,7 @@ def outline_map(block_map_path, audio_path, catalog_path, brief: str, *, provide
         raw = provider.generate(request, repair_hint=str(error))
         dispatches += 1
         outline, chapters = validate_map_outline(raw, block_map, footage, song, count, beats)
+    widen_chapter_blocks(chapters, footage, {b["index"] for b in block_map["blocks"]})
     clean_brief = request.storyboard["brief"]
     by_index = {b["index"]: b for b in block_map["blocks"]}
     output.mkdir(parents=True, exist_ok=True)

@@ -74,6 +74,38 @@ class EditOperations:
         progress(95, "Catalog plan ready; awaiting final publication")
         return EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
 
+    def song(self, job, progress):
+        """Edit the whole song in chapters with connected-agent answers, recording every exchange."""
+        from clipflow.application.editing.song import make_song_edit
+
+        with trace_run("mcp_song") as trace, run_logging(job.directory / "edit.log", trace.run_id):
+            try:
+                result = make_song_edit(
+                    job.videos[0],
+                    job.audio,
+                    job.directory,
+                    catalog_path=job.workspace.contained(job.catalog_path),
+                    brief=job.brief,
+                    provider=ModelRecording(job.model, job.directory / "model_requests"),
+                    block_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/block_map.json")),
+                    max_model_dispatches=job.max_model_requests,
+                    scene_workers=job.scene_workers,
+                    description_workers=job.description_workers,
+                    progress=progress,
+                )
+                trace.status = "ok"
+            except BaseException:
+                trace.status = "error"
+                raise
+            finally:
+                trace.write_safely(job.directory / "edit.trace.json")
+        plan = result.pop("edit_plan")
+        outputs = {k: result[k] for k in ("plan", "preview", "map_outline", "block_map")}
+        outputs.update(report=str(job.directory / "song.result.json"), chapters=result["chapters"])
+        if result["review"]:
+            outputs["draft_review"] = outputs["report"]
+        return plan, outputs
+
     def block_map(self, job) -> Path:
         """Summarize source blocks with connected-agent answers, recording every exchange."""
         from clipflow.application.editing.block_map import map_source_blocks

@@ -152,3 +152,40 @@ def test_only_unknown_pairs_reach_the_model(library):
     sent = [p["query_index"] for r in provider.requests[:1] for p in r.storyboard["pairs"]]
     assert sent and 0 not in sent  # query 0 of the first batch is "Man hand 0"
     assert report["parts"][0]["verified_shot_ids"]
+
+
+def test_hits_per_need_is_bounded(library):
+    with pytest.raises(ValueError, match="hits per need"):
+        run(library, outline(library), hits_per_need=13)
+
+
+def test_top_up_checks_hits_the_image_cap_left_out_only_for_empty_needs(library, monkeypatch):
+    from clipflow.application.editing import retrieval
+    monkeypatch.setattr(retrieval, "POOL_LIMIT", 1)
+
+    class RejectFirst(Provider):
+        def generate(self, request):
+            if self.requests:
+                return super().generate(request)
+            self.requests.append(request)
+            return json.dumps(dict(decisions=[dict(p, verdict="rejected", reason="No hand.")
+                                              for p in request.storyboard["pairs"]]))
+    provider = RejectFirst()
+    run(library, outline(library), provider, max_model_dispatches=5)
+    report = json.loads(library[2].read_text())
+    top_ups = [b for b in report["batches"] if b.get("top_up")]
+    assert top_ups and all(p["verified_shot_ids"] for p in report["parts"])
+    rejected = report["batches"][0]["image_shot_ids"][0]
+    # The rejected pairs are reused, not sent again, and do not take the single image slot.
+    assert all(rejected not in b["image_shot_ids"] for b in top_ups)
+    assert all(c["verdict"] == "rejected" for p in report["parts"][:8] for c in p["candidates"] if c["shot_id"] == rejected)
+
+
+def test_top_up_without_budget_keeps_earlier_verdicts(library, monkeypatch):
+    from clipflow.application.editing import retrieval
+    monkeypatch.setattr(retrieval, "POOL_LIMIT", 1)
+    result = run(library, outline(library), Provider(), max_model_dispatches=1)
+    report = json.loads(library[2].read_text())
+    assert result["status"] == "verification_pending"
+    assert not any(b.get("top_up") for b in report["batches"])
+    assert report["parts"][0]["verified_shot_ids"]

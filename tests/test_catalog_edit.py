@@ -114,7 +114,8 @@ def test_capacity_repair_precedes_paid_visual_checks(setup):
     assert result['status']=='planned'
     assert [r.response_schema.__name__ for r in provider.requests]==[
         'SequenceOutline','SequenceOutline','SearchVerification','AssemblyDecision']
-    assert 'capacity' in provider.requests[1].storyboard['theme'].lower()
+    # The free supporting-shot check catches the one-shot outline before any search.
+    assert 'gives at most 1.97 of 4.50 s' in provider.requests[1].storyboard['theme']
 
 
 def test_changed_inputs_or_completed_artifacts_are_not_silently_reused(setup):
@@ -360,7 +361,7 @@ def test_capacity_feedback_names_a_long_eventless_intro(setup, monkeypatch):
     module.catalog_edit(**options, provider=provider, max_model_dispatches=4, music_start=12)
     assert 'no beat or onset for the first 2.00 s' in provider.requests[1].storyboard['theme']
 
-def test_last_outline_stops_at_preflight_when_off_beat_cuts_cannot_time_it(setup, monkeypatch):
+def test_last_outline_with_untimed_preflight_goes_on_to_a_draft(setup, monkeypatch):
     module, options, _ = setup
     real = module._capacity_preflight
 
@@ -374,8 +375,34 @@ def test_last_outline_stops_at_preflight_when_off_beat_cuts_cannot_time_it(setup
     monkeypatch.setattr(module, '_capacity_preflight', never_times)
     provider = Provider()
     result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4, music_start=12)
-    assert (result['status'], result['stage']) == ('timing_infeasible', 'preflight')
+    # Footage suffices, only timing is in doubt: verify and hand over a draft instead of stopping.
+    assert result['status'] == 'draft_needs_review'
+    assert [r.response_schema.__name__ for r in provider.requests] == [
+        'SequenceOutline', 'SequenceOutline', 'SearchVerification', 'AssemblyDecision']
+
+
+def test_short_footage_stops_before_paid_checks_with_the_exact_shortfall(setup, monkeypatch):
+    module, options, _ = setup
+    real = module._capacity_preflight
+    calls = []
+
+    def short(retrieved, database, output, **kw):
+        real(retrieved, database, output, **kw)
+        calls.append(output)
+        data = json.loads(Path(output).read_text(encoding='utf-8'))
+        data.update(status='insufficient_capacity', proposals=[], max_distinct_capacity=4.0)
+        Path(output).unlink()
+        Path(output).write_text(json.dumps(data), encoding='utf-8')
+
+    monkeypatch.setattr(module, '_capacity_preflight', short)
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4)
+    assert (result['status'], result['stage'], result['max_distinct_capacity']) == ('insufficient_capacity', 'preflight', 4.0)
+    # Each outline gets a free wide retry; no image checks are paid for.
+    assert len(calls) == 4
     assert [r.response_schema.__name__ for r in provider.requests] == ['SequenceOutline', 'SequenceOutline']
+    assert 'fill at most 4.00 of 4.50 s' in provider.requests[1].storyboard['theme']
+    assert 'plan at least 4 needs' in provider.requests[1].storyboard['theme']
 
 
 def test_exhausted_capacity_search_revises_the_outline(setup, monkeypatch):
@@ -492,3 +519,53 @@ def test_verified_repair_feedback_names_missing_seconds_thin_needs_rejected_shot
     assert 'Show Mira towering over the assassin (1.00)' in text
     assert '3.29 s shot: No tall man in frame.' in text and 'Already used' not in text
     assert 'first 2.30 s' in text
+
+
+def test_verified_repair_feedback_names_needs_without_a_shot_and_needs_sharing_one(tmp_path):
+    from clipflow.application.editing.preflight import verified_repair_feedback
+
+    def shot(sid, verdict):
+        return dict(shot_id=sid, source_start=0, source_end=2.0, verdict=verdict, reason='')
+
+    def feedback(parts, **extra):
+        path = tmp_path / 'verified.json'
+        path.write_text(json.dumps(dict(target_duration=3.0, parts=parts, **extra)), encoding='utf-8')
+        return verified_repair_feedback(path, dict(capacities=dict(a=2.0, b=2.0)))
+
+    text = feedback([dict(purpose='Show the landing', candidates=[shot('x', 'rejected')]),
+                     dict(purpose='Show the kick', candidates=[shot('a', 'confirmed'), shot('b', 'confirmed')])])
+    assert '1 needs have no confirmed shot' in text and 'Show the landing.' in text
+    text = feedback([dict(purpose='Show the dive', verified_shot_ids=['a'], candidates=[shot('a', 'confirmed')]),
+                     dict(purpose='Show the flight', verified_shot_ids=['a'], candidates=[shot('a', 'confirmed')])],
+                    distinct_assignment_possible=False, shared_candidates=dict(a=[0, 1]))
+    assert 'can only use the same shots' in text and 'Show the dive; Show the flight' in text
+    assert 'no confirmed shot' not in text
+
+
+def test_wide_retrieval_rescues_a_short_outline_without_a_new_outline(setup, monkeypatch):
+    module, options, _ = setup
+    real_check, real_retrieve = module._capacity_preflight, module.retrieve_outline
+    widths, batches = [], []
+
+    def first_short(retrieved, database, output, **kw):
+        real_check(retrieved, database, output, **kw)
+        if Path(output).name == 'capacity-0.json':
+            data = json.loads(Path(output).read_text(encoding='utf-8'))
+            data.update(status='insufficient_capacity', proposals=[], max_distinct_capacity=4.0)
+            Path(output).unlink()
+            Path(output).write_text(json.dumps(data), encoding='utf-8')
+
+    def recording(*args, **kw):
+        widths.append(kw.get('hits_per_need', 6))
+        batches.append(kw.get('batch_size', 8))
+        return real_retrieve(*args, **kw)
+
+    monkeypatch.setattr(module, '_capacity_preflight', first_short)
+    monkeypatch.setattr(module, 'retrieve_outline', recording)
+    provider = Provider()
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=4)
+    assert result['status'] == 'planned'
+    # Preflight, free wide retry, then paid checks over the same wide list.
+    assert widths == [6, 10, 10] and batches == [8, 8, 4]
+    assert [r.response_schema.__name__ for r in provider.requests][:1] == ['SequenceOutline']
+    assert sum(r.response_schema.__name__ == 'SequenceOutline' for r in provider.requests) == 1

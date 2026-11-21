@@ -36,3 +36,20 @@ def test_multiple_needs_share_a_chapter_but_never_a_shot():
     r=prepare_assembly_proposals(options,[0,0,1],[3,1.5],duration=4.5)
     assert r["proposals"][0]["chapter_durations"]==pytest.approx([3,1.5])
     assert len(set(r["proposals"][0]["shot_ids"]))==3
+
+
+def test_best_timed_path_prefers_the_better_scored_shot_over_the_longer_one():
+    from clipflow.planning.chapter_assembly import best_timed_path
+    options=[[dict(shot_id="A",capacity=1,score=0.9),dict(shot_id="B",capacity=2,score=0.7)],
+             [dict(shot_id="C",capacity=2,score=0.95),dict(shot_id="D",capacity=3,score=0.6)],
+             [dict(shot_id="E",capacity=1,score=0.8),dict(shot_id="F",capacity=2,score=0.85)]]
+    assert best_timed_path(options,[0,2,4,6],min_hold=0.8)==["B","C","F"]
+    assert best_timed_path(options[:1],[0,2,4,6],min_hold=0.8) is None
+
+
+def test_exact_distinct_capacity_reports_short_footage_without_searching():
+    from clipflow.planning.chapter_assembly import prepare_assembly_proposals
+    options=[[dict(shot_id="x",capacity=2)],[dict(shot_id="x",capacity=2),dict(shot_id="y",capacity=1)]]
+    r=prepare_assembly_proposals(options,[0,0],[3.5],duration=3.5)
+    assert r["status"]=="insufficient_capacity" and r["visited_nodes"]==0
+    assert r["max_distinct_capacity"]==pytest.approx(3)

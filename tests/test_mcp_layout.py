@@ -61,12 +61,8 @@ def test_mcp_sdk_contract_matches_original():
             not in (
                 "get_model_requests",
                 "submit_model_responses",
+                "start_song_edit",
                 "start_block_map",
-                "start_block_selection",
-                "start_block_descriptions",
-                "start_map_outline",
-                "start_episode_map",
-                "join_edits",
                 "prepare_cut_audit",
                 "get_cut_audit_request",
                 "get_cut_audit_card",
@@ -112,14 +108,20 @@ def test_mcp_sdk_contract_matches_original():
         )
         assert extension in edit["description"]
         edit["description"] = edit["description"].replace(extension, "")
+        short = "a short catalog edit (at most 40 s) from"
+        assert short in edit["description"]
+        edit["description"] = edit["description"].replace(short, "a catalog edit from")
+        song = "\nFor a whole song or any longer music use start_song_edit instead.\n"
+        assert song in edit["description"]
+        edit["description"] = edit["description"].replace(song, "")
         selection = (
-            "\nblock_selection: a ready start_block_selection result; only its blocks' shots\n"
+            "\nblock_selection: a ready chapter block selection; only its blocks' shots\n"
             "are described and cut. Not available with dialogue=True yet."
         )
         assert selection in edit["description"]
         edit["description"] = edit["description"].replace(selection, "")
         window = (
-            "\nmusic_start: song second where this edit's music begins (e.g. a map_outline chapter's\n"
+            "\nmusic_start: song second where this edit's music begins (e.g. a chapter's\n"
             "music_start); the edit then covers exactly [music_start, music_start + duration]."
         )
         assert window in edit["description"]
