@@ -138,7 +138,7 @@ def prepare_map_outline_request(
         dict(index=b["index"], start=b["start"], end=b["end"],
              usable_shots=footage.get(b["index"], {}).get("shots", 0),
              usable_seconds=footage.get(b["index"], {}).get("seconds", 0.0),
-             summary=b["summary"], visible_events=b["visible_events"])
+             summary=b["summary"])
         for b in block_map["blocks"]
     ]
     storyboard = dict(
@@ -213,12 +213,13 @@ def validate_map_outline(
                 f"{CHAPTER_SECONDS[0]:g} s, add relevant blocks, or move its story into a neighbouring chapter"
             )
     edges = [0.0] + [_snap(e, beats) for e in ends[:-1]] + [song_seconds]
-    chapters = [
-        dict(index=i, title=c.title, purpose=c.purpose, music_start=round(edges[i], 3),
-             music_end=round(edges[i + 1], 3), duration=round(edges[i + 1] - edges[i], 3),
-             block_indexes=sorted(c.block_indexes))
-        for i, c in enumerate(outline.chapters)
-    ]
+    chapters = []
+    for i, c in enumerate(outline.chapters):
+        # Round the edges first: separately rounded starts and durations left 1 ms overlaps the join refused.
+        start, end = round(edges[i], 3), round(edges[i + 1], 3)
+        chapters.append(dict(index=i, title=c.title, purpose=c.purpose, music_start=start,
+                             music_end=end, duration=round(end - start, 3),
+                             block_indexes=sorted(c.block_indexes)))
     return outline, chapters
 
 

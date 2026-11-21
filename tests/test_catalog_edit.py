@@ -302,7 +302,9 @@ def test_shot_scope_keeps_outline_search_and_cuts_inside_the_scope(setup, librar
                                shot_scope=scope)
     assert result['status']=='planned', result
     outline_request=provider.requests[0]
-    assert [s['shot_id'] for s in outline_request.storyboard['scenes']]==scope
+    # The model sees short IDs; source times show which catalog shots were offered.
+    starts=[s['candidate']['source_start'] for s in library[3]['shots']]
+    assert [s['source_start'] for s in outline_request.storyboard['scenes']]==[round(starts[0],2),round(starts[2],2)]
     assert searched and all(sorted(s)==sorted(scope) for s in searched)
     plan=json.loads(Path(result['plan']).read_text(encoding='utf-8'))
     assert plan['clips'] and {c['source_start'] for c in plan['clips']} <= {0.0, 4.0}

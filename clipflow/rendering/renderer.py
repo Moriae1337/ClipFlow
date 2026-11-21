@@ -82,10 +82,16 @@ def render_preview(
         prefix=".clipflow-preview-", suffix=os.path.splitext(destination)[1] or ".mp4", dir=out_dir
     )
     os.close(descriptor)
+    script = temporary + ".filtergraph.txt"
     try:
         cmd = _assemble_preview_command(
             edit_plan, temporary, scale_width, scale_height, fps, video_parts, total_frames, seek_timestamps
         )
+        # Windows caps a command line at ~32k characters; a 173-clip song needs a 40k-character graph.
+        graph = cmd.index("-filter_complex")
+        with open(script, "w", encoding="utf-8") as handle:
+            handle.write(cmd[graph + 1])
+        cmd[graph : graph + 2] = ["-/filter_complex", script]
         result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         diagnostic_lines = [line for line in result.stderr.splitlines() if line.strip()]
         annotate_trace(returncode=result.returncode, diagnostic_lines=len(diagnostic_lines))
@@ -102,10 +108,11 @@ def render_preview(
             logger.debug("FFmpeg diagnostics:\n%s", result.stderr)
         os.replace(temporary, destination)
     finally:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        except OSError as error:
-            logger.warning("Temporary preview cleanup failed for %s: %s", temporary, error)
+        for leftover in (temporary, script):
+            try:
+                os.unlink(leftover)
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                logger.warning("Temporary preview cleanup failed for %s: %s", leftover, error)
     return destination

@@ -75,6 +75,31 @@ def test_generated_outline_uses_cached_text_request_and_preserves_chapters(libra
     assert p.calls==1
 
 
+def test_the_model_sees_short_shot_ids_and_the_report_keeps_catalog_ids(library):
+    from clipflow.application.editing.planning import outline_source
+    ids=[s["shot_id"] for s in library[3]["shots"]]
+
+    class Provider:
+        name,model="fake","short-ids"
+        def __init__(self,*answers): self.answers,self.hints=list(answers),[]
+        def generate(self,request,repair_hint=None):
+            assert [s["shot_id"] for s in request.storyboard["scenes"]][:3]==["s1","s2","s3"]
+            self.hints.append(repair_hint)
+            return json.dumps(payload(self.answers.pop(0)))
+
+    output=library[2].with_name("short.json")
+    outline_source(library[0],library[1],theme="Portrait",output_path=output,duration=4,
+                   chapter_count=2,provider=Provider(["s1","s2","s3"]))
+    report=json.loads(output.read_text())
+    assert [p["supporting_shot_ids"] for p in report["parts"]]==[[ids[0]],[ids[1]],[ids[2]]]
+    # A mistyped ID is asked once more with a hint naming the valid range.
+    repaired=Provider(["s1","s2","s999"],["s1","s2","s3"])
+    r=outline_source(library[0],library[1],theme="Repaired",output_path=library[2].with_name("fixed.json"),
+                     duration=4,chapter_count=2,provider=repaired)
+    assert r["model_dispatches"]==2 and repaired.hints[0] is None and "s1 to s" in repaired.hints[1]
+    with pytest.raises(ValueError,match="catalog shot IDs"):
+        outline_source(library[0],library[1],theme="Unknown",output_path=library[2].with_name("bad.json"),
+                       duration=4,chapter_count=2,provider=Provider(["s1","s2","s999"],["s999","s2","s3"]))
 
 
 def test_insufficient_raw_material_stops_before_model_dispatch(library):

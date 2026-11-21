@@ -208,7 +208,11 @@ def capture_command(module, plan, output, monkeypatch, clocks, **options):
     commands = []
     monkeypatch.setattr(module.SourceVideoClock, "from_source", clocks.__getitem__)
     def run(command, **kwargs):
-        commands.append(command)
+        # The graph travels in a file; inline it again so the golden commands stay exact.
+        assert "-filter_complex" not in command
+        at = command.index("-/filter_complex")
+        graph = Path(command[at + 1]).read_text(encoding="utf-8")
+        commands.append(command[:at] + ["-filter_complex", graph] + command[at + 2:])
         Path(command[-1]).write_bytes(b"rendered")
         return SimpleNamespace(returncode=0, stderr="")
     monkeypatch.setattr(module.subprocess, "run", run)

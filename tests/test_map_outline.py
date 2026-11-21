@@ -73,6 +73,25 @@ def test_valid_outline_snaps_inner_boundaries_to_near_beats_only():
     assert far[0]["music_end"] == 22.3
 
 
+def test_chapters_meet_exactly_after_rounding():
+    # Live 9e3bbd47: separately rounded starts and durations left 57.965 s then 57.964 s.
+    _, chapters = validate_map_outline(answer(chapter(22.0006, [0]), chapter(44.0004, [1]), chapter(66, [2])),
+                                       MAP, USABLE, 66.0, 3, beats=[22.0006, 44.0004])
+    assert [c["music_start"] for c in chapters] == [0.0, 22.001, 44.0]
+    for a, b in zip(chapters, chapters[1:]):
+        assert a["music_end"] == b["music_start"]
+        assert abs(a["music_start"] + a["duration"] - b["music_start"]) < 1e-9
+    # Chapter edits end at music_start + duration; the join must accept them as they are.
+    from clipflow.application.editing.join import join_edit_plans
+    from clipflow.contracts.plan import EditPlan, TimelineClip
+    plans = [EditPlan(music_path="song.mp3", music_start=c["music_start"], music_end=c["music_start"] + c["duration"],
+                      clips=[TimelineClip(asset_path="v.mp4", source_start=0, source_end=c["duration"],
+                                          timeline_start=c["music_start"],
+                                          timeline_end=c["music_start"] + c["duration"])])
+             for c in chapters]
+    assert join_edit_plans(plans).music_end == pytest.approx(66.0)
+
+
 @pytest.mark.parametrize("raw, message", [
     (answer(chapter(22, [9]), chapter(45, [2])), "unknown"),
     (answer(chapter(22, [0, 0]), chapter(45, [2])), "repeat"),

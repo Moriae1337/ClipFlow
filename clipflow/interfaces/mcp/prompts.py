@@ -9,6 +9,8 @@ SERVER_INSTRUCTIONS = (
     "get_model_request, get_scene_card and submit_model_response remain for one request at a time. "
     "Inspect every scene before answering and submit JSON matching each response_schema. "
     "Repeat for every request, including repairs. You supply creative model answers. "
+    "Answer each request yourself from its own text and images: do not write or run code, scripts or "
+    "notebooks to analyze it, and do not read workspace files instead; ClipFlow does the arithmetic and checks. "
     "Catalog retrieval and musical timing are the only editing path. "
     "After completion, render_edit or inspect_edit. Inputs must be workspace media files."
 )
