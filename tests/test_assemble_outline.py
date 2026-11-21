@@ -150,3 +150,52 @@ def test_fixed_window_offers_only_assignments_that_time_on_its_events(library, c
     assert r["status"] == "assembly_prepared" and r["proposals"] >= 1
     saved = json.loads(output.read_text())
     assert saved["offbeat_fallback"] is True and saved["untimed_proposals"] == 0
+
+
+def test_draft_verdicts_fill_a_need_and_list_its_shot_for_review(library,candidates):
+    from clipflow.application.editing.planning import assemble_outline
+    class Provider:
+        name,model="fake","assembly"
+        def generate(self,request):
+            return json.dumps(dict(status="ready",proposal_index=0,summary="Draft",reasons=[
+                dict(part_index=i,purpose="Show the need",transition_reason="Continue") for i in range(3)]))
+    r=json.loads(candidates.read_text())
+    for c in r["parts"][0]["candidates"]:
+        if c["verdict"]=="confirmed":
+            c.update(verdict="rejected",reason="No raised hand")
+    r["parts"][0]["verified_shot_ids"]=[]
+    candidates.write_text(json.dumps(r))
+    strict=assemble_outline(candidates,library[1],output_path=library[2].with_name("strict.json"),provider=Provider(),max_model_dispatches=1)
+    assert strict["status"]!="assembled_untimed"
+    wide=("confirmed","uncertain","not_checked","rejected")
+    output=library[2].with_name("draft.json")
+    result=assemble_outline(candidates,library[1],output_path=output,provider=Provider(),max_model_dispatches=1,verdicts=wide)
+    saved=json.loads(output.read_text())
+    assert result["status"]=="assembled_untimed" and saved["draft"] is True
+    assert [(x["part_index"],x["verdict"],x["reason"]) for x in saved["review"]]==[(0,"rejected","No raised hand")]
+    assert saved["review"][0]["shot_id"]==saved["shots"][0]["shot_id"]
+
+
+def test_draft_widens_only_needs_that_cannot_time_with_confirmed_shots(library,candidates):
+    from clipflow.application.editing.planning import assemble_outline
+    class Provider:
+        name,model="fake","assembly"
+        def generate(self,request):
+            return json.dumps(dict(status="ready",proposal_index=0,summary="Draft",reasons=[
+                dict(part_index=i,purpose="Show the need",transition_reason="Continue") for i in range(3)]))
+    r=json.loads(candidates.read_text())
+    for c in r["parts"][0]["candidates"]:
+        c.update(verdict="rejected",reason="No raised hand")
+    r["parts"][0]["verified_shot_ids"]=[]
+    kept=r["parts"][1]["verified_shot_ids"][0]
+    for c in r["parts"][1]["candidates"]:
+        if c["shot_id"]!=kept:
+            c.update(verdict="rejected",reason="Other hand")
+    r["parts"][1]["verified_shot_ids"]=[kept]
+    candidates.write_text(json.dumps(r))
+    output=library[2].with_name("widened.json")
+    assemble_outline(candidates,library[1],output_path=output,provider=Provider(),max_model_dispatches=1,
+                     verdicts=("confirmed","uncertain","not_checked","rejected"))
+    saved=json.loads(output.read_text())
+    assert [x["part_index"] for x in saved["review"]]==[0]
+    assert saved["parts"][1]["allowed_shot_ids"]==[kept] and saved["shots"][1]["shot_id"]==kept

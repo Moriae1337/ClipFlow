@@ -114,3 +114,41 @@ def test_invalid_later_response_preserves_earlier_cache_for_resume(library):
     assert len(provider.requests)==2
 
 
+
+
+
+def _decisions(report):
+    return {(p["visual_query"], c["shot_id"]): dict(verdict=c["verdict"], reason=c["reason"])
+            for p in report["parts"] for c in p["candidates"] if c["verdict"] != "not_checked"}
+
+
+def _rerun(library, path, provider, known, name):
+    from clipflow.application.editing.retrieval import retrieve_outline
+    output = library[2].with_name(name)
+    result = retrieve_outline(path, library[1], output_path=output, provider=provider, encoder=Encoder(),
+                              max_model_dispatches=2, known_decisions=known)
+    return result, json.loads(output.read_text())
+
+
+def test_known_pairs_are_reused_without_a_model_request(library):
+    path = outline(library)
+    run(library, path, Provider(), max_model_dispatches=2)
+    known = {k: dict(v, reason="Earlier check.") for k, v in _decisions(json.loads(library[2].read_text())).items()}
+    provider = Provider()
+    result, report = _rerun(library, path, provider, known, "reused.json")
+    assert provider.requests == [] and result["model_dispatches"] == 0
+    assert all(c["reason"] == "Earlier check." for p in report["parts"] for c in p["candidates"])
+    # Reused confirmations keep their evidence in the pool, so assembly can still check them.
+    pool = {h["shot_id"] for h in report["retrieval_pool"]}
+    assert all(set(p["verified_shot_ids"]) <= pool for p in report["parts"])
+
+
+def test_only_unknown_pairs_reach_the_model(library):
+    path = outline(library)
+    run(library, path, Provider(), max_model_dispatches=2)
+    known = {k: v for k, v in _decisions(json.loads(library[2].read_text())).items() if k[0] == "Man hand 0"}
+    provider = Provider()
+    _, report = _rerun(library, path, provider, known, "partial.json")
+    sent = [p["query_index"] for r in provider.requests[:1] for p in r.storyboard["pairs"]]
+    assert sent and 0 not in sent  # query 0 of the first batch is "Man hand 0"
+    assert report["parts"][0]["verified_shot_ids"]

@@ -105,9 +105,11 @@ def test_application_operation_signatures_are_preserved():
             assert workers.default == 1
             window = actual.parameters["music_window"]
             assert window.kind is inspect.Parameter.KEYWORD_ONLY and window.default is None
+            verdicts = actual.parameters["verdicts"]
+            assert verdicts.kind is inspect.Parameter.KEYWORD_ONLY and verdicts.default == ("confirmed",)
             actual = actual.replace(parameters=[
                 parameter for parameter in actual.parameters.values()
-                if parameter.name not in ("scene_workers", "music_window")
+                if parameter.name not in ("scene_workers", "music_window", "verdicts")
             ])
         assert str(actual) == signature
 

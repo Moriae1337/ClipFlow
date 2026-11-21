@@ -14,14 +14,27 @@ from clipflow.scenes import inspect_visual_sources
 
 
 def _capacity_preflight(
-    retrieval_path, catalog_path, output_path, *, scene_workers=1, points=None, offbeat_points=None
+    retrieval_path,
+    catalog_path,
+    output_path,
+    *,
+    scene_workers=1,
+    points=None,
+    offbeat_points=None,
+    confirmed_only=False,
 ):
     """Check optimistic distinct capacity before paying to verify candidate images.
 
     :param points: Music-clock cut points of a fixed window; when given, shots must also time on them.
     :param offbeat_points: Frame-grid fallback points; tried only when ``points`` cannot time the outline.
+    :param confirmed_only: Count only candidates whose image check confirmed them.
     """
     report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
+    if confirmed_only:
+        report["parts"] = [
+            dict(p, candidates=[c for c in p["candidates"] if c.get("verdict") == "confirmed"])
+            for p in report["parts"]
+        ]
     ids = list(dict.fromkeys(h["shot_id"] for p in report["parts"] for h in p["candidates"]))
     with SourceCatalog(catalog_path) as catalog:
         snapshot = catalog.get_source_analysis(report["source_id"], SOURCE_ANALYSIS_VERSION)
@@ -116,3 +129,51 @@ def _check_interpretation(path, audio, audio_id, duration):
     )
     if observed.status != "observed" or not observed.provenance.cache_hit:
         raise ValueError("A valid existing audio interpretation cache is required")
+
+
+def verified_repair_feedback(verified_path, capacity: dict, *, points=None, thin=6, long_shots=6) -> str:
+    """Describe a verified shortfall as outline feedback.
+
+    Names the missing seconds, the thinnest needs, long shots the checks rejected with the
+    checker's reason, and how long the music runs before its first event.
+
+    :param capacity: Confirmed-only preflight result; ``capacities`` are safe seconds by shot id.
+    :param points: Music-clock cut points of the fixed window, if any.
+    """
+    report = json.loads(Path(verified_path).read_text(encoding="utf-8"))
+    caps = capacity["capacities"]
+    parts = report["parts"]
+    best = [
+        max((caps.get(c["shot_id"], 0.0) for c in p["candidates"] if c.get("verdict") == "confirmed"), default=0.0)
+        for p in parts
+    ]
+    target = report["target_duration"]
+    weakest = sorted(range(len(best)), key=best.__getitem__)[:thin]
+    confirmed = {c["shot_id"] for p in parts for c in p["candidates"] if c.get("verdict") == "confirmed"}
+    # Shots already confirmed for another need are in use, not missed footage.
+    rejected = sorted(
+        {
+            c["shot_id"]: c
+            for p in parts
+            for c in p["candidates"]
+            if c.get("verdict") == "rejected" and c["shot_id"] not in confirmed
+        }.values(),
+        key=lambda c: c["source_start"] - c["source_end"],
+    )[:long_shots]
+    text = (
+        f"\nVerified capacity feedback: image checks confirmed {sum(best):.2f} of {target:.2f} seconds; "
+        f"{max(0.0, target - sum(best)):.2f} seconds are missing. Keep the confirmed needs and add needs "
+        "that footage in scope can show; never repeat or stretch footage. Thinnest needs (confirmed seconds): "
+        + "; ".join(f"{parts[i]['purpose'].rstrip('.')} ({best[i]:.2f})" for i in weakest)
+        + ". Long shots the checks rejected, with the reason; a new need may match what they show: "
+        + "; ".join(
+            f"{c['source_end'] - c['source_start']:.2f} s shot: {c.get('reason', '').rstrip('.')}" for c in rejected
+        )
+        + "."
+    )
+    if points is not None and len(points) > 1:
+        text += (
+            f" The music has no beat or onset for the first {points[1] - points[0]:.2f} s,"
+            " so the first shot needs at least that long."
+        )
+    return text

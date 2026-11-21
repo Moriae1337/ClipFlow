@@ -53,6 +53,7 @@ def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_proto
         assert finished['state']=='completed',finished
         assert json.loads(Path(finished['outputs']['plan']).read_text())['clips']
         assert Path(finished['outputs']['catalog_timing']).is_file()
+        assert 'draft_review' not in finished['outputs'] and 'draft' not in finished['message']
         assert len(provider.requests)==3
         assert jobs._jobs[job_id].model.model.endswith(job_id)
         jobs.render(job_id)
@@ -61,6 +62,38 @@ def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_proto
     finally:
         jobs.close()
 
+
+
+def test_mcp_publishes_a_review_draft_that_after_effects_can_import(setup, monkeypatch, tmp_path):
+    from clipflow.application.editing import retrieval as retrieve_outline
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.application import generate
+    from tests.test_catalog_edit import _short_confirmed_capacity
+    module, options, _ = setup
+    _short_confirmed_capacity(module, monkeypatch, {'verified-capacity-0', 'verified-capacity-1'})
+    monkeypatch.setattr(generate, 'LocalTextEncoder', Encoder)
+    monkeypatch.setattr(retrieve_outline, 'LocalTextEncoder', Encoder)
+    provider = Provider()
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        job_id = jobs.start_edit([str(options['video_path'])], str(options['audio_path']), brief='Portrait',
+            duration=4.5, catalog_path=str(options['catalog_path']), max_model_requests=8)['job_id']
+        while (state := wait(jobs, job_id))['state'] == 'awaiting_model':
+            pending = jobs.request(job_id)
+            jobs.submit(job_id, pending['request_id'], provider.generate(SimpleNamespace(
+                storyboard=pending['storyboard'],
+                response_schema=SimpleNamespace(__name__=pending['response_schema']['title']))))
+        assert state['state'] == 'completed', state
+        assert state['message'] == 'Generate completed as a draft: 0 shot(s) need review'
+        report = json.loads(Path(state['outputs']['draft_review']).read_text())
+        assert report['status'] == 'draft_needs_review' and report['review'] == []
+        assert json.loads(Path(state['outputs']['plan']).read_text())['clips']
+        bridge = SimpleNamespace(import_plan=lambda plan, request_id: dict(plan=str(plan), request=request_id))
+        jobs._ae_bridge = bridge
+        assert jobs.import_to_ae(job_id)['plan'] == state['outputs']['plan']
+    finally:
+        jobs.close()
 
 @pytest.mark.parametrize('extra',[
     {'max_model_requests':-1},

@@ -51,10 +51,13 @@ def _observations(catalog, snapshot, minimum_shot_duration=0):
     return rows
 
 
-def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_shot_duration=0, shot_ids=None):
+def prepare_retrieval_batch(
+    catalog, snapshot, needs, encoder, root, minimum_shot_duration=0, shot_ids=None, known=frozenset()
+):
     """Prepare six hits per need and at most twenty validated source evidence assets.
 
     :param shot_ids: Optional shot scope applied inside search, before ranking.
+    :param known: ``(visual_query, shot_id)`` pairs already decided; they take no image slot.
     """
     groups = [
         dict(
@@ -77,7 +80,8 @@ def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_sho
         for group in groups:
             if rank < len(group["hits"]) and len(pool) < 20:
                 hit = group["hits"][rank]
-                pool.setdefault(hit["shot_id"], hit)
+                if (group["query"], hit["shot_id"]) not in known:
+                    pool.setdefault(hit["shot_id"], hit)
     shots = {s["shot_id"]: s for s in snapshot["shots"]}
     cards: list[SceneCard] = []
     for sid, hit in pool.items():
@@ -93,16 +97,20 @@ def prepare_retrieval_batch(catalog, snapshot, needs, encoder, root, minimum_sho
     return groups, pool, cards
 
 
-def verify_search_pool(root, groups, pool, provider):
+def verify_search_pool(root, groups, pool, provider, known=frozenset()):
     """Verify only budgeted query-shot pairs; cache raw output before validation.
 
+    :param known: ``(visual_query, shot_id)`` pairs already decided; they are not sent again.
     :raises ValueError: Missing/corrupt evidence or incomplete model decisions.
     """
     root = Path(root)
     shots = list(pool)
     indices = {sid: i for i, sid in enumerate(shots)}
     pairs = [
-        (q, indices[h["shot_id"]]) for q, g in enumerate(groups) for h in g["hits"] if h["shot_id"] in indices
+        (q, indices[h["shot_id"]])
+        for q, g in enumerate(groups)
+        for h in g["hits"]
+        if h["shot_id"] in indices and (g["query"], h["shot_id"]) not in known
     ]
     if not pairs:
         return dict(decisions=[], model_dispatches=0, cache_hit=False, cache_key=None)
@@ -195,10 +203,13 @@ def retrieve_outline(
     encoder=None,
     batch_size=8,
     max_model_dispatches=0,
+    known_decisions=None,
 ):
     """Retrieve candidates, optionally checking images within a cache-miss budget.
 
     :param max_model_dispatches: Maximum fresh provider calls in this run; zero allows cache-only checks.
+    :param known_decisions: Earlier verdicts by ``(visual_query, shot_id)`` for the same catalog
+        analysis; those pairs are reused instead of checked again.
     :returns: Retrieval status, not a selected or timed montage.
     """
     if (
@@ -226,6 +237,7 @@ def retrieve_outline(
     if type(duration) not in (int, float) or not math.isfinite(duration) or duration <= 0:
         raise ValueError("Outline target duration must be finite and positive")
     dispatches = 0
+    known = dict(known_decisions or {})
 
     class BudgetedProvider:
         name = getattr(provider, "name", "")
@@ -268,7 +280,7 @@ def retrieve_outline(
                 ],
             )
             groups, pool, _ = prepare_retrieval_batch(
-                catalog, snapshot, needs, encoder, database.parent, shot_ids=scope
+                catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known)
             )
             pool_all.update(pool)
             decisions = {}
@@ -276,8 +288,20 @@ def retrieve_outline(
             batch_status = "unverified"
             if provider is not None:
                 try:
-                    checked = verify_search_pool(database.parent, groups, pool, BudgetedProvider())
+                    checked = verify_search_pool(
+                        database.parent, groups, pool, BudgetedProvider(), known=set(known)
+                    )
                     decisions = {(d["query_index"], d["shot_id"]): d for d in checked["decisions"]}
+                    for local, group in enumerate(groups):
+                        for hit in group["hits"]:
+                            prior = known.get((group["query"], hit["shot_id"]))
+                            if prior is not None:
+                                decisions.setdefault(
+                                    (local, hit["shot_id"]),
+                                    dict(prior, query_index=local, shot_id=hit["shot_id"]),
+                                )
+                                # Assembly needs the evidence of every confirmed shot, reused ones too.
+                                pool_all.setdefault(hit["shot_id"], hit)
                     audit = {k: v for k, v in checked.items() if k != "decisions"}
                     batch_status = "checked"
                 except _DispatchBudgetExhausted:
