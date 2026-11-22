@@ -364,7 +364,7 @@ def prepare_search_verification(
 ) -> ModelRequest:
     """Prepare one bounded request with exact pairs and chronological source samples.
 
-    :param queries: Nonempty query strings (1 to 8).
+    :param queries: Nonempty query strings (1 to 12).
     :param scenes: Scene metadata dictionaries with source range and sample times (1 to 30).
     :param cards: Aligned scene cards.
     :param pairs: Unique (query_index, scene_index) tuples (1 to 240).
@@ -372,14 +372,14 @@ def prepare_search_verification(
     :raises ValueError: If counts, ranges, or pair references are invalid.
     """
     if (
-        not 1 <= len(queries) <= 8
+        not 1 <= len(queries) <= 12
         or any(not isinstance(q, str) or not q.strip() or len(q) > 512 for q in queries)
         or not 1 <= len(scenes) <= 30
         or len(cards) != len(scenes)
         or not 1 <= len(pairs) <= 240
         or len(set(pairs)) != len(pairs)
     ):
-        raise ValueError("Verification needs 1–8 queries, 1–30 scenes and distinct aligned pairs")
+        raise ValueError("Verification needs 1–12 queries, 1–30 scenes and distinct aligned pairs")
     if sorted(c.candidate_index for c in cards) != list(range(len(scenes))):
         raise ValueError("Verification cards must cover each scene exactly once")
     for scene in scenes:

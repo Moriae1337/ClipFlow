@@ -1,12 +1,15 @@
 """Make one whole-song edit: block map, chapter outline, every chapter, join and render."""
 
 import json
+import logging
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional
 
 from clipflow.infrastructure.json_io import write_json_atomic
 
 KEPT_STATUSES = ("planned", "draft_needs_review")
+
+logger = logging.getLogger(__name__)
 
 
 def find_block_map(candidates: Iterable[Path], source_id: str, analysis_id: str) -> Optional[Path]:
@@ -57,8 +60,10 @@ def make_song_edit(
         finished chapters stay in ``output_dir`` for inspection.
     """
     from clipflow.application.editing.block_map import map_source_blocks
+    from clipflow.application.editing.fallback import fallback_chapter_plan
     from clipflow.application.editing.join import join_edit_plans
     from clipflow.application.editing.map_outline import outline_map
+    from clipflow.application.editing.timing import analyze_music_with_activity, check_music_windows
     from clipflow.application.generate import generate_edit
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.sources.indexing import index_source
@@ -89,31 +94,48 @@ def make_song_edit(
     outline = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
     if not outline["chapters"]:
         raise ValueError(f"Chapter outline is {outline['status']}: no chapters to edit")
+    # b1b51267 failed on its last chapter after 40 min; every window is checked before the first chapter.
+    check_music_windows(audio, [(c["music_start"], c["duration"]) for c in outline["chapters"]])
     chapters, plans, review = [], [], []
     count = len(outline["chapters"])
     for chapter in outline["chapters"]:
         i = chapter["index"]
         progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {chapter['title']}")
-        result = generate_edit(
-            video,
-            audio,
-            output / f"chapter-{i}.mp4",
-            provider=provider,
-            catalog_path=catalog_path,
-            theme=chapter["purpose"],
-            duration=chapter["duration"],
-            music_start=chapter["music_start"],
-            block_selection_path=output / chapter["selection"],
-            max_model_dispatches=max_model_dispatches,
-            scene_workers=scene_workers,
-            description_workers=description_workers,
-        )
+        try:
+            result = generate_edit(
+                video,
+                audio,
+                output / f"chapter-{i}.mp4",
+                provider=provider,
+                catalog_path=catalog_path,
+                theme=chapter["purpose"],
+                duration=chapter["duration"],
+                music_start=chapter["music_start"],
+                block_selection_path=output / chapter["selection"],
+                max_model_dispatches=max_model_dispatches,
+                scene_workers=scene_workers,
+                description_workers=description_workers,
+            )
+        except ValueError as error:
+            # Cancellation and replay misses are RuntimeErrors and still stop the song.
+            result = dict(status="failed", error=f"{type(error).__name__}: {error}")
+        if result["status"] not in KEPT_STATUSES:
+            # Never cut the song: a failed chapter becomes block footage on the beat for a human to review.
+            reason = result.get("error", result["status"])
+            logger.warning("Chapter %d/%d fell back to block footage: %s", i + 1, count, reason)
+            selection = json.loads((output / chapter["selection"]).read_text(encoding="utf-8"))
+            music = analyze_music_with_activity(str(audio), target_window=15).music
+            start = chapter["music_start"]
+            fallback = fallback_chapter_plan(
+                snapshot, selection, music, start, start + chapter["duration"], video, audio,
+                used=[(c.source_start, c.source_end) for plan in plans for c in plan.clips],
+            )
+            path = output / f"chapter-{i}.fallback.edit_plan.json"
+            write_json_atomic(path, fallback.model_dump(mode="json"), ensure_ascii=False)
+            result = dict(status="draft_needs_review", plan=str(path),
+                          review=[dict(fallback=True, reason=reason)])
         chapters.append(dict(index=i, title=chapter["title"], status=result["status"],
                              plan=result.get("plan"), review=len(result.get("review", []))))
-        if result["status"] not in KEPT_STATUSES:
-            raise ValueError(
-                f"Chapter {i + 1}/{count} stopped: {result['status']}; finished chapters are kept in {output}"
-            )
         plans.append(EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8")))
         review += [dict(entry, chapter_index=i) for entry in result.get("review", [])]
     progress(92, "Joining chapters")

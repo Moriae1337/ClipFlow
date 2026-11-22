@@ -18,7 +18,7 @@ from clipflow.application.editing.preflight import (
     verified_repair_feedback,
 )
 from clipflow.application.editing.retrieval import retrieve_outline
-from clipflow.application.editing.timing import fixed_music_window, time_sequence
+from clipflow.application.editing.timing import best_music_window, fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -100,7 +100,13 @@ def catalog_edit(
     ):
         raise ValueError("Use existing inputs and a separate MP4 output/job directory")
     # Checked before any request: a window past the song's end fails here, not after planning.
-    music_window = fixed_music_window(audio, music_start, duration) if music_start is not None else None
+    if music_start is not None:
+        music_window = fixed_music_window(audio, music_start, duration)
+    elif interpretation is None:
+        # rival3 c245352e: capacity alone passed assembly, then no beat assignment fit the 12 shots.
+        music_window = best_music_window(audio, duration)
+    else:
+        music_window = None
     source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)
     with SourceCatalog(database) as catalog:
         snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
@@ -328,7 +334,9 @@ def catalog_edit(
                         known_decisions=known,
                         hits_per_need=hits,
                         # A wide list needs smaller batches so the 20-image cap still checks its candidates.
-                        batch_size=8 if hits == 6 else 4,
+                        # 12 needs fill one sheet with every first hit and most second hits; b1b51267 used a
+                        # first hit for 140 of 144 needs, and the top-up still checks needs left without one.
+                        batch_size=12 if hits == 6 else 4,
                     ),
                     dict(outline_sha256=_digest(outline)),
                 )

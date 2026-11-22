@@ -70,7 +70,12 @@ def run_logging(path: Path, run_id: str, level: str = "INFO") -> Iterator[None]:
             logging.exception("Could not open run log %s; continuing with console logging", path)
         project.setLevel(logging.DEBUG)
         logging.info("Run %s | detailed log: %s", run_id, path if handler else "unavailable")
-        yield
+        try:
+            yield
+        except BaseException as error:
+            # The job status shows the error only to the agent; keep it in the run log too.
+            logging.error("Run %s stopped: %s: %s", run_id, type(error).__name__, error, exc_info=True)
+            raise
     finally:
         if handler is not None:
             root.removeHandler(handler)

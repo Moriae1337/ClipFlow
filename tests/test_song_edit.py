@@ -24,7 +24,7 @@ def outline(output, durations=(20.0, 25.0, 30.0)):
 @pytest.fixture
 def song(tmp_path, monkeypatch):
     """Patch every media step; ``calls`` records chapter edits and ``statuses`` sets their results."""
-    from clipflow.application.editing import block_map, join, map_outline
+    from clipflow.application.editing import block_map, fallback, join, map_outline, timing
     from clipflow.application import generate
     from clipflow.application.sources import indexing
     import clipflow.catalog as catalog
@@ -32,6 +32,22 @@ def song(tmp_path, monkeypatch):
     from clipflow.contracts import plan as plan_module
 
     calls, statuses, joined = [], {}, []
+    song_seconds = SimpleNamespace(value=1000.0)
+
+    def check_windows(audio, windows):
+        for start, duration in windows:
+            if start + duration > song_seconds.value:
+                raise ValueError(f"Music window {start:g}-{start + duration:g} s must lie within the song")
+
+    monkeypatch.setattr(timing, "check_music_windows", check_windows)
+    monkeypatch.setattr(timing, "analyze_music_with_activity", lambda *a, **k: SimpleNamespace(music="song"))
+    fallbacks = []
+
+    def fallback_plan(snapshot, selection, music, start, end, video, music_path, used=()):
+        fallbacks.append((start, end, list(used)))
+        return SimpleNamespace(model_dump=lambda mode: dict(start=start))
+
+    monkeypatch.setattr(fallback, "fallback_chapter_plan", fallback_plan)
     monkeypatch.setattr(catalog, "fingerprint_source", lambda path: "src")
 
     class Catalog:
@@ -51,6 +67,8 @@ def song(tmp_path, monkeypatch):
     def generate_edit(video, audio, output, **kw):
         calls.append((kw["music_start"], kw["duration"], kw["theme"], Path(kw["block_selection_path"]).name))
         status = statuses.get(len(calls) - 1, "planned")
+        if status == "raise":
+            raise ValueError("No music-event assignment fits every source capacity")
         plan = Path(output).with_suffix(".edit_plan.json")
         plan.write_text(json.dumps(dict(start=kw["music_start"])), encoding="utf-8")
         review = [dict(part_index=0, verdict="rejected")] if status == "draft_needs_review" else []
@@ -59,11 +77,13 @@ def song(tmp_path, monkeypatch):
     monkeypatch.setattr(generate, "generate_edit", generate_edit)
     monkeypatch.setattr(plan_module.EditPlan, "model_validate_json",
                         classmethod(lambda cls, text: SimpleNamespace(
-                            start=json.loads(text)["start"], model_dump=lambda mode: json.loads(text))))
+                            start=json.loads(text)["start"], clips=[SimpleNamespace(source_start=1, source_end=2)],
+                            model_dump=lambda mode: json.loads(text))))
     monkeypatch.setattr(join, "join_edit_plans", lambda plans: joined.append([p.start for p in plans]) or plans[0])
     monkeypatch.setattr(rendering, "render_preview", lambda plan, path: (Path(path).write_bytes(b"mp4"), path)[1])
     (tmp_path / "catalog.sqlite3").write_bytes(b"")
-    return SimpleNamespace(calls=calls, statuses=statuses, joined=joined, root=tmp_path)
+    return SimpleNamespace(calls=calls, statuses=statuses, joined=joined, root=tmp_path, song_seconds=song_seconds,
+                           fallbacks=fallbacks)
 
 
 def run(song, **kw):
@@ -94,11 +114,49 @@ def test_draft_chapters_are_kept_and_their_review_is_collected(song):
     assert [c["status"] for c in result["chapters"]] == ["planned", "draft_needs_review", "planned"]
 
 
-def test_a_stopped_chapter_names_itself_and_nothing_is_joined(song):
-    song.statuses[2] = "insufficient_capacity"
-    with pytest.raises(ValueError, match="Chapter 2/3 stopped: insufficient_capacity"):
+@pytest.mark.parametrize("status, reason", [
+    ("insufficient_capacity", "insufficient_capacity"),
+    ("raise", "ValueError: No music-event assignment fits every source capacity"),
+])
+def test_a_failed_chapter_becomes_block_footage_and_the_song_is_still_joined(song, status, reason):
+    # Never cut the song: b1b51267 delivered nothing although six of seven chapters were planned.
+    song.statuses[2] = status
+    result = run(song)
+    assert song.joined == [[0.0, 20.0, 45.0]]
+    assert song.fallbacks == [(20.0, 45.0, [(1, 2)])]
+    assert result["status"] == "draft_needs_review"
+    assert result["review"] == [dict(fallback=True, reason=reason, chapter_index=1)]
+    assert result["chapters"][1]["plan"].endswith("chapter-1.fallback.edit_plan.json")
+
+
+def test_cancellation_still_stops_the_song(song, monkeypatch):
+    from clipflow.application import generate
+
+    def cancelled(*a, **k):
+        raise RuntimeError("Edit cancelled")
+
+    monkeypatch.setattr(generate, "generate_edit", cancelled)
+    with pytest.raises(RuntimeError, match="cancelled"):
         run(song)
-    assert len(song.calls) == 3 and song.joined == []
+    assert song.joined == []
+
+
+def test_a_chapter_past_the_song_end_stops_before_any_chapter(song):
+    # Live b1b51267: the last chapter ended 0.5 ms past the song and failed after 40 minutes.
+    song.song_seconds.value = 74.9
+    with pytest.raises(ValueError, match="must lie within"):
+        run(song)
+    assert not [c for c in song.calls if isinstance(c, tuple)]
+
+
+def test_the_window_check_measures_the_real_song(monkeypatch):
+    from clipflow.application.editing import timing
+
+    monkeypatch.setattr(timing, "analyze_music_with_activity",
+                        lambda *a, **k: SimpleNamespace(music=SimpleNamespace(duration=206.3325)))
+    timing.check_music_windows("a.mp3", [(0, 29.3), (177.109, 29.223)])
+    with pytest.raises(ValueError, match="177.109-206.333 s must lie within the 206.33 s song"):
+        timing.check_music_windows("a.mp3", [(0, 29.3), (177.109, 29.224)])
 
 
 def test_a_finished_block_map_of_the_same_analysis_is_reused(song):
@@ -155,5 +213,49 @@ def test_song_job_publishes_the_joined_plan_and_draft_review(tmp_path):
         assert status["message"] == "Song completed as a draft: 2 shot(s) need review"
         with pytest.raises(ValueError, match="Brief"):
             jobs.start_song_edit("v.mp4", "a.mp3", " ")
+    finally:
+        jobs.close()
+
+
+def test_a_failed_song_job_is_resumed_with_its_answers_and_tells_the_agent_to_stop(tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+    models = []
+
+    class Operations:
+        def song(self, job, progress):
+            models.append(job.model.model)
+            raise ValueError("Music window past the song")
+
+    def finished(jobs, job_id):
+        deadline = time.monotonic() + 10
+        while jobs.status(job_id)["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return jobs.status(job_id)
+
+    jobs = EditJobs(Workspace(tmp_path), operations=Operations())
+    try:
+        first = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+        status = finished(jobs, first)
+        # b1b51267: after a failure the agent began reading ClipFlow code.
+        assert status["state"] == "failed" and "do not read or change ClipFlow code" in status["message"]
+        assert "resumes from finished chapters" in status["message"]
+        second = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")
+        assert second["message"] == f"Resuming the whole-song edit with the answers of job {first}"
+        finished(jobs, second["job_id"])
+        assert models == [f"connected-agent-{first}"] * 2
+        finished(jobs, jobs.start_song_edit("v.mp4", "a.mp3", "Other brief")["job_id"])
+        assert models[-1] != models[0]
+        # A finished song is not resumed: the next run asks afresh.
+        for name in (first, second["job_id"]):
+            (tmp_path / "output" / "mcp" / name / "song.result.json").write_text("{}", encoding="utf-8")
+        third = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")
+        finished(jobs, third["job_id"])
+        assert third["message"] == "Starting the whole-song edit" and models[-1] == f"connected-agent-{third['job_id']}"
+        jobs.warning = "Another ClipFlow MCP server is running"
+        assert jobs.status(third["job_id"])["warning"] == jobs.warning
     finally:
         jobs.close()

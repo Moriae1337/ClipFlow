@@ -92,6 +92,14 @@ def test_chapters_meet_exactly_after_rounding():
     assert join_edit_plans(plans).music_end == pytest.approx(66.0)
 
 
+def test_the_last_chapter_ends_inside_the_song():
+    # Live b1b51267: a 206.3325 s song rounded to a 206.333 s chapter end, past the song.
+    _, chapters = validate_map_outline(answer(chapter(22, [0]), chapter(45.0005, [2])),
+                                       MAP, USABLE, 45.0005, 2, beats=[])
+    assert chapters[-1]["music_end"] == 45.0
+    assert chapters[-1]["music_start"] + chapters[-1]["duration"] <= 45.0005
+
+
 @pytest.mark.parametrize("raw, message", [
     (answer(chapter(22, [9]), chapter(45, [2])), "unknown"),
     (answer(chapter(22, [0, 0]), chapter(45, [2])), "repeat"),

@@ -212,7 +212,8 @@ def validate_map_outline(
                 f"Chapter {i} has {seconds:.1f} s of usable footage for {b - a:.1f} s; shorten it toward "
                 f"{CHAPTER_SECONDS[0]:g} s, add relevant blocks, or move its story into a neighbouring chapter"
             )
-    edges = [0.0] + [_snap(e, beats) for e in ends[:-1]] + [song_seconds]
+    # Round the song end down: rounding it up put the last chapter 0.5 ms past the song (b1b51267).
+    edges = [0.0] + [_snap(e, beats) for e in ends[:-1]] + [math.floor(song_seconds * 1000) / 1000]
     chapters = []
     for i, c in enumerate(outline.chapters):
         # Round the edges first: separately rounded starts and durations left 1 ms overlaps the join refused.

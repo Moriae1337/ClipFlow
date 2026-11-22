@@ -184,6 +184,15 @@ def test_only_unknown_pairs_reach_the_model(library):
     assert report["parts"][0]["verified_shot_ids"]
 
 
+def test_twelve_needs_share_one_verification_sheet(library):
+    # Live b1b51267: 140 of 144 used shots were first hits, so 12 needs share one 20-image sheet.
+    provider = Provider()
+    run(library, outline(library), provider, max_model_dispatches=2, batch_size=12)
+    report = json.loads(library[2].read_text())
+    assert [len(b["part_indices"]) for b in report["batches"]] == [9]
+    assert len(provider.requests) == 1
+
+
 def test_hits_per_need_is_bounded(library):
     with pytest.raises(ValueError, match="hits per need"):
         run(library, outline(library), hits_per_need=13)

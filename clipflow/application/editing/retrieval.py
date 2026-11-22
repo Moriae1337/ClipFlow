@@ -4,10 +4,11 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from clipflow.application.editing.cache import cached_catalog_request
-from clipflow.application.editing.models import SequenceNeed, SequenceNeeds
+from clipflow.application.editing.models import SequenceNeed
 from clipflow.application.editing.validation import can_fill_distinct_parts, validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -274,13 +275,13 @@ def retrieve_outline(
     """
     if (
         type(batch_size) is not int
-        or not 1 <= batch_size <= 8
+        or not 1 <= batch_size <= 12
         or type(max_model_dispatches) is not int
         or max_model_dispatches < 0
         or type(hits_per_need) is not int
         or not 1 <= hits_per_need <= 12
     ):
-        raise ValueError("Use batch size 1–8, 1–12 hits per need and a nonnegative model dispatch budget")
+        raise ValueError("Use batch size 1–12, 1–12 hits per need and a nonnegative model dispatch budget")
     if provider is None and max_model_dispatches:
         raise ValueError("A positive dispatch budget requires an explicit verifier")
     path, database, output = (Path(p).resolve() for p in (outline_path, catalog_path, output_path))
@@ -331,16 +332,11 @@ def retrieve_outline(
         pool_all = {}
 
         def check(batch, top_up=False):
-            needs = SequenceNeeds(
-                status="ready",
-                summary=outline.summary,
-                parts=[
-                    SequenceNeed.model_validate(
-                        {k: p[k] for k in ("purpose", "visual_query", "supporting_shot_ids")}
-                    )
-                    for p in batch
-                ],
-            )
+            # A plain holder: SequenceNeeds caps outlines at 8 needs, but a check batch may hold 12.
+            needs = SimpleNamespace(parts=[
+                SequenceNeed.model_validate({k: p[k] for k in ("purpose", "visual_query", "supporting_shot_ids")})
+                for p in batch
+            ])
             groups, pool, _ = prepare_retrieval_batch(
                 catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known),
                 hits_per_need=hits_per_need,
