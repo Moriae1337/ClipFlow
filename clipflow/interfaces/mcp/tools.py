@@ -183,7 +183,8 @@ def create_server(jobs):
             request = jobs.request(job_id, request_id)
             if not include_schema:
                 request = {**request, "response_schema": {"title": request["response_schema"].get("title")}}
-            parts: List[Union[TextContent, ImageContent]] = [TextContent(type="text", text=json.dumps(request))]
+            # One value per line: agents that spill large results to a file read it in line chunks.
+            parts: List[Union[TextContent, ImageContent]] = [TextContent(type="text", text=json.dumps(request, indent=0))]
             if layout == "sheet" and request["scene_cards"]:
                 # One image per request: agents that inspect each image as a step take one step.
                 from clipflow.scenes.adapters.cards import compose_batch_sheet

@@ -5,6 +5,7 @@ import json
 import math
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Optional
 
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.validation import timed_assembly_options
@@ -36,6 +37,29 @@ def fixed_music_window(audio, start: float, duration: float) -> MusicAnalysis:
         )
     # Beats and onsets cover the whole song whatever window the analysis preferred.
     return music.model_copy(update=dict(best_start=start, best_end=min(start + duration, music.duration)))
+
+
+def check_music_windows(audio, windows) -> None:
+    """Fail before any chapter request when a ``(start, duration)`` window leaves the song.
+
+    :raises ValueError: The first window that starts before 0 or ends after the song.
+    """
+    song = analyze_music_with_activity(str(audio), target_window=15).music.duration
+    for start, duration in windows:
+        if start < 0 or start + duration > song + 1e-6:
+            raise ValueError(f"Music window {start:g}-{start + duration:g} s must lie within the {song:.2f} s song")
+
+
+def best_music_window(audio, duration: float) -> Optional[MusicAnalysis]:
+    """Return the song window unpinned timing would use, or ``None`` when it could still slide.
+
+    Timing searches a ``max(15, duration)`` s window; from 15 s on it is exactly the edit, so pinning it
+    early changes no timing and lets assembly choose shots that land on its beats.
+    """
+    if duration < 15:
+        return None
+    music = analyze_music_with_activity(str(audio), target_window=duration).music
+    return music.model_copy(update=dict(best_end=min(music.best_start + duration, music.duration)))
 
 
 def interpret_music(*args, **kwargs):

@@ -54,3 +54,13 @@ def test_logging_restores_levels_and_handlers_after_body_exception(monkeypatch, 
     assert list(root.handlers) == original_handlers
     assert project.level == original_project
     assert [(handler, handler.level) for handler, _ in levels] == levels
+
+
+def test_a_failed_run_keeps_its_error_in_the_run_log(tmp_path):
+    log = tmp_path / "run.log"
+    with pytest.raises(ValueError, match="No music-event assignment"):
+        with observability.run_logging(log, "offline"):
+            raise ValueError("No music-event assignment fits every source capacity")
+    text = log.read_text(encoding="utf-8")
+    assert "Run offline stopped: ValueError: No music-event assignment" in text
+    assert "Traceback" in text

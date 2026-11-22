@@ -4,10 +4,11 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from clipflow.application.editing.cache import cached_catalog_request
-from clipflow.application.editing.models import SequenceNeed, SequenceNeeds
+from clipflow.application.editing.models import SequenceNeed
 from clipflow.application.editing.validation import can_fill_distinct_parts, validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -18,7 +19,6 @@ from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.scenes import (
     SceneDescription,
-    parse_search_verification,
     prepare_description_batch,
     prepare_search_verification,
 )
@@ -143,14 +143,62 @@ def verify_search_pool(root, groups, pool, provider, known=frozenset()):
         cards.append(SceneCard(i, image, evidence["mime_type"]))
     request = prepare_search_verification([g["query"] for g in groups], scenes, cards, pairs)
     raw, metadata = cached_catalog_request(root, request, provider, "search-verifications")
-    decisions = parse_search_verification(raw, pairs)
+    try:
+        decisions, problem = _tolerant_decisions(raw, pairs)
+    except ValueError as error:
+        decisions, problem = None, f"The answer is not valid JSON for the schema: {error}"
+    if decisions is None or len(pairs) - len(decisions) > REPAIR_MISSING_SHARE * len(pairs):
+        # Live music3 ch0: one bad verification answer stopped a whole song; ask once more, naming the fault.
+        raw = provider.generate(request, repair_hint=problem)
+        metadata = dict(metadata, model_dispatches=metadata["model_dispatches"] + 1)
+        decisions, problem = _tolerant_decisions(raw, pairs)
     return dict(
         decisions=[
             dict(query_index=d.query_index, shot_id=shots[d.scene_id], verdict=d.verdict, reason=d.reason)
-            for d in decisions
+            for d in decisions.values()
         ],
+        answer_problem=problem,
         **metadata,
     )
+
+
+REPAIR_MISSING_SHARE = 0.25
+
+
+def _tolerant_decisions(raw, pairs):
+    """Keep the usable decisions of a slightly wrong verification answer.
+
+    Repeats with one verdict collapse, conflicting repeats become uncertain, invented pairs are
+    dropped and missing pairs stay unchecked, so later checks can retry them.
+
+    :returns: Decisions by expected pair, and a description of what was wrong or ``None``.
+    :raises ValueError: The answer does not match the response schema.
+    """
+    from clipflow.scenes.models import SearchVerification
+
+    parsed = SearchVerification.model_validate_json(raw)
+    expected = set(pairs)
+    found, repeated, invented = {}, [], []
+    for decision in parsed.decisions:
+        key = (decision.query_index, decision.scene_id)
+        if key not in expected:
+            invented.append(key)
+        elif key in found:
+            repeated.append(key)
+            if found[key].verdict != decision.verdict:
+                found[key] = decision.model_copy(
+                    update=dict(verdict="uncertain", reason="Repeated answers disagreed.")
+                )
+        else:
+            found[key] = decision
+    missing = [p for p in pairs if p not in found]
+    faults = [
+        f"{label} (query_index, scene_id) pairs: {items}"
+        for label, items in (("Missing", missing), ("Repeated", repeated), ("Unrequested", invented))
+        if items
+    ]
+    problem = ("Answer each supplied pair exactly once. " + "; ".join(faults) + ".") if faults else None
+    return {p: found[p] for p in pairs if p in found}, problem
 
 
 def _record_part_candidates(
@@ -227,13 +275,13 @@ def retrieve_outline(
     """
     if (
         type(batch_size) is not int
-        or not 1 <= batch_size <= 8
+        or not 1 <= batch_size <= 12
         or type(max_model_dispatches) is not int
         or max_model_dispatches < 0
         or type(hits_per_need) is not int
         or not 1 <= hits_per_need <= 12
     ):
-        raise ValueError("Use batch size 1–8, 1–12 hits per need and a nonnegative model dispatch budget")
+        raise ValueError("Use batch size 1–12, 1–12 hits per need and a nonnegative model dispatch budget")
     if provider is None and max_model_dispatches:
         raise ValueError("A positive dispatch budget requires an explicit verifier")
     path, database, output = (Path(p).resolve() for p in (outline_path, catalog_path, output_path))
@@ -258,12 +306,12 @@ def retrieve_outline(
         name = getattr(provider, "name", "")
         model = getattr(provider, "model", "")
 
-        def generate(self, request):
+        def generate(self, request, repair_hint=None):
             nonlocal dispatches
             if dispatches >= max_model_dispatches:
                 raise _DispatchBudgetExhausted("Fresh visual-check dispatch budget exhausted")
             dispatches += 1
-            return provider.generate(request)
+            return provider.generate(request, **({"repair_hint": repair_hint} if repair_hint else {}))
 
     with description_lock(database), SourceCatalog(database) as catalog:
         snapshot = catalog.get_source_analysis(original["source_id"], SOURCE_ANALYSIS_VERSION)
@@ -284,16 +332,11 @@ def retrieve_outline(
         pool_all = {}
 
         def check(batch, top_up=False):
-            needs = SequenceNeeds(
-                status="ready",
-                summary=outline.summary,
-                parts=[
-                    SequenceNeed.model_validate(
-                        {k: p[k] for k in ("purpose", "visual_query", "supporting_shot_ids")}
-                    )
-                    for p in batch
-                ],
-            )
+            # A plain holder: SequenceNeeds caps outlines at 8 needs, but a check batch may hold 12.
+            needs = SimpleNamespace(parts=[
+                SequenceNeed.model_validate({k: p[k] for k in ("purpose", "visual_query", "supporting_shot_ids")})
+                for p in batch
+            ])
             groups, pool, _ = prepare_retrieval_batch(
                 catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known),
                 hits_per_need=hits_per_need,

@@ -143,10 +143,10 @@ def test_request_window_is_bounded(max_requests):
         call(server, "get_model_requests", {"job_id": "job", "max_requests": max_requests})
 
 
-def test_edit_preparation_describes_ten_scenes_per_request():
+def test_edit_preparation_describes_fifteen_scenes_per_request():
     from clipflow.application.generate import DESCRIPTION_BATCH_SIZE
 
-    assert DESCRIPTION_BATCH_SIZE == 10
+    assert DESCRIPTION_BATCH_SIZE == 15
 
 
 def jpeg_request(tag, heights):

@@ -106,9 +106,9 @@ def describe_source(
         type(limit) is not int
         or not 1 <= limit <= 1000
         or type(batch_size) is not int
-        or not 1 <= batch_size <= 10
+        or not 1 <= batch_size <= 15
     ):
-        raise ValueError("Use limit 1–1000 and batch_size 1–10")
+        raise ValueError("Use limit 1–1000 and batch_size 1–15")
     if type(workers) is not int or not 1 <= workers <= 8:
         raise ValueError("Description workers must be an integer from 1 to 8")
     if type(min_shot_seconds) not in (int, float) or not math.isfinite(min_shot_seconds) or min_shot_seconds < 0:

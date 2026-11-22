@@ -302,7 +302,9 @@ def test_shot_scope_keeps_outline_search_and_cuts_inside_the_scope(setup, librar
                                shot_scope=scope)
     assert result['status']=='planned', result
     outline_request=provider.requests[0]
-    assert [s['shot_id'] for s in outline_request.storyboard['scenes']]==scope
+    # The model sees short IDs; source times show which catalog shots were offered.
+    starts=[s['candidate']['source_start'] for s in library[3]['shots']]
+    assert [s['source_start'] for s in outline_request.storyboard['scenes']]==[round(starts[0],2),round(starts[2],2)]
     assert searched and all(sorted(s)==sorted(scope) for s in searched)
     plan=json.loads(Path(result['plan']).read_text(encoding='utf-8'))
     assert plan['clips'] and {c['source_start'] for c in plan['clips']} <= {0.0, 4.0}
@@ -569,3 +571,46 @@ def test_wide_retrieval_rescues_a_short_outline_without_a_new_outline(setup, mon
     assert widths == [6, 10, 10] and batches == [8, 8, 4]
     assert [r.response_schema.__name__ for r in provider.requests][:1] == ['SequenceOutline']
     assert sum(r.response_schema.__name__ == 'SequenceOutline' for r in provider.requests) == 1
+
+
+def test_paid_checks_put_twelve_needs_on_one_sheet(setup, monkeypatch):
+    module, options, _ = setup
+    real_retrieve, batches = module.retrieve_outline, []
+
+    def recording(*args, **kw):
+        if kw.get('provider') is not None:
+            batches.append(kw.get('batch_size'))
+        return real_retrieve(*args, **kw)
+
+    monkeypatch.setattr(module, 'retrieve_outline', recording)
+    assert module.catalog_edit(**options, provider=Provider(), max_model_dispatches=4)['status'] == 'planned'
+    assert batches == [12]
+
+
+def test_best_music_window_pins_only_windows_timing_cannot_slide(monkeypatch):
+    from clipflow.application.editing import timing
+
+    seen = []
+    music = MusicAnalysis(file_path='song.mp3', duration=60, bpm=120, best_start=21, best_end=41,
+        beats=[BeatPoint(time=i * .5) for i in range(120)])
+    monkeypatch.setattr(timing, 'analyze_music_with_activity',
+                        lambda *a, **k: seen.append(k['target_window']) or SimpleNamespace(music=music))
+    window = timing.best_music_window('song.mp3', 20)
+    # The same window unpinned timing searches, with the whole song's beats for assembly.
+    assert (window.best_start, window.best_end, len(window.beats)) == (21, 41, 120) and seen == [20]
+    assert timing.best_music_window('song.mp3', 8) is None and seen == [20]
+
+
+def test_an_edit_without_music_start_hands_assembly_the_window_timing_will_use(setup, monkeypatch):
+    module, options, _ = setup
+    music = MusicAnalysis(file_path=str(options['audio_path']), duration=30, bpm=120, best_start=12,
+        best_end=16.5, beats=[BeatPoint(time=10 + i * .5) for i in range(21)])
+    monkeypatch.setattr(module, 'best_music_window', lambda audio, duration: music)
+    windows = []
+    real = module.assemble_outline
+    monkeypatch.setattr(module, 'assemble_outline',
+                        lambda *a, **k: windows.append(k['music_window']) or real(*a, **k))
+    result = module.catalog_edit(**options, provider=Provider(), max_model_dispatches=3)
+    assert result['status'] == 'planned' and windows == [music]
+    plan = json.loads(Path(result['plan']).read_text())
+    assert (plan['music_start'], plan['music_end']) == pytest.approx((12, 16.5))

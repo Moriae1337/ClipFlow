@@ -97,24 +97,54 @@ def test_uncertainty_is_not_a_negative_decision(library):
     assert all(p["status"]=="uncertain" for p in report["parts"])
 
 
-def test_invalid_later_response_preserves_earlier_cache_for_resume(library):
+def test_an_empty_later_answer_is_asked_again_within_the_budget(library):
     class Broken(Provider):
-        def generate(self,request):
+        def generate(self, request, repair_hint=None):
             if self.requests:
-                self.requests.append(request)
+                self.requests.append((request, repair_hint))
                 return '{"decisions":[]}'
             return super().generate(request)
-    provider=Broken()
-    path=outline(library)
-    with pytest.raises(ValueError,match="exactly"):
-        run(library,path,provider,max_model_dispatches=2)
-    assert not library[2].exists() and len(provider.requests)==2
-    with pytest.raises(ValueError,match="exactly"):
-        run(library,path,provider,max_model_dispatches=0)
-    assert len(provider.requests)==2
+    provider = Broken()
+    result = run(library, outline(library), provider, max_model_dispatches=3)
+    report = json.loads(library[2].read_text())
+    # The repair is the third request and names what was missing; its empty answer leaves the need unchecked.
+    assert len(provider.requests) == 3 and "Missing" in provider.requests[2][1]
+    assert result["status"] == "verification_pending" and report["parts"][8]["status"] == "unchecked"
 
 
+def test_a_repeated_or_missing_pair_keeps_the_rest_without_a_new_request(library):
+    class Sloppy(Provider):
+        def generate(self, request, repair_hint=None):
+            assert repair_hint is None  # one of eight or more pairs missing needs no new request
+            self.requests.append(request)
+            pairs = request.storyboard["pairs"]
+            if len(pairs) < 8:
+                return super().generate(request)
+            decisions = [dict(p, verdict="confirmed", reason="Visible.") for p in pairs[1:]]
+            decisions.append(dict(pairs[1], verdict="rejected", reason="Second look."))
+            return json.dumps(dict(decisions=decisions))
+    provider = Sloppy()
+    run(library, outline(library), provider, max_model_dispatches=4)
+    report = json.loads(library[2].read_text())
+    first = report["batches"][0]
+    assert "Missing" in first["answer_problem"] and "Repeated" in first["answer_problem"]
+    verdicts = {(p["part_index"], c["shot_id"]): c["verdict"] for p in report["parts"] for c in p["candidates"]}
+    assert "uncertain" in verdicts.values() and "confirmed" in verdicts.values()
 
+
+def test_an_unreadable_answer_is_repaired_once(library):
+    class Garbled(Provider):
+        def generate(self, request, repair_hint=None):
+            if not self.requests:
+                self.requests.append(request)
+                return "not json"
+            if len(self.requests) == 1:
+                assert "not valid JSON" in repair_hint
+            return super().generate(request)
+    provider = Garbled()
+    result = run(library, outline(library), provider, max_model_dispatches=4)
+    assert result["status"] != "verification_pending"
+    assert json.loads(library[2].read_text())["parts"][0]["verified_shot_ids"]
 
 
 def _decisions(report):
@@ -152,6 +182,15 @@ def test_only_unknown_pairs_reach_the_model(library):
     sent = [p["query_index"] for r in provider.requests[:1] for p in r.storyboard["pairs"]]
     assert sent and 0 not in sent  # query 0 of the first batch is "Man hand 0"
     assert report["parts"][0]["verified_shot_ids"]
+
+
+def test_twelve_needs_share_one_verification_sheet(library):
+    # Live b1b51267: 140 of 144 used shots were first hits, so 12 needs share one 20-image sheet.
+    provider = Provider()
+    run(library, outline(library), provider, max_model_dispatches=2, batch_size=12)
+    report = json.loads(library[2].read_text())
+    assert [len(b["part_indices"]) for b in report["batches"]] == [9]
+    assert len(provider.requests) == 1
 
 
 def test_hits_per_need_is_bounded(library):

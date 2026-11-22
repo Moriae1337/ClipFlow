@@ -60,6 +60,27 @@ def test_render_preview(synthetic_render_assets):
     assert frame_count > 0
 
 
+def test_a_whole_song_of_clips_renders_past_the_windows_command_limit(synthetic_render_assets, tmp_path):
+    # Live 9e3bbd47: 173 clips gave a 40k-character graph and "The filename or extension is too long".
+    from clipflow.rendering.commands import _assemble_preview_command
+    from clipflow.rendering.renderer import _resolve_seek_timestamps
+    from clipflow.rendering.timeline import _preview_video_parts
+
+    video, _, output = synthetic_render_assets
+    music = str(tmp_path / "song.wav")
+    sf.write(music, np.zeros(8000 * 37), 8000)
+    clips = [TimelineClip(asset_path=video, source_start=(i % 20) * .2, source_end=(i % 20) * .2 + .2,
+                          timeline_start=i * .2, timeline_end=i * .2 + .2) for i in range(180)]
+    plan = EditPlan(music_path=music, music_start=0, music_end=36, clips=clips)
+    parts, frames = _preview_video_parts(plan, 160, 90, 10)
+    graph = _assemble_preview_command(plan, output, 160, 90, 10, parts, frames, _resolve_seek_timestamps(plan))
+    assert len(graph[graph.index("-filter_complex") + 1]) > 32767
+    render_preview(plan, output, scale_width=160, scale_height=90, fps=10)
+    duration = float(subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                              "-of", "csv=p=0", output]))
+    assert duration == pytest.approx(36, abs=0.2)
+
+
 def test_render_preview_empty_clips_error(tmp_path):
     output_path = str(tmp_path / "output.mp4")
     edit_plan = EditPlan(music_path="audio.wav", music_start=0.0, music_end=1.0, clips=[])
@@ -76,10 +97,12 @@ def test_dialogue_mix_limits_peaks_without_normalizing_music(synthetic_render_as
     from clipflow.rendering.source_clock import SourceVideoClock
 
     video, audio, output = synthetic_render_assets
-    commands = []
+    commands, graphs = [], []
     monkeypatch.setattr(renderer.SourceVideoClock, "from_source", lambda _: SourceVideoClock(Fraction(0)))
     def run(command, **kwargs):
         commands.append(command)
+        with open(command[command.index("-/filter_complex") + 1], encoding="utf-8") as script:
+            graphs.append(script.read())
         with open(command[-1], "wb") as staged:
             staged.write(b"rendered")
         return SimpleNamespace(returncode=0, stderr="")
@@ -88,7 +111,10 @@ def test_dialogue_mix_limits_peaks_without_normalizing_music(synthetic_render_as
         TimelineClip(asset_path=video, source_start=0, source_end=1, timeline_start=0, timeline_end=1)
     ], dialogue_overlays=[DialogueOverlay(asset_path=audio, source_start=0, source_end=.5, timeline_start=.1)])
     render_preview(plan, output)
-    graph = commands[0][commands[0].index("-filter_complex") + 1]
+    # The graph travels in a file: a whole-song graph exceeds the Windows command-line limit.
+    assert "-filter_complex" not in commands[0]
+    assert not os.path.exists(commands[0][commands[0].index("-/filter_complex") + 1])
+    graph = graphs[0]
     assert "dynaudnorm=f=150:g=9" in graph
     assert "normalize=0,alimiter=limit=0.95:level=false:latency=1[outa]" in graph
 

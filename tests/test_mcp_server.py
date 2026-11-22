@@ -91,3 +91,18 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
                     payload(await session.call_tool("cancel_edit", {"job_id": second["job_id"]}))
 
     anyio.run(check)
+
+
+def test_a_second_server_in_the_same_workspace_warns_in_every_status(tmp_path, monkeypatch):
+    # 2026-11-22: an older server kept running beside the restarted one, with older code.
+    from clipflow.catalog.cache import catalog_lock
+    from clipflow.interfaces import mcp_server
+
+    seen = []
+    monkeypatch.setattr(mcp_server, "create_server", lambda jobs: jobs)
+    monkeypatch.setattr(mcp_server, "run_stdio", lambda jobs: seen.append(jobs.warning))
+    assert mcp_server.main(["--workspace", str(tmp_path)]) == 0
+    assert seen == [None]
+    with catalog_lock(tmp_path / "output" / "mcp" / "clipflow", "server"):
+        assert mcp_server.main(["--workspace", str(tmp_path)]) == 0
+    assert "Another ClipFlow MCP server" in seen[1]

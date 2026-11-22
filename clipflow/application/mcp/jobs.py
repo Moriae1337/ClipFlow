@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
 from clipflow.application.mcp.workspace import Workspace
+from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
 if TYPE_CHECKING:
@@ -72,6 +73,8 @@ class EditJobs:
         self._active = None
         self._closed = False
         self._revision = 0
+        # Set by the server entry point when another server already holds this workspace.
+        self.warning: Optional[str] = None
         self._ae_bridge: Optional[AfterEffectsBridge] = None
         from clipflow.application.batch.jobs import BatchJobs
 
@@ -250,25 +253,45 @@ class EditJobs:
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
             raise ValueError("Catalog path must identify a SQLite file")
         source, music = self.workspace.video(video), self.workspace.audio(audio)
+        request = dict(video=str(source), audio=str(music), brief=brief, catalog=str(catalog))
         with self._condition:
             self._require_idle()
             job_id = uuid4().hex
+            found = self._unfinished_song_model(request) if model is None else None
             directory = self.workspace.create_run(job_id)
             connected = ConnectedModel(
                 model=model, on_change=self._changed, max_requests=max_model_requests,
                 max_pending=description_workers,
             )
             if model is None:
-                connected.model = "connected-agent-" + job_id
+                # A failed run's answers are cached under its model name; reuse them instead of asking again.
+                connected.model = found[0] if found else "connected-agent-" + job_id
+            write_json_atomic(directory / "song.request.json", dict(request, model=connected.model))
             job = EditJob(
                 job_id, self.workspace, directory, [source], music, brief, 0.0, connected,
                 catalog_path=catalog, max_model_requests=max_model_requests,
                 scene_workers=scene_workers, description_workers=description_workers,
             )
-            job.message = "Starting the whole-song edit"
+            job.message = (
+                f"Resuming the whole-song edit with the answers of job {found[1]}"
+                if found else "Starting the whole-song edit"
+            )
             self._jobs[job_id] = job
             self._launch(job, "song")
             return self._snapshot(job)
+
+    def _unfinished_song_model(self, request: dict) -> Optional[tuple]:
+        """Return the model and job of the newest unfinished song edit with the same inputs, if any."""
+        runs = sorted(
+            (self.workspace.root / "output" / "mcp").glob("*/song.request.json"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+        for path in runs:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            if {k: old.get(k) for k in request} == request and not (path.parent / "song.result.json").exists():
+                return old["model"], path.parent.name
+        return None
 
     def start_block_map(
         self,
@@ -535,7 +558,12 @@ class EditJobs:
                 job.operation_state = "cancelled" if cancelled else "failed"
                 job.state = "completed" if job.result is not None else job.operation_state
                 job.error = None if cancelled else f"{type(error).__name__}: {error}"[:2000]
-                job.message = "Operation cancelled" if cancelled else "Operation failed"
+                # b1b51267: after a failure the agent began reading ClipFlow code instead of reporting.
+                job.message = "Operation cancelled" if cancelled else (
+                    "Operation failed. Report the error to the user and stop; do not read or change ClipFlow code."
+                    + (" Starting the same song edit again resumes from finished chapters."
+                       if job.operation == "song" else "")
+                )
             finally:
                 self._active = None
                 self._changed()
@@ -559,6 +587,7 @@ class EditJobs:
             "outputs": dict(job.outputs),
             "scene_workers": job.scene_workers,
             "description_workers": job.description_workers,
+            **({"warning": self.warning} if self.warning else {}),
         }
 
     def status(self, job_id: str, wait_seconds: float = 0) -> dict:

@@ -48,6 +48,18 @@ def scope_shot_ids(snapshot: dict, shot_scope: Sequence[str]) -> set:
     return scope
 
 
+def _catalog_shot_ids(raw: str, aliases: dict) -> str:
+    """Replace short scene IDs in an outline answer with catalog shot IDs; unknown IDs stay for validation."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw
+    for chapter in (data.get("chapters") or []) if isinstance(data, dict) else []:
+        for need in chapter.get("needs") or []:
+            need["supporting_shot_ids"] = [aliases.get(i, i) for i in need.get("supporting_shot_ids") or []]
+    return json.dumps(data, ensure_ascii=False)
+
+
 def outline_source(
     video_path,
     catalog_path,
@@ -109,10 +121,9 @@ def outline_source(
                 scenes.append(
                     dict(
                         shot_id=shot["shot_id"],
-                        description_key=record["key"],
-                        available_duration=candidate.duration,
-                        source_start=candidate.source_start,
-                        source_end=candidate.source_end,
+                        available_duration=round(candidate.duration, 2),
+                        source_start=round(candidate.source_start, 2),
+                        source_end=round(candidate.source_end, 2),
                         description=description.model_dump(exclude={"scene_id"}),
                     )
                 )
@@ -141,7 +152,10 @@ def outline_source(
             capacity=capacity,
             scenes=scenes,
         )
-        request = ModelRequest(OUTLINE_PROMPT, data, [], SequenceOutline)
+        # Short IDs: models copy "s12" reliably, while 64-character hashes get mistyped.
+        aliases = {f"s{i + 1}": s["shot_id"] for i, s in enumerate(scenes)}
+        sent = dict(data, scenes=[dict(s, shot_id=alias) for alias, s in zip(aliases, scenes)])
+        request = ModelRequest(OUTLINE_PROMPT, sent, [], SequenceOutline)
         metadata = dict(model_dispatches=0)
         if prepare_only:
             report = dict(
@@ -164,6 +178,15 @@ def outline_source(
                 raw, metadata = cached_catalog_request(
                     database.parent, request, provider, "sequence-outlines"
                 )
+                raw = _catalog_shot_ids(raw, aliases)
+                try:
+                    validate_sequence_outline(raw, {s["shot_id"] for s in scenes}, duration, chapter_count)
+                except ValueError as error:
+                    # Live c589a7ed ch3: one mistyped ID of 24 stopped the song; ask once more.
+                    hint = (f"{error}. Every supporting_shot_ids value must be one of the supplied "
+                            f"scene shot_id values, s1 to s{len(aliases)}.")
+                    raw = _catalog_shot_ids(provider.generate(request, repair_hint=hint), aliases)
+                    metadata = dict(metadata, model_dispatches=metadata["model_dispatches"] + 1)
             outline, parts = validate_sequence_outline(
                 raw, {s["shot_id"] for s in scenes}, duration, chapter_count
             )
