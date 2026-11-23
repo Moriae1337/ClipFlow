@@ -290,3 +290,43 @@ def test_a_failed_song_job_is_resumed_with_its_answers_and_tells_the_agent_to_st
     finally:
         jobs.close()
 
+
+def test_brief_parts_missing_from_the_video_reach_the_result(song, monkeypatch):
+    # 33c6c1bb: the outline knew the death scene was missing, but the result never said so.
+    from clipflow.application.editing import map_outline
+
+    def with_gap(block_map, audio, db, brief, provider, output_dir):
+        planned = outline(Path(output_dir))
+        data = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
+        data["unmet_brief_parts"] = ["The body turning to ash"]
+        Path(planned["output"]).write_text(json.dumps(data), encoding="utf-8")
+        return planned
+
+    monkeypatch.setattr(map_outline, "outline_map", with_gap)
+    result = run(song)
+    assert result["unmet_brief_parts"] == ["The body turning to ash"]
+    report = json.loads((song.root / "run" / "song.result.json").read_text(encoding="utf-8"))
+    assert report["unmet_brief_parts"] == ["The body turning to ash"]
+
+
+def test_song_job_tells_the_agent_what_the_video_lacks(tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+
+    class Operations:
+        def song(self, job, progress):
+            return "joined plan", dict(preview="song.mp4", unmet_brief_parts=["The body turning to ash"])
+
+    jobs = EditJobs(Workspace(tmp_path), operations=Operations())
+    try:
+        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+        deadline = time.monotonic() + 10
+        while jobs.status(job_id)["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        status = jobs.status(job_id)
+        assert status["message"] == "Song completed. Not found in the video, tell the user: The body turning to ash"
+    finally:
+        jobs.close()

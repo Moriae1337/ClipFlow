@@ -168,6 +168,8 @@ def make_song_edit(
         block_map=str(block_map),
         chapters=chapters,
         review=review,
+        # The outline names brief parts that no block shows; the agent should tell the user.
+        unmet_brief_parts=outline.get("unmet_brief_parts", []),
     )
     write_json_atomic(output / "song.result.json", report, ensure_ascii=False)
     return dict(report, edit_plan=joined)

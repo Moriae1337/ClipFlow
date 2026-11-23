@@ -555,6 +555,11 @@ class EditJobs:
                     job.message = (
                         f"{job.operation.capitalize()} completed as a draft: {len(review)} shot(s) need review"
                     )
+                if job.outputs.get("unmet_brief_parts"):
+                    # 33c6c1bb: the outline knew the death scene was missing, but nobody told the user.
+                    job.message += (
+                        ". Not found in the video, tell the user: " + "; ".join(job.outputs["unmet_brief_parts"])
+                    )
             except BaseException as error:
                 cancelled = job.cancelled or isinstance(error, EditCancelled)
                 job.operation_state = "cancelled" if cancelled else "failed"

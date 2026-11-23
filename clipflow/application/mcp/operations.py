@@ -104,6 +104,8 @@ class EditOperations:
         outputs.update(report=str(job.directory / "song.result.json"), chapters=result["chapters"])
         if result["review"]:
             outputs["draft_review"] = outputs["report"]
+        if result["unmet_brief_parts"]:
+            outputs["unmet_brief_parts"] = result["unmet_brief_parts"]
         return plan, outputs
 
     def block_map(self, job) -> Path:
