@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.inspection_cache import cached_safe_spans
 from clipflow.application.editing.validation import timed_assembly_options
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -173,7 +174,8 @@ def time_sequence(
                 raise ValueError("Sequence ranges differ from the indexed source")
             candidates.append(candidate)
     audio_hash = fingerprint_source(audio)
-    safe = inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=1)
+    safe = cached_safe_spans(candidates, report["source_id"], database.parent, scene_workers=1,
+                             inspect=inspect_visual_sources)
     if assembled:
         minimum = chapter_options["min_hold"]
         capacities = [

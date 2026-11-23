@@ -140,7 +140,8 @@ def test_dialogue_inspections_receive_scene_workers(generation, monkeypatch, wor
         monkeypatch.setattr(owner, "inspect_visual_sources", inspect)
     result = run(**args, provider=Provider(), max_model_dispatches=8, scene_workers=workers)
     assert result["status"] == "planned"
-    assert calls == [workers, workers]
+    # The later capacity check reuses the preflight's cached spans.
+    assert calls == [workers]
 
 
 def test_one_opt_in_run_and_zero_budget_resume(generation):

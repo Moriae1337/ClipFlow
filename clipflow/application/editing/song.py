@@ -2,12 +2,14 @@
 
 import json
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional
 
 from clipflow.infrastructure.json_io import write_json_atomic
 
 KEPT_STATUSES = ("planned", "draft_needs_review")
+SONG_CHAPTER_WORKERS = 2
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +51,14 @@ def make_song_edit(
     max_model_dispatches: int = 300,
     scene_workers: int = 4,
     description_workers: int = 4,
+    chapter_workers: int = SONG_CHAPTER_WORKERS,
     progress: Callable[[float, str], None] = lambda percent, message: None,
 ) -> Dict[str, Any]:
     """Plan and render the whole song as consecutive chapters with one connected provider.
 
     :param block_maps: Existing ``block_map.json`` files that may be reused for this source.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
+    :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
     :returns: Joined plan path, rendered preview, outline, per-chapter results and draft review entries.
     :raises ValueError: An unindexable source, an outline without chapters, or a chapter that stopped;
         finished chapters stay in ``output_dir`` for inspection.
@@ -68,8 +72,10 @@ def make_song_edit(
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.sources.indexing import index_source
     from clipflow.catalog import SourceCatalog, fingerprint_source
+    from clipflow.catalog.cache import shared_catalog_locks
     from clipflow.contracts.plan import EditPlan
     from clipflow.rendering import render_preview
+    from clipflow.tracing import submit_with_trace
 
     output = Path(output_dir)
     progress(2, "Indexing source")
@@ -96,13 +102,13 @@ def make_song_edit(
         raise ValueError(f"Chapter outline is {outline['status']}: no chapters to edit")
     # b1b51267 failed on its last chapter after 40 min; every window is checked before the first chapter.
     check_music_windows(audio, [(c["music_start"], c["duration"]) for c in outline["chapters"]])
-    chapters, plans, review = [], [], []
     count = len(outline["chapters"])
-    for chapter in outline["chapters"]:
+
+    def edit_chapter(chapter):
         i = chapter["index"]
         progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {chapter['title']}")
         try:
-            result = generate_edit(
+            return generate_edit(
                 video,
                 audio,
                 output / f"chapter-{i}.mp4",
@@ -118,7 +124,17 @@ def make_song_edit(
             )
         except ValueError as error:
             # Cancellation and replay misses are RuntimeErrors and still stop the song.
-            result = dict(status="failed", error=f"{type(error).__name__}: {error}")
+            return dict(status="failed", error=f"{type(error).__name__}: {error}")
+
+    # Chapters own disjoint blocks and share no shots; two at once let one chapter's local
+    # scene preparation overlap the agent's answers for the other. They share the catalog lock;
+    # another process is still rejected.
+    with shared_catalog_locks(), ThreadPoolExecutor(max_workers=chapter_workers) as pool:
+        futures = [submit_with_trace(pool, edit_chapter, chapter) for chapter in outline["chapters"]]
+        results = [future.result() for future in futures]
+    chapters, plans, review = [], [], []
+    for chapter, result in zip(outline["chapters"], results):
+        i = chapter["index"]
         if result["status"] not in KEPT_STATUSES:
             # Never cut the song: a failed chapter becomes block footage on the beat for a human to review.
             reason = result.get("error", result["status"])
@@ -152,6 +168,8 @@ def make_song_edit(
         block_map=str(block_map),
         chapters=chapters,
         review=review,
+        # The outline names brief parts that no block shows; the agent should tell the user.
+        unmet_brief_parts=outline.get("unmet_brief_parts", []),
     )
     write_json_atomic(output / "song.result.json", report, ensure_ascii=False)
     return dict(report, edit_plan=joined)

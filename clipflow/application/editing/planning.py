@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence, cast
 
 from clipflow.application.editing.cache import cached_catalog_request
+from clipflow.application.editing.inspection_cache import cached_safe_spans
 from clipflow.application.editing.models import AssemblyDecision, SequenceOutline
 from clipflow.application.editing.prompts import ASSEMBLY_PROMPT, OUTLINE_PROMPT
 from clipflow.application.editing.validation import (
@@ -325,7 +326,8 @@ def assemble_outline(
                 source_end=candidate.source_end,
             )
         safe = (
-            inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=scene_workers)
+            cached_safe_spans(candidates, retrieved["source_id"], database.parent,
+                              scene_workers=scene_workers, inspect=inspect_visual_sources)
             if candidates
             else {}
         )

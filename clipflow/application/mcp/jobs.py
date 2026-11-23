@@ -8,6 +8,7 @@ from threading import Condition, Thread
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import uuid4
 
+from clipflow.application.editing.song import SONG_CHAPTER_WORKERS
 from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.infrastructure.json_io import write_json_atomic
@@ -259,9 +260,10 @@ class EditJobs:
             job_id = uuid4().hex
             found = self._unfinished_song_model(request) if model is None else None
             directory = self.workspace.create_run(job_id)
+            # Chapters run side by side, each with its own description batches.
             connected = ConnectedModel(
                 model=model, on_change=self._changed, max_requests=max_model_requests,
-                max_pending=description_workers,
+                max_pending=min(8, description_workers * SONG_CHAPTER_WORKERS),
             )
             if model is None:
                 # A failed run's answers are cached under its model name; reuse them instead of asking again.
@@ -552,6 +554,11 @@ class EditJobs:
                     review = json.loads(Path(job.outputs["draft_review"]).read_text(encoding="utf-8"))["review"]
                     job.message = (
                         f"{job.operation.capitalize()} completed as a draft: {len(review)} shot(s) need review"
+                    )
+                if job.outputs.get("unmet_brief_parts"):
+                    # 33c6c1bb: the outline knew the death scene was missing, but nobody told the user.
+                    job.message += (
+                        ". Not found in the video, tell the user: " + "; ".join(job.outputs["unmet_brief_parts"])
                     )
             except BaseException as error:
                 cancelled = job.cancelled or isinstance(error, EditCancelled)

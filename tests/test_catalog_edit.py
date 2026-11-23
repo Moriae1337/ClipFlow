@@ -93,8 +93,9 @@ def test_catalog_inspections_receive_scene_workers(setup, monkeypatch, workers):
         **options, provider=Provider(), max_model_dispatches=3, scene_workers=workers
     )
     assert result["status"] == "planned"
-    # Preflight, verification-time inspection, then the confirmed-only capacity check.
-    assert calls == [workers, workers, workers]
+    # Preflight inspects; the verification-time and confirmed-only checks reuse its cached spans
+    # (33c6c1bb: each chapter re-inspected the same scenes three times, ~80 s per chapter).
+    assert calls == [workers]
 
 
 def test_budget_is_durable_and_resumes_from_completed_outline(setup):
@@ -471,6 +472,9 @@ def test_draft_that_still_cannot_cover_the_song_stops_without_a_plan(setup, monk
     from clipflow.application.editing import planning
     monkeypatch.setattr(planning, 'inspect_visual_sources', lambda ids, shots, **k:
         {str(i): [(s.source_start, s.source_start + .3)] for i, s in enumerate(shots)})
+    # Assembly must measure differently from the preflight here, which the shared cache prevents.
+    monkeypatch.setattr(planning, 'cached_safe_spans', lambda shots, *a, inspect, scene_workers:
+        inspect(list(range(len(shots))), shots, scene_workers=scene_workers))
     result = module.catalog_edit(**options, provider=Provider(), max_model_dispatches=8, max_outline_repairs=0)
     assert (result['status'], result['stage']) == ('verified_capacity_short', 'assembly')
     assert 'plan' not in result and (Path(result['job']) / 'draft-assembly.json').is_file()
