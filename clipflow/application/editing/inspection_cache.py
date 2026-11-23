@@ -189,3 +189,19 @@ def inspect_cached_sources(
             # A broken or read-only cache must not discard valid measured evidence.
             metrics["cache_warnings"].append(str(error))
     return spans, errors, metrics
+
+
+def cached_safe_spans(candidates, source_id, catalog_root, *, scene_workers, inspect):
+    """Measure safe spans of one source's candidates, reusing earlier inspections.
+
+    :param inspect: The caller's strict ``inspect_visual_sources``; only cache misses reach it and
+        its first failure raises. Call this right after the source fingerprint was checked,
+        since the mutation guards are captured here.
+    """
+    signatures = {path: source_signature(path) for path in {c.file_path for c in candidates}}
+    spans, _, _ = inspect_cached_sources(
+        candidates, [source_id] * len(candidates), signatures, catalog_root, scene_workers=scene_workers,
+        # The caller's own worker request, as before; its inspector bounds it by the scene count.
+        inspect=lambda ids, shots, **_: (inspect(ids, shots, scene_workers=scene_workers), {}),
+    )
+    return spans

@@ -4,6 +4,7 @@ import json
 import math
 from pathlib import Path
 
+from clipflow.application.editing.inspection_cache import cached_safe_spans
 from clipflow.application.editing.job import _digest
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -45,7 +46,8 @@ def _capacity_preflight(
         by_id = {s["shot_id"]: s for s in snapshot["shots"]}
         candidates = [CandidateSegment.model_validate(by_id[sid]["candidate"]) for sid in ids]
     safe = (
-        inspect_visual_sources(list(range(len(candidates))), candidates, scene_workers=scene_workers)
+        cached_safe_spans(candidates, report["source_id"], Path(catalog_path).resolve().parent,
+                          scene_workers=scene_workers, inspect=inspect_visual_sources)
         if ids
         else {}
     )
