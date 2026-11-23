@@ -4,17 +4,40 @@ import hashlib
 import os
 import tempfile
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, cast
+from threading import Lock
+from typing import Any, Optional, cast
+
+
+_SHARED: ContextVar[Optional[dict]] = ContextVar("shared_catalog_locks", default=None)
+_SHARED_GUARD = Lock()
 
 
 @contextmanager
-def catalog_lock(catalog_path, purpose):
-    """Reject overlapping writers; the operating system releases the lock on exit."""
-    path = Path(catalog_path).with_suffix(".describe.lock" if purpose == "description" else f".{purpose}.lock")
+def shared_catalog_locks():
+    """Let threads started inside share each catalog lock that one of them takes.
+
+    Song chapters run side by side in one job; another process is still rejected.
+    """
+    token = _SHARED.set({})
+    try:
+        yield
+    finally:
+        _SHARED.reset(token)
+
+
+def _lock_path(catalog_path, purpose):
+    return Path(catalog_path).with_suffix(".describe.lock" if purpose == "description" else f".{purpose}.lock")
+
+
+def _take(path, purpose):
+    """Take the operating-system lock and return its open handle.
+
+    :raises RuntimeError: Another holder has the lock.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = path.open("a+b")
-    locked = False
     try:
         if handle.tell() == 0:
             handle.write(b"0")
@@ -30,23 +53,54 @@ def catalog_lock(catalog_path, purpose):
 
                 posix_lock = cast(Any, fcntl)
                 posix_lock.flock(handle.fileno(), posix_lock.LOCK_EX | posix_lock.LOCK_NB)
-            locked = True
         except OSError as error:
             raise RuntimeError(f"Another {purpose} job is already using this catalog") from error
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+def _release(handle):
+    try:
+        handle.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            posix_lock = cast(Any, fcntl)
+            posix_lock.flock(handle.fileno(), posix_lock.LOCK_UN)
+    finally:
+        handle.close()
+
+
+@contextmanager
+def catalog_lock(catalog_path, purpose):
+    """Reject overlapping writers; the operating system releases the lock on exit."""
+    path = _lock_path(catalog_path, purpose)
+    shared = _SHARED.get()
+    if shared is None:
+        handle = _take(path, purpose)
+        try:
+            yield
+        finally:
+            _release(handle)
+        return
+    key = str(path.resolve())
+    with _SHARED_GUARD:
+        if key not in shared:
+            shared[key] = [0, _take(path, purpose)]
+        shared[key][0] += 1
+    try:
         yield
     finally:
-        if locked:
-            handle.seek(0)
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-
-                posix_lock = cast(Any, fcntl)
-                posix_lock.flock(handle.fileno(), posix_lock.LOCK_UN)
-        handle.close()
+        with _SHARED_GUARD:
+            shared[key][0] -= 1
+            if shared[key][0] == 0:
+                _release(shared.pop(key)[1])
 
 
 def description_lock(catalog_path):

@@ -3,8 +3,12 @@
 import sys
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from threading import Lock
 
 from clipflow.catalog.settings import MODEL, REVISION
+
+_LOAD_LOCK = Lock()
+_LOADED: dict = {}
 
 
 class LocalTextEncoder:
@@ -38,10 +42,17 @@ class LocalTextEncoder:
 
             bundled = Path(getattr(sys, "_MEIPASS", "")) / "semantic-model"
             location = str(bundled) if getattr(sys, "frozen", False) and bundled.is_dir() else MODEL
-            self._model = SentenceTransformer(
-                location, revision=REVISION, device="cpu", local_files_only=True, trust_remote_code=False
-            )
-            self._model.max_seq_length = 256
+            with _LOAD_LOCK:
+                # Two song chapters loading at once broke Torch ("Cannot copy out of meta tensor");
+                # one shared copy also skips a reload per chapter.
+                model = _LOADED.get(location)
+                if model is None:
+                    model = SentenceTransformer(
+                        location, revision=REVISION, device="cpu", local_files_only=True, trust_remote_code=False
+                    )
+                    model.max_seq_length = 256
+                    _LOADED[location] = model
+            self._model = model
         return self._model.encode(
             texts, batch_size=32, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False
         )

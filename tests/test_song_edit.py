@@ -1,6 +1,7 @@
 """Whole-song edits run chapters in music order, keep drafts and stop with the chapter that failed."""
 
 import json
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ def song(tmp_path, monkeypatch):
     from clipflow.contracts import plan as plan_module
 
     calls, statuses, joined = [], {}, []
+    lock = threading.Lock()
     song_seconds = SimpleNamespace(value=1000.0)
 
     def check_windows(audio, windows):
@@ -65,8 +67,11 @@ def song(tmp_path, monkeypatch):
                         lambda block_map, audio, db, brief, provider, output_dir: outline(Path(output_dir)))
 
     def generate_edit(video, audio, output, **kw):
-        calls.append((kw["music_start"], kw["duration"], kw["theme"], Path(kw["block_selection_path"]).name))
-        status = statuses.get(len(calls) - 1, "planned")
+        name = Path(kw["block_selection_path"]).name
+        with lock:
+            calls.append((kw["music_start"], kw["duration"], kw["theme"], name))
+        # Chapters run side by side, so statuses are keyed by chapter, not by call order.
+        status = statuses.get(int(name.split("-")[1].split(".")[0]), "planned")
         if status == "raise":
             raise ValueError("No music-event assignment fits every source capacity")
         plan = Path(output).with_suffix(".edit_plan.json")
@@ -98,7 +103,7 @@ def run(song, **kw):
 def test_chapters_run_in_music_order_then_join_and_render(song):
     result = run(song)
     assert song.calls[0] == "map"
-    assert song.calls[1:] == [(0.0, 20.0, "Purpose 0", "chapter-0.block_selection.json"),
+    assert sorted(song.calls[1:]) == [(0.0, 20.0, "Purpose 0", "chapter-0.block_selection.json"),
                               (20.0, 25.0, "Purpose 1", "chapter-1.block_selection.json"),
                               (45.0, 30.0, "Purpose 2", "chapter-2.block_selection.json")]
     assert song.joined == [[0.0, 20.0, 45.0]]
@@ -107,7 +112,7 @@ def test_chapters_run_in_music_order_then_join_and_render(song):
 
 
 def test_draft_chapters_are_kept_and_their_review_is_collected(song):
-    song.statuses[2] = "draft_needs_review"  # calls[0] is the block map, so 2 is the second chapter
+    song.statuses[1] = "draft_needs_review"
     result = run(song)
     assert result["status"] == "draft_needs_review"
     assert result["review"] == [dict(part_index=0, verdict="rejected", chapter_index=1)]
@@ -120,7 +125,7 @@ def test_draft_chapters_are_kept_and_their_review_is_collected(song):
 ])
 def test_a_failed_chapter_becomes_block_footage_and_the_song_is_still_joined(song, status, reason):
     # Never cut the song: b1b51267 delivered nothing although six of seven chapters were planned.
-    song.statuses[2] = status
+    song.statuses[1] = status
     result = run(song)
     assert song.joined == [[0.0, 20.0, 45.0]]
     assert song.fallbacks == [(20.0, 45.0, [(1, 2)])]
@@ -128,6 +133,31 @@ def test_a_failed_chapter_becomes_block_footage_and_the_song_is_still_joined(son
     assert result["review"] == [dict(fallback=True, reason=reason, chapter_index=1)]
     assert result["chapters"][1]["plan"].endswith("chapter-1.fallback.edit_plan.json")
 
+
+def test_two_chapters_are_edited_at_once_and_joined_in_music_order(song, monkeypatch):
+    # One agent answers one request at a time; a second chapter keeps it busy while ClipFlow
+    # prepares scenes locally (33c6c1bb: 14 of 64 min were local work with the agent idle).
+    from clipflow.application import generate
+
+    planned = generate.generate_edit
+    second_started = threading.Event()
+
+    def overlapping(video, audio, output, **kw):
+        if kw["music_start"] == 0.0:
+            assert second_started.wait(5), "chapter 1 never started while chapter 0 was running"
+        else:
+            second_started.set()
+        return planned(video, audio, output, **kw)
+
+    monkeypatch.setattr(generate, "generate_edit", overlapping)
+    result = run(song)
+    assert song.joined == [[0.0, 20.0, 45.0]]
+    assert [c["index"] for c in result["chapters"]] == [0, 1, 2]
+
+
+def test_one_chapter_worker_keeps_chapters_strictly_in_order(song):
+    run(song, chapter_workers=1)
+    assert [c[0] for c in song.calls[1:]] == [0.0, 20.0, 45.0]
 
 def test_cancellation_still_stops_the_song(song, monkeypatch):
     from clipflow.application import generate
@@ -259,3 +289,4 @@ def test_a_failed_song_job_is_resumed_with_its_answers_and_tells_the_agent_to_st
         assert jobs.status(third["job_id"])["warning"] == jobs.warning
     finally:
         jobs.close()
+

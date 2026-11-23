@@ -109,3 +109,31 @@ def test_cli_passes_hybrid_mode_without_api_provider(tmp_path,monkeypatch,capsys
     assert cli.main(['search-source','--video','v.mp4','--query','portrait','--search-mode','hybrid',
                      '--min-similarity','.4','--output',str(tmp_path/'o.json')])==0
     assert seen[0]['search_mode']=='hybrid' and seen[0]['min_similarity']==.4
+
+
+def test_concurrent_chapters_load_the_local_model_once(monkeypatch):
+    # Replay of 33c6c1bb with two chapters at once: simultaneous loads broke Torch's meta tensors.
+    import sys
+    import threading
+    import time
+    import types
+    from clipflow.catalog import encoder
+
+    built = []
+
+    class Model:
+        def __init__(self, *args, **kwargs):
+            built.append(args)
+            time.sleep(0.05)  # widen the window two unguarded loads would share
+        def encode(self, texts, **kwargs):
+            return [[0.0]] * len(texts)
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=Model))
+    monkeypatch.setattr(encoder, "_LOADED", {})
+    monkeypatch.setattr(encoder, "version", lambda name: "0")
+    threads = [threading.Thread(target=lambda: encoder.LocalTextEncoder().encode(["x"])) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(built) == 1

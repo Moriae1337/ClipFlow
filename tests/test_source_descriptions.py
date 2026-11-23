@@ -242,3 +242,31 @@ def test_automatic_fill_repairs_corrupt_ready_evidence_locally(setup):
     assert recovered['selected'] == 1 and recovered['ready'] == 1
     assert provider.calls == 1
     assert images[0].read_bytes() != b'corrupt image'
+
+
+def test_threads_of_one_song_share_the_catalog_lock_but_other_holders_are_rejected(tmp_path):
+    # Replay of 33c6c1bb with two chapters at once: the second chapter hit its own job's lock.
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from clipflow.catalog.cache import description_lock, shared_catalog_locks
+    from clipflow.tracing import submit_with_trace
+
+    database = tmp_path / "catalog.sqlite3"
+    both_inside = threading.Barrier(2, timeout=5)
+
+    def chapter():
+        with description_lock(database):
+            both_inside.wait()
+
+    with shared_catalog_locks(), ThreadPoolExecutor(2) as pool:
+        for future in [submit_with_trace(pool, chapter) for _ in range(2)]:
+            future.result()
+        with description_lock(database):
+            # Outside the shared scope another holder is still rejected while the song holds it.
+            def outsider():
+                with description_lock(database):
+                    pass
+            with pytest.raises(RuntimeError, match="already"):
+                ThreadPoolExecutor(1).submit(outsider).result()
+    with description_lock(database):
+        pass  # released once the last sharer left
