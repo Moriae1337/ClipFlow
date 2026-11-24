@@ -227,7 +227,7 @@ def test_song_job_publishes_the_joined_plan_and_draft_review(tmp_path):
     report.write_text(json.dumps(dict(review=[{}, {}])), encoding="utf-8")
 
     class Operations:
-        def song(self, job, progress):
+        def song(self, job, progress, **kw):
             progress(50, "Chapter 1/2")
             return "joined plan", dict(plan="p.json", preview="song.mp4", draft_review=str(report))
 
@@ -256,7 +256,7 @@ def test_a_failed_song_job_is_resumed_with_its_answers_and_tells_the_agent_to_st
     models = []
 
     class Operations:
-        def song(self, job, progress):
+        def song(self, job, progress, **kw):
             models.append(job.model.model)
             raise ValueError("Music window past the song")
 
@@ -317,7 +317,7 @@ def test_song_job_tells_the_agent_what_the_video_lacks(tmp_path):
     (tmp_path / "a.mp3").write_bytes(b"a")
 
     class Operations:
-        def song(self, job, progress):
+        def song(self, job, progress, **kw):
             return "joined plan", dict(preview="song.mp4", unmet_brief_parts=["The body turning to ash"])
 
     jobs = EditJobs(Workspace(tmp_path), operations=Operations())
@@ -329,4 +329,62 @@ def test_song_job_tells_the_agent_what_the_video_lacks(tmp_path):
         status = jobs.status(job_id)
         assert status["message"] == "Song completed. Not found in the video, tell the user: The body turning to ash"
     finally:
+        jobs.close()
+
+
+def test_each_planned_chapter_publishes_a_preview_as_it_finishes(song):
+    ready = []
+    run(song, chapter_ready=ready.append)
+    assert sorted(c["index"] for c in ready) == [0, 1, 2]
+    first = next(c for c in ready if c["index"] == 0)
+    assert (first["start"], first["end"], first["status"], first["review"]) == (0.0, 20.0, "planned", 0)
+    assert first["preview"].endswith("chapter-0.preview.mp4") and Path(first["preview"]).read_bytes() == b"mp4"
+
+
+def test_a_failed_preview_never_stops_the_song(song, monkeypatch):
+    import clipflow.rendering as rendering
+
+    def render(plan, path):
+        if "preview" in Path(path).name:
+            raise RuntimeError("ffmpeg failed")
+        Path(path).write_bytes(b"mp4")
+        return path
+
+    monkeypatch.setattr(rendering, "render_preview", render)
+    ready = []
+    result = run(song, chapter_ready=ready.append)
+    assert ready == [] and result["status"] == "completed"
+    assert song.joined == [[0.0, 20.0, 45.0]]
+
+
+def test_song_job_status_shows_chapter_previews_while_it_runs(tmp_path):
+    import threading
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+    seen, finish = threading.Event(), threading.Event()
+
+    class Operations:
+        def song(self, job, progress, chapter_ready):
+            chapter_ready(dict(index=0, preview="chapter-0.preview.mp4"))
+            seen.set()
+            assert finish.wait(5)
+            return "joined plan", dict(preview="song.mp4")
+
+    jobs = EditJobs(Workspace(tmp_path), operations=Operations())
+    try:
+        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+        assert seen.wait(5)
+        status = jobs.status(job_id)
+        assert status["state"] == "running"
+        assert status["outputs"]["chapters_ready"] == [dict(index=0, preview="chapter-0.preview.mp4")]
+        finish.set()
+        deadline = time.monotonic() + 10
+        while jobs.status(job_id)["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert jobs.status(job_id)["outputs"]["chapters_ready"][0]["index"] == 0
+    finally:
+        finish.set()
         jobs.close()

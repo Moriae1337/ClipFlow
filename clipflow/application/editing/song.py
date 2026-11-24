@@ -53,12 +53,14 @@ def make_song_edit(
     description_workers: int = 4,
     chapter_workers: int = SONG_CHAPTER_WORKERS,
     progress: Callable[[float, str], None] = lambda percent, message: None,
+    chapter_ready: Callable[[dict], None] = lambda chapter: None,
 ) -> Dict[str, Any]:
     """Plan and render the whole song as consecutive chapters with one connected provider.
 
     :param block_maps: Existing ``block_map.json`` files that may be reused for this source.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
+    :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes.
     :returns: Joined plan path, rendered preview, outline, per-chapter results and draft review entries.
     :raises ValueError: An unindexable source, an outline without chapters, or a chapter that stopped;
         finished chapters stay in ``output_dir`` for inspection.
@@ -108,7 +110,7 @@ def make_song_edit(
         i = chapter["index"]
         progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {chapter['title']}")
         try:
-            return generate_edit(
+            result = generate_edit(
                 video,
                 audio,
                 output / f"chapter-{i}.mp4",
@@ -125,6 +127,17 @@ def make_song_edit(
         except ValueError as error:
             # Cancellation and replay misses are RuntimeErrors and still stop the song.
             return dict(status="failed", error=f"{type(error).__name__}: {error}")
+        if result["status"] in KEPT_STATUSES:
+            try:
+                plan = EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
+                preview = render_preview(plan, str(output / f"chapter-{i}.preview.mp4"))
+                chapter_ready(dict(index=i, title=chapter["title"], start=chapter["music_start"],
+                                   end=chapter["music_start"] + chapter["duration"], status=result["status"],
+                                   preview=str(preview), review=len(result.get("review", []))))
+            except (OSError, ValueError, RuntimeError) as error:
+                # A preview lets the user follow the song; it never stops it.
+                logger.warning("Chapter %d/%d preview failed: %s", i + 1, count, error)
+        return result
 
     # Chapters own disjoint blocks and share no shots; two at once let one chapter's local
     # scene preparation overlap the agent's answers for the other. They share the catalog lock;

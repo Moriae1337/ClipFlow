@@ -509,12 +509,23 @@ class EditJobs:
             job.percent, job.message = percent, str(message)[:1000]
             self._changed()
 
+    def _chapter_ready(self, job, chapter):
+        """Publish a finished chapter's preview while the song job keeps running."""
+        with self._condition:
+            job.outputs.setdefault("chapters_ready", []).append(chapter)
+            self._changed()
+
     def _execute(self, job):
         result: Any = None
         failure = None
         try:
-            if job.operation in ("generate", "song"):
-                result = getattr(self.operations, job.operation)(
+            if job.operation == "song":
+                result = self.operations.song(
+                    job, lambda percent, message: self._progress(job, percent, message),
+                    chapter_ready=lambda chapter: self._chapter_ready(job, chapter),
+                )
+            elif job.operation == "generate":
+                result = self.operations.generate(
                     job, lambda percent, message: self._progress(job, percent, message)
                 )
             else:
