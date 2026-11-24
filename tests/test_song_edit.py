@@ -452,3 +452,92 @@ def test_status_hint_appears_after_two_minutes_without_answers(tmp_path):
         assert "hint" not in jobs._snapshot(job)
     finally:
         jobs.close()
+
+
+class Corrections:
+    """Hand out queued corrections like the job does; ``at_close`` arrives only with the last call."""
+
+    def __init__(self, *items, at_close=()):
+        self.items, self.at_close, self.closed, self.finished = list(items), list(at_close), False, []
+
+    def __call__(self, blocked, close):
+        for item in self.items:
+            if item["chapter"] not in blocked:
+                self.items.remove(item)
+                return item
+        if close and self.at_close:
+            return self.at_close.pop(0)
+        self.closed = self.closed or close
+        return None
+
+
+def correction(chapter, note, version=1):
+    return dict(chapter=chapter, note=note, version=version)
+
+
+def themes(song):
+    return [c[2] for c in song.calls if isinstance(c, tuple)]
+
+
+def test_a_correction_runs_before_chapters_that_have_not_started(song):
+    queue = Corrections(correction(0, "closer shots"))
+    ready = []
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append,
+                 chapter_ready=ready.append)
+    assert themes(song) == ["Purpose 0", "Purpose 0\nUser correction: closer shots", "Purpose 1", "Purpose 2"]
+    assert result["chapters"][0]["version"] == 1 and result["chapters"][0]["plan"].endswith("chapter-0.r1.edit_plan.json")
+    assert [(c["index"], c["version"]) for c in ready] == [(0, 0), (0, 1), (1, 0), (2, 0)]
+    assert ready[1]["preview"].endswith("chapter-0.r1.preview.mp4")
+    assert queue.finished == [dict(correction(0, "closer shots"), state="done", status="planned")]
+    assert queue.closed and song.joined == [[0.0, 20.0, 45.0]]
+
+
+def test_a_worse_correction_keeps_the_previous_version(song, monkeypatch):
+    from clipflow.application import generate
+
+    planned = generate.generate_edit
+
+    def edit(video, audio, output, **kw):
+        if "User correction" in kw["theme"]:
+            raise ValueError("No music-event assignment fits every source capacity")
+        return planned(video, audio, output, **kw)
+
+    monkeypatch.setattr(generate, "generate_edit", edit)
+    queue = Corrections(correction(0, "faster"))
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append)
+    assert result["chapters"][0]["version"] == 0 and result["chapters"][0]["plan"].endswith("chapter-0.edit_plan.json")
+    assert queue.finished[0]["state"] == "kept_previous" and queue.finished[0]["reason"].startswith("ValueError")
+
+
+def test_a_second_correction_keeps_the_first_note(song):
+    queue = Corrections(correction(0, "closer shots"), correction(0, "faster", version=2))
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append)
+    assert themes(song)[2] == "Purpose 0\nUser correction: closer shots\nUser correction: faster"
+    assert result["chapters"][0]["version"] == 2
+    assert [f["state"] for f in queue.finished] == ["done", "done"]
+
+
+def test_a_failed_chapter_can_be_corrected_instead_of_falling_back(song, monkeypatch):
+    from clipflow.application import generate
+
+    planned = generate.generate_edit
+
+    def edit(video, audio, output, **kw):
+        if kw["theme"] == "Purpose 1":
+            raise ValueError("Search found nothing for the need")
+        return planned(video, audio, output, **kw)
+
+    monkeypatch.setattr(generate, "generate_edit", edit)
+    ready = []
+    queue = Corrections(correction(1, "use the water fight"))
+    result = run(song, next_revision=queue, revision_finished=queue.finished.append, chapter_ready=ready.append)
+    failed = next(c for c in ready if c["index"] == 1 and c["version"] == 0)
+    assert failed["status"] == "failed" and "Search found nothing" in failed["error"] and "preview" not in failed
+    assert result["chapters"][1]["version"] == 1 and result["status"] == "completed" and song.fallbacks == []
+
+
+def test_a_correction_queued_at_the_join_still_runs_and_then_intake_closes(song):
+    queue = Corrections(at_close=[correction(2, "end on the calm water")])
+    result = run(song, next_revision=queue, revision_finished=queue.finished.append)
+    assert themes(song)[-1] == "Purpose 2\nUser correction: end on the calm water"
+    assert result["chapters"][2]["version"] == 1 and queue.closed
