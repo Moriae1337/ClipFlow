@@ -111,6 +111,10 @@ def test_application_operation_signatures_are_preserved():
                 parameter for parameter in actual.parameters.values()
                 if parameter.name not in ("scene_workers", "music_window", "verdicts")
             ])
+        if name == "outline_source":
+            grid = actual.parameters["beat_grid"]
+            assert grid.kind is inspect.Parameter.KEYWORD_ONLY and grid.default is None
+            actual = actual.replace(parameters=[p for p in actual.parameters.values() if p.name != "beat_grid"])
         assert str(actual) == signature
 
 
