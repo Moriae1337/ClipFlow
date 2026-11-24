@@ -12,5 +12,8 @@ SERVER_INSTRUCTIONS = (
     "Answer each request yourself from its own text and images: do not write or run code, scripts or "
     "notebooks to analyze it, and do not read workspace files instead; ClipFlow does the arithmetic and checks. "
     "Catalog retrieval and musical timing are the only editing path. "
-    "After completion, render_edit or inspect_edit. Inputs must be workspace media files."
+    "After completion, render_edit or inspect_edit. Inputs must be workspace media files. "
+    "During start_song_edit, outputs.chapters_ready grows as chapters finish: show each new chapter's "
+    "preview to the user and ask what to change; keep answering requests meanwhile. "
+    "If the user writes while a song edit runs, reply briefly, then keep answering requests until the job completes."
 )

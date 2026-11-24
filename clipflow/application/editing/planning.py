@@ -72,6 +72,7 @@ def outline_source(
     provider=None,
     prepare_only=False,
     shot_scope: Optional[Sequence[str]] = None,
+    beat_grid: Optional[dict] = None,
 ):
     """Prepare a provider-free request or publish a cached text-only chapter outline.
 
@@ -152,6 +153,8 @@ def outline_source(
             requested_chapters=chapter_count,
             capacity=capacity,
             scenes=scenes,
+            # Only a fixed music window adds it, so other outline requests keep their cache keys.
+            **({"music": beat_grid} if beat_grid else {}),
         )
         # Short IDs: models copy "s12" reliably, while 64-character hashes get mistyped.
         aliases = {f"s{i + 1}": s["shot_id"] for i, s in enumerate(scenes)}

@@ -140,3 +140,16 @@ def test_shot_scope_limits_the_outline_and_is_recorded_for_retrieval(library):
         with pytest.raises(ValueError,match="Shot scope"):
             outline_source(library[0],library[1],theme="Portrait",output_path=library[2].with_name("x.json"),
                            duration=40,chapter_count=2,prepare_only=True,shot_scope=bad)
+
+
+def test_a_beat_grid_reaches_the_outline_request_only_when_given(library):
+    from clipflow.application.editing.planning import outline_source
+    grid=dict(beat_seconds=0.58,needs_for_cuts_on_beats=[dict(every_beats=1,needs=26)],note="n")
+    outline_source(library[0],library[1],theme="Portrait",output_path=library[2],duration=15,
+                   chapter_count=1,prepare_only=True,beat_grid=grid)
+    assert json.loads(library[2].read_text())["request"]["music"]==grid
+    plain=library[2].with_name("plain.json")
+    outline_source(library[0],library[1],theme="Portrait",output_path=plain,duration=15,
+                   chapter_count=1,prepare_only=True)
+    # Without a fixed music window the request, and so its cache key, stays as before.
+    assert "music" not in json.loads(plain.read_text())["request"]

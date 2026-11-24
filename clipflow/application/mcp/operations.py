@@ -74,7 +74,7 @@ class EditOperations:
         progress(95, "Catalog plan ready; awaiting final publication")
         return EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
 
-    def song(self, job, progress):
+    def song(self, job, progress, chapter_ready=lambda chapter: None):
         """Edit the whole song in chapters with connected-agent answers, recording every exchange."""
         from clipflow.application.editing.song import make_song_edit
 
@@ -92,6 +92,7 @@ class EditOperations:
                     scene_workers=job.scene_workers,
                     description_workers=job.description_workers,
                     progress=progress,
+                    chapter_ready=chapter_ready,
                 )
                 trace.status = "ok"
             except BaseException:

@@ -2,6 +2,8 @@
 
 import json
 import logging
+import threading
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Optional
@@ -9,6 +11,8 @@ from typing import Any, Callable, Dict, Iterable, Optional
 from clipflow.infrastructure.json_io import write_json_atomic
 
 KEPT_STATUSES = ("planned", "draft_needs_review")
+# A correction replaces a chapter only when its result ranks at least as high as the current one.
+STATUS_RANK = {"draft_needs_review": 1, "planned": 2}
 SONG_CHAPTER_WORKERS = 2
 
 logger = logging.getLogger(__name__)
@@ -53,12 +57,21 @@ def make_song_edit(
     description_workers: int = 4,
     chapter_workers: int = SONG_CHAPTER_WORKERS,
     progress: Callable[[float, str], None] = lambda percent, message: None,
+    chapter_ready: Callable[[dict], None] = lambda chapter: None,
+    next_revision: Callable[[set, bool], Optional[dict]] = lambda blocked, close: None,
+    revision_finished: Callable[[dict], None] = lambda revision: None,
 ) -> Dict[str, Any]:
     """Plan and render the whole song as consecutive chapters with one connected provider.
 
     :param block_maps: Existing ``block_map.json`` files that may be reused for this source.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
+    :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes;
+        a failed first pass is reported too, without a preview.
+    :param next_revision: ``(blocked, close)`` returns the first queued correction
+        ``{chapter, note, version}`` whose chapter is not in ``blocked``, or None; ``close=True`` comes
+        once before the join and must atomically return a last correction or stop accepting new ones.
+    :param revision_finished: Called with each correction's outcome: ``done``, ``kept_previous`` or ``failed``.
     :returns: Joined plan path, rendered preview, outline, per-chapter results and draft review entries.
     :raises ValueError: An unindexable source, an outline without chapters, or a chapter that stopped;
         finished chapters stay in ``output_dir`` for inspection.
@@ -104,17 +117,24 @@ def make_song_edit(
     check_music_windows(audio, [(c["music_start"], c["duration"]) for c in outline["chapters"]])
     count = len(outline["chapters"])
 
-    def edit_chapter(chapter):
+    by_index = {c["index"]: c for c in outline["chapters"]}
+    notes: Dict[int, list] = {}
+
+    def edit_chapter(chapter, version):
+        """Edit one chapter version; return its result and its preview entry, if one was rendered."""
         i = chapter["index"]
-        progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {chapter['title']}")
+        name = f"chapter-{i}" if not version else f"chapter-{i}.r{version}"
+        step = f"correction {version}" if version else chapter["title"]
+        progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {step}")
         try:
-            return generate_edit(
+            result = generate_edit(
                 video,
                 audio,
-                output / f"chapter-{i}.mp4",
+                output / f"{name}.mp4",
                 provider=provider,
                 catalog_path=catalog_path,
-                theme=chapter["purpose"],
+                # Every earlier note stays, so a second correction does not undo the first.
+                theme=chapter["purpose"] + "".join(f"\nUser correction: {n}" for n in notes.get(i, ())),
                 duration=chapter["duration"],
                 music_start=chapter["music_start"],
                 block_selection_path=output / chapter["selection"],
@@ -124,16 +144,84 @@ def make_song_edit(
             )
         except ValueError as error:
             # Cancellation and replay misses are RuntimeErrors and still stop the song.
-            return dict(status="failed", error=f"{type(error).__name__}: {error}")
+            return dict(status="failed", error=f"{type(error).__name__}: {error}"), None
+        if result["status"] not in KEPT_STATUSES:
+            return result, None
+        try:
+            plan = EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
+            preview = render_preview(plan, str(output / f"{name}.preview.mp4"))
+        except (OSError, ValueError, RuntimeError) as error:
+            # A preview lets the user follow the song; it never stops it.
+            logger.warning("Chapter %d/%d preview failed: %s", i + 1, count, error)
+            return result, None
+        return result, dict(index=i, title=chapter["title"], start=chapter["music_start"],
+                            end=chapter["music_start"] + chapter["duration"], status=result["status"],
+                            version=version, preview=str(preview), review=len(result.get("review", [])))
 
     # Chapters own disjoint blocks and share no shots; two at once let one chapter's local
-    # scene preparation overlap the agent's answers for the other. They share the catalog lock;
-    # another process is still rejected.
+    # scene preparation overlap the agent's answers for the other. A user's correction takes the
+    # next free worker, ahead of chapters that have not started; the join waits for all of them.
+    results: Dict[int, dict] = {}
+    versions: Dict[int, int] = {}
+    pending, busy, failure = deque(outline["chapters"]), set(), []
+    condition = threading.Condition()
+
+    def take():
+        with condition:
+            while not failure:
+                # Only finished chapters that no worker holds can be corrected.
+                revision = next_revision((set(by_index) - set(results)) | busy, False)
+                if revision is None and pending:
+                    chapter = pending.popleft()
+                elif revision is None and busy:
+                    condition.wait(timeout=1.0)
+                    continue
+                else:
+                    if revision is None:
+                        revision = next_revision(set(), True)
+                        if revision is None:
+                            return None
+                    chapter = by_index[revision["chapter"]]
+                    notes.setdefault(chapter["index"], []).append(revision["note"])
+                busy.add(chapter["index"])
+                return chapter, revision
+            return None
+
+    def work():
+        while (task := take()) is not None:
+            chapter, revision = task
+            i = chapter["index"]
+            try:
+                result, entry = edit_chapter(chapter, revision["version"] if revision else 0)
+            except BaseException as error:
+                with condition:
+                    failure.append(error)
+                    condition.notify_all()
+                raise
+            with condition:
+                replaced = revision is None or (
+                    STATUS_RANK.get(result["status"], 0) >= STATUS_RANK.get(results[i]["status"], 0))
+                if replaced:
+                    results[i], versions[i] = result, revision["version"] if revision else 0
+                busy.discard(i)
+                condition.notify_all()
+            if entry is not None and replaced:
+                chapter_ready(entry)
+            elif revision is None and result["status"] not in KEPT_STATUSES:
+                chapter_ready(dict(index=i, title=chapter["title"], start=chapter["music_start"],
+                                   end=chapter["music_start"] + chapter["duration"], status=result["status"],
+                                   version=0, error=result.get("error", result["status"])))
+            if revision is not None:
+                state = ("done" if result["status"] in KEPT_STATUSES else "failed") if replaced else "kept_previous"
+                revision_finished(dict(revision, state=state, status=result["status"], **(
+                    {} if state == "done" else dict(reason=result.get("error", result["status"])))))
+
     with shared_catalog_locks(), ThreadPoolExecutor(max_workers=chapter_workers) as pool:
-        futures = [submit_with_trace(pool, edit_chapter, chapter) for chapter in outline["chapters"]]
-        results = [future.result() for future in futures]
+        for future in [submit_with_trace(pool, work) for _ in range(chapter_workers)]:
+            future.result()
     chapters, plans, review = [], [], []
-    for chapter, result in zip(outline["chapters"], results):
+    for chapter in outline["chapters"]:
+        result = results[chapter["index"]]
         i = chapter["index"]
         if result["status"] not in KEPT_STATUSES:
             # Never cut the song: a failed chapter becomes block footage on the beat for a human to review.
@@ -151,7 +239,7 @@ def make_song_edit(
             result = dict(status="draft_needs_review", plan=str(path),
                           review=[dict(fallback=True, reason=reason)])
         chapters.append(dict(index=i, title=chapter["title"], status=result["status"],
-                             plan=result.get("plan"), review=len(result.get("review", []))))
+                             plan=result.get("plan"), review=len(result.get("review", [])), version=versions[i]))
         plans.append(EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8")))
         review += [dict(entry, chapter_index=i) for entry in result.get("review", [])]
     progress(92, "Joining chapters")

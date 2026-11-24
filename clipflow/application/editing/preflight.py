@@ -10,7 +10,7 @@ from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning import prepare_assembly_proposals, prepare_timed_assembly_proposals
+from clipflow.planning import CUT_MIN_HOLD_SECONDS, prepare_assembly_proposals, prepare_timed_assembly_proposals
 from clipflow.scenes import inspect_visual_sources
 
 
@@ -23,12 +23,14 @@ def _capacity_preflight(
     points=None,
     offbeat_points=None,
     confirmed_only=False,
+    min_hold=CUT_MIN_HOLD_SECONDS,
 ):
     """Check optimistic distinct capacity before paying to verify candidate images.
 
     :param points: Music-clock cut points of a fixed window; when given, shots must also time on them.
     :param offbeat_points: Frame-grid fallback points; tried only when ``points`` cannot time the outline.
     :param confirmed_only: Count only candidates whose image check confirmed them.
+    :param min_hold: Shortest on-screen hold, the same one assembly and timing use.
     """
     report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
     if confirmed_only:
@@ -60,13 +62,15 @@ def _capacity_preflight(
     weights = [c["duration_budget_seconds"] for c in report["chapters"]]
     duration = report["target_duration"]
     search = (
-        prepare_assembly_proposals(options, indices, weights, duration=duration)
+        prepare_assembly_proposals(options, indices, weights, duration=duration, min_hold=min_hold)
         if points is None
-        else prepare_timed_assembly_proposals(options, indices, weights, points=points, duration=duration)
+        else prepare_timed_assembly_proposals(
+            options, indices, weights, points=points, duration=duration, min_hold=min_hold
+        )
     )
     if offbeat_points is not None and search["status"] in ("timing_infeasible", "search_budget_exhausted"):
         fallback = prepare_timed_assembly_proposals(
-            options, indices, weights, points=offbeat_points, duration=duration
+            options, indices, weights, points=offbeat_points, duration=duration, min_hold=min_hold
         )
         search["offbeat_feasible"] = fallback["status"] == "feasible"
     result = dict(

@@ -1,6 +1,7 @@
 """Fit an ordered visual sequence to measured music events and safe source spans."""
 
 import math
+import statistics
 from bisect import bisect_right
 from functools import lru_cache
 
@@ -12,6 +13,29 @@ def music_cut_points(music, start, end, extra=()):
     """
     times = {e.time for e in [*music.beats, *music.onsets] if music.best_start <= e.time <= music.best_end}
     return [start, *sorted({t for t in times | set(extra) if start < t < end}), end]
+
+
+# Shortest on-screen hold: one beat at fast tempos (~103 BPM is 0.58 s). Shots still need
+# 0.8 s of source (MIN_HOLD_SECONDS) to be described and searched; timing may trim them to this.
+CUT_MIN_HOLD_SECONDS = 0.5
+
+
+def beat_grid(music, start, duration, min_hold=CUT_MIN_HOLD_SECONDS):
+    """Return the window's beat length and need counts whose cuts can all land on beats, or None.
+
+    Strides shorter than ``min_hold`` are left out, since timing cannot hold a shot that briefly.
+    """
+    beats = sorted(b.time for b in music.beats if start <= b.time <= start + duration)
+    if len(beats) < 3:
+        return None
+    beat = statistics.median(b - a for a, b in zip(beats, beats[1:]))
+    return dict(
+        beat_seconds=round(beat, 2),
+        needs_for_cuts_on_beats=[
+            dict(every_beats=k, needs=max(1, round(duration / (k * beat)))) for k in (1, 2, 3, 4) if k * beat >= min_hold
+        ],
+        note="Each need is one shot; a need count near one of these lets every cut land on a beat.",
+    )
 
 
 # Cost of one cut between measured music events: above typical hold deviations, so events win.

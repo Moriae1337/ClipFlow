@@ -227,7 +227,7 @@ def test_song_job_publishes_the_joined_plan_and_draft_review(tmp_path):
     report.write_text(json.dumps(dict(review=[{}, {}])), encoding="utf-8")
 
     class Operations:
-        def song(self, job, progress):
+        def song(self, job, progress, **kw):
             progress(50, "Chapter 1/2")
             return "joined plan", dict(plan="p.json", preview="song.mp4", draft_review=str(report))
 
@@ -256,7 +256,7 @@ def test_a_failed_song_job_is_resumed_with_its_answers_and_tells_the_agent_to_st
     models = []
 
     class Operations:
-        def song(self, job, progress):
+        def song(self, job, progress, **kw):
             models.append(job.model.model)
             raise ValueError("Music window past the song")
 
@@ -317,7 +317,7 @@ def test_song_job_tells_the_agent_what_the_video_lacks(tmp_path):
     (tmp_path / "a.mp3").write_bytes(b"a")
 
     class Operations:
-        def song(self, job, progress):
+        def song(self, job, progress, **kw):
             return "joined plan", dict(preview="song.mp4", unmet_brief_parts=["The body turning to ash"])
 
     jobs = EditJobs(Workspace(tmp_path), operations=Operations())
@@ -330,3 +330,214 @@ def test_song_job_tells_the_agent_what_the_video_lacks(tmp_path):
         assert status["message"] == "Song completed. Not found in the video, tell the user: The body turning to ash"
     finally:
         jobs.close()
+
+
+def test_each_planned_chapter_publishes_a_preview_as_it_finishes(song):
+    ready = []
+    run(song, chapter_ready=ready.append)
+    assert sorted(c["index"] for c in ready) == [0, 1, 2]
+    first = next(c for c in ready if c["index"] == 0)
+    assert (first["start"], first["end"], first["status"], first["review"]) == (0.0, 20.0, "planned", 0)
+    assert first["preview"].endswith("chapter-0.preview.mp4") and Path(first["preview"]).read_bytes() == b"mp4"
+
+
+def test_a_failed_preview_never_stops_the_song(song, monkeypatch):
+    import clipflow.rendering as rendering
+
+    def render(plan, path):
+        if "preview" in Path(path).name:
+            raise RuntimeError("ffmpeg failed")
+        Path(path).write_bytes(b"mp4")
+        return path
+
+    monkeypatch.setattr(rendering, "render_preview", render)
+    ready = []
+    result = run(song, chapter_ready=ready.append)
+    assert ready == [] and result["status"] == "completed"
+    assert song.joined == [[0.0, 20.0, 45.0]]
+
+
+def test_song_job_status_shows_chapter_previews_while_it_runs(tmp_path):
+    import threading
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+    seen, finish = threading.Event(), threading.Event()
+
+    class Operations:
+        def song(self, job, progress, chapter_ready):
+            chapter_ready(dict(index=0, preview="chapter-0.preview.mp4"))
+            seen.set()
+            assert finish.wait(5)
+            return "joined plan", dict(preview="song.mp4")
+
+    jobs = EditJobs(Workspace(tmp_path), operations=Operations())
+    try:
+        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+        assert seen.wait(5)
+        status = jobs.status(job_id)
+        assert status["state"] == "running"
+        assert status["outputs"]["chapters_ready"] == [dict(index=0, preview="chapter-0.preview.mp4")]
+        finish.set()
+        deadline = time.monotonic() + 10
+        while jobs.status(job_id)["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert jobs.status(job_id)["outputs"]["chapters_ready"][0]["index"] == 0
+    finally:
+        finish.set()
+        jobs.close()
+
+
+def test_a_song_waits_for_the_agent_and_names_itself_when_busy(tmp_path, monkeypatch):
+    # 0846d8d1: the agent answered the user, ended its turn, and the 30-min deadline killed the song.
+    import threading
+    from clipflow.application.mcp import jobs as jobs_module
+    from clipflow.application.mcp.jobs import EditJobs, SONG_REQUEST_TIMEOUT_SECONDS
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+    started, finish, deadlines = threading.Event(), threading.Event(), []
+
+    class Operations:
+        def song(self, job, progress, **kw):
+            deadlines.append(job.model.timeout_seconds)
+            started.set()
+            assert finish.wait(5)
+            return "joined plan", dict(preview="song.mp4")
+
+    jobs = EditJobs(Workspace(tmp_path), operations=Operations())
+    try:
+        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+        assert started.wait(5)
+        assert deadlines == [SONG_REQUEST_TIMEOUT_SECONDS] and SONG_REQUEST_TIMEOUT_SECONDS >= 6 * 3600
+        with pytest.raises(RuntimeError, match=f"job {job_id}.*do not cancel"):
+            jobs.start_song_edit("v.mp4", "a.mp3", "Brief")
+    finally:
+        finish.set()
+        jobs.close()
+
+
+def test_status_shows_how_long_the_job_waits_for_the_agent(monkeypatch):
+    from clipflow.application.mcp import bridge as bridge_module
+    from clipflow.application.mcp.bridge import ConnectedModel, _PendingRequest
+
+    now = [100.0]
+    monkeypatch.setattr(bridge_module.time, "monotonic", lambda: now[0])
+    model = ConnectedModel(max_pending=2)
+    assert model.waiting_seconds() == 0.0
+    model._requests["a"] = _PendingRequest(request=None, repair_hint=None, published=100.0)
+    now[0] = 100.0 + 14 * 60
+    assert model.waiting_seconds() == 14 * 60
+    model._requests["a"].answer = "{}"
+    assert model.waiting_seconds() == 0.0
+
+
+def test_status_hint_appears_after_two_minutes_without_answers(tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    jobs = EditJobs(Workspace(tmp_path))
+    job = SimpleNamespace(
+        job_id="j", state="running", operation="song", operation_state="running", percent=50, message="m",
+        error=None, cancelled=False, directory=tmp_path, outputs={}, scene_workers=4, description_workers=4,
+        model=SimpleNamespace(pending_ids=lambda: ["r"], waiting_seconds=lambda: 14 * 60),
+    )
+    try:
+        status = jobs._snapshot(job)
+        assert status["waiting_seconds"] == 840 and status["hint"].startswith("No answer for 14 min")
+        job.model = SimpleNamespace(pending_ids=lambda: ["r"], waiting_seconds=lambda: 30)
+        assert "hint" not in jobs._snapshot(job)
+    finally:
+        jobs.close()
+
+
+class Corrections:
+    """Hand out queued corrections like the job does; ``at_close`` arrives only with the last call."""
+
+    def __init__(self, *items, at_close=()):
+        self.items, self.at_close, self.closed, self.finished = list(items), list(at_close), False, []
+
+    def __call__(self, blocked, close):
+        for item in self.items:
+            if item["chapter"] not in blocked:
+                self.items.remove(item)
+                return item
+        if close and self.at_close:
+            return self.at_close.pop(0)
+        self.closed = self.closed or close
+        return None
+
+
+def correction(chapter, note, version=1):
+    return dict(chapter=chapter, note=note, version=version)
+
+
+def themes(song):
+    return [c[2] for c in song.calls if isinstance(c, tuple)]
+
+
+def test_a_correction_runs_before_chapters_that_have_not_started(song):
+    queue = Corrections(correction(0, "closer shots"))
+    ready = []
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append,
+                 chapter_ready=ready.append)
+    assert themes(song) == ["Purpose 0", "Purpose 0\nUser correction: closer shots", "Purpose 1", "Purpose 2"]
+    assert result["chapters"][0]["version"] == 1 and result["chapters"][0]["plan"].endswith("chapter-0.r1.edit_plan.json")
+    assert [(c["index"], c["version"]) for c in ready] == [(0, 0), (0, 1), (1, 0), (2, 0)]
+    assert ready[1]["preview"].endswith("chapter-0.r1.preview.mp4")
+    assert queue.finished == [dict(correction(0, "closer shots"), state="done", status="planned")]
+    assert queue.closed and song.joined == [[0.0, 20.0, 45.0]]
+
+
+def test_a_worse_correction_keeps_the_previous_version(song, monkeypatch):
+    from clipflow.application import generate
+
+    planned = generate.generate_edit
+
+    def edit(video, audio, output, **kw):
+        if "User correction" in kw["theme"]:
+            raise ValueError("No music-event assignment fits every source capacity")
+        return planned(video, audio, output, **kw)
+
+    monkeypatch.setattr(generate, "generate_edit", edit)
+    queue = Corrections(correction(0, "faster"))
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append)
+    assert result["chapters"][0]["version"] == 0 and result["chapters"][0]["plan"].endswith("chapter-0.edit_plan.json")
+    assert queue.finished[0]["state"] == "kept_previous" and queue.finished[0]["reason"].startswith("ValueError")
+
+
+def test_a_second_correction_keeps_the_first_note(song):
+    queue = Corrections(correction(0, "closer shots"), correction(0, "faster", version=2))
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append)
+    assert themes(song)[2] == "Purpose 0\nUser correction: closer shots\nUser correction: faster"
+    assert result["chapters"][0]["version"] == 2
+    assert [f["state"] for f in queue.finished] == ["done", "done"]
+
+
+def test_a_failed_chapter_can_be_corrected_instead_of_falling_back(song, monkeypatch):
+    from clipflow.application import generate
+
+    planned = generate.generate_edit
+
+    def edit(video, audio, output, **kw):
+        if kw["theme"] == "Purpose 1":
+            raise ValueError("Search found nothing for the need")
+        return planned(video, audio, output, **kw)
+
+    monkeypatch.setattr(generate, "generate_edit", edit)
+    ready = []
+    queue = Corrections(correction(1, "use the water fight"))
+    result = run(song, next_revision=queue, revision_finished=queue.finished.append, chapter_ready=ready.append)
+    failed = next(c for c in ready if c["index"] == 1 and c["version"] == 0)
+    assert failed["status"] == "failed" and "Search found nothing" in failed["error"] and "preview" not in failed
+    assert result["chapters"][1]["version"] == 1 and result["status"] == "completed" and song.fallbacks == []
+
+
+def test_a_correction_queued_at_the_join_still_runs_and_then_intake_closes(song):
+    queue = Corrections(at_close=[correction(2, "end on the calm water")])
+    result = run(song, next_revision=queue, revision_finished=queue.finished.append)
+    assert themes(song)[-1] == "Purpose 2\nUser correction: end on the calm water"
+    assert result["chapters"][2]["version"] == 1 and queue.closed

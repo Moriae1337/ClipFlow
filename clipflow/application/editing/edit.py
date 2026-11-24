@@ -25,7 +25,7 @@ from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.contracts.plan import EditPlan
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning import music_cut_points, offbeat_cut_options
+from clipflow.planning import CUT_MIN_HOLD_SECONDS, beat_grid, music_cut_points, offbeat_cut_options
 from clipflow.rendering import render_preview
 
 
@@ -204,9 +204,10 @@ def catalog_edit(
         if output.exists() and str(output) not in state["published"]:
             raise ValueError("Refusing to overwrite an unrecorded render")
         feedback = ""
-        points = offbeat_points = None
+        points = offbeat_points = grid = None
         if music_window is not None:
             start = music_window.best_start
+            grid = beat_grid(music_window, start, duration)
             points = music_cut_points(music_window, start, start + duration)
             # Same fallback rule as assembly, so the preflight never stops what assembly could time.
             offbeat_points = music_cut_points(
@@ -237,6 +238,7 @@ def catalog_edit(
                             chapter_count=chapter_count,
                             provider=budgeted,
                             shot_scope=shot_scope,
+                            beat_grid=grid,
                         ),
                         dict(source_id=source_id, analysis_id=snapshot["analysis_id"]),
                     )
@@ -383,6 +385,7 @@ def catalog_edit(
                     scene_workers=scene_workers,
                     music_window=music_window,
                     verdicts=verdicts,
+                    min_hold=CUT_MIN_HOLD_SECONDS,
                 ),
                 dict(retrieval_sha256=_digest(verified)),
             )
