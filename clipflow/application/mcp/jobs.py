@@ -14,6 +14,11 @@ from clipflow.application.mcp.workspace import Workspace
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
+# 0846d8d1: the agent ended its turn to answer the user, and the 30-min deadline killed a song
+# with three of four chapters done. A song waits for the agent; cancel_edit still stops it.
+SONG_REQUEST_TIMEOUT_SECONDS = 12 * 3600
+WAITING_HINT_SECONDS = 120
+
 if TYPE_CHECKING:
     from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
 
@@ -96,7 +101,10 @@ class EditJobs:
         if self._closed:
             raise RuntimeError("Edit server is closed")
         if self._active is not None or self.batches.active:
-            raise RuntimeError("Another media operation is still active")
+            raise RuntimeError(
+                f"Another media operation is still active (job {self._active}): answer its requests with "
+                "get_model_requests, or ask the user; do not cancel it."
+            )
 
     def start_edit(
         self,
@@ -264,6 +272,7 @@ class EditJobs:
             connected = ConnectedModel(
                 model=model, on_change=self._changed, max_requests=max_model_requests,
                 max_pending=min(8, description_workers * SONG_CHAPTER_WORKERS),
+                timeout_seconds=SONG_REQUEST_TIMEOUT_SECONDS,
             )
             if model is None:
                 # A failed run's answers are cached under its model name; reuse them instead of asking again.
@@ -589,6 +598,12 @@ class EditJobs:
     def _snapshot(self, job) -> dict:
         pending_ids = job.model.pending_ids()
         pending_id = next(iter(pending_ids), None)
+        waiting = job.model.waiting_seconds() if pending_id and job.state == "running" else 0.0
+        hint = (
+            {"hint": f"No answer for {waiting / 60:.0f} min: keep answering this job's requests; "
+                     "cancel_edit stops it."}
+            if waiting >= WAITING_HINT_SECONDS else {}
+        )
         return {
             "job_id": job.job_id,
             "state": "awaiting_model" if pending_id and job.state == "running" else job.state,
@@ -601,6 +616,8 @@ class EditJobs:
             "active": self._active == job.job_id,
             "pending_request_id": pending_id,
             "pending_request_ids": pending_ids,
+            "waiting_seconds": round(waiting),
+            **hint,
             "directory": str(job.directory),
             "outputs": dict(job.outputs),
             "scene_workers": job.scene_workers,

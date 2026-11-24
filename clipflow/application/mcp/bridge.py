@@ -2,8 +2,9 @@
 
 import json
 import math
+import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Condition
 from typing import Callable, Optional, cast
 from uuid import uuid4
@@ -36,6 +37,7 @@ class _PendingRequest:
     request: ModelRequest
     repair_hint: Optional[str]
     answer: Optional[str] = None
+    published: float = field(default_factory=time.monotonic)
 
 
 class ConnectedModel:
@@ -113,6 +115,12 @@ class ConnectedModel:
             if self._cancelled:
                 return []
             return [key for key, item in self._requests.items() if item.answer is None]
+
+    def waiting_seconds(self) -> float:
+        """Return how long the oldest unanswered request has waited, or 0 when none waits."""
+        with self._condition:
+            waiting = [item.published for item in self._requests.values() if item.answer is None]
+            return 0.0 if self._cancelled or not waiting else time.monotonic() - min(waiting)
 
     def pending(self, request_id: Optional[str] = None) -> Optional[dict]:
         """Snapshot a named handoff, or the oldest unanswered one for older clients."""

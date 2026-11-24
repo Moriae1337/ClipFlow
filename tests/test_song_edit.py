@@ -388,3 +388,67 @@ def test_song_job_status_shows_chapter_previews_while_it_runs(tmp_path):
     finally:
         finish.set()
         jobs.close()
+
+
+def test_a_song_waits_for_the_agent_and_names_itself_when_busy(tmp_path, monkeypatch):
+    # 0846d8d1: the agent answered the user, ended its turn, and the 30-min deadline killed the song.
+    import threading
+    from clipflow.application.mcp import jobs as jobs_module
+    from clipflow.application.mcp.jobs import EditJobs, SONG_REQUEST_TIMEOUT_SECONDS
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+    started, finish, deadlines = threading.Event(), threading.Event(), []
+
+    class Operations:
+        def song(self, job, progress, **kw):
+            deadlines.append(job.model.timeout_seconds)
+            started.set()
+            assert finish.wait(5)
+            return "joined plan", dict(preview="song.mp4")
+
+    jobs = EditJobs(Workspace(tmp_path), operations=Operations())
+    try:
+        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+        assert started.wait(5)
+        assert deadlines == [SONG_REQUEST_TIMEOUT_SECONDS] and SONG_REQUEST_TIMEOUT_SECONDS >= 6 * 3600
+        with pytest.raises(RuntimeError, match=f"job {job_id}.*do not cancel"):
+            jobs.start_song_edit("v.mp4", "a.mp3", "Brief")
+    finally:
+        finish.set()
+        jobs.close()
+
+
+def test_status_shows_how_long_the_job_waits_for_the_agent(monkeypatch):
+    from clipflow.application.mcp import bridge as bridge_module
+    from clipflow.application.mcp.bridge import ConnectedModel, _PendingRequest
+
+    now = [100.0]
+    monkeypatch.setattr(bridge_module.time, "monotonic", lambda: now[0])
+    model = ConnectedModel(max_pending=2)
+    assert model.waiting_seconds() == 0.0
+    model._requests["a"] = _PendingRequest(request=None, repair_hint=None, published=100.0)
+    now[0] = 100.0 + 14 * 60
+    assert model.waiting_seconds() == 14 * 60
+    model._requests["a"].answer = "{}"
+    assert model.waiting_seconds() == 0.0
+
+
+def test_status_hint_appears_after_two_minutes_without_answers(tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    jobs = EditJobs(Workspace(tmp_path))
+    job = SimpleNamespace(
+        job_id="j", state="running", operation="song", operation_state="running", percent=50, message="m",
+        error=None, cancelled=False, directory=tmp_path, outputs={}, scene_workers=4, description_workers=4,
+        model=SimpleNamespace(pending_ids=lambda: ["r"], waiting_seconds=lambda: 14 * 60),
+    )
+    try:
+        status = jobs._snapshot(job)
+        assert status["waiting_seconds"] == 840 and status["hint"].startswith("No answer for 14 min")
+        job.model = SimpleNamespace(pending_ids=lambda: ["r"], waiting_seconds=lambda: 30)
+        assert "hint" not in jobs._snapshot(job)
+    finally:
+        jobs.close()

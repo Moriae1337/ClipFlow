@@ -14,5 +14,6 @@ SERVER_INSTRUCTIONS = (
     "Catalog retrieval and musical timing are the only editing path. "
     "After completion, render_edit or inspect_edit. Inputs must be workspace media files. "
     "During start_song_edit, outputs.chapters_ready grows as chapters finish: show each new chapter's "
-    "preview to the user and ask what to change; keep answering requests meanwhile."
+    "preview to the user and ask what to change; keep answering requests meanwhile. "
+    "If the user writes while a song edit runs, reply briefly, then keep answering requests until the job completes."
 )
