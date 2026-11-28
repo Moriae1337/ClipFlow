@@ -206,6 +206,21 @@ def test_compose_batch_sheet_orders_scenes_and_rejects_bad_cards():
         compose_batch_sheet([])
 
 
+def test_compose_batch_sheet_goes_wide_only_when_every_card_is_a_strip():
+    import cv2
+    import numpy as np
+
+    from clipflow.scenes.adapters.cards import compose_batch_sheet
+
+    def width(heights):
+        data = compose_batch_sheet(list(jpeg_request("a", heights).scene_cards))
+        return cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR).shape[1]
+
+    assert width([240, 480]) == 2 * (576 + 8)
+    # A leading strip no longer stretches a taller grid card to 576 px.
+    assert width([240, 960]) == 4 * (288 + 8)
+
+
 def test_unknown_layout_is_rejected():
     from clipflow.interfaces.mcp.tools import create_server
 
@@ -229,6 +244,34 @@ def test_batches_stop_at_the_response_size_limit_and_report_the_rest(monkeypatch
     texts = [json.loads(text) for kind, text in blocks if kind == "text" and text.startswith("{")]
     assert [r["storyboard"]["tag"] for r in texts if "storyboard" in r] == list("abc")[:returned]
     assert [kind for kind, _ in blocks].count("image") == 2 * returned
+    more = [r for r in texts if "more_pending" in r]
+    assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
+    for request_id in model.pending_ids():
+        model.submit(request_id, answer(2))
+    for thread in threads:
+        thread.join(5)
+    assert set(answers) == set("abc")
+
+
+@pytest.mark.parametrize("image_limit, returned", [(8 * 1024 * 1024, 3), (600 * 1024, 1)])
+def test_batch_text_limit_ignores_images_until_the_image_cap(monkeypatch, image_limit, returned):
+    from clipflow.interfaces.mcp import tools
+
+    def heavy(tag):
+        # Two ~200 KB cards: ~530 KB of base64 per request, above the 320 KB text limit.
+        cards = [SceneCard(i, bytes(200 * 1024), "image/jpeg") for i in range(2)]
+        return ModelRequest(system_prompt="Describe", storyboard={"tag": tag}, scene_cards=cards,
+                            response_schema=SceneDescriptionBatch)
+
+    model = ConnectedModel(max_pending=3, timeout_seconds=10)
+    answers, threads = publish(model, {t: heavy(t) for t in "abc"})
+    monkeypatch.setattr(tools, "MAX_BATCH_IMAGE_BYTES", image_limit)
+    server = tools.create_server(BridgeJobs(model))
+
+    blocks = content_blocks(call(server, "get_model_requests",
+                                 {"job_id": "job", "max_requests": 3, "layout": "cards"}))
+    texts = [json.loads(text) for kind, text in blocks if kind == "text" and text.startswith("{")]
+    assert [r["storyboard"]["tag"] for r in texts if "storyboard" in r] == list("abc")[:returned]
     more = [r for r in texts if "more_pending" in r]
     assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
     for request_id in model.pending_ids():

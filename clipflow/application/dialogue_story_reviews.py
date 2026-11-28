@@ -9,7 +9,7 @@ from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.dialogue.models import DialogueSequenceSelection
 from clipflow.dialogue.reviews import export_story_audio, moment_review_html
-from clipflow.dialogue.story.sequences import prepare_sequence_request, split_valid_proposals
+from clipflow.dialogue.story.sequences import prepare_sequence_request, split_valid_proposals, story_repair_hint
 from clipflow.infrastructure.json_io import write_json_atomic
 
 
@@ -111,16 +111,26 @@ def build_dialogue_story_review(
 
         def publish(path):
             if source["moments"]:
-                raw, _ = cached_catalog_request(
-                    cache_root,
-                    request,
-                    job.budgeted_provider(provider, max_model_requests),
-                    "dialogue-sequences",
-                )
+                budgeted = job.budgeted_provider(provider, max_model_requests)
+                raw, _ = cached_catalog_request(cache_root, request, budgeted, "dialogue-sequences")
                 selection = DialogueSequenceSelection.model_validate_json(raw)
                 valid, rejected = split_valid_proposals(
                     selection, source["moments"], voice_budget_seconds=source.get("voice_budget_seconds")
                 )
+                if selection.proposals and not valid:
+                    # Live 8ddc51f9: all three stories missed a line's earlier context; ask once more.
+                    hint = story_repair_hint(rejected, source["moments"])
+                    try:
+                        raw, _ = cached_catalog_request(
+                            cache_root, request, budgeted, "dialogue-sequences", repair_hint=hint
+                        )
+                    except _BudgetExhausted:
+                        pass  # No budget for a second answer: report the rejected stories as they are.
+                    else:
+                        selection = DialogueSequenceSelection.model_validate_json(raw)
+                        valid, rejected = split_valid_proposals(
+                            selection, source["moments"], voice_budget_seconds=source.get("voice_budget_seconds")
+                        )
                 selection = selection.model_copy(
                     update=dict(proposals=valid, status="ready" if valid else "insufficient_context")
                 )

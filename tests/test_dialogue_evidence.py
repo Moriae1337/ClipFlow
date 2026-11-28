@@ -155,7 +155,7 @@ def test_default_pack_limit_preserves_eight_highest_priority_windows(database, t
     windows = [get_context_window(database, key, 5) for key in reversed(ids)]
     result = pack(windows)
     assert result == {"status": "partial", "windows": windows[:8], "omitted_windows": 2}
-    assert json_size(result) <= 24_000
+    assert json_size(result) <= 48_000
 
 
 @pytest.mark.parametrize("adjustment,expected_status", [(0, "ready"), (-1, "oversized")])
@@ -190,7 +190,7 @@ def test_unicode_and_escaped_text_are_measured_in_serialized_form(database, tran
 
 
 def test_pack_skips_oversized_window_and_retains_later_complete_window(database, transcript):
-    transcript.segments[0].text = "Large original speech. " * 2_000
+    transcript.segments[0].text = "Large original speech. " * 4_000
     transcript_id = save_transcript(database, "source", transcript)
     windows = [get_context_window(database, transcript_id, i) for i in (0, 5)]
     before = deepcopy(windows)
@@ -198,7 +198,7 @@ def test_pack_skips_oversized_window_and_retains_later_complete_window(database,
     result = pack(windows)
 
     assert result == {"status": "partial", "windows": [windows[1]], "omitted_windows": 1}
-    assert json_size(result) <= 24_000
+    assert json_size(result) <= 48_000
     assert windows == before
 
 

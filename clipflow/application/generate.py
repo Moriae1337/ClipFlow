@@ -111,7 +111,7 @@ def generate_edit(
         from clipflow.dialogue.retrieval.requests import validate_retrieval_constraints
 
         validate_retrieval_constraints(
-            theme, duration, voice_budget_seconds if voice_budget_seconds is not None else min(duration, 8.0)
+            theme, duration, voice_budget_seconds if voice_budget_seconds is not None else duration
         )
         if dialogue_keywords is not None:
             compile_keyword_query(dialogue_keywords)

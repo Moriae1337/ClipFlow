@@ -1,0 +1,315 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from clipflow.application import steps
+from clipflow.application.editing import timing
+from clipflow.contracts.music import BeatPoint, MusicAnalysis
+
+
+def song(duration=60.0):
+    beats = [BeatPoint(time=t / 2) for t in range(int(duration * 2))]
+    return MusicAnalysis(file_path="a.mp3", duration=duration, bpm=120, beats=beats, onsets=beats[::2],
+                         best_start=0.0, best_end=15.0)
+
+
+@pytest.fixture
+def audio(tmp_path, monkeypatch):
+    calls = []
+
+    def analyze(path, target_window):
+        calls.append(path)
+        return type("Prepared", (), {"music": song()})()
+
+    monkeypatch.setattr(timing, "analyze_music_with_activity", analyze)
+    path = tmp_path / "a.mp3"
+    path.write_bytes(b"song")
+    return path, calls
+
+
+def test_music_file_round_trips_for_its_song(audio, tmp_path):
+    path, _ = audio
+    written = steps.analyze_music_file(path, tmp_path / "music.json")
+    assert json.loads(written.read_text(encoding="utf-8"))["kind"] == "music"
+    assert steps.load_music(written, path) == song()
+    with pytest.raises(FileExistsError):
+        steps.analyze_music_file(path, written)
+
+
+def test_music_file_rejects_another_song_or_another_kind(audio, tmp_path):
+    path, _ = audio
+    written = steps.analyze_music_file(path, tmp_path / "music.json")
+    other = tmp_path / "b.mp3"
+    other.write_bytes(b"other song")
+    with pytest.raises(ValueError, match="different song"):
+        steps.load_music(written, other)
+    block_map = tmp_path / "block_map.json"
+    block_map.write_text(json.dumps(dict(format=1, blocks=[])), encoding="utf-8")
+    with pytest.raises(ValueError, match="not a music.json"):
+        steps.load_music(block_map, path)
+
+
+def test_time_to_music_uses_the_music_file_and_pins_the_window(audio, tmp_path, monkeypatch):
+    path, calls = audio
+    music = steps.analyze_music_file(path, tmp_path / "music.json")
+    calls.clear()
+    seen = {}
+
+    def time_sequence(assembly, audio_path, output, *, catalog_path, duration, music_window):
+        seen.update(assembly=assembly, duration=duration, window=(music_window.best_start, music_window.best_end))
+        return dict(status="planned", plan="p.edit_plan.json")
+
+    monkeypatch.setattr(timing, "time_sequence", time_sequence)
+    result = steps.time_to_music("assembly.json", path, tmp_path / "out.mp4", music_start=20, duration=12.5,
+                                 catalog="c.sqlite3", music=music)
+    assert result["status"] == "planned" and calls == []
+    assert seen == dict(assembly="assembly.json", duration=12.5, window=(20, 32.5))
+
+
+def test_a_window_past_the_song_end_is_refused(audio, tmp_path):
+    path, _ = audio
+    with pytest.raises(ValueError, match="must lie within the 60.00 s song"):
+        steps.time_to_music("assembly.json", path, tmp_path / "out.mp4", music_start=50, duration=15,
+                            catalog="c.sqlite3")
+
+
+def test_every_step_lists_its_inputs_and_whether_it_needs_a_model():
+    listed = {s["step"]: s for s in steps.list_steps()}
+    local = {"music", "time_to_music", "free_edit", "search", "fallback", "join", "render"}
+    model = {"describe", "block_map", "song_plan", "chapter_needs", "check", "pick"}
+    assert set(listed) == local | model
+    assert {name for name, s in listed.items() if s["needs_model"]} == model
+    assert listed["time_to_music"]["needs_model"] is False
+    assert listed["time_to_music"]["inputs"]["music"].endswith("(optional)")
+
+
+@pytest.mark.parametrize("name, inputs, message", [
+    ("cut_everything", {}, "Unknown step 'cut_everything'"),
+    ("time_to_music", {"audio": "a.mp3"}, "needs assembly, duration, music_start"),
+    ("music", {"audio": "a.mp3", "speed": 2}, "unknown: speed"),
+    ("time_to_music", dict(assembly="x", audio="a.mp3", music_start="soon", duration=5), "music_start must be a number"),
+    ("time_to_music", dict(assembly="x", audio="a.mp3", music_start="nan", duration=5), "finite"),
+])
+def test_bad_step_requests_say_what_is_wrong(name, inputs, message, tmp_path):
+    with pytest.raises(ValueError, match=message):
+        steps.run_step(name, inputs, tmp_path / "out.json")
+
+
+def test_run_step_turns_text_numbers_into_seconds(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(steps, "time_to_music", lambda *a, **kw: seen.update(kw) or dict(status="planned", plan=Path("p")))
+    result = steps.run_step("time_to_music", dict(assembly="x", audio="a.mp3", music_start="20", duration="12.5"),
+                            tmp_path / "out.mp4")
+    assert result == dict(step="time_to_music", status="planned", plan="p")
+    assert (seen["music_start"], seen["duration"], seen["music"]) == (20.0, 12.5, None)
+
+
+def test_mcp_steps_stay_inside_the_workspace(tmp_path, monkeypatch):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    root = tmp_path / "work"
+    root.mkdir()
+    (root / "a.mp3").write_bytes(b"song")
+    (tmp_path / "outside.json").write_text("{}", encoding="utf-8")
+    jobs = EditJobs(Workspace(root))
+    try:
+        ran = {}
+        monkeypatch.setattr(steps, "run_step", lambda name, inputs, output: ran.update(inputs=inputs, output=output) or {})
+        jobs.run_step("music", {"audio": "a.mp3"})
+        assert ran["inputs"]["audio"] == (root / "a.mp3").resolve()
+        assert ran["output"].name == "music.json" and ran["output"].parent.parent == (root / "output" / "mcp").resolve()
+        with pytest.raises(ValueError, match="inside the configured workspace"):
+            jobs.run_step("time_to_music", dict(assembly=str(tmp_path / "outside.json"), audio="a.mp3",
+                                                music_start=0, duration=5))
+        with pytest.raises(ValueError, match="no such file"):
+            jobs.run_step("time_to_music", dict(assembly="missing.json", audio="a.mp3", music_start=0, duration=5))
+    finally:
+        jobs.close()
+
+
+def test_cli_step_runs_with_key_value_inputs(monkeypatch, tmp_path, capsys):
+    from clipflow.interfaces.cli import main
+
+    monkeypatch.setattr(steps, "run_step", lambda name, inputs, output: dict(step=name, inputs=inputs, out=str(output)))
+    assert main(["step", "music", "--in", "audio=a.mp3", "--out", str(tmp_path / "m.json")]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["inputs"] == {"audio": "a.mp3"} and printed["out"].endswith("m.json")
+    assert main(["step", "music", "--in", "audio", "--out", "m.json"]) == 1
+    assert "key=value" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("Rival kicks; red staff ;", ["Rival kicks", "red staff"]),
+    (["Rival kicks"], ["Rival kicks"]),
+])
+def test_list_inputs_accept_a_list_or_semicolon_text(value, expected, monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(steps, "search_shots", lambda video, queries, output, **kw: seen.update(q=queries, **kw) or {})
+    steps.run_step("search", dict(video="v.mp4", queries=value, limit="3"), tmp_path / "hits.json")
+    assert seen == dict(q=expected, catalog=steps.DEFAULT_CATALOG, limit=3)
+
+
+@pytest.mark.parametrize("inputs, message", [
+    (dict(video="v.mp4", queries=" ; "), "queries must be a list"),
+    (dict(video="v.mp4", queries="x", limit="2.5"), "limit must be a whole number"),
+])
+def test_bad_list_or_whole_number_is_refused(inputs, message, tmp_path):
+    with pytest.raises(ValueError, match=message):
+        steps.run_step("search", inputs, tmp_path / "hits.json")
+
+
+def edit_plan(start, end, music="song.mp3"):
+    from clipflow.contracts.plan import EditPlan, TimelineClip
+
+    clip = TimelineClip(asset_path="v.mp4", source_start=0, source_end=end - start, timeline_start=start,
+                        timeline_end=end)
+    return EditPlan(music_path=music, music_start=start, music_end=end, clips=[clip])
+
+
+def test_join_writes_one_plan_and_refuses_a_gap(tmp_path):
+    paths = []
+    for i, (a, b) in enumerate(((0, 2), (2, 5), (6, 8))):
+        paths.append(tmp_path / f"ch{i}.edit_plan.json")
+        paths[-1].write_text(edit_plan(a, b).model_dump_json(), encoding="utf-8")
+    result = steps.run_step("join", dict(plans=f"{paths[0]};{paths[1]}"), tmp_path / "song.edit_plan.json")
+    assert result["clips"] == 2
+    assert json.loads((tmp_path / "song.edit_plan.json").read_text(encoding="utf-8"))["music_end"] == 5
+    with pytest.raises(ValueError, match="gap"):
+        steps.run_step("join", dict(plans=[str(p) for p in paths]), tmp_path / "gap.edit_plan.json")
+
+
+def test_render_refuses_to_overwrite(tmp_path):
+    plan = tmp_path / "p.edit_plan.json"
+    plan.write_text(edit_plan(0, 2).model_dump_json(), encoding="utf-8")
+    (tmp_path / "out.mp4").write_bytes(b"old")
+    with pytest.raises(ValueError, match="exists"):
+        steps.run_step("render", dict(plan=str(plan)), tmp_path / "out.mp4")
+
+
+def test_fallback_needs_an_indexed_video(tmp_path, monkeypatch):
+    from clipflow import catalog
+
+    class Empty:
+        def __init__(self, path): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def get_source_analysis(self, source_id, version): return None
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Empty)
+    (tmp_path / "v.mp4").write_bytes(b"video")
+    with pytest.raises(ValueError, match="Index v.mp4 first"):
+        steps.fallback_chapter(tmp_path / "v.mp4", tmp_path / "a.mp3", tmp_path / "sel.json",
+                               tmp_path / "f.edit_plan.json", music_start=0, duration=5)
+
+
+def test_mcp_list_inputs_are_checked_one_by_one(tmp_path, monkeypatch):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "a.edit_plan.json").write_text("{}", encoding="utf-8")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        ran = {}
+        monkeypatch.setattr(steps, "run_step", lambda name, inputs, output: ran.update(inputs) or {})
+        with pytest.raises(ValueError, match="no such file in the workspace: b.edit_plan.json"):
+            jobs.run_step("join", dict(plans="a.edit_plan.json;b.edit_plan.json"))
+        (tmp_path / "b.edit_plan.json").write_text("{}", encoding="utf-8")
+        jobs.run_step("join", dict(plans=["a.edit_plan.json", "b.edit_plan.json"]))
+        assert [p.name for p in ran["plans"]] == ["a.edit_plan.json", "b.edit_plan.json"]
+    finally:
+        jobs.close()
+
+
+def test_a_model_step_needs_a_provider(tmp_path):
+    with pytest.raises(ValueError, match="needs a model; run it through the MCP run_step tool"):
+        steps.run_step("check", dict(needs="n.json"), tmp_path / "check.json")
+
+
+def test_a_model_step_gets_the_provider(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr(steps, "check_candidates", lambda needs, output, **kw: seen.update(kw) or {})
+    steps.run_step("check", dict(needs="n.json"), tmp_path / "check.json", provider="agent")
+    assert seen == dict(provider="agent", catalog=steps.DEFAULT_CATALOG)
+
+
+def test_pick_needs_the_whole_song_window(tmp_path):
+    with pytest.raises(ValueError, match="needs audio, music_start and duration"):
+        steps.pick_shots("c.json", tmp_path / "a.json", provider=object(), music_start=3)
+
+
+def test_mcp_model_step_runs_as_a_job_and_publishes_its_outputs(tmp_path):
+    import time
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    class Operations:
+        def step(self, job):
+            self.job = job
+            return dict(step=job.step_name, needs=str(job.step_output))
+
+    (tmp_path / "v.mp4").write_bytes(b"video")
+    operations = Operations()
+    jobs = EditJobs(Workspace(tmp_path), operations=operations)
+    try:
+        started = jobs.run_step("chapter_needs", dict(video="v.mp4", brief="Rival falls", duration="20"),
+                                model="connected-agent-abc")
+        deadline = time.monotonic() + 5
+        while jobs.status(started["job_id"])["state"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        status = jobs.status(started["job_id"])
+        assert status["state"] == "completed"
+        assert status["outputs"]["needs"].endswith("chapter_needs.json")
+        assert operations.job.model.model == "connected-agent-abc"
+        assert operations.job.step_inputs["video"] == (tmp_path / "v.mp4").resolve()
+        with pytest.raises(ValueError, match="brief must be text"):
+            jobs.run_step("chapter_needs", dict(video="v.mp4", brief=" ", duration=20))
+    finally:
+        jobs.close()
+
+
+def free_snapshot(lengths):
+    shots = [dict(shot_id=f"{i:02d}" * 32, candidate=dict(source_start=10.0 * i, source_end=10.0 * i + length))
+             for i, length in enumerate(lengths)]
+    return dict(source_id="src", analysis_id="an", shots=shots)
+
+
+def test_free_shots_resolve_by_prefix_in_the_given_order():
+    snapshot = free_snapshot([1, 1, 1])
+    picked = steps.resolve_shot_ids(snapshot, ["02020202", "00" * 32])
+    assert [s["shot_id"][:2] for s in picked] == ["02", "00"]
+
+
+@pytest.mark.parametrize("shots, message", [
+    (["0000"], "too short"),
+    (["09090909"], "not in this video"),
+    (["00000000", "00000000"], "used twice"),
+])
+def test_bad_free_shots_are_refused(shots, message):
+    with pytest.raises(ValueError, match=message):
+        steps.resolve_shot_ids(free_snapshot([1, 1]), shots)
+
+
+def test_free_assembly_keeps_order_and_passes_the_timing_check():
+    from clipflow.application.editing.validation import timed_assembly_options
+
+    snapshot = free_snapshot([1.5] * 10)
+    shots = snapshot["shots"][::-1]
+    assembly = steps.free_assembly(snapshot, shots, ["Rival kicks"] * 10, 8.0, 0.5)
+    assert [s["shot_id"] for s in assembly["shots"]] == [s["shot_id"] for s in shots]
+    assert [len(c["needs"]) for c in assembly["chapters"]] == [5, 5]
+    options = timed_assembly_options(assembly, {s["shot_id"] for s in shots}, 8.0)
+    assert options["chapter_durations"] == [4.0, 4.0]
+
+
+@pytest.mark.parametrize("lengths, duration, message", [
+    ([0.4, 2], 2, "shorter than 0.5"),
+    ([1, 1], 5, "cover 1.9 of 5 s"),
+    ([1] * 5, 2, "5 shots need at least 2.5 s"),
+])
+def test_free_assembly_explains_shots_that_cannot_fill_the_window(lengths, duration, message):
+    snapshot = free_snapshot(lengths)
+    with pytest.raises(ValueError, match=message):
+        steps.free_assembly(snapshot, snapshot["shots"], ["x"] * len(lengths), duration, 0.5)

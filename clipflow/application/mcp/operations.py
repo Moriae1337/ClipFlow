@@ -74,7 +74,8 @@ class EditOperations:
         progress(95, "Catalog plan ready; awaiting final publication")
         return EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
 
-    def song(self, job, progress, chapter_ready=lambda chapter: None):
+    def song(self, job, progress, chapter_ready=lambda chapter: None,
+             next_revision=lambda blocked, close: None, revision_finished=lambda outcome: None):
         """Edit the whole song in chapters with connected-agent answers, recording every exchange."""
         from clipflow.application.editing.song import make_song_edit
 
@@ -86,13 +87,15 @@ class EditOperations:
                     job.directory,
                     catalog_path=job.workspace.contained(job.catalog_path),
                     brief=job.brief,
-                    provider=ModelRecording(job.model, job.directory / "model_requests"),
+                    provider=ModelRecording(self._song_model(job), job.directory / "model_requests"),
                     block_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/block_map.json")),
                     max_model_dispatches=job.max_model_requests,
                     scene_workers=job.scene_workers,
                     description_workers=job.description_workers,
                     progress=progress,
                     chapter_ready=chapter_ready,
+                    next_revision=next_revision,
+                    revision_finished=revision_finished,
                 )
                 trace.status = "ok"
             except BaseException:
@@ -108,6 +111,22 @@ class EditOperations:
         if result["unmet_brief_parts"]:
             outputs["unmet_brief_parts"] = result["unmet_brief_parts"]
         return plan, outputs
+
+    def _song_model(self, job):
+        """Return the agent, or the agent with image-only requests routed to the chosen API."""
+        if not getattr(job, "vision_provider", None):
+            return job.model
+        from clipflow.application.mcp.routing import RoutedModel
+        from clipflow.bootstrap import create_vision_provider
+
+        return RoutedModel(job.model, create_vision_provider(job.vision_provider, job.workspace.root))
+
+    def step(self, job) -> dict:
+        """Run one model step of the pipeline with connected-agent answers, recording every exchange."""
+        from clipflow.application import steps
+
+        provider = ModelRecording(job.model, job.directory / "model_requests")
+        return steps.run_step(job.step_name, job.step_inputs, job.step_output, provider=provider)
 
     def block_map(self, job) -> Path:
         """Summarize source blocks with connected-agent answers, recording every exchange."""

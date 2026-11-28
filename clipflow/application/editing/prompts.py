@@ -11,6 +11,9 @@ must exceed target_duration with some margin, since trimming shortens shots.
 Each need has a purpose, a short English visual_query of at most 16 simple words,
 and supporting_shot_ids from this catalog. Needs across the full outline should
 admit distinct shots. Avoid reusing one event merely to fill the requested duration.
+Decide from the theme how far apart in source time consecutive shots should be: a dynamic
+edit usually jumps between moments, a continuous scene may stay. Avoid near-identical
+consecutive shots (the same view from adjacent source time) unless the theme needs that hold.
 Provide positive duration_budget_seconds per chapter as relative editorial budgets;
 local code normalizes their total to target_duration. These are intentions, not
 final trims or proven safe capacities. Do not stretch, repeat or freeze footage.

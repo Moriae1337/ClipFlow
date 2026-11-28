@@ -34,6 +34,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "review-source": ("sources", "handle_source_descriptions"),
         "search-source": ("search", "handle_source_search"),
         "cache": ("cache", "handle_cache"),
+        "step": ("steps", "handle_step"),
     }
     target = handlers.get(args.command)
     if target is None:

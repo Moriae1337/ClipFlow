@@ -204,3 +204,37 @@ def test_invalid_settings_create_no_job_or_run_directory(tmp_path, duration):
         jobs.close()
 
 
+
+
+def silent_wav(path, seconds):
+    import wave
+
+    with wave.open(str(path), "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(8000)
+        audio.writeframes(b"\0\0" * int(8000 * seconds))
+
+
+def test_music_shorter_than_the_edit_fails_before_the_job_starts(tmp_path):
+    jobs = manager(tmp_path)
+    silent_wav(tmp_path / "music.wav", 10)
+    try:
+        with pytest.raises(ValueError, match="Music is 10.0 s, shorter than the requested 20 s"):
+            jobs.start_edit(["source.mp4"], "music.wav", duration=20)
+        assert not (tmp_path / "output" / "mcp").exists() or not any((tmp_path / "output" / "mcp").iterdir())
+    finally:
+        jobs.close()
+
+
+@pytest.mark.parametrize(("dialogue", "duration", "expected"), [(False, 40, 16), (True, 15, 24), (True, 60, 40)])
+def test_default_request_budget_grows_with_dialogue_length(tmp_path, monkeypatch, dialogue, duration, expected):
+    jobs = manager(tmp_path)
+    seen = {}
+    monkeypatch.setattr(jobs, "_launch", lambda job, kind: seen.update(budget=job.max_model_requests))
+    monkeypatch.setattr(jobs, "_snapshot", lambda job: {})
+    try:
+        jobs.start_edit(["source.mp4"], "music.wav", duration=duration, dialogue=dialogue)
+        assert seen["budget"] == expected
+    finally:
+        jobs.close()

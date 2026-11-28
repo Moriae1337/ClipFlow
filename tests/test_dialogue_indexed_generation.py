@@ -45,8 +45,8 @@ def test_indexed_generation_produces_an_edit_and_resumes_without_dispatch(genera
     assert not any(r.response_schema.__name__ == "DialogueQueryPlan" for r in provider.requests)
     sequence = next(r for r in provider.requests if r.response_schema.__name__ == "DialogueSequenceSelection")
     assert sequence.storyboard["voice_budget_seconds"] == 4.5
-    assert sequence.storyboard["version"] == 3
-    assert sequence.storyboard["scene_context"]["scenes"]
+    assert sequence.storyboard["version"] == 2
+    assert "scene_context" not in sequence.storyboard
     calls = len(provider.requests)
     again = run(**options, provider=provider, max_model_dispatches=0)
     assert again["status"] == "planned" and again["new_model_dispatches"] == 0
@@ -281,3 +281,12 @@ def test_candidate_cap_does_not_mask_invalid_total_story_budget(generation):
             retrieval=retrieval,
         )
     assert not provider.requests
+
+
+def test_without_a_budget_the_voice_may_fill_the_edit(generation):
+    run, args, _ = generation
+    result = run(**dict(args, dialogue_retrieval=True), provider=IndexedProvider(), max_model_dispatches=12)
+    assert result["status"] == "planned", result
+    report = json.loads(Path(result["dialogue_report"]).read_text())
+    assert report["voice_budget_seconds"] == args["duration"]
+    assert report["retrieval"]["voice_budget_source"] == "default_edit_length"

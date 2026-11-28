@@ -312,4 +312,11 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--api-key")
     audit.add_argument("--request-timeout",type=float)
 
+    step = subparsers.add_parser("step", help="Run one pipeline step on files, or list the steps.")
+    step.add_argument("step", nargs="?", help="Step name from --list.")
+    step.add_argument("--list", action="store_true", help="Print every step with its inputs and output.")
+    step.add_argument("--in", dest="inputs", action="append", default=[], metavar="KEY=VALUE",
+                      help="One step input; repeat for each.")
+    step.add_argument("--out", type=Path, help="New output file.")
+
     return parser

@@ -47,7 +47,7 @@ def joint(options=None, anchors=None, spans=None, region=(10, 18), **kwargs):
 def test_whole_speech_crosses_three_cuts_on_original_music_clock():
     result = joint(region=(11, 18))
     cue = result["voices"][0]
-    assert cue["timeline_start"] >= 11
+    assert cue["timeline_start"] == result["placements"][0]["timeline_start"]
     assert cue["timeline_end"] - cue["timeline_start"] == 6
     assert (
         result["placements"][0]["timeline_start"]
@@ -58,14 +58,11 @@ def test_whole_speech_crosses_three_cuts_on_original_music_clock():
     assert result["boundaries"][0] == 10 and result["boundaries"][-1] == 18
 
 
-def test_voice_obligation_changes_visual_timing_instead_of_only_adding_overlay():
-    from clipflow.planning.sequence_timing import time_ordered_sequence
-
+def test_voice_starts_where_its_anchored_part_lands():
     safe = [[(i * 5, i * 5 + 5)] for i in range(3)]
-    plain = time_ordered_sequence(music(), safe, duration=8, fixed_start=10)
-    result = joint(spans=safe, region=(14, 18), options=[voice(end=4)])
-    assert plain["boundaries"][1] <= 14
-    assert result["boundaries"][1] > result["voices"][0]["timeline_start"] >= 14
+    result = joint(spans=safe, anchors=[1], options=[voice(end=4)])
+    part = result["placements"][1]
+    assert part["timeline_start"] == result["voices"][0]["timeline_start"] < part["timeline_end"]
 
 
 def test_separate_cues_keep_order_ending_and_minimum_pause():
@@ -105,15 +102,40 @@ def test_late_visual_anchor_can_override_early_voice_preference():
     assert last["timeline_end"] <= 18
 
 
-def test_feasible_preferred_region_has_priority_over_earliest_start():
+def test_anchored_part_has_priority_over_preferred_region():
     result = joint(
         options=[voice(end=2)],
         spans=[[(i * 5, i * 5 + 5)] for i in range(3)],
         region=(14, 15),
     )
     cue = result["voices"][0]
-    assert cue["timeline_start"] == 14
-    assert cue["timeline_end"] == 15
+    assert cue["timeline_start"] == result["placements"][0]["timeline_start"] == 10
+    assert cue["timeline_end"] == 11
+
+
+def test_late_anchors_are_found_without_exhausting_the_search():
+    # Live 1310a169: five lines anchored near the end; packing them early spent 512 failing leaves.
+    late = MusicAnalysis(
+        file_path="music.wav",
+        duration=80,
+        bpm=120,
+        best_start=10,
+        best_end=70,
+        beats=[BeatPoint(time=10 + i * 0.5) for i in range(121)],
+    )
+    from clipflow.dialogue.story.joint_timing import time_dialogue_sequence
+
+    result = time_dialogue_sequence(
+        late,
+        [[(i * 10, i * 10 + 3.5)] for i in range(24)],
+        [voice("a", 1, 8), voice("b", 20, 22), voice("c", 30, 31.5), voice("d", 40, 43), voice("e", 50, 55)],
+        [2, 15, 17, 19, 20],
+        region=(10, 40),
+        max_nodes=20,
+    )
+    for part, cue in zip([2, 15, 17, 19, 20], result["voices"]):
+        placed = result["placements"][part]
+        assert placed["timeline_start"] <= cue["timeline_start"] < placed["timeline_end"]
 
 
 @pytest.mark.parametrize("case", ["source_overlap", "late_anchor", "unknown_anchor", "capacity", "too_long"])
@@ -203,8 +225,9 @@ def prepared(library, tmp_path, monkeypatch):
 class JointProvider:
     name, model = "fixture", "joint-voice"
 
-    def __init__(self, reject_trims=False, drop_ending_on_replan=False):
+    def __init__(self, reject_trims=False, drop_ending_on_replan=False, uncertain_trim=None):
         self.requests, self.reject_trims, self.drop = [], reject_trims, drop_ending_on_replan
+        self.uncertain_trim = uncertain_trim
 
     def generate(self, request, repair_hint=None):
         import json
@@ -234,7 +257,11 @@ class JointProvider:
                     ),
                     anchors=[]
                     if self.drop and data.get("feedback")
-                    else [dict(cue_id=v["cue_id"], part_index=0) for v in data["voice_script"]],
+                    # Opting into the synced opening, as the outline now decides per line.
+                    else [
+                        dict(cue_id=v["cue_id"], part_index=0, sync_until_text=v["text"])
+                        for v in data["voice_script"]
+                    ],
                 )
             )
         if kind == "SearchVerification":
@@ -265,10 +292,11 @@ class JointProvider:
                     decisions=[
                         dict(
                             part_index=i,
-                            verdict="uncertain" if self.reject_trims else "supported",
-                            reason="Actual trim shows the needed context"
-                            if not self.reject_trims
-                            else "Required context is not established",
+                            verdict="rejected" if self.reject_trims
+                            else "uncertain" if i == self.uncertain_trim else "supported",
+                            reason="Required context is not established"
+                            if self.reject_trims or i == self.uncertain_trim
+                            else "Actual trim shows the needed context",
                         )
                         for i in range(len(data["parts"]))
                     ]
@@ -300,17 +328,87 @@ def test_full_catalog_preview_retains_script_and_resumes_without_calls(prepared)
     assert again["new_model_dispatches"] == 0 and len(provider.requests) == calls
 
 
-def test_missing_actual_visual_context_never_publishes_partial_success(prepared):
+def test_rejected_trims_hand_over_a_draft_over_the_lines_own_scene(prepared):
+    import json
+
     from tests.test_semantic_catalog_search import Encoder
 
     module, options = prepared
     result = module.build_dialogue_timing_review(
         **options, provider=JointProvider(reject_trims=True), max_model_requests=8, encoder=Encoder()
     )
-    assert result["status"] == "needs_more_evidence"
-    assert not list(options["directory"].glob("preview-*.edit_plan.json"))
+    assert result["status"] == "review_ready"
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert report["draft"]["reason"].startswith("Draft:")
+    assert "actual_trim" in report["draft"]["failed_stages"]
+    assert len(report["review_parts"]) == len(report["shots"]) >= 1
+    assert report["voices"][0]["text"] == "I thought... I could not fight again."
 
 
+
+
+def test_draft_mutes_other_lines_shots_and_keeps_talking_ones_when_nothing_quiet_fits(prepared, monkeypatch):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    asked = []
+
+    def nothing_quiet(spans, speech, min_hold):
+        asked.append(spans)
+        return []
+
+    monkeypatch.setattr(module, "quiet_spans", nothing_quiet)
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(reject_trims=True), max_model_requests=8, encoder=Encoder()
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert asked and report["draft"]["reason"].startswith("Draft:")
+
+
+def test_an_uncertain_trim_keeps_the_edit_and_is_marked_for_review(prepared):
+    import json
+    from pathlib import Path
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(uncertain_trim=1), max_model_requests=8, encoder=Encoder()
+    )
+    assert result["status"] == "review_ready"
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert report["review_parts"] == [dict(part_index=1, reason="Required context is not established")]
+
+
+class ExtraChapterOnce(JointProvider):
+    """First returns one chapter too many, as live job ddfd5077 did; fixes it when told why."""
+
+    def generate(self, request, repair_hint=None):
+        import json
+
+        answer = super().generate(request, repair_hint)
+        if request.response_schema.__name__ != "DialogueVisualOutline":
+            return answer
+        self.outline_hints = getattr(self, "outline_hints", []) + [repair_hint]
+        data = json.loads(answer)
+        if repair_hint is None:
+            data["outline"]["chapters"] *= 2
+        return json.dumps(data)
+
+
+def test_a_wrong_chapter_count_is_asked_once_more(prepared):
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    provider = ExtraChapterOnce()
+    result = module.build_dialogue_timing_review(
+        **options, provider=provider, max_model_requests=8, encoder=Encoder()
+    )
+    assert result["status"] == "review_ready"
+    assert provider.outline_hints[0] is None
+    assert "Return exactly 1 chapters" in provider.outline_hints[1]
 
 
 def test_replan_cannot_remove_required_voice_or_ending(prepared):
@@ -362,10 +460,15 @@ def test_voice_outline_request_advertises_visual_search_limits(prepared):
                 assert "each at most 64 characters" in request.system_prompt
                 assert "at most 512 characters in the full query" in request.system_prompt
                 assert "preferred_region is a soft audition preference" in request.system_prompt
-                assert "Choose voice anchors across the full supplied music window" in request.system_prompt
-                assert "prefer low source_speech shots" in request.system_prompt
+                assert "hears them as one thought" in request.system_prompt
+                assert "own_scene_of shots usually ground a line" in request.system_prompt
+                assert "The story must not stop before the edit ends" in request.system_prompt
+                assert "Prefer moving shots" in request.system_prompt
+                # Live 96d7af19: the outline sees the same beat grid as a song chapter.
+                assert request.storyboard["music"]["needs_for_cuts_on_beats"]
                 scenes = request.storyboard["scenes"]
                 assert scenes and all(0 <= s["source_speech"] <= 1 for s in scenes)
+                assert all(isinstance(s["own_scene_of"], list) for s in scenes)
             return super().generate(request, repair_hint)
 
     provider = InspectingProvider()
@@ -451,6 +554,59 @@ def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, 
     assert feedback["guidance"]["need_count"] == 3
 
 
+
+def test_needs_without_a_confirmed_shot_are_named_for_a_third_outline(prepared, monkeypatch):
+    """Live e220c59d: capacity used the first outline, two empty needs the second; a third may fix them."""
+    import json
+    from pathlib import Path
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real = module._capacity_preflight
+    calls = []
+
+    def first_infeasible(retrieved, database, output, **kw):
+        real(retrieved, database, output, **kw)
+        calls.append(output)
+        if len(calls) == 1:
+            data = json.loads(Path(output).read_text(encoding="utf-8"))
+            data.update(status="insufficient_capacity", proposals=[])
+            Path(output).unlink()
+            Path(output).write_text(json.dumps(data), encoding="utf-8")
+
+    monkeypatch.setattr(module, "_capacity_preflight", first_infeasible)
+
+    class RejectFirstChecks(JointProvider):
+        checks = 0
+
+        def generate(self, request, repair_hint=None):
+            kind = request.response_schema.__name__
+            if kind == "DialogueVisualOutline":
+                seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
+                if any(f["stage"] == "retrieval" for f in request.storyboard["feedback"]):
+                    # A rewritten outline asks for the shots differently, so checks are not cached.
+                    return super().generate(request, repair_hint).replace("raises hand", "lifts hand")
+            if kind == "SearchVerification":
+                self.checks += 1
+                if self.checks == 1:
+                    pairs = request.storyboard["pairs"]
+                    return json.dumps(
+                        dict(decisions=[dict(p, verdict="rejected", reason="Wrong subject") for p in pairs])
+                    )
+            return super().generate(request, repair_hint)
+
+    seen: list = []
+    result = module.build_dialogue_timing_review(
+        **options, provider=RejectFirstChecks(), max_model_requests=12, encoder=Encoder()
+    )
+
+    assert result["status"] == "review_ready"
+    assert len(seen) == 3
+    retrieval = seen[2][-1]
+    assert retrieval["stage"] == "retrieval"
+    assert "have no confirmed shot" in retrieval["guidance"]
+
 SYNC_WORDS = {"long": [(101.0, 101.8, "Run"), (101.8, 102.2, "now."), (102.6, 104.0, "Hide")]}
 
 
@@ -461,12 +617,12 @@ def test_line_opens_on_its_own_shot_at_the_voice_offset_then_cuts_away_on_a_beat
         words_by_cue=SYNC_WORDS,
         source_shots={"before": (95.0, 100.8), "own": (100.8, 103.6)},
     )
-    assert result["voices"][0]["timeline_start"] == 12
+    assert result["voices"][0]["timeline_start"] == 11
     assert [s["kind"] for s in result["slots"]] == ["part", "sync", "part", "part"]
     sync, clip = result["slots"][1], result["placements"][1]
     assert (sync["shot_id"], sync["phrase_rule"]) == ("own", "pause")
     # Cut-in on the beat at the voice start, cut-out on the first beat after "now." outside "Hide".
-    assert (clip["timeline_start"], clip["timeline_end"]) == pytest.approx((12.0, 13.5))
+    assert (clip["timeline_start"], clip["timeline_end"]) == pytest.approx((11.0, 12.5))
     assert (clip["source_start"], clip["source_end"]) == pytest.approx((101.0, 102.5))
     assert result["boundaries"][0] == 10 and result["boundaries"][-1] == 18
 
@@ -479,3 +635,106 @@ def test_own_shot_too_short_for_a_sync_keeps_the_voice_over_plan():
         source_shots={"own": (101.0, 101.3)},
     )
     assert [s["kind"] for s in result["slots"]] == ["part", "part", "part"]
+
+
+def test_dialogue_uses_the_song_shortest_cut(prepared, monkeypatch):
+    from clipflow.planning import CUT_MIN_HOLD_SECONDS
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    seen = {}
+    real = module.assemble_outline
+    monkeypatch.setattr(module, "assemble_outline", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(), max_model_requests=8, encoder=Encoder()
+    )
+    assert result["status"] == "review_ready"
+    assert seen["min_hold"] == CUT_MIN_HOLD_SECONDS == 0.5
+
+
+def test_a_line_without_a_sync_mark_stays_voice_over():
+    """The outline decides per line: no sync_until_text means no synced opening."""
+    result = joint(
+        options=[voice(start=101, end=104)],
+        region=(12, 18),
+        words_by_cue=SYNC_WORDS,
+        source_shots={"before": (95.0, 100.8), "own": (100.8, 103.6)},
+        sync_marks={},
+    )
+    assert [s["kind"] for s in result["slots"]] == ["part", "part", "part"]
+
+
+def test_dialogue_search_ranks_talking_shots_lower_without_dropping_them(prepared, monkeypatch):
+    from clipflow.application.editing import retrieval
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    seen = []
+    original = retrieval.hybrid_search
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("demote"))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "hybrid_search", spy)
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(), max_model_requests=8, encoder=Encoder()
+    )
+    assert result["status"] == "review_ready"
+    assert seen and all(d and all(0 <= v <= 1 for v in d.values()) for d in seen)
+
+
+def test_draft_widens_each_line_scene_until_it_can_fill_the_edit():
+    from clipflow.application.editing.dialogue_timing import draft_shots
+
+    scenes = [dict(shot_id=str(i), source_start=i * 2.0, source_end=i * 2.0 + 2) for i in range(20)]
+    script = [dict(source_start=20.5, source_end=21.0), dict(source_start=4.5, source_end=5.0)]
+    ids, anchors = draft_shots(scenes, script, duration=10)
+    # Line order wins over source order; each scene grows around its own speech.
+    assert ids == ["8", "9", "10", "11", "12", "0", "1", "2", "3", "4"]
+    assert anchors == [2, 7]
+
+
+def test_draft_lines_of_one_scene_share_shots_and_keep_their_order():
+    from clipflow.application.editing.dialogue_timing import draft_shots
+
+    scenes = [dict(shot_id=str(i), source_start=i * 2.0, source_end=i * 2.0 + 2) for i in range(20)]
+    script = [dict(source_start=4.5, source_end=5), dict(source_start=6.5, source_end=7), dict(source_start=1, source_end=2)]
+    ids, anchors = draft_shots(scenes, script, duration=10)
+    assert len(set(ids)) == len(ids) and anchors == sorted(anchors) and anchors[-1] < len(ids)
+
+
+def test_quiet_spans_cut_speech_out_and_drop_pieces_too_short_for_a_cut():
+    from clipflow.application.editing.dialogue_timing import quiet_spans
+
+    assert quiet_spans([(0, 10)], [(2, 3), (3.2, 6), (9.8, 12)], 0.5) == [(0, 2), (6, 9.8)]
+    assert quiet_spans([(0, 1)], [(0.2, 0.9)], 0.5) == []
+    assert quiet_spans([(4, 5)], [(0, 1)], 0.5) == [(4, 5)]
+
+
+def test_a_talking_shot_is_swapped_for_a_quiet_one_without_a_new_outline(prepared, monkeypatch):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    first = {}
+    real_quiet = module.quiet_spans
+
+    def talking(timing, speech):
+        part = next(p for p, s in zip(timing["placements"], timing["slots"]) if s["kind"] == "part")
+        first.setdefault("start", part["source_start"])
+        return [0] if part["source_start"] == first["start"] else []
+
+    def quiet(spans, speech, min_hold):
+        # The first chosen shot is talking throughout; every other shot is quiet.
+        return [] if any(a <= first["start"] < b for a, b in spans) else real_quiet(spans, [], min_hold)
+
+    monkeypatch.setattr(module, "talking_under_voice", talking)
+    monkeypatch.setattr(module, "quiet_spans", quiet)
+    provider = JointProvider()
+    result = module.build_dialogue_timing_review(**options, provider=provider, max_model_requests=8, encoder=Encoder())
+    assert result["status"] == "review_ready"
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert not report.get("draft") and report["revision"] == 0
+    assert report["timing"]["placements"][0]["source_start"] != first["start"]

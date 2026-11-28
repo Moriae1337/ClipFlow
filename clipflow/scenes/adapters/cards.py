@@ -189,8 +189,8 @@ def compose_batch_sheet(
     """Tile one request's scene cards into a single labelled JPEG.
 
     For agents that inspect one image per step: tiles keep ``scene_id`` order and carry large
-    ``SCENE <scene_id>`` headers; shorter tiles in a row are padded with black. Omitted layout
-    follows the first card: wide multi-panel strips use 2 x 576 px, single frames 4 x 288 px.
+    ``SCENE <scene_id>`` headers; shorter tiles in a row are padded with black. Omitted layout:
+    2 x 576 px only when every card is a wide strip, otherwise 4 x 288 px.
 
     :raises ValueError: No cards, an undecodable card or a failed JPEG encode.
     """
@@ -202,7 +202,8 @@ def compose_batch_sheet(
         if image is None:
             raise ValueError(f"Scene card {card.candidate_index} is not a decodable image")
         images.append((card, image))
-    wide = images[0][1].shape[1] >= 2 * images[0][1].shape[0]
+    # One taller card would be stretched to 576 px wide, so only all-strip requests go wide.
+    wide = all(image.shape[1] >= 2 * image.shape[0] for _, image in images)
     columns = columns or (2 if wide else 4)
     column_width = column_width or (576 if wide else 288)
     if column_width < 64 or not 1 <= columns <= 4:

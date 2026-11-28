@@ -17,7 +17,7 @@ from clipflow.dialogue.retrieval.prompts import (
 )
 from clipflow.dialogue.speakers import SPEAKER_CONTEXT_PROMPT, SpeakerAttribution, _context_from_validated
 
-MAX_RETRIEVAL_PAYLOAD_CHARS = 32_000
+MAX_RETRIEVAL_PAYLOAD_CHARS = 64_000
 
 
 def _speaker_rows(
@@ -112,16 +112,18 @@ def prepare_retrieval_request(
     music_context: Optional[dict] = None,
     transcripts: Optional[Mapping[str, tuple[str, SpeechAnalysis]]] = None,
     speaker_attributions: Optional[Mapping[str, SpeakerAttribution]] = None,
+    max_windows: int = 8,
 ) -> Optional[ModelRequest]:
     """Prepare one request, or return None when no evidence window fits.
 
     :param windows: Prepared context windows in relevance order.
+    :param max_windows: Window cap; the character budget still applies.
     :param voice_budget_seconds: Maximum duration of each alternative excerpt.
     :param speaker_attributions: Validated voice evidence by transcript id; requires ``transcripts``.
     """
     validate_retrieval_constraints(brief, target_duration_seconds, voice_budget_seconds)
 
-    evidence = build_evidence_pack(windows)
+    evidence = build_evidence_pack(windows, max_windows=max_windows)
     if not evidence["windows"]:
         return None
 

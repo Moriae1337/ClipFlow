@@ -14,7 +14,13 @@ from clipflow.dialogue.story.validation import validate_dialogue_clarity
 SEQUENCE_PROMPT = """Propose up to three distinct, intelligible original voice sequences for the brief.
 Select supplied cue_ids in playback order; never rewrite speech or invent linking words.
 Each proposal states what a listener should understand and explains each selected cue's meaning
-and connection to selected context. One complete moment is allowed; no fixed act structure or quota.
+and connection to selected context.
+Decide whether one line is enough or the thought needs a short story. When a selected line has
+a natural continuation among the candidates (its consequence, answer or resolve), prefer adding
+it within the budget. Use one line only when it is complete and nothing supplied continues it,
+and say why in explanation. Leave room for action between lines. No fixed act structure or quota.
+Order proposals best first: the first is the one you would use for this brief, the thought
+told completely and clearly within the budget; later proposals are real alternatives.
 Use only the actual selected words to justify links, not your explanations or omitted transcript.
 Known required context segments must be heard in earlier selected cues and cited in context_cue_ids.
 For self-contained words cite the cue itself. Other context cues must precede the current cue.
@@ -77,6 +83,16 @@ def prepare_sequence_request(
     if report.get("retrieval") is not None:
         evidence = report["retrieval"]["evidence"]
         rows = {row["segment_index"]: row for window in evidence["windows"] for row in window["segments"]}
+        starts = sorted({i for window in evidence["windows"] for i in window.get("conversation_starts", [])})
+        if starts:
+            for option in options:
+                first = option["segment_indexes"][0]
+                option["conversation"] = max((s for s in starts if s <= first), default=None)
+            prompt += (
+                "\nEach moment's conversation is the segment index that opens its conversation. "
+                "Lines from one conversation continue one exchange. Join lines from different "
+                "conversations only when the viewer can follow the link without the missing scene.\n"
+            )
         payload.update(
             version=2,
             transcript=[rows[i] for i in sorted(rows)],
@@ -172,6 +188,33 @@ def prepare_sequence_request(
     if len(options) > 96 or len(json.dumps(payload, ensure_ascii=False, allow_nan=False)) > 120000:
         raise ValueError("Story evidence exceeds the review budget; narrow the source explicitly")
     return ModelRequest(prompt, payload, [], DialogueSequenceSelection)
+
+
+def story_repair_hint(rejected: list[dict[str, Any]], moments: list[dict[str, Any]]) -> str:
+    """Explain every rejection and which candidates carry each line's required earlier context."""
+    lines = [f"Proposal {r['proposal_index']} was rejected: {r['reason']}." for r in rejected]
+    for moment in moments:
+        option = moment["option"]
+        first = option["segment_indexes"][0]
+        required = sorted(i for i in moment["context_segment_indexes"] if i < first)
+        if not required:
+            continue
+        covering = [
+            m["option"]["cue_id"]
+            for m in moments
+            if m["option"]["source_id"] == option["source_id"]
+            and set(required) & set(m["option"]["segment_indexes"])
+            and m["option"]["cue_id"] != option["cue_id"]
+        ]
+        needs = ", ".join(map(str, required))
+        if covering:
+            lines.append(
+                f"{option['cue_id']} needs segments {needs} heard earlier: include before it, and cite in "
+                f"context_cue_ids, the candidates covering all of them among {', '.join(covering)}."
+            )
+        else:
+            lines.append(f"{option['cue_id']} needs segments {needs}: no candidate covers them, do not use it.")
+    return " ".join(lines)
 
 
 def split_valid_proposals(

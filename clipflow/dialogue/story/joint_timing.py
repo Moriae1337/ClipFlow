@@ -5,7 +5,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
-from clipflow.dialogue.story.source_sync import first_phrase_end, own_shot, sync_window
+from clipflow.dialogue.story.source_sync import first_phrase_end, own_shot, sync_span, sync_window
 from clipflow.dialogue.story.speech_cuts import speech_cut_preferences
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
 from clipflow.planning import time_ordered_sequence
@@ -79,23 +79,44 @@ def time_dialogue_sequence(
     chapter_indices = timing_options.pop("chapter_indices", None)
     min_hold = timing_options.get("min_hold", 0.8)
     nodes, exhausted = 0, False
+    # Live 1310a169: voices packed at the start while their anchored parts sat at the end, so 512
+    # leaves failed; a voice-free visual timing shows where each anchored part lands.
+    try:
+        visual = time_ordered_sequence(
+            music,
+            safe_spans,
+            duration=music.best_duration,
+            fixed_start=music.best_start,
+            **({"chapter_indices": chapter_indices} if chapter_indices is not None else {}),
+            **timing_options,
+        )
+        guide: Optional[list[float]] = [visual["placements"][p]["timeline_start"] for p in anchors]
+    except ValueError:
+        guide = None
 
     def sync_clips(voices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Return the source-synced opening of every placed cue whose own shot fits one."""
         syncs: dict[str, dict[str, Any]] = {}
         for voice in voices:
             words = (words_by_cue or {}).get(voice["cue_id"], ())
-            shot = own_shot(voice["source_start"], voice["source_end"], list((source_shots or {}).values()))
-            if not words or shot is None:
+            if not words:
+                continue
+            if sync_marks is not None and voice["cue_id"] not in sync_marks:
+                continue  # The outline chose voice-over over other shots for this line.
+            end, rule = first_phrase_end(words, (sync_marks or {}).get(voice["cue_id"]))
+            shots = list((source_shots or {}).values())
+            shot = sync_span(voice["source_start"], end, shots) or own_shot(
+                voice["source_start"], voice["source_end"], shots
+            )
+            if shot is None:
                 continue
             shift = voice["timeline_start"] - voice["source_start"]
-            end, rule = first_phrase_end(words, (sync_marks or {}).get(voice["cue_id"]))
             window = sync_window(shift, voice["timeline_start"], shot, end, events, words)
             if window is None or window[1] - window[0] < min_hold or window[1] > limit:
                 continue
             syncs[voice["cue_id"]] = dict(
                 cue_id=voice["cue_id"],
-                shot_id=next(k for k, v in (source_shots or {}).items() if tuple(v) == tuple(shot)),
+                shot_id=next(k for k, v in (source_shots or {}).items() if v[0] == shot[0]),
                 source_start=window[0] - shift,
                 source_end=window[1] - shift,
                 timeline_start=window[0],
@@ -176,8 +197,12 @@ def time_dialogue_sequence(
         latest = limit - remaining[index]
         option = options[index]
         candidates = {earliest, latest, region[0], region[1] - remaining[index], *events}
+        if guide is not None:
+            candidates.add(guide[index])
 
         def preference(start: float) -> tuple[float, float]:
+            if guide is not None:
+                return abs(start - guide[index]), start  # Nearest to its anchored part first.
             end = start + option["duration"]
             outside = max(0.0, region[0] - start) + max(0.0, end - region[1])
             return outside, start

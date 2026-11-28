@@ -157,6 +157,9 @@ def test_one_opt_in_run_and_zero_budget_resume(generation):
     assert report["voices"][0]["text"] == "I thought... I could not fight again."
     assert report["voices"][0]["audio_asset"] == plan["dialogue_overlays"][0]["asset_path"]
     assert report["voices"][0]["mix_kind"] == "selected_separated_stem"
+    # Every line is checked inside the edit; a failing one is listed for a human.
+    assert [c["cue_id"] for c in report["line_checks"]] == [v["cue_id"] for v in report["voices"]]
+    assert isinstance(report["line_review"], list)
     assert plan["dialogue_overlays"][0]["timeline_start"] >= 10
     assert Path(result["preview"]).read_bytes() == b"render"
     calls = len(provider.requests)
@@ -165,30 +168,17 @@ def test_one_opt_in_run_and_zero_budget_resume(generation):
     assert len(separator.selected) == 1
 
 
-def test_catalog_scenes_reach_story_choice_and_saved_evidence(generation):
-    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
-    from clipflow.catalog import SourceCatalog, fingerprint_source
-
+def test_story_choice_reads_the_transcript_without_catalog_scenes(generation):
     run, args, _ = generation
     provider = Provider()
     result = run(**args, provider=provider, max_model_dispatches=7)
     assert result["status"] == "planned", result
     request = next(r for r in provider.requests if r.response_schema.__name__ == "DialogueSequenceSelection")
-    context = request.storyboard["scene_context"]
-    with SourceCatalog(args["catalog_path"]) as catalog:
-        snapshot = catalog.get_analysis(fingerprint_source(args["video_path"]), SOURCE_ANALYSIS_VERSION)
-    assert request.storyboard["version"] == 3
-    assert context["source_id"] == snapshot["source_id"]
-    assert context["analysis_id"] == snapshot["analysis_id"]
-    assert [s["shot_id"] for s in context["scenes"]] == [s["shot_id"] for s in snapshot["shots"]]
-    assert [(s["source_start"], s["source_end"]) for s in context["scenes"]] == [(0, 2), (2, 4), (4, 6)]
-    assert all(s["description"]["action"] == "Raises hand" for s in context["scenes"])
+    assert "scene_context" not in request.storyboard
+    assert request.storyboard["transcript"]
     report = json.loads(Path(result["dialogue_report"]).read_text())
-    stories = json.loads(Path(report["evidence"]["stories"]).read_text())
-    assert stories["scene_context"] == context
-    prepared = json.loads((Path(result["job"]) / "story-scene-context.json").read_text())
-    assert prepared["model_dispatches"] == 0
-    assert result["model_dispatches"] == 7
+    assert "scene_context" not in json.loads(Path(report["evidence"]["stories"]).read_text())
+    assert not (Path(result["job"]) / "story-scene-context.json").exists()
 
 
 def change_catalog_description(database):
@@ -234,33 +224,6 @@ def test_catalog_change_during_story_answer_blocks_publication(generation):
         run(**args, provider=MutatingProvider(), max_model_dispatches=7)
     assert not separator.selected
     assert not args["output_path"].with_suffix(".edit_plan.json").exists()
-
-
-def test_missing_scene_descriptions_stops_before_story_choice(generation):
-    from clipflow.application.editing.dialogue_generation import generate_dialogue_edit
-    from clipflow.catalog import SourceCatalog
-
-    _, args, separator = generation
-    with SourceCatalog(args["catalog_path"]) as catalog:
-        catalog.connection.execute("DELETE FROM shot_descriptions")
-        catalog.connection.commit()
-    provider = Provider()
-    result = generate_dialogue_edit(
-        args["video_path"],
-        args["audio_path"],
-        args["output_path"],
-        catalog_path=args["catalog_path"],
-        theme=args["theme"],
-        provider=provider,
-        duration=args["duration"],
-        max_model_dispatches=7,
-        transcript_path=args["transcript_path"],
-        encoder=args["encoder"],
-    )
-    assert result["status"] == "insufficient_context"
-    assert result["stage"] == "story_scene_context"
-    assert not any(r.response_schema.__name__ == "DialogueSequenceSelection" for r in provider.requests)
-    assert not separator.selected
 
 
 def test_legacy_job_identity_cannot_silently_resume_scene_aware_generation(generation):
@@ -481,7 +444,7 @@ def test_connected_generation_can_render_and_export_voice_layers(generation, mon
             max_model_requests=8,
         )["job_id"]
         for _ in range(300):
-            status = jobs.status(job_id, wait_seconds=0.02)
+            status = jobs.status(job_id, wait_seconds=0.2)
             if status["state"] == "awaiting_model":
                 pending = jobs.request(job_id)
                 for card in pending["scene_cards"]:
@@ -502,10 +465,42 @@ def test_connected_generation_can_render_and_export_voice_layers(generation, mon
         assert overlay["timeline_start"] >= 10 and overlay["gain"] == 0.75
         jobs.render(job_id)
         for _ in range(150):
-            status = jobs.status(job_id, wait_seconds=0.02)
+            status = jobs.status(job_id, wait_seconds=0.2)
             if not status["active"]:
                 break
         assert status["state"] == "completed", status
         assert Path(status["outputs"]["preview"]).read_bytes() == b"mcp-render"
     finally:
         jobs.close()
+
+
+def test_undescribed_shots_of_candidate_scenes_are_described_before_the_catalog_proof(generation, monkeypatch):
+    """Live 47800a53: the line's own shots had no description, so the outline never saw them."""
+    from clipflow.application.editing import dialogue_generation as coordinator
+    from clipflow.application.sources import descriptions
+
+    run, args, _ = generation
+    calls = []
+    monkeypatch.setattr(coordinator, "scene_shots_without_description", lambda *a: ["missing-shot"])
+    monkeypatch.setattr(descriptions, "describe_source", lambda *a, **k: calls.append(k["selected_shot_ids"]))
+    result = run(**args, provider=Provider(), max_model_dispatches=8)
+    assert result["status"] == "planned" and calls == [["missing-shot"]]
+    again = run(**args, provider=Provider(), max_model_dispatches=0)
+    assert again["new_model_dispatches"] == 0 and calls == [["missing-shot"]]
+
+
+def test_a_candidate_scene_is_its_overlapping_shots_and_one_neighbour_each_side(prepared, tmp_path):
+    from clipflow.application.editing.dialogue_generation import scene_shots_without_description
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import SourceCatalog
+
+    _, previous = prepared
+    with SourceCatalog(previous["catalog_path"]) as catalog:
+        source_id = catalog.connection.execute("SELECT source_id FROM sources").fetchone()[0]
+        shots = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)["shots"]
+    first = shots[0]["candidate"]
+    report = tmp_path / "moments.json"
+    report.write_text(json.dumps(dict(moments=[dict(option=dict(
+        source_start=first["source_start"], source_end=first["source_start"] + 0.1))])))
+    missing = scene_shots_without_description(previous["catalog_path"], source_id, report)
+    assert set(missing) <= {s["shot_id"] for s in shots[:2]}

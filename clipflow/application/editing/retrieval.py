@@ -64,11 +64,13 @@ def prepare_retrieval_batch(
     shot_ids=None,
     known=frozenset(),
     hits_per_need=6,
+    demote=None,
 ):
     """Prepare ``hits_per_need`` hits per need and at most twenty validated source evidence assets.
 
     :param shot_ids: Optional shot scope applied inside search, before ranking.
     :param known: ``(visual_query, shot_id)`` pairs already decided; they take no image slot.
+    :param demote: Optional shot_id -> 0..1 share passed to search; see ``hybrid_search``.
     """
     groups = [
         dict(
@@ -82,6 +84,7 @@ def prepare_retrieval_batch(
                 min_similarity=0.30,
                 min_duration=minimum_shot_duration,
                 shot_ids=shot_ids,
+                demote=demote,
             ),
         )
         for p in needs.parts
@@ -264,6 +267,7 @@ def retrieve_outline(
     max_model_dispatches=0,
     known_decisions=None,
     hits_per_need=6,
+    demote=None,
 ):
     """Retrieve candidates, optionally checking images within a cache-miss budget.
 
@@ -271,6 +275,7 @@ def retrieve_outline(
     :param hits_per_need: Search hits kept per need; image checks still see at most twenty per batch.
     :param known_decisions: Earlier verdicts by ``(visual_query, shot_id)`` for the same catalog
         analysis; those pairs are reused instead of checked again.
+    :param demote: Optional shot_id -> 0..1 share that lowers search rank a little.
     :returns: Retrieval status, not a selected or timed montage.
     """
     if (
@@ -339,7 +344,7 @@ def retrieve_outline(
             ])
             groups, pool, _ = prepare_retrieval_batch(
                 catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known),
-                hits_per_need=hits_per_need,
+                hits_per_need=hits_per_need, demote=demote,
             )
             pool_all.update(pool)
             decisions = {}

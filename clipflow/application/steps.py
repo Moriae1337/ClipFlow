@@ -1,0 +1,661 @@
+"""Public pipeline steps: each reads files and writes one file, so any part can run alone."""
+
+import json
+import math
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Union
+
+from clipflow.catalog import fingerprint_source
+from clipflow.contracts.music import MusicAnalysis
+from clipflow.infrastructure.json_io import write_json_atomic
+
+MUSIC_FORMAT = 1
+DEFAULT_CATALOG = ".clipflow-library/catalog.sqlite3"
+CATALOG_HELP = "catalog.sqlite3 of the source (default " + DEFAULT_CATALOG + ")"
+PathLike = Union[Path, str]
+
+
+def analyze_music_file(audio: PathLike, output: PathLike) -> Path:
+    """Write ``music.json``: tempo, beats and onsets of the whole song on the song clock.
+
+    :raises FileExistsError: ``output`` already exists.
+    """
+    from clipflow.application.editing.timing import analyze_music_with_activity
+
+    music = analyze_music_with_activity(str(audio), target_window=15).music
+    output = Path(output)
+    write_json_atomic(
+        output,
+        dict(format=MUSIC_FORMAT, kind="music", audio_sha256=fingerprint_source(audio),
+             music=music.model_dump(mode="json")),
+        overwrite=False,
+    )
+    return output
+
+
+def load_music(path: PathLike, audio: PathLike) -> MusicAnalysis:
+    """Read ``music.json`` made for ``audio``.
+
+    :raises ValueError: Another kind of file, or the analysis of a different song.
+    """
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("kind") != "music" or data.get("format") != MUSIC_FORMAT:
+        raise ValueError(f"{Path(path).name} is not a music.json file")
+    if data.get("audio_sha256") != fingerprint_source(audio):
+        raise ValueError(f"{Path(path).name} analyses a different song than {Path(audio).name}")
+    return MusicAnalysis.model_validate(data["music"])
+
+
+def time_to_music(
+    assembly: PathLike,
+    audio: PathLike,
+    output: PathLike,
+    *,
+    music_start: float,
+    duration: float,
+    catalog: PathLike,
+    music: Optional[PathLike] = None,
+) -> Dict[str, Any]:
+    """Lay picked shots on a song window without any model request.
+
+    :param assembly: A chapter's ``assembly.json`` or ``draft-assembly.json``.
+    :param output: New ``.mp4`` path; the plan and timing are written next to it.
+    :param music_start: Song second where the window starts; ``duration`` is in seconds too.
+    :param music: ``music.json`` for ``audio``; without it the song is analysed again.
+    :returns: Timing result with ``plan`` and ``timing`` paths.
+    :raises ValueError: The window leaves the song, the music file does not match, or the shots
+        cannot be timed on this music.
+    """
+    from clipflow.application.editing.timing import pin_music_window, time_sequence
+
+    analysis = load_music(music, audio) if music is not None else None
+    window = pin_music_window(audio, music_start, duration, analysis)
+    return time_sequence(assembly, audio, output, catalog_path=catalog, duration=duration, music_window=window)
+
+
+MAX_FREE_SHOTS = 64
+
+
+def resolve_shot_ids(snapshot: dict, shots: List[str]) -> List[dict]:
+    """Return the snapshot shots named by full ids or unique prefixes of 8+ characters, in order.
+
+    :raises ValueError: An unknown, ambiguous, too short or repeated id, or more than 64 shots.
+    """
+    if len(shots) > MAX_FREE_SHOTS:
+        raise ValueError(f"At most {MAX_FREE_SHOTS} shots; got {len(shots)}")
+    picked = []
+    for wanted in shots:
+        wanted = str(wanted).strip()
+        if len(wanted) < 8:
+            raise ValueError(f"Shot id {wanted!r} is too short; give at least 8 characters")
+        found = [s for s in snapshot["shots"] if s["shot_id"].startswith(wanted)]
+        if len(found) != 1:
+            raise ValueError(f"Shot {wanted} is {'ambiguous' if found else 'not in this video'}")
+        if found[0] in picked:
+            raise ValueError(f"Shot {wanted} is used twice")
+        picked.append(found[0])
+    return picked
+
+
+def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duration: float, min_hold: float) -> dict:
+    """Build a timing-ready assembly that keeps the given shots in order, one need per shot.
+
+    :param queries: One searchable text per shot, e.g. its description.
+    :raises ValueError: The shots are too short for ``min_hold`` or cannot fill ``duration`` seconds.
+    """
+    from clipflow.application.editing.validation import validate_sequence_outline
+
+    # Timing re-checks with safe spans; this rough check gives a clear message first.
+    lengths = [s["candidate"]["source_end"] - s["candidate"]["source_start"] - 1 / 30 for s in shots]
+    short = [s["shot_id"][:8] for s, length in zip(shots, lengths) if length < min_hold]
+    if short:
+        raise ValueError(f"Shots shorter than {min_hold} s: {', '.join(short)}")
+    if sum(lengths) < duration:
+        raise ValueError(f"Shots cover {sum(lengths):.1f} of {duration:g} s; add shots or shorten")
+    if len(shots) * min_hold > duration:
+        raise ValueError(f"{len(shots)} shots need at least {len(shots) * min_hold:g} s; remove shots")
+    # Timing reads chapters of at most 8 needs; spread the shots evenly over them.
+    count = math.ceil(len(shots) / 8)
+    sizes = [len(shots) // count + (i < len(shots) % count) for i in range(count)]
+    budgets = [duration * size / len(shots) for size in sizes]
+    budgets[-1] = duration - math.fsum(budgets[:-1])
+    chapters, start = [], 0
+    for i, size in enumerate(sizes):
+        needs = [dict(purpose=f"Shot {j + 1} chosen by the agent", visual_query=queries[j],
+                      supporting_shot_ids=[shots[j]["shot_id"]]) for j in range(start, start + size)]
+        chapters.append(dict(purpose=f"Part {i + 1} of a free edit", duration_budget_seconds=budgets[i], needs=needs))
+        start += size
+    summary = "Free edit: shots in the order the agent chose."
+    _, parts = validate_sequence_outline(json.dumps(dict(status="ready", summary=summary, chapters=chapters)),
+                                         {s["shot_id"] for s in shots}, duration, len(chapters))
+    for part, shot in zip(parts, shots):
+        part["allowed_shot_ids"] = [shot["shot_id"]]
+    return dict(
+        status="assembled_untimed", source_id=snapshot["source_id"], analysis_id=snapshot["analysis_id"],
+        theme=summary, summary=summary, target_duration=duration, chapter_durations=budgets, min_hold=min_hold,
+        chapters=chapters, parts=parts,
+        shots=[dict(shot_id=s["shot_id"], part_index=i, chapter_index=p["chapter_index"],
+                    source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"])
+               for i, (s, p) in enumerate(zip(shots, parts))],
+    )
+
+
+def free_edit(
+    video: PathLike,
+    shots: List[str],
+    audio: PathLike,
+    output: PathLike,
+    *,
+    music_start: float,
+    duration: float,
+    catalog: PathLike = DEFAULT_CATALOG,
+    music: Optional[PathLike] = None,
+) -> Dict[str, Any]:
+    """Lay the agent's own ordered shots on a song window, without a model.
+
+    :param shots: Shot ids from ``search``, in edit order; unique 8+ character prefixes are enough.
+    :param output: New ``.mp4`` path; ``.assembly.json``, the plan and timing are written next to it.
+    :raises ValueError: The video is not indexed, a shot is unknown or repeated, or the shots cannot
+        fill the window.
+    """
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import SourceCatalog
+    from clipflow.planning import CUT_MIN_HOLD_SECONDS
+
+    with SourceCatalog(Path(catalog)) as database:
+        snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+        if snapshot is None:
+            raise ValueError(f"Index {Path(video).name} first")
+        picked = resolve_shot_ids(snapshot, shots)
+        queries = []
+        for shot in picked:
+            ready = [r["description"] for r in database.descriptions_for(shot["shot_id"]) if r["status"] == "ready"]
+            text = " ".join(str(ready[0].get(k) or "") for k in ("subject", "action")).strip() if ready else ""
+            # A need's query must stay searchable: at most 16 distinct words of at most 64 characters.
+            words = list(dict.fromkeys(w for w in re.findall(r"[^\W_]+", text) if len(w) <= 64))[:16]
+            queries.append(" ".join(words) or f"shot at {shot['candidate']['source_start']:g} s")
+    assembly = Path(output).with_suffix(".assembly.json")
+    write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS),
+                      ensure_ascii=False, overwrite=False)
+    result = time_to_music(assembly, audio, output, music_start=music_start, duration=duration,
+                           catalog=catalog, music=music)
+    return dict(result, assembly=str(assembly))
+
+
+def search_shots(video: PathLike, queries: List[str], output: PathLike, *, catalog: PathLike = DEFAULT_CATALOG,
+                 limit: int = 6) -> Dict[str, Any]:
+    """Find described shots of an indexed video by meaning; writes a JSON list and an HTML review.
+
+    :param queries: One to eight plain-text descriptions, e.g. "Rival kicks the girl".
+    :param limit: Hits kept per query.
+    """
+    from clipflow.application.sources.search import search_source
+
+    return search_source(video, catalog, list(queries), output_path=output, limit=limit, search_mode="semantic")
+
+
+def fallback_chapter(
+    video: PathLike,
+    audio: PathLike,
+    block_selection: PathLike,
+    output: PathLike,
+    *,
+    music_start: float,
+    duration: float,
+    catalog: PathLike = DEFAULT_CATALOG,
+    music: Optional[PathLike] = None,
+) -> Dict[str, Any]:
+    """Lay a chapter's block footage on the beats in source order, with no model, for a human to review.
+
+    :param block_selection: A ``chapter-<i>.block_selection.json`` from a song plan.
+    :raises ValueError: The video is not indexed, the window leaves the song, or the blocks are too short.
+    """
+    from clipflow.application.editing.fallback import fallback_chapter_plan
+    from clipflow.application.editing.timing import pin_music_window
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import SourceCatalog
+
+    with SourceCatalog(Path(catalog)) as database:
+        snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+    if snapshot is None:
+        raise ValueError(f"Index {Path(video).name} first")
+    window = pin_music_window(audio, music_start, duration, load_music(music, audio) if music is not None else None)
+    selection = json.loads(Path(block_selection).read_text(encoding="utf-8"))
+    plan = fallback_chapter_plan(snapshot, selection, window, music_start, music_start + duration, video, audio)
+    write_json_atomic(Path(output), plan.model_dump(mode="json"), ensure_ascii=False, overwrite=False)
+    return dict(status="draft_needs_review", plan=str(output), clips=len(plan.clips))
+
+
+def join_plans(plans: List[PathLike], output: PathLike) -> Dict[str, Any]:
+    """Join chapter edit plans of one song into one plan; chapters must meet without gaps.
+
+    :raises ValueError: Fewer than two plans, different songs, or a gap or overlap between chapters.
+    """
+    from clipflow.application.editing.join import join_edit_plans
+    from clipflow.contracts.plan import EditPlan
+
+    joined = join_edit_plans([EditPlan.model_validate_json(Path(p).read_text(encoding="utf-8")) for p in plans])
+    write_json_atomic(Path(output), joined.model_dump(mode="json"), ensure_ascii=False, overwrite=False)
+    return dict(plan=str(output), clips=len(joined.clips))
+
+
+def render_plan(plan: PathLike, output: PathLike) -> Dict[str, Any]:
+    """Render an edit plan to an MP4 preview.
+
+    :raises ValueError: ``output`` exists already.
+    """
+    from clipflow.contracts.plan import EditPlan
+    from clipflow.rendering import render_preview
+
+    if Path(output).exists():
+        raise ValueError(f"{Path(output).name} exists; choose a new file")
+    edit = EditPlan.model_validate_json(Path(plan).read_text(encoding="utf-8"))
+    return dict(output=str(render_preview(edit, str(output))))
+
+
+def describe_blocks(video: PathLike, block_selection: PathLike, output: PathLike, *, provider: Any,
+                    catalog: PathLike = DEFAULT_CATALOG, workers: int = 1) -> Dict[str, Any]:
+    """Describe every usable shot of the chosen blocks, so needs and search can see them.
+
+    :raises ValueError: The selection is not ready or belongs to another video.
+    """
+    from clipflow.application.editing.block_selection import describe_selected_blocks
+
+    result = describe_selected_blocks(video, catalog, block_selection, provider=provider, workers=workers)
+    write_json_atomic(Path(output), result, ensure_ascii=False, overwrite=False)
+    return dict(report=str(output))
+
+
+def map_blocks(video: PathLike, output: PathLike, *, provider: Any, catalog: PathLike = DEFAULT_CATALOG,
+               workers: int = 1) -> Dict[str, Any]:
+    """Summarize every ~30 s block of an indexed video into ``block_map.json``."""
+    from clipflow.application.editing.block_map import map_source_blocks
+
+    map_source_blocks(video, catalog, provider=provider, output_path=Path(output), workers=workers)
+    return dict(block_map=str(output))
+
+
+def plan_song(block_map: PathLike, audio: PathLike, brief: str, output: PathLike, *, provider: Any,
+              catalog: PathLike = DEFAULT_CATALOG) -> Dict[str, Any]:
+    """Split the song into chapters over the block map; files go to the folder of ``output``.
+
+    :returns: ``map_outline.json`` path and one ``chapter-<i>.block_selection.json`` per chapter.
+    """
+    from clipflow.application.editing.map_outline import outline_map
+
+    folder = Path(output).parent
+    result = outline_map(block_map, audio, catalog, brief, provider=provider, output_dir=folder)
+    return dict(result, song_plan=str(result["output"]))
+
+
+def chapter_needs(
+    video: PathLike,
+    brief: str,
+    duration: float,
+    output: PathLike,
+    *,
+    provider: Any,
+    catalog: PathLike = DEFAULT_CATALOG,
+    block_selection: Optional[PathLike] = None,
+    audio: Optional[PathLike] = None,
+    music_start: Optional[float] = None,
+    music: Optional[PathLike] = None,
+) -> Dict[str, Any]:
+    """Ask for a chapter's shot list: one need per shot, each cited to described shots.
+
+    Same request as a song chapter's first outline, so its answer is shared through the cache.
+
+    :param block_selection: Limits the needs to the shots of these blocks, as a song chapter does.
+    :param music_start: With ``audio``, the needs see the beat grid of that song window.
+    """
+    import math
+
+    from clipflow.application.editing.block_selection import selection_shot_ids
+    from clipflow.application.editing.planning import outline_source
+    from clipflow.application.editing.timing import pin_music_window
+    from clipflow.application.generate import MIN_HOLD_SECONDS
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import SourceCatalog
+    from clipflow.planning import beat_grid
+
+    scope = None
+    if block_selection is not None:
+        with SourceCatalog(Path(catalog)) as database:
+            snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+        if snapshot is None:
+            raise ValueError(f"Index {Path(video).name} first")
+        # Same one-frame margin a song chapter removes from each shot.
+        scope = selection_shot_ids(snapshot, block_selection, MIN_HOLD_SECONDS + 1 / 30)
+    grid = None
+    if audio is not None and music_start is not None:
+        analysis = load_music(music, audio) if music is not None else None
+        grid = beat_grid(pin_music_window(audio, music_start, duration, analysis), music_start, duration)
+    chapters = min(8, max(1, math.ceil(duration / 10)))
+    outline_source(video, catalog, theme=brief.strip(), output_path=Path(output), duration=duration,
+                   chapter_count=chapters, provider=provider, shot_scope=scope, beat_grid=grid)
+    return dict(needs=str(output))
+
+
+def check_candidates(needs: PathLike, output: PathLike, *, provider: Any, catalog: PathLike = DEFAULT_CATALOG,
+                     wide: bool = False) -> Dict[str, Any]:
+    """Search candidates for every need and check them on images; writes the verified list.
+
+    :param wide: Ten hits per need instead of six, in smaller sheets, as a short chapter does.
+    """
+    from clipflow.application.editing.retrieval import retrieve_outline
+
+    result = retrieve_outline(needs, catalog, output_path=Path(output), provider=provider, max_model_dispatches=8,
+                              hits_per_need=10 if wide else 6, batch_size=4 if wide else 12)
+    return dict(candidates=str(output), distinct_assignment_possible=result.get("distinct_assignment_possible"))
+
+
+def pick_shots(
+    candidates: PathLike,
+    output: PathLike,
+    *,
+    provider: Any,
+    catalog: PathLike = DEFAULT_CATALOG,
+    audio: Optional[PathLike] = None,
+    music_start: Optional[float] = None,
+    duration: Optional[float] = None,
+    music: Optional[PathLike] = None,
+    draft: bool = False,
+) -> Dict[str, Any]:
+    """Pick one confirmed shot per need; with a song window, only picks that land on its beats.
+
+    :param draft: Also allow unconfirmed shots, for a chapter a human will review.
+    :raises ValueError: ``music_start`` without ``audio`` and ``duration``.
+    """
+    from clipflow.application.editing.planning import assemble_outline
+    from clipflow.application.editing.timing import pin_music_window
+    from clipflow.planning import CUT_MIN_HOLD_SECONDS
+
+    window = None
+    if music_start is not None:
+        if audio is None or duration is None:
+            raise ValueError("A song window needs audio, music_start and duration")
+        window = pin_music_window(audio, music_start, duration,
+                                  load_music(music, audio) if music is not None else None)
+    verdicts = ("confirmed", "uncertain", "not_checked", "rejected") if draft else ("confirmed",)
+    result = assemble_outline(candidates, catalog, output_path=Path(output), provider=provider,
+                              max_model_dispatches=1, music_window=window, verdicts=verdicts,
+                              min_hold=CUT_MIN_HOLD_SECONDS)
+    return dict(assembly=str(output), status=result["status"])
+
+
+@dataclass(frozen=True)
+class Step:
+    """One pipeline step that runs alone: what it takes and what file it writes.
+
+    :ivar run: ``(inputs, output)``, plus the provider for a model step.
+    """
+
+    run: Callable[..., Any]
+    suffix: str
+    about: str
+    inputs: Dict[str, str]
+    optional: frozenset = frozenset()
+    files: frozenset = frozenset()
+    numbers: frozenset = frozenset()
+    integers: frozenset = frozenset()
+    lists: frozenset = frozenset()
+    model: bool = False
+
+
+STEPS: Dict[str, Step] = {
+    "music": Step(
+        run=lambda inputs, output: dict(output=str(analyze_music_file(inputs["audio"], output))),
+        suffix=".json",
+        about="Write music.json: tempo, beats and onsets of a whole song.",
+        inputs={"audio": "song file (.mp3, .wav, ...)"},
+        files=frozenset({"audio"}),
+    ),
+    "time_to_music": Step(
+        # Timing does not render: "output" would name an MP4 that was never written.
+        run=lambda inputs, output: {k: v for k, v in time_to_music(
+            inputs["assembly"], inputs["audio"], output, music_start=inputs["music_start"],
+            duration=inputs["duration"], catalog=inputs.get("catalog", DEFAULT_CATALOG), music=inputs.get("music"),
+        ).items() if k != "output"},
+        suffix=".mp4",
+        about="Lay a chapter's picked shots on any song window, without a model; writes an edit plan.",
+        inputs={
+            "assembly": "a chapter's assembly.json or draft-assembly.json",
+            "audio": "song file",
+            "music_start": "song second where the window starts",
+            "duration": "window length in seconds",
+            "catalog": "catalog.sqlite3 of the source (default " + DEFAULT_CATALOG + ")",
+            "music": "music.json made for this song, to skip analysing it again",
+        },
+        optional=frozenset({"catalog", "music"}),
+        files=frozenset({"assembly", "audio", "catalog", "music"}),
+        numbers=frozenset({"music_start", "duration"}),
+    ),
+    "free_edit": Step(
+        # Timing does not render: "output" would name an MP4 that was never written.
+        run=lambda inputs, output: {k: v for k, v in free_edit(
+            inputs["video"], inputs["shots"], inputs["audio"], output, music_start=inputs["music_start"],
+            duration=inputs["duration"], catalog=inputs.get("catalog", DEFAULT_CATALOG), music=inputs.get("music"),
+        ).items() if k != "output"},
+        suffix=".mp4",
+        about="Lay your own shots, in your order, on the beats of a song window, without a model.",
+        inputs={
+            "video": "indexed source video",
+            "shots": "shot ids from search, in edit order (8+ first characters are enough)",
+            "audio": "song file",
+            "music_start": "song second where the edit starts",
+            "duration": "edit length in seconds",
+            "catalog": CATALOG_HELP,
+            "music": "music.json made for this song",
+        },
+        optional=frozenset({"catalog", "music"}),
+        files=frozenset({"video", "audio", "catalog", "music"}),
+        numbers=frozenset({"music_start", "duration"}),
+        lists=frozenset({"shots"}),
+    ),
+    "search": Step(
+        run=lambda inputs, output: search_shots(
+            inputs["video"], inputs["queries"], output, catalog=inputs.get("catalog", DEFAULT_CATALOG),
+            limit=inputs.get("limit", 6),
+        ),
+        suffix=".json",
+        about="Find described shots of an indexed video by text, without a model.",
+        inputs={
+            "video": "indexed source video",
+            "queries": "1-8 descriptions of what to find",
+            "catalog": "catalog.sqlite3 of the source (default " + DEFAULT_CATALOG + ")",
+            "limit": "hits per query (default 6)",
+        },
+        optional=frozenset({"catalog", "limit"}),
+        files=frozenset({"video", "catalog"}),
+        integers=frozenset({"limit"}),
+        lists=frozenset({"queries"}),
+    ),
+    "fallback": Step(
+        run=lambda inputs, output: fallback_chapter(
+            inputs["video"], inputs["audio"], inputs["block_selection"], output,
+            music_start=inputs["music_start"], duration=inputs["duration"],
+            catalog=inputs.get("catalog", DEFAULT_CATALOG), music=inputs.get("music"),
+        ),
+        suffix=".edit_plan.json",
+        about="Lay a chapter's block footage on the beats in source order, without a model, for review.",
+        inputs={
+            "video": "indexed source video",
+            "audio": "song file",
+            "block_selection": "a chapter-<i>.block_selection.json from a song plan",
+            "music_start": "song second where the chapter starts",
+            "duration": "chapter length in seconds",
+            "catalog": "catalog.sqlite3 of the source (default " + DEFAULT_CATALOG + ")",
+            "music": "music.json made for this song",
+        },
+        optional=frozenset({"catalog", "music"}),
+        files=frozenset({"video", "audio", "block_selection", "catalog", "music"}),
+        numbers=frozenset({"music_start", "duration"}),
+    ),
+    "join": Step(
+        run=lambda inputs, output: join_plans(inputs["plans"], output),
+        suffix=".edit_plan.json",
+        about="Join chapter edit plans of one song into one plan.",
+        inputs={"plans": "two or more chapter .edit_plan.json files that meet without gaps"},
+        files=frozenset({"plans"}),
+        lists=frozenset({"plans"}),
+    ),
+    "render": Step(
+        run=lambda inputs, output: render_plan(inputs["plan"], output),
+        suffix=".mp4",
+        about="Render an edit plan to an MP4 preview.",
+        inputs={"plan": "an .edit_plan.json"},
+        files=frozenset({"plan"}),
+    ),
+    "describe": Step(
+        run=lambda inputs, output, provider: describe_blocks(
+            inputs["video"], inputs["block_selection"], output, provider=provider,
+            catalog=inputs.get("catalog", DEFAULT_CATALOG),
+        ),
+        suffix=".json",
+        about="Describe every usable shot of chosen blocks, so needs and search can use them.",
+        inputs={"video": "indexed source video", "block_selection": "a chapter-<i>.block_selection.json",
+                "catalog": CATALOG_HELP},
+        optional=frozenset({"catalog"}),
+        files=frozenset({"video", "block_selection", "catalog"}),
+        model=True,
+    ),
+    "block_map": Step(
+        run=lambda inputs, output, provider: map_blocks(
+            inputs["video"], output, provider=provider, catalog=inputs.get("catalog", DEFAULT_CATALOG),
+        ),
+        suffix=".json",
+        about="Summarize every ~30 s block of an indexed video into block_map.json.",
+        inputs={"video": "indexed source video", "catalog": CATALOG_HELP},
+        optional=frozenset({"catalog"}),
+        files=frozenset({"video", "catalog"}),
+        model=True,
+    ),
+    "song_plan": Step(
+        run=lambda inputs, output, provider: plan_song(
+            inputs["block_map"], inputs["audio"], inputs["brief"], output, provider=provider,
+            catalog=inputs.get("catalog", DEFAULT_CATALOG),
+        ),
+        suffix=".json",
+        about="Split a song into chapters over a block map; writes map_outline.json and block selections.",
+        inputs={"block_map": "block_map.json of the video", "audio": "song file", "brief": "what the edit is about",
+                "catalog": CATALOG_HELP},
+        optional=frozenset({"catalog"}),
+        files=frozenset({"block_map", "audio", "catalog"}),
+        model=True,
+    ),
+    "chapter_needs": Step(
+        run=lambda inputs, output, provider: chapter_needs(
+            inputs["video"], inputs["brief"], inputs["duration"], output, provider=provider,
+            catalog=inputs.get("catalog", DEFAULT_CATALOG), block_selection=inputs.get("block_selection"),
+            audio=inputs.get("audio"), music_start=inputs.get("music_start"), music=inputs.get("music"),
+        ),
+        suffix=".json",
+        about="Ask for a chapter's shot list: one need per shot, cited to described shots.",
+        inputs={"video": "indexed source video", "brief": "what the chapter shows", "duration": "seconds",
+                "catalog": CATALOG_HELP, "block_selection": "limit to these blocks' shots",
+                "audio": "song file, to show the needs its beats", "music_start": "song second of the chapter",
+                "music": "music.json made for this song"},
+        optional=frozenset({"catalog", "block_selection", "audio", "music_start", "music"}),
+        files=frozenset({"video", "catalog", "block_selection", "audio", "music"}),
+        numbers=frozenset({"duration", "music_start"}),
+        model=True,
+    ),
+    "check": Step(
+        run=lambda inputs, output, provider: check_candidates(
+            inputs["needs"], output, provider=provider, catalog=inputs.get("catalog", DEFAULT_CATALOG),
+        ),
+        suffix=".json",
+        about="Search candidates for every need and check them on images.",
+        inputs={"needs": "a chapter_needs result (outline JSON)", "catalog": CATALOG_HELP},
+        optional=frozenset({"catalog"}),
+        files=frozenset({"needs", "catalog"}),
+        model=True,
+    ),
+    "pick": Step(
+        run=lambda inputs, output, provider: pick_shots(
+            inputs["candidates"], output, provider=provider, catalog=inputs.get("catalog", DEFAULT_CATALOG),
+            audio=inputs.get("audio"), music_start=inputs.get("music_start"), duration=inputs.get("duration"),
+            music=inputs.get("music"),
+        ),
+        suffix=".json",
+        about="Pick one confirmed shot per need; writes assembly.json for time_to_music.",
+        inputs={"candidates": "a check result (verified JSON)", "catalog": CATALOG_HELP,
+                "audio": "song file, to pick only shots that land on its beats",
+                "music_start": "song second of the chapter", "duration": "seconds",
+                "music": "music.json made for this song"},
+        optional=frozenset({"catalog", "audio", "music_start", "duration", "music"}),
+        files=frozenset({"candidates", "catalog", "audio", "music"}),
+        numbers=frozenset({"music_start", "duration"}),
+        model=True,
+    ),
+}
+
+
+def list_steps() -> List[dict]:
+    """Describe every step: name, inputs, output type and whether it needs a model."""
+    return [
+        dict(step=name, about=step.about, needs_model=step.model, output=step.suffix,
+             inputs={key: text + (" (optional)" if key in step.optional else "") for key, text in step.inputs.items()})
+        for name, step in STEPS.items()
+    ]
+
+
+def check_step_inputs(name: str, inputs: Dict[str, Any]) -> Step:
+    """Return the named step after checking that ``inputs`` has exactly its keys.
+
+    :raises ValueError: Unknown step, or a missing or unknown input.
+    """
+    step = STEPS.get(name)
+    if step is None:
+        raise ValueError(f"Unknown step {name!r}; steps: {', '.join(STEPS)}")
+    if not isinstance(inputs, dict):
+        raise ValueError("inputs must map input names to values")
+    missing = sorted(set(step.inputs) - step.optional - set(inputs))
+    unknown = sorted(set(inputs) - set(step.inputs))
+    if missing or unknown:
+        raise ValueError(f"Step {name} needs {', '.join(missing) or 'nothing more'}"
+                         + (f"; unknown: {', '.join(unknown)}" if unknown else ""))
+    return step
+
+
+def split_list(key: str, value: Any) -> List[Any]:
+    """Return a list input as a list; text is split at ``;``.
+
+    :raises ValueError: Neither a list nor text, or empty.
+    """
+    if isinstance(value, str):
+        value = [part.strip() for part in value.split(";") if part.strip()]
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(f"{key} must be a list, or text with items separated by ';'")
+    return list(value)
+
+
+def run_step(name: str, inputs: Dict[str, Any], output: PathLike, provider: Any = None) -> dict:
+    """Run one step and write its result to ``output``; a model step asks ``provider``.
+
+    Number inputs may arrive as text and list inputs as one ``;``-separated text, as the CLI passes them.
+
+    :raises ValueError: Unknown step, a missing or unknown input, a bad number, or a model step
+        without a provider.
+    """
+    step = check_step_inputs(name, inputs)
+    if step.model and provider is None:
+        raise ValueError(f"Step {name} needs a model; run it through the MCP run_step tool")
+    values = dict(inputs)
+    for key in step.lists & set(values):
+        values[key] = split_list(key, values[key])
+    for key in step.integers & set(values):
+        if isinstance(values[key], bool) or not str(values[key]).strip().isdigit():
+            raise ValueError(f"{key} must be a whole number")
+        values[key] = int(values[key])
+    for key in step.numbers & set(values):
+        try:
+            values[key] = float(values[key])
+        except (TypeError, ValueError):
+            raise ValueError(f"{key} must be a number of seconds") from None
+        if not math.isfinite(values[key]):
+            raise ValueError(f"{key} must be a finite number of seconds")
+    result = step.run(values, Path(output), provider) if step.model else step.run(values, Path(output))
+    return dict(step=name, **{k: str(v) if isinstance(v, Path) else v for k, v in dict(result).items()})
