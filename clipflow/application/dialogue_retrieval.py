@@ -8,7 +8,18 @@ from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.catalog import SourceCatalog
 from clipflow.contracts.inference import StructuredModel
 from clipflow.dialogue.preparation.validation import validate_transcript
+from clipflow.dialogue.retrieval.cleaning import unreliable_segments, without_unreliable
 from clipflow.dialogue.retrieval.context import full_transcript_window, get_context_window
+from clipflow.dialogue.retrieval.conversation_map import (
+    MAX_ZOOM_WINDOWS,
+    conversation_spans,
+    prepare_map_requests,
+    prepare_pick_request,
+    validate_pick,
+    validate_summaries,
+    zoom_window,
+)
+from clipflow.dialogue.retrieval.conversations import conversation_starts
 from clipflow.dialogue.retrieval.lexical import (
     compile_keyword_query,
     merge_search_hits,
@@ -41,6 +52,74 @@ def _validated_speakers(
         for tid in raw
         if tid in originals
     }
+
+
+def _clean(window: dict, originals: Mapping[str, tuple]) -> Optional[dict]:
+    """Hide unreliable ASR segments from the model's view of ``window`` and mark conversation starts."""
+    analysis = originals[window["transcript_id"]][1]
+    hidden = set(unreliable_segments(analysis))
+    cleaned = without_unreliable(window, hidden)
+    if cleaned is not None:
+        shown = {row["segment_index"] for row in cleaned["segments"]}
+        cleaned["conversation_starts"] = [i for i in conversation_starts(analysis, hidden) if i in shown]
+    return cleaned
+
+
+def _zoom_by_conversation_map(catalog_path, ids, originals, brief, provider, cache_root, check) -> Optional[dict]:
+    """Summarize each transcript's conversations, pick some for the brief and return them as windows.
+
+    Summaries are cached next to the catalog, so later edits of the same revision reuse them.
+    :returns: ``None`` when the whole map does not fit one pick request.
+    """
+    maps, spans, hidden = [], {}, {}
+    for transcript_id in ids:
+        analysis = originals[transcript_id][1]
+        hidden[transcript_id] = set(unreliable_segments(analysis))
+        starts = conversation_starts(analysis, hidden[transcript_id])
+        spans[transcript_id] = conversation_spans(analysis, starts)
+        summaries: dict[int, str] = {}
+        for request in prepare_map_requests(analysis, hidden[transcript_id], starts):
+            check()
+            raw, _ = cached_catalog_request(
+                Path(catalog_path).parent, request, provider, "dialogue-conversation-map"
+            )
+            summaries.update(validate_summaries(raw, request))
+        segments = analysis.segments
+        maps.append(
+            dict(
+                transcript_id=transcript_id,
+                language=analysis.language,
+                conversations=[
+                    dict(
+                        conversation=first,
+                        start=round(segments[first].start, 1),
+                        end=round(segments[stop - 1].end, 1),
+                        lines=stop - first,
+                        summary=summaries[first],
+                    )
+                    for first, stop in spans[transcript_id]
+                ],
+            )
+        )
+    request = prepare_pick_request(brief, maps)
+    if request is None:
+        return None
+    check()
+    raw, inference = cached_catalog_request(cache_root, request, provider, "dialogue-conversation-pick")
+    pick = validate_pick(raw, maps)
+    if pick.status == "needs_brief":
+        return dict(status="needs_brief", explanation=pick.explanation, inference=inference)
+    with SourceCatalog(catalog_path) as catalog:
+        windows = [
+            zoom_window(catalog.connection, p.transcript_id, spans[p.transcript_id], p.conversation, hidden[p.transcript_id])
+            for p in pick.picks
+        ]
+    return dict(
+        status="ready",
+        windows=[w for w in windows if w["match_segment_indexes"]],
+        picks=[p.model_dump() for p in pick.picks],
+        inference=inference,
+    )
 
 
 def select_retrieved_dialogue(
@@ -92,15 +171,24 @@ def select_retrieved_dialogue(
                     raise ValueError("Original transcript revision changed")
                 originals[transcript_id] = (source_id, analysis)
                 metadata.append(dict(transcript_id=transcript_id, language=analysis.language))
+                hidden = unreliable_segments(analysis)
                 texts.append(
                     dict(
                         transcript_id=transcript_id,
                         language=analysis.language,
-                        segments=[segment.text for segment in analysis.segments],
+                        segments=[
+                            segment.text
+                            for i, segment in enumerate(analysis.segments)
+                            if i not in hidden
+                        ],
                     )
                 )
             # Short sources: show every segment instead of guessing keywords blind.
-            full = [full_transcript_window(catalog.connection, t) for t in ids] if full_transcript else []
+            full = (
+                [_clean(full_transcript_window(catalog.connection, t), originals) for t in ids]
+                if full_transcript
+                else []
+            )
         check()
         full_request = (
             prepare_retrieval_request(
@@ -127,6 +215,40 @@ def select_retrieved_dialogue(
                 query_inference=None,
                 evidence_mode="full_transcript",
             )
+        if full_transcript:
+            # Too long to read whole: read a map of conversation summaries, then the picked ones whole.
+            zoomed = _zoom_by_conversation_map(catalog_path, ids, originals, brief, provider, cache_root, check)
+            if zoomed is not None and zoomed["status"] == "needs_brief":
+                return dict(
+                    status="needs_brief",
+                    excerpts=[],
+                    hit_count=0,
+                    explanation=zoomed["explanation"],
+                    query_inference=zoomed["inference"],
+                    query_mode="conversation_map",
+                )
+            if zoomed is not None:
+                windows = [w for w in (_clean(w, originals) for w in zoomed["windows"]) if w is not None]
+                request = prepare_retrieval_request(
+                    windows,
+                    brief,
+                    target_duration_seconds=target_duration_seconds,
+                    voice_budget_seconds=voice_budget_seconds,
+                    music_context=music_context,
+                    transcripts=originals,
+                    speaker_attributions=_validated_speakers(speaker_attributions, originals),
+                    max_windows=MAX_ZOOM_WINDOWS,
+                )
+                report = dict(
+                    hit_count=len(windows),
+                    queries=[],
+                    query_inference=zoomed["inference"],
+                    query_mode="conversation_map",
+                    conversation_picks=zoomed["picks"],
+                )
+                if request is None:
+                    return dict(status="evidence_too_large", excerpts=[], **report)
+                return _select_from_request(request, originals, provider, cache_root, check, **report)
         # Mid-size sources: plan keywords from the transcript text; long ones still plan blind.
         plan_request = prepare_informed_query_plan(brief, texts) if full_transcript else None
         query_mode = "informed" if plan_request is not None else "blind"
@@ -208,6 +330,7 @@ def select_retrieved_dialogue(
                 if transcript_id != f"{source_ids[transcript_id]}:{transcript_digest(loaded_analysis)}":
                     raise ValueError("Original transcript revision changed")
                 originals[transcript_id] = (source_ids[transcript_id], loaded_analysis)
+        windows = [w for w in (_clean(w, originals) for w in windows) if w is not None]
 
         request = prepare_retrieval_request(
             windows,
@@ -251,7 +374,14 @@ def _select_from_request(request, originals, provider, cache_root, check, **repo
         cache_root, deepcopy(request), provider, "dialogue-retrieved-moments"
     )
     check()
-    excerpts = materialize_retrieved_excerpts(request, raw, originals)
+    try:
+        excerpts = materialize_retrieved_excerpts(request, raw, originals)
+    except ValueError as error:
+        # Live 70d81ce8: one inconsistent context field stopped the dialogue; ask once more.
+        hint = (f"{error}. standalone needs empty context_segment_indexes; requires_context needs "
+                "at least one supplied index outside the excerpt.")
+        raw = provider.generate(deepcopy(request), repair_hint=hint)
+        excerpts = materialize_retrieved_excerpts(request, raw, originals)
     check()
     return dict(
         status="candidates_ready" if excerpts else "insufficient_context",

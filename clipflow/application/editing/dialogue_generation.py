@@ -15,17 +15,45 @@ from clipflow.application.dialogue_reviews import build_dialogue_review
 from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
 from clipflow.application.editing.dialogue_timing import _catalog_stamp, build_dialogue_timing_review
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
-from clipflow.application.editing.planning import outline_source
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.contracts.plan import DialogueOverlay, EditPlan
 from clipflow.contracts.speech import SpeechAnalysis
 from clipflow.dialogue import DialogueOption, isolate_selected_dialogue
 from clipflow.dialogue.preparation.validation import validate_transcript
+from clipflow.dialogue.story.line_checks import check_line
 from clipflow.dialogue.store import save_transcript
 from clipflow.infrastructure.cache import VideoAnalysisCache
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.rendering import render_preview
+from clipflow.rendering.voice_levels import fitted_gains, measure_voice_levels
+
+
+def scene_shots_without_description(catalog_path, source_id: str, moments_report) -> list[str]:
+    """Return undescribed shots of every candidate line's own scene, in source order.
+
+    A scene is the shots overlapping the line's original speech plus one shot on each side.
+    """
+    from clipflow.application.editing.dialogue_timing import own_scene
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+
+    moments = json.loads(Path(moments_report).read_text(encoding="utf-8"))["moments"]
+    with SourceCatalog(catalog_path) as catalog:
+        snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        if snapshot is None:
+            return []
+        shots = [
+            dict(shot_id=s["shot_id"], source_start=s["candidate"]["source_start"],
+                 source_end=s["candidate"]["source_end"])
+            for s in snapshot["shots"]
+        ]
+        wanted = {sid for m in moments for sid in own_scene(shots, m["option"])}
+        return [
+            s["shot_id"]
+            for s in shots
+            if s["shot_id"] in wanted
+            and not any(r["status"] == "ready" for r in catalog.descriptions_for(s["shot_id"]))
+        ]
 
 
 def analyze_music_with_activity(*args, **kwargs):
@@ -83,7 +111,8 @@ def generate_dialogue_edit(
         mix="existing-ffmpeg-speech-v1-voice075-music1",
     )
     if dialogue_retrieval:
-        budget = voice_budget_seconds if voice_budget_seconds is not None else min(duration, 8.0)
+        # Without a budget the voice may fill the edit; the story prompt keeps room for action.
+        budget = voice_budget_seconds if voice_budget_seconds is not None else duration
         if type(budget) not in (int, float) or not math.isfinite(budget) or not 0 < budget <= duration:
             raise ValueError("Voice budget must be positive and not exceed clip duration")
         identity.update(version=4, retrieval=True, voice_budget_seconds=budget, keywords=dialogue_keywords)
@@ -218,7 +247,7 @@ def generate_dialogue_edit(
                     voice_budget_seconds=budget,
                     voice_budget_source="explicit"
                     if voice_budget_seconds is not None
-                    else "default_max_8_seconds",
+                    else "default_edit_length",
                     music_context=window["music_context"],
                 )
             moments = build_dialogue_review(
@@ -242,6 +271,16 @@ def generate_dialogue_edit(
                 return failed(moments, "moments")
             if moments["moment_count"] == 0:
                 return run.result("no_usable_voice", stage="moments", evidence=moments["report"])
+            if "story_catalog" not in state:
+                missing = scene_shots_without_description(catalog_path, identity["source"], moments["report"])
+                if missing:
+                    from clipflow.application.sources.descriptions import describe_source
+
+                    # Live 47800a53: the line's own shots had no description, so the outline never saw them.
+                    describe_source(
+                        video, catalog_path, guarded, selected_shot_ids=missing, reuse_ready=True, batch_size=15
+                    )
+                    unchanged()
             snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
             state.setdefault(
                 "story_catalog",
@@ -251,20 +290,7 @@ def generate_dialogue_edit(
                 ),
             )
             run.save()
-            _, prepared = step(
-                "story-scene-context",
-                lambda path: outline_source(
-                    video,
-                    catalog_path,
-                    theme=theme,
-                    output_path=path,
-                    duration=duration,
-                    chapter_count=chapter_count,
-                    prepare_only=True,
-                ),
-            )
-            if not prepared["request"]["scenes"]:
-                return run.result("insufficient_context", stage="story_scene_context")
+            # Lines are chosen from the transcript alone; shots matter only for the picture, later.
             stories = build_dialogue_story_review(
                 moments["report"],
                 theme,
@@ -272,7 +298,6 @@ def generate_dialogue_edit(
                 provider=guarded,
                 cache_root=directory / "cache",
                 max_model_requests=100,
-                scene_context=prepared["request"],
             )
             unchanged()
             if stories["status"] != "review_ready":
@@ -357,6 +382,31 @@ def generate_dialogue_edit(
                 joint_report=joint["report"],
                 stem_proofs=stem_proofs,
             )
+
+            def voice_levels(path):
+                write_json_atomic(path, dict(levels=measure_voice_levels(plan)), overwrite=False)
+
+            # Live diavolo runs: lines sat only 4-5 dB over the ducked chorus; lift each quiet line alone.
+            _, measured = step("voice-levels", voice_levels)
+            levels = measured["levels"]
+            if levels is not None:
+                base_gains = [o.gain for o in plan.dialogue_overlays]
+                gains = fitted_gains(base_gains, levels)
+                plan = plan.model_copy(update={"dialogue_overlays": [
+                    o.model_copy(update={"gain": g}) for o, g in zip(plan.dialogue_overlays, gains)]})
+                report["mix"]["voice_gains"] = gains
+                # A voice gets louder by its gain ratio; the ducked music under it does not change.
+                levels = [dict(level, voice_db=level["voice_db"] + 20 * math.log10(new / old))
+                          for level, new, old in zip(levels, gains, base_gains)]
+            voices = joint_data["voices"]
+            checks = [check_line(plan, v, transcript, level)
+                      for v, level in zip(voices, levels or [None] * len(voices))]
+            report["line_checks"] = checks
+            # Failing lines go to a human; the edit itself is kept.
+            report["line_review"] = [
+                dict(cue_id=c["cue_id"], failed=[k for k, ok in c["passes"].items() if ok is False])
+                for c in checks if False in c["passes"].values()
+            ]
 
             def ready(path):
                 write_json_atomic(
@@ -566,8 +616,11 @@ def build_verified_dialogue_package(
     )
     report = dict(
         version=1,
-        quality_status="needs_audition",
+        quality_status="draft_needs_review" if joint_data.get("draft") else "needs_audition",
+        **({"draft": joint_data["draft"]["reason"]} if joint_data.get("draft") else {}),
         semantic_approval=False,
+        # Shots whose final trim the image check could not confirm; a human should look at them.
+        trim_review=joint_data.get("review_parts", []),
         selection_source="automatic_fit_hypothesis" if selected_proposal is not None else "automatic_trial",
         proposal_index=index,
         voices=[

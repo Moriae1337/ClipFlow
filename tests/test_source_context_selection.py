@@ -481,7 +481,7 @@ def test_scoped_dialogue_pages_exceeding_pack_limit_and_verifies_source_integrit
     candidates = [CandidateSegment(asset_id="src", file_path=str(source), source_start=0.0, source_end=100.0)]
     # 10 segments of ~3,000 chars each in Block 0: merged run exceeds 24,000 chars, so
     # paginate_dialogue_windows unpacks and packs into multiple ready pages without dropping anything.
-    filler = "dialogue context " * 175
+    filler = "dialogue context " * 350
     segments = [
         SpeechSegment(text=f"Line {i}: {filler}", start=i * 8.0 + 1.0, end=i * 8.0 + 3.0) for i in range(10)
     ]
@@ -609,7 +609,7 @@ def test_paginate_dialogue_windows_splits_over_8_windows_and_rejects_oversized()
         "transcript_id": "src:tr",
         "match_segment_indexes": [0],
         "context_segment_indexes": [],
-        "segments": [{"segment_index": 0, "start": 0.0, "end": 5.0, "text": "x" * 25_000}],
+        "segments": [{"segment_index": 0, "start": 0.0, "end": 5.0, "text": "x" * 50_000}],
         "clipped_before": False,
         "clipped_after": False,
     }

@@ -31,7 +31,16 @@ def fixed_music_window(audio, start: float, duration: float) -> MusicAnalysis:
 
     :raises ValueError: The window starts before 0 or ends after the song.
     """
-    music = analyze_music_with_activity(str(audio), target_window=max(15, duration)).music
+    return pin_music_window(audio, start, duration)
+
+
+def pin_music_window(audio, start: float, duration: float, music: Optional[MusicAnalysis] = None) -> MusicAnalysis:
+    """Pin a whole-song analysis to ``[start, start + duration]``; ``None`` measures ``audio`` first.
+
+    :raises ValueError: The window starts before 0 or ends after the song.
+    """
+    if music is None:
+        music = analyze_music_with_activity(str(audio), target_window=max(15, duration)).music
     if type(start) not in (int, float) or not math.isfinite(start) or start < 0 or start + duration > music.duration + 1e-6:
         raise ValueError(
             f"Music window {start:g}-{start + duration:g} s must lie within the {music.duration:.2f} s song"

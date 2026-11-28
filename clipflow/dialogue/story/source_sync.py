@@ -24,6 +24,29 @@ def own_shot(
     return best if best is not None and overlap(best) > 0 else None
 
 
+def sync_span(
+    source_start: float, phrase_end: float, shots: Sequence[tuple[float, float]]
+) -> Optional[tuple[float, float]]:
+    """Return the original span from the shot where the voice starts to the shot where its first phrase ends.
+
+    The original's own cuts inside the span stay, so the picture is the moment the voice was
+    recorded over. Live 96d7af19: both lines started on the shot before the longest one.
+    :returns: ``None`` when no shot contains the voice start.
+    """
+    ordered = sorted(shots)
+    first = next((i for i, s in enumerate(ordered) if s[0] <= source_start < s[1]), None)
+    if first is None:
+        return None
+    last = first
+    while (
+        last + 1 < len(ordered)
+        and ordered[last][1] < phrase_end
+        and abs(ordered[last + 1][0] - ordered[last][1]) < 0.05
+    ):
+        last += 1
+    return ordered[first][0], ordered[last][1]
+
+
 def first_phrase_end(
     words: Sequence[tuple[float, float, str]], sync_until_text: Optional[str] = None
 ) -> tuple[float, str]:

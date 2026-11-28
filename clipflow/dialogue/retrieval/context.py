@@ -122,6 +122,10 @@ def merge_context_windows(windows: list[dict]) -> list[dict]:
         previous["segments"] = [rows[index] for index in sorted(rows)]
         previous["match_segment_indexes"] = matches
         previous["context_segment_indexes"] = [index for index in sorted(rows) if index not in matches]
+        if "conversation_starts" in previous or "conversation_starts" in incoming:
+            previous["conversation_starts"] = sorted(
+                set(previous.get("conversation_starts", [])) | set(incoming.get("conversation_starts", []))
+            )
         groups[-1] = (min(previous_priority, priority), previous)
 
     return [window for _, window in sorted(groups, key=lambda item: item[0])]

@@ -10,6 +10,20 @@ def create_director_provider(name="openai", *, api_key: Optional[str] = None, mo
     return DirectorProviderFactory.create(name, api_key=api_key, model=model)
 
 
+def create_vision_provider(name: str, root):
+    """Construct an API provider for image-only requests, reading missing keys from ``root/.env``."""
+    import os
+    from pathlib import Path
+
+    env = Path(root) / ".env"
+    if env.is_file():
+        for line in env.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep and key and not key.startswith("#"):
+                os.environ.setdefault(key.strip(), value.strip().strip('"'))
+    return create_director_provider(name)
+
+
 def create_dialogue_preparation_service(cache=None):
     """Inject default recognition and optional caching without loading model weights."""
     from clipflow.dialogue.adapters.whisper import SourceDialogueTranscriber

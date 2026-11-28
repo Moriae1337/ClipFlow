@@ -164,6 +164,39 @@ class RetrievedMomentSelection(BaseModel):
     moments: list[RetrievedMomentProposal] = Field(max_length=12)
 
 
+class ConversationSummary(BaseModel):
+    """One line on what is said in one supplied conversation."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    conversation: StrictInt = Field(ge=0)
+    summary: str = Field(min_length=1, max_length=160)
+
+
+class ConversationSummaries(BaseModel):
+    """Summaries of every supplied conversation, in supplied order."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    summaries: list[ConversationSummary] = Field(max_length=200)
+
+
+class ConversationChoice(BaseModel):
+    """One conversation of one transcript worth reading in full for the brief."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    transcript_id: str = Field(min_length=1)
+    conversation: StrictInt = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class ConversationPick(BaseModel):
+    """Conversations to read in full, chosen from a map of summaries."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    status: Literal["ready", "needs_brief"]
+    picks: list[ConversationChoice] = Field(max_length=20)
+    explanation: str = Field(min_length=1, max_length=1000)
+
+
 class DialogueQueryPlan(BaseModel):
     """A bounded keyword-search plan, not invented source quotations."""
 

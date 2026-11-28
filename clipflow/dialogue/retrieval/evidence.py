@@ -9,7 +9,7 @@ def build_evidence_pack(
     windows: list[dict],
     *,
     max_windows: int = 8,
-    max_chars: int = 24_000,
+    max_chars: int = 48_000,
 ) -> dict:
     """Select complete merged windows in relevance order.
 

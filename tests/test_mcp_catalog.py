@@ -230,9 +230,9 @@ def test_catalog_options_are_exposed_on_the_existing_mcp_tool(tmp_path):
         try:
             server=create_server(jobs)
             tools={t.name:t for t in await server.list_tools()}
-            assert len(tools)==25
+            assert len(tools)==28
             properties=tools['start_edit'].inputSchema['properties']
-            assert properties['max_model_requests']['default']==16
+            assert properties['max_model_requests']['default'] is None
             assert 'catalog_description_limit' not in properties
             assert 'catalog_path' in properties and 'music_interpretation_path' in properties
             assert 'catalog' in tools['start_edit'].description

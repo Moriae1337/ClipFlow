@@ -9,6 +9,8 @@ from typing import Any, Optional, Sequence
 from clipflow.infrastructure.sqlite import atomic_write
 
 _SQLITE_IN_CHUNK = 900
+# A still picture plays like a photo: it loses a little rank, never its place in the results.
+MOTION_VOTE_WEIGHT = 0.5
 
 
 def _normalize_shot_scope(shot_ids: Optional[Sequence[str]]) -> Optional[tuple]:
@@ -290,6 +292,28 @@ def semantic_search(
     return sorted(hits, key=lambda h: (h["rank"], h["shot_id"]))[:limit]
 
 
+def _motion_scores(connection, shot_ids: list) -> dict:
+    """Return shot_id -> measured motion (0 still, 1 high); shots without a score are omitted."""
+    scores = {}
+    for i in range(0, len(shot_ids), _SQLITE_IN_CHUNK):
+        chunk = shot_ids[i : i + _SQLITE_IN_CHUNK]
+        rows = connection.execute(
+            f"SELECT shot_id, candidate_json FROM shots WHERE shot_id IN ({','.join('?' * len(chunk))})", chunk
+        )
+        for sid, candidate in rows:
+            score = json.loads(candidate).get("motion_score")
+            if score is not None:
+                scores[sid] = score
+    return scores
+
+
+def _add_vote(combined: dict, value: dict) -> None:
+    """Add a weak rank vote, lower value first; equal values share a position."""
+    positions = {v: i for i, v in enumerate(sorted(set(value.values())), 1)}
+    for sid, item in combined.items():
+        item["fusion_score"] += MOTION_VOTE_WEIGHT / (60 + positions[value[sid]])
+
+
 def hybrid_search(
     connection,
     analysis_id,
@@ -301,8 +325,12 @@ def hybrid_search(
     min_duration=0,
     min_similarity=0.30,
     shot_ids=None,
+    demote=None,
 ):
-    """Fuse two ranked lists without treating BM25 and cosine as comparable scores."""
+    """Fuse two ranked lists without treating BM25 and cosine as comparable scores.
+
+    :param demote: Optional shot_id -> 0..1 share of an unwanted trait; lower shares rank a little higher.
+    """
     lexical = search_descriptions(
         connection,
         analysis_id,
@@ -341,6 +369,11 @@ def hybrid_search(
                 item.update(lexical_rank=hit["rank"], matched_terms=hit["matched_terms"])
             else:
                 item["semantic_similarity"] = hit["semantic_similarity"]
+    motion = _motion_scores(connection, list(combined))
+    _add_vote(combined, {s: -motion.get(s, 0.5) for s in combined})
+    if demote:
+        # Quiet first: a talking mouth without its sound loses a little rank, never its place.
+        _add_vote(combined, {s: demote.get(s, 0.0) for s in combined})
     for item in combined.values():
         item["rank"] = -item["fusion_score"]
     return sorted(combined.values(), key=lambda h: (h["rank"], h["shot_id"]))[:limit]

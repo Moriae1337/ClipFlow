@@ -19,6 +19,27 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 SONG_REQUEST_TIMEOUT_SECONDS = 12 * 3600
 WAITING_HINT_SECONDS = 120
 
+
+def _audio_seconds(path: Path) -> Optional[float]:
+    """Return the audio length in seconds, or ``None`` when it cannot be read here."""
+    import subprocess
+
+    try:
+        # A separate ffprobe: importing audio libraries inside the stdio server stalled the MCP test.
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, check=True, timeout=30, stdin=subprocess.DEVNULL,
+        )
+        return float(result.stdout.strip())
+    except Exception:
+        return None  # Later stages report unreadable audio with their own errors.
+MAX_NOTE_CHARS = 500
+# A pace correction becomes plain note text: the chapter outline sees it next to the beat grid.
+PACE_NOTES = {
+    "faster": "Faster cutting: more and shorter shots, a cut on about every beat.",
+    "slower": "Slower cutting: fewer and longer shots, a cut every two to four beats.",
+}
+
 if TYPE_CHECKING:
     from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
 
@@ -62,6 +83,13 @@ class EditJob:
     result: object = None
     outputs: dict = field(default_factory=dict)
     thread: Optional[Thread] = None
+    # Song chapter corrections in request order; each is queued, running, done, kept_previous or failed.
+    revisions: list = field(default_factory=list)
+    revisions_closed: bool = False
+    # A run_step job: the step's name, its resolved inputs and its output file.
+    step_name: Optional[str] = None
+    step_inputs: dict = field(default_factory=dict)
+    step_output: Optional[Path] = None
 
 
 class EditJobs:
@@ -116,7 +144,7 @@ class EditJobs:
         model: Optional[str] = None,
         catalog_path: Optional[str] = None,
         music_interpretation_path: Optional[str] = None,
-        max_model_requests: int = 16,
+        max_model_requests: Optional[int] = None,
         dialogue: bool = False,
         transcript_path: Optional[str] = None,
         dialogue_retrieval: bool = False,
@@ -130,6 +158,9 @@ class EditJobs:
         """Start one catalog edit; source preparation shares the connected request limit."""
         if not math.isfinite(duration) or duration <= 0:
             raise ValueError("Duration must be finite and positive")
+        if max_model_requests is None:
+            # Live 0244246c: 16 requests ran out on a 40 s dialogue after three outline revisions.
+            max_model_requests = 16 + 4 * math.ceil(duration / 10) if dialogue else 16
         if len(videos) != 1 or not isinstance(brief, str) or not brief.strip():
             raise ValueError("Provide one source video and a nonempty creative brief")
         if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
@@ -163,7 +194,7 @@ class EditJobs:
             validate_retrieval_constraints(
                 brief,
                 duration,
-                voice_budget_seconds if voice_budget_seconds is not None else min(duration, 8.0),
+                voice_budget_seconds if voice_budget_seconds is not None else duration,
             )
             if dialogue_keywords is not None:
                 compile_keyword_query(dialogue_keywords)
@@ -198,6 +229,10 @@ class EditJobs:
                              "music interpretation")
         sources = [self.workspace.video(videos[0])]
         music = self.workspace.audio(audio)
+        length = _audio_seconds(music)
+        if length is not None and (music_start or 0) + duration > length + 1e-6:
+            # Live eac6d94c: a too-short song failed only after minutes of transcription.
+            raise ValueError(f"Music is {length:.1f} s, shorter than the requested {duration:g} s")
         with self._condition:
             self._require_idle()
             job_id = uuid4().hex
@@ -245,6 +280,7 @@ class EditJobs:
         max_model_requests: int = 300,
         scene_workers: int = 4,
         description_workers: int = 4,
+        vision_provider: Optional[str] = None,
     ) -> dict:
         """Start one whole-song edit: block map, chapters, join and render under one request limit."""
         from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
@@ -262,11 +298,31 @@ class EditJobs:
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
             raise ValueError("Catalog path must identify a SQLite file")
         source, music = self.workspace.video(video), self.workspace.audio(audio)
+        if vision_provider not in (None, "gemini", "openai", "anthropic"):
+            raise ValueError("vision_provider must be gemini, openai or anthropic")
         request = dict(video=str(source), audio=str(music), brief=brief, catalog=str(catalog))
+        if vision_provider:
+            request["vision_provider"] = vision_provider
+        with self._condition:
+            self._require_idle()
+            found = self._unfinished_song_model(request) if model is None else None
+            revisions = []
+            if found:
+                # Corrections of the unfinished run are redone too; their answers are cached as well.
+                revisions = self._saved_revisions(self.workspace.root / "output" / "mcp" / found[1])
+            return self._launch_song(
+                request, model or (found[0] if found else None), max_model_requests, scene_workers,
+                description_workers, revisions,
+                f"Resuming the whole-song edit with the answers of job {found[1]}"
+                if found else "Starting the whole-song edit",
+            )
+
+    def _launch_song(self, request, model, max_model_requests, scene_workers, description_workers,
+                     revisions, message):
+        """Create and start a song job under the held lock; ``model`` None names a new agent identity."""
         with self._condition:
             self._require_idle()
             job_id = uuid4().hex
-            found = self._unfinished_song_model(request) if model is None else None
             directory = self.workspace.create_run(job_id)
             # Chapters run side by side, each with its own description batches.
             connected = ConnectedModel(
@@ -275,21 +331,130 @@ class EditJobs:
                 timeout_seconds=SONG_REQUEST_TIMEOUT_SECONDS,
             )
             if model is None:
-                # A failed run's answers are cached under its model name; reuse them instead of asking again.
-                connected.model = found[0] if found else "connected-agent-" + job_id
+                connected.model = "connected-agent-" + job_id
+            # An earlier run's answers are cached under its model name, so reusing it asks nothing again.
             write_json_atomic(directory / "song.request.json", dict(request, model=connected.model))
             job = EditJob(
-                job_id, self.workspace, directory, [source], music, brief, 0.0, connected,
-                catalog_path=catalog, max_model_requests=max_model_requests,
-                scene_workers=scene_workers, description_workers=description_workers,
+                job_id, self.workspace, directory, [Path(request["video"])], Path(request["audio"]),
+                request["brief"], 0.0, connected, catalog_path=Path(request["catalog"]),
+                max_model_requests=max_model_requests, scene_workers=scene_workers,
+                description_workers=description_workers,
             )
-            job.message = (
-                f"Resuming the whole-song edit with the answers of job {found[1]}"
-                if found else "Starting the whole-song edit"
-            )
+            job.message = message
+            job.revisions = revisions
+            job.vision_provider = request.get("vision_provider")
+            if revisions:
+                self._save_revisions(job)
             self._jobs[job_id] = job
             self._launch(job, "song")
             return self._snapshot(job)
+
+    def revise_chapter(
+        self, job_id: str, chapter: int, note: str = "", pace: Optional[str] = None,
+        restore_version: Optional[int] = None,
+    ) -> dict:
+        """Queue a user's correction of one song chapter; after the song ends, start a follow-up job.
+
+        During the run the correction takes the next free chapter worker, ahead of chapters that
+        have not started. A finished or failed song is edited again under its model name, so every
+        earlier answer and correction comes from the cache and only the new correction asks the agent.
+
+        :param restore_version: Bring back an earlier version of the chapter instead of redoing it.
+        :raises ValueError: Not a song job, unknown chapter or version, or neither a note nor a pace.
+        :raises RuntimeError: The song is being joined, or another operation is active.
+        """
+        if type(chapter) is not int or chapter < 0:
+            raise ValueError("Chapter must be a zero-based chapter index from chapters_ready")
+        if pace is not None and pace not in PACE_NOTES:
+            raise ValueError("Pace must be one of: " + ", ".join(PACE_NOTES))
+        note = note.strip() if isinstance(note, str) else ""
+        if restore_version is not None and (type(restore_version) is not int or restore_version < 0):
+            raise ValueError("restore_version must be 0 (the first version) or a later correction's version")
+        if len(note) > MAX_NOTE_CHARS or not (note or pace or restore_version is not None):
+            raise ValueError(f"Give a note of 1-{MAX_NOTE_CHARS} characters, a pace, or both")
+        text = (
+            f"Restore version {restore_version}" if restore_version is not None
+            else " ".join(part for part in (note, PACE_NOTES.get(pace or "")) if part)
+        )
+        with self._condition:
+            job = self._job(job_id)
+            if job.operation != "song":
+                raise ValueError("Only start_song_edit jobs have chapters to revise")
+            count = self._chapter_count(job)
+            if count is None:
+                raise ValueError("The chapter plan is not ready yet; wait for the first chapter preview")
+            if chapter >= count:
+                raise ValueError(f"This song has chapters 0-{count - 1}")
+            version = 1 + max((r["version"] for r in job.revisions if r["chapter"] == chapter), default=0)
+            known = {0, *(r["version"] for r in job.revisions if r["chapter"] == chapter)}
+            if restore_version is not None and restore_version not in known:
+                raise ValueError(f"Chapter {chapter} has versions {sorted(known)}")
+            revision = dict(chapter=chapter, note=text, version=version, state="queued",
+                            **({"restore": restore_version} if restore_version is not None else {}))
+            if job.state == "running":
+                if job.revisions_closed:
+                    raise RuntimeError(
+                        "The song is being joined now; send this correction again when the job completes"
+                    )
+                job.revisions.append(revision)
+                self._save_revisions(job)
+                self._changed()
+                return dict(job_id=job_id, revision=revision, message=(
+                    f"Chapter {chapter} correction {version} is queued; its preview appears in "
+                    "outputs.chapters_ready. Keep answering requests."
+                ))
+            request = json.loads((job.directory / "song.request.json").read_text(encoding="utf-8"))
+            earlier = [dict(r, state="queued") for r in self._saved_revisions(job.directory)]
+            started = self._launch_song(
+                {k: request[k] for k in ("video", "audio", "brief", "catalog", "vision_provider") if k in request},
+                request["model"],
+                job.max_model_requests, job.scene_workers, job.description_workers, [*earlier, revision],
+                f"Re-editing chapter {chapter} for job {job_id}; finished chapters come from saved answers",
+            )
+            return dict(started, revision=revision)
+
+    def _chapter_count(self, job) -> Optional[int]:
+        try:
+            return len(json.loads((job.directory / "map_outline.json").read_text(encoding="utf-8"))["chapters"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def _saved_revisions(self, directory: Path) -> list:
+        """Return a run's corrections, all queued again, or an empty list."""
+        try:
+            saved = json.loads((directory / "song.revisions.json").read_text(encoding="utf-8"))["revisions"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        return [
+            dict(chapter=r["chapter"], note=r["note"], version=r["version"], state="queued",
+                 **({"restore": r["restore"]} if "restore" in r else {}))
+            for r in saved
+        ]
+
+    def _save_revisions(self, job):
+        write_json_atomic(job.directory / "song.revisions.json", dict(revisions=job.revisions), ensure_ascii=False)
+
+    def _next_revision(self, job, blocked, close):
+        """Hand the song the first queued correction it can run; ``close`` ends intake before the join."""
+        with self._condition:
+            for revision in job.revisions:
+                if revision["state"] == "queued" and revision["chapter"] not in blocked:
+                    revision["state"] = "running"
+                    self._save_revisions(job)
+                    self._changed()
+                    return {k: revision[k] for k in ("chapter", "note", "version", "restore") if k in revision}
+            if close:
+                job.revisions_closed = True
+                self._changed()
+            return None
+
+    def _revision_finished(self, job, outcome):
+        with self._condition:
+            for revision in job.revisions:
+                if (revision["chapter"], revision["version"]) == (outcome["chapter"], outcome["version"]):
+                    revision.update({k: outcome[k] for k in ("state", "status", "reason") if k in outcome})
+            self._save_revisions(job)
+            self._changed()
 
     def _unfinished_song_model(self, request: dict) -> Optional[tuple]:
         """Return the model and job of the newest unfinished song edit with the same inputs, if any."""
@@ -303,6 +468,65 @@ class EditJobs:
             if {k: old.get(k) for k in request} == request and not (path.parent / "song.result.json").exists():
                 return old["model"], path.parent.name
         return None
+
+    def run_step(
+        self, step: str, inputs: dict, model: Optional[str] = None, max_model_requests: int = 40,
+    ) -> dict:
+        """Run one pipeline step on workspace files; its output goes to a new run folder.
+
+        A local step returns its result. A model step starts a job whose requests the agent answers,
+        like start_block_map; ``model`` reuses the cached answers of a job with that model name.
+
+        :raises ValueError: Unknown step or input, a path outside the workspace, or a missing file.
+        :raises RuntimeError: Another operation is active (model steps only).
+        """
+        from clipflow.application import steps
+
+        spec = steps.check_step_inputs(step, inputs)
+        resolved = dict(inputs)
+        def workspace_file(key, value):
+            if not isinstance(value, str):
+                raise ValueError(f"{key} must be a workspace path")
+            if key == "audio":
+                return self.workspace.audio(value)
+            path = Path(value)
+            found = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+            if not found.is_file():
+                raise ValueError(f"{key}: no such file in the workspace: {value}")
+            return found
+
+        for key in spec.files & set(inputs):
+            if key in spec.lists:
+                resolved[key] = [workspace_file(key, v) for v in steps.split_list(key, inputs[key])]
+            else:
+                resolved[key] = workspace_file(key, inputs[key])
+        if not spec.model:
+            directory = self.workspace.create_run("step-" + uuid4().hex)
+            return steps.run_step(step, resolved, directory / (step + spec.suffix))
+        if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
+            raise ValueError("Use 1-100 model requests")
+        for key in ("brief",):
+            if key in resolved and (not isinstance(resolved[key], str) or not resolved[key].strip()):
+                raise ValueError(f"{key} must be text")
+        with self._condition:
+            self._require_idle()
+            job_id = uuid4().hex
+            directory = self.workspace.create_run(job_id)
+            # Several pending requests let one agent answer them in a single batch.
+            connected = ConnectedModel(
+                model=model, on_change=self._changed, max_requests=max_model_requests, max_pending=4
+            )
+            if model is None:
+                connected.model = "connected-agent-" + job_id
+            job = EditJob(
+                job_id, self.workspace, directory, [], None, f"step {step}", 0.0, connected,
+                max_model_requests=max_model_requests, step_name=step, step_inputs=resolved,
+                step_output=directory / (step + spec.suffix),
+            )
+            job.message = f"Running step {step}"
+            self._jobs[job_id] = job
+            self._launch(job, "step")
+            return self._snapshot(job)
 
     def start_block_map(
         self,
@@ -532,6 +756,8 @@ class EditJobs:
                 result = self.operations.song(
                     job, lambda percent, message: self._progress(job, percent, message),
                     chapter_ready=lambda chapter: self._chapter_ready(job, chapter),
+                    next_revision=lambda blocked, close: self._next_revision(job, blocked, close),
+                    revision_finished=lambda outcome: self._revision_finished(job, outcome),
                 )
             elif job.operation == "generate":
                 result = self.operations.generate(
@@ -562,6 +788,8 @@ class EditJobs:
                     job.outputs["preview"] = str(destination)
                 elif job.operation == "block_map":
                     job.outputs["block_map"] = str(self.workspace.contained(Path(result)))
+                elif job.operation == "step":
+                    job.outputs.update(result)
                 elif job.operation in ("block_selection", "block_descriptions", "map_outline", "episode_map"):
                     job.outputs[job.operation] = str(self.workspace.contained(Path(result)))
                 else:
@@ -620,6 +848,7 @@ class EditJobs:
             **hint,
             "directory": str(job.directory),
             "outputs": dict(job.outputs),
+            **({"revisions": [dict(r) for r in job.revisions]} if job.revisions else {}),
             "scene_workers": job.scene_workers,
             "description_workers": job.description_workers,
             **({"warning": self.warning} if self.warning else {}),

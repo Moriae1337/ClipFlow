@@ -479,3 +479,45 @@ def test_following_segments_are_continuation_not_required_context():
     assert len(validate(selection(rows[:1]), rows).proposals) == 1
     with pytest.raises(ValueError, match="earlier source context"):
         validate(selection(rows[1:]), rows)
+
+
+def test_all_rejected_stories_are_asked_once_more_with_the_missing_context(tmp_path):
+    """Live 8ddc51f9: all three stories missed a line's earlier context and the edit stopped."""
+    good = selection(moments()[:1])
+    bad = deepcopy(good)
+    bad["proposals"][0]["beats"][0]["cue_id"] = "unknown"
+
+    class SecondTime(Provider):
+        def generate(self, request, repair_hint=None):
+            self.hint = repair_hint
+            real = request.storyboard["moments"][0]["cue_id"]
+            answer = bad if self.calls == 0 else good
+            self.response = json.loads(json.dumps(answer).replace("moment_v1_source_0_2", real))
+            return super().generate(request, repair_hint)
+
+    provider = SecondTime(bad)
+    result = build(tmp_path, provider, max_model_requests=2)
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert data["outcome"] == "proposals_ready" and len(data["stories"]) == 1
+    assert provider.calls == 2 and "Proposal 0 was rejected" in provider.hint
+    # The re-ask is cached too: the same story in a new job asks the model nothing.
+    from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+
+    origin = json.loads((tmp_path / "story" / "state.json").read_text(encoding="utf-8"))["identity"]["input_path"]
+    again = build_dialogue_story_review(
+        Path(origin), "Find resolve", tmp_path / "story-again", provider=provider,
+        cache_root=tmp_path / "cache", export_audio=False, max_model_requests=2,
+    )
+    assert provider.calls == 2
+    assert json.loads(Path(again["report"]).read_text(encoding="utf-8"))["outcome"] == "proposals_ready"
+
+
+def test_the_repair_hint_names_who_covers_a_line_s_earlier_context():
+    from clipflow.dialogue.story.sequences import story_repair_hint
+
+    rows = moments()
+    first, second = (m["option"]["cue_id"] for m in rows)
+    hint = story_repair_hint([dict(proposal_index=0, reason="Story omits required earlier source context")], rows)
+    assert f"{second} needs segments 0, 1, 2 heard earlier" in hint and first in hint
+    alone = story_repair_hint([], rows[1:])
+    assert "no candidate covers them, do not use it" in alone

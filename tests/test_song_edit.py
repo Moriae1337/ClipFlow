@@ -367,7 +367,7 @@ def test_song_job_status_shows_chapter_previews_while_it_runs(tmp_path):
     seen, finish = threading.Event(), threading.Event()
 
     class Operations:
-        def song(self, job, progress, chapter_ready):
+        def song(self, job, progress, chapter_ready, **kw):
             chapter_ready(dict(index=0, preview="chapter-0.preview.mp4"))
             seen.set()
             assert finish.wait(5)
@@ -443,6 +443,7 @@ def test_status_hint_appears_after_two_minutes_without_answers(tmp_path):
     job = SimpleNamespace(
         job_id="j", state="running", operation="song", operation_state="running", percent=50, message="m",
         error=None, cancelled=False, directory=tmp_path, outputs={}, scene_workers=4, description_workers=4,
+        revisions=[],
         model=SimpleNamespace(pending_ids=lambda: ["r"], waiting_seconds=lambda: 14 * 60),
     )
     try:
@@ -541,3 +542,149 @@ def test_a_correction_queued_at_the_join_still_runs_and_then_intake_closes(song)
     result = run(song, next_revision=queue, revision_finished=queue.finished.append)
     assert themes(song)[-1] == "Purpose 2\nUser correction: end on the calm water"
     assert result["chapters"][2]["version"] == 1 and queue.closed
+
+
+class RevisingSong:
+    """A fake song operation that plans two chapters and serves corrections when the test allows."""
+
+    def __init__(self):
+        self.planned, self.finish, self.models, self.received = threading.Event(), threading.Event(), [], []
+
+    def song(self, job, progress, chapter_ready, next_revision, revision_finished):
+        self.models.append((job.model.model, [dict(r) for r in job.revisions]))
+        (job.directory / "map_outline.json").write_text(json.dumps(dict(chapters=[{}, {}])), encoding="utf-8")
+        chapter_ready(dict(index=0, version=0, preview="chapter-0.preview.mp4"))
+        self.planned.set()
+        assert self.finish.wait(5)
+        while (revision := next_revision(set(), False)) is not None:
+            self.received.append(revision)
+            revision_finished(dict(revision, state="done", status="planned"))
+        assert next_revision(set(), True) is None
+        return "joined plan", dict(preview="song.mp4")
+
+
+@pytest.fixture
+def song_jobs(tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    (tmp_path / "a.mp3").write_bytes(b"a")
+    fake = RevisingSong()
+    jobs = EditJobs(Workspace(tmp_path), operations=fake)
+    yield jobs, fake
+    fake.finish.set()
+    jobs.close()
+
+
+def wait_done(jobs, job_id):
+    deadline = time.monotonic() + 10
+    while jobs.status(job_id)["state"] in ("running", "awaiting_model") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return jobs.status(job_id)
+
+
+def test_the_agent_queues_a_correction_while_the_song_runs(song_jobs):
+    jobs, fake = song_jobs
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+    assert fake.planned.wait(5)
+    queued = jobs.revise_chapter(job_id, 0, "fewer close-ups", pace="faster")
+    assert queued["revision"] == dict(
+        chapter=0, version=1, state="queued",
+        note="fewer close-ups Faster cutting: more and shorter shots, a cut on about every beat.")
+    assert jobs.status(job_id)["revisions"][0]["state"] == "queued"
+    fake.finish.set()
+    status = wait_done(jobs, job_id)
+    assert [r["chapter"] for r in fake.received] == [0]
+    assert status["revisions"] == [dict(queued["revision"], state="done", status="planned")]
+    saved = json.loads((Path(status["directory"]) / "song.revisions.json").read_text(encoding="utf-8"))
+    assert saved["revisions"] == status["revisions"]
+
+
+def test_a_correction_is_checked_before_it_is_queued(song_jobs):
+    jobs, fake = song_jobs
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+    assert fake.planned.wait(5)
+    with pytest.raises(ValueError, match="chapters 0-1"):
+        jobs.revise_chapter(job_id, 2, "calmer")
+    with pytest.raises(ValueError, match="note"):
+        jobs.revise_chapter(job_id, 0, "   ")
+    with pytest.raises(ValueError, match="Pace"):
+        jobs.revise_chapter(job_id, 0, "calmer", pace="random")
+    job = jobs._jobs[job_id]
+    job.revisions_closed = True
+    with pytest.raises(RuntimeError, match="being joined"):
+        jobs.revise_chapter(job_id, 0, "calmer")
+
+
+def test_a_correction_after_the_song_starts_a_follow_up_with_the_same_answers(song_jobs):
+    jobs, fake = song_jobs
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+    assert fake.planned.wait(5)
+    jobs.revise_chapter(job_id, 1, "end on the calm water")
+    fake.finish.set()
+    first = wait_done(jobs, job_id)
+    assert first["state"] == "completed"
+    followed = jobs.revise_chapter(job_id, 0, "more of the water fight")
+    assert followed["job_id"] != job_id and followed["revision"]["version"] == 1
+    status = wait_done(jobs, followed["job_id"])
+    model, revisions = fake.models[1]
+    # Same model name: every earlier answer, including the first correction, comes from the cache.
+    assert model == fake.models[0][0]
+    assert [(r["chapter"], r["note"], r["state"]) for r in revisions] == [
+        (1, "end on the calm water", "queued"), (0, "more of the water fight", "queued")]
+    assert [r["state"] for r in status["revisions"]] == ["done", "done"]
+
+
+def test_a_resumed_song_redoes_the_corrections_of_the_unfinished_run(song_jobs, tmp_path):
+    jobs, fake = song_jobs
+    old = tmp_path / "output" / "mcp" / "old"
+    old.mkdir(parents=True)
+    request = dict(video=str((tmp_path / "v.mp4").resolve()), audio=str((tmp_path / "a.mp3").resolve()),
+                   brief="Brief", catalog=str((tmp_path / ".clipflow-library" / "catalog.sqlite3").resolve()))
+    (old / "song.request.json").write_text(json.dumps(dict(request, model="connected-agent-old")), encoding="utf-8")
+    (old / "song.revisions.json").write_text(json.dumps(dict(revisions=[
+        dict(chapter=1, note="calmer", version=1, state="running")])), encoding="utf-8")
+    fake.finish.set()
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+    wait_done(jobs, job_id)
+    model, revisions = fake.models[0]
+    assert model == "connected-agent-old"
+    assert revisions == [dict(chapter=1, note="calmer", version=1, state="queued")]
+
+
+def test_the_user_can_bring_back_an_earlier_version(song):
+    queue = Corrections(correction(0, "closer shots"), dict(correction(0, "Restore version 0", version=2), restore=0),
+                        correction(0, "faster", version=3))
+    ready = []
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append,
+                 chapter_ready=ready.append)
+    # The restore asks nothing; the next correction starts again from the first version's notes.
+    assert themes(song) == ["Purpose 0", "Purpose 0\nUser correction: closer shots",
+                            "Purpose 0\nUser correction: faster", "Purpose 1", "Purpose 2"]
+    restored = [c for c in ready if c.get("restored")]
+    assert [(c["index"], c["version"]) for c in restored] == [(0, 0)]
+    assert [f["state"] for f in queue.finished] == ["done", "done", "done"]
+    assert result["chapters"][0]["version"] == 3
+
+
+def test_restoring_a_missing_version_fails_without_stopping_the_song(song):
+    queue = Corrections(dict(correction(0, "Restore version 4"), restore=4))
+    result = run(song, chapter_workers=1, next_revision=queue, revision_finished=queue.finished.append)
+    assert queue.finished[0]["state"] == "failed" and "no kept version 4" in queue.finished[0]["reason"]
+    assert result["chapters"][0]["version"] == 0 and result["status"] == "completed"
+
+
+def test_restore_is_checked_and_replayed_after_the_song(song_jobs):
+    jobs, fake = song_jobs
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
+    assert fake.planned.wait(5)
+    with pytest.raises(ValueError, match=r"versions \[0\]"):
+        jobs.revise_chapter(job_id, 0, restore_version=1)
+    jobs.revise_chapter(job_id, 0, "closer shots")
+    fake.finish.set()
+    wait_done(jobs, job_id)
+    followed = jobs.revise_chapter(job_id, 0, restore_version=0)
+    assert followed["revision"]["restore"] == 0 and followed["revision"]["note"] == "Restore version 0"
+    wait_done(jobs, followed["job_id"])
+    assert [r.get("restore") for r in fake.models[1][1]] == [None, 0]

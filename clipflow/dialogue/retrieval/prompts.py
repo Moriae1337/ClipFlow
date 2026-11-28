@@ -2,11 +2,15 @@
 
 RETRIEVED_MOMENT_PROMPT = """Propose original speech excerpts relevant to brief.
 Quotes, monologues and exchanges are all allowed; do not require a conversation.
-Return a small useful set of alternative candidates, not an assembled voice story.
+Return four to eight alternative candidates, not an assembled voice story.
+Include lines that continue another candidate (its reason, consequence, answer or resolve),
+and a short line inside a longer exchange as its own candidate, so a later step can build a story.
 For each candidate, use a supplied transcript_id and original segment_indexes.
 Each excerpt must be contiguous and entirely contained in one supplied window.
 You may select neighboring context segments when needed to complete a thought;
 match_segment_indexes indicate search hits, not the only selectable speech.
+conversation_starts, when supplied, lists segments that open a new conversation after a long pause;
+segments up to the next start are one exchange, so look there for a line's answer or resolve.
 Never splice distant lines or combine transcript revisions inside one excerpt.
 Do not rewrite dialogue or invent timestamps.
 Each candidate must fit voice_budget_seconds including source padding;

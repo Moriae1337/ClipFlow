@@ -69,7 +69,8 @@ def make_song_edit(
     :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes;
         a failed first pass is reported too, without a preview.
     :param next_revision: ``(blocked, close)`` returns the first queued correction
-        ``{chapter, note, version}`` whose chapter is not in ``blocked``, or None; ``close=True`` comes
+        ``{chapter, note, version}`` (plus ``restore``: an earlier version to bring back) whose
+        chapter is not in ``blocked``, or None; ``close=True`` comes
         once before the join and must atomically return a last correction or stop accepting new ones.
     :param revision_finished: Called with each correction's outcome: ``done``, ``kept_previous`` or ``failed``.
     :returns: Joined plan path, rendered preview, outline, per-chapter results and draft review entries.
@@ -156,13 +157,16 @@ def make_song_edit(
             return result, None
         return result, dict(index=i, title=chapter["title"], start=chapter["music_start"],
                             end=chapter["music_start"] + chapter["duration"], status=result["status"],
-                            version=version, preview=str(preview), review=len(result.get("review", [])))
+                            version=version, preview=str(preview), review=len(result.get("review", [])),
+                            clips=len(plan.clips))
 
     # Chapters own disjoint blocks and share no shots; two at once let one chapter's local
     # scene preparation overlap the agent's answers for the other. A user's correction takes the
     # next free worker, ahead of chapters that have not started; the join waits for all of them.
     results: Dict[int, dict] = {}
     versions: Dict[int, int] = {}
+    # Every kept version with the notes it was made from, so the user can go back to it.
+    history: Dict[int, Dict[int, tuple]] = {}
     pending, busy, failure = deque(outline["chapters"]), set(), []
     condition = threading.Condition()
 
@@ -182,7 +186,8 @@ def make_song_edit(
                         if revision is None:
                             return None
                     chapter = by_index[revision["chapter"]]
-                    notes.setdefault(chapter["index"], []).append(revision["note"])
+                    if "restore" not in revision:
+                        notes.setdefault(chapter["index"], []).append(revision["note"])
                 busy.add(chapter["index"])
                 return chapter, revision
             return None
@@ -191,6 +196,9 @@ def make_song_edit(
         while (task := take()) is not None:
             chapter, revision = task
             i = chapter["index"]
+            if revision is not None and "restore" in revision:
+                restore(i, revision)
+                continue
             try:
                 result, entry = edit_chapter(chapter, revision["version"] if revision else 0)
             except BaseException as error:
@@ -201,8 +209,11 @@ def make_song_edit(
             with condition:
                 replaced = revision is None or (
                     STATUS_RANK.get(result["status"], 0) >= STATUS_RANK.get(results[i]["status"], 0))
+                version = revision["version"] if revision else 0
+                if result["status"] in KEPT_STATUSES:
+                    history.setdefault(i, {})[version] = (result, entry, list(notes.get(i, ())))
                 if replaced:
-                    results[i], versions[i] = result, revision["version"] if revision else 0
+                    results[i], versions[i] = result, version
                 busy.discard(i)
                 condition.notify_all()
             if entry is not None and replaced:
@@ -215,6 +226,22 @@ def make_song_edit(
                 state = ("done" if result["status"] in KEPT_STATUSES else "failed") if replaced else "kept_previous"
                 revision_finished(dict(revision, state=state, status=result["status"], **(
                     {} if state == "done" else dict(reason=result.get("error", result["status"])))))
+
+    def restore(i, revision):
+        """Make an earlier kept version current again; later corrections build on its notes."""
+        with condition:
+            found = history.get(i, {}).get(revision["restore"])
+            if found:
+                results[i], versions[i], notes[i] = found[0], revision["restore"], list(found[2])
+            busy.discard(i)
+            condition.notify_all()
+        if found is None:
+            revision_finished(dict(revision, state="failed", status="missing",
+                                   reason=f"Chapter {i} has no kept version {revision['restore']}"))
+            return
+        if found[1] is not None:
+            chapter_ready(dict(found[1], restored=True))
+        revision_finished(dict(revision, state="done", status=found[0]["status"]))
 
     with shared_catalog_locks(), ThreadPoolExecutor(max_workers=chapter_workers) as pool:
         for future in [submit_with_trace(pool, work) for _ in range(chapter_workers)]:

@@ -9,9 +9,12 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
 # Inline image budget per get_model_requests call; remaining cards are fetched individually.
 MAX_INLINE_CARD_BYTES = 8 * 1024 * 1024
-# Antigravity moves larger tool results into a file and parses them with scripts
-# (chapter 1 trial, 2026-11-16: 4 sheets ~1.1 MB took ~6 min per batch; one ~270 KB took ~50 s).
+# Antigravity spills long tool text into a file and parses it with scripts
+# (chapter 1 trial, 2026-11-16: ~1.1 MB result took ~6 min). Images always go to a media
+# file and are read in ~3-7 s at 20 KB-2 MB (size probe, 2026-11-24), so only text counts here.
 MAX_BATCH_RESPONSE_BYTES = 320 * 1024
+# Safety cap for base64 sheet images in one get_model_requests reply.
+MAX_BATCH_IMAGE_BYTES = 8 * 1024 * 1024
 
 
 def create_server(jobs):
@@ -33,7 +36,7 @@ def create_server(jobs):
         model: Optional[str] = None,
         catalog_path: Optional[str] = None,
         music_interpretation_path: Optional[str] = None,
-        max_model_requests: int = 16,
+        max_model_requests: Optional[int] = None,
         dialogue: bool = False,
         transcript_path: Optional[str] = None,
         dialogue_retrieval: bool = False,
@@ -105,13 +108,16 @@ def create_server(jobs):
         max_model_requests: int = 300,
         scene_workers: int = 4,
         description_workers: int = 4,
+        vision_provider: Optional[str] = None,
     ) -> dict:
         """Make one edit for the whole song: source map, chapters, join and render in one job.
 
         Answer every request until the job completes; outputs.preview is the final video.
         A chapter that ends as a draft is kept; outputs.draft_review lists its shots to check.
         Pass model only when the connected agent's actual identity is known; the same model
-        lets a repeated run reuse earlier answers.
+        lets a repeated run reuse earlier answers. vision_provider ("gemini", "openai" or
+        "anthropic") answers shot descriptions, search checks and block summaries through that API,
+        in parallel; the remaining requests still come to you.
         """
         return jobs.start_song_edit(
             video,
@@ -122,6 +128,46 @@ def create_server(jobs):
             max_model_requests=max_model_requests,
             scene_workers=scene_workers,
             description_workers=description_workers,
+            vision_provider=vision_provider,
+        )
+
+    @server.tool(annotations=write, structured_output=False)
+    def revise_chapter(
+        job_id: str, chapter: int, note: str = "", pace: Optional[str] = None,
+        restore_version: Optional[int] = None,
+    ) -> dict:
+        """Redo one chapter of a start_song_edit job with the user's correction.
+
+        chapter is the zero-based index from outputs.chapters_ready. note says what to change in
+        content terms, e.g. "fewer close-ups, more of the water fight"; pace "faster" or "slower"
+        changes how often shots are cut. While the song runs, the correction goes ahead of chapters
+        that have not started and its new version appears in chapters_ready; status.revisions shows
+        its state. A worse redo keeps the previous version; restore_version brings back an earlier
+        one (0 is the first) when the user liked it more. After the song has completed, this
+        starts a short follow-up job that reuses every earlier answer: answer its requests as usual.
+        """
+        return jobs.revise_chapter(job_id, chapter, note=note, pace=pace, restore_version=restore_version)
+
+    @server.tool(annotations=read, structured_output=False)
+    def list_steps() -> list:
+        """List the pipeline steps that run alone: their inputs, output and whether they need a model."""
+        from clipflow.application.steps import list_steps as describe
+
+        return describe()
+
+    @server.tool(annotations=write, structured_output=False)
+    async def run_step(
+        step: str, inputs: dict, model: Optional[str] = None, max_model_requests: int = 40
+    ) -> dict:
+        """Run one pipeline step on workspace files, e.g. retime a chapter's assembly.json to another song.
+
+        inputs maps the step's input names from list_steps to paths, numbers or text. A step with
+        needs_model starts a job: answer its requests as for start_block_map, then read outputs from
+        get_edit_status. model reuses the answers of an earlier job of that model name. Use
+        start_song_edit for a whole edit; use this only when the user asks for one part.
+        """
+        return await anyio.to_thread.run_sync(
+            lambda: jobs.run_step(step, inputs, model=model, max_model_requests=max_model_requests)
         )
 
     @server.tool(annotations=write, structured_output=False)
@@ -170,14 +216,14 @@ def create_server(jobs):
         layout="sheet" sends one labelled image per request (SCENE <scene_id> headers);
         layout="cards" sends each scene card separately. include_schema=False keeps only
         the title of a response_schema you have already seen.
-        Stops adding requests past ~320 KB; the reply then says how many remain.
+        Stops adding requests past ~320 KB of text or 8 MB of images; the reply then says how many remain.
         """
         if type(max_requests) is not int or not 1 <= max_requests <= 8:
             raise ValueError("max_requests must be an integer from 1 to 8")
         if layout not in ("sheet", "cards"):
             raise ValueError('layout must be "sheet" or "cards"')
         content: List[Union[TextContent, ImageContent]] = []
-        inline = size = 0
+        inline = text_size = image_size = 0
         pending = jobs.pending_ids(job_id)[:max_requests]
         for count, request_id in enumerate(pending):
             request = jobs.request(job_id, request_id)
@@ -207,12 +253,15 @@ def create_server(jobs):
                         type="text", text=f"request_id={request_id} scene_id={card['scene_id']}"))
                     parts.append(ImageContent(type="image", mimeType=image.mime_type,
                                               data=base64.b64encode(image.image_bytes).decode("ascii")))
-            weight = sum(len(p.text) if isinstance(p, TextContent) else len(p.data) for p in parts)
-            if count and size + weight > MAX_BATCH_RESPONSE_BYTES:
+            text = sum(len(p.text) for p in parts if isinstance(p, TextContent))
+            image = sum(len(p.data) for p in parts if isinstance(p, ImageContent))
+            if count and (text_size + text > MAX_BATCH_RESPONSE_BYTES
+                          or image_size + image > MAX_BATCH_IMAGE_BYTES):
                 content.append(TextContent(type="text", text=json.dumps(
                     {"more_pending": len(pending) - count, "reason": "response size limit; call again"})))
                 break
-            size += weight
+            text_size += text
+            image_size += image
             content.extend(parts)
         return content
 

@@ -3,7 +3,9 @@
 SERVER_INSTRUCTIONS = (
     "For a whole song or any music longer than 40 s, call start_song_edit(video, audio, brief): one job "
     "maps the source, plans chapters, edits each one, joins and renders them. Use start_edit only for "
-    "short clips. Start an edit, then poll get_edit_status. When awaiting_model, prefer get_model_requests: it "
+    "short clips. Start an edit, then call get_edit_status with wait_seconds=20 again and again: it returns "
+    "as soon as a request is ready, so never sleep or wait on your own timer between calls. "
+    "When awaiting_model, prefer get_model_requests: it "
     "returns a pending request with one labelled sheet image; each SCENE header is the scene_id. "
     "After the first request of a schema, pass include_schema=false. Answer with submit_model_responses. "
     "get_model_request, get_scene_card and submit_model_response remain for one request at a time. "
@@ -15,5 +17,7 @@ SERVER_INSTRUCTIONS = (
     "After completion, render_edit or inspect_edit. Inputs must be workspace media files. "
     "During start_song_edit, outputs.chapters_ready grows as chapters finish: show each new chapter's "
     "preview to the user and ask what to change; keep answering requests meanwhile. "
+    "When the user wants a chapter changed, call revise_chapter with their words as note "
+    "(and pace faster/slower if they ask), then keep answering requests. "
     "If the user writes while a song edit runs, reply briefly, then keep answering requests until the job completes."
 )
