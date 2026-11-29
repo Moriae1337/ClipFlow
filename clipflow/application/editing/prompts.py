@@ -15,6 +15,9 @@ admit distinct shots. Avoid reusing one event merely to fill the requested durat
 Decide from the theme how far apart in source time consecutive shots should be: a dynamic
 edit usually jumps between moments, a continuous scene may stay. Avoid near-identical
 consecutive shots (the same view from adjacent source time) unless the theme needs that hold.
+Keep continuity: each shot must be plausible right after the shots before it. Never undo
+what the viewer has already seen happen or change, unless the theme asks for a flashback.
+Episode time may still jump forward.
 Provide positive duration_budget_seconds per chapter as relative editorial budgets;
 local code normalizes their total to target_duration. These are intentions, not
 final trims or proven safe capacities. Do not stretch, repeat or freeze footage.

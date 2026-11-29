@@ -233,10 +233,10 @@ that scene. Use unrelated shots between lines, or when they show what the words 
 Decide from the brief how far apart in source time consecutive shots should be: a dynamic
 edit usually jumps between moments, a continuous scene may stay. Avoid near-identical
 consecutive shots (the same view from adjacent source time) unless the brief needs that hold.
-Keep the visual story in episode order: never show an outcome (a death, a defeat, an
-aftermath) before the shots of what led to it. A line said late in the episode may still
-play early, but then do not sync it or use its own scene; cover it with footage from
-before that moment, and show its own scene only where the story has reached it.
+Keep continuity: each shot must be plausible right after the shots before it. Never undo
+what the viewer has already seen happen or change, unless the brief asks for a flashback.
+Episode time may still jump forward. A line said late in the episode may still play early
+over earlier footage; show its own scene only where the story has reached it.
 Each scene's motion is measured movement from 0 (a still picture) to 1. Prefer moving shots; a still
 one fits only a deliberate pause or a reaction the line needs. Mark fight needs motion action and
 quiet dialogue needs calm. Code rejects a plan
