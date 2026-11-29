@@ -81,6 +81,9 @@ class SearchDecision(BaseModel):
     scene_id: int = Field(ge=0, strict=True)
     verdict: Literal["confirmed", "rejected", "uncertain"]
     reason: str = Field(min_length=1, max_length=600)
+    # Transcript timing cannot tell on-screen speech from an off-screen voice (rival: ~70% of
+    # speech-timed shots showed no mouth); the image check can.
+    talking_mouth: Literal["yes", "no", "unclear"] = "unclear"
 
 
 class SearchVerification(BaseModel):

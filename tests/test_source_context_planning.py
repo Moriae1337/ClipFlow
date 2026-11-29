@@ -436,7 +436,7 @@ def test_assembly_accepts_over_100_confirmed_and_sends_only_proposal_ids_to_llm(
         "prepare_assembly_proposals",
         lambda *a, **k: {
             "status": "proposals_ready",
-            "proposals": [{"shot_ids": [all_ids[0], all_ids[35], all_ids[70]], "chapter_durations": [4.5]}],
+            "proposals": [{"shot_ids": [all_ids[0], all_ids[35], all_ids[70]], "capacities": [1.5, 1.5, 1.5], "chapter_durations": [4.5]}],
         },
     )
 

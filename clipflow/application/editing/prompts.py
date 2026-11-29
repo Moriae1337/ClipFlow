@@ -9,7 +9,8 @@ Choose a useful number of needs; do not force one need per chapter or fill a quo
 Before answering, add one supporting shot's available_duration per need: the total
 must exceed target_duration with some margin, since trimming shortens shots.
 Each need has a purpose, a short English visual_query of at most 16 simple words,
-and supporting_shot_ids from this catalog. Needs across the full outline should
+and supporting_shot_ids from this catalog. Set motion to action when the need should show
+visible movement, calm for a still moment, otherwise any. Needs across the full outline should
 admit distinct shots. Avoid reusing one event merely to fill the requested duration.
 Decide from the theme how far apart in source time consecutive shots should be: a dynamic
 edit usually jumps between moments, a continuous scene may stay. Avoid near-identical

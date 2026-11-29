@@ -164,10 +164,10 @@ def test_empty_selected_speech_is_rejected(database, transcript):
         materialize(request, [candidate(transcript_id)], originals)
 
 
-def test_later_invalid_candidate_raises_instead_of_returning_partial_results(prepared_request, originals):
+def test_a_moment_over_the_voice_budget_is_left_out_and_the_rest_kept(prepared_request, originals):
     request, first, _ = prepared_request
-    with pytest.raises(ValueError, match="exceeds the voice budget"):
-        materialize(request, [candidate(first), candidate(first, (3, 4, 5, 6))], originals)
+    result = materialize(request, [candidate(first), candidate(first, (3, 4, 5, 6))], originals)
+    assert [span.indexes for _, span in result] == [(5,)]
 
 
 def test_insufficient_context_still_checks_original_evidence(prepared_request, originals):

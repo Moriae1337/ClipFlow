@@ -121,19 +121,25 @@ def _music_duck_filter(edit_plan: EditPlan) -> str:
     if not edit_plan.dialogue_overlays:
         return ""
     attack, release = MUSIC_DUCK_ATTACK_SECONDS, MUSIC_DUCK_RELEASE_SECONDS
+    # A line too quiet at the voice gain ceiling ducks the music deeper; without one the command stays as before.
+    per_line = any(o.music_duck is not None for o in edit_plan.dialogue_overlays)
     depths = []
     for overlay in edit_plan.dialogue_overlays:
         start = max(0.0, overlay.timeline_start - edit_plan.music_start)
         end = start + overlay.source_end - overlay.source_start
         # Rising ramp before the line and falling ramp after it; min() keeps the plateau.
-        depths.append(
-            f"min(clip((t{attack - start:+.3f})/{attack},0,1),clip(({end + release:.3f}-t)/{release},0,1))"
-        )
+        ramp = f"min(clip((t{attack - start:+.3f})/{attack},0,1),clip(({end + release:.3f}-t)/{release},0,1))"
+        if per_line:
+            duck = overlay.music_duck if overlay.music_duck is not None else MUSIC_DUCK_GAIN
+            ramp = f"{1 - duck:.3f}*{ramp}"
+        depths.append(ramp)
     # FFmpeg's max() is binary, so nest it for several lines.
     depth = depths[0]
     for other in depths[1:]:
         depth = f"max({depth},{other})"
     # Quotes keep the expression's commas from splitting the filter chain.
+    if per_line:
+        return f"volume='1-{depth}':eval=frame,"
     return f"volume='1-{1 - MUSIC_DUCK_GAIN}*{depth}':eval=frame,"
 
 

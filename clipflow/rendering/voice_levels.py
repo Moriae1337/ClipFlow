@@ -7,7 +7,7 @@ from typing import Optional
 import numpy as np
 
 from clipflow.contracts.plan import EditPlan
-from clipflow.rendering.commands import _build_audio_filtergraph
+from clipflow.rendering.commands import MUSIC_DUCK_GAIN, _build_audio_filtergraph
 
 logger = logging.getLogger(__name__)
 
@@ -66,3 +66,46 @@ def fitted_gains(gains, levels, target=TARGET_VOICE_OVER_MUSIC_DB, ceiling=MAX_V
         else round(min(max(g, g * 10 ** ((target - (level["voice_db"] - level["music_db"])) / 20)), max(g, ceiling)), 3)
         for g, level in zip(gains, levels)
     ]
+
+
+# Deepest per-line music duck (about -20 dB); deeper sounds like the song stopped.
+MIN_MUSIC_DUCK = 0.1
+
+
+def deeper_ducks(gains, levels, ceiling=MAX_VOICE_GAIN, target=TARGET_VOICE_OVER_MUSIC_DB) -> list[Optional[float]]:
+    """Return a deeper music duck for each line still under ``target`` at the gain ceiling, else ``None``."""
+    return [
+        max(MIN_MUSIC_DUCK, round(MUSIC_DUCK_GAIN * 10 ** ((level["voice_db"] - level["music_db"] - target) / 20), 3))
+        if g >= ceiling and level["voice_db"] - level["music_db"] < target else None
+        for g, level in zip(gains, levels)
+    ]
+
+
+def _with_mix(plan: EditPlan, gains, ducks) -> EditPlan:
+    return plan.model_copy(update={"dialogue_overlays": [
+        o.model_copy(update={"gain": g, "music_duck": d}) for o, g, d in zip(plan.dialogue_overlays, gains, ducks)]})
+
+
+def fit_voice_mix(plan: EditPlan) -> Optional[dict]:
+    """Lift quiet lines, then duck the music deeper under lines the gain ceiling left quiet.
+
+    The limiter squeezes a lifted voice, so levels are measured again after each change rather
+    than predicted from gain ratios.
+    :returns: ``dict(gains, ducks, levels)`` per overlay with the final measured levels, or ``None``
+        when FFmpeg cannot mix.
+    """
+    levels = measure_voice_levels(plan)
+    if levels is None:
+        return None
+    gains = fitted_gains([o.gain for o in plan.dialogue_overlays], levels)
+    ducks = [o.music_duck for o in plan.dialogue_overlays]
+    levels = measure_voice_levels(_with_mix(plan, gains, ducks))
+    if levels is None:
+        return None
+    deeper = deeper_ducks(gains, levels)
+    if any(d is not None for d in deeper):
+        ducks = [d if d is not None else old for d, old in zip(deeper, ducks)]
+        levels = measure_voice_levels(_with_mix(plan, gains, ducks))
+        if levels is None:
+            return None
+    return dict(gains=gains, ducks=ducks, levels=levels)

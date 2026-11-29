@@ -125,6 +125,13 @@ def generation(prepared, monkeypatch, tmp_path):
     )
 
 
+def test_shots_marked_for_review_tell_the_agent_it_is_a_draft(generation):
+    run, args, _ = generation
+    result = run(**args, provider=Provider(uncertain_trim=1), max_model_dispatches=8)
+    assert result["status"] == "draft_needs_review", result
+    assert result["review"] == [dict(part_index=1, reason="Required context is not established")]
+
+
 @pytest.mark.parametrize("workers", [1, 4])
 def test_dialogue_inspections_receive_scene_workers(generation, monkeypatch, workers):
     from clipflow.application.editing import planning, preflight

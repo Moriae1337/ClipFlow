@@ -152,6 +152,28 @@ class SourceCatalog:
             if description is not None:
                 index_ready_description(self.connection, key)
 
+    def retire_description(self, key):
+        """Send a ready description back to pending and out of search, so the next pass describes it again.
+
+        :returns: Whether a ready description was retired.
+        """
+        with atomic_write(self.connection):
+            row = self.connection.execute(
+                """SELECT rowid FROM shot_descriptions
+                WHERE shot_id=? AND recipe_id=? AND evidence_id=? AND status='ready'""",
+                tuple(key),
+            ).fetchone()
+            if row is None:
+                return False
+            self.connection.execute("DELETE FROM description_search WHERE rowid=?", (row[0],))
+            # The saved raw batch would restore the same false text; drop it with the description.
+            self.connection.execute(
+                """UPDATE shot_descriptions SET status='pending', description_json=NULL, error=NULL,
+                raw_response=NULL, response_index=NULL, response_ids_json=NULL WHERE rowid=?""",
+                (row[0],),
+            )
+        return True
+
     def rebuild_search_index(self):
         """Restore the derived lexical index without changing source observations."""
         with atomic_write(self.connection):

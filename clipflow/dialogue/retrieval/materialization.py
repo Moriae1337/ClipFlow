@@ -17,6 +17,10 @@ from clipflow.dialogue.retrieval.validation import (
 from clipflow.dialogue.speakers import transcript_digest
 
 
+class ExcerptsOverBudget(ValueError):
+    """Every proposed moment ran past the voice budget."""
+
+
 def _inside_one_window(request: ModelRequest, transcript_id: str, indexes: tuple[int, ...]) -> bool:
     """Check that every index belongs to one supplied evidence window of that transcript."""
     wanted = set(indexes)
@@ -67,6 +71,8 @@ def materialize_retrieved_excerpts(
     :param transcripts: Transcript ID mapped to source ID and original analysis.
     :returns: Proposal/span pairs in model response order; required adjacent earlier
         context is joined into the excerpt, and resulting duplicates keep their first position.
+        Moments longer than the voice budget are left out.
+    :raises ExcerptsOverBudget: Every moment was longer than the voice budget.
     """
     selection = validate_retrieved_references(request, raw)
 
@@ -76,6 +82,7 @@ def materialize_retrieved_excerpts(
     policy = DialoguePhrasePolicy()
     result: list[tuple[RetrievedMomentProposal, DialoguePhraseSpan]] = []
     seen: set[tuple] = set()
+    too_long: list[str] = []
 
     for proposal in selection.moments:
         analysis = checked[proposal.transcript_id]
@@ -97,10 +104,16 @@ def materialize_retrieved_excerpts(
         if not 0 <= span.start < span.end <= analysis.duration:
             raise ValueError("Invalid original excerpt interval")
         if span.end - span.start > budget:
-            raise ValueError("Original excerpt exceeds the voice budget")
+            # Live 260a1aad: one 16.6 s moment of seven stopped a 16 s edit; drop it, keep the rest.
+            too_long.append(f"segments {list(indexes)} last {span.end - span.start:.1f} s")
+            continue
 
         result.append((proposal, span))
 
+    if too_long and not result:
+        raise ExcerptsOverBudget(
+            f"Every moment exceeds the voice budget of {budget} s ({'; '.join(too_long)}); choose fewer segments"
+        )
     return result
 
 

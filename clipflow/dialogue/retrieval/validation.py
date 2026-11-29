@@ -63,8 +63,14 @@ def validate_retrieved_references(
         raise ValueError("Selection status and moments disagree")
 
     seen = set()
+    moments = []
 
     for proposal in selection.moments:
+        # Live 26e4b06a: standalone moments came back with nearby segments listed as context;
+        # the status is the verdict, so the stray list is dropped instead of failing the run.
+        if proposal.context_status == "standalone" and proposal.context_segment_indexes:
+            proposal = proposal.model_copy(update={"context_segment_indexes": []})
+        moments.append(proposal)
         windows = supplied.get(proposal.transcript_id)
         if windows is None:
             raise ValueError("Selected transcript was not supplied")
@@ -100,4 +106,4 @@ def validate_retrieved_references(
             raise ValueError("Duplicate retrieved excerpt")
         seen.add(key)
 
-    return selection
+    return selection.model_copy(update={"moments": moments})

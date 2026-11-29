@@ -85,6 +85,7 @@ def prepare_retrieval_batch(
                 min_duration=minimum_shot_duration,
                 shot_ids=shot_ids,
                 demote=demote,
+                motion=getattr(p, "motion", "any"),
             ),
         )
         for p in needs.parts
@@ -157,7 +158,13 @@ def verify_search_pool(root, groups, pool, provider, known=frozenset()):
         decisions, problem = _tolerant_decisions(raw, pairs)
     return dict(
         decisions=[
-            dict(query_index=d.query_index, shot_id=shots[d.scene_id], verdict=d.verdict, reason=d.reason)
+            dict(
+                query_index=d.query_index,
+                shot_id=shots[d.scene_id],
+                verdict=d.verdict,
+                reason=d.reason,
+                talking_mouth=d.talking_mouth,
+            )
             for d in decisions.values()
         ],
         answer_problem=problem,
@@ -235,6 +242,7 @@ def _record_part_candidates(
                 source_start=hit["source_start"],
                 source_end=hit["source_end"],
                 semantic_similarity=hit.get("semantic_similarity"),
+                **({"talking_mouth": decision["talking_mouth"]} if decision and "talking_mouth" in decision else {}),
             )
         )
     confirmed = [d["shot_id"] for d in candidates if d["verdict"] == "confirmed"]
@@ -339,7 +347,10 @@ def retrieve_outline(
         def check(batch, top_up=False):
             # A plain holder: SequenceNeeds caps outlines at 8 needs, but a check batch may hold 12.
             needs = SimpleNamespace(parts=[
-                SequenceNeed.model_validate({k: p[k] for k in ("purpose", "visual_query", "supporting_shot_ids")})
+                SequenceNeed.model_validate(
+                    {k: p[k] for k in ("purpose", "visual_query", "supporting_shot_ids")}
+                    | dict(motion=p.get("motion", "any"))
+                )
                 for p in batch
             ])
             groups, pool, _ = prepare_retrieval_batch(
@@ -393,7 +404,11 @@ def retrieve_outline(
             for part in parts:
                 for c in part["candidates"]:
                     if c["verdict"] != "not_checked":
-                        known[(part["visual_query"], c["shot_id"])] = dict(verdict=c["verdict"], reason=c["reason"])
+                        known[(part["visual_query"], c["shot_id"])] = dict(
+                            verdict=c["verdict"],
+                            reason=c["reason"],
+                            **({"talking_mouth": c["talking_mouth"]} if "talking_mouth" in c else {}),
+                        )
             empty = [
                 p
                 for p in parts

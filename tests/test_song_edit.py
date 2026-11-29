@@ -413,7 +413,7 @@ def test_a_song_waits_for_the_agent_and_names_itself_when_busy(tmp_path, monkeyp
         job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief")["job_id"]
         assert started.wait(5)
         assert deadlines == [SONG_REQUEST_TIMEOUT_SECONDS] and SONG_REQUEST_TIMEOUT_SECONDS >= 6 * 3600
-        with pytest.raises(RuntimeError, match=f"job {job_id}.*do not cancel"):
+        with pytest.raises(RuntimeError, match=f"job {job_id}.*If the user asked to stop it"):
             jobs.start_song_edit("v.mp4", "a.mp3", "Brief")
     finally:
         finish.set()

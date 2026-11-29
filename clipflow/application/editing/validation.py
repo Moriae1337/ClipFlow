@@ -45,7 +45,8 @@ def validate_sequence_outline(raw, known_ids, duration, chapter_count):
                     chapter_index=chapter_index,
                     need_index=need_index,
                     chapter_purpose=chapter.purpose,
-                    **need.model_dump(),
+                    # Default motion stays out, so reports written before the field still match.
+                    **need.model_dump(exclude={"motion"} if need.motion == "any" else set()),
                 )
             )
     return outline, parts

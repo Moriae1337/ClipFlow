@@ -190,3 +190,16 @@ def test_search_cli_has_no_provider(library, tmp_path, monkeypatch, capsys):
     assert cli.main(["search-source","--video",str(library[3]),"--catalog",str(library[4]),
                      "--query","goggles","--output",str(output)]) == 0
     assert json.loads(capsys.readouterr().out)["selected"] == 1
+
+
+def test_a_retired_description_leaves_search_and_waits_to_be_described_again(library):
+    from clipflow.catalog.search import search_descriptions
+
+    catalog, snapshot, _, _, _, first, _ = library
+    assert search_descriptions(catalog.connection, snapshot["analysis_id"], "goggles")
+    assert catalog.retire_description(first) is True
+    assert search_descriptions(catalog.connection, snapshot["analysis_id"], "goggles") == []
+    record = catalog.get_description(first)
+    assert record["status"] == "pending" and record["description"] is None and record["raw_response"] is None
+    assert catalog.retire_description(first) is False
+    catalog.check_search_index()

@@ -172,14 +172,13 @@ def test_a_map_too_large_to_pick_from_plans_keywords_from_the_text(tmp_path, mon
 
 
 class InconsistentOnce(Recording):
-    """First claims a standalone line with context, as live job 70d81ce8 did; fixes it when told why."""
+    """First claims a line needs context but names none; fixes it when told why."""
 
     def generate(self, request, repair_hint=None):
         self.hints = getattr(self, "hints", []) + [repair_hint]
         answer = json.loads(super().generate(request, repair_hint))
         if repair_hint is None and request.response_schema.__name__ == "RetrievedMomentSelection":
-            segments = request.storyboard["evidence"]["windows"][0]["segments"]
-            answer["moments"][0]["context_segment_indexes"] = [segments[1]["segment_index"]]
+            answer["moments"][0].update(context_status="requires_context", context_segment_indexes=[])
         return json.dumps(answer)
 
 

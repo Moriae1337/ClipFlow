@@ -138,6 +138,19 @@ def test_late_anchors_are_found_without_exhausting_the_search():
         assert placed["timeline_start"] <= cue["timeline_start"] < placed["timeline_end"]
 
 
+def test_a_line_whose_shots_cannot_hold_it_is_named_at_once():
+    # Live c64e68e7: the last line opened on part 13 of 15, whose shots held 3.3 s for 6.7 s of voice.
+    music = MusicAnalysis(
+        file_path="music.wav", duration=40, bpm=120, best_start=0, best_end=30,
+        beats=[BeatPoint(time=i * 0.5) for i in range(61)],
+    )
+    from clipflow.dialogue.story.joint_timing import time_dialogue_sequence
+
+    spans = [[(i * 10, i * 10 + 3.5)] for i in range(13)] + [[(200, 201)], [(210, 212)]]
+    with pytest.raises(ValueError, match=r"Cue b opens on part 13: the shots from there hold 3.0 s .* runs 6.0 s"):
+        time_dialogue_sequence(music, spans, [voice("a", 1, 3), voice("b", 300, 306)], [1, 13], region=(0, 30))
+
+
 @pytest.mark.parametrize("case", ["source_overlap", "late_anchor", "unknown_anchor", "capacity", "too_long"])
 def test_invalid_or_infeasible_obligations_fail_without_partial_voice(case):
     options, anchors, safe = [voice()], [0], None
@@ -225,9 +238,9 @@ def prepared(library, tmp_path, monkeypatch):
 class JointProvider:
     name, model = "fixture", "joint-voice"
 
-    def __init__(self, reject_trims=False, drop_ending_on_replan=False, uncertain_trim=None):
+    def __init__(self, reject_trims=False, drop_ending_on_replan=False, uncertain_trim=None, refuse_assembly=False):
         self.requests, self.reject_trims, self.drop = [], reject_trims, drop_ending_on_replan
-        self.uncertain_trim = uncertain_trim
+        self.uncertain_trim, self.refuse_assembly = uncertain_trim, refuse_assembly
 
     def generate(self, request, repair_hint=None):
         import json
@@ -270,6 +283,8 @@ class JointProvider:
                     decisions=[dict(p, verdict="confirmed", reason="Visible subject") for p in data["pairs"]]
                 )
             )
+        if kind == "AssemblyDecision" and self.refuse_assembly:
+            return json.dumps(dict(status="insufficient_context", proposal_index=None, summary="No fit", reasons=[]))
         if kind == "AssemblyDecision":
             return json.dumps(
                 dict(
@@ -328,19 +343,19 @@ def test_full_catalog_preview_retains_script_and_resumes_without_calls(prepared)
     assert again["new_model_dispatches"] == 0 and len(provider.requests) == calls
 
 
-def test_rejected_trims_hand_over_a_draft_over_the_lines_own_scene(prepared):
+def test_a_refused_assembly_hands_over_a_draft_over_the_lines_own_scene(prepared):
     import json
 
     from tests.test_semantic_catalog_search import Encoder
 
     module, options = prepared
     result = module.build_dialogue_timing_review(
-        **options, provider=JointProvider(reject_trims=True), max_model_requests=8, encoder=Encoder()
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder()
     )
     assert result["status"] == "review_ready"
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert report["draft"]["reason"].startswith("Draft:")
-    assert "actual_trim" in report["draft"]["failed_stages"]
+    assert "assembly" in report["draft"]["failed_stages"]
     assert len(report["review_parts"]) == len(report["shots"]) >= 1
     assert report["voices"][0]["text"] == "I thought... I could not fight again."
 
@@ -361,10 +376,26 @@ def test_draft_mutes_other_lines_shots_and_keeps_talking_ones_when_nothing_quiet
 
     monkeypatch.setattr(module, "quiet_spans", nothing_quiet)
     result = module.build_dialogue_timing_review(
-        **options, provider=JointProvider(reject_trims=True), max_model_requests=8, encoder=Encoder()
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder()
     )
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert asked and report["draft"]["reason"].startswith("Draft:")
+
+
+def test_rejected_trims_keep_the_beat_cut_plan_marked_for_review(prepared):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    provider = JointProvider(reject_trims=True)
+    result = module.build_dialogue_timing_review(**options, provider=provider, max_model_requests=8, encoder=Encoder())
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert "draft" not in report
+    assert {p["reason"] for p in report["review_parts"]} == {"Required context is not established"}
+    # Every alternative reuses the rejected shots, so each revision audits its trims only once.
+    audits = [r for r in provider.requests if r.response_schema.__name__ == "DialogueTrimAudit"]
+    assert len(audits) <= 3
 
 
 def test_an_uncertain_trim_keeps_the_edit_and_is_marked_for_review(prepared):
@@ -514,6 +545,23 @@ def test_capacity_guidance_counts_one_shot_per_need(tmp_path):
     assert guidance["retrieved_usable_seconds"] == 3.5
 
 
+def test_a_chapter_whose_shots_cannot_fill_its_budget_is_named(tmp_path):
+    import json
+
+    from clipflow.application.editing.preflight import short_chapters
+
+    retrieval = tmp_path / "retrieved.json"
+    chapters = [dict(purpose="talk", duration_budget_seconds=4.0), dict(purpose="fight", duration_budget_seconds=6.5)]
+    parts = [dict(chapter_index=0, candidates=[dict(shot_id="a")]), dict(chapter_index=0, candidates=[dict(shot_id="b")]),
+             dict(chapter_index=1, candidates=[dict(shot_id="b"), dict(shot_id="c")])]
+    retrieval.write_text(json.dumps(dict(chapters=chapters, parts=parts)), encoding="utf-8")
+    # Plenty in total (28 s for 10.5 s), but the fight need's longest shot holds only 3.2 s.
+    capacity = dict(status="feasible", capacities=dict(a=25.0, b=3.0, c=3.2))
+
+    (short,) = short_chapters(retrieval, capacity)
+    assert short["chapter_index"] == 1 and short["longest_seconds_its_needs_hold"] == 3.2
+
+
 def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, monkeypatch):
     import json
     from pathlib import Path
@@ -552,6 +600,33 @@ def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, 
     assert feedback["stage"] == "capacity"
     assert feedback["guidance"]["rule"].startswith("Each visual need becomes exactly one distinct shot")
     assert feedback["guidance"]["need_count"] == 3
+
+
+def test_a_short_chapter_sends_the_outline_back_before_verification(prepared, monkeypatch):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    short = [dict(chapter_index=0, purpose="fight", budget_seconds=6.5, longest_seconds_its_needs_hold=3.2)]
+    calls = []
+    monkeypatch.setattr(module, "short_chapters", lambda *a: (calls.append(1), short if len(calls) == 1 else [])[1])
+
+    class SnapshotProvider(JointProvider):
+        def generate(self, request, repair_hint=None):
+            if request.response_schema.__name__ == "DialogueVisualOutline":
+                seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
+            return super().generate(request, repair_hint)
+
+    seen: list = []
+    module.build_dialogue_timing_review(
+        **options, provider=SnapshotProvider(), max_model_requests=8, encoder=Encoder()
+    )
+
+    assert len(seen) == 2 and seen[0] == []
+    (feedback,) = seen[1]
+    assert feedback["stage"] == "capacity"
+    assert feedback["details"] == dict(status="chapters_too_short", chapters=short)
 
 
 
@@ -681,7 +756,9 @@ def test_dialogue_search_ranks_talking_shots_lower_without_dropping_them(prepare
         **options, provider=JointProvider(), max_model_requests=8, encoder=Encoder()
     )
     assert result["status"] == "review_ready"
-    assert seen and all(d and all(0 <= v <= 1 for v in d.values()) for d in seen)
+    # Other speech counts against a shot, a script line's own moment for it: shares run from -1 to 1.
+    assert seen and all(d and all(-1 <= v <= 1 for v in d.values()) for d in seen)
+    assert any(v < 0 for d in seen for v in d.values())
 
 
 def test_draft_widens_each_line_scene_until_it_can_fill_the_edit():
@@ -738,3 +815,29 @@ def test_a_talking_shot_is_swapped_for_a_quiet_one_without_a_new_outline(prepare
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert not report.get("draft") and report["revision"] == 0
     assert report["timing"]["placements"][0]["source_start"] != first["start"]
+
+
+def test_a_face_talking_without_its_voice_is_rejected_unless_the_audit_saw_none():
+    from clipflow.application.editing.dialogue_timing import mute_mouth_rejections
+
+    decisions = [dict(part_index=i, verdict="supported", reason="Fits.", talking_mouth=m)
+                 for i, m in enumerate(("yes", "unclear", "no", "yes"))]
+    out = mute_mouth_rejections(decisions, suspects={0, 1, 2})
+    assert [d["verdict"] for d in out] == ["rejected", "rejected", "supported", "supported"]
+    assert out[0]["reason"].startswith("A face talks on screen without its own voice.")
+    assert decisions[0]["verdict"] == "supported"  # the cached audit is not changed
+
+
+def test_speech_between_lines_is_found_and_speech_under_a_voice_is_not():
+    from clipflow.application.editing.dialogue_timing import talking_between_lines
+
+    def part(t0, t1, s0):
+        return dict(timeline_start=t0, timeline_end=t1, source_start=s0, source_end=s0 + t1 - t0)
+
+    timing = dict(
+        placements=[part(0, 2, 100), part(2, 4, 200), part(4, 6, 300)],
+        slots=[dict(kind="part", part_index=i) for i in range(3)],
+        voices=[dict(timeline_start=2, timeline_end=4)],
+    )
+    speech = [(100, 102), (200, 202)]  # the first clip talks in silence, the second under the voice
+    assert talking_between_lines(timing, speech) == [0]

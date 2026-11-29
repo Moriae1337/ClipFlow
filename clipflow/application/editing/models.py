@@ -12,6 +12,8 @@ class SequenceNeed(BaseModel):
     purpose: str = Field(min_length=1, max_length=600)
     visual_query: str = Field(min_length=1, max_length=512)
     supporting_shot_ids: List[str] = Field(min_length=1, max_length=8)
+    # How strongly search prefers measured movement: action more, calm not at all.
+    motion: Literal["action", "calm", "any"] = "any"
 
 
 class SequenceNeeds(BaseModel):
@@ -67,6 +69,9 @@ class DialogueTrimDecision(BaseModel):
     part_index: int = Field(ge=0, strict=True)
     verdict: Literal["supported", "uncertain", "rejected"]
     reason: str = Field(min_length=1, max_length=1200)
+    # Live 73b64c1c: Mentor and Rival talked on screen with no voice; only a visible talking face
+    # with transcript speech is a fault, so the audit says whether one is there.
+    talking_mouth: Literal["yes", "no", "unclear"] = "unclear"
 
 
 class DialogueTrimAudit(BaseModel):

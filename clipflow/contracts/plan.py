@@ -2,7 +2,7 @@
 Edit plan schemas.
 """
 
-from typing import List, Literal
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -87,6 +87,9 @@ class DialogueOverlay(BaseModel):
         ..., ge=0.0, description="Phrase start in seconds on the original music file's time axis"
     )
     gain: float = Field(default=1.0, gt=0.0, le=4.0, description="Linear gain applied to the isolated voice")
+    music_duck: Optional[float] = Field(
+        default=None, gt=0.0, le=1.0, description="Music gain under this line; null uses the default duck"
+    )
 
     @model_validator(mode="after")
     def validate_dialogue_timestamps(self) -> "DialogueOverlay":
