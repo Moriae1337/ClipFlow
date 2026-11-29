@@ -84,7 +84,7 @@ def test_annotated_transcript_reaches_moment_story_visual_and_final_voice_report
     for request in provider.requests:
         if request.response_schema.__name__ in ("DialogueMomentSelection", "DialogueSequenceSelection"):
             assert request.storyboard["speaker_attribution"]["identities"][0]["character_name"] == "Reference hero"
-    voice_outline = next(r for r in provider.requests if r.response_schema.__name__ == "DialogueVisualOutline")
+    voice_outline = next(r for r in provider.requests if r.response_schema.__name__ == "VoiceOutline")
     assert voice_outline.storyboard["voice_script"][0]["speaker_attribution"]["identities"][0]["status"] == "reference"
     report = json.loads(Path(result["dialogue_report"]).read_text())
     assert report["voices"][0]["speaker_attribution"]["identities"][0]["character_name"] == "Reference hero"

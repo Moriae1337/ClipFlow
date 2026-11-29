@@ -62,6 +62,35 @@ class DialogueVisualOutline(BaseModel):
     anchors: List[VoiceVisualAnchor] = Field(max_length=96)
 
 
+class VoiceStart(BaseModel):
+    """A locked voice-over cue whose voice starts under this need."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    cue_id: str = Field(min_length=1)
+    # The model's first-phrase mark; code checks it against word boundaries and falls back silently.
+    sync_until_text: Optional[str] = Field(default=None, max_length=300)
+
+
+class VoiceNeed(SequenceNeed):
+    """One ordered visual need that may open locked voice cues."""
+
+    voice_starts: List[VoiceStart] = Field(default_factory=list, max_length=8)
+
+
+class VoiceChapter(SequenceChapter):
+    """One editorial purpose whose needs may open locked voice cues."""
+
+    needs: List[VoiceNeed] = Field(min_length=1, max_length=8)
+
+
+# Live 26092e2e: with a separate anchor list the model kept old part numbers after adding needs;
+# each cue now sits inside its need and code counts the numbers.
+class VoiceOutline(SequenceOutline):
+    """An ordered chapter outline whose needs carry their own voice cue starts."""
+
+    chapters: List[VoiceChapter] = Field(max_length=8)
+
+
 class DialogueTrimDecision(BaseModel):
     """Whether sampled actual-trim frames support their visual and voice-over need."""
 

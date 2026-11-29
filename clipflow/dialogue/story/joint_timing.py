@@ -108,6 +108,19 @@ def time_dialogue_sequence(
                 f"{tail:.1f} s of footage, but the voice from there runs {remaining[index]:.1f} s. "
                 "Anchor it to an earlier part or give the needs after it longer shots; keep the shot count."
             )
+    # Live 26092e2e: a 10.4 s line on part 0 and two lines on part 2, whose parts 0-2 hold 10.3 s;
+    # every leaf failed and only "budget exhausted" came back, twice. Name the pair at once.
+    for later in range(1, len(options)):
+        for index in range(later):
+            first, last = anchors[index], anchors[later]
+            room = sum(capacity[first : last + 1]) + sum(own_sync_room(o) for o in options[index:later])
+            voice = remaining[index] - remaining[later]
+            if room + 1e-6 < voice:
+                raise ValueError(
+                    f"Cue {options[later]['cue_id']} opens on part {last}, but the voice before it from cue "
+                    f"{options[index]['cue_id']} (part {first}) runs {voice:.1f} s while parts {first}-{last} hold "
+                    f"{room:.1f} s of footage. Anchor the later cue to a later part; keep the shot count."
+                )
     nodes, exhausted = 0, False
     # Live 1310a169: voices packed at the start while their anchored parts sat at the end, so 512
     # leaves failed; a voice-free visual timing shows where each anchored part lands.

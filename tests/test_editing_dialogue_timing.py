@@ -151,6 +151,19 @@ def test_a_line_whose_shots_cannot_hold_it_is_named_at_once():
         time_dialogue_sequence(music, spans, [voice("a", 1, 3), voice("b", 300, 306)], [1, 13], region=(0, 30))
 
 
+def test_a_line_anchored_before_the_previous_line_can_end_is_named_at_once():
+    # Live 26092e2e: a 10.4 s line on part 0, the next on part 2; parts 0-2 held 10.3 s.
+    music = MusicAnalysis(
+        file_path="music.wav", duration=40, bpm=120, best_start=0, best_end=30,
+        beats=[BeatPoint(time=i * 0.5) for i in range(61)],
+    )
+    from clipflow.dialogue.story.joint_timing import time_dialogue_sequence
+
+    spans = [[(i * 10, i * 10 + 3)] for i in range(10)]
+    with pytest.raises(ValueError, match=r"Cue b opens on part 2, .* runs 10.2 s while parts 0-2 hold 9.0 s"):
+        time_dialogue_sequence(music, spans, [voice("a", 1, 11), voice("b", 100, 101)], [0, 2], region=(0, 30))
+
+
 @pytest.mark.parametrize("case", ["source_overlap", "late_anchor", "unknown_anchor", "capacity", "too_long"])
 def test_invalid_or_infeasible_obligations_fail_without_partial_voice(case):
     options, anchors, safe = [voice()], [0], None
@@ -247,33 +260,29 @@ class JointProvider:
 
         self.requests.append(request)
         kind, data = request.response_schema.__name__, request.storyboard
-        if kind == "DialogueVisualOutline":
+        if kind == "VoiceOutline":
+            # Opting into the synced opening, as the outline now decides per line.
+            starts = [] if self.drop and data.get("feedback") else [
+                dict(cue_id=v["cue_id"], sync_until_text=v["text"]) for v in data["voice_script"]
+            ]
             return json.dumps(
                 dict(
-                    outline=dict(
-                        status="ready",
-                        summary="Supported portrait with complete voice",
-                        chapters=[
-                            dict(
-                                purpose="Show the portrait",
-                                duration_budget_seconds=4.5,
-                                needs=[
-                                    dict(
-                                        purpose="Show the man",
-                                        visual_query="Blond man raises hand",
-                                        supporting_shot_ids=[s["shot_id"]],
-                                    )
-                                    for s in data["scenes"][:3]
-                                ],
-                            )
-                        ],
-                    ),
-                    anchors=[]
-                    if self.drop and data.get("feedback")
-                    # Opting into the synced opening, as the outline now decides per line.
-                    else [
-                        dict(cue_id=v["cue_id"], part_index=0, sync_until_text=v["text"])
-                        for v in data["voice_script"]
+                    status="ready",
+                    summary="Supported portrait with complete voice",
+                    chapters=[
+                        dict(
+                            purpose="Show the portrait",
+                            duration_budget_seconds=4.5,
+                            needs=[
+                                dict(
+                                    purpose="Show the man",
+                                    visual_query="Blond man raises hand",
+                                    supporting_shot_ids=[s["shot_id"]],
+                                    voice_starts=starts if i == 0 else [],
+                                )
+                                for i, s in enumerate(data["scenes"][:3])
+                            ],
+                        )
                     ],
                 )
             )
@@ -420,12 +429,12 @@ class ExtraChapterOnce(JointProvider):
         import json
 
         answer = super().generate(request, repair_hint)
-        if request.response_schema.__name__ != "DialogueVisualOutline":
+        if request.response_schema.__name__ != "VoiceOutline":
             return answer
         self.outline_hints = getattr(self, "outline_hints", []) + [repair_hint]
         data = json.loads(answer)
         if repair_hint is None:
-            data["outline"]["chapters"] *= 2
+            data["chapters"] *= 2
         return json.dumps(data)
 
 
@@ -486,7 +495,7 @@ def test_voice_outline_request_advertises_visual_search_limits(prepared):
 
     class InspectingProvider(JointProvider):
         def generate(self, request, repair_hint=None):
-            if request.response_schema.__name__ == "DialogueVisualOutline":
+            if request.response_schema.__name__ == "VoiceOutline":
                 assert "at most 16 simple English search terms" in request.system_prompt
                 assert "each at most 64 characters" in request.system_prompt
                 assert "at most 512 characters in the full query" in request.system_prompt
@@ -507,7 +516,7 @@ def test_voice_outline_request_advertises_visual_search_limits(prepared):
         **options, provider=provider, max_model_requests=8, encoder=Encoder()
     )
     assert result["status"] == "review_ready"
-    assert any(r.response_schema.__name__ == "DialogueVisualOutline" for r in provider.requests)
+    assert any(r.response_schema.__name__ == "VoiceOutline" for r in provider.requests)
 
 
 def test_words_move_cuts_under_voice_out_of_word_cores():
@@ -585,7 +594,7 @@ def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, 
 
     class SnapshotProvider(JointProvider):
         def generate(self, request, repair_hint=None):
-            if request.response_schema.__name__ == "DialogueVisualOutline":
+            if request.response_schema.__name__ == "VoiceOutline":
                 # The live feedback list grows after dispatch; keep what this request saw.
                 seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
             return super().generate(request, repair_hint)
@@ -614,7 +623,7 @@ def test_a_short_chapter_sends_the_outline_back_before_verification(prepared, mo
 
     class SnapshotProvider(JointProvider):
         def generate(self, request, repair_hint=None):
-            if request.response_schema.__name__ == "DialogueVisualOutline":
+            if request.response_schema.__name__ == "VoiceOutline":
                 seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
             return super().generate(request, repair_hint)
 
@@ -657,7 +666,7 @@ def test_needs_without_a_confirmed_shot_are_named_for_a_third_outline(prepared, 
 
         def generate(self, request, repair_hint=None):
             kind = request.response_schema.__name__
-            if kind == "DialogueVisualOutline":
+            if kind == "VoiceOutline":
                 seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
                 if any(f["stage"] == "retrieval" for f in request.storyboard["feedback"]):
                     # A rewritten outline asks for the shots differently, so checks are not cached.
@@ -841,3 +850,25 @@ def test_speech_between_lines_is_found_and_speech_under_a_voice_is_not():
     )
     speech = [(100, 102), (200, 202)]  # the first clip talks in silence, the second under the voice
     assert talking_between_lines(timing, speech) == [0]
+
+
+def test_a_cue_stays_on_its_need_when_needs_are_added_before_it():
+    # Live 26092e2e: after adding needs the model kept the old part numbers; code counts them now.
+    import json
+
+    from clipflow.application.editing.dialogue_timing import validate_dialogue_outline
+
+    def need(shot, cues=()):
+        return dict(purpose="Show it", visual_query="man raises hand", supporting_shot_ids=[shot],
+                    voice_starts=[dict(cue_id=c) for c in cues])
+
+    context = dict(source_id="s", analysis_id="a", theme="t", capacity={},
+                   scenes=[dict(shot_id=f"shot{i}") for i in range(6)])
+    script = [dict(cue_id="hello"), dict(cue_id="purple")]
+    raw = json.dumps(dict(status="ready", summary="Talk, then fight", chapters=[
+        dict(purpose="talk", duration_budget_seconds=5, needs=[need("shot0", ["hello"]), need("shot1"), need("shot2")]),
+        dict(purpose="fight", duration_budget_seconds=5, needs=[need("shot3"), need("shot4", ["purple"])]),
+    ]))
+    report = validate_dialogue_outline(raw, context, script, 10.0, 2)
+    assert [(a["cue_id"], a["part_index"]) for a in report["voice_anchors"]] == [("hello", 0), ("purple", 4)]
+    assert all("voice_starts" not in n for c in report["chapters"] for n in c["needs"])
