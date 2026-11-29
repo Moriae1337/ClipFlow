@@ -748,10 +748,21 @@ def build_dialogue_timing_review(
                         scene_workers=scene_workers,
                         # Same shortest cut as a song chapter; live cc5b75e9 lost a plan to one 0.77 s shot.
                         min_hold=CUT_MIN_HOLD_SECONDS,
+                        # Live 615da49d: 40.7 s of shots for 40 s passed assembly, then no beat cuts fit.
+                        music_window=music,
                     ),
                 )
                 if assembled["status"] != "assembled_untimed":
-                    feedback.append(dict(stage="assembly", details=assembled["status"]))
+                    feedback.append(
+                        dict(stage="assembly", details=assembled["status"])
+                        if assembled["status"] != "timing_infeasible"
+                        else dict(
+                            stage="assembly",
+                            details=assembled["status"],
+                            guidance="No confirmed shots time on the music beats: cuts on beats shorten each "
+                            "shot. Add needs or choose longer shots so every chapter has spare footage.",
+                        )
+                    )
                     continue
                 metadata = {s["shot_id"]: s for s in assembled["candidates"]}
                 chosen = [s["shot_id"] for s in assembled["shots"]]
@@ -834,18 +845,8 @@ def build_dialogue_timing_review(
                     if repairs:
                         timing = dict(timing, line_repairs=repairs)
                     all_clips = [TimelineClip(asset_path=str(video), **p) for p in timing["placements"]]
-                    talking = talking_under_voice(timing, speech)
-                    if talking:
-                        feedback.append(
-                            dict(
-                                stage="timing",
-                                alternative=alternative_index,
-                                details="Someone speaks on screen under a voice line; their mouth "
-                                "does not match the heard audio. Replace these shots: "
-                                + "; ".join(ids[i] for i in talking),
-                            )
-                        )
-                        continue
+                    # Live 615da49d: transcript speech failed 8 of 20 fight shots and threw away the only
+                    # timed plan. Transcript speech only marks suspects; the trim audit sees the faces.
                     # Synced clips are each line's own source shot, not a retrieved visual need, so
                     # the actual-trim audit checks only the retrieved parts.
                     clips = [c for c, s in zip(all_clips, timing["slots"]) if s["kind"] == "part"]
@@ -1015,6 +1016,10 @@ def build_dialogue_timing_review(
                     else:
                         write_json_atomic(path, dict(draft=None, error=str(error)), overwrite=False)
                         return
+                    # Live 615da49d: the draft rewound each line's own shot right after its synced opening.
+                    timing, joins = join_own_shot_pieces(timing, kept_spans, kept_ids)
+                    if joins:
+                        timing = dict(timing, line_repairs=joins)
                     write_json_atomic(path, dict(draft=dict(ids=kept_ids, timing=timing)), ensure_ascii=False,
                                       overwrite=False)
 

@@ -872,3 +872,79 @@ def test_a_cue_stays_on_its_need_when_needs_are_added_before_it():
     report = validate_dialogue_outline(raw, context, script, 10.0, 2)
     assert [(a["cue_id"], a["part_index"]) for a in report["voice_anchors"]] == [("hello", 0), ("purple", 4)]
     assert all("voice_starts" not in n for c in report["chapters"] for n in c["needs"])
+
+
+def test_transcript_speech_under_a_line_goes_to_the_image_audit_instead_of_a_draft(prepared, monkeypatch):
+    # Live 615da49d: transcript speech failed 8 of 20 fight shots and threw away the only timed plan.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    monkeypatch.setattr(module, "talking_under_voice", lambda timing, speech: [0])
+    monkeypatch.setattr(module, "quiet_spans", lambda spans, speech, min_hold: [])
+    provider = JointProvider()
+    result = module.build_dialogue_timing_review(**options, provider=provider, max_model_requests=12, encoder=Encoder())
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert not report.get("draft")
+    assert any(r.response_schema.__name__ == "DialogueTrimAudit" for r in provider.requests)
+    assert [p["part_index"] for p in report["review_parts"]] == [0]
+    assert report["review_parts"][0]["reason"].startswith("A face talks on screen without its own voice.")
+
+
+def test_assembly_times_shots_on_the_music_and_explains_when_none_fit(prepared, monkeypatch):
+    # Live 615da49d: 40.7 s of shots for a 40 s edit passed assembly, then no beat cuts fit.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real, windows = module.assemble_outline, []
+
+    def assemble(*args, **kwargs):
+        windows.append(kwargs.get("music_window"))
+        if len(windows) == 1:
+            Path(kwargs["output_path"]).write_text(json.dumps(dict(status="timing_infeasible")), encoding="utf-8")
+            return
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "assemble_outline", assemble)
+    seen = []
+
+    class SnapshotProvider(JointProvider):
+        def generate(self, request, repair_hint=None):
+            if request.response_schema.__name__ == "VoiceOutline":
+                seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
+            return super().generate(request, repair_hint)
+
+    result = module.build_dialogue_timing_review(
+        **options, provider=SnapshotProvider(), max_model_requests=12, encoder=Encoder()
+    )
+    assert result["status"] == "review_ready"
+    assert windows and all(w is not None for w in windows)
+    (feedback,) = seen[1]
+    assert feedback["stage"] == "assembly" and feedback["details"] == "timing_infeasible"
+    assert feedback["guidance"].startswith("No confirmed shots time on the music beats")
+
+
+def test_a_draft_continues_a_lines_own_shot_after_its_synced_opening(prepared, monkeypatch):
+    # Live 615da49d: the draft rewound each line's own shot right after its synced opening.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real, calls = module.join_own_shot_pieces, []
+
+    def join(timing, spans, ids):
+        calls.append(ids)
+        repaired, _ = real(timing, spans, ids)
+        return repaired, [dict(kind="own_shot_join", clip=0, seconds=1.0)]
+
+    monkeypatch.setattr(module, "join_own_shot_pieces", join)
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder()
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert report["draft"] and calls
+    assert report["timing"]["line_repairs"] == [dict(kind="own_shot_join", clip=0, seconds=1.0)]
