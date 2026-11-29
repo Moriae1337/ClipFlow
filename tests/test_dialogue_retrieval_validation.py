@@ -108,7 +108,6 @@ def test_context_available_only_in_another_transcript_is_rejected(prepared_reque
     "status,context",
     [
         ("requires_context", []),
-        ("standalone", [4]),
         ("requires_context", [4, 4]),
         ("requires_context", [5]),
         ("requires_context", [999]),
@@ -118,6 +117,13 @@ def test_inconsistent_or_invalid_context_is_rejected(prepared_request, status, c
     request, first, _ = prepared_request
     with pytest.raises(ValueError, match="context references"):
         validate(request, [candidate(first, context_status=status, context_segment_indexes=context)])
+
+
+def test_a_standalone_moment_drops_its_stray_context(prepared_request):
+    request, first, _ = prepared_request
+    result = validate(request, [candidate(first, context_status="standalone", context_segment_indexes=[4])])
+    assert result.moments[0].context_status == "standalone"
+    assert result.moments[0].context_segment_indexes == []
 
 
 def test_uncertain_context_can_have_no_resolved_references(prepared_request):

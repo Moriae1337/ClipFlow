@@ -18,6 +18,7 @@ from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 # with three of four chapters done. A song waits for the agent; cancel_edit still stops it.
 SONG_REQUEST_TIMEOUT_SECONDS = 12 * 3600
 WAITING_HINT_SECONDS = 120
+REPLACE_WAIT_SECONDS = 10  # a job waiting on an answer stops at once; this only covers thread exit
 
 
 def _audio_seconds(path: Path) -> Optional[float]:
@@ -130,9 +131,22 @@ class EditJobs:
             raise RuntimeError("Edit server is closed")
         if self._active is not None or self.batches.active:
             raise RuntimeError(
-                f"Another media operation is still active (job {self._active}): answer its requests with "
-                "get_model_requests, or ask the user; do not cancel it."
+                f"Another media operation is still computing (job {self._active}). If the user asked to "
+                "stop it, call cancel_edit for that job and start again once get_edit_status shows it "
+                "stopped; otherwise wait for it with get_edit_status."
             )
+
+    def _replace_waiting(self) -> None:
+        """Cancel an active edit that only waits for an agent answer, so a new start is not blocked.
+
+        A stopped agent chat never reaches the server: live f9c89275 held the slot for up to 30 min.
+        Work that is still computing keeps its slot.
+        """
+        job = self._jobs.get(self._active) if self._active else None
+        if job is None or job.operation not in ("generate", "song") or not job.model.pending_ids():
+            return
+        self.cancel(job.job_id)
+        self._condition.wait_for(lambda: self._active != job.job_id, REPLACE_WAIT_SECONDS)
 
     def start_edit(
         self,
@@ -234,6 +248,7 @@ class EditJobs:
             # Live eac6d94c: a too-short song failed only after minutes of transcription.
             raise ValueError(f"Music is {length:.1f} s, shorter than the requested {duration:g} s")
         with self._condition:
+            self._replace_waiting()
             self._require_idle()
             job_id = uuid4().hex
             directory = self.workspace.create_run(job_id)
@@ -304,6 +319,7 @@ class EditJobs:
         if vision_provider:
             request["vision_provider"] = vision_provider
         with self._condition:
+            self._replace_waiting()
             self._require_idle()
             found = self._unfinished_song_model(request) if model is None else None
             revisions = []

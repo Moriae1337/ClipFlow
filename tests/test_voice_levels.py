@@ -43,3 +43,51 @@ def test_an_unmixable_plan_keeps_its_gains(tmp_path):
         dialogue_overlays=[],
     )
     assert measure_voice_levels(plan) is None
+
+
+def test_a_line_quiet_at_the_gain_ceiling_gets_a_deeper_music_duck():
+    from clipflow.rendering.voice_levels import MIN_MUSIC_DUCK, deeper_ducks
+
+    levels = [dict(voice_db=-20, music_db=-24), dict(voice_db=-20, music_db=-18), dict(voice_db=-20, music_db=-5)]
+    ducks = deeper_ducks([MAX_VOICE_GAIN, MAX_VOICE_GAIN, MAX_VOICE_GAIN], levels)
+    assert ducks[0] == round(0.25 * 10 ** (-4 / 20), 3)  # 4 dB short: music 4 dB lower under it
+    assert ducks[2] == MIN_MUSIC_DUCK  # never deeper than the floor
+    assert deeper_ducks([1.0], [levels[0]]) == [None]  # gain still has room: no deeper duck
+
+
+def test_only_a_line_with_its_own_duck_changes_the_music_filter():
+    from clipflow.rendering.commands import _music_duck_filter
+
+    plan = EditPlan(
+        music_path="m.wav", music_start=0, music_end=10,
+        clips=[TimelineClip(asset_path="v.mp4", source_start=0, source_end=10, timeline_start=0, timeline_end=10)],
+        dialogue_overlays=[DialogueOverlay(asset_path="a.wav", source_start=0, source_end=1, timeline_start=1),
+                           DialogueOverlay(asset_path="b.wav", source_start=0, source_end=1, timeline_start=5)],
+    )
+    default = _music_duck_filter(plan)
+    assert default.startswith("volume='1-0.75*max(")
+    deeper = plan.model_copy(update={"dialogue_overlays": [
+        plan.dialogue_overlays[0], plan.dialogue_overlays[1].model_copy(update={"music_duck": 0.1})]})
+    assert "0.750*min(" in _music_duck_filter(deeper) and "0.900*min(" in _music_duck_filter(deeper)
+
+
+def test_a_voice_under_a_very_loud_drop_still_clears_the_music(tmp_path):
+    from clipflow.rendering.voice_levels import fit_voice_mix
+
+    rate, rng = 44100, np.random.default_rng(1)
+    music, voice = tmp_path / "music.wav", tmp_path / "voice.wav"
+    soundfile.write(music, (0.9 * rng.standard_normal(rate * 4)).clip(-1, 1), rate)
+    t = np.arange(int(rate * 1.5)) / rate
+    soundfile.write(voice, 0.3 * np.sin(2 * np.pi * 220 * t) * (1 + np.sin(2 * np.pi * 3 * t)) / 2, rate)
+    plan = EditPlan(
+        music_path=str(music), music_start=0, music_end=4,
+        clips=[TimelineClip(asset_path=str(music), source_start=0, source_end=4, timeline_start=0, timeline_end=4)],
+        dialogue_overlays=[DialogueOverlay(asset_path=str(voice), source_start=0, source_end=1.5,
+                                           timeline_start=1.0, gain=0.75)],
+    )
+    before = measure_voice_levels(plan)[0]
+    mix = fit_voice_mix(plan)
+    after = mix["levels"][0]
+    assert before["voice_db"] < before["music_db"]  # buried under the drop at the base gain
+    assert mix["gains"] == [MAX_VOICE_GAIN] and mix["ducks"][0] is not None
+    assert after["voice_db"] - after["music_db"] >= 6.0

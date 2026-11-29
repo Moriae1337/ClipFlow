@@ -5,7 +5,13 @@ from typing import Any, Mapping, Optional, Sequence
 
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
-from clipflow.dialogue.story.source_sync import first_phrase_end, own_shot, sync_span, sync_window
+from clipflow.dialogue.story.source_sync import (
+    MAX_PICTURE_PREROLL_SECONDS,
+    first_phrase_end,
+    own_shot,
+    sync_span,
+    sync_window,
+)
 from clipflow.dialogue.story.speech_cuts import speech_cut_preferences
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
 from clipflow.planning import time_ordered_sequence
@@ -78,6 +84,43 @@ def time_dialogue_sequence(
     limit = min(music.best_end, music.best_start + round(music.best_duration * fps) / fps)
     chapter_indices = timing_options.pop("chapter_indices", None)
     min_hold = timing_options.get("min_hold", 0.8)
+
+    def own_sync_room(option: dict[str, Any]) -> float:
+        """Most footage a synced opening of this cue could add: its own shot from just before the voice."""
+        words = (words_by_cue or {}).get(option["cue_id"], ())
+        if not words or not source_shots or (sync_marks is not None and option["cue_id"] not in sync_marks):
+            return 0.0
+        end, _ = first_phrase_end(words, (sync_marks or {}).get(option["cue_id"]))
+        shots = list(source_shots.values())
+        shot = sync_span(option["source_start"], end, shots) or own_shot(
+            option["source_start"], option["source_end"], shots
+        )
+        return 0.0 if shot is None else max(0.0, shot[1] - max(shot[0], option["source_start"] - MAX_PICTURE_PREROLL_SECONDS))
+
+    # Live c64e68e7: the last line sat on part 13 of 15, whose shots hold 3.3 s for a 6.7 s line,
+    # so every leaf failed; name the cue at once instead of exhausting the search.
+    capacity = [sum(b - a for a, b in spans) for spans in safe_spans]
+    for index, part in enumerate(anchors):
+        tail = sum(capacity[part:]) + sum(own_sync_room(o) for o in options[index:])
+        if tail + 1e-6 < remaining[index]:
+            raise ValueError(
+                f"Cue {options[index]['cue_id']} opens on part {part}: the shots from there hold "
+                f"{tail:.1f} s of footage, but the voice from there runs {remaining[index]:.1f} s. "
+                "Anchor it to an earlier part or give the needs after it longer shots; keep the shot count."
+            )
+    # Live 26092e2e: a 10.4 s line on part 0 and two lines on part 2, whose parts 0-2 hold 10.3 s;
+    # every leaf failed and only "budget exhausted" came back, twice. Name the pair at once.
+    for later in range(1, len(options)):
+        for index in range(later):
+            first, last = anchors[index], anchors[later]
+            room = sum(capacity[first : last + 1]) + sum(own_sync_room(o) for o in options[index:later])
+            voice = remaining[index] - remaining[later]
+            if room + 1e-6 < voice:
+                raise ValueError(
+                    f"Cue {options[later]['cue_id']} opens on part {last}, but the voice before it from cue "
+                    f"{options[index]['cue_id']} (part {first}) runs {voice:.1f} s while parts {first}-{last} hold "
+                    f"{room:.1f} s of footage. Anchor the later cue to a later part; keep the shot count."
+                )
     nodes, exhausted = 0, False
     # Live 1310a169: voices packed at the start while their anchored parts sat at the end, so 512
     # leaves failed; a voice-free visual timing shows where each anchored part lands.

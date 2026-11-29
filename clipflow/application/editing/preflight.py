@@ -131,6 +131,26 @@ def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = 0.8) 
     )
 
 
+def short_chapters(retrieval_path, capacity: dict) -> list[dict]:
+    """Chapters whose needs cannot fill their own time budget even with each need's longest candidate.
+
+    Live 1f7d7f7d: three 6.5 s fight chapters of one need each held 1.3–3.2 s, so the 16 s
+    dialogue chapter was stretched to 28.8 s over one 25 s shot.
+    """
+    report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
+    caps = capacity["capacities"]
+    held = [0.0] * len(report["chapters"])
+    for p in report["parts"]:
+        held[p["chapter_index"]] += max((caps[h["shot_id"]] for h in p["candidates"]), default=0.0)
+    return [
+        dict(chapter_index=i, purpose=c["purpose"], budget_seconds=c["duration_budget_seconds"],
+             longest_seconds_its_needs_hold=round(h, 2),
+             fix="Each need is one shot: add needs to this chapter or give it less time.")
+        for i, (c, h) in enumerate(zip(report["chapters"], held))
+        if h + 1e-6 < c["duration_budget_seconds"]
+    ]
+
+
 def _check_interpretation(path, audio, audio_id, duration):
     """Validate cached audio evidence and local window coverage before paid stages."""
     identity = json.loads(path.read_text(encoding="utf-8"))["identity"]

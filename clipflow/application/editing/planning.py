@@ -28,7 +28,9 @@ from clipflow.planning import (
     prepare_timed_assembly_proposals,
     time_ordered_sequence,
 )
+from clipflow.planning.near_copies import near_copy, swap_near_copies
 from clipflow.scenes import SceneDescription, inspect_visual_sources, prepare_description_batch
+from clipflow.scenes.adapters.thumbnails import shot_thumbnails
 
 
 class _SelectionBudgetExhausted(RuntimeError):
@@ -339,6 +341,14 @@ def assemble_outline(
         }
         chapter_indices = [p["chapter_index"] for p in parts]
         weights = [c.duration_budget_seconds for c in outline.chapters]
+        thumbnails: dict = {}
+
+        def similar(a, b):
+            missing = {s: (metadata[s]["source_start"], metadata[s]["source_end"]) for s in (a, b) if s not in thumbnails}
+            if missing:
+                found = shot_thumbnails(source, missing)
+                thumbnails.update({s: found.get(s) for s in missing})
+            return near_copy(thumbnails[a], thumbnails[b])
 
         # Assignment search for one set of per-need options, with the same off-beat and timing rules.
         def search_options(options):
@@ -364,6 +374,15 @@ def assemble_outline(
                         ),
                         offbeat_fallback=True,
                     )
+            if search["proposals"]:
+                # Live 33c6c1bb, 8578d5b4: one close-up played twice in a row; swap before the timing check.
+                used = {s: (metadata[s]["source_start"], metadata[s]["source_end"])
+                        for p in search["proposals"] for s in p["shot_ids"] if s not in thumbnails}
+                found = shot_thumbnails(source, used) if used else {}
+                thumbnails.update({s: found.get(s) for s in used})
+                swapped = [swap_near_copies(p, options, similar) for p in search["proposals"]]
+                unique = list({tuple(p["shot_ids"]): p for p, _ in swapped}.values())
+                search = dict(search, proposals=unique, near_copy_swaps=[s for _, s in swapped])
             if music_window is not None and search["proposals"]:
                 # Safety net: the final timing must accept every offered set.
                 position = {sid: i for i, sid in enumerate(ids)}

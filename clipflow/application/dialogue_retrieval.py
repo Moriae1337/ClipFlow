@@ -27,6 +27,7 @@ from clipflow.dialogue.retrieval.lexical import (
     search_segments,
 )
 from clipflow.dialogue.retrieval.materialization import (
+    ExcerptsOverBudget,
     materialize_retrieved_excerpts,
     validate_retrieved_sources,
 )
@@ -381,7 +382,10 @@ def _select_from_request(request, originals, provider, cache_root, check, **repo
         hint = (f"{error}. standalone needs empty context_segment_indexes; requires_context needs "
                 "at least one supplied index outside the excerpt.")
         raw = provider.generate(deepcopy(request), repair_hint=hint)
-        excerpts = materialize_retrieved_excerpts(request, raw, originals)
+        try:
+            excerpts = materialize_retrieved_excerpts(request, raw, originals)
+        except ExcerptsOverBudget:
+            excerpts = []  # Reported as insufficient_context, not a crash.
     check()
     return dict(
         status="candidates_ready" if excerpts else "insufficient_context",

@@ -152,7 +152,7 @@ def test_cancelled_native_work_retains_slot_and_never_publishes(tmp_path):
         started = jobs.start_edit(["source.mp4"], "music.wav", brief="Fight")
         assert operations.entered.wait(2)
         jobs.cancel(started["job_id"])
-        with pytest.raises(RuntimeError, match="active"):
+        with pytest.raises(RuntimeError, match="still computing"):
             jobs.start_edit(["source.mp4"], "music.wav", brief="Other")
         operations.block.set()
         cancelled = until(jobs, started["job_id"], lambda status: status["state"] == "cancelled")
@@ -160,6 +160,18 @@ def test_cancelled_native_work_retains_slot_and_never_publishes(tmp_path):
         assert not list((tmp_path / "output").rglob("*.edit_plan.json"))
     finally:
         operations.block.set()
+        jobs.close()
+
+
+def test_a_new_start_replaces_an_edit_left_waiting_for_its_agent(tmp_path):
+    jobs = manager(tmp_path, FakeOperations())
+    try:
+        first = jobs.start_edit(["source.mp4"], "music.wav", brief="Fight")["job_id"]
+        until(jobs, first, lambda status: status["state"] == "awaiting_model")
+        second = jobs.start_edit(["source.mp4"], "music.wav", brief="Other")["job_id"]
+        assert jobs.status(first)["state"] == "cancelled"
+        until(jobs, second, lambda status: status["state"] == "awaiting_model")
+    finally:
         jobs.close()
 
 

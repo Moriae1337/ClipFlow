@@ -14,6 +14,7 @@ from clipflow.application.dialogue_music_reviews import build_dialogue_music_rev
 from clipflow.application.dialogue_reviews import build_dialogue_review
 from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
 from clipflow.application.editing.dialogue_timing import _catalog_stamp, build_dialogue_timing_review
+from clipflow.application.editing.false_descriptions import retire_false_descriptions
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
@@ -26,7 +27,7 @@ from clipflow.dialogue.store import save_transcript
 from clipflow.infrastructure.cache import VideoAnalysisCache
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.rendering import render_preview
-from clipflow.rendering.voice_levels import fitted_gains, measure_voice_levels
+from clipflow.rendering.voice_levels import fit_voice_mix
 
 
 def scene_shots_without_description(catalog_path, source_id: str, moments_report) -> list[str]:
@@ -345,6 +346,8 @@ def generate_dialogue_edit(
                 check_cancelled=unchanged,
                 scene_workers=scene_workers,
             )
+            # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
+            retire_false_descriptions(directory / "joint", catalog_path, encoder)
             if joint["status"] != "review_ready":
                 return failed(joint, "joint_timing")
             joint_path = Path(joint["report"])
@@ -383,21 +386,20 @@ def generate_dialogue_edit(
                 stem_proofs=stem_proofs,
             )
 
-            def voice_levels(path):
-                write_json_atomic(path, dict(levels=measure_voice_levels(plan)), overwrite=False)
+            def voice_mix(path):
+                write_json_atomic(path, dict(mix=fit_voice_mix(plan)), overwrite=False)
 
             # Live diavolo runs: lines sat only 4-5 dB over the ducked chorus; lift each quiet line alone.
-            _, measured = step("voice-levels", voice_levels)
-            levels = measured["levels"]
-            if levels is not None:
-                base_gains = [o.gain for o in plan.dialogue_overlays]
-                gains = fitted_gains(base_gains, levels)
+            # Live c64e68e7: the last line stayed 2 dB over the drop at the gain ceiling; duck deeper there.
+            _, fitted = step("voice-mix", voice_mix)
+            levels = None
+            if fitted["mix"] is not None:
+                gains, ducks, levels = fitted["mix"]["gains"], fitted["mix"]["ducks"], fitted["mix"]["levels"]
                 plan = plan.model_copy(update={"dialogue_overlays": [
-                    o.model_copy(update={"gain": g}) for o, g in zip(plan.dialogue_overlays, gains)]})
+                    o.model_copy(update={"gain": g, "music_duck": d})
+                    for o, g, d in zip(plan.dialogue_overlays, gains, ducks)]})
                 report["mix"]["voice_gains"] = gains
-                # A voice gets louder by its gain ratio; the ducked music under it does not change.
-                levels = [dict(level, voice_db=level["voice_db"] + 20 * math.log10(new / old))
-                          for level, new, old in zip(levels, gains, base_gains)]
+                report["mix"]["music_ducks"] = ducks
             voices = joint_data["voices"]
             checks = [check_line(plan, v, transcript, level)
                       for v, level in zip(voices, levels or [None] * len(voices))]
@@ -462,8 +464,13 @@ def generate_dialogue_edit(
                 state["published"][str(output)] = _digest(output)
                 run.save()
             unchanged()
+            report = json.loads(destinations["report"].read_text(encoding="utf-8"))
+            review = report["trim_review"]
+            # The MCP job reads only this status; without it the agent reported a draft as a finished edit.
+            draft = report["quality_status"] == "draft_needs_review" or bool(review)
             return run.result(
-                "rendered" if rendered else "planned",
+                "draft_needs_review" if draft else ("rendered" if rendered else "planned"),
+                **(dict(review=review) if draft else {}),
                 plan=str(destinations["plan"]),
                 timing=str(destinations["timing"]),
                 dialogue_report=str(destinations["report"]),

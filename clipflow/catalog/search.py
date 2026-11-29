@@ -11,6 +11,10 @@ from clipflow.infrastructure.sqlite import atomic_write
 _SQLITE_IN_CHUNK = 900
 # A still picture plays like a photo: it loses a little rank, never its place in the results.
 MOTION_VOTE_WEIGHT = 0.5
+# Live 1f7d7f7d: fight needs took calm shots; the outline now says which needs want movement.
+MOTION_VOTE_SCALE = dict(action=2.0, any=1.0, calm=0.0)
+# Live 73b64c1c: talking shots between lines still won at half a search vote.
+TALKING_VOTE_SCALE = 4.0
 
 
 def _normalize_shot_scope(shot_ids: Optional[Sequence[str]]) -> Optional[tuple]:
@@ -307,11 +311,11 @@ def _motion_scores(connection, shot_ids: list) -> dict:
     return scores
 
 
-def _add_vote(combined: dict, value: dict) -> None:
+def _add_vote(combined: dict, value: dict, scale: float = 1.0) -> None:
     """Add a weak rank vote, lower value first; equal values share a position."""
     positions = {v: i for i, v in enumerate(sorted(set(value.values())), 1)}
     for sid, item in combined.items():
-        item["fusion_score"] += MOTION_VOTE_WEIGHT / (60 + positions[value[sid]])
+        item["fusion_score"] += scale * MOTION_VOTE_WEIGHT / (60 + positions[value[sid]])
 
 
 def hybrid_search(
@@ -326,10 +330,12 @@ def hybrid_search(
     min_similarity=0.30,
     shot_ids=None,
     demote=None,
+    motion="any",
 ):
     """Fuse two ranked lists without treating BM25 and cosine as comparable scores.
 
     :param demote: Optional shot_id -> 0..1 share of an unwanted trait; lower shares rank a little higher.
+    :param motion: ``action``, ``any`` or ``calm``: how much measured movement counts.
     """
     lexical = search_descriptions(
         connection,
@@ -369,11 +375,13 @@ def hybrid_search(
                 item.update(lexical_rank=hit["rank"], matched_terms=hit["matched_terms"])
             else:
                 item["semantic_similarity"] = hit["semantic_similarity"]
-    motion = _motion_scores(connection, list(combined))
-    _add_vote(combined, {s: -motion.get(s, 0.5) for s in combined})
+    moving = _motion_scores(connection, list(combined))
+    _add_vote(combined, {s: -moving.get(s, 0.5) for s in combined}, MOTION_VOTE_SCALE[motion])
     if demote:
-        # Quiet first: a talking mouth without its sound loses a little rank, never its place.
-        _add_vote(combined, {s: demote.get(s, 0.0) for s in combined})
+        # Quiet first: a talking mouth without its sound loses rank, never its place;
+        # a line's own moment (negative share) keeps its small lift.
+        _add_vote(combined, {s: max(demote.get(s, 0.0), 0.0) for s in combined}, TALKING_VOTE_SCALE)
+        _add_vote(combined, {s: min(demote.get(s, 0.0), 0.0) for s in combined})
     for item in combined.values():
         item["rank"] = -item["fusion_score"]
     return sorted(combined.values(), key=lambda h: (h["rank"], h["shot_id"]))[:limit]

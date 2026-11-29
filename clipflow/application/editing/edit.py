@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional, Sequence, Union
 
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.editing.planning import assemble_outline, outline_source, scope_shot_ids
+from clipflow.application.editing.false_descriptions import retire_false_descriptions
 from clipflow.application.editing.preflight import (
     SUPPORT_MARGIN,
     _capacity_preflight,
@@ -422,6 +423,9 @@ def catalog_edit(
             _, timed = step("timing", timing_operation, dict(assembly_sha256=_digest(assembly)))
         except _BudgetExhausted:
             return result("budget_exhausted", message="Increase --max-model-dispatches to resume this job")
+        finally:
+            # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
+            retire_false_descriptions(job, database, encoder)
         if fingerprint_source(video) != source_id or fingerprint_source(audio) != audio_id:
             raise ValueError("Source or audio changed during catalog planning")
         for source, destination in ((Path(timed["plan"]), plan_path), (Path(timed["timing"]), timing_path)):

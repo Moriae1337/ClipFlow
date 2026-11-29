@@ -47,3 +47,55 @@ def test_equal_hits_put_the_quiet_shot_before_the_talking_one(monkeypatch):
     monkeypatch.setattr(search, "semantic_search", lambda *a, **k: semantic)
     hits = search.hybrid_search(connection, "analysis", "query", None, demote={"a-talking": 0.9, "b-quiet": 0.0})
     assert [h["shot_id"] for h in hits] == ["b-quiet", "a-talking"]
+
+
+def test_a_line_s_own_speaking_shot_ranks_a_little_above_a_quiet_one(monkeypatch):
+    from clipflow.catalog import search
+
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE shots(shot_id TEXT PRIMARY KEY, candidate_json TEXT NOT NULL)")
+    for sid in ("a-quiet", "b-own-line"):
+        connection.execute("INSERT INTO shots VALUES (?, ?)", (sid, json.dumps(dict(motion_score=0.5))))
+    lexical = [dict(shot_id="a-quiet", rank=1, matched_terms=[]), dict(shot_id="b-own-line", rank=2, matched_terms=[])]
+    semantic = [dict(shot_id="b-own-line", semantic_similarity=0.9), dict(shot_id="a-quiet", semantic_similarity=0.8)]
+    monkeypatch.setattr(search, "search_descriptions", lambda *a, **k: lexical)
+    monkeypatch.setattr(search, "semantic_search", lambda *a, **k: semantic)
+    # dialogue_timing gives a script line's own moment a negative talking share.
+    hits = search.hybrid_search(connection, "analysis", "query", None, demote={"a-quiet": 0.0, "b-own-line": -0.9})
+    assert [h["shot_id"] for h in hits] == ["b-own-line", "a-quiet"]
+
+
+def test_action_needs_weigh_movement_more_and_calm_needs_not_at_all(monkeypatch):
+    from clipflow.catalog import search
+
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE shots(shot_id TEXT PRIMARY KEY, candidate_json TEXT NOT NULL)")
+    for sid, motion in (("a-still", 0.01), ("b-moving", 0.6)):
+        connection.execute("INSERT INTO shots VALUES (?, ?)", (sid, json.dumps(dict(motion_score=motion))))
+    lexical = [dict(shot_id="a-still", rank=1, matched_terms=[]), dict(shot_id="b-moving", rank=2, matched_terms=[])]
+    semantic = [dict(shot_id="b-moving", semantic_similarity=0.9), dict(shot_id="a-still", semantic_similarity=0.8)]
+    monkeypatch.setattr(search, "search_descriptions", lambda *a, **k: lexical)
+    monkeypatch.setattr(search, "semantic_search", lambda *a, **k: semantic)
+
+    def lead(motion):
+        hits = {h["shot_id"]: h["fusion_score"] for h in search.hybrid_search(connection, "a", "q", None, motion=motion)}
+        return hits["b-moving"] - hits["a-still"]
+
+    assert lead("action") > lead("any") > 0
+    assert abs(lead("calm")) < 1e-12  # the two lists tie and movement no longer counts
+
+
+def test_a_quiet_shot_beats_a_slightly_better_talking_one(monkeypatch):
+    from clipflow.catalog import search
+
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE shots(shot_id TEXT PRIMARY KEY, candidate_json TEXT NOT NULL)")
+    for sid in ("a-talking", "b-quiet"):
+        connection.execute("INSERT INTO shots VALUES (?, ?)", (sid, json.dumps(dict(motion_score=0.5))))
+    # The talking shot leads one list by one place; at the old half vote it stayed first.
+    lexical = [dict(shot_id="a-talking", rank=1, matched_terms=[]), dict(shot_id="b-quiet", rank=2, matched_terms=[])]
+    semantic = []
+    monkeypatch.setattr(search, "search_descriptions", lambda *a, **k: lexical)
+    monkeypatch.setattr(search, "semantic_search", lambda *a, **k: semantic)
+    hits = search.hybrid_search(connection, "analysis", "query", None, demote={"a-talking": 0.9, "b-quiet": 0.0})
+    assert [h["shot_id"] for h in hits] == ["b-quiet", "a-talking"]

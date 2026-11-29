@@ -177,19 +177,22 @@ def test_retrieval_preserves_the_separate_per_candidate_duration_cap(generation)
 
     args, analysis, retrieval = direct_review(generation)
     provider = IndexedProvider()
-    with pytest.raises(ValueError, match="voice budget"):
-        build_dialogue_review(
-            args["video_path"],
-            analysis,
-            args["output_path"].parent / "cap-review",
-            provider=provider,
-            cache_root=args["output_path"].parent / "cap-cache",
-            max_model_requests=10,
-            max_duration=2,
-            export_audio=False,
-            retrieval=retrieval,
-        )
+    result = build_dialogue_review(
+        args["video_path"],
+        analysis,
+        args["output_path"].parent / "cap-review",
+        provider=provider,
+        cache_root=args["output_path"].parent / "cap-cache",
+        max_model_requests=10,
+        max_duration=2,
+        export_audio=False,
+        retrieval=retrieval,
+    )
     assert provider.requests[0].storyboard["voice_budget_seconds"] == 2
+    # Live 260a1aad: moments over the cap are left out instead of stopping the edit.
+    assert result["status"] == "insufficient_context" and result["moment_count"] == 0
+    # The one moment was over the cap twice: asked once more, then reported, never raised.
+    assert sum(r.response_schema.__name__ == "RetrievedMomentSelection" for r in provider.requests) == 2
 
 
 def test_retrieval_resume_rejects_changed_speaker_identity_evidence(generation):

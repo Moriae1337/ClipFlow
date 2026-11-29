@@ -9,11 +9,15 @@ Choose a useful number of needs; do not force one need per chapter or fill a quo
 Before answering, add one supporting shot's available_duration per need: the total
 must exceed target_duration with some margin, since trimming shortens shots.
 Each need has a purpose, a short English visual_query of at most 16 simple words,
-and supporting_shot_ids from this catalog. Needs across the full outline should
+and supporting_shot_ids from this catalog. Set motion to action when the need should show
+visible movement, calm for a still moment, otherwise any. Needs across the full outline should
 admit distinct shots. Avoid reusing one event merely to fill the requested duration.
 Decide from the theme how far apart in source time consecutive shots should be: a dynamic
 edit usually jumps between moments, a continuous scene may stay. Avoid near-identical
 consecutive shots (the same view from adjacent source time) unless the theme needs that hold.
+Keep continuity: each shot must be plausible right after the shots before it. Never undo
+what the viewer has already seen happen or change, unless the theme asks for a flashback.
+Episode time may still jump forward.
 Provide positive duration_budget_seconds per chapter as relative editorial budgets;
 local code normalizes their total to target_duration. These are intentions, not
 final trims or proven safe capacities. Do not stretch, repeat or freeze footage.

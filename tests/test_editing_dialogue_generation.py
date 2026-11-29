@@ -84,7 +84,7 @@ def test_annotated_transcript_reaches_moment_story_visual_and_final_voice_report
     for request in provider.requests:
         if request.response_schema.__name__ in ("DialogueMomentSelection", "DialogueSequenceSelection"):
             assert request.storyboard["speaker_attribution"]["identities"][0]["character_name"] == "Reference hero"
-    voice_outline = next(r for r in provider.requests if r.response_schema.__name__ == "DialogueVisualOutline")
+    voice_outline = next(r for r in provider.requests if r.response_schema.__name__ == "VoiceOutline")
     assert voice_outline.storyboard["voice_script"][0]["speaker_attribution"]["identities"][0]["status"] == "reference"
     report = json.loads(Path(result["dialogue_report"]).read_text())
     assert report["voices"][0]["speaker_attribution"]["identities"][0]["character_name"] == "Reference hero"
@@ -123,6 +123,13 @@ def generation(prepared, monkeypatch, tmp_path):
         ),
         separator,
     )
+
+
+def test_shots_marked_for_review_tell_the_agent_it_is_a_draft(generation):
+    run, args, _ = generation
+    result = run(**args, provider=Provider(uncertain_trim=1), max_model_dispatches=8)
+    assert result["status"] == "draft_needs_review", result
+    assert result["review"] == [dict(part_index=1, reason="Required context is not established")]
 
 
 @pytest.mark.parametrize("workers", [1, 4])

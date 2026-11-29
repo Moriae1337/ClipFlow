@@ -254,6 +254,7 @@ class ChapterDetailNeed(BaseModel):
     purpose: str = Field(min_length=1, max_length=600)
     visual_query: str = Field(min_length=1, max_length=512)
     supporting_shot_ids: List[str] = Field(min_length=1, max_length=8)
+    motion: Literal["action", "calm", "any"] = "any"
     anchored_cue_ids: List[str] = Field(default_factory=list, max_length=96)
 
 
