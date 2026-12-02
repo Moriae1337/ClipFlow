@@ -1,4 +1,4 @@
-"""Make one whole-song edit: block map, chapter outline, every chapter, join and render."""
+"""Make one whole-song edit: block map, episodes for long sources, chapter outline, every chapter, join and render."""
 
 import json
 import logging
@@ -14,6 +14,8 @@ KEPT_STATUSES = ("planned", "draft_needs_review")
 # A correction replaces a chapter only when its result ranks at least as high as the current one.
 STATUS_RANK = {"draft_needs_review": 1, "planned": 2}
 SONG_CHAPTER_WORKERS = 2
+# Block summaries past this go through episodes first; Night city's 75 blocks hold ~27k characters.
+EPISODE_MAP_CHARS = 20_000
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,28 @@ def find_block_map(candidates: Iterable[Path], source_id: str, analysis_id: str)
     return best
 
 
+def needs_episodes(block_map: Path) -> bool:
+    """Tell whether the chapter plan should read episodes instead of every block summary."""
+    blocks = json.loads(Path(block_map).read_text(encoding="utf-8")).get("blocks", [])
+    return sum(len(b.get("summary", "")) for b in blocks) > EPISODE_MAP_CHARS
+
+
+def find_episode_map(candidates: Iterable[Path], block_map: Path) -> Optional[Path]:
+    """Return the newest episode map built from exactly this block map, if any."""
+    from clipflow.application.editing.job import _digest
+
+    digest, best = _digest(block_map), None
+    for path in candidates:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("block_map_sha256") == digest and data.get("episodes") and (
+                best is None or Path(path).stat().st_mtime > best.stat().st_mtime):
+            best = Path(path)
+    return best
+
+
 def make_song_edit(
     video: Path,
     audio: Path,
@@ -52,6 +76,7 @@ def make_song_edit(
     brief: str,
     provider: Any,
     block_maps: Iterable[Path] = (),
+    episode_maps: Iterable[Path] = (),
     max_model_dispatches: int = 300,
     scene_workers: int = 4,
     description_workers: int = 4,
@@ -64,6 +89,7 @@ def make_song_edit(
     """Plan and render the whole song as consecutive chapters with one connected provider.
 
     :param block_maps: Existing ``block_map.json`` files that may be reused for this source.
+    :param episode_maps: Existing ``episode_map.json`` files; one built from the chosen block map is reused.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
     :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes;
@@ -78,6 +104,7 @@ def make_song_edit(
         finished chapters stay in ``output_dir`` for inspection.
     """
     from clipflow.application.editing.block_map import map_source_blocks
+    from clipflow.application.editing.episode_map import map_episodes
     from clipflow.application.editing.fallback import fallback_chapter_plan
     from clipflow.application.editing.join import join_edit_plans
     from clipflow.application.editing.map_outline import outline_map
@@ -109,8 +136,15 @@ def make_song_edit(
         map_source_blocks(
             video, catalog_path, provider=provider, output_path=block_map, workers=description_workers
         )
+    episodes = None
+    if needs_episodes(block_map):
+        episodes = find_episode_map(episode_maps, block_map)
+        if episodes is None:
+            progress(8, "Grouping blocks into episodes")
+            episodes = Path(map_episodes(block_map, catalog_path, provider=provider, output_dir=output)["output"])
     progress(10, "Planning chapters over the song")
-    planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output)
+    planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output,
+                          episode_map_path=episodes)
     outline = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
     if not outline["chapters"]:
         raise ValueError(f"Chapter outline is {outline['status']}: no chapters to edit")
@@ -281,6 +315,7 @@ def make_song_edit(
         preview=str(preview),
         map_outline=planned["output"],
         block_map=str(block_map),
+        episode_map=str(episodes) if episodes else None,
         chapters=chapters,
         review=review,
         # The outline names brief parts that no block shows; the agent should tell the user.

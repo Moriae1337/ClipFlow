@@ -89,6 +89,7 @@ class EditOperations:
                     brief=job.brief,
                     provider=ModelRecording(self._song_model(job), job.directory / "model_requests"),
                     block_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/block_map.json")),
+                    episode_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/episode_map.json")),
                     max_model_dispatches=job.max_model_requests,
                     scene_workers=job.scene_workers,
                     description_workers=job.description_workers,

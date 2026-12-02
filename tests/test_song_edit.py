@@ -63,8 +63,10 @@ def song(tmp_path, monkeypatch):
     monkeypatch.setattr(block_map, "map_source_blocks",
                         lambda video, db, provider, output_path, workers: calls.append("map")
                         or Path(output_path).write_text("{}", encoding="utf-8"))
+    episode_plans = []
     monkeypatch.setattr(map_outline, "outline_map",
-                        lambda block_map, audio, db, brief, provider, output_dir: outline(Path(output_dir)))
+                        lambda block_map, audio, db, brief, provider, output_dir, episode_map_path=None:
+                        episode_plans.append(episode_map_path) or outline(Path(output_dir)))
 
     def generate_edit(video, audio, output, **kw):
         name = Path(kw["block_selection_path"]).name
@@ -88,7 +90,7 @@ def song(tmp_path, monkeypatch):
     monkeypatch.setattr(rendering, "render_preview", lambda plan, path: (Path(path).write_bytes(b"mp4"), path)[1])
     (tmp_path / "catalog.sqlite3").write_bytes(b"")
     return SimpleNamespace(calls=calls, statuses=statuses, joined=joined, root=tmp_path, song_seconds=song_seconds,
-                           fallbacks=fallbacks)
+                           fallbacks=fallbacks, episode_plans=episode_plans)
 
 
 def run(song, **kw):
@@ -295,7 +297,7 @@ def test_brief_parts_missing_from_the_video_reach_the_result(song, monkeypatch):
     # 33c6c1bb: the outline knew the death scene was missing, but the result never said so.
     from clipflow.application.editing import map_outline
 
-    def with_gap(block_map, audio, db, brief, provider, output_dir):
+    def with_gap(block_map, audio, db, brief, provider, output_dir, episode_map_path=None):
         planned = outline(Path(output_dir))
         data = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
         data["unmet_brief_parts"] = ["The body turning to ash"]
@@ -688,3 +690,45 @@ def test_restore_is_checked_and_replayed_after_the_song(song_jobs):
     assert followed["revision"]["restore"] == 0 and followed["revision"]["note"] == "Restore version 0"
     wait_done(jobs, followed["job_id"])
     assert [r.get("restore") for r in fake.models[1][1]] == [None, 0]
+
+
+def long_map(song, name="long_map.json", summary="x" * 400):
+    path = song.root / name
+    path.write_text(json.dumps(dict(source_id="src", analysis_id="an", blocks_total=60,
+                                    blocks=[dict(index=i, summary=summary) for i in range(60)])), encoding="utf-8")
+    return path
+
+
+def test_a_short_source_plans_over_blocks_without_episodes(song):
+    result = run(song, block_maps=[long_map(song, summary="short")])
+    assert song.episode_plans == [None] and result["episode_map"] is None
+
+
+def test_a_long_source_groups_episodes_once_and_plans_over_them(song, monkeypatch):
+    from clipflow.application.editing import episode_map
+
+    grouped = []
+
+    def map_episodes(block_map, catalog_path, provider, output_dir):
+        grouped.append(block_map)
+        path = Path(output_dir) / "episode_map.json"
+        path.write_text("{}", encoding="utf-8")
+        return dict(output=str(path))
+
+    monkeypatch.setattr(episode_map, "map_episodes", map_episodes)
+    result = run(song, block_maps=[long_map(song)])
+    assert len(grouped) == 1 and song.episode_plans == [Path(result["episode_map"])]
+
+
+def test_an_episode_map_of_the_same_block_map_is_reused(song):
+    from clipflow.application.editing.job import _digest
+    from clipflow.application.editing.song import find_episode_map
+
+    block_map = long_map(song)
+    ready = song.root / "ready_episodes.json"
+    ready.write_text(json.dumps(dict(block_map_sha256=_digest(block_map), episodes=[{}])), encoding="utf-8")
+    other = song.root / "other_episodes.json"
+    other.write_text(json.dumps(dict(block_map_sha256="old", episodes=[{}])), encoding="utf-8")
+    assert find_episode_map([other, ready], block_map) == ready
+    result = run(song, block_maps=[block_map], episode_maps=[other, ready])
+    assert song.episode_plans == [ready] and result["episode_map"] == str(ready)
