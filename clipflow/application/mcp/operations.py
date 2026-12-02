@@ -212,8 +212,9 @@ class EditOperations:
             "catalog_timing": str(job.directory / "catalog.timing.json"),
             "catalog_report": str(job.directory / "catalog.result.json"),
         }
-        if job.dialogue_enabled:
-            outputs["dialogue_report"] = str(job.directory / "catalog.dialogue.json")
+        dialogue = job.directory / "catalog.dialogue.json"
+        if job.dialogue_enabled and dialogue.is_file():  # A music-only fallback has no dialogue report.
+            outputs["dialogue_report"] = str(dialogue)
         report = job.directory / "catalog.result.json"
         if report.is_file() and json.loads(report.read_text(encoding="utf-8"))["status"] == "draft_needs_review":
             # The plan is a full-length draft; flagged shots and reasons live in the catalog report.

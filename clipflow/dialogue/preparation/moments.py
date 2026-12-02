@@ -15,6 +15,10 @@ from clipflow.dialogue.preparation.validation import validate_transcript
 MOMENT_VERSION = 1
 
 
+class MomentTooLong(ValueError):
+    """A proposed moment runs past ``max_duration``; the message tells the model how to split it."""
+
+
 def _validate_analysis(analysis: SpeechAnalysis, max_duration: float) -> None:
     """Validate moment policy before checking transcript clocks."""
     if not math.isfinite(max_duration) or max_duration <= 0:
@@ -132,8 +136,13 @@ def _materialize_validated_moments(
     request: ModelRequest,
     raw: str,
     max_duration: float,
+    *,
+    drop_long: bool = False,
 ) -> list[DialogueMoment]:
-    """Bind proposals using source evidence owned by a prepared review."""
+    """Bind proposals using source evidence owned by a prepared review.
+
+    :param drop_long: Leave out moments over ``max_duration`` instead of raising.
+    """
     selection = DialogueMomentSelection.model_validate_json(raw)
     if (selection.status == "ready") != bool(selection.moments):
         raise ValueError("Selection status and moments disagree")
@@ -182,8 +191,15 @@ def _materialize_validated_moments(
             raise ValueError("Duplicate or empty moment segment selection")
         seen.add(seen_key)
         span = policy.span_for(analysis, key, word_range=word_range)
-        if span.end - span.start > max_duration or span.end <= span.start:
+        if span.end <= span.start:
             raise ValueError("Moment duration exceeds the allowed source interval")
+        if span.end - span.start > max_duration:
+            if drop_long:
+                continue
+            raise MomentTooLong(
+                f"Moment {indexes[0]}-{indexes[-1]} runs {span.end - span.start:.1f} s, over "
+                f"max_duration_seconds {max_duration:g}; split it into shorter moments where a thought ends."
+            )
         cue_suffix = f"_w{word_range[0]}_{word_range[1]}" if word_range is not None else ""
         option = DialogueOption(
             cue_id=f"moment_v{MOMENT_VERSION}_{source_id[:16]}_{indexes[0]}_{indexes[-1]}{cue_suffix}",
@@ -239,7 +255,9 @@ class PreparedMomentReview:
         """Return request copies without exposing owned review evidence."""
         return deepcopy(self._requests)
 
-    def materialize(self, index: int, request: ModelRequest, raw: str) -> list[DialogueMoment]:
+    def materialize(
+        self, index: int, request: ModelRequest, raw: str, *, drop_long: bool = False
+    ) -> list[DialogueMoment]:
         """Reject altered requests and bind against the internally owned transcript."""
         if type(index) is not int or not 0 <= index < len(self._requests):
             raise ValueError("Unknown prepared moment window")
@@ -252,4 +270,5 @@ class PreparedMomentReview:
             expected,
             raw,
             self._max_duration,
+            drop_long=drop_long,
         )

@@ -2,14 +2,22 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 
+from clipflow.application.editing.attempts import answer_check, ask_until_usable
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.dialogue.models import DialogueSequenceSelection
 from clipflow.dialogue.reviews import export_story_audio, moment_review_html
-from clipflow.dialogue.story.sequences import prepare_sequence_request, split_valid_proposals, story_repair_hint
+from clipflow.dialogue.story.sequences import (
+    code_story,
+    prepare_sequence_request,
+    salvage_proposal,
+    split_valid_proposals,
+    story_repair_hint,
+)
 from clipflow.infrastructure.json_io import write_json_atomic
 
 
@@ -31,6 +39,10 @@ def load_moment_review(path: Path) -> dict:
     if fingerprint_source(Path(data["source"])) != data["source_id"]:
         raise ValueError("Moment review source changed")
     return data
+
+
+NO_STORY = "No story was proposed; build one from the supplied lines whose earlier context is heard first."
+CODE_STORY = "No model story was usable; code kept the lines in source order whose context is heard first."
 
 
 def load_story_review(path: Path, workspace_root=None) -> tuple[dict, Path]:
@@ -109,28 +121,60 @@ def build_dialogue_story_review(
         job = CatalogJob(directory, state_path, state)
         job.save()
 
+        def story_problems(raw):
+            # Raises the same repair hint the re-ask would send, while the agent can still fix it.
+            selection = DialogueSequenceSelection.model_validate_json(raw)
+            valid, rejected = split_valid_proposals(
+                selection, source["moments"], voice_budget_seconds=source.get("voice_budget_seconds")
+            )
+            if selection.proposals and not valid:
+                raise ValueError(story_repair_hint(rejected, source["moments"]))
+
         def publish(path):
+            repair = dict(attempts=[], fallback=None)
             if source["moments"]:
                 budgeted = job.budgeted_provider(provider, max_model_requests)
-                raw, _ = cached_catalog_request(cache_root, request, budgeted, "dialogue-sequences")
-                selection = DialogueSequenceSelection.model_validate_json(raw)
-                valid, rejected = split_valid_proposals(
-                    selection, source["moments"], voice_budget_seconds=source.get("voice_budget_seconds")
-                )
-                if selection.proposals and not valid:
-                    # Live 8ddc51f9: all three stories missed a line's earlier context; ask once more.
-                    hint = story_repair_hint(rejected, source["moments"])
+                asked = replace(request, answer_check=answer_check(story_problems))
+                budget = source.get("voice_budget_seconds")
+
+                def ask(hint):
                     try:
-                        raw, _ = cached_catalog_request(
-                            cache_root, request, budgeted, "dialogue-sequences", repair_hint=hint
-                        )
+                        return cached_catalog_request(
+                            cache_root, asked, budgeted, "dialogue-sequences", repair_hint=hint
+                        )[0]
                     except _BudgetExhausted:
-                        pass  # No budget for a second answer: report the rejected stories as they are.
-                    else:
-                        selection = DialogueSequenceSelection.model_validate_json(raw)
-                        valid, rejected = split_valid_proposals(
-                            selection, source["moments"], voice_budget_seconds=source.get("voice_budget_seconds")
+                        if hint is None:
+                            raise  # Nothing asked yet: the job pauses and resumes as before.
+                        return None
+
+                def check(raw):
+                    selection = DialogueSequenceSelection.model_validate_json(raw)
+                    valid, rejected = split_valid_proposals(selection, source["moments"], voice_budget_seconds=budget)
+                    if valid:
+                        return (selection, valid, rejected), []
+                    # Live 8ddc51f9: all three stories missed a line's earlier context; the hint names it.
+                    problems = [story_repair_hint(rejected, source["moments"]) if rejected else NO_STORY]
+                    # Live a3b67f56: both answers kept a line whose context no candidate held; keep the others.
+                    saved = []
+                    for r in rejected:
+                        kept = salvage_proposal(
+                            selection.proposals[r["proposal_index"]], source["moments"], voice_budget_seconds=budget
                         )
+                        if kept and kept[0] not in saved:
+                            saved.append(kept[0])
+                            r["repaired_without"] = kept[1]
+                    return ((selection, saved, rejected) if saved else None), problems
+
+                def fallback(log):
+                    repair["fallback"] = "code_story"
+                    made = code_story(source["moments"], voice_budget_seconds=budget)
+                    return DialogueSequenceSelection(
+                        status="insufficient_context", explanation=CODE_STORY, proposals=[]
+                    ), [made] if made else [], []
+
+                (selection, valid, rejected), repair["attempts"] = ask_until_usable(
+                    ask, check, attempts=2, fallback=fallback
+                )
                 selection = selection.model_copy(
                     update=dict(proposals=valid, status="ready" if valid else "insufficient_context")
                 )
@@ -178,6 +222,7 @@ def build_dialogue_story_review(
                 brief=brief.strip(),
                 explanation=selection.explanation,
                 rejected_proposals=rejected,
+                repair=repair,
                 outcome="proposals_ready" if stories else "no_story",
                 semantic_approval=False,
                 selection_provider=provider.name,

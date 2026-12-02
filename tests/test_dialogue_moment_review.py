@@ -140,3 +140,48 @@ def test_empty_result_is_explicitly_no_moments(tmp_path):
     result = run(tmp_path, Provider('{"status":"insufficient_context","moments":[]}'), max_model_requests=1)
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert report["outcome"] == "no_moments" and report["semantic_approval"] is False
+
+
+class LongThenProvider(Provider):
+    """First answer holds a 3.5 s moment over a 3 s limit; the re-ask gets ``second``."""
+
+    def __init__(self, second):
+        super().__init__(json.dumps(dict(status="ready", moments=[proposal(), proposal((3,))])))
+        self.second, self.hints = second, []
+
+    def generate(self, request, repair_hint=None):
+        self.hints.append(repair_hint)
+        if repair_hint is None:
+            return super().generate(request)
+        self.calls += 1
+        return json.dumps(self.second)
+
+
+def test_a_moment_over_the_limit_is_re_asked_with_its_length(tmp_path):
+    # Live 2ab98f79: one of two moments ran 25.9 s over the 20 s limit and failed the whole job.
+    provider = LongThenProvider(dict(status="ready", moments=[proposal((0,)), proposal((1, 2)), proposal((3,))]))
+    result = run(tmp_path, provider, max_model_requests=2, max_duration=3)
+    assert result["status"] == "review_ready" and provider.calls == 2
+    assert provider.hints[1].startswith("Moment 0-2 runs 3.")
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert [m["option"]["segment_indexes"] for m in report["moments"]] == [[0], [1, 2], [3]]
+
+
+def test_a_second_long_answer_leaves_out_only_that_moment(tmp_path):
+    provider = LongThenProvider(dict(status="ready", moments=[proposal(), proposal((3,))]))
+    result = run(tmp_path, provider, max_model_requests=2, max_duration=3)
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert result["status"] == "review_ready"
+    assert [m["option"]["segment_indexes"] for m in report["moments"]] == [[3]]
+
+
+def test_a_long_moment_is_named_while_the_agent_can_still_fix_it(tmp_path):
+    class Checking(Provider):
+        def generate(self, request, repair_hint=None):
+            self.problems = request.answer_check(
+                json.dumps(dict(status="ready", moments=[proposal(), proposal((3,))])))
+            return super().generate(request, repair_hint)
+
+    provider = Checking()
+    run(tmp_path, provider, max_model_requests=1, max_duration=3)
+    assert provider.problems[0].startswith("Moment 0-2 runs 3.")

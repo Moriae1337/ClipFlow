@@ -346,6 +346,26 @@ def generate_edit(
             scene_workers=scene_workers,
             **extra,
         )
+        if dialogue and result["status"] == "no_usable_voice":
+            # Survey 2026-11-29: 3 jobs ended with no voice and no edit; the same footage still cuts to the music.
+            report(60, "No usable dialogue; editing to the music alone")
+            spent = len(preparation["attempts"]) + result["model_dispatches"]
+            music_only = catalog_edit(
+                video, audio, output.with_name(output.stem + ".music-only.mp4"),
+                catalog_path=database, theme=theme, provider=provider, duration=duration,
+                max_model_dispatches=max(0, max_model_dispatches - spent),
+                interpretation_path=interpretation, render=render, encoder=encoder,
+                scene_workers=scene_workers, chapter_count=chapters,
+            )
+            if music_only["status"] in ("planned", "rendered"):
+                music_only["status"] = "draft_needs_review"  # The user asked for dialogue and got none.
+            music_only["music_only"] = dict(
+                reason=f"No dialogue line was usable ({result['stage']}); this edit plays the music alone.",
+                dialogue=result,
+            )
+            for key in ("model_dispatches", "new_model_dispatches"):
+                music_only[key] += result[key]
+            result = music_only
         result["model_dispatches"] += len(preparation["attempts"])
         result["new_model_dispatches"] += len(preparation["attempts"]) - before
         if source_warning is not None:

@@ -27,7 +27,7 @@ from clipflow.dialogue.store import save_transcript
 from clipflow.infrastructure.cache import VideoAnalysisCache
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.rendering import render_preview
-from clipflow.rendering.voice_levels import fit_voice_mix
+from clipflow.rendering.voice_levels import audible_tail, fit_voice_mix
 
 
 def scene_shots_without_description(catalog_path, source_id: str, moments_report) -> list[str]:
@@ -347,7 +347,12 @@ def generate_dialogue_edit(
                 scene_workers=scene_workers,
             )
             # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
+            unchanged()  # any change from outside the job still fails here
             retire_false_descriptions(directory / "joint", catalog_path, encoder)
+            # Live 6dc96c0a: the job's own retirement changed the stamp and stopped the next step.
+            snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
+            state["story_catalog"] = dict(analysis_id=snapshot["analysis_id"], descriptions_sha256=stamp)
+            run.save()
             if joint["status"] != "review_ready":
                 return failed(joint, "joint_timing")
             joint_path = Path(joint["report"])
@@ -553,6 +558,8 @@ def isolate_verified_dialogue_stems(
     from clipflow.bootstrap import create_dialogue_separator
 
     check = check_cancelled or (lambda: None)
+    if not options:  # A voice-free draft has no lines to separate.
+        return dict(stems={}, selected=[], joint_sha256=joint_sha256)
     directory = Path(directory)
     target = directory / ("stems-" + uuid4().hex)
     target.mkdir()
@@ -603,7 +610,9 @@ def build_verified_dialogue_package(
     """Verify isolated stem digests and build the validated EditPlan and dialogue report payload."""
     directory = Path(directory)
     overlays = []
-    for voice in joint_data["voices"]:
+    voices = joint_data["voices"]
+    plan_end = max(c["timeline_end"] for c in joint_data["plan"]["clips"])
+    for i, voice in enumerate(voices):
         stem = isolated["stems"][voice["cue_id"]]
         asset = Path(stem["asset_path"])
         asset.resolve().relative_to(directory.resolve())
@@ -611,9 +620,17 @@ def build_verified_dialogue_package(
             raise ValueError("Selected voice stem changed")
         if stem_proofs is not None:
             stem_proofs[str(asset)] = stem["sha256"]
+        length = stem["source_end"] - stem["source_start"]
+        # The tail may not reach the next line or run past the picture.
+        room = min(voices[i + 1]["timeline_start"] if i + 1 < len(voices) else plan_end, plan_end) - (
+            voice["timeline_start"] + length
+        )
+        tail = max(0.0, min(audible_tail(stem["asset_path"], stem["source_start"], stem["source_end"]), room))
         overlays.append(
             DialogueOverlay(
-                **{k: stem[k] for k in ("asset_path", "source_start", "source_end")},
+                asset_path=stem["asset_path"],
+                source_start=stem["source_start"],
+                source_end=stem["source_end"] + tail,
                 timeline_start=voice["timeline_start"],
                 gain=0.75,
             )

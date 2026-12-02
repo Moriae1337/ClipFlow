@@ -38,6 +38,42 @@ def _rms_db(samples: np.ndarray) -> float:
     return float(20 * np.log10(np.sqrt(np.mean(samples ** 2)) + 1e-9)) if len(samples) else -180.0
 
 
+# A frame this far under the line's loudest frame counts as the voice having stopped.
+QUIET_BELOW_PEAK_DB = 30.0
+TAIL_FRAME_SECONDS = 0.02
+
+
+def audible_tail(path, start: float, end: float) -> float:
+    """Seconds the voice keeps sounding after ``end`` before its first quiet frame.
+
+    Loudness is relative to the line's loudest frame between ``start`` and ``end`` (stem seconds).
+    :returns: 0 when no quiet frame follows, since then another line runs on without a pause.
+    """
+    try:
+        done = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"],
+            check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0.0
+    samples = np.frombuffer(done.stdout, dtype="<f4").astype(np.float64)
+    step = round(TAIL_FRAME_SECONDS * RATE)
+
+    def frame(t):
+        return _rms_db(samples[round(t * RATE):round(t * RATE) + step])
+
+    levels = [frame(t) for t in np.arange(start, end, TAIL_FRAME_SECONDS)]
+    if not levels:
+        return 0.0
+    peak, t = max(levels), end
+    while round(t * RATE) + step <= len(samples):
+        if frame(t) < peak - QUIET_BELOW_PEAK_DB:
+            # Live 632845b9: "Це хто програв?" ended 0.18 s after the transcript's last word, mid-sound.
+            return t - end
+        t += TAIL_FRAME_SECONDS
+    return 0.0
+
+
 def measure_voice_levels(plan: EditPlan) -> Optional[list[dict]]:
     """Return voice and ducked-music dB under each overlay, or ``None`` when FFmpeg cannot mix.
 

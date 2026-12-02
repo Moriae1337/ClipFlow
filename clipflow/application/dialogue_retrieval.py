@@ -1,9 +1,11 @@
 """Coordinate cached dialogue selection over explicitly selected transcripts."""
 
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
+from clipflow.application.editing.attempts import answer_check
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.catalog import SourceCatalog
 from clipflow.contracts.inference import StructuredModel
@@ -371,9 +373,9 @@ def _select_from_request(request, originals, provider, cache_root, check, **repo
     """Dispatch one validated evidence request and materialize its original excerpts."""
     check()
     validate_retrieved_sources(request, originals)
-    raw, inference = cached_catalog_request(
-        cache_root, deepcopy(request), provider, "dialogue-retrieved-moments"
-    )
+    asked = replace(deepcopy(request), answer_check=answer_check(
+        lambda raw: materialize_retrieved_excerpts(request, raw, originals)))
+    raw, inference = cached_catalog_request(cache_root, asked, provider, "dialogue-retrieved-moments")
     check()
     try:
         excerpts = materialize_retrieved_excerpts(request, raw, originals)

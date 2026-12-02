@@ -3,6 +3,7 @@
 import json
 import math
 from pathlib import Path
+from typing import Optional
 
 from clipflow.application.editing.inspection_cache import cached_safe_spans
 from clipflow.application.editing.job import _digest
@@ -87,6 +88,58 @@ def _capacity_preflight(
 SUPPORT_MARGIN = 1.1
 
 
+def chapter_supporting_shortfall(chapters: list, scenes: list, *, min_hold: float = 0.8) -> list[str]:
+    """Name chapters whose cited shots cannot fill their budget with one distinct shot per need.
+
+    :returns: One English problem per short chapter; empty when every chapter is covered.
+    """
+    from clipflow.planning.chapter_assembly import max_distinct_capacity
+
+    length = {s["shot_id"]: s["available_duration"] for s in scenes}
+    problems = []
+    for i, chapter in enumerate(chapters):
+        groups = [
+            [dict(shot_id=sid, capacity=length[sid]) for sid in need["supporting_shot_ids"]
+             if length.get(sid, 0) >= min_hold]
+            for need in chapter["needs"]
+        ]
+        held = max_distinct_capacity([g for g in groups if g]) or 0.0
+        budget = chapter["duration_budget_seconds"]
+        if held + 1e-6 < budget:
+            # Live 2c57e3c5: one need for a 12 s chapter held 1.8 s, and a revision ignored the feedback.
+            problems.append(
+                f"Chapter {i} has a {budget:.1f} s budget, but its {len(chapter['needs'])} needs hold at most "
+                f"{held:.1f} s: each need becomes one shot no longer than its cited shots. "
+                "Add needs that cite other shots until the chapter is covered."
+            )
+    return problems
+
+
+def outline_rewinds(chapters: list, scenes: list) -> list[str]:
+    """Name needs whose shot goes back past moments the viewer has already seen.
+
+    Uses each need's first cited shot in outline order; a step back to an unseen earlier moment is allowed.
+    """
+    start = {s["shot_id"]: s["source_start"] for s in scenes}
+    shown, problems, index = [], [], 0
+    for chapter in chapters:
+        for need in chapter["needs"]:
+            cited = [start[s] for s in need["supporting_shot_ids"] if s in start]
+            if cited:
+                t = cited[0]
+                # Live b19e89d5: after the tunnel the edit went back to climbing out of the water.
+                passed = [s for s in shown[:-1] if s > t]
+                if passed:
+                    problems.append(
+                        f"Need {index} ('{need['purpose']}') goes back to {t:.1f} s, past {len(passed)} moments "
+                        f"already shown (latest {max(passed):.1f} s): move it before them, cite a later shot, "
+                        "or drop it, unless the brief asks for a flashback."
+                    )
+                shown.append(t)
+            index += 1
+    return problems
+
+
 def supporting_capacity(outline_path, snapshot, *, min_hold: float = 0.8) -> float:
     """Return the most seconds one distinct supporting shot per need can give; 0 when a need has none.
 
@@ -131,23 +184,76 @@ def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = 0.8) 
     )
 
 
-def short_chapters(retrieval_path, capacity: dict) -> list[dict]:
+def _chapter_holds(retrieval_path, capacity: dict) -> tuple:
+    """Per chapter: its report entry, need count and the longest seconds its needs can hold."""
+    report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
+    caps = capacity["capacities"]
+    held, counts = [0.0] * len(report["chapters"]), [0] * len(report["chapters"])
+    for p in report["parts"]:
+        held[p["chapter_index"]] += max((caps[h["shot_id"]] for h in p["candidates"]), default=0.0)
+        counts[p["chapter_index"]] += 1
+    return list(zip(report["chapters"], counts, held))
+
+
+def short_chapters(retrieval_path, capacity: dict, *, min_hold: float = 0.8) -> list[dict]:
     """Chapters whose needs cannot fill their own time budget even with each need's longest candidate.
 
     Live 1f7d7f7d: three 6.5 s fight chapters of one need each held 1.3–3.2 s, so the 16 s
     dialogue chapter was stretched to 28.8 s over one 25 s shot.
     """
-    report = json.loads(Path(retrieval_path).read_text(encoding="utf-8"))
-    caps = capacity["capacities"]
-    held = [0.0] * len(report["chapters"])
-    for p in report["parts"]:
-        held[p["chapter_index"]] += max((caps[h["shot_id"]] for h in p["candidates"]), default=0.0)
+    # Live 5a6bcc65: an outline-wide summary said 0 s missing and 10 of 10 needs while two chapters
+    # were short, so the model resent the same outline three times; each chapter gets its own numbers.
+    usable = sorted(v for v in capacity["capacities"].values() if v >= min_hold)
+    typical = usable[len(usable) // 2] if usable else min_hold
+    holds = _chapter_holds(retrieval_path, capacity)
+    spare = sum(max(h - c["duration_budget_seconds"], 0) for c, _, h in holds)
+    missing_all = sum(max(c["duration_budget_seconds"] - h, 0) for c, _, h in holds)
+    result = []
+    for i, (c, n, h) in enumerate(holds):
+        missing = c["duration_budget_seconds"] - h
+        if missing > 1e-6:
+            add = f"Add at least {math.ceil(missing / typical)} needs to this chapter"
+            # Live dbb56a49: 4.6 s short with 1.1 s spare elsewhere; the model moved budget and lost a revision.
+            fix = (
+                f"{add}, or lower its budget to {h:.1f} s and give the rest to a chapter with spare footage."
+                if spare + 1e-6 >= missing_all
+                else f"{add}, showing other scenes; other chapters have only {spare:.1f} s spare, "
+                "so moving time cannot close this gap."
+            )
+            result.append(dict(
+                chapter_index=i, purpose=c["purpose"], budget_seconds=c["duration_budget_seconds"], needs=n,
+                longest_seconds_its_needs_hold=round(h, 2), missing_seconds=round(missing, 2), fix=fix,
+            ))
+    return result
+
+
+def whole_edit_shortfall(retrieval_path, capacity: dict) -> Optional[dict]:
+    """The whole-edit gap when all chapters together hold less footage than the edit needs."""
+    holds = _chapter_holds(retrieval_path, capacity)
+    budget = sum(c["duration_budget_seconds"] for c, _, _ in holds)
+    distinct = capacity.get("max_distinct_capacity")
+    if distinct is None and capacity["status"] != "feasible":
+        # Live 24666a35: added needs shared the same shots, so no need-per-shot assignment existed.
+        return dict(budget_seconds=round(budget, 1), fix=(
+            "Several needs share the same candidate shots, so not every need can get its own shot: "
+            "describe needs that show other scenes."))
+    held = sum(h for _, _, h in holds) if distinct is None else min(sum(h for _, _, h in holds), distinct)
+    if held + 1e-6 >= budget:
+        return None
+    return dict(
+        budget_seconds=round(budget, 1),
+        held_seconds=round(held, 1),
+        fix=f"All chapters together hold {held:.1f} s of distinct footage for a {budget:.1f} s edit: "
+        "add needs that show other scenes.",
+    )
+
+
+def spare_chapters(retrieval_path, capacity: dict) -> list[dict]:
+    """Chapters whose needs can hold more than their budget, with the spare seconds."""
     return [
-        dict(chapter_index=i, purpose=c["purpose"], budget_seconds=c["duration_budget_seconds"],
-             longest_seconds_its_needs_hold=round(h, 2),
-             fix="Each need is one shot: add needs to this chapter or give it less time.")
-        for i, (c, h) in enumerate(zip(report["chapters"], held))
-        if h + 1e-6 < c["duration_budget_seconds"]
+        dict(chapter_index=i, budget_seconds=c["duration_budget_seconds"], spare_seconds=round(h - c["duration_budget_seconds"], 2))
+        for i, (c, _, h) in enumerate(_chapter_holds(retrieval_path, capacity))
+        if h > c["duration_budget_seconds"] + 1e-6
     ]
 
 

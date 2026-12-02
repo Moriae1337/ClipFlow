@@ -277,10 +277,10 @@ def create_server(jobs):
 
     @server.tool(annotations=write, structured_output=False)
     def submit_model_response(job_id: str, request_id: str, response: str) -> dict:
-        """Submit a JSON string matching the request schema; invalid answers remain pending.
+        """Submit a JSON string matching the request schema; a rejected answer stays pending.
 
-        Inspect visual evidence before answering. Repeated or stale request IDs
-        fail. A semantic validation error can produce a new repair request.
+        Inspect visual evidence before answering. Repeated or stale request IDs fail. When an answer
+        is rejected, fix what the error names and submit again for the same request_id.
         """
         return jobs.submit(job_id, request_id, response)
 

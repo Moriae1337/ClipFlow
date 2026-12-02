@@ -70,10 +70,14 @@ def test_transcript_is_committed_and_save_connection_closed_before_model_call(ge
             self.requests.append(request)
             return json.dumps(dict(status="insufficient_context", moments=[]))
 
+    from clipflow.application import generate
+
     monkeypatch.setattr(coordinator, "save_transcript", save)
+    monkeypatch.setattr(generate, "catalog_edit", lambda *a, **k: dict(
+        status="planned", model_dispatches=0, new_model_dispatches=0))
     provider = InspectingProvider()
     result = run(**args, provider=provider, max_model_dispatches=8)
-    assert result["status"] == "no_usable_voice"
+    assert result["music_only"]["dialogue"]["status"] == "no_usable_voice"
     assert len(provider.requests) == 1
 
 

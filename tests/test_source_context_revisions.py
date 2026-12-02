@@ -377,6 +377,7 @@ class _FullHierarchicalProvider:
                 decisions.append(
                     {
                         **pair,
+                        "seen": "Sampled frames",
                         "verdict": verdict,
                         "reason": "Block 0 mismatch" if reject_this else "Visible pedestrians",
                     }

@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
-from clipflow.dialogue.models import DialogueSequenceSelection
+from clipflow.dialogue.models import DialogueClarityAudit, DialogueSequenceSelection
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
 from clipflow.dialogue.story.validation import validate_dialogue_clarity
 
@@ -207,14 +207,77 @@ def story_repair_hint(rejected: list[dict[str, Any]], moments: list[dict[str, An
             and m["option"]["cue_id"] != option["cue_id"]
         ]
         needs = ", ".join(map(str, required))
-        if covering:
+        # Live a3b67f56: 156_157 covered two of three needed segments, yet the hint called it complete.
+        missing = sorted(
+            set(required)
+            - {i for m in moments if m["option"]["cue_id"] in covering for i in m["option"]["segment_indexes"]}
+        )
+        if covering and not missing:
             lines.append(
                 f"{option['cue_id']} needs segments {needs} heard earlier: include before it, and cite in "
                 f"context_cue_ids, the candidates covering all of them among {', '.join(covering)}."
             )
         else:
-            lines.append(f"{option['cue_id']} needs segments {needs}: no candidate covers them, do not use it.")
+            lines.append(
+                f"{option['cue_id']} needs segments {needs}, but no candidate covers "
+                f"{', '.join(map(str, missing or required))}: do not use it."
+            )
     return " ".join(lines)
+
+
+def salvage_proposal(
+    proposal, moments: list[dict[str, Any]], *, voice_budget_seconds: Optional[float] = None
+) -> Optional[tuple[Any, list[str]]]:
+    """Keep the beats of a rejected story that stay valid in order; ``None`` when none do.
+
+    :returns: The shortened proposal and the cue IDs left out.
+    """
+    kept, dropped = [], []
+    for beat in proposal.beats:
+        trial = proposal.model_copy(update=dict(beats=[*kept, beat]))
+        try:
+            validate_sequence_selection(
+                DialogueSequenceSelection(status="ready", explanation="Repaired story.", proposals=[trial]),
+                moments,
+                voice_budget_seconds=voice_budget_seconds,
+            )
+        except ValueError:
+            dropped.append(beat.cue_id)
+        else:
+            kept.append(beat)
+    return (proposal.model_copy(update=dict(beats=kept)), dropped) if kept else None
+
+
+def code_story(moments: list[dict[str, Any]], *, voice_budget_seconds: Optional[float] = None):
+    """Build one story from the candidates in source order, keeping each line whose context is heard first.
+
+    :returns: The proposal, or ``None`` when not one line stays valid.
+    """
+    by_id = {m["option"]["cue_id"]: m for m in moments}
+    ordered = sorted(moments, key=lambda m: (m["option"]["source_id"], m["option"]["source_start"]))
+    beats, heard = [], []
+    for moment in ordered:
+        option = moment["option"]
+        first = option["segment_indexes"][0]
+        needed = {i for i in moment["context_segment_indexes"] if i < first}
+        covering = [
+            cue for cue in heard
+            if by_id[cue]["option"]["source_id"] == option["source_id"]
+            and needed & set(by_id[cue]["option"]["segment_indexes"])
+        ]
+        beats.append(dict(
+            cue_id=option["cue_id"], meaning=moment["meaning"], context_cue_ids=covering or [option["cue_id"]],
+            context_unit_ids=[], context_explanation=moment["context_explanation"], unresolved_context=[],
+        ))
+        heard.append(option["cue_id"])
+    if not beats:
+        return None
+    proposal = DialogueClarityAudit(
+        audience_takeaway="Code-made story: the lines in source order whose context is heard first; check it.",
+        beats=beats,
+    )
+    saved = salvage_proposal(proposal, moments, voice_budget_seconds=voice_budget_seconds)
+    return saved[0] if saved else None
 
 
 def split_valid_proposals(

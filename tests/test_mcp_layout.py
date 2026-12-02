@@ -146,6 +146,11 @@ def test_mcp_sdk_contract_matches_original():
         status["description"] = next(
             tool["description"] for tool in expected["tools"] if tool["name"] == "get_edit_status"
         )
+        submit = next(tool for tool in tools if tool["name"] == "submit_model_response")
+        assert "fix what the error names and submit again for the same request_id" in submit["description"]
+        submit["description"] = next(
+            tool["description"] for tool in expected["tools"] if tool["name"] == "submit_model_response"
+        )
         assert {
             "name": server.name,
             "instructions": server.instructions,

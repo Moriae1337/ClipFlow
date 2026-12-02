@@ -374,3 +374,24 @@ def test_cancellation_during_first_audio_call_prevents_remaining_paid_dispatches
             check_cancelled=check_cancelled,
         )
     assert state["audio_calls"] == 1 and provider.calls == 0
+
+
+def test_every_story_rejected_twice_gets_a_code_fit_for_audition(tmp_path, monkeypatch):
+    """Live 8ddc51f9: every story was rejected, so the edit had no voice and stopped."""
+    provider = Provider(answer("reject"))
+    provider.response["assessments"][0].update(region_start=None, region_end=None)
+    result = run(tmp_path, monkeypatch, provider=provider, max_model_requests=2)
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert provider.calls == 2 and report["repair"]["fallback"] == "code_fit"
+    assessment = report["fit"]["assessments"][0]
+    assert assessment["verdict"] == "needs_audition" and assessment["region_start"] == 0
+    assert result["outcome"] == "needs_audition"
+
+
+def test_code_fit_leaves_no_region_when_no_voice_fits_the_window():
+    from clipflow.dialogue.story.music_fit import code_fit
+
+    prepared = request()
+    prepared.storyboard["proposals"][0]["duration"] = 100
+    fit, outcome = code_fit(prepared)
+    assert fit.assessments[0].region_start is None and outcome == "needs_audition"

@@ -91,3 +91,21 @@ def test_a_voice_under_a_very_loud_drop_still_clears_the_music(tmp_path):
     assert before["voice_db"] < before["music_db"]  # buried under the drop at the base gain
     assert mix["gains"] == [MAX_VOICE_GAIN] and mix["ducks"][0] is not None
     assert after["voice_db"] - after["music_db"] >= 6.0
+
+
+def test_a_line_ends_where_its_voice_actually_fades(tmp_path):
+    from clipflow.rendering.voice_levels import audible_tail
+
+    rate = 44100
+    t = np.arange(int(2.0 * rate)) / rate
+    tone = 0.5 * np.sin(2 * np.pi * 220 * t)
+    # Live 632845b9: the voice ran on after the transcript's word end; here it sounds until 1.4 s.
+    fading = np.where(t < 1.4, tone, 0.0)
+    path = tmp_path / "fading.wav"
+    soundfile.write(path, fading, rate)
+    assert abs(audible_tail(path, 0.2, 1.0) - 0.4) < 0.05
+
+    # Speech that runs on with no pause is another line; the end stays where it was.
+    running = tmp_path / "running.wav"
+    soundfile.write(running, tone, rate)
+    assert audible_tail(running, 0.2, 1.0) == 0.0

@@ -2,9 +2,11 @@
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from clipflow.application.dialogue_story_reviews import load_story_review
+from clipflow.application.editing.attempts import answer_check, ask_until_usable
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.catalog.cache import description_lock, fingerprint_source
@@ -12,7 +14,7 @@ from clipflow.contracts.inference import ModelRequest
 from clipflow.dialogue.models import DialogueMusicFit, VocalDeliveryObservation
 from clipflow.dialogue.music_reviews import mix_story_audition, music_fit_review_html
 from clipflow.dialogue.reviews import export_moment_audio
-from clipflow.dialogue.story.music_fit import prepare_music_fit_request, validate_music_fit
+from clipflow.dialogue.story.music_fit import code_fit, prepare_music_fit_request, validate_music_fit
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.music import interpret_music, unknown_music_interpretation
 
@@ -52,6 +54,12 @@ def music_fit_evidence(audio, start, end, interpretation_path=None, description=
     if result.status != "observed" or not result.provenance.cache_hit:
         raise ValueError("A valid observed music cache is required")
     return result.model_dump(mode="json")
+
+
+NO_REGION = (
+    "No story has a music region. Keep the one that suits the brief best as needs_audition "
+    "with a region that holds its whole voice."
+)
 
 
 def load_music_review(path, audio, workspace_root=None):
@@ -223,16 +231,38 @@ def build_dialogue_music_review(
                         audio_sha256=request.storyboard["audio_sha256"],
                     )
             request = prepare_music_fit_request(source, music, delivery, start, end)
+            request = replace(request, answer_check=answer_check(
+                lambda raw, r=request: validate_music_fit(DialogueMusicFit.model_validate_json(raw), r)))
             check_cancelled()
+            repair = dict(attempts=[], fallback=None)
             if source["stories"]:
-                raw, _ = cached_catalog_request(
-                    cache_root,
-                    request,
-                    job.budgeted_provider(provider, max_model_requests),
-                    "dialogue-music-fit",
-                )
-                fit = DialogueMusicFit.model_validate_json(raw)
-                outcome = validate_music_fit(fit, request)
+                budgeted = job.budgeted_provider(provider, max_model_requests)
+
+                def ask(hint):
+                    try:
+                        return cached_catalog_request(
+                            cache_root, request, budgeted, "dialogue-music-fit", repair_hint=hint
+                        )[0]
+                    except _BudgetExhausted:
+                        if hint is None:
+                            raise  # Nothing asked yet: the job pauses and resumes as before.
+                        return None
+
+                def check(raw):
+                    fit = DialogueMusicFit.model_validate_json(raw)
+                    outcome = validate_music_fit(fit, request)
+                    # Live 8ddc51f9: every story rejected, so the edit had no voice and stopped.
+                    if fit.selected_proposal is None and not any(
+                        a.verdict != "reject" and a.region_start is not None for a in fit.assessments
+                    ):
+                        return None, [NO_REGION]
+                    return (fit, outcome), []
+
+                def fallback(log):
+                    repair["fallback"] = "code_fit"
+                    return code_fit(request)
+
+                (fit, outcome), repair["attempts"] = ask_until_usable(ask, check, attempts=2, fallback=fallback)
             else:
                 fit, outcome = DialogueMusicFit(selected_proposal=None, assessments=[]), "no_story"
             unchanged()
@@ -266,6 +296,7 @@ def build_dialogue_music_review(
                 comparison=comparison,
                 fit=fit.model_dump(mode="json"),
                 outcome=outcome,
+                repair=repair,
                 semantic_approval=False,
                 story_sha256=story_hash,
                 audio_sha256=audio_hash,

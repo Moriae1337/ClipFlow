@@ -3,10 +3,13 @@
 import hashlib
 import json
 import math
+from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from clipflow.application.editing.attempts import answer_check
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.models import SequenceNeed
 from clipflow.application.editing.validation import can_fill_distinct_parts, validate_sequence_outline
@@ -145,7 +148,10 @@ def verify_search_pool(root, groups, pool, provider, known=frozenset()):
             )
         )
         cards.append(SceneCard(i, image, evidence["mime_type"]))
-    request = prepare_search_verification([g["query"] for g in groups], scenes, cards, pairs)
+    request = replace(
+        prepare_search_verification([g["query"] for g in groups], scenes, cards, pairs),
+        answer_check=answer_check(generic_verification_answer),
+    )
     raw, metadata = cached_catalog_request(root, request, provider, "search-verifications")
     try:
         decisions, problem = _tolerant_decisions(raw, pairs)
@@ -162,6 +168,7 @@ def verify_search_pool(root, groups, pool, provider, known=frozenset()):
                 query_index=d.query_index,
                 shot_id=shots[d.scene_id],
                 verdict=d.verdict,
+                seen=d.seen,
                 reason=d.reason,
                 talking_mouth=d.talking_mouth,
             )
@@ -173,6 +180,24 @@ def verify_search_pool(root, groups, pool, provider, known=frozenset()):
 
 
 REPAIR_MISSING_SHARE = 0.25
+REPEATED_TEXT_SCENES = 3
+
+
+def generic_verification_answer(raw: str) -> None:
+    """Raise when one seen or reason text stands in for several different scenes."""
+    from clipflow.scenes.models import SearchVerification
+
+    parsed = SearchVerification.model_validate_json(raw)
+    scenes = defaultdict(set)
+    for d in parsed.decisions:
+        scenes[("seen", d.seen.casefold())].add(d.scene_id)
+        scenes[("reason", d.reason.casefold())].add(d.scene_id)
+    # Live 56da87ff: "Cannot confirm all requested details" covered 38 candidates.
+    repeated = [(f, t, sorted(s)) for (f, t), s in scenes.items() if len(s) >= REPEATED_TEXT_SCENES]
+    if repeated:
+        raise ValueError("Each scene needs its own visible evidence: " + "; ".join(
+            f"the same {f} '{t}' was given for scenes {ids}" for f, t, ids in repeated)
+            + ". Look at each named scene again and write what its images show.")
 
 
 def _tolerant_decisions(raw, pairs):
@@ -238,6 +263,7 @@ def _record_part_candidates(
             dict(
                 shot_id=hit["shot_id"],
                 verdict=verdict,
+                **({"seen": decision["seen"]} if decision and "seen" in decision else {}),
                 reason=reason,
                 source_start=hit["source_start"],
                 source_end=hit["source_end"],

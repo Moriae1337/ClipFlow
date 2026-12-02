@@ -289,7 +289,11 @@ class JointProvider:
         if kind == "SearchVerification":
             return json.dumps(
                 dict(
-                    decisions=[dict(p, verdict="confirmed", reason="Visible subject") for p in data["pairs"]]
+                    decisions=[
+                        dict(p, seen=f"Frames of scene {p['scene_id']}", verdict="confirmed",
+                             reason=f"Visible subject in scene {p['scene_id']}")
+                        for p in data["pairs"]
+                    ]
                 )
             )
         if kind == "AssemblyDecision" and self.refuse_assembly:
@@ -369,6 +373,52 @@ def test_a_refused_assembly_hands_over_a_draft_over_the_lines_own_scene(prepared
     assert report["voices"][0]["text"] == "I thought... I could not fight again."
 
 
+def test_an_outline_that_calls_the_shots_insufficient_ends_in_a_draft(prepared, monkeypatch):
+    # Live cd90a8b2, 8dcbb919: the model called the shots insufficient and the edit stopped.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+
+    class Refusing(JointProvider):
+        def generate(self, request, repair_hint=None):
+            if request.response_schema.__name__ == "VoiceOutline":
+                self.requests.append(request)
+                return json.dumps(dict(status="insufficient_context", summary="Not enough shots", chapters=[]))
+            return super().generate(request, repair_hint)
+
+    # No outline got as far as retrieval, so the fixture's shots were never inspected: use them whole.
+    monkeypatch.setattr(module, "cached_safe_spans", lambda candidates, *a, **k: {
+        str(i): [(c.source_start, c.source_end)] for i, c in enumerate(candidates)})
+    provider = Refusing()
+    result = module.build_dialogue_timing_review(**options, provider=provider, max_model_requests=8, encoder=Encoder())
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    outlines = [r for r in provider.requests if r.response_schema.__name__ == "VoiceOutline"]
+    assert result["status"] == "review_ready" and report["draft"]["reason"].startswith("Draft:")
+    assert len(outlines) == 3 and outlines[1].storyboard["feedback"][0]["stage"] == "outline"
+
+
+def test_a_line_that_fits_no_footage_leaves_a_music_draft_that_names_it(prepared, monkeypatch):
+    # Live e9bf737e, 11cc81fa: even the draft could not place every line and the user got nothing.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+
+    def never(*args, **kwargs):
+        raise ValueError("No complete joint voice/visual timing is feasible")
+
+    monkeypatch.setattr(module, "time_dialogue_sequence", never)
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder()
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert result["status"] == "review_ready" and report["voices"] == []
+    assert report["plan"]["dialogue_overlays"] == [] and report["plan"]["clips"]
+    assert [d["text"] for d in report["draft"]["dropped_lines"]] == ["I thought... I could not fight again."]
+    assert "did not fit the footage: I thought..." in report["draft"]["reason"]
 
 
 def test_draft_mutes_other_lines_shots_and_keeps_talking_ones_when_nothing_quiet_fits(prepared, monkeypatch):
@@ -557,7 +607,7 @@ def test_capacity_guidance_counts_one_shot_per_need(tmp_path):
 def test_a_chapter_whose_shots_cannot_fill_its_budget_is_named(tmp_path):
     import json
 
-    from clipflow.application.editing.preflight import short_chapters
+    from clipflow.application.editing.preflight import short_chapters, spare_chapters
 
     retrieval = tmp_path / "retrieved.json"
     chapters = [dict(purpose="talk", duration_budget_seconds=4.0), dict(purpose="fight", duration_budget_seconds=6.5)]
@@ -569,6 +619,36 @@ def test_a_chapter_whose_shots_cannot_fill_its_budget_is_named(tmp_path):
 
     (short,) = short_chapters(retrieval, capacity)
     assert short["chapter_index"] == 1 and short["longest_seconds_its_needs_hold"] == 3.2
+    # Live 5a6bcc65: the fix names this chapter's own gap, counted in typical shots (3.2 s here).
+    assert short["needs"] == 1 and short["missing_seconds"] == 3.3
+    assert short["fix"].startswith("Add at least 2 needs to this chapter, or lower its budget to 3.2 s")
+    assert spare_chapters(retrieval, capacity) == [dict(chapter_index=0, budget_seconds=4.0, spare_seconds=24.0)]
+
+
+def test_moving_time_is_not_offered_when_other_chapters_lack_the_spare(tmp_path):
+    """Live dbb56a49: 4.6 s short with 1.1 s spare; the model moved 17 s into a chapter and lost a revision."""
+    import json
+
+    from clipflow.application.editing.preflight import short_chapters, whole_edit_shortfall
+
+    retrieval = tmp_path / "retrieved.json"
+    chapters = [dict(purpose="talk", duration_budget_seconds=10.0), dict(purpose="fight", duration_budget_seconds=10.0)]
+    parts = [dict(chapter_index=0, candidates=[dict(shot_id="a")]), dict(chapter_index=1, candidates=[dict(shot_id="b")])]
+    retrieval.write_text(json.dumps(dict(chapters=chapters, parts=parts)), encoding="utf-8")
+    capacity = dict(status="insufficient_capacity", capacities=dict(a=10.5, b=5.4), max_distinct_capacity=15.9)
+
+    (short,) = short_chapters(retrieval, capacity)
+    assert "lower its budget" not in short["fix"]
+    assert short["fix"].endswith("other chapters have only 0.5 s spare, so moving time cannot close this gap.")
+    gap = whole_edit_shortfall(retrieval, capacity)
+    assert gap["budget_seconds"] == 20.0 and gap["held_seconds"] == 15.9
+    assert gap["fix"].startswith("All chapters together hold 15.9 s of distinct footage for a 20.0 s edit")
+    capacity["capacities"]["a"] = 30.0
+    assert whole_edit_shortfall(retrieval, dict(capacity, max_distinct_capacity=35.4)) is None
+    # Live 24666a35: needs sharing shots leave no distinct assignment (None), which crashed the job.
+    shared = whole_edit_shortfall(retrieval, dict(capacity, max_distinct_capacity=None))
+    assert shared["fix"].startswith("Several needs share the same candidate shots")
+    assert whole_edit_shortfall(retrieval, dict(capacity, status="feasible", max_distinct_capacity=None)) is None
 
 
 def test_failed_capacity_preflight_sends_guidance_to_the_next_outline(prepared, monkeypatch):
@@ -620,6 +700,10 @@ def test_a_short_chapter_sends_the_outline_back_before_verification(prepared, mo
     short = [dict(chapter_index=0, purpose="fight", budget_seconds=6.5, longest_seconds_its_needs_hold=3.2)]
     calls = []
     monkeypatch.setattr(module, "short_chapters", lambda *a: (calls.append(1), short if len(calls) == 1 else [])[1])
+    spare = [dict(chapter_index=1, budget_seconds=10.0, spare_seconds=13.78)]
+    monkeypatch.setattr(module, "spare_chapters", lambda *a: spare)
+    gap = dict(budget_seconds=40.0, held_seconds=28.7, fix="All chapters together hold 28.7 s ...")
+    monkeypatch.setattr(module, "whole_edit_shortfall", lambda *a: gap)
 
     class SnapshotProvider(JointProvider):
         def generate(self, request, repair_hint=None):
@@ -635,7 +719,11 @@ def test_a_short_chapter_sends_the_outline_back_before_verification(prepared, mo
     assert len(seen) == 2 and seen[0] == []
     (feedback,) = seen[1]
     assert feedback["stage"] == "capacity"
-    assert feedback["details"] == dict(status="chapters_too_short", chapters=short)
+    assert feedback["details"] == dict(
+        status="chapters_too_short", chapters=short, spare_chapters=spare, whole_edit=gap
+    )
+    # The outline-wide sums contradicted the short chapters (0 s missing), so they stay out.
+    assert "guidance" not in feedback
 
 
 
@@ -676,7 +764,7 @@ def test_needs_without_a_confirmed_shot_are_named_for_a_third_outline(prepared, 
                 if self.checks == 1:
                     pairs = request.storyboard["pairs"]
                     return json.dumps(
-                        dict(decisions=[dict(p, verdict="rejected", reason="Wrong subject") for p in pairs])
+                        dict(decisions=[dict(p, seen="Sampled frames", verdict="rejected", reason="Wrong subject") for p in pairs])
                     )
             return super().generate(request, repair_hint)
 
@@ -832,9 +920,58 @@ def test_a_face_talking_without_its_voice_is_rejected_unless_the_audit_saw_none(
     decisions = [dict(part_index=i, verdict="supported", reason="Fits.", talking_mouth=m)
                  for i, m in enumerate(("yes", "unclear", "no", "yes"))]
     out = mute_mouth_rejections(decisions, suspects={0, 1, 2})
-    assert [d["verdict"] for d in out] == ["rejected", "rejected", "supported", "supported"]
+    # Live d167dbf2: a clear talking mouth is a fault even where the transcript has no words.
+    assert [d["verdict"] for d in out] == ["rejected", "rejected", "supported", "rejected"]
     assert out[0]["reason"].startswith("A face talks on screen without its own voice.")
     assert decisions[0]["verdict"] == "supported"  # the cached audit is not changed
+    # A part showing the very moment its playing voice comes from talks with its own voice.
+    assert mute_mouth_rejections(decisions, suspects=set(), voiced={3})[3]["verdict"] == "supported"
+
+
+def test_a_part_showing_the_source_moment_of_its_voice_is_its_own_moment():
+    from clipflow.application.editing.dialogue_timing import own_moment_parts
+
+    def part(t0, t1, s0):
+        return dict(timeline_start=t0, timeline_end=t1, source_start=s0, source_end=s0 + t1 - t0)
+
+    timing = dict(
+        placements=[part(0, 2, 100), part(2, 4, 202)],
+        slots=[dict(kind="part", part_index=i) for i in range(2)],
+        voices=[dict(timeline_start=1, timeline_end=3, source_start=101, source_end=103)],
+    )
+    assert own_moment_parts(timing) == {0}
+
+
+def test_a_talking_face_is_named_to_the_next_outline_and_its_shot_is_not_retried(prepared):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+
+    class TalkingProvider(JointProvider):
+        def generate(self, request, repair_hint=None):
+            raw = super().generate(request, repair_hint)
+            if request.response_schema.__name__ == "VoiceOutline":
+                seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
+            if request.response_schema.__name__ != "DialogueTrimAudit":
+                return raw
+            data = json.loads(raw)
+            data["decisions"][0]["talking_mouth"] = "yes"
+            return json.dumps(data)
+
+    seen: list = []
+    provider = TalkingProvider()
+    result = module.build_dialogue_timing_review(**options, provider=provider, max_model_requests=12, encoder=Encoder())
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    # Live d167dbf2: the feedback said "supported", so the same outline came back with the same shot.
+    trims = [f for f in seen[1] if f["stage"] == "actual_trim"]
+    assert trims and all(t["details"]["decisions"][0]["verdict"] == "rejected" for t in trims)
+    assert "draft" not in report and report["review_parts"][0]["part_index"] == 0
+    # A rejected shot never returns to its part, in this outline or the next ones.
+    audits = [r for r in provider.requests if r.response_schema.__name__ == "DialogueTrimAudit"]
+    first = [r.storyboard["parts"][0]["shot_id"] for r in audits]
+    assert len(first) == len(set(first))
 
 
 def test_speech_between_lines_is_found_and_speech_under_a_voice_is_not():
@@ -948,3 +1085,139 @@ def test_a_draft_continues_a_lines_own_shot_after_its_synced_opening(prepared, m
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert report["draft"] and calls
     assert report["timing"]["line_repairs"] == [dict(kind="own_shot_join", clip=0, seconds=1.0)]
+
+
+def test_chapter_whose_cited_shots_cannot_fill_it_is_named():
+    from clipflow.application.editing.preflight import chapter_supporting_shortfall
+
+    scenes = [dict(shot_id=s, available_duration=d) for s, d in (("a", 2.0), ("b", 1.8), ("c", 0.5), ("d", 6.0))]
+    # Live 2c57e3c5: one need for a 12 s chapter; a too-short shot and a shared shot add nothing.
+    short = dict(duration_budget_seconds=12.0, needs=[dict(supporting_shot_ids=["a", "b", "c"])])
+    shared = dict(duration_budget_seconds=3.5, needs=[dict(supporting_shot_ids=["a"]), dict(supporting_shot_ids=["a"])])
+    covered = dict(duration_budget_seconds=7.5, needs=[dict(supporting_shot_ids=["a", "b"]), dict(supporting_shot_ids=["d"])])
+
+    problems = chapter_supporting_shortfall([covered, short, shared], scenes)
+
+    assert len(problems) == 2
+    assert problems[0].startswith("Chapter 1 has a 12.0 s budget, but its 1 needs hold at most 2.0 s")
+    assert problems[1].startswith("Chapter 2 has a 3.5 s budget")
+
+
+def test_outline_answer_check_sends_a_short_chapter_back_at_submit(prepared):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    checked = []
+
+    class Checking(JointProvider):
+        def generate(self, request, repair_hint=None):
+            raw = super().generate(request, repair_hint)
+            if request.response_schema.__name__ == "VoiceOutline":
+                short = json.loads(raw)
+                del short["chapters"][0]["needs"][1:]
+                checked.append((request.answer_check(raw), request.answer_check(json.dumps(short))))
+            return raw
+
+    module.build_dialogue_timing_review(**options, provider=Checking(), max_model_requests=8, encoder=Encoder())
+
+    clean, rejected = checked[0]
+    assert clean == []
+    assert len(rejected) == 1 and "Chapter 0 has a 4.5 s budget, but its 1 needs hold at most" in rejected[0]
+
+
+def test_a_talking_mouth_is_swapped_only_for_a_confirmed_shot_that_keeps_story_order():
+    from clipflow.application.editing.dialogue_timing import mouth_parts, quiet_swap
+
+    # Live b19e89d5: a screaming face played under another voice in the tunnel chapter.
+    spans = [[(150.0, 152.0)], [(168.7, 173.8)], [(180.0, 184.0)]]
+    assembled = dict(
+        parts=[
+            dict(chapter_index=2, allowed_shot_ids=["fall"]),
+            dict(chapter_index=2, allowed_shot_ids=["scream", "shout"]),
+            dict(chapter_index=2, allowed_shot_ids=["chest", "water", "tunnel"]),
+        ],
+        safe_spans=dict(
+            fall=[(150.0, 152.0)], scream=[(168.7, 173.8)], shout=[(170.0, 172.0)],
+            chest=[(180.0, 184.0)], water=[(74.3, 79.1)], tunnel=[(160.0, 163.0)],
+        ),
+    )
+    ids, mouths = ["fall", "scream", "chest"], {"scream", "shout"}
+
+    assert mouth_parts(ids, mouths) == [1]
+    # "shout" also shows a mouth; "water" would jump back to the river; "tunnel" keeps the order.
+    assert quiet_swap(1, ids, spans, assembled, [], mouths) == "tunnel"
+    assembled["parts"][2]["allowed_shot_ids"] = ["chest", "water"]
+    assert quiet_swap(1, ids, spans, assembled, [], mouths) is None
+
+
+def test_a_later_outline_sees_the_shots_verified_with_a_talking_mouth(prepared):
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+
+    class Mouths(JointProvider):
+        def generate(self, request, repair_hint=None):
+            import json
+
+            raw = super().generate(request, repair_hint)
+            if request.response_schema.__name__ != "SearchVerification":
+                return raw
+            answer = json.loads(raw)
+            for d in answer["decisions"]:
+                d["talking_mouth"] = "yes" if d["scene_id"] == 0 else "no"
+            return json.dumps(answer)
+
+    provider = Mouths(reject_trims=True)
+    module.build_dialogue_timing_review(**options, provider=provider, max_model_requests=12, encoder=Encoder())
+
+    outlines = [r for r in provider.requests if r.response_schema.__name__ == "VoiceOutline"]
+    checks = [r for r in provider.requests if r.response_schema.__name__ == "SearchVerification"]
+    assert len(outlines) >= 2
+    assert all("talking_mouth" not in s for s in outlines[0].storyboard["scenes"])
+    marked = {s["shot_id"] for s in outlines[1].storyboard["scenes"] if s.get("talking_mouth") == "yes"}
+    assert marked == {checks[0].storyboard["scenes"][0]["shot_id"]}
+
+
+def test_a_need_that_rewinds_past_seen_moments_is_named():
+    from clipflow.application.editing.preflight import outline_rewinds
+
+    def outline(*starts):
+        scenes = [dict(shot_id=str(t), source_start=t) for t in starts]
+        needs = [dict(purpose=f"at {t}", supporting_shot_ids=[str(t)]) for t in starts]
+        return [dict(needs=needs[:2]), dict(needs=needs[2:])], scenes
+
+    # Live dce40701: water at 27.7 s after 45.9 s shows an unseen moment; 81.3 s after 108.1 s
+    # rewinds past three shown moments.
+    problems = outline_rewinds(*outline(0.0, 6.7, 45.9, 27.7, 84.7, 88.7, 96.1, 108.1, 81.3))
+    assert len(problems) == 1
+    assert problems[0].startswith("Need 8 ('at 81.3') goes back to 81.3 s, past 3 moments already shown "
+                                  "(latest 96.1 s)")
+    # Live b19e89d5: after the tunnel the edit went back to climbing out of the water.
+    assert "goes back to 74.3 s" in outline_rewinds(*outline(150.0, 168.7, 179.7, 74.3))[0]
+
+
+def test_outline_answer_check_sends_a_rewind_back_at_submit(prepared):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    checked = []
+
+    class Checking(JointProvider):
+        def generate(self, request, repair_hint=None):
+            raw = super().generate(request, repair_hint)
+            if request.response_schema.__name__ == "VoiceOutline":
+                start = {s["shot_id"]: s["source_start"] for s in request.storyboard["scenes"]}
+                rewound = json.loads(raw)
+                needs = rewound["chapters"][0]["needs"]
+                needs.sort(key=lambda n: start[n["supporting_shot_ids"][0]])
+                needs.append(needs.pop(0))
+                checked.append(request.answer_check(json.dumps(rewound)))
+            return raw
+
+    module.build_dialogue_timing_review(**options, provider=Checking(), max_model_requests=8, encoder=Encoder())
+
+    assert any("goes back to" in p for p in checked[0])

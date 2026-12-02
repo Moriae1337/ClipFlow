@@ -1,7 +1,7 @@
 """Requests and the replaceable model boundary used by planning services."""
 
-from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Protocol
 
 from clipflow.contracts.media import SceneCard
 
@@ -21,6 +21,8 @@ class DirectorRequest:
     storyboard: Dict[str, Any]
     scene_cards: List[SceneCard]
     response_schema: type
+    # Optional problems-finder for an answer; not part of equality or cache keys.
+    answer_check: Optional[Callable[[str], List[str]]] = field(default=None, compare=False, repr=False)
 
 
 class DirectorModel(Protocol):

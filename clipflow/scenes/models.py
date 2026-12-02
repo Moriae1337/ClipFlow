@@ -79,6 +79,8 @@ class SearchDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     query_index: int = Field(ge=0, strict=True)
     scene_id: int = Field(ge=0, strict=True)
+    # Live 56da87ff: reasons echoed the query; describing first makes the verdict follow the images.
+    seen: str = Field(min_length=1, max_length=300)
     verdict: Literal["confirmed", "rejected", "uncertain"]
     reason: str = Field(min_length=1, max_length=600)
     # Transcript timing cannot tell on-screen speech from an off-screen voice (rival: ~70% of

@@ -25,7 +25,7 @@ class Provider:
     def __init__(self): self.requests=[]
     def generate(self,request):
         self.requests.append(request)
-        return json.dumps(dict(decisions=[dict(p,verdict="confirmed",reason="Visible evidence matches.")
+        return json.dumps(dict(decisions=[dict(p, seen="Sampled frames", verdict="confirmed",reason="Visible evidence matches.")
                                          for p in request.storyboard["pairs"]]))
 
 
@@ -89,7 +89,7 @@ def test_prepared_context_and_changed_source_cannot_be_retrieved(library):
 def test_uncertainty_is_not_a_negative_decision(library):
     class Uncertain(Provider):
         def generate(self,request):
-            return json.dumps(dict(decisions=[dict(p,verdict="uncertain",reason="Action is occluded.")
+            return json.dumps(dict(decisions=[dict(p, seen="Sampled frames", verdict="uncertain",reason="Action is occluded.")
                                              for p in request.storyboard["pairs"]]))
     result=run(library,outline(library),Uncertain(),max_model_dispatches=2)
     report=json.loads(library[2].read_text())
@@ -120,8 +120,8 @@ def test_a_repeated_or_missing_pair_keeps_the_rest_without_a_new_request(library
             pairs = request.storyboard["pairs"]
             if len(pairs) < 8:
                 return super().generate(request)
-            decisions = [dict(p, verdict="confirmed", reason="Visible.") for p in pairs[1:]]
-            decisions.append(dict(pairs[1], verdict="rejected", reason="Second look."))
+            decisions = [dict(p, seen="Sampled frames", verdict="confirmed", reason="Visible.") for p in pairs[1:]]
+            decisions.append(dict(pairs[1], seen="Sampled frames", verdict="rejected", reason="Second look."))
             return json.dumps(dict(decisions=decisions))
     provider = Sloppy()
     run(library, outline(library), provider, max_model_dispatches=4)
@@ -207,7 +207,7 @@ def test_top_up_checks_hits_the_image_cap_left_out_only_for_empty_needs(library,
             if self.requests:
                 return super().generate(request)
             self.requests.append(request)
-            return json.dumps(dict(decisions=[dict(p, verdict="rejected", reason="No hand.")
+            return json.dumps(dict(decisions=[dict(p, seen="Sampled frames", verdict="rejected", reason="No hand.")
                                               for p in request.storyboard["pairs"]]))
     provider = RejectFirst()
     run(library, outline(library), provider, max_model_dispatches=5)
