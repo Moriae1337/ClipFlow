@@ -15,6 +15,9 @@ from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import SceneCard
 
 
+MAX_SUBMIT_REJECTIONS = 2  # Then the answer is taken and the stage's own repair ladder runs.
+
+
 class EditCancelled(RuntimeError):
     """An edit was cancelled before its next publication boundary."""
 
@@ -38,6 +41,7 @@ class _PendingRequest:
     repair_hint: Optional[str]
     answer: Optional[str] = None
     published: float = field(default_factory=time.monotonic)
+    rejections: int = 0
 
 
 class ConnectedModel:
@@ -163,11 +167,26 @@ class ConnectedModel:
             raise ValueError("Unknown scene card for this request")
 
     def submit(self, request_id: str, response: str) -> None:
-        """Validate and deliver an answer once, without changing sibling handoffs."""
+        """Validate and deliver an answer once; a rejected answer stays pending for a fix.
+
+        :raises ValueError: Invalid JSON or schema, or problems found by the request's answer check.
+        """
         with self._condition:
             item = self._require_request(request_id)
             payload = json.loads(response, parse_constant=_reject_constant, parse_float=_finite_float)
             item.request.response_schema.model_validate(payload)
+            check = item.request.answer_check if item.rejections < MAX_SUBMIT_REJECTIONS else None
+        # Live 2ab98f79, a3b67f56: semantic errors surfaced only after submit, costing a new request each.
+        problems = check(response) if check else []  # Outside the lock: sibling requests stay free.
+        with self._condition:
+            if self._requests.get(request_id) is not item:
+                raise ValueError("Unknown, stale, or already answered model request")
+            item = self._require_request(request_id)
+            if problems:
+                item.rejections += 1
+                raise ValueError(
+                    "Answer rejected; fix this and submit again for the same request_id: " + "; ".join(problems)
+                )
             item.answer = response
             self._condition.notify_all()
         self._on_change()

@@ -5,7 +5,7 @@ from typing import Any
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
-from clipflow.dialogue.models import DialogueMusicFit
+from clipflow.dialogue.models import DialogueFitAssessment, DialogueMusicFit
 
 FIT_PROMPT = """Compare every supplied unchanged voice proposal against this fixed music window and brief.
 Consider what the listener understands, the supplied vocal delivery, intelligibility, musical
@@ -67,6 +67,29 @@ def prepare_music_fit_request(
         [],
         DialogueMusicFit,
     )
+
+
+def code_fit(request: ModelRequest) -> tuple[DialogueMusicFit, str]:
+    """Place the shortest story whose voice fits at the window start, for a human to audition.
+
+    With no story short enough, every story stays without a region.
+    """
+    window, proposals = request.storyboard["window"], request.storyboard["proposals"]
+    fits = [i for i, p in enumerate(proposals) if p["duration"] <= window["end"] - window["start"]]
+    pick = min(fits, key=lambda i: proposals[i]["duration"], default=None)
+    assessments = [
+        DialogueFitAssessment(
+            proposal_index=i,
+            verdict="needs_audition",
+            relation="reinforce",
+            reason="Code-made: no model fit was usable; the voice starts with the window.",
+            region_start=float(window["start"]) if i == pick else None,
+            region_end=float(window["start"] + proposals[i]["duration"]) if i == pick else None,
+        )
+        for i in range(len(proposals))
+    ]
+    fit = DialogueMusicFit(selected_proposal=None, assessments=assessments)
+    return fit, validate_music_fit(fit, request)
 
 
 def validate_music_fit(result: DialogueMusicFit, request: ModelRequest) -> str:

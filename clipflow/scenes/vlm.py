@@ -50,6 +50,8 @@ Return exactly one decision for every supplied pair, and no additional pairs.
 Each scene_id links to a chronological contact sheet: left to right, then top to
 bottom. Ignore blank padding. Sample timestamps are source seconds, not continuous
 video. Decide from the images, not from similarity scores or assumed story context.
+For each decision, first write seen: what that scene's images actually show (subjects, pose,
+setting), in your own words rather than the query's, then decide the verdict from seen.
 confirmed: all essential requested subjects, objects, attributes and actions are
 visibly supported. A similar-looking person alone does not establish an action:
 playing guitar requires a visible guitar and supporting pose; driving requires

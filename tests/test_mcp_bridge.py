@@ -83,3 +83,32 @@ def test_deadline_must_be_finite_and_positive(timeout):
 
     with pytest.raises(ValueError):
         ConnectedModel(timeout_seconds=timeout)
+
+
+def test_a_rejected_answer_stays_pending_and_a_third_is_taken():
+    """Live 2ab98f79, a3b67f56: semantic errors cost a whole new request after submit."""
+    from dataclasses import replace
+
+    from clipflow.application.mcp.bridge import ConnectedModel
+
+    bridge = ConnectedModel(model="test-model", timeout_seconds=3)
+    check = lambda raw: [] if json.loads(raw)["scene"] == 7 else ["Pick scene 7."]
+    request = replace(ModelRequest("Prompt", {}, [], Answer), answer_check=check)
+    assert request == ModelRequest("Prompt", {}, [], Answer)  # The check is not part of identity.
+    with ThreadPoolExecutor() as worker:
+        result = worker.submit(bridge.generate, request)
+        pending = wait_pending(bridge)
+        with pytest.raises(ValueError, match="same request_id: Pick scene 7."):
+            bridge.submit(pending["request_id"], '{"scene": 1}')
+        assert bridge.pending()["request_id"] == pending["request_id"]
+        bridge.submit(pending["request_id"], '{"scene": 7}')
+        assert result.result(timeout=2) == '{"scene": 7}'
+
+        # After two rejections the answer is taken; the stage's own repair ladder handles it.
+        result = worker.submit(bridge.generate, request)
+        pending = wait_pending(bridge)
+        for _ in range(2):
+            with pytest.raises(ValueError):
+                bridge.submit(pending["request_id"], '{"scene": 1}')
+        bridge.submit(pending["request_id"], '{"scene": 1}')
+        assert result.result(timeout=2) == '{"scene": 1}'

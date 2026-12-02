@@ -233,6 +233,40 @@ def test_catalog_change_during_story_answer_blocks_publication(generation):
     assert not args["output_path"].with_suffix(".edit_plan.json").exists()
 
 
+def test_the_jobs_own_retired_descriptions_do_not_stop_it(generation, monkeypatch):
+    from clipflow.application.editing import dialogue_generation as coordinator
+
+    run, args, _ = generation
+    retired = []
+
+    def retire(job_dir, catalog_path, encoder=None):
+        # Live 6dc96c0a: 4 false descriptions retired after the plan stopped the voice step.
+        change_catalog_description(catalog_path)
+        retired.append(job_dir)
+        return ["retired"]
+
+    monkeypatch.setattr(coordinator, "retire_false_descriptions", retire)
+    result = run(**args, provider=Provider(), max_model_dispatches=7)
+
+    assert retired and result["status"] == "planned", result
+
+
+def test_a_voice_tail_never_runs_past_the_picture_or_the_next_line(generation, monkeypatch):
+    from clipflow.application.editing import dialogue_generation as coordinator
+
+    run, args, _ = generation
+    monkeypatch.setattr(coordinator, "audible_tail", lambda path, start, end: 60.0)
+    result = run(**args, provider=Provider(), max_model_dispatches=7)
+
+    plan = json.loads(Path(result["plan"]).read_text(encoding="utf-8"))
+    end = max(c["timeline_end"] for c in plan["clips"])
+    overlays = sorted(plan["dialogue_overlays"], key=lambda o: o["timeline_start"])
+    stops = [o["timeline_start"] + o["source_end"] - o["source_start"] for o in overlays]
+    assert overlays and abs(stops[-1] - end) < 1e-6  # the last line's tail stops at the picture's end
+    assert all(s <= end + 1e-6 for s in stops)
+    assert all(s <= nxt["timeline_start"] + 1e-6 for s, nxt in zip(stops, overlays[1:]))
+
+
 def test_legacy_job_identity_cannot_silently_resume_scene_aware_generation(generation):
     run, args, _ = generation
     provider = Provider()
@@ -325,8 +359,12 @@ def test_interrupted_publication_reuses_stems_and_model_answers(generation, monk
     assert len(provider.requests) == calls and len(separator.selected) == 1
 
 
-def test_no_usable_moment_never_falls_back_to_music_only(generation):
+def test_no_usable_moment_ends_in_a_named_music_only_draft(generation, monkeypatch):
+    """Survey 2026-11-29: 3 jobs ended with no voice and no edit."""
+    from clipflow.application import generate
+
     run, args, separator = generation
+    seen = []
 
     class Empty(Provider):
         def generate(self, request, repair_hint=None):
@@ -334,9 +372,19 @@ def test_no_usable_moment_never_falls_back_to_music_only(generation):
             self.requests.append(request)
             return json.dumps(dict(status="insufficient_context", moments=[]))
 
+    def music_only(video, audio, output, **kwargs):
+        seen.append(dict(kwargs, output=output))
+        return dict(status="planned", plan="music.json", model_dispatches=2, new_model_dispatches=2)
+
+    monkeypatch.setattr(generate, "catalog_edit", music_only)
     result = run(**args, provider=Empty(), max_model_dispatches=8)
-    assert result["status"] == "no_usable_voice" and not separator.selected
-    assert "plan" not in result
+    assert result["status"] == "draft_needs_review" and result["plan"] == "music.json" and not separator.selected
+    assert result["music_only"]["dialogue"]["status"] == "no_usable_voice"
+    assert "plays the music alone" in result["music_only"]["reason"]
+    assert seen[0]["output"].name == "final.music-only.mp4"
+    dialogue = result["music_only"]["dialogue"]["model_dispatches"]
+    assert seen[0]["max_model_dispatches"] == 8 - dialogue - (result["model_dispatches"] - dialogue - 2)
+    assert result["model_dispatches"] >= dialogue + 2
 
 
 @pytest.mark.parametrize("failure", ["missing", "truncated", "cancel"])
@@ -511,3 +559,15 @@ def test_a_candidate_scene_is_its_overlapping_shots_and_one_neighbour_each_side(
         source_start=first["source_start"], source_end=first["source_start"] + 0.1))])))
     missing = scene_shots_without_description(previous["catalog_path"], source_id, report)
     assert set(missing) <= {s["shot_id"] for s in shots[:2]}
+
+
+def test_a_music_only_fallback_publishes_no_missing_dialogue_report(tmp_path):
+    from types import SimpleNamespace
+
+    from clipflow.application.mcp.operations import EditOperations
+
+    job = SimpleNamespace(directory=tmp_path, dialogue_enabled=True)
+    plan = SimpleNamespace(model_dump=lambda mode: {})
+    assert "dialogue_report" not in EditOperations().publish(job, plan)
+    (tmp_path / "catalog.dialogue.json").write_text("{}")
+    assert EditOperations().publish(job, plan)["dialogue_report"] == str(tmp_path / "catalog.dialogue.json")

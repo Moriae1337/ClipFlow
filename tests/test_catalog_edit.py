@@ -32,7 +32,8 @@ class Provider:
                     purpose='Show the man', visual_query='Blond man raises hand',
                     supporting_shot_ids=[s['shot_id']]) for s in scenes[:count]])]))
         if kind == 'SearchVerification':
-            return json.dumps(dict(decisions=[dict(p, verdict='confirmed', reason='Visible hand')
+            return json.dumps(dict(decisions=[dict(p, seen=f"Frames of scene {p['scene_id']}", verdict='confirmed',
+                                                   reason=f"Visible hand in scene {p['scene_id']}")
                                              for p in request.storyboard['pairs']]))
         if kind == 'AssemblyDecision':
             return json.dumps(dict(status='ready', proposal_index=0, summary='Whole portrait', reasons=[
@@ -486,7 +487,7 @@ class RejectFirstNeed(Provider):
         if request.response_schema.__name__ == 'SearchVerification':
             self.requests.append(request)
             return json.dumps(dict(decisions=[
-                dict(p, verdict='rejected' if p['query_index'] == 0 else 'confirmed', reason='Checked')
+                dict(p, seen="Sampled frames", verdict='rejected' if p['query_index'] == 0 else 'confirmed', reason='Checked')
                 for p in request.storyboard['pairs']]))
         return super().generate(request)
 

@@ -338,13 +338,14 @@ def test_zero_budget_and_invalid_raw_are_durable(tmp_path):
     assert build(tmp_path, provider, max_model_requests=0)["status"] == "budget_exhausted"
     assert provider.calls == 0
     provider.response["proposals"][0]["beats"][0]["cue_id"] = "unknown"
-    # An only-invalid story becomes an explicit no-story outcome instead of a crash.
+    # An only-invalid story with no budget left for a re-ask becomes a named code-made story, not a crash.
     rejected = build(tmp_path, provider, max_model_requests=1)
     data = json.loads(Path(rejected["report"]).read_text(encoding="utf-8"))
-    assert rejected["outcome"] == "no_story" and data["stories"] == []
-    assert data["rejected_proposals"] == [dict(proposal_index=0, reason="Story needs known, unique cues")]
+    assert rejected["outcome"] == "proposals_ready" and data["repair"]["fallback"] == "code_story"
+    assert data["stories"][0]["proposal"]["audience_takeaway"].startswith("Code-made story")
+    assert data["rejected_proposals"] == []
     assert len(list((tmp_path / "cache" / "dialogue-sequences").glob("*.json"))) == 1
-    assert build(tmp_path, provider, max_model_requests=0)["outcome"] == "no_story"
+    assert build(tmp_path, provider, max_model_requests=0)["outcome"] == "proposals_ready"
     assert provider.calls == 1
 
 
@@ -367,17 +368,18 @@ def test_ordered_audio_retains_samples_and_adds_only_inter_phrase_silence(tmp_pa
         assert output.readframes(8000) == (100).to_bytes(2, "little", signed=True) * 8000
 
 
-def test_no_story_result_is_reviewable_without_audio_or_hidden_fallback(tmp_path):
-    result = build(
-        tmp_path,
-        Provider(
-            dict(status="insufficient_context", explanation="Missing an audible antecedent.", proposals=[])
-        ),
-        max_model_requests=1,
+def test_no_model_story_is_re_asked_then_built_by_code_and_named(tmp_path):
+    provider = Provider(
+        dict(status="insufficient_context", explanation="Missing an audible antecedent.", proposals=[])
     )
+    provider.hints = []
+    generate = provider.generate
+    provider.generate = lambda request, repair_hint=None: provider.hints.append(repair_hint) or generate(request)
+    result = build(tmp_path, provider, max_model_requests=2)
     data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
-    assert result["outcome"] == "no_story" and data["stories"] == []
-    assert not list(Path(result["review"]).parent.glob("*.wav"))
+    assert provider.calls == 2 and provider.hints[1].startswith("Problems: No story was proposed")
+    assert result["outcome"] == "proposals_ready" and data["repair"]["fallback"] == "code_story"
+    assert [a["usable"] for a in data["repair"]["attempts"]] == [False, False]
 
 
 def test_report_mutation_during_answer_is_rejected_after_raw_is_cached(tmp_path):
@@ -520,4 +522,84 @@ def test_the_repair_hint_names_who_covers_a_line_s_earlier_context():
     hint = story_repair_hint([dict(proposal_index=0, reason="Story omits required earlier source context")], rows)
     assert f"{second} needs segments 0, 1, 2 heard earlier" in hint and first in hint
     alone = story_repair_hint([], rows[1:])
-    assert "no candidate covers them, do not use it" in alone
+    assert f"{second} needs segments 0, 1, 2, but no candidate covers 0, 1, 2: do not use it." in alone
+
+
+def test_the_repair_hint_names_context_a_candidate_covers_only_in_part():
+    # Live a3b67f56: 156_157 held two of three needed segments, yet the hint sent the model to it.
+    from clipflow.dialogue.story.sequences import story_repair_hint
+
+    rows = moments()
+    rows[0]["option"]["segment_indexes"] = [0, 1]
+    hint = story_repair_hint([], rows)
+    second = rows[1]["option"]["cue_id"]
+    assert f"{second} needs segments 0, 1, 2, but no candidate covers 2: do not use it." in hint
+
+
+def test_a_story_rejected_twice_keeps_its_valid_lines(tmp_path):
+    # Live a3b67f56: both answers kept one line whose context no candidate held, and no story was left.
+    raw = selection(moments()[:1])
+    broken = deepcopy(raw["proposals"][0]["beats"][0])
+    broken.update(cue_id="unknown", context_cue_ids=["unknown"])
+    raw["proposals"][0]["beats"].append(broken)
+    provider = Provider(raw)
+    result = build(tmp_path, provider, max_model_requests=2)
+    data = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert provider.calls == 2 and data["outcome"] == "proposals_ready"
+    assert [b["cue_id"] for b in data["stories"][0]["proposal"]["beats"]] == [data["moments"][0]["option"]["cue_id"]]
+    assert data["rejected_proposals"][0]["repaired_without"] == ["unknown"]
+
+
+def test_a_story_missing_its_context_is_named_at_submit(tmp_path):
+    good = selection(moments()[:1])
+    bad = deepcopy(good)
+    bad["proposals"][0]["beats"][0]["cue_id"] = "unknown"
+
+    class Checking(Provider):
+        def generate(self, request, repair_hint=None):
+            real = request.storyboard["moments"][0]["cue_id"]
+            fix = lambda answer: json.dumps(answer).replace("moment_v1_source_0_2", real)
+            self.problems = [request.answer_check(fix(bad)), request.answer_check(fix(good))]
+            self.response = json.loads(fix(good))
+            return super().generate(request, repair_hint)
+
+    provider = Checking(good)
+    build(tmp_path, provider, max_model_requests=1)
+    assert "Proposal 0 was rejected" in provider.problems[0][0] and provider.problems[1] == []
+
+
+def test_a_repaired_story_gives_way_to_a_clean_second_answer(tmp_path):
+    rows = moments()
+    good = selection(rows[:1])
+    bad = deepcopy(good)
+    bad["proposals"][0]["beats"].insert(0, dict(bad["proposals"][0]["beats"][0], cue_id="unknown"))
+
+    class SecondTime(Provider):
+        def generate(self, request, repair_hint=None):
+            real = request.storyboard["moments"][0]["cue_id"]
+            answer = bad if self.calls == 0 else good
+            self.response = json.loads(json.dumps(answer).replace("moment_v1_source_0_2", real))
+            return super().generate(request, repair_hint)
+
+    provider = SecondTime(bad)
+    data = json.loads(Path(build(tmp_path, provider, max_model_requests=2)["report"]).read_text(encoding="utf-8"))
+    assert provider.calls == 2 and data["repair"]["fallback"] is None
+    assert [a["usable"] for a in data["repair"]["attempts"]] == [True, True]
+    assert data["stories"][0]["proposal"]["audience_takeaway"] == good["proposals"][0]["audience_takeaway"]
+
+
+def test_code_story_keeps_lines_whose_context_is_heard_first():
+    from clipflow.dialogue.story.sequences import code_story, validate_sequence_selection
+    from clipflow.dialogue.models import DialogueSequenceSelection
+
+    rows = moments()
+    first, second = rows
+    second.update(context_status="requires_context",
+                  context_segment_indexes=list(first["option"]["segment_indexes"]))
+    made = code_story(list(reversed(rows)))
+    assert [b.cue_id for b in made.beats] == [first["option"]["cue_id"], second["option"]["cue_id"]]
+    assert made.beats[1].context_cue_ids == [first["option"]["cue_id"]]
+    validate_sequence_selection(
+        DialogueSequenceSelection(status="ready", explanation="Code.", proposals=[made]), rows)
+    second["context_segment_indexes"] = [-5]  # Context no candidate holds: that line is left out.
+    assert [b.cue_id for b in code_story(rows).beats] == [first["option"]["cue_id"]]

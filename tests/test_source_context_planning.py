@@ -536,7 +536,7 @@ def test_catalog_edit_uses_prepared_outline_above_100_described_shots(tmp_path, 
                 return json.dumps(
                     {
                         "decisions": [
-                            {**p, "verdict": "confirmed", "reason": "Confirmed"}
+                            {**p, "seen": "Sampled frames", "verdict": "confirmed", "reason": "Confirmed"}
                             for p in request.storyboard["pairs"]
                         ]
                     }
@@ -728,7 +728,7 @@ def test_build_dialogue_timing_review_accepts_prepared_outline_over_100_shots(tm
             data = request.storyboard
             if kind == "SearchVerification":
                 return json.dumps(
-                    {"decisions": [{**p, "verdict": "confirmed", "reason": "Visible"} for p in data["pairs"]]}
+                    {"decisions": [{**p, "seen": "Sampled frames", "verdict": "confirmed", "reason": "Visible"} for p in data["pairs"]]}
                 )
             if kind == "AssemblyDecision":
                 return json.dumps(

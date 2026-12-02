@@ -10,7 +10,7 @@ from clipflow.interfaces.commands import providers as command_providers
 
 
 def pair(query=0, scene=0, verdict="confirmed"):
-    return dict(query_index=query, scene_id=scene, verdict=verdict,
+    return dict(query_index=query, scene_id=scene, seen="Sampled frames", verdict=verdict,
                 reason="The requested object and action are visible.")
 
 
@@ -78,7 +78,7 @@ class ReviewProvider:
 
     def generate(self,request):
         self.calls += 1
-        return json.dumps({"decisions":[dict(p,verdict=self.verdict,
+        return json.dumps({"decisions":[dict(p, seen="Sampled frames", verdict=self.verdict,
             reason="Visible sampled evidence was checked.") for p in request.storyboard["pairs"]]})
 
 
@@ -141,7 +141,7 @@ def test_a_shared_shot_is_confirmed_only_for_the_matching_query(library,tmp_path
 
     class Mixed(ReviewProvider):
         def generate(self,request):
-            return json.dumps({"decisions":[dict(p,verdict="rejected" if p["query_index"]==0
+            return json.dumps({"decisions":[dict(p, seen="Sampled frames", verdict="rejected" if p["query_index"]==0
                 else "confirmed",reason="Only the second need matches.") for p in request.storyboard["pairs"]]})
 
     output=tmp_path/"shared.json"
@@ -174,7 +174,7 @@ def test_verification_html_escapes_model_reasons(library,tmp_path):
 
     class UnsafeReason(ReviewProvider):
         def generate(self,request):
-            return json.dumps({"decisions":[dict(p,verdict="rejected",reason="<script>unsafe</script>")
+            return json.dumps({"decisions":[dict(p, seen="Sampled frames", verdict="rejected",reason="<script>unsafe</script>")
                                           for p in request.storyboard["pairs"]]})
 
     r=search_source(library[3],library[4],["goggles"],output_path=tmp_path/"escaped.json",
@@ -182,3 +182,17 @@ def test_verification_html_escapes_model_reasons(library,tmp_path):
     html=r["review"].read_text()
     assert "<script>unsafe</script>" not in html
     assert "&lt;script&gt;unsafe&lt;/script&gt;" in html
+
+
+def test_one_reason_for_many_scenes_is_sent_back_at_submit():
+    from clipflow.application.editing.retrieval import generic_verification_answer
+
+    # Live 56da87ff: one stock reason covered most candidates; scene 13 repeats for two queries.
+    lazy = [dict(query_index=q, scene_id=s, seen=f"Frames of scene {s}", verdict="uncertain",
+                 reason="Cannot confirm all requested details.") for q, s in [(0, 13), (0, 10), (1, 8), (1, 13)]]
+    with pytest.raises(ValueError, match=r"the same reason .* scenes \[8, 10, 13\]"):
+        generic_verification_answer(json.dumps({"decisions": lazy}))
+    honest = [dict(d, reason=f"Scene {d['scene_id']} shows only water.") for d in lazy]
+    generic_verification_answer(json.dumps({"decisions": honest}))
+    same_scene = [dict(d, reason="Only water and a stone edge.") for d in lazy if d["scene_id"] == 13]
+    generic_verification_answer(json.dumps({"decisions": same_scene}))

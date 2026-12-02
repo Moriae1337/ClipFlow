@@ -4,14 +4,15 @@ import hashlib
 import json
 import math
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
+from clipflow.application.editing.attempts import answer_check
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted
 from clipflow.catalog.cache import description_lock, fingerprint_source
 from clipflow.dialogue.models import DialogueMomentSelection
-from clipflow.dialogue.preparation.moments import PreparedMomentReview
+from clipflow.dialogue.preparation.moments import MomentTooLong, PreparedMomentReview
 from clipflow.dialogue.reviews import export_moment_audio, moment_review_html
 from clipflow.infrastructure.json_io import write_json_atomic
 
@@ -183,11 +184,23 @@ def build_dialogue_review(
         else:
             assert prepared is not None
             for index, request in enumerate(requests):
+                request = replace(request, answer_check=answer_check(
+                    lambda raw, i=index, r=request: prepared.materialize(i, r, raw)))
                 try:
                     check()
                     raw, _ = cached_catalog_request(cache_root, request, limited, "dialogue-moments")
                     check()
-                    moments.extend(prepared.materialize(index, request, raw))
+                    try:
+                        found = prepared.materialize(index, request, raw)
+                    except MomentTooLong as error:
+                        # Live 2ab98f79: one of two moments ran 25.9 s over the 20 s limit and failed
+                        # the whole job. Re-ask once; a second long moment is left out, not the job.
+                        raw, _ = cached_catalog_request(
+                            cache_root, request, limited, "dialogue-moments", repair_hint=str(error)
+                        )
+                        check()
+                        found = prepared.materialize(index, request, raw, drop_long=True)
+                    moments.extend(found)
                     job.save()
                 except _BudgetExhausted:
                     return job.result(
