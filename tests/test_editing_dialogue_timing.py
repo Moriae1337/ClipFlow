@@ -1221,3 +1221,24 @@ def test_outline_answer_check_sends_a_rewind_back_at_submit(prepared):
     module.build_dialogue_timing_review(**options, provider=Checking(), max_model_requests=8, encoder=Encoder())
 
     assert any("goes back to" in p for p in checked[0])
+
+
+def test_a_draft_uses_faces_other_chapters_saw_talking_only_as_a_last_resort(prepared, monkeypatch):
+    # Live b047597c: a song chapter's draft showed faces talking with no words in its transcript.
+    import json
+    import sqlite3
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    with sqlite3.connect(options["catalog_path"]) as db:
+        every = {row[0] for row in db.execute("select shot_id from shots")}
+    asked, real = [], module.quiet_spans
+    monkeypatch.setattr(module, "quiet_spans", lambda *a: asked.append(a) or real(*a))
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder(),
+        known_talking=lambda: every,
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    # No shot gets a quiet piece, so the draft falls back to the whole shots instead of failing.
+    assert not asked and report["draft"]["reason"].startswith("Draft:")

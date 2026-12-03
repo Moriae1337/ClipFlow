@@ -77,7 +77,7 @@ def test_a_window_past_the_song_end_is_refused(audio, tmp_path):
 def test_every_step_lists_its_inputs_and_whether_it_needs_a_model():
     listed = {s["step"]: s for s in steps.list_steps()}
     local = {"music", "time_to_music", "free_edit", "search", "fallback", "join", "render"}
-    model = {"describe", "block_map", "song_plan", "chapter_needs", "check", "pick"}
+    model = {"describe", "block_map", "song_plan", "chapter_needs", "check", "pick", "voice_story"}
     assert set(listed) == local | model
     assert {name for name, s in listed.items() if s["needs_model"]} == model
     assert listed["time_to_music"]["needs_model"] is False

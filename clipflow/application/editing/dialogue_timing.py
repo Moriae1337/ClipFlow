@@ -320,7 +320,8 @@ caught mid-word), no when no speaking face is visible, otherwise unclear.
 """
 
 
-def _catalog_stamp(database, source_id):
+def _catalog_stamp(database, source_id, shot_ids=None):
+    """Return the source snapshot and a digest of ready descriptions, of ``shot_ids`` only when given."""
     with SourceCatalog(database) as catalog:
         snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
@@ -336,6 +337,7 @@ def _catalog_stamp(database, source_id):
                 ],
             )
             for s in snapshot["shots"]
+            if shot_ids is None or s["shot_id"] in shot_ids
         ]
     stamp = hashlib.sha256(json.dumps(rows, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return snapshot, stamp
@@ -444,8 +446,16 @@ def build_dialogue_timing_review(
     check_cancelled=None,
     scene_workers: int = 1,
     prepared_outline_path: Optional[Union[Path, str]] = None,
+    shot_scope: Optional[list] = None,
+    known_talking=None,
 ):
-    """Render one complete voice-over trial under a durable model budget and one replan."""
+    """Render one complete voice-over trial under a durable model budget and one replan.
+
+    :param shot_scope: Shot ids the outline may use, such as a song chapter's blocks; catalog changes
+        outside them (other chapters describing their shots) do not stop this trial.
+    :param known_talking: Returns shots seen elsewhere with a talking face; the draft uses them
+        only when nothing quiet fits.
+    """
     if (
         type(max_model_requests) is not int
         or not 0 <= max_model_requests <= 100
@@ -472,7 +482,8 @@ def build_dialogue_timing_review(
         raise ValueError("Choose a non-rejected voice intent with a preferred music region")
     region = (intent["region_start"], intent["region_end"])
     video = Path(source["source"]).resolve()
-    snapshot, descriptions = _catalog_stamp(database, source["source_id"])
+    scope = set(shot_scope) if shot_scope is not None else None
+    snapshot, descriptions = _catalog_stamp(database, source["source_id"], scope)
     if workspace_root is not None:
         for item in (video, database) + ((prepared_outline,) if prepared_outline is not None else ()):
             item.relative_to(Path(workspace_root).resolve())
@@ -600,6 +611,8 @@ def build_dialogue_timing_review(
         trim_prompt=TRIM_PROMPT,
         timing_policy=TIMING_POLICY,
     )
+    if shot_scope is not None:
+        identity["shot_scope"] = sorted(shot_scope)
     if prepared_outline is not None:
         identity["prepared_outline_sha256"] = _digest(prepared_outline)
     directory.mkdir(parents=True, exist_ok=True)
@@ -628,7 +641,7 @@ def build_dialogue_timing_review(
         def unchanged():
             check()
             load_music_review(fit_report, audio, workspace_root)
-            current, stamp = _catalog_stamp(database, source["source_id"])
+            current, stamp = _catalog_stamp(database, source["source_id"], scope)
             if (
                 _digest(fit_report) != identity["fit_sha256"]
                 or fingerprint_source(video) != source["source_id"]
@@ -677,7 +690,10 @@ def build_dialogue_timing_review(
                         duration=duration,
                         chapter_count=chapter_count,
                         prepare_only=True,
-                        shot_scope=voice_episode_shots(database, snapshot, script),
+                        shot_scope=(
+                            list(shot_scope) if shot_scope is not None
+                            else voice_episode_shots(database, snapshot, script)
+                        ),
                     ),
                 )
             feedback: list[dict] = []
@@ -1103,6 +1119,7 @@ def build_dialogue_timing_review(
                         write_json_atomic(path, dict(draft=dict(ids=ids, timing=timing, dropped_lines=dropped)),
                                           ensure_ascii=False, overwrite=False)
 
+                    talking = known_mouths | (known_talking() if known_talking else set())
                     # Live e9bf737e, 11cc81fa: even the draft could not place every line and the user got
                     # nothing. Drop one line at a time, longest first; the order of the rest stays.
                     lines, dropped, error = list(script), [], None
@@ -1111,7 +1128,10 @@ def build_dialogue_timing_review(
                         raw = spans_for(ids)
                         anchored = set(anchors)
                         # Only a line's own shot may show a talking mouth; others keep their quiet pieces.
-                        quiet = [s if i in anchored else quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS)
+                        # Live b047597c: faces that talk with no words heard passed the transcript, so
+                        # shots any image check saw talking get no quiet piece either.
+                        quiet = [s if i in anchored else [] if ids[i] in talking
+                                 else quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS)
                                  for i, s in enumerate(raw)]
                         cues = {s["cue_id"] for s in lines}
                         for spans in (quiet, raw):  # talking shots only when nothing quiet fits
@@ -1137,7 +1157,8 @@ def build_dialogue_timing_review(
                     # No line fits: the story's own scenes play the music alone, quiet pieces first.
                     ids, _ = draft_shots(scenes, script, duration)
                     raw = spans_for(ids)
-                    for spans in ([quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS) for s in raw], raw):
+                    for spans in ([[] if sid in talking else quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS)
+                                   for sid, s in zip(ids, raw)], raw):
                         keep = holding(spans)
                         try:
                             timing = time_ordered_sequence(

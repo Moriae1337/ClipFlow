@@ -290,6 +290,29 @@ def _record_part_candidates(
     )
 
 
+def talking_shot_ids(*reports) -> set:
+    """Return shots any image check in these retrieval reports saw with a talking face."""
+    found = set()
+    for report in reports:
+        parts = json.loads(Path(report).read_text(encoding="utf-8"))["parts"]
+        found |= {c["shot_id"] for p in parts for c in p["candidates"] if c.get("talking_mouth") == "yes"}
+    return found
+
+
+def reject_talking_candidates(report, talking) -> dict:
+    """Return a retrieval report whose confirmed ``talking`` shots are rejected, for an edit with no voice.
+
+    The copy keeps ``retrieval_sha256`` of the original, so later stages prove what they came from.
+    """
+    data = json.loads(Path(report).read_text(encoding="utf-8"))
+    for part in data["parts"]:
+        for c in part["candidates"]:
+            if c["verdict"] == "confirmed" and c["shot_id"] in talking:
+                c.update(verdict="rejected", reason="A face talks on screen, but no voice plays here. " + c["reason"])
+        part["verified_shot_ids"] = [c["shot_id"] for c in part["candidates"] if c["verdict"] == "confirmed"]
+    return dict(data, retrieval_sha256=hashlib.sha256(Path(report).read_bytes()).hexdigest())
+
+
 def retrieve_outline(
     outline_path,
     catalog_path,

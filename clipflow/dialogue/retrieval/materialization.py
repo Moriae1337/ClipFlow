@@ -5,6 +5,7 @@ from typing import Mapping
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.speech import SpeechAnalysis
+from clipflow.dialogue.constants import VOICE_BUDGET_TOLERANCE_SECONDS
 from clipflow.dialogue.models import (
     DialoguePhraseSpan,
     RetrievedMomentProposal,
@@ -127,7 +128,7 @@ def validate_retrieved_sources(
     for value in (budget, target):
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError("Durations must be finite positive numbers")
-    if budget > target:
+    if budget > target + VOICE_BUDGET_TOLERANCE_SECONDS:
         raise ValueError("Voice budget cannot exceed target duration")
 
     checked: dict[str, SpeechAnalysis] = {}

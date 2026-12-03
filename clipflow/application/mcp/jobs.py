@@ -296,6 +296,8 @@ class EditJobs:
         scene_workers: int = 4,
         description_workers: int = 4,
         vision_provider: Optional[str] = None,
+        dialogue: bool = False,
+        voice_budget_seconds: Optional[float] = None,
     ) -> dict:
         """Start one whole-song edit: block map, chapters, join and render under one request limit."""
         from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
@@ -318,6 +320,15 @@ class EditJobs:
         request = dict(video=str(source), audio=str(music), brief=brief, catalog=str(catalog))
         if vision_provider:
             request["vision_provider"] = vision_provider
+        if type(dialogue) is not bool:
+            raise ValueError("dialogue must be true or false")
+        if voice_budget_seconds is not None and (
+            not dialogue or type(voice_budget_seconds) not in (int, float) or not 0 < voice_budget_seconds < 1000
+        ):
+            raise ValueError("voice_budget_seconds needs dialogue=True and a positive number of seconds")
+        if dialogue:
+            # Only voice songs carry these, so earlier unfinished songs still match for resuming.
+            request.update(dialogue=True, voice_budget_seconds=voice_budget_seconds)
         with self._condition:
             self._replace_waiting()
             self._require_idle()
@@ -359,6 +370,8 @@ class EditJobs:
             job.message = message
             job.revisions = revisions
             job.vision_provider = request.get("vision_provider")
+            job.dialogue_enabled = bool(request.get("dialogue"))
+            job.voice_budget_seconds = request.get("voice_budget_seconds")
             if revisions:
                 self._save_revisions(job)
             self._jobs[job_id] = job

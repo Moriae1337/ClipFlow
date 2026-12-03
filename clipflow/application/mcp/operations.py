@@ -90,6 +90,8 @@ class EditOperations:
                     provider=ModelRecording(self._song_model(job), job.directory / "model_requests"),
                     block_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/block_map.json")),
                     episode_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/episode_map.json")),
+                    dialogue=job.dialogue_enabled,
+                    voice_budget_seconds=job.voice_budget_seconds,
                     max_model_dispatches=job.max_model_requests,
                     scene_workers=job.scene_workers,
                     description_workers=job.description_workers,
@@ -109,6 +111,8 @@ class EditOperations:
         outputs.update(report=str(job.directory / "song.result.json"), chapters=result["chapters"])
         if result["review"]:
             outputs["draft_review"] = outputs["report"]
+        if result.get("voice_story"):
+            outputs["voice_story"] = result["voice_story"]
         if result["unmet_brief_parts"]:
             outputs["unmet_brief_parts"] = result["unmet_brief_parts"]
         return plan, outputs

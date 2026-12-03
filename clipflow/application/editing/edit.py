@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Optional, Sequence, Set, Union
 
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
 from clipflow.application.editing.planning import assemble_outline, outline_source, scope_shot_ids
@@ -18,7 +18,7 @@ from clipflow.application.editing.preflight import (
     supporting_capacity,
     verified_repair_feedback,
 )
-from clipflow.application.editing.retrieval import retrieve_outline
+from clipflow.application.editing.retrieval import reject_talking_candidates, retrieve_outline, talking_shot_ids
 from clipflow.application.editing.timing import best_music_window, fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -49,6 +49,7 @@ def catalog_edit(
     prepared_outline_path: Optional[Union[Path, str]] = None,
     shot_scope: Optional[Sequence[str]] = None,
     music_start: Optional[float] = None,
+    known_talking: Optional[Callable[[], Set[str]]] = None,
 ) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
@@ -56,6 +57,7 @@ def catalog_edit(
     :param interpretation_path: Optional existing audio interpretation; new audio requests are forbidden.
     :param shot_scope: Shot IDs the outline and search may use; ``None`` keeps the whole catalog.
     :param music_start: Song second where the edit begins; ``None`` lets timing pick the window.
+    :param known_talking: Returns shots seen elsewhere with a talking face, such as by other song chapters.
     :returns: Planned/rendered result or explicit budget, capacity or editorial status.
     :raises ValueError: Changed job identity, changed artifacts or unsafe output destinations.
     """
@@ -348,8 +350,21 @@ def catalog_edit(
                     for candidate in part["candidates"]:
                         if candidate["verdict"] != "not_checked":
                             known[(part["visual_query"], candidate["shot_id"])] = dict(
-                                verdict=candidate["verdict"], reason=candidate["reason"]
+                                verdict=candidate["verdict"], reason=candidate["reason"],
+                                # A reused verdict keeps its talking face, or the repair would show it.
+                                **({"talking_mouth": candidate["talking_mouth"]}
+                                   if "talking_mouth" in candidate else {}),
                             )
+                # Live b047597c: no voice plays here, so a talking face moves without its sound. Such
+                # shots count as rejected: a repair asks for a quiet moment, and a draft may still use them.
+                talking = talking_shot_ids(verified) | (known_talking() if known_talking else set())
+                verified, _ = step(
+                    f"quiet-{revision}",
+                    lambda p, verified=verified, talking=talking: write_json_atomic(
+                        p, reject_talking_candidates(verified, talking), ensure_ascii=False, overwrite=False
+                    ),
+                    dict(retrieval_sha256=_digest(verified)),
+                )
                 # A need without confirmed shots is a shortfall too: repair it, or let the draft widen it.
                 _, confirmed = step(
                     f"verified-capacity-{revision}",

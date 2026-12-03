@@ -7,6 +7,7 @@ from typing import Any, Mapping, Optional
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.speech import SpeechAnalysis
+from clipflow.dialogue.constants import VOICE_BUDGET_TOLERANCE_SECONDS
 from clipflow.dialogue.models import RetrievedMomentSelection
 from clipflow.dialogue.preparation.phrases import segment_word_subunits
 from clipflow.dialogue.retrieval.evidence import build_evidence_pack
@@ -168,5 +169,5 @@ def validate_retrieval_constraints(
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError("Durations must be finite positive numbers")
 
-    if voice_budget_seconds > target_duration_seconds:
+    if voice_budget_seconds > target_duration_seconds + VOICE_BUDGET_TOLERANCE_SECONDS:
         raise ValueError("Voice budget cannot exceed target duration")

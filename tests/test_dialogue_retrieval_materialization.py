@@ -187,9 +187,14 @@ def test_corrupt_request_budgets_are_rejected(prepared_request, originals, field
         materialize(request, [candidate(first)], originals)
 
 
-def test_voice_budget_cannot_exceed_target(prepared_request, originals):
+def test_voice_budget_cannot_exceed_target_past_the_tolerance(prepared_request, originals):
+    from clipflow.dialogue.constants import VOICE_BUDGET_TOLERANCE_SECONDS
+
     request, first, _ = prepared_request
-    request = with_budgets(request, voice_budget_seconds=21)
+    target = request.storyboard["target_duration_seconds"]
+    # A budget a little past the target is a ceiling (live 742f98dc rounded 170.55 s up to 170.6 s).
+    materialize(with_budgets(request, voice_budget_seconds=target + 0.05), [candidate(first)], originals)
+    request = with_budgets(request, voice_budget_seconds=target + VOICE_BUDGET_TOLERANCE_SECONDS + 1)
     with pytest.raises(ValueError, match="cannot exceed"):
         materialize(request, [candidate(first)], originals)
 

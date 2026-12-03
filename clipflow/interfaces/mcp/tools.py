@@ -109,6 +109,8 @@ def create_server(jobs):
         scene_workers: int = 4,
         description_workers: int = 4,
         vision_provider: Optional[str] = None,
+        dialogue: bool = False,
+        voice_budget_seconds: Optional[float] = None,
     ) -> dict:
         """Make one edit for the whole song: source map, chapters, join and render in one job.
 
@@ -118,6 +120,8 @@ def create_server(jobs):
         lets a repeated run reuse earlier answers. vision_provider ("gemini", "openai" or
         "anthropic") answers shot descriptions, search checks and block summaries through that API,
         in parallel; the remaining requests still come to you.
+        dialogue=True first chooses one story of the characters' own lines for the whole song
+        (outputs voice_story); voice_budget_seconds caps their total length, the whole song by default.
         """
         return jobs.start_song_edit(
             video,
@@ -129,6 +133,8 @@ def create_server(jobs):
             scene_workers=scene_workers,
             description_workers=description_workers,
             vision_provider=vision_provider,
+            dialogue=dialogue,
+            voice_budget_seconds=voice_budget_seconds,
         )
 
     @server.tool(annotations=write, structured_output=False)

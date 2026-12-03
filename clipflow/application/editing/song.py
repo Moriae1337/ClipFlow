@@ -45,6 +45,22 @@ def find_block_map(candidates: Iterable[Path], source_id: str, analysis_id: str)
     return best
 
 
+def song_talking_shots(output: Path) -> set:
+    """Return shots any chapter of this song saw with a talking face, so every chapter avoids them.
+
+    Chapters run side by side, so a report being replaced right now is skipped until the next call.
+    """
+    from clipflow.application.editing.retrieval import talking_shot_ids
+
+    found: set = set()
+    for report in Path(output).glob("*.catalog-job/**/verified*.json"):
+        try:
+            found |= talking_shot_ids(report)
+        except (OSError, ValueError, KeyError):
+            continue
+    return found
+
+
 def needs_episodes(block_map: Path) -> bool:
     """Tell whether the chapter plan should read episodes instead of every block summary."""
     blocks = json.loads(Path(block_map).read_text(encoding="utf-8")).get("blocks", [])
@@ -77,6 +93,8 @@ def make_song_edit(
     provider: Any,
     block_maps: Iterable[Path] = (),
     episode_maps: Iterable[Path] = (),
+    dialogue: bool = False,
+    voice_budget_seconds: Optional[float] = None,
     max_model_dispatches: int = 300,
     scene_workers: int = 4,
     description_workers: int = 4,
@@ -90,6 +108,8 @@ def make_song_edit(
 
     :param block_maps: Existing ``block_map.json`` files that may be reused for this source.
     :param episode_maps: Existing ``episode_map.json`` files; one built from the chosen block map is reused.
+    :param dialogue: Choose one story of source voice lines for the whole song (``voice/song.voice.json``).
+    :param voice_budget_seconds: Most line seconds; ``None`` makes the whole song the ceiling.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
     :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes;
@@ -142,9 +162,24 @@ def make_song_edit(
         if episodes is None:
             progress(8, "Grouping blocks into episodes")
             episodes = Path(map_episodes(block_map, catalog_path, provider=provider, output_dir=output)["output"])
+    voice = None
+    if dialogue:
+        from clipflow.application.editing.song_voice import song_voice_story
+
+        progress(9, "Choosing the voice story")
+        voice = song_voice_story(
+            video, audio, catalog_path, brief, json.loads(Path(block_map).read_text(encoding="utf-8")),
+            provider=provider, directory=output / "voice",
+            episode_map=json.loads(Path(episodes).read_text(encoding="utf-8")) if episodes else None,
+            voice_budget_seconds=voice_budget_seconds,
+        )
+        if voice["status"] != "ready":
+            # No usable lines never stops the song; it is cut to the music alone.
+            logger.warning("No voice story for the song: %s stage", voice.get("stage"))
     progress(10, "Planning chapters over the song")
     planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output,
-                          episode_map_path=episodes)
+                          episode_map_path=episodes,
+                          voice_lines=voice["lines"] if voice and voice["status"] == "ready" else None)
     outline = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
     if not outline["chapters"]:
         raise ValueError(f"Chapter outline is {outline['status']}: no chapters to edit")
@@ -161,11 +196,11 @@ def make_song_edit(
         name = f"chapter-{i}" if not version else f"chapter-{i}.r{version}"
         step = f"correction {version}" if version else chapter["title"]
         progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {step}")
-        try:
-            result = generate_edit(
+        def cut(target, **voiced):
+            return generate_edit(
                 video,
                 audio,
-                output / f"{name}.mp4",
+                target,
                 provider=provider,
                 catalog_path=catalog_path,
                 # Every earlier note stays, so a second correction does not undo the first.
@@ -176,7 +211,28 @@ def make_song_edit(
                 max_model_dispatches=max_model_dispatches,
                 scene_workers=scene_workers,
                 description_workers=description_workers,
+                known_talking=lambda: song_talking_shots(output),
+                **voiced,
             )
+
+        lines = chapter.get("voice_lines") if voice and voice["status"] == "ready" else None
+        try:
+            result = None
+            if lines:
+                from clipflow.application.editing.song_voice import chapter_story
+
+                try:
+                    story = chapter_story(voice["stories"], [l["cue_id"] for l in lines], output / "voice" / name)
+                    result = cut(output / f"{name}.mp4", dialogue=True, voice_story=story,
+                                 transcript_path=voice.get("transcript"))
+                except ValueError as error:
+                    logger.warning("Chapter %d/%d voice failed: %s", i + 1, count, error)
+                if result is not None and result["status"] not in KEPT_STATUSES:
+                    logger.warning("Chapter %d/%d voice ended %s", i + 1, count, result["status"])
+                    result = None
+            if result is None:
+                # A voiced chapter that cannot be cut with its lines still plays its music and footage.
+                result = cut(output / (f"{name}.music.mp4" if lines else f"{name}.mp4"))
         except ValueError as error:
             # Cancellation and replay misses are RuntimeErrors and still stop the song.
             return dict(status="failed", error=f"{type(error).__name__}: {error}"), None
@@ -316,6 +372,7 @@ def make_song_edit(
         map_outline=planned["output"],
         block_map=str(block_map),
         episode_map=str(episodes) if episodes else None,
+        voice_story=voice["path"] if voice else None,
         chapters=chapters,
         review=review,
         # The outline names brief parts that no block shows; the agent should tell the user.

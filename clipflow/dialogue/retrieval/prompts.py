@@ -2,7 +2,7 @@
 
 RETRIEVED_MOMENT_PROMPT = """Propose original speech excerpts relevant to brief.
 Quotes, monologues and exchanges are all allowed; do not require a conversation.
-Return four to eight alternative candidates, not an assembled voice story.
+Return enough alternative candidates to cover voice_budget_seconds several times over, not an assembled voice story.
 Include lines that continue another candidate (its reason, consequence, answer or resolve),
 and a short line inside a longer exchange as its own candidate, so a later step can build a story.
 For each candidate, use a supplied transcript_id and original segment_indexes.

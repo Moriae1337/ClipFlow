@@ -65,7 +65,7 @@ def song(tmp_path, monkeypatch):
                         or Path(output_path).write_text("{}", encoding="utf-8"))
     episode_plans = []
     monkeypatch.setattr(map_outline, "outline_map",
-                        lambda block_map, audio, db, brief, provider, output_dir, episode_map_path=None:
+                        lambda block_map, audio, db, brief, provider, output_dir, episode_map_path=None, voice_lines=None:
                         episode_plans.append(episode_map_path) or outline(Path(output_dir)))
 
     def generate_edit(video, audio, output, **kw):
@@ -297,7 +297,7 @@ def test_brief_parts_missing_from_the_video_reach_the_result(song, monkeypatch):
     # 33c6c1bb: the outline knew the death scene was missing, but the result never said so.
     from clipflow.application.editing import map_outline
 
-    def with_gap(block_map, audio, db, brief, provider, output_dir, episode_map_path=None):
+    def with_gap(block_map, audio, db, brief, provider, output_dir, episode_map_path=None, voice_lines=None):
         planned = outline(Path(output_dir))
         data = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
         data["unmet_brief_parts"] = ["The body turning to ash"]
