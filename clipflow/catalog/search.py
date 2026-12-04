@@ -15,6 +15,11 @@ MOTION_VOTE_WEIGHT = 0.5
 MOTION_VOTE_SCALE = dict(action=2.0, any=1.0, calm=0.0)
 # Live 73b64c1c: talking shots between lines still won at half a search vote.
 TALKING_VOTE_SCALE = 4.0
+# Text hits gathered per kept hit: movement and quiet votes may lift a strong shot from below the text top
+# (live dc2b4b95: action candidates rose from the 68th to the 82nd motion percentile of their chapter).
+SEARCH_WIDTH = 3
+# The most hits one description or embedding search returns.
+MAX_SEARCH_LIMIT = 50
 
 
 def _normalize_shot_scope(shot_ids: Optional[Sequence[str]]) -> Optional[tuple]:
@@ -114,7 +119,7 @@ def search_descriptions(
     :param shot_ids: Optional shot-ID scope applied before ranking and LIMIT.
     """
     terms = query_terms(query)
-    if type(limit) is not int or not 1 <= limit <= 50:
+    if type(limit) is not int or not 1 <= limit <= MAX_SEARCH_LIMIT:
         raise ValueError("Search limit must be 1–50")
     if type(min_duration) not in (int, float) or not math.isfinite(min_duration) or min_duration < 0:
         raise ValueError("Minimum raw duration must be finite and nonnegative")
@@ -229,7 +234,7 @@ def semantic_search(
     import numpy as np
 
     terms = query_terms(query)
-    if type(limit) is not int or not 1 <= limit <= 50:
+    if type(limit) is not int or not 1 <= limit <= MAX_SEARCH_LIMIT:
         raise ValueError("Search limit must be 1–50")
     if type(min_duration) not in (int, float) or not math.isfinite(min_duration) or min_duration < 0:
         raise ValueError("Minimum duration must be finite and nonnegative")
@@ -341,7 +346,7 @@ def hybrid_search(
         connection,
         analysis_id,
         query,
-        limit=limit,
+        limit=min(limit * SEARCH_WIDTH, MAX_SEARCH_LIMIT),
         recipe_id=recipe_id,
         min_duration=min_duration,
         shot_ids=shot_ids,
@@ -351,7 +356,7 @@ def hybrid_search(
         analysis_id,
         query,
         encoder,
-        limit=limit,
+        limit=min(limit * SEARCH_WIDTH, MAX_SEARCH_LIMIT),
         recipe_id=recipe_id,
         min_duration=min_duration,
         min_similarity=min_similarity,

@@ -1,12 +1,28 @@
 """Join chapter edit plans on one music clock into a single song-length plan."""
 
 from pathlib import Path
-from typing import Sequence
+from typing import List, Sequence
 
 from clipflow.contracts.plan import EditPlan
 
 # Same tolerance as TimelineClip source/timeline duration checks.
 JOIN_TOLERANCE_SECONDS = 1e-3
+
+
+def voice_join_problems(plans: Sequence[EditPlan]) -> List[str]:
+    """Name voice lines that run past their chapter or over another line; empty when clean."""
+    problems, ordered = [], sorted(plans, key=lambda p: p.music_start)
+    for i, plan in enumerate(ordered):
+        for d in plan.dialogue_overlays:
+            end = d.timeline_start + d.source_end - d.source_start
+            if end > plan.music_end + JOIN_TOLERANCE_SECONDS:
+                problems.append(f"Chapter {i}: a line ends at {end:.2f} s, past the chapter end {plan.music_end:g} s")
+    lines = sorted((d.timeline_start, d.timeline_start + d.source_end - d.source_start)
+                   for p in ordered for d in p.dialogue_overlays)
+    for (s1, e1), (s2, _) in zip(lines, lines[1:]):
+        if s2 < e1 - JOIN_TOLERANCE_SECONDS:
+            problems.append(f"Lines at {s1:.2f} s and {s2:.2f} s overlap")
+    return problems
 
 
 def join_edit_plans(plans: Sequence[EditPlan]) -> EditPlan:

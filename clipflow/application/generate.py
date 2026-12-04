@@ -17,9 +17,11 @@ from clipflow.catalog.cache import description_lock
 from clipflow.catalog.encoder import LocalTextEncoder
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+from clipflow.planning.sequence_timing import CUT_MIN_HOLD_SECONDS
 
-# The assembler's minimum on-screen time per shot (prepare_assembly_proposals default).
-MIN_HOLD_SECONDS = 0.8
+# Shots shorter than the shortest on-screen cut can never be used; every longer one is described and searched
+# (was 0.8 s, the old assembler's hold, which hid 0.5-0.8 s fight shots from search).
+MIN_HOLD_SECONDS = CUT_MIN_HOLD_SECONDS
 # Larger batches halve per-request agent overhead; schema and recipe do not depend on batch size.
 DESCRIPTION_BATCH_SIZE = 15
 
@@ -69,6 +71,7 @@ def generate_edit(
     music_start: Optional[float] = None,
     voice_story: Optional[Union[Path, str]] = None,
     known_talking: Optional[Callable[[], Set[str]]] = None,
+    plan_attempts: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
@@ -78,6 +81,7 @@ def generate_edit(
     :param music_start: Song second where the edit begins, e.g. a map-outline chapter's start.
     :param voice_story: A song chapter's ready ``stories.json``; its lines are cut without a new line search.
     :param known_talking: Returns shots other song chapters saw with a talking face.
+    :param plan_attempts: Plans to try before a draft; an edit without voice repairs at most once.
     :returns: Catalog result with preparation included in dispatch counts.
     """
     if (
@@ -322,6 +326,8 @@ def generate_edit(
         extra: Dict[str, Any] = dict(chapter_count=chapters)
         if known_talking is not None:
             extra["known_talking"] = known_talking
+        if plan_attempts is not None:
+            extra["max_outline_repairs"] = min(plan_attempts - 1, 1)
         if scope is not None:
             extra["shot_scope"] = scope
         if music_start is not None:
@@ -333,6 +339,8 @@ def generate_edit(
             extra = dict(transcript_path=transcript_path, check_cancelled=check, chapter_count=chapters)
             if known_talking is not None:
                 extra["known_talking"] = known_talking
+            if plan_attempts is not None:
+                extra["plan_attempts"] = plan_attempts
             # A song chapter keeps its window, its blocks and the song's chosen lines.
             for key, value in (("shot_scope", scope), ("music_start", music_start), ("voice_story", voice_story)):
                 if value is not None:
@@ -370,6 +378,7 @@ def generate_edit(
                 scene_workers=scene_workers, chapter_count=chapters,
                 **{k: v for k, v in (("shot_scope", scope), ("music_start", music_start),
                                      ("known_talking", known_talking)) if v is not None},
+                **({"max_outline_repairs": min(plan_attempts - 1, 1)} if plan_attempts is not None else {}),
             )
             if music_only["status"] in ("planned", "rendered"):
                 music_only["status"] = "draft_needs_review"  # The user asked for dialogue and got none.

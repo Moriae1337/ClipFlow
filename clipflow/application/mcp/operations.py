@@ -92,6 +92,7 @@ class EditOperations:
                     episode_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/episode_map.json")),
                     dialogue=job.dialogue_enabled,
                     voice_budget_seconds=job.voice_budget_seconds,
+                    **(job.song_settings or {}),
                     max_model_dispatches=job.max_model_requests,
                     scene_workers=job.scene_workers,
                     description_workers=job.description_workers,

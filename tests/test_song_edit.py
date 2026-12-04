@@ -84,7 +84,8 @@ def song(tmp_path, monkeypatch):
     monkeypatch.setattr(generate, "generate_edit", generate_edit)
     monkeypatch.setattr(plan_module.EditPlan, "model_validate_json",
                         classmethod(lambda cls, text: SimpleNamespace(
-                            start=json.loads(text)["start"], clips=[SimpleNamespace(source_start=1, source_end=2)],
+                            start=json.loads(text)["start"], music_start=json.loads(text)["start"], music_end=0.0,
+                            dialogue_overlays=[], clips=[SimpleNamespace(source_start=1, source_end=2)],
                             model_dump=lambda mode: json.loads(text))))
     monkeypatch.setattr(join, "join_edit_plans", lambda plans: joined.append([p.start for p in plans]) or plans[0])
     monkeypatch.setattr(rendering, "render_preview", lambda plan, path: (Path(path).write_bytes(b"mp4"), path)[1])
@@ -732,3 +733,95 @@ def test_an_episode_map_of_the_same_block_map_is_reused(song):
     assert find_episode_map([other, ready], block_map) == ready
     result = run(song, block_maps=[block_map], episode_maps=[other, ready])
     assert song.episode_plans == [ready] and result["episode_map"] == str(ready)
+
+
+def test_balanced_is_the_default_and_an_explicit_knob_wins_over_its_preset():
+    from clipflow.application.editing.song import song_settings
+
+    assert song_settings() == dict(chapter_workers=3, plan_attempts=2)
+    assert song_settings("draft", plan_attempts=3) == dict(chapter_workers=3, plan_attempts=3)
+    for bad in (dict(quality="fast"), dict(chapter_workers=0), dict(plan_attempts=4), dict(plan_attempts=True)):
+        with pytest.raises(ValueError):
+            song_settings(**bad)
+
+
+def test_each_chapter_tries_as_many_plans_as_its_quality_allows(song, monkeypatch):
+    from clipflow.application import generate
+
+    seen, original = [], generate.generate_edit
+    monkeypatch.setattr(generate, "generate_edit",
+                        lambda *a, **kw: seen.append(kw["plan_attempts"]) or original(*a, **kw))
+    run(song, quality="draft")
+    assert seen == [1, 1, 1]
+
+
+def test_an_unknown_quality_is_refused_before_any_work(song_jobs):
+    jobs, fake = song_jobs
+    with pytest.raises(ValueError, match="quality"):
+        jobs.start_song_edit("v.mp4", "a.mp3", "Brief", quality="fast")
+    with pytest.raises(ValueError, match="plan_attempts"):
+        jobs.start_song_edit("v.mp4", "a.mp3", "Brief", plan_attempts=9)
+    assert fake.models == []
+
+
+def test_a_follow_up_correction_keeps_the_voice_and_quality_of_the_song(song_jobs):
+    jobs, fake = song_jobs
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", dialogue=True, voice_budget_seconds=30.0,
+                                  quality="draft", chapter_workers=1)["job_id"]
+    assert fake.planned.wait(5)
+    fake.finish.set()
+    assert wait_done(jobs, job_id)["state"] == "completed"
+    followed = jobs.revise_chapter(job_id, 0, "more of the water fight")["job_id"]
+    wait_done(jobs, followed)
+    job = jobs._jobs[followed]
+    assert (job.dialogue_enabled, job.voice_budget_seconds) == (True, 30.0)
+    assert job.song_settings == dict(quality="draft", chapter_workers=1)
+
+
+def test_a_song_window_is_cut_from_the_liveliest_part_unless_a_start_is_given(tmp_path, monkeypatch):
+    import subprocess
+
+    from clipflow.application.editing import song as song_module, timing
+
+    tone = tmp_path / "a.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=5", str(tone)], check=True)
+    starts = []
+    monkeypatch.setattr(timing, "analyze_music_with_activity", lambda path, target_window: SimpleNamespace(
+        music=SimpleNamespace(best_start=1.0, duration=5.0)))
+    original = subprocess.run
+    monkeypatch.setattr(song_module.subprocess, "run",
+                        lambda cmd, **kw: starts.append(cmd[cmd.index("-ss") + 1]) or original(cmd, **kw))
+    cut = song_module.song_window(tone, tmp_path, 3.0)
+    length = original(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(cut)],
+                      capture_output=True, text=True, check=True).stdout
+    assert abs(float(length) - 3.0) < 0.05
+    song_module.song_window(tone, tmp_path, 3.0, music_start=2.0)
+    assert starts == ["1.0", "2.0"]
+    with pytest.raises(ValueError, match="within"):
+        song_module.song_window(tone, tmp_path, 3.0, music_start=3.0)
+
+
+def test_a_short_song_edits_only_its_window(song, monkeypatch):
+    from clipflow.application.editing import song as song_module
+    from clipflow.application import generate
+
+    windows, audios, original = [], [], generate.generate_edit
+
+    def window(audio, output, duration, music_start=None):
+        windows.append((duration, music_start))
+        return Path(output) / "song.wav"
+
+    monkeypatch.setattr(song_module, "song_window", window)
+    monkeypatch.setattr(generate, "generate_edit", lambda v, a, o, **kw: audios.append(Path(a).name) or original(v, a, o, **kw))
+    run(song, duration=20.0, music_start=5.0)
+    assert windows == [(20.0, 5.0)] and set(audios) == {"song.wav"}
+
+
+def test_a_song_window_is_checked_and_kept_with_the_job(song_jobs):
+    jobs, fake = song_jobs
+    with pytest.raises(ValueError, match="duration"):
+        jobs.start_song_edit("v.mp4", "a.mp3", "Brief", duration=3)
+    with pytest.raises(ValueError, match="music_start"):
+        jobs.start_song_edit("v.mp4", "a.mp3", "Brief", music_start=4.0)
+    job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", duration=20.0)["job_id"]
+    assert jobs._jobs[job_id].song_settings == dict(duration=20.0)

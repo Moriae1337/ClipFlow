@@ -57,6 +57,8 @@ visibly supported. A similar-looking person alone does not establish an action:
 playing guitar requires a visible guitar and supporting pose; driving requires
 visible driving context. For alternatives joined by 'or', one supported alternative
 is enough. Do not require irrelevant details absent from the query.
+The query's main subject must itself be clearly visible: a scene showing only its surroundings,
+crowds, effects or traces is rejected.
 rejected: the visible content does not meet the requested need, including missing
 essential objects or clearly different actions. uncertain: the samples, occlusion,
 crop, identity or timing prevent a reliable decision. Unknown character names must

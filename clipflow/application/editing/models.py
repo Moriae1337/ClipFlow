@@ -14,6 +14,8 @@ class SequenceNeed(BaseModel):
     supporting_shot_ids: List[str] = Field(min_length=1, max_length=8)
     # How strongly search prefers measured movement: action more, calm not at all.
     motion: Literal["action", "calm", "any"] = "any"
+    # True only for a shot that sets place, time or aftermath the focus cannot show.
+    context: bool = False
 
 
 class SequenceNeeds(BaseModel):
@@ -40,6 +42,8 @@ class SequenceOutline(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     status: Literal["ready", "insufficient_context"]
     summary: str = Field(min_length=1, max_length=1200)
+    # Who or what the brief is about, as a viewer would search for it; empty skips the focus check.
+    focus: List[str] = Field(default_factory=list, max_length=6)
     chapters: List[SequenceChapter] = Field(max_length=8)
 
 

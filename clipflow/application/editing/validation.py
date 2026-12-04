@@ -6,9 +6,15 @@ from typing import Any, Literal
 
 from clipflow.application.editing.models import AssemblyDecision, SequenceOutline
 
+# Context shots set the scene; most of the edit must show what the brief asks for.
+MAX_CONTEXT_SHARE = 1 / 3
 
-def validate_sequence_outline(raw, known_ids, duration, chapter_count):
-    """Validate evidence references and normalize positive budgets without dropping chapters."""
+
+def validate_sequence_outline(raw, known_ids, duration, chapter_count, require_focus=False):
+    """Validate evidence references and normalize positive budgets without dropping chapters.
+
+    :param require_focus: A fresh model answer must name its focus; stored reports may lack one.
+    """
     from clipflow.catalog.search import query_terms
 
     outline = SequenceOutline.model_validate_json(raw)
@@ -19,12 +25,25 @@ def validate_sequence_outline(raw, known_ids, duration, chapter_count):
         and outline.chapters
     ):
         raise ValueError("Outline chapters must match the requested count and status")
+    if require_focus and outline.status == "ready" and not outline.focus:
+        raise ValueError("A ready outline must name its focus: who or what the brief is about")
     for chapter in outline.chapters:
         for need in chapter.needs:
             if not set(need.supporting_shot_ids) <= set(known_ids):
                 raise ValueError("Outline needs must reference supplied catalog shot IDs")
             if not query_terms(need.visual_query):
                 raise ValueError("Visual needs must contain searchable terms")
+    focus_terms = {t.lower() for f in outline.focus for t in query_terms(f)}
+    if focus_terms:
+        needs = [n for c in outline.chapters for n in c.needs]
+        for i, need in enumerate(needs):
+            if not need.context and not focus_terms & {t.lower() for t in query_terms(need.visual_query)}:
+                raise ValueError(
+                    f"Part {i}: visual_query names no focus ({', '.join(outline.focus)}); "
+                    "show the focus or mark the need context"
+                )
+        if sum(n.context for n in needs) > len(needs) * MAX_CONTEXT_SHARE:
+            raise ValueError("Most needs must show the focus; keep context needs few")
     total = sum(c.duration_budget_seconds for c in outline.chapters)
     if not math.isfinite(total):
         raise ValueError("Chapter budget total must be finite")
@@ -45,8 +64,9 @@ def validate_sequence_outline(raw, known_ids, duration, chapter_count):
                     chapter_index=chapter_index,
                     need_index=need_index,
                     chapter_purpose=chapter.purpose,
-                    # Default motion stays out, so reports written before the field still match.
-                    **need.model_dump(exclude={"motion"} if need.motion == "any" else set()),
+                    # Default motion and context stay out, so reports written before them still match.
+                    **need.model_dump(exclude={k for k, default in (("motion", "any"), ("context", False))
+                                               if getattr(need, k) == default}),
                 )
             )
     return outline, parts

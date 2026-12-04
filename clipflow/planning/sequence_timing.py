@@ -16,7 +16,7 @@ def music_cut_points(music, start, end, extra=()):
 
 
 # Shortest on-screen hold: one beat at fast tempos (~103 BPM is 0.58 s). Shots still need
-# 0.8 s of source (MIN_HOLD_SECONDS) to be described and searched; timing may trim them to this.
+# this much source (MIN_HOLD_SECONDS) to be described and searched.
 CUT_MIN_HOLD_SECONDS = 0.5
 
 

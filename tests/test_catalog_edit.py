@@ -27,7 +27,7 @@ class Provider:
         if kind == 'SequenceOutline':
             scenes = request.storyboard['scenes']
             count = 1 if self.short and len(self.requests) == 1 else 3
-            return json.dumps(dict(status='ready', summary='Supported portrait', chapters=[dict(
+            return json.dumps(dict(status='ready', summary='Supported portrait', focus=['Blond man'], chapters=[dict(
                 purpose='Show the portrait', duration_budget_seconds=4.5, needs=[dict(
                     purpose='Show the man', visual_query='Blond man raises hand',
                     supporting_shot_ids=[s['shot_id']]) for s in scenes[:count]])]))

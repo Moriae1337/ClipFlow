@@ -2,6 +2,7 @@
 
 import json
 import logging
+import subprocess
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,14 @@ from clipflow.infrastructure.json_io import write_json_atomic
 KEPT_STATUSES = ("planned", "draft_needs_review")
 # A correction replaces a chapter only when its result ranks at least as high as the current one.
 STATUS_RANK = {"draft_needs_review": 1, "planned": 2}
-SONG_CHAPTER_WORKERS = 2
+# Speed against care for one song: chapters edited at once and plans tried per chapter.
+# An explicit knob wins over its preset.
+QUALITY_PRESETS = {
+    "draft": dict(chapter_workers=3, plan_attempts=1),
+    "balanced": dict(chapter_workers=3, plan_attempts=2),
+    "best": dict(chapter_workers=3, plan_attempts=3),
+}
+DEFAULT_QUALITY = "balanced"
 # Block summaries past this go through episodes first; Night city's 75 blocks hold ~27k characters.
 EPISODE_MAP_CHARS = 20_000
 
@@ -61,6 +69,42 @@ def song_talking_shots(output: Path) -> set:
     return found
 
 
+def song_settings(
+    quality: str = DEFAULT_QUALITY, chapter_workers: Optional[int] = None, plan_attempts: Optional[int] = None
+) -> Dict[str, int]:
+    """Resolve a quality preset and explicit knobs into ``chapter_workers`` and ``plan_attempts``.
+
+    :raises ValueError: An unknown quality, 1-4 chapter workers or 1-3 plan attempts exceeded.
+    """
+    if quality not in QUALITY_PRESETS:
+        raise ValueError("quality must be one of: " + ", ".join(QUALITY_PRESETS))
+    if chapter_workers is not None and (type(chapter_workers) is not int or not 1 <= chapter_workers <= 4):
+        raise ValueError("chapter_workers must be an integer from 1 to 4")
+    if plan_attempts is not None and (type(plan_attempts) is not int or not 1 <= plan_attempts <= 3):
+        raise ValueError("plan_attempts must be an integer from 1 to 3")
+    preset = QUALITY_PRESETS[quality]
+    return dict(chapter_workers=chapter_workers or preset["chapter_workers"],
+                plan_attempts=plan_attempts or preset["plan_attempts"])
+
+
+def song_window(audio: Path, output: Path, duration: float, music_start: Optional[float] = None) -> Path:
+    """Cut the song to one ``duration`` window, the liveliest one unless ``music_start`` is given.
+
+    :returns: A WAV that starts at 0 s; the voice, chapters and render all use it as the song.
+    :raises ValueError: The window does not fit inside the song.
+    """
+    from clipflow.application.editing.timing import analyze_music_with_activity
+
+    music = analyze_music_with_activity(str(audio), target_window=duration).music
+    start = music.best_start if music_start is None else music_start
+    if start < 0 or start + duration > music.duration + 1e-6:
+        raise ValueError(f"Song window {start:g}-{start + duration:g} s must lie within the {music.duration:.2f} s song")
+    target = Path(output) / "song.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", repr(float(start)), "-t", repr(float(duration)),
+                    "-i", str(audio), str(target)], check=True)
+    return target
+
+
 def needs_episodes(block_map: Path) -> bool:
     """Tell whether the chapter plan should read episodes instead of every block summary."""
     blocks = json.loads(Path(block_map).read_text(encoding="utf-8")).get("blocks", [])
@@ -98,7 +142,11 @@ def make_song_edit(
     max_model_dispatches: int = 300,
     scene_workers: int = 4,
     description_workers: int = 4,
-    chapter_workers: int = SONG_CHAPTER_WORKERS,
+    quality: str = DEFAULT_QUALITY,
+    chapter_workers: Optional[int] = None,
+    plan_attempts: Optional[int] = None,
+    duration: Optional[float] = None,
+    music_start: Optional[float] = None,
     progress: Callable[[float, str], None] = lambda percent, message: None,
     chapter_ready: Callable[[dict], None] = lambda chapter: None,
     next_revision: Callable[[set, bool], Optional[dict]] = lambda blocked, close: None,
@@ -111,7 +159,11 @@ def make_song_edit(
     :param dialogue: Choose one story of source voice lines for the whole song (``voice/song.voice.json``).
     :param voice_budget_seconds: Most line seconds; ``None`` makes the whole song the ceiling.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
+    :param quality: ``draft``, ``balanced`` or ``best``: a preset of the two knobs below.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
+    :param plan_attempts: Plans each chapter may try before its draft; ``None`` takes the preset's.
+    :param duration: Seconds of the song to edit; ``None`` edits the whole song.
+    :param music_start: Song second where that window starts; ``None`` takes the liveliest window.
     :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes;
         a failed first pass is reported too, without a preview.
     :param next_revision: ``(blocked, close)`` returns the first queued correction
@@ -123,10 +175,12 @@ def make_song_edit(
     :raises ValueError: An unindexable source, an outline without chapters, or a chapter that stopped;
         finished chapters stay in ``output_dir`` for inspection.
     """
+    settings = song_settings(quality, chapter_workers, plan_attempts)
+    chapter_workers = settings["chapter_workers"]
     from clipflow.application.editing.block_map import map_source_blocks
     from clipflow.application.editing.episode_map import map_episodes
     from clipflow.application.editing.fallback import fallback_chapter_plan
-    from clipflow.application.editing.join import join_edit_plans
+    from clipflow.application.editing.join import join_edit_plans, voice_join_problems
     from clipflow.application.editing.map_outline import outline_map
     from clipflow.application.editing.timing import analyze_music_with_activity, check_music_windows
     from clipflow.application.generate import generate_edit
@@ -139,6 +193,9 @@ def make_song_edit(
     from clipflow.tracing import submit_with_trace
 
     output = Path(output_dir)
+    if duration is not None:
+        progress(1, "Cutting the song window")
+        audio = song_window(audio, output, duration, music_start)
     progress(2, "Indexing source")
     source_id = fingerprint_source(video)
     snapshot = None
@@ -212,6 +269,7 @@ def make_song_edit(
                 scene_workers=scene_workers,
                 description_workers=description_workers,
                 known_talking=lambda: song_talking_shots(output),
+                plan_attempts=settings["plan_attempts"],
                 **voiced,
             )
 
@@ -361,6 +419,10 @@ def make_song_edit(
         review += [dict(entry, chapter_index=i) for entry in result.get("review", [])]
     progress(92, "Joining chapters")
     joined = join_edit_plans(plans) if len(plans) > 1 else plans[0]
+    # Never stops the song: the agent learns which lines to listen to.
+    problems = voice_join_problems(plans)
+    if problems:
+        logger.warning("Voice at chapter joins: %s", "; ".join(problems))
     plan_path = output / "song.edit_plan.json"
     write_json_atomic(plan_path, joined.model_dump(mode="json"), ensure_ascii=False)
     progress(95, "Rendering the whole song")
@@ -377,6 +439,7 @@ def make_song_edit(
         review=review,
         # The outline names brief parts that no block shows; the agent should tell the user.
         unmet_brief_parts=outline.get("unmet_brief_parts", []),
+        **({"voice_review": problems} if problems else {}),
     )
     write_json_atomic(output / "song.result.json", report, ensure_ascii=False)
     return dict(report, edit_plan=joined)

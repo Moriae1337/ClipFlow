@@ -87,6 +87,7 @@ def generate_dialogue_edit(
     music_start=None,
     shot_scope=None,
     known_talking=None,
+    plan_attempts=None,
 ):
     """Build a complete voice-over trial with cumulative budgeting and verified stems.
 
@@ -95,6 +96,7 @@ def generate_dialogue_edit(
     :param music_start: Song second where this trial's music window starts, instead of the song's best window.
     :param shot_scope: Shot ids the trial may cut; only their descriptions must stay unchanged.
     :param known_talking: Returns shots seen elsewhere with a talking face, for the draft.
+    :param plan_attempts: Joint plans to try before the draft; ``None`` keeps three.
     :returns: Planned/rendered trial or an explicit unsuccessful editorial outcome.
     """
 
@@ -376,6 +378,7 @@ def generate_dialogue_edit(
                 scene_workers=scene_workers,
                 **({"shot_scope": list(shot_scope)} if shot_scope is not None else {}),
                 known_talking=known_talking,
+                **({"plan_attempts": plan_attempts} if plan_attempts is not None else {}),
             )
             # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
             unchanged()  # any change from outside the job still fails here
