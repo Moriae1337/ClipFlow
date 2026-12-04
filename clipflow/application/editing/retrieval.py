@@ -3,7 +3,7 @@
 import hashlib
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +28,8 @@ from clipflow.scenes import (
 
 
 POOL_LIMIT = 20  # Images per verification request.
+# Live e1131344: three short shots with generic descriptions filled 6 of 13 needs and crowded out their shots.
+MAX_NEEDS_PER_SHOT = 2
 
 
 class _DispatchBudgetExhausted(RuntimeError):
@@ -57,6 +59,24 @@ def _observations(catalog, snapshot, minimum_shot_duration=0):
     return rows
 
 
+def spread_hits(ranked: list, keep: int, cap: int = MAX_NEEDS_PER_SHOT) -> list:
+    """Keep ``keep`` hits per need in rank order, letting one shot serve at most ``cap`` needs.
+
+    Needs claim shots rank by rank, so a shot goes to the needs that rank it highest. A capped shot
+    only loses rank: it still fills a need that has no other hit left.
+    """
+    uses, kept, waiting = Counter(), [[] for _ in ranked], [[] for _ in ranked]
+    for rank in range(max(map(len, ranked), default=0)):
+        for need, hits in enumerate(ranked):
+            if rank < len(hits) and len(kept[need]) < keep:
+                if uses[hits[rank]["shot_id"]] < cap:
+                    kept[need].append(hits[rank])
+                    uses[hits[rank]["shot_id"]] += 1
+                else:
+                    waiting[need].append(hits[rank])
+    return [k + w[: keep - len(k)] for k, w in zip(kept, waiting)]
+
+
 def prepare_retrieval_batch(
     catalog,
     snapshot,
@@ -75,24 +95,22 @@ def prepare_retrieval_batch(
     :param known: ``(visual_query, shot_id)`` pairs already decided; they take no image slot.
     :param demote: Optional shot_id -> 0..1 share passed to search; see ``hybrid_search``.
     """
-    groups = [
-        dict(
-            query=p.visual_query,
-            hits=hybrid_search(
-                catalog.connection,
-                snapshot["analysis_id"],
-                p.visual_query,
-                encoder,
-                limit=hits_per_need,
-                min_similarity=0.30,
-                min_duration=minimum_shot_duration,
-                shot_ids=shot_ids,
-                demote=demote,
-                motion=getattr(p, "motion", "any"),
-            ),
+    ranked = [
+        hybrid_search(
+            catalog.connection,
+            snapshot["analysis_id"],
+            p.visual_query,
+            encoder,
+            limit=hits_per_need * 2,
+            min_similarity=0.30,
+            min_duration=minimum_shot_duration,
+            shot_ids=shot_ids,
+            demote=demote,
+            motion=getattr(p, "motion", "any"),
         )
         for p in needs.parts
     ]
+    groups = [dict(query=p.visual_query, hits=hits) for p, hits in zip(needs.parts, spread_hits(ranked, hits_per_need))]
     pool: dict[str, dict[str, Any]] = {}
     for rank in range(hits_per_need):
         for group in groups:
@@ -288,6 +306,29 @@ def _record_part_candidates(
         if "uncertain" in states
         else "no_confirmed_candidate",
     )
+
+
+def talking_shot_ids(*reports) -> set:
+    """Return shots any image check in these retrieval reports saw with a talking face."""
+    found = set()
+    for report in reports:
+        parts = json.loads(Path(report).read_text(encoding="utf-8"))["parts"]
+        found |= {c["shot_id"] for p in parts for c in p["candidates"] if c.get("talking_mouth") == "yes"}
+    return found
+
+
+def reject_talking_candidates(report, talking) -> dict:
+    """Return a retrieval report whose confirmed ``talking`` shots are rejected, for an edit with no voice.
+
+    The copy keeps ``retrieval_sha256`` of the original, so later stages prove what they came from.
+    """
+    data = json.loads(Path(report).read_text(encoding="utf-8"))
+    for part in data["parts"]:
+        for c in part["candidates"]:
+            if c["verdict"] == "confirmed" and c["shot_id"] in talking:
+                c.update(verdict="rejected", reason="A face talks on screen, but no voice plays here. " + c["reason"])
+        part["verified_shot_ids"] = [c["shot_id"] for c in part["candidates"] if c["verdict"] == "confirmed"]
+    return dict(data, retrieval_sha256=hashlib.sha256(Path(report).read_bytes()).hexdigest())
 
 
 def retrieve_outline(

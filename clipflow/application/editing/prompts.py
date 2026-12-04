@@ -12,6 +12,13 @@ Each need has a purpose, a short English visual_query of at most 16 simple words
 and supporting_shot_ids from this catalog. Set motion to action when the need should show
 visible movement, calm for a still moment, otherwise any. Needs across the full outline should
 admit distinct shots. Avoid reusing one event merely to fill the requested duration.
+Name in focus who or what the brief is about (characters, objects, places), as a viewer would
+search for them. Show the most of what the brief asks for: each need keeps a focus visible in
+frame and names it in its visual_query. Mark context true only for a shot that sets a place,
+time or aftermath the focus cannot show, and keep such shots few.
+Each scene has an image card with the same scene_id: frames from its start, middle and end.
+Choose shots by their cards: show what the brief asks for, clearly visible and alive.
+Descriptions may be wrong or cover only part of a shot; trust the cards over them.
 Decide from the theme how far apart in source time consecutive shots should be: a dynamic
 edit usually jumps between moments, a continuous scene may stay. Avoid near-identical
 consecutive shots (the same view from adjacent source time) unless the theme needs that hold.

@@ -226,3 +226,11 @@ def test_a_gap_block_stays_with_the_chapter_around_it():
     chapters = [dict(index=0, duration=10.0, block_indexes=[2, 4]), dict(index=1, duration=20.0, block_indexes=[6])]
     widen_chapter_blocks(chapters, footage, set(range(10)))
     assert 3 in chapters[0]["block_indexes"] and 3 not in chapters[1]["block_indexes"]
+
+
+def test_both_outlines_keep_credits_and_previews_out_unless_the_brief_asks():
+    from clipflow.application.editing.map_outline import EPISODE_OUTLINE_PROMPT, MAP_OUTLINE_PROMPT
+
+    for prompt in (MAP_OUTLINE_PROMPT, EPISODE_OUTLINE_PROMPT):
+        assert "closing credits, a next-episode preview or a recap hold no story" in prompt
+        assert "only when the brief asks for them" in prompt

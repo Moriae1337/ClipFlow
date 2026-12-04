@@ -103,7 +103,7 @@ def test_voice_budget_cannot_exceed_clip_duration():
     from clipflow.dialogue.retrieval.requests import prepare_retrieval_request
 
     with pytest.raises(ValueError, match="cannot exceed"):
-        prepare_retrieval_request([], "Find a thought.", target_duration_seconds=5, voice_budget_seconds=6)
+        prepare_retrieval_request([], "Find a thought.", target_duration_seconds=5, voice_budget_seconds=9)
 
 
 def test_changed_brief_or_budget_changes_payload_without_mutating_other_requests(database, transcript):

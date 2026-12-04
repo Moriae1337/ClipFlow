@@ -99,3 +99,48 @@ def test_a_quiet_shot_beats_a_slightly_better_talking_one(monkeypatch):
     monkeypatch.setattr(search, "semantic_search", lambda *a, **k: semantic)
     hits = search.hybrid_search(connection, "analysis", "query", None, demote={"a-talking": 0.9, "b-quiet": 0.0})
     assert [h["shot_id"] for h in hits] == ["b-quiet", "a-talking"]
+
+
+def test_a_moving_shot_below_the_text_top_reaches_an_action_need_only(monkeypatch):
+    from clipflow.catalog import search
+
+    connection = sqlite3.connect(":memory:")
+    connection.execute("CREATE TABLE shots(shot_id TEXT PRIMARY KEY, candidate_json TEXT NOT NULL)")
+    ids = [f"s{i}" for i in range(7)]
+    for i, sid in enumerate(ids):
+        connection.execute("INSERT INTO shots VALUES (?, ?)", (sid, json.dumps(dict(motion_score=0.9 if i == 6 else 0.5 - i / 20))))
+    asked = []
+
+    def ranked(kind):
+        def find(*a, limit, **k):
+            asked.append(limit)
+            hits = [dict(shot_id=s, rank=i, matched_terms=[]) if kind == "lexical"
+                    else dict(shot_id=s, semantic_similarity=0.9 - i / 100) for i, s in enumerate(ids)]
+            return hits[:limit]
+        return find
+
+    monkeypatch.setattr(search, "search_descriptions", ranked("lexical"))
+    monkeypatch.setattr(search, "semantic_search", ranked("semantic"))
+    action = search.hybrid_search(connection, "analysis", "query", None, limit=6, motion="action")
+    calm = search.hybrid_search(connection, "analysis", "query", None, limit=6, motion="calm")
+    assert set(asked) == {6 * search.SEARCH_WIDTH} and len(action) == 6
+    assert "s6" in [h["shot_id"] for h in action] and "s6" not in [h["shot_id"] for h in calm]
+
+
+def test_one_shot_serves_only_the_two_needs_that_rank_it_highest():
+    from clipflow.application.editing.retrieval import spread_hits
+
+    def hits(*ids):
+        return [dict(shot_id=i) for i in ids]
+
+    ranked = [hits("junk", "a1", "a2"), hits("b1", "junk", "b2"), hits("c1", "c2", "junk", "c3"),
+              hits("junk", "d1", "d2")]
+    kept = [[h["shot_id"] for h in g] for g in spread_hits(ranked, keep=2)]
+    assert kept == [["junk", "a1"], ["b1", "b2"], ["c1", "c2"], ["junk", "d1"]]
+
+
+def test_a_capped_shot_still_fills_a_need_with_nothing_else():
+    from clipflow.application.editing.retrieval import spread_hits
+
+    ranked = [[dict(shot_id="only")] for _ in range(4)]
+    assert [[h["shot_id"] for h in g] for g in spread_hits(ranked, keep=2)] == [["only"]] * 4

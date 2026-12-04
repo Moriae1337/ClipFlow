@@ -4,7 +4,7 @@ import json
 import math
 from pathlib import Path
 from threading import Lock
-from typing import Any, Callable, Dict, Optional, Union
+from typing import Any, Callable, Dict, Optional, Set, Union
 
 from clipflow.application.editing.edit import catalog_edit
 from clipflow.application.editing.job import _BudgetExhausted, _digest
@@ -17,9 +17,11 @@ from clipflow.catalog.cache import description_lock
 from clipflow.catalog.encoder import LocalTextEncoder
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+from clipflow.planning.sequence_timing import CUT_MIN_HOLD_SECONDS
 
-# The assembler's minimum on-screen time per shot (prepare_assembly_proposals default).
-MIN_HOLD_SECONDS = 0.8
+# Shots shorter than the shortest on-screen cut can never be used; every longer one is described and searched
+# (was 0.8 s, the old assembler's hold, which hid 0.5-0.8 s fight shots from search).
+MIN_HOLD_SECONDS = CUT_MIN_HOLD_SECONDS
 # Larger batches halve per-request agent overhead; schema and recipe do not depend on batch size.
 DESCRIPTION_BATCH_SIZE = 15
 
@@ -67,6 +69,9 @@ def generate_edit(
     description_workers: int = 1,
     block_selection_path: Optional[Union[Path, str]] = None,
     music_start: Optional[float] = None,
+    voice_story: Optional[Union[Path, str]] = None,
+    known_talking: Optional[Callable[[], Set[str]]] = None,
+    plan_attempts: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
@@ -74,6 +79,9 @@ def generate_edit(
     :param interpretation_path: Existing audio interpretation cache; no audio inference is started.
     :param block_selection_path: Ready block selection; only its shots are described and cut.
     :param music_start: Song second where the edit begins, e.g. a map-outline chapter's start.
+    :param voice_story: A song chapter's ready ``stories.json``; its lines are cut without a new line search.
+    :param known_talking: Returns shots other song chapters saw with a talking face.
+    :param plan_attempts: Plans to try before a draft; an edit without voice repairs at most once.
     :returns: Catalog result with preparation included in dispatch counts.
     """
     if (
@@ -101,10 +109,8 @@ def generate_edit(
         raise ValueError("Voice budget must be positive and not exceed clip duration")
     if type(description_workers) is not int or not 1 <= description_workers <= 8:
         raise ValueError("Description workers must be an integer from 1 to 8")
-    if block_selection_path is not None and dialogue:
-        raise ValueError("Block selection does not support dialogue edits yet")
-    if music_start is not None and dialogue:
-        raise ValueError("A fixed music window does not support dialogue edits yet")
+    if voice_story is not None and not dialogue:
+        raise ValueError("A voice story requires explicit dialogue=True")
     check = check_cancelled or (lambda: None)
     if dialogue_retrieval:
         from clipflow.dialogue.retrieval.lexical import compile_keyword_query
@@ -187,6 +193,8 @@ def generate_edit(
     if block_selection_path is not None:
         # A resumed job must keep the same chosen blocks; unscoped identities stay unchanged.
         identity["block_selection_sha256"] = _digest(block_selection_path)
+    if voice_story is not None:
+        identity["voice_story_sha256"] = _digest(voice_story)
     job.mkdir(parents=True, exist_ok=True)
     preparation_path = job / "preparation.json"
     if preparation_path.is_symlink():
@@ -316,6 +324,10 @@ def generate_edit(
         report(35, "Planning verified catalog scenes and music timing")
         operation: Callable = catalog_edit
         extra: Dict[str, Any] = dict(chapter_count=chapters)
+        if known_talking is not None:
+            extra["known_talking"] = known_talking
+        if plan_attempts is not None:
+            extra["max_outline_repairs"] = min(plan_attempts - 1, 1)
         if scope is not None:
             extra["shot_scope"] = scope
         if music_start is not None:
@@ -325,6 +337,14 @@ def generate_edit(
 
             operation = generate_dialogue_edit
             extra = dict(transcript_path=transcript_path, check_cancelled=check, chapter_count=chapters)
+            if known_talking is not None:
+                extra["known_talking"] = known_talking
+            if plan_attempts is not None:
+                extra["plan_attempts"] = plan_attempts
+            # A song chapter keeps its window, its blocks and the song's chosen lines.
+            for key, value in (("shot_scope", scope), ("music_start", music_start), ("voice_story", voice_story)):
+                if value is not None:
+                    extra[key] = value
             if dialogue_retrieval:
                 extra.update(
                     dialogue_retrieval=True,
@@ -356,6 +376,9 @@ def generate_edit(
                 max_model_dispatches=max(0, max_model_dispatches - spent),
                 interpretation_path=interpretation, render=render, encoder=encoder,
                 scene_workers=scene_workers, chapter_count=chapters,
+                **{k: v for k, v in (("shot_scope", scope), ("music_start", music_start),
+                                     ("known_talking", known_talking)) if v is not None},
+                **({"max_outline_repairs": min(plan_attempts - 1, 1)} if plan_attempts is not None else {}),
             )
             if music_only["status"] in ("planned", "rendered"):
                 music_only["status"] = "draft_needs_review"  # The user asked for dialogue and got none.

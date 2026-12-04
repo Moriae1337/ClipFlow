@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import math
 from pathlib import Path
 from typing import Any, Optional, Sequence, cast
@@ -32,9 +33,34 @@ from clipflow.planning.near_copies import near_copy, swap_near_copies
 from clipflow.scenes import SceneDescription, inspect_visual_sources, prepare_description_batch
 from clipflow.scenes.adapters.thumbnails import shot_thumbnails
 
+logger = logging.getLogger(__name__)
+
 
 class _SelectionBudgetExhausted(RuntimeError):
     pass
+
+
+# Small strips: 85-100 of them fit one outline request (offline 2026-12-04: ~110k tokens).
+OUTLINE_CARD_SIZE = (768, 144)
+
+
+def outline_scene_cards(snapshot: dict[str, Any], shot_ids: Sequence[str], video: Path) -> list[SceneCard]:
+    """Return one start/middle/end card per outline scene; ``candidate_index`` is the scene's position.
+
+    Offline 2026-12-04: text-only outlines took a hero-less shot in 3 of 4 runs, outlines with cards in 0 of 4.
+    An unreadable video gives no cards, so the outline still runs on descriptions alone.
+    """
+    from clipflow.scenes import create_scene_cards
+
+    by_id = {s["shot_id"]: CandidateSegment.model_validate(s["candidate"]) for s in snapshot["shots"]}
+    width, height = OUTLINE_CARD_SIZE
+    try:
+        return create_scene_cards(
+            [by_id[sid].model_copy(update={"file_path": str(video)}) for sid in shot_ids], width=width, height=height
+        )
+    except ValueError as error:
+        logger.warning("Outline runs without scene cards: %s", error)
+        return []
 
 
 def scope_shot_ids(snapshot: dict, shot_scope: Sequence[str]) -> set:
@@ -160,8 +186,11 @@ def outline_source(
         )
         # Short IDs: models copy "s12" reliably, while 64-character hashes get mistyped.
         aliases = {f"s{i + 1}": s["shot_id"] for i, s in enumerate(scenes)}
-        sent = dict(data, scenes=[dict(s, shot_id=alias) for alias, s in zip(aliases, scenes)])
-        request = ModelRequest(OUTLINE_PROMPT, sent, [], SequenceOutline)
+        sent = dict(data, scenes=[
+            dict(s, shot_id=alias, scene_id=i) for i, (alias, s) in enumerate(zip(aliases, scenes))
+        ])
+        cards = [] if prepare_only else outline_scene_cards(snapshot, [s["shot_id"] for s in scenes], source)
+        request = ModelRequest(OUTLINE_PROMPT, sent, cards, SequenceOutline)
         metadata = dict(model_dispatches=0)
         if prepare_only:
             report = dict(
@@ -186,7 +215,9 @@ def outline_source(
                 )
                 raw = _catalog_shot_ids(raw, aliases)
                 try:
-                    validate_sequence_outline(raw, {s["shot_id"] for s in scenes}, duration, chapter_count)
+                    validate_sequence_outline(
+                        raw, {s["shot_id"] for s in scenes}, duration, chapter_count, require_focus=True
+                    )
                 except ValueError as error:
                     # Live c589a7ed ch3: one mistyped ID of 24 stopped the song; ask once more.
                     hint = (f"{error}. Every supporting_shot_ids value must be one of the supplied "
@@ -194,7 +225,7 @@ def outline_source(
                     raw = _catalog_shot_ids(provider.generate(request, repair_hint=hint), aliases)
                     metadata = dict(metadata, model_dispatches=metadata["model_dispatches"] + 1)
             outline, parts = validate_sequence_outline(
-                raw, {s["shot_id"] for s in scenes}, duration, chapter_count
+                raw, {s["shot_id"] for s in scenes}, duration, chapter_count, require_focus=True
             )
             report = dict(
                 format=1,

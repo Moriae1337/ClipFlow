@@ -4,10 +4,10 @@ import time
 
 import pytest
 
-from clipflow.application.editing.join import join_edit_plans
+from clipflow.application.editing.join import join_edit_plans, voice_join_problems
 from clipflow.application.mcp.jobs import EditJobs
 from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.plan import EditPlan, TimelineClip
+from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 
 
 def plan(start, end, music="song.mp3", cuts=None):
@@ -86,3 +86,19 @@ def test_invalid_join_inputs_fail_before_a_job_starts(tmp_path, plans):
         assert not list(tmp_path.glob("**/preview.edit_plan.json"))
     finally:
         jobs.close()
+
+
+def voiced(start, end, *lines):
+    return plan(start, end).model_copy(update=dict(dialogue_overlays=[
+        DialogueOverlay(asset_path="voice.wav", source_start=0, source_end=length, timeline_start=at)
+        for at, length in lines]))
+
+
+def test_clean_voice_lines_pass_the_join_check():
+    assert voice_join_problems([voiced(0, 10, (2, 3)), voiced(10, 20, (10, 4))]) == []
+
+
+def test_a_line_past_its_chapter_and_lines_that_overlap_are_named():
+    problems = voice_join_problems([voiced(0, 10, (8, 3)), voiced(10, 20, (10.5, 2))])
+    assert problems == ["Chapter 0: a line ends at 11.00 s, past the chapter end 10 s",
+                        "Lines at 8.00 s and 10.50 s overlap"]

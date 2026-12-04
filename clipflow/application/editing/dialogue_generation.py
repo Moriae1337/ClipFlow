@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from clipflow.application.dialogue_music_reviews import build_dialogue_music_review, load_music_review
 from clipflow.application.dialogue_reviews import build_dialogue_review
-from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
+from clipflow.application.dialogue_story_reviews import build_dialogue_story_review, load_story_review
 from clipflow.application.editing.dialogue_timing import _catalog_stamp, build_dialogue_timing_review
 from clipflow.application.editing.false_descriptions import retire_false_descriptions
 from clipflow.application.editing.job import CatalogJob, _BudgetExhausted, _digest
@@ -83,10 +83,20 @@ def generate_dialogue_edit(
     voice_budget_seconds=None,
     dialogue_keywords=None,
     scene_workers: int = 1,
+    voice_story=None,
+    music_start=None,
+    shot_scope=None,
+    known_talking=None,
+    plan_attempts=None,
 ):
     """Build a complete voice-over trial with cumulative budgeting and verified stems.
 
     :param check_cancelled: Raises before new inference and after native operations.
+    :param voice_story: A ready ``stories.json`` (one song chapter's lines); line search and story choice are skipped.
+    :param music_start: Song second where this trial's music window starts, instead of the song's best window.
+    :param shot_scope: Shot ids the trial may cut; only their descriptions must stay unchanged.
+    :param known_talking: Returns shots seen elsewhere with a talking face, for the draft.
+    :param plan_attempts: Joint plans to try before the draft; ``None`` keeps three.
     :returns: Planned/rendered trial or an explicit unsuccessful editorial outcome.
     """
 
@@ -118,6 +128,14 @@ def generate_dialogue_edit(
             raise ValueError("Voice budget must be positive and not exceed clip duration")
         identity.update(version=4, retrieval=True, voice_budget_seconds=budget, keywords=dialogue_keywords)
     identity["story_context_recipe"] = 1
+    # Song chapters only; other trials keep their identities and caches.
+    if voice_story is not None:
+        identity["voice_story_sha256"] = _digest(voice_story)
+    if music_start is not None:
+        identity["music_start"] = music_start
+    if shot_scope is not None:
+        identity["shot_scope"] = sorted(shot_scope)
+    scope = set(shot_scope) if shot_scope is not None else None
     state_path = directory / "state.json"
     if chapter_count != 1:
         identity["chapter_count"] = chapter_count
@@ -149,7 +167,7 @@ def generate_dialogue_edit(
                 raise ValueError("Dialogue source, transcript or music changed")
             proof = state.get("story_catalog")
             if proof is not None:
-                snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
+                snapshot, stamp = _catalog_stamp(catalog_path, identity["source"], scope)
                 current = dict(
                     analysis_id=snapshot["analysis_id"],
                     descriptions_sha256=stamp,
@@ -205,9 +223,13 @@ def generate_dialogue_edit(
             write_json_atomic(path, document, overwrite=False)
 
         def measure(path):
-            window = measure_dialogue_music_window(
-                audio, duration, include_music_context=bool(dialogue_retrieval)
-            )
+            if music_start is not None:
+                # A song chapter keeps its own music window instead of the song's best one.
+                window = dict(start=music_start, end=music_start + duration)
+            else:
+                window = measure_dialogue_music_window(
+                    audio, duration, include_music_context=bool(dialogue_retrieval)
+                )
             write_json_atomic(path, window, overwrite=False)
 
         def failed(result, stage):
@@ -251,28 +273,34 @@ def generate_dialogue_edit(
                     else "default_edit_length",
                     music_context=window["music_context"],
                 )
-            moments = build_dialogue_review(
-                video,
-                analysis,
-                directory / "moments",
-                provider=guarded,
-                cache_root=directory / "cache",
-                max_model_requests=100,
-                max_duration=min(20, duration),
-                check_cancelled=unchanged,
-                **({"retrieval": retrieval} if retrieval is not None else {}),
-                **(
-                    {"speaker_attribution": transcript["speaker_attribution"]}
-                    if transcript.get("speaker_attribution") is not None
-                    else {}
-                ),
-            )
+            if voice_story is not None:
+                # The song already chose its story; this chapter tells only its own lines.
+                _, origin = load_story_review(Path(voice_story))
+                moments = dict(status="review_ready", moment_count=1, report=str(origin))
+            else:
+                moments = build_dialogue_review(
+                    video,
+                    analysis,
+                    directory / "moments",
+                    provider=guarded,
+                    cache_root=directory / "cache",
+                    max_model_requests=100,
+                    max_duration=min(20, duration),
+                    check_cancelled=unchanged,
+                    **({"retrieval": retrieval} if retrieval is not None else {}),
+                    **(
+                        {"speaker_attribution": transcript["speaker_attribution"]}
+                        if transcript.get("speaker_attribution") is not None
+                        else {}
+                    ),
+                )
             unchanged()
             if moments["status"] != "review_ready":
                 return failed(moments, "moments")
             if moments["moment_count"] == 0:
                 return run.result("no_usable_voice", stage="moments", evidence=moments["report"])
-            if "story_catalog" not in state:
+            # A song chapter's lines lie in its blocks, which generate_edit described before this trial.
+            if "story_catalog" not in state and voice_story is None:
                 missing = scene_shots_without_description(catalog_path, identity["source"], moments["report"])
                 if missing:
                     from clipflow.application.sources.descriptions import describe_source
@@ -282,7 +310,7 @@ def generate_dialogue_edit(
                         video, catalog_path, guarded, selected_shot_ids=missing, reuse_ready=True, batch_size=15
                     )
                     unchanged()
-            snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
+            snapshot, stamp = _catalog_stamp(catalog_path, identity["source"], scope)
             state.setdefault(
                 "story_catalog",
                 dict(
@@ -292,14 +320,17 @@ def generate_dialogue_edit(
             )
             run.save()
             # Lines are chosen from the transcript alone; shots matter only for the picture, later.
-            stories = build_dialogue_story_review(
-                moments["report"],
-                theme,
-                directory / "stories",
-                provider=guarded,
-                cache_root=directory / "cache",
-                max_model_requests=100,
-            )
+            if voice_story is not None:
+                stories = dict(status="review_ready", report=str(Path(voice_story).resolve()))
+            else:
+                stories = build_dialogue_story_review(
+                    moments["report"],
+                    theme,
+                    directory / "stories",
+                    provider=guarded,
+                    cache_root=directory / "cache",
+                    max_model_requests=100,
+                )
             unchanged()
             if stories["status"] != "review_ready":
                 return failed(stories, "stories")
@@ -345,12 +376,15 @@ def generate_dialogue_edit(
                 chapter_count=chapter_count,
                 check_cancelled=unchanged,
                 scene_workers=scene_workers,
+                **({"shot_scope": list(shot_scope)} if shot_scope is not None else {}),
+                known_talking=known_talking,
+                **({"plan_attempts": plan_attempts} if plan_attempts is not None else {}),
             )
             # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
             unchanged()  # any change from outside the job still fails here
             retire_false_descriptions(directory / "joint", catalog_path, encoder)
             # Live 6dc96c0a: the job's own retirement changed the stamp and stopped the next step.
-            snapshot, stamp = _catalog_stamp(catalog_path, identity["source"])
+            snapshot, stamp = _catalog_stamp(catalog_path, identity["source"], scope)
             state["story_catalog"] = dict(analysis_id=snapshot["analysis_id"], descriptions_sha256=stamp)
             run.save()
             if joint["status"] != "review_ready":

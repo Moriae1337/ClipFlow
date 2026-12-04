@@ -385,6 +385,21 @@ def pick_shots(
     return dict(assembly=str(output), status=result["status"])
 
 
+def voice_story(inputs: Dict[str, Any], output: PathLike, provider: Any) -> dict:
+    """Choose one story of the source's own lines for a whole song."""
+    from clipflow.application.editing.song_voice import song_voice_story
+
+    episodes = inputs.get("episode_map")
+    result = song_voice_story(
+        inputs["video"], inputs["audio"], inputs.get("catalog", DEFAULT_CATALOG), inputs["brief"],
+        json.loads(Path(inputs["block_map"]).read_text(encoding="utf-8")), provider=provider,
+        directory=Path(output).parent / "voice",
+        episode_map=json.loads(Path(episodes).read_text(encoding="utf-8")) if episodes else None,
+        voice_budget_seconds=inputs.get("voice_budget_seconds"),
+    )
+    return dict(voice_story=result["path"], status=result["status"])
+
+
 @dataclass(frozen=True)
 class Step:
     """One pipeline step that runs alone: what it takes and what file it writes.
@@ -588,6 +603,18 @@ STEPS: Dict[str, Step] = {
         optional=frozenset({"catalog", "audio", "music_start", "duration", "music"}),
         files=frozenset({"candidates", "catalog", "audio", "music"}),
         numbers=frozenset({"music_start", "duration"}),
+        model=True,
+    ),
+    "voice_story": Step(
+        run=voice_story,
+        suffix=".json",
+        about="Choose one story of the source's own lines for a whole song; writes voice/song.voice.json.",
+        inputs={"video": "indexed source video", "audio": "song file", "brief": "what the edit is about",
+                "block_map": "block_map.json of the video", "episode_map": "episode_map.json",
+                "voice_budget_seconds": "total line seconds", "catalog": CATALOG_HELP},
+        optional=frozenset({"episode_map", "voice_budget_seconds", "catalog"}),
+        files=frozenset({"video", "audio", "block_map", "episode_map", "catalog"}),
+        numbers=frozenset({"voice_budget_seconds"}),
         model=True,
     ),
 }

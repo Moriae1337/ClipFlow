@@ -1,7 +1,8 @@
-"""Make one whole-song edit: block map, chapter outline, every chapter, join and render."""
+"""Make one whole-song edit: block map, episodes for long sources, chapter outline, every chapter, join and render."""
 
 import json
 import logging
+import subprocess
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +14,16 @@ from clipflow.infrastructure.json_io import write_json_atomic
 KEPT_STATUSES = ("planned", "draft_needs_review")
 # A correction replaces a chapter only when its result ranks at least as high as the current one.
 STATUS_RANK = {"draft_needs_review": 1, "planned": 2}
-SONG_CHAPTER_WORKERS = 2
+# Speed against care for one song: chapters edited at once and plans tried per chapter.
+# An explicit knob wins over its preset.
+QUALITY_PRESETS = {
+    "draft": dict(chapter_workers=3, plan_attempts=1),
+    "balanced": dict(chapter_workers=3, plan_attempts=2),
+    "best": dict(chapter_workers=3, plan_attempts=3),
+}
+DEFAULT_QUALITY = "balanced"
+# Block summaries past this go through episodes first; Night city's 75 blocks hold ~27k characters.
+EPISODE_MAP_CHARS = 20_000
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +53,80 @@ def find_block_map(candidates: Iterable[Path], source_id: str, analysis_id: str)
     return best
 
 
+def song_talking_shots(output: Path) -> set:
+    """Return shots any chapter of this song saw with a talking face, so every chapter avoids them.
+
+    Chapters run side by side, so a report being replaced right now is skipped until the next call.
+    """
+    from clipflow.application.editing.retrieval import talking_shot_ids
+
+    found: set = set()
+    for report in Path(output).glob("*.catalog-job/**/verified*.json"):
+        try:
+            found |= talking_shot_ids(report)
+        except (OSError, ValueError, KeyError):
+            continue
+    return found
+
+
+def song_settings(
+    quality: str = DEFAULT_QUALITY, chapter_workers: Optional[int] = None, plan_attempts: Optional[int] = None
+) -> Dict[str, int]:
+    """Resolve a quality preset and explicit knobs into ``chapter_workers`` and ``plan_attempts``.
+
+    :raises ValueError: An unknown quality, 1-4 chapter workers or 1-3 plan attempts exceeded.
+    """
+    if quality not in QUALITY_PRESETS:
+        raise ValueError("quality must be one of: " + ", ".join(QUALITY_PRESETS))
+    if chapter_workers is not None and (type(chapter_workers) is not int or not 1 <= chapter_workers <= 4):
+        raise ValueError("chapter_workers must be an integer from 1 to 4")
+    if plan_attempts is not None and (type(plan_attempts) is not int or not 1 <= plan_attempts <= 3):
+        raise ValueError("plan_attempts must be an integer from 1 to 3")
+    preset = QUALITY_PRESETS[quality]
+    return dict(chapter_workers=chapter_workers or preset["chapter_workers"],
+                plan_attempts=plan_attempts or preset["plan_attempts"])
+
+
+def song_window(audio: Path, output: Path, duration: float, music_start: Optional[float] = None) -> Path:
+    """Cut the song to one ``duration`` window, the liveliest one unless ``music_start`` is given.
+
+    :returns: A WAV that starts at 0 s; the voice, chapters and render all use it as the song.
+    :raises ValueError: The window does not fit inside the song.
+    """
+    from clipflow.application.editing.timing import analyze_music_with_activity
+
+    music = analyze_music_with_activity(str(audio), target_window=duration).music
+    start = music.best_start if music_start is None else music_start
+    if start < 0 or start + duration > music.duration + 1e-6:
+        raise ValueError(f"Song window {start:g}-{start + duration:g} s must lie within the {music.duration:.2f} s song")
+    target = Path(output) / "song.wav"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", repr(float(start)), "-t", repr(float(duration)),
+                    "-i", str(audio), str(target)], check=True)
+    return target
+
+
+def needs_episodes(block_map: Path) -> bool:
+    """Tell whether the chapter plan should read episodes instead of every block summary."""
+    blocks = json.loads(Path(block_map).read_text(encoding="utf-8")).get("blocks", [])
+    return sum(len(b.get("summary", "")) for b in blocks) > EPISODE_MAP_CHARS
+
+
+def find_episode_map(candidates: Iterable[Path], block_map: Path) -> Optional[Path]:
+    """Return the newest episode map built from exactly this block map, if any."""
+    from clipflow.application.editing.job import _digest
+
+    digest, best = _digest(block_map), None
+    for path in candidates:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("block_map_sha256") == digest and data.get("episodes") and (
+                best is None or Path(path).stat().st_mtime > best.stat().st_mtime):
+            best = Path(path)
+    return best
+
+
 def make_song_edit(
     video: Path,
     audio: Path,
@@ -52,10 +136,17 @@ def make_song_edit(
     brief: str,
     provider: Any,
     block_maps: Iterable[Path] = (),
+    episode_maps: Iterable[Path] = (),
+    dialogue: bool = False,
+    voice_budget_seconds: Optional[float] = None,
     max_model_dispatches: int = 300,
     scene_workers: int = 4,
     description_workers: int = 4,
-    chapter_workers: int = SONG_CHAPTER_WORKERS,
+    quality: str = DEFAULT_QUALITY,
+    chapter_workers: Optional[int] = None,
+    plan_attempts: Optional[int] = None,
+    duration: Optional[float] = None,
+    music_start: Optional[float] = None,
     progress: Callable[[float, str], None] = lambda percent, message: None,
     chapter_ready: Callable[[dict], None] = lambda chapter: None,
     next_revision: Callable[[set, bool], Optional[dict]] = lambda blocked, close: None,
@@ -64,8 +155,15 @@ def make_song_edit(
     """Plan and render the whole song as consecutive chapters with one connected provider.
 
     :param block_maps: Existing ``block_map.json`` files that may be reused for this source.
+    :param episode_maps: Existing ``episode_map.json`` files; one built from the chosen block map is reused.
+    :param dialogue: Choose one story of source voice lines for the whole song (``voice/song.voice.json``).
+    :param voice_budget_seconds: Most line seconds; ``None`` makes the whole song the ceiling.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
+    :param quality: ``draft``, ``balanced`` or ``best``: a preset of the two knobs below.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
+    :param plan_attempts: Plans each chapter may try before its draft; ``None`` takes the preset's.
+    :param duration: Seconds of the song to edit; ``None`` edits the whole song.
+    :param music_start: Song second where that window starts; ``None`` takes the liveliest window.
     :param chapter_ready: Called from a chapter thread with each planned chapter's preview, as it finishes;
         a failed first pass is reported too, without a preview.
     :param next_revision: ``(blocked, close)`` returns the first queued correction
@@ -77,9 +175,12 @@ def make_song_edit(
     :raises ValueError: An unindexable source, an outline without chapters, or a chapter that stopped;
         finished chapters stay in ``output_dir`` for inspection.
     """
+    settings = song_settings(quality, chapter_workers, plan_attempts)
+    chapter_workers = settings["chapter_workers"]
     from clipflow.application.editing.block_map import map_source_blocks
+    from clipflow.application.editing.episode_map import map_episodes
     from clipflow.application.editing.fallback import fallback_chapter_plan
-    from clipflow.application.editing.join import join_edit_plans
+    from clipflow.application.editing.join import join_edit_plans, voice_join_problems
     from clipflow.application.editing.map_outline import outline_map
     from clipflow.application.editing.timing import analyze_music_with_activity, check_music_windows
     from clipflow.application.generate import generate_edit
@@ -92,6 +193,9 @@ def make_song_edit(
     from clipflow.tracing import submit_with_trace
 
     output = Path(output_dir)
+    if duration is not None:
+        progress(1, "Cutting the song window")
+        audio = song_window(audio, output, duration, music_start)
     progress(2, "Indexing source")
     source_id = fingerprint_source(video)
     snapshot = None
@@ -109,8 +213,30 @@ def make_song_edit(
         map_source_blocks(
             video, catalog_path, provider=provider, output_path=block_map, workers=description_workers
         )
+    episodes = None
+    if needs_episodes(block_map):
+        episodes = find_episode_map(episode_maps, block_map)
+        if episodes is None:
+            progress(8, "Grouping blocks into episodes")
+            episodes = Path(map_episodes(block_map, catalog_path, provider=provider, output_dir=output)["output"])
+    voice = None
+    if dialogue:
+        from clipflow.application.editing.song_voice import song_voice_story
+
+        progress(9, "Choosing the voice story")
+        voice = song_voice_story(
+            video, audio, catalog_path, brief, json.loads(Path(block_map).read_text(encoding="utf-8")),
+            provider=provider, directory=output / "voice",
+            episode_map=json.loads(Path(episodes).read_text(encoding="utf-8")) if episodes else None,
+            voice_budget_seconds=voice_budget_seconds,
+        )
+        if voice["status"] != "ready":
+            # No usable lines never stops the song; it is cut to the music alone.
+            logger.warning("No voice story for the song: %s stage", voice.get("stage"))
     progress(10, "Planning chapters over the song")
-    planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output)
+    planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output,
+                          episode_map_path=episodes,
+                          voice_lines=voice["lines"] if voice and voice["status"] == "ready" else None)
     outline = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
     if not outline["chapters"]:
         raise ValueError(f"Chapter outline is {outline['status']}: no chapters to edit")
@@ -127,11 +253,11 @@ def make_song_edit(
         name = f"chapter-{i}" if not version else f"chapter-{i}.r{version}"
         step = f"correction {version}" if version else chapter["title"]
         progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {step}")
-        try:
-            result = generate_edit(
+        def cut(target, **voiced):
+            return generate_edit(
                 video,
                 audio,
-                output / f"{name}.mp4",
+                target,
                 provider=provider,
                 catalog_path=catalog_path,
                 # Every earlier note stays, so a second correction does not undo the first.
@@ -142,7 +268,29 @@ def make_song_edit(
                 max_model_dispatches=max_model_dispatches,
                 scene_workers=scene_workers,
                 description_workers=description_workers,
+                known_talking=lambda: song_talking_shots(output),
+                plan_attempts=settings["plan_attempts"],
+                **voiced,
             )
+
+        lines = chapter.get("voice_lines") if voice and voice["status"] == "ready" else None
+        try:
+            result = None
+            if lines:
+                from clipflow.application.editing.song_voice import chapter_story
+
+                try:
+                    story = chapter_story(voice["stories"], [l["cue_id"] for l in lines], output / "voice" / name)
+                    result = cut(output / f"{name}.mp4", dialogue=True, voice_story=story,
+                                 transcript_path=voice.get("transcript"))
+                except ValueError as error:
+                    logger.warning("Chapter %d/%d voice failed: %s", i + 1, count, error)
+                if result is not None and result["status"] not in KEPT_STATUSES:
+                    logger.warning("Chapter %d/%d voice ended %s", i + 1, count, result["status"])
+                    result = None
+            if result is None:
+                # A voiced chapter that cannot be cut with its lines still plays its music and footage.
+                result = cut(output / (f"{name}.music.mp4" if lines else f"{name}.mp4"))
         except ValueError as error:
             # Cancellation and replay misses are RuntimeErrors and still stop the song.
             return dict(status="failed", error=f"{type(error).__name__}: {error}"), None
@@ -271,6 +419,10 @@ def make_song_edit(
         review += [dict(entry, chapter_index=i) for entry in result.get("review", [])]
     progress(92, "Joining chapters")
     joined = join_edit_plans(plans) if len(plans) > 1 else plans[0]
+    # Never stops the song: the agent learns which lines to listen to.
+    problems = voice_join_problems(plans)
+    if problems:
+        logger.warning("Voice at chapter joins: %s", "; ".join(problems))
     plan_path = output / "song.edit_plan.json"
     write_json_atomic(plan_path, joined.model_dump(mode="json"), ensure_ascii=False)
     progress(95, "Rendering the whole song")
@@ -281,10 +433,13 @@ def make_song_edit(
         preview=str(preview),
         map_outline=planned["output"],
         block_map=str(block_map),
+        episode_map=str(episodes) if episodes else None,
+        voice_story=voice["path"] if voice else None,
         chapters=chapters,
         review=review,
         # The outline names brief parts that no block shows; the agent should tell the user.
         unmet_brief_parts=outline.get("unmet_brief_parts", []),
+        **({"voice_review": problems} if problems else {}),
     )
     write_json_atomic(output / "song.result.json", report, ensure_ascii=False)
     return dict(report, edit_plan=joined)

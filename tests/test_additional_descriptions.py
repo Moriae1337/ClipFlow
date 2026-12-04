@@ -201,11 +201,20 @@ def test_uniform_sample_prefers_usable_shot_lengths_and_falls_back(tmp_path, mon
         module.describe_source(source, database, Provider(), limit=4, min_shot_seconds=-1)
 
 
-def test_description_sample_scales_with_target_and_hold_matches_assembler():
-    import inspect
-
+def test_description_sample_scales_with_target_and_hold_matches_the_shortest_cut():
     from clipflow.application.generate import MIN_HOLD_SECONDS, description_sample_size
-    from clipflow.planning import prepare_assembly_proposals
+    from clipflow.planning.sequence_timing import CUT_MIN_HOLD_SECONDS
 
     assert [description_sample_size(d) for d in (5, 30, 45, 127.64, 300)] == [30, 90, 135, 383, 400]
-    assert inspect.signature(prepare_assembly_proposals).parameters["min_hold"].default == MIN_HOLD_SECONDS
+    # Live dc2b4b95: a 0.8 s floor hid 0.5-0.8 s fight shots that timing could already cut.
+    assert MIN_HOLD_SECONDS == CUT_MIN_HOLD_SECONDS
+
+
+def test_a_short_fight_shot_longer_than_the_shortest_cut_joins_the_chapter_scope():
+    from clipflow.application.editing.block_selection import block_shot_ids
+    from clipflow.application.generate import MIN_HOLD_SECONDS
+
+    ids = dict(source_id="s", analysis_id="a")
+    snapshot = dict(ids, shots=[dict(shot_id=sid, candidate=dict(source_start=a, source_end=b))
+                                for sid, a, b in (("long", 0, 2), ("fight", 2, 2.6), ("flash", 2.6, 2.9))])
+    assert block_shot_ids(snapshot, dict(ids, block_seconds=30), [0], MIN_HOLD_SECONDS + 1 / 30) == ["long", "fight"]

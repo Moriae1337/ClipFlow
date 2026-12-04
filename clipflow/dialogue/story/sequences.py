@@ -11,6 +11,9 @@ from clipflow.dialogue.models import DialogueClarityAudit, DialogueSequenceSelec
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
 from clipflow.dialogue.story.validation import validate_dialogue_clarity
 
+# Characters of compact overview blocks; a 24-min episode's 48 blocks are ~23k, so size, not count, bounds them.
+OVERVIEW_BLOCKS_CHARS = 32_000
+
 SEQUENCE_PROMPT = """Propose up to three distinct, intelligible original voice sequences for the brief.
 Select supplied cue_ids in playback order; never rewrite speech or invent linking words.
 Each proposal states what a listener should understand and explains each selected cue's meaning
@@ -142,8 +145,8 @@ def prepare_sequence_request(
         if not overview_context.get("analysis_id") or not overview_context.get("overview_digest"):
             raise ValueError("Overview context requires analysis_id and overview_digest")
         blocks = overview_context.get("blocks")
-        if not isinstance(blocks, list) or not 1 <= len(blocks) <= 32:
-            raise ValueError("Overview context requires 1-32 source blocks")
+        if not isinstance(blocks, list) or not blocks:
+            raise ValueError("Overview context requires source blocks")
         compact_blocks = []
         for block in blocks:
             if not isinstance(block, dict) or "shot_ids" in block or "claims" in block:
@@ -166,6 +169,10 @@ def prepare_sequence_request(
                     )
                     if key in block
                 }
+            )
+        if len(json.dumps(compact_blocks, ensure_ascii=False)) > OVERVIEW_BLOCKS_CHARS:
+            raise ValueError(
+                f"Overview blocks exceed {OVERVIEW_BLOCKS_CHARS} characters; send episodes and the blocks that matter"
             )
         payload["overview_context"] = deepcopy(
             {

@@ -109,6 +109,13 @@ def create_server(jobs):
         scene_workers: int = 4,
         description_workers: int = 4,
         vision_provider: Optional[str] = None,
+        dialogue: bool = False,
+        voice_budget_seconds: Optional[float] = None,
+        quality: str = "balanced",
+        chapter_workers: Optional[int] = None,
+        plan_attempts: Optional[int] = None,
+        duration: Optional[float] = None,
+        music_start: Optional[float] = None,
     ) -> dict:
         """Make one edit for the whole song: source map, chapters, join and render in one job.
 
@@ -118,6 +125,12 @@ def create_server(jobs):
         lets a repeated run reuse earlier answers. vision_provider ("gemini", "openai" or
         "anthropic") answers shot descriptions, search checks and block summaries through that API,
         in parallel; the remaining requests still come to you.
+        dialogue=True first chooses one story of the characters' own lines for the whole song
+        (outputs voice_story); voice_budget_seconds caps their total length, the whole song by default.
+        quality trades care for speed: "draft" (1 plan per chapter), "balanced" (2) or "best" (3);
+        chapter_workers (chapters at once, 1-4) and plan_attempts (1-3) override the preset.
+        duration edits only that many seconds of the song (10 or more), the liveliest part
+        unless music_start sets where it begins.
         """
         return jobs.start_song_edit(
             video,
@@ -129,6 +142,13 @@ def create_server(jobs):
             scene_workers=scene_workers,
             description_workers=description_workers,
             vision_provider=vision_provider,
+            dialogue=dialogue,
+            voice_budget_seconds=voice_budget_seconds,
+            quality=quality,
+            chapter_workers=chapter_workers,
+            plan_attempts=plan_attempts,
+            duration=duration,
+            music_start=music_start,
         )
 
     @server.tool(annotations=write, structured_output=False)

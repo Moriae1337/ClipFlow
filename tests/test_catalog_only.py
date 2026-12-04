@@ -183,15 +183,16 @@ def test_block_selection_scopes_descriptions_and_edit(setup, monkeypatch, tmp_pa
         generate.generate_edit(**options, max_model_dispatches=3, block_selection_path=changed)
 
 
-def test_block_selection_rejects_dialogue_before_any_work(setup, tmp_path):
+def test_a_voice_story_without_dialogue_is_rejected_before_any_work(setup, tmp_path):
     from clipflow.application import generate
     _, original, _ = setup
     options = {k: v for k, v in original.items() if k != 'chapter_count'}
     provider = Provider()
     options['provider'] = provider
     _, _, selection = _block_selection(tmp_path, options['catalog_path'], options['video_path'])
-    with pytest.raises(ValueError, match='dialogue'):
-        generate.generate_edit(**options, max_model_dispatches=3, dialogue=True, block_selection_path=selection)
+    with pytest.raises(ValueError, match='voice story requires explicit dialogue'):
+        generate.generate_edit(**options, max_model_dispatches=3, block_selection_path=selection,
+                               voice_story=selection)
     assert not provider.requests
     assert not options['output_path'].with_suffix('.catalog-job').exists()
 

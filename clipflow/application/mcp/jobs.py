@@ -8,7 +8,7 @@ from threading import Condition, Thread
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import uuid4
 
-from clipflow.application.editing.song import SONG_CHAPTER_WORKERS
+from clipflow.application.editing.song import DEFAULT_QUALITY, song_settings
 from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.infrastructure.json_io import write_json_atomic
@@ -66,6 +66,8 @@ class EditJob:
     dialogue_enabled: bool = False
     dialogue_retrieval: bool = False
     voice_budget_seconds: Optional[float] = None
+    # A song's quality preset and explicit knobs, passed to make_song_edit as given.
+    song_settings: Optional[dict] = None
     dialogue_keywords: Optional[str] = None
     scene_workers: int = 4
     description_workers: int = 4
@@ -296,6 +298,13 @@ class EditJobs:
         scene_workers: int = 4,
         description_workers: int = 4,
         vision_provider: Optional[str] = None,
+        dialogue: bool = False,
+        voice_budget_seconds: Optional[float] = None,
+        quality: str = DEFAULT_QUALITY,
+        chapter_workers: Optional[int] = None,
+        plan_attempts: Optional[int] = None,
+        duration: Optional[float] = None,
+        music_start: Optional[float] = None,
     ) -> dict:
         """Start one whole-song edit: block map, chapters, join and render under one request limit."""
         from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
@@ -318,6 +327,27 @@ class EditJobs:
         request = dict(video=str(source), audio=str(music), brief=brief, catalog=str(catalog))
         if vision_provider:
             request["vision_provider"] = vision_provider
+        if type(dialogue) is not bool:
+            raise ValueError("dialogue must be true or false")
+        if voice_budget_seconds is not None and (
+            not dialogue or type(voice_budget_seconds) not in (int, float) or not 0 < voice_budget_seconds < 1000
+        ):
+            raise ValueError("voice_budget_seconds needs dialogue=True and a positive number of seconds")
+        if dialogue:
+            # Only voice songs carry these, so earlier unfinished songs still match for resuming.
+            request.update(dialogue=True, voice_budget_seconds=voice_budget_seconds)
+        song_settings(quality, chapter_workers, plan_attempts)
+        # Like the voice, only settings that differ from the default join the request.
+        if quality != DEFAULT_QUALITY:
+            request["quality"] = quality
+        if duration is not None and (type(duration) not in (int, float) or not 10 <= duration < 1000):
+            raise ValueError("duration must be 10-1000 seconds of the song")
+        if music_start is not None and (duration is None or type(music_start) not in (int, float) or music_start < 0):
+            raise ValueError("music_start needs a duration and a song second from 0")
+        for key, value in (("chapter_workers", chapter_workers), ("plan_attempts", plan_attempts),
+                           ("duration", duration), ("music_start", music_start)):
+            if value is not None:
+                request[key] = value
         with self._condition:
             self._replace_waiting()
             self._require_idle()
@@ -343,7 +373,9 @@ class EditJobs:
             # Chapters run side by side, each with its own description batches.
             connected = ConnectedModel(
                 model=model, on_change=self._changed, max_requests=max_model_requests,
-                max_pending=min(8, description_workers * SONG_CHAPTER_WORKERS),
+                max_pending=min(8, description_workers * song_settings(**{
+                    k: request[k] for k in ("quality", "chapter_workers", "plan_attempts") if k in request
+                })["chapter_workers"]),
                 timeout_seconds=SONG_REQUEST_TIMEOUT_SECONDS,
             )
             if model is None:
@@ -359,6 +391,10 @@ class EditJobs:
             job.message = message
             job.revisions = revisions
             job.vision_provider = request.get("vision_provider")
+            job.dialogue_enabled = bool(request.get("dialogue"))
+            job.voice_budget_seconds = request.get("voice_budget_seconds")
+            job.song_settings = {k: request[k] for k in (
+                "quality", "chapter_workers", "plan_attempts", "duration", "music_start") if k in request}
             if revisions:
                 self._save_revisions(job)
             self._jobs[job_id] = job
@@ -422,7 +458,8 @@ class EditJobs:
             request = json.loads((job.directory / "song.request.json").read_text(encoding="utf-8"))
             earlier = [dict(r, state="queued") for r in self._saved_revisions(job.directory)]
             started = self._launch_song(
-                {k: request[k] for k in ("video", "audio", "brief", "catalog", "vision_provider") if k in request},
+                # Every setting but the model, so a voiced or faster song is corrected as it was made.
+                {k: v for k, v in request.items() if k != "model"},
                 request["model"],
                 job.max_model_requests, job.scene_workers, job.description_workers, [*earlier, revision],
                 f"Re-editing chapter {chapter} for job {job_id}; finished chapters come from saved answers",

@@ -27,7 +27,7 @@ class Provider:
         if kind == 'SequenceOutline':
             scenes = request.storyboard['scenes']
             count = 1 if self.short and len(self.requests) == 1 else 3
-            return json.dumps(dict(status='ready', summary='Supported portrait', chapters=[dict(
+            return json.dumps(dict(status='ready', summary='Supported portrait', focus=['Blond man'], chapters=[dict(
                 purpose='Show the portrait', duration_budget_seconds=4.5, needs=[dict(
                     purpose='Show the man', visual_query='Blond man raises hand',
                     supporting_shot_ids=[s['shot_id']]) for s in scenes[:count]])]))
@@ -619,3 +619,46 @@ def test_an_edit_without_music_start_hands_assembly_the_window_timing_will_use(s
     assert result['status'] == 'planned' and windows == [music]
     plan = json.loads(Path(result['plan']).read_text())
     assert (plan['music_start'], plan['music_end']) == pytest.approx((12, 16.5))
+
+
+class TalkingProvider(Provider):
+    """Image checks see every confirmed shot with a talking face."""
+
+    def generate(self, request):
+        answer = super().generate(request)
+        if request.response_schema.__name__ == 'SearchVerification':
+            data = json.loads(answer)
+            for d in data['decisions']:
+                d['talking_mouth'] = 'yes'
+            answer = json.dumps(data)
+        return answer
+
+
+def test_a_music_edit_rejects_talking_faces_and_asks_for_quiet_shots(setup):
+    module, options, _ = setup
+    provider = TalkingProvider()
+    result = module.catalog_edit(options.pop('video_path'), options.pop('audio_path'), options.pop('output_path'),
+                                 provider=provider, max_model_dispatches=10, **options)
+    job = Path(result['job'])
+    quiet = json.loads((job / 'quiet-0.json').read_text(encoding='utf-8'))
+    # Live b047597c: no voice plays in a music edit, so a talking face moved without its sound.
+    assert {c['verdict'] for p in quiet['parts'] for c in p['candidates'] if c['verdict'] != 'not_checked'} == {'rejected'}
+    assert all(p['verified_shot_ids'] == [] for p in quiet['parts'])
+    # The outline gets a repair, and the last resort is a draft that may still use the shots.
+    kinds = [r.response_schema.__name__ for r in provider.requests]
+    assert kinds.count('SequenceOutline') == 2
+    assert result['status'] == 'draft_needs_review'
+
+
+def test_known_talking_shots_count_even_when_this_check_saw_none(setup):
+    module, options, _ = setup
+    provider = Provider()
+    seen = []
+
+    def known():
+        seen.append(True)
+        return set()
+
+    result = module.catalog_edit(options.pop('video_path'), options.pop('audio_path'), options.pop('output_path'),
+                                 provider=provider, max_model_dispatches=10, known_talking=known, **options)
+    assert seen and result['status'] in ('planned', 'rendered')

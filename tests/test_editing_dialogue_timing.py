@@ -269,6 +269,7 @@ class JointProvider:
                 dict(
                     status="ready",
                     summary="Supported portrait with complete voice",
+                    focus=["Blond man"],
                     chapters=[
                         dict(
                             purpose="Show the portrait",
@@ -1002,7 +1003,7 @@ def test_a_cue_stays_on_its_need_when_needs_are_added_before_it():
     context = dict(source_id="s", analysis_id="a", theme="t", capacity={},
                    scenes=[dict(shot_id=f"shot{i}") for i in range(6)])
     script = [dict(cue_id="hello"), dict(cue_id="purple")]
-    raw = json.dumps(dict(status="ready", summary="Talk, then fight", chapters=[
+    raw = json.dumps(dict(status="ready", summary="Talk, then fight", focus=["man"], chapters=[
         dict(purpose="talk", duration_budget_seconds=5, needs=[need("shot0", ["hello"]), need("shot1"), need("shot2")]),
         dict(purpose="fight", duration_budget_seconds=5, needs=[need("shot3"), need("shot4", ["purple"])]),
     ]))
@@ -1221,3 +1222,66 @@ def test_outline_answer_check_sends_a_rewind_back_at_submit(prepared):
     module.build_dialogue_timing_review(**options, provider=Checking(), max_model_requests=8, encoder=Encoder())
 
     assert any("goes back to" in p for p in checked[0])
+
+
+def test_a_draft_uses_faces_other_chapters_saw_talking_only_as_a_last_resort(prepared, monkeypatch):
+    # Live b047597c: a song chapter's draft showed faces talking with no words in its transcript.
+    import json
+    import sqlite3
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    with sqlite3.connect(options["catalog_path"]) as db:
+        every = {row[0] for row in db.execute("select shot_id from shots")}
+    asked, real = [], module.quiet_spans
+    monkeypatch.setattr(module, "quiet_spans", lambda *a: asked.append(a) or real(*a))
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder(),
+        known_talking=lambda: every,
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    # No shot gets a quiet piece, so the draft falls back to the whole shots instead of failing.
+    assert not asked and report["draft"]["reason"].startswith("Draft:")
+
+
+def fitted_needs(shots, chapters, anchors):
+    """A verified report and voice outline whose part i has ``shots[i]`` confirmed in chapter ``chapters[i]``."""
+    needs = {}
+    parts = []
+    for i, (ids, c) in enumerate(zip(shots, chapters)):
+        needs.setdefault(c, []).append(dict(purpose=f"need {i}"))
+        parts.append(dict(part_index=i, chapter_index=c, need_index=len(needs[c]) - 1, verified_shot_ids=list(ids)))
+    verified = dict(chapters=[dict(purpose=f"chapter {c}", needs=needs[c]) for c in sorted(needs)], parts=parts)
+    outlined = dict(parts=[dict(purpose=f"need {i}") for i in range(len(parts))],
+                    voice_anchors=[dict(cue_id=f"line {a}", part_index=a) for a in anchors])
+    return verified, outlined
+
+
+def test_a_need_without_a_shot_is_dropped_and_the_anchor_keeps_its_need():
+    from clipflow.application.editing.dialogue_timing import drop_unfilled_needs
+
+    verified, outlined = fitted_needs([["a"], [], ["b"], ["c"]], [0, 0, 0, 1], anchors=[2])
+    report, outline, dropped = drop_unfilled_needs(verified, outlined)
+    assert dropped == [1]
+    assert [(p["part_index"], p["need_index"]) for p in report["parts"]] == [(0, 0), (1, 1), (2, 0)]
+    assert [n["purpose"] for n in report["chapters"][0]["needs"]] == ["need 0", "need 2"]
+    assert outline["voice_anchors"] == [dict(cue_id="line 2", part_index=1)]
+    assert [p["purpose"] for p in outline["parts"]] == ["need 0", "need 2", "need 3"]
+
+
+def test_two_needs_with_one_shared_shot_keep_the_anchor_s_need():
+    from clipflow.application.editing.dialogue_timing import drop_unfilled_needs
+
+    # Live e1131344: "Mentor's eyes widen" twice had one shot between them.
+    verified, outlined = fitted_needs([["eyes"], ["x"], ["eyes"]], [0, 0, 1], anchors=[2])
+    assert drop_unfilled_needs(verified, outlined)[2] == [0]
+
+
+def test_an_empty_anchor_or_a_whole_chapter_is_never_dropped():
+    from clipflow.application.editing.dialogue_timing import drop_unfilled_needs
+
+    assert drop_unfilled_needs(*fitted_needs([["a"], []], [0, 0], anchors=[1])) is None
+    assert drop_unfilled_needs(*fitted_needs([["a"], []], [0, 1], anchors=[0])) is None
+    assert drop_unfilled_needs(*fitted_needs([["a"], ["b"]], [0, 1], anchors=[0])) is None
+

@@ -3,6 +3,7 @@
 import hashlib
 import html
 import json
+import logging
 import wave
 from dataclasses import replace
 from pathlib import Path
@@ -18,7 +19,7 @@ from clipflow.application.editing.models import (
     VoiceOutline,
     VoiceVisualAnchor,
 )
-from clipflow.application.editing.planning import assemble_outline, outline_source
+from clipflow.application.editing.planning import assemble_outline, outline_scene_cards, outline_source
 from clipflow.application.editing.preflight import (
     _capacity_preflight,
     capacity_guidance,
@@ -48,6 +49,8 @@ from clipflow.planning import CUT_MIN_HOLD_SECONDS, beat_grid, time_ordered_sequ
 from clipflow.rendering import render_preview
 from clipflow.scenes import create_scene_cards, inspect_visual_sources, sample_trim_times
 from clipflow.scenes.adapters.thumbnails import dark_spans
+
+logger = logging.getLogger(__name__)
 
 
 def analyze_music_with_activity(*args, **kwargs):
@@ -238,6 +241,55 @@ def own_moment_parts(timing: dict) -> set:
     }
 
 
+def distinct_fill(parts: list, first: set) -> set:
+    """Return part positions that get distinct shots, giving ``first`` positions their shots before others.
+
+    Each position tries to take a shot, moving earlier owners to their other shots when they can;
+    a position no move can serve is left out (maximum bipartite matching).
+    """
+    owners: dict = {}
+
+    def take(position, seen):
+        for sid in parts[position]["verified_shot_ids"]:
+            if sid not in seen:
+                seen.add(sid)
+                if sid not in owners or take(owners[sid], seen):
+                    owners[sid] = position
+                    return True
+        return False
+
+    order = sorted(range(len(parts)), key=lambda i: i not in first)
+    return {i for i in order if take(i, set())}
+
+
+def drop_unfilled_needs(verified: dict, outlined: dict) -> Optional[tuple]:
+    """Drop needs that cannot get a distinct confirmed shot, keeping every line's anchor and every chapter.
+
+    :returns: The fitted verified report, the fitted outline and the dropped part indexes, or ``None`` when
+        nothing needs dropping, or an anchor or a whole chapter would go.
+    """
+    parts = verified["parts"]
+    anchors = {a["part_index"] for a in outlined["voice_anchors"]}
+    filled = distinct_fill(parts, {i for i, p in enumerate(parts) if p["part_index"] in anchors})
+    empty = [p["part_index"] for i, p in enumerate(parts) if i not in filled]
+    if not empty or anchors & set(empty):
+        return None
+    kept = [p for p in parts if p["part_index"] not in empty]
+    if {p["chapter_index"] for p in kept} != {p["chapter_index"] for p in parts}:
+        return None
+    renumber = {p["part_index"]: i for i, p in enumerate(kept)}
+    # Assembly rebuilds the needs from the chapters, so they lose the same needs and count again from 0.
+    gone = {(p["chapter_index"], p["need_index"]) for p in parts if p["part_index"] in empty}
+    chapters = [dict(c, needs=[n for j, n in enumerate(c["needs"]) if (i, j) not in gone])
+                for i, c in enumerate(verified["chapters"])]
+    kept = [dict(p, part_index=i, need_index=sum(1 for q in kept[:i] if q["chapter_index"] == p["chapter_index"]))
+            for i, p in enumerate(kept)]
+    outline = dict(outlined, parts=[outlined["parts"][i] for i in renumber],
+                   voice_anchors=[dict(a, part_index=renumber[a["part_index"]]) for a in outlined["voice_anchors"]])
+    report = dict(verified, chapters=chapters, parts=kept, distinct_assignment_possible=True, dropped_parts=empty)
+    return report, outline, empty
+
+
 def mute_mouth_rejections(decisions: list, suspects: set, voiced: set = frozenset()) -> list:
     """Reject audited parts that show a talking face without its own voice.
 
@@ -273,6 +325,13 @@ near the end. Silence between lines is fine when it carries the story forward.
 Use the full music window only when the story needs it; do not force every cue into
 preferred_region.
 Visual needs must contain their actual supporting purpose/context so retrieval checks them, not just mood.
+Name in focus who or what the brief is about (characters, objects, places), as a viewer would
+search for them. Show the most of what the brief asks for: each need keeps a focus visible in
+frame and names it in its visual_query. Mark context true only for a shot that sets a place,
+time or aftermath the focus cannot show, and keep such shots few.
+Each scene has an image card with the same scene_id: frames from its start, middle and end.
+Choose shots by their cards: show what the brief asks for, clearly visible and alive.
+Descriptions may be wrong or cover only part of a shot; trust the cards over them.
 Each visual_query must contain at most 16 simple English search terms,
 each at most 64 characters, with at most 512 characters in the full query.
 Use supplied catalog shot IDs only. Give each chapter enough distinct shots to fill its own duration
@@ -320,7 +379,8 @@ caught mid-word), no when no speaking face is visible, otherwise unclear.
 """
 
 
-def _catalog_stamp(database, source_id):
+def _catalog_stamp(database, source_id, shot_ids=None):
+    """Return the source snapshot and a digest of ready descriptions, of ``shot_ids`` only when given."""
     with SourceCatalog(database) as catalog:
         snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
@@ -336,6 +396,7 @@ def _catalog_stamp(database, source_id):
                 ],
             )
             for s in snapshot["shots"]
+            if shot_ids is None or s["shot_id"] in shot_ids
         ]
     stamp = hashlib.sha256(json.dumps(rows, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return snapshot, stamp
@@ -377,7 +438,8 @@ def validate_dialogue_outline(raw, context, script, duration, chapter_count):
     ]
     plain = selected.model_dump(exclude={"chapters": {"__all__": {"needs": {"__all__": {"voice_starts"}}}}})
     outline, parts = validate_sequence_outline(
-        json.dumps(plain, ensure_ascii=False), {s["shot_id"] for s in context["scenes"]}, duration, chapter_count
+        json.dumps(plain, ensure_ascii=False), {s["shot_id"] for s in context["scenes"]}, duration, chapter_count,
+        require_focus=True,
     )
     if outline.status == "ready":
         if (
@@ -444,8 +506,18 @@ def build_dialogue_timing_review(
     check_cancelled=None,
     scene_workers: int = 1,
     prepared_outline_path: Optional[Union[Path, str]] = None,
+    shot_scope: Optional[list] = None,
+    known_talking=None,
+    plan_attempts: int = 3,
 ):
-    """Render one complete voice-over trial under a durable model budget and one replan."""
+    """Render one complete voice-over trial under a durable model budget and one replan.
+
+    :param shot_scope: Shot ids the outline may use, such as a song chapter's blocks; catalog changes
+        outside them (other chapters describing their shots) do not stop this trial.
+    :param known_talking: Returns shots seen elsewhere with a talking face; the draft uses them
+        only when nothing quiet fits.
+    :param plan_attempts: Outlines to try before the draft.
+    """
     if (
         type(max_model_requests) is not int
         or not 0 <= max_model_requests <= 100
@@ -472,7 +544,8 @@ def build_dialogue_timing_review(
         raise ValueError("Choose a non-rejected voice intent with a preferred music region")
     region = (intent["region_start"], intent["region_end"])
     video = Path(source["source"]).resolve()
-    snapshot, descriptions = _catalog_stamp(database, source["source_id"])
+    scope = set(shot_scope) if shot_scope is not None else None
+    snapshot, descriptions = _catalog_stamp(database, source["source_id"], scope)
     if workspace_root is not None:
         for item in (video, database) + ((prepared_outline,) if prepared_outline is not None else ()):
             item.relative_to(Path(workspace_root).resolve())
@@ -600,6 +673,8 @@ def build_dialogue_timing_review(
         trim_prompt=TRIM_PROMPT,
         timing_policy=TIMING_POLICY,
     )
+    if shot_scope is not None:
+        identity["shot_scope"] = sorted(shot_scope)
     if prepared_outline is not None:
         identity["prepared_outline_sha256"] = _digest(prepared_outline)
     directory.mkdir(parents=True, exist_ok=True)
@@ -628,7 +703,7 @@ def build_dialogue_timing_review(
         def unchanged():
             check()
             load_music_review(fit_report, audio, workspace_root)
-            current, stamp = _catalog_stamp(database, source["source_id"])
+            current, stamp = _catalog_stamp(database, source["source_id"], scope)
             if (
                 _digest(fit_report) != identity["fit_sha256"]
                 or fingerprint_source(video) != source["source_id"]
@@ -677,7 +752,10 @@ def build_dialogue_timing_review(
                         duration=duration,
                         chapter_count=chapter_count,
                         prepare_only=True,
-                        shot_scope=voice_episode_shots(database, snapshot, script),
+                        shot_scope=(
+                            list(shot_scope) if shot_scope is not None
+                            else voice_episode_shots(database, snapshot, script)
+                        ),
                     ),
                 )
             feedback: list[dict] = []
@@ -686,7 +764,9 @@ def build_dialogue_timing_review(
             rejected_shots: set[tuple[int, str]] = set()
             # Shots verification saw with a talking mouth; later outlines see them marked.
             known_mouths: set[str] = set()
-            revisions = (0,) if prepared_report is not None else range(3)
+            # Built on the first outline and reused by every revision.
+            outline_cards: dict = {}
+            revisions = (0,) if prepared_report is not None else range(plan_attempts)
             for revision in revisions:
 
                 def outline_operation(path):
@@ -707,6 +787,8 @@ def build_dialogue_timing_review(
                         shot: [v["cue_id"] for v in script if shot in own_scene(scenes, v)]
                         for shot in (s["shot_id"] for s in scenes)
                     }
+                    if "cards" not in outline_cards:
+                        outline_cards["cards"] = outline_scene_cards(snapshot, [s["shot_id"] for s in scenes], video)
                     request = ModelRequest(
                         VOICE_OUTLINE_PROMPT,
                         dict(
@@ -714,6 +796,7 @@ def build_dialogue_timing_review(
                             scenes=[
                                 dict(
                                     s,
+                                    scene_id=i,
                                     source_speech=source_speech_fraction(
                                         s["source_start"], s["source_end"], speech
                                     ),
@@ -725,7 +808,7 @@ def build_dialogue_timing_review(
                                         else {}
                                     ),
                                 )
-                                for s in scenes
+                                for i, s in enumerate(scenes)
                             ],
                             voice_script=script,
                             preferred_region=list(region),
@@ -737,7 +820,7 @@ def build_dialogue_timing_review(
                                 else {}
                             ),
                         ),
-                        [],
+                        outline_cards["cards"],
                         VoiceOutline,
                     )
                     def outline_problems(raw):
@@ -825,7 +908,20 @@ def build_dialogue_timing_review(
                     if c["verdict"] == "confirmed" and c.get("talking_mouth") == "yes"
                 }
                 known_mouths |= mouths
-                if not checks["distinct_assignment_possible"]:
+                # Live e1131344: one need without a shot sent both plans to the draft; repair by dropping it.
+                fitted = None if checks["distinct_assignment_possible"] else drop_unfilled_needs(
+                    json.loads(Path(verified).read_text(encoding="utf-8")), outlined)
+                if fitted is not None:
+                    source_sha = _digest(verified)
+                    verified, _ = step(
+                        f"fitted-{revision}",
+                        lambda p, fitted=fitted, source_sha=source_sha: write_json_atomic(
+                            p, dict(fitted[0], retrieval_sha256=source_sha), ensure_ascii=False, overwrite=False),
+                        dict(retrieval_sha256=source_sha),
+                    )
+                    outlined = fitted[1]
+                    logger.warning("Dropped needs without a confirmed shot: %s", fitted[2])
+                elif not checks["distinct_assignment_possible"]:
                     feedback.append(
                         dict(
                             stage="retrieval",
@@ -1103,6 +1199,7 @@ def build_dialogue_timing_review(
                         write_json_atomic(path, dict(draft=dict(ids=ids, timing=timing, dropped_lines=dropped)),
                                           ensure_ascii=False, overwrite=False)
 
+                    talking = known_mouths | (known_talking() if known_talking else set())
                     # Live e9bf737e, 11cc81fa: even the draft could not place every line and the user got
                     # nothing. Drop one line at a time, longest first; the order of the rest stays.
                     lines, dropped, error = list(script), [], None
@@ -1111,7 +1208,10 @@ def build_dialogue_timing_review(
                         raw = spans_for(ids)
                         anchored = set(anchors)
                         # Only a line's own shot may show a talking mouth; others keep their quiet pieces.
-                        quiet = [s if i in anchored else quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS)
+                        # Live b047597c: faces that talk with no words heard passed the transcript, so
+                        # shots any image check saw talking get no quiet piece either.
+                        quiet = [s if i in anchored else [] if ids[i] in talking
+                                 else quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS)
                                  for i, s in enumerate(raw)]
                         cues = {s["cue_id"] for s in lines}
                         for spans in (quiet, raw):  # talking shots only when nothing quiet fits
@@ -1137,7 +1237,8 @@ def build_dialogue_timing_review(
                     # No line fits: the story's own scenes play the music alone, quiet pieces first.
                     ids, _ = draft_shots(scenes, script, duration)
                     raw = spans_for(ids)
-                    for spans in ([quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS) for s in raw], raw):
+                    for spans in ([[] if sid in talking else quiet_spans(s, speech, CUT_MIN_HOLD_SECONDS)
+                                   for sid, s in zip(ids, raw)], raw):
                         keep = holding(spans)
                         try:
                             timing = time_ordered_sequence(
