@@ -252,15 +252,22 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio))
 
     @server.tool(annotations=write, structured_output=False)
-    async def plan_song(video: str, audio: str, chapters: list[dict], catalog_path: Optional[str] = None) -> dict:
-        """Before cutting a long song, plan every chapter: its source range in story order and what happens there.
+    async def plan_song(
+        video: str, audio: str, brief: str, chapters: list[dict], why: str = "", catalog_path: Optional[str] = None,
+    ) -> dict:
+        """Before any cut, after look_song, write your plan: the brief and chapters with what each must show.
 
-        chapters: one per look_song chapter, e.g. {"music_start": 0, "duration": 22.86, "source": [640, 740],
-        "story": "the ambush"}; add "flashback": true only when the brief wants that chapter to go back.
-        Fix the problems and call again until status is "ok"; try_cut then checks each chapter's shots stay
-        in its range.
+        brief: what the whole edit is about, e.g. "Hero, dark and slow, his face".
+        chapters: in song order, meeting end to end, e.g. {"music_start": 42.1, "duration": 20.0,
+        "source": [300, 900], "story": "Hero watches calmly, then strikes", "needs": ["Hero close-up,
+        looks at the camera", "Hero reads a book", "shadows behind him", "the strike"]}: story says what the
+        chapter is about, needs are 3-6 shot ideas. Use look_song's chapters for a whole song; a short edit is
+        one chapter, with why saying why that window, e.g. "the chorus, the loudest part". Add "flashback": true
+        only when the brief wants that chapter to go back. Fix the problems and call again until status is "ok";
+        change the plan whenever you find a better idea.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.plan_song(video, audio, chapters, catalog_path))
+        return await anyio.to_thread.run_sync(
+            lambda: jobs.plan_song(video, audio, brief, chapters, why, catalog_path))
 
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None) -> dict:

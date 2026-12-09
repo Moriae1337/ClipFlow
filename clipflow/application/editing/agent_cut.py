@@ -295,13 +295,18 @@ def look_song(audio: PathLike, directory: PathLike) -> Dict[str, Any]:
     return result
 
 
-def plan_problems(chapters: List[dict], song_end: float, snapshot: dict) -> List[str]:
-    """Check a whole-song plan: chapters meet end to end, source ranges move forward and hold enough footage.
+MIN_NEEDS, MAX_NEEDS = 3, 6  # shot ideas per chapter: enough to check against, few enough to stay quick
 
-    :param chapters: ``{music_start, duration, source: [start, end], story, flashback?}`` in song order.
-    :param song_end: Song second where the last chapter must end, as look_song's chapters give it.
+
+def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: str = "") -> List[str]:
+    """Check a plan: chapters meet end to end, move forward, hold enough footage and say what they show.
+
+    :param chapters: ``{music_start, duration, source: [start, end], story, needs, flashback?}`` in song order.
+    :param song_end: Last song second, as look_song's chapters give it.
+    :param why: Why the plan covers only part of the song; required for such a window.
     """
-    problems, edge = [], 0.0
+    problems = []
+    start = edge = chapters[0]["music_start"] if chapters else 0.0
     for k, ch in enumerate(chapters):
         a, b = ch["source"]
         if abs(ch["music_start"] - edge) > 0.05:
@@ -315,12 +320,21 @@ def plan_problems(chapters: List[dict], song_end: float, snapshot: dict) -> List
         if k and a < chapters[k - 1]["source"][0] and not ch.get("flashback"):
             problems.append(f"chapter {k} starts before chapter {k - 1} in the source, undoing what the viewer "
                             "already saw; move it later or mark flashback: true if the brief wants one")
-    if abs(edge - song_end) > 0.05:
+        if not ch.get("story"):
+            problems.append(f"chapter {k}: write its story: what this part of the edit is about")
+        needs = ch.get("needs", [])
+        if not MIN_NEEDS <= len(needs) <= MAX_NEEDS:
+            problems.append(f"chapter {k}: give {MIN_NEEDS}-{MAX_NEEDS} needs, one shot idea each, "
+                            f'e.g. "Hero close-up, looks at the camera"; got {len(needs)}')
+    if edge > song_end + 0.05:
         problems.append(f"chapters end at {edge:.2f} s; the song lasts {song_end:.2f} s")
+    elif (start > 0.05 or song_end - edge > 0.05) and not why.strip():
+        problems.append(f"the plan covers {start:.2f}-{edge:.2f} s of the {song_end:.2f} s song; "
+                        "say in why why this window, or plan the whole song")
     return problems
 
 
-def off_plan(clips: List[dict], source: Tuple[float, float]) -> List[str]:
+def off_plan(clips: List[dict], source: Sequence[float]) -> List[str]:
     """Name clips outside their chapter's planned source range."""
     a, b = source
     return [f"clip {i} (source {c['source_start']:.1f}) is outside this chapter's planned range {a:.0f}-{b:.0f}; "
@@ -328,11 +342,14 @@ def off_plan(clips: List[dict], source: Tuple[float, float]) -> List[str]:
             for i, c in enumerate(clips) if c["source_start"] < a - 0.05 or c["source_end"] > b + 0.05]
 
 
-def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song: Dict[str, Any]) -> Dict[str, Any]:
-    """Check the agent's whole-song plan against the song's chapters and the source's footage.
+def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song: Dict[str, Any], brief: str,
+              why: str = "") -> Dict[str, Any]:
+    """Check the agent's plan against the song's chapters and the source's footage.
 
     :param song: look_song's result for the song.
-    :returns: ``status`` ("ok" or "problems"), ``problems`` and the normalized ``chapters``.
+    :param brief: What the whole edit is about.
+    :param why: Why the plan covers only part of the song.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why`` and the normalized ``chapters``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -342,11 +359,13 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     planned = [dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
-                    source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")),
+                    source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")).strip(),
+                    needs=[str(n).strip() for n in c.get("needs") or [] if str(n).strip()],
                     flashback=bool(c.get("flashback", False))) for c in chapters]
     last = song["chapters"][-1]
-    problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot)
-    return dict(status="problems" if problems else "ok", problems=problems, chapters=planned)
+    problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
+    return dict(status="problems" if problems else "ok", problems=problems, brief=brief.strip(), why=why.strip(),
+                chapters=planned)
 
 
 def seam_problems(clips: List[dict], previous: List[List[dict]]) -> List[str]:

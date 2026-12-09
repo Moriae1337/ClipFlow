@@ -433,8 +433,9 @@ def _snapshot(*ranges):
 
 def test_plan_problems_check_edges_footage_and_order():
     snap = _snapshot((0.0, 30.0), (30.0, 60.0), (60.0, 70.0))
-    good = [dict(music_start=0.0, duration=20.0, source=[0.0, 30.0]),
-            dict(music_start=20.0, duration=20.0, source=[30.0, 60.0])]
+    told = dict(story="the ambush", needs=["Rival close-up", "the knife", "the fall"])
+    good = [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0]),
+            dict(told, music_start=20.0, duration=20.0, source=[30.0, 60.0])]
     assert agent_cut.plan_problems(good, 40.0, snap) == []
     gap = [good[0], dict(good[1], music_start=21.0)]
     assert agent_cut.plan_problems(gap, 41.0, snap) == ["chapter 1 starts at 21.00 s; the previous one ends at 20.00 s"]
@@ -443,7 +444,21 @@ def test_plan_problems_check_edges_footage_and_order():
     back = [dict(good[0], source=[30.0, 60.0]), dict(good[1], source=[0.0, 30.0])]
     assert agent_cut.plan_problems(back, 40.0, snap)[0].startswith("chapter 1 starts before chapter 0")
     assert agent_cut.plan_problems([back[0], dict(back[1], flashback=True)], 40.0, snap) == []
-    assert agent_cut.plan_problems(good, 45.0, snap) == ["chapters end at 40.00 s; the song lasts 45.00 s"]
+    assert agent_cut.plan_problems(good, 39.0, snap) == ["chapters end at 40.00 s; the song lasts 39.00 s"]
+
+
+def test_a_plan_says_what_each_chapter_shows_and_why_a_window():
+    snap = _snapshot((0.0, 30.0), (30.0, 60.0))
+    window = [dict(music_start=10.0, duration=20.0, source=[0.0, 60.0], story="",
+                   needs=["Rival close-up", "the knife"])]
+    assert agent_cut.plan_problems(window, 45.0, snap) == [
+        "chapter 0: write its story: what this part of the edit is about",
+        'chapter 0: give 3-6 needs, one shot idea each, e.g. "Hero close-up, looks at the camera"; got 2',
+        "the plan covers 10.00-30.00 s of the 45.00 s song; say in why why this window, or plan the whole song",
+    ]
+    told = [dict(window[0], story="the ambush", needs=["a", "b", "c"])]
+    assert agent_cut.plan_problems(told, 45.0, snap, why="the chorus") == []
+    assert agent_cut.plan_problems([dict(told[0], needs=list("abcdefg"))], 45.0, snap, why="x")[0].endswith("got 7")
 
 
 def test_off_plan_names_clips_outside_the_range():
@@ -459,12 +474,21 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     (tmp_path / "v.mp4").write_bytes(b"v")
     (tmp_path / "s.mp3").write_bytes(b"s")
     monkeypatch.setattr(agent_cut, "look_song", lambda audio, directory: dict(chapters=[dict(music_start=0.0, duration=20.0)]))
-    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song: dict(
-        status="ok", problems=[], chapters=[dict(music_start=0.0, duration=20.0, source=[30.0, 60.0])]))
+    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song, brief, why: dict(
+        status="ok", problems=[], brief=brief, why=why,
+        chapters=[dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"])]))
     seen = {}
     monkeypatch.setattr(agent_cut, "try_cut", lambda *a, **k: seen.update(k) or dict(status="ok", problems=[]))
     jobs = EditJobs(Workspace(tmp_path), operations=object())
-    assert jobs.plan_song("v.mp4", "s.mp3", [dict(music_start=0, duration=20, source=[30, 60])])["status"] == "ok"
+    chapters = [dict(music_start=0, duration=20, source=[30, 60])]
+    with pytest.raises(ValueError, match="call look_song first"):
+        jobs.plan_song("v.mp4", "s.mp3", "Rival", chapters)
+    (jobs._song_dir(tmp_path / "s.mp3") / "song.json").parent.mkdir(parents=True)
+    (jobs._song_dir(tmp_path / "s.mp3") / "song.json").write_text("{}")
+    for brief in ("", " ", "x" * 2001):
+        with pytest.raises(ValueError, match="Brief must contain 1-2000 characters"):
+            jobs.plan_song("v.mp4", "s.mp3", brief, chapters)
+    assert jobs.plan_song("v.mp4", "s.mp3", "Rival", chapters)["status"] == "ok"
     jobs.try_cut("v.mp4", ["a"], "s.mp3", 0.0, 20.0, brief="Rival")
     assert seen["planned"] == (30.0, 60.0) and seen["brief"] == "Rival"
     jobs.try_cut("v.mp4", ["a"], "s.mp3", 20.0, 20.0, brief="Rival")
