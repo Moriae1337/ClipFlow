@@ -138,6 +138,21 @@ def trim_safe_spans(safe: dict, shots: list) -> dict:
     return trimmed
 
 
+def repeats_keep_apart(shots: list) -> bool:
+    """Return whether every repeated shot has a ``trim`` on each use and those trims do not overlap."""
+    uses: dict = {}
+    for shot in shots:
+        uses.setdefault(shot["shot_id"], []).append(shot.get("trim"))
+    for trims in uses.values():
+        if len(trims) > 1:
+            if any(t is None for t in trims):
+                return False
+            parts = sorted(trims)
+            if any(b > c - 1 / 30 for (_, b), (c, _) in zip(parts, parts[1:])):
+                return False
+    return True
+
+
 def time_sequence(
     sequence_path,
     audio_path,
@@ -184,7 +199,7 @@ def time_sequence(
         if assembled:
             chapter_options = timed_assembly_options(report, set(by_id), duration)
         ids = [s["shot_id"] for s in report["shots"]]
-        if len(ids) != len(set(ids)):
+        if len(ids) != len(set(ids)) and not repeats_keep_apart(report["shots"]):
             raise ValueError("Sequence shots must be distinct")
         candidates = []
         for i, shot in enumerate(report["shots"]):

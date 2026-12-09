@@ -84,14 +84,33 @@ def cut_sheets(spans: List[Tuple[str, float, float]]) -> List[bytes]:
     return [compose_batch_sheet(cards[i : i + CUT_SHEET_CLIPS]) for i in range(0, len(cards), CUT_SHEET_CLIPS)]
 
 
-def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
+def skipped_gaps(found: List[dict], shown: List[dict]) -> List[dict]:
+    """Group shots left out of a thinned look into ``{start, end, shots}`` runs between the shown ones."""
+    shown_ids = {s["shot_id"] for s in shown}
+    gaps: List[dict] = []
+    run: List[dict] = []
+    for shot in [*found, None]:
+        if shot is not None and shot["shot_id"] not in shown_ids:
+            run.append(shot)
+            continue
+        if run:
+            gaps.append(dict(start=round(run[0]["candidate"]["source_start"], 2),
+                             end=round(run[-1]["candidate"]["source_end"], 2), shots=len(run)))
+            run = []
+    return gaps
+
+
+def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
+                page: Optional[int] = None) -> Dict[str, Any]:
     """List shots of a source range with time, speech share and motion, plus sheets of their frames.
 
     :param start: Source second where the range starts; ``end`` is in source seconds too.
-    :returns: ``shots`` (``scene`` is the SCENE number on the sheets), ``thinned``, ``speech_known``,
-        ``frames`` (each shot's middle frame when thinned, else its start, middle and end) and ``sheets``
-        as JPEG bytes.
-    :raises ValueError: The video is not indexed or the range is empty.
+    :param page: Show the range's shots page by page, ``LOOK_SHOTS`` each in source order with all three
+        frames, instead of the thinned overview; ``pages`` says how many there are.
+    :returns: ``shots`` (``scene`` is the SCENE number on the sheets), ``thinned``, ``skipped`` (runs a
+        thinned look left out), ``page``, ``pages``, ``speech_known``, ``frames`` (each shot's middle frame
+        when thinned, else its start, middle and end) and ``sheets`` as JPEG bytes.
+    :raises ValueError: The video is not indexed, the range is empty or the page is outside it.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -104,7 +123,15 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike)
         if snapshot is None:
             raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
         speech = source_speech(database, source_id)
-    shots, thinned = shots_in_range(snapshot, start, end)
+    # Live 2026-12-09: thinning hid which shots were left out; skipped names them, page shows them.
+    found = shots_in_range(snapshot, start, end, limit=10**6)[0]
+    pages = max(1, math.ceil(len(found) / LOOK_SHOTS))
+    if page is not None:
+        if type(page) is not int or not 0 <= page < pages:
+            raise ValueError(f"page must be 0-{pages - 1} for this range")
+        shots, thinned = found[page * LOOK_SHOTS:(page + 1) * LOOK_SHOTS], False
+    else:
+        shots, thinned = shots_in_range(snapshot, start, end)
     listed = []
     for index, shot in enumerate(shots):
         c = shot["candidate"]
@@ -119,7 +146,9 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike)
     # Live 2026-12-09: a caption or another character at a shot's edge showed only on try_cut's sheet;
     # zoomed in, the first and last frames show them before the cut.
     sheets = frame_sheets(spans) if thinned else cut_sheets(spans)
-    return dict(range=[start, end], shots=listed, thinned=thinned, speech_known=speech is not None,
+    return dict(range=[start, end], shots=listed, thinned=thinned,
+                skipped=skipped_gaps(found, shots) if thinned else [], page=page, pages=pages,
+                speech_known=speech is not None,
                 frames="middle" if thinned else "start, middle, end", sheets=sheets)
 
 
@@ -682,16 +711,20 @@ def try_cut(
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
     from clipflow.application.steps import resolve_shot_ids, trim_range
 
-    picked = resolve_shot_ids(snapshot, shots) if snapshot else []
+    picked = resolve_shot_ids(snapshot, shots, allow_repeats=True) if snapshot else []
     # A trimmed shot's dirty edges stay out: syncing and quiet moves work inside the part the agent kept.
-    kept = {s["shot_id"]: trim_range(s, trims[i] if trims else None) for i, s in enumerate(picked)}
+    kept = [trim_range(s, trims[i] if trims else None) for i, s in enumerate(picked)]
     shots_by_range = [(s["candidate"]["source_start"], s["candidate"]["source_end"], s["shot_id"])
                       for s in (snapshot or {}).get("shots", [])]
 
     def owner(clip):
+        # By position: a shot used twice with two trims owns two clips with their own need and hold.
+        for i, (a, b) in enumerate(kept):
+            if a - 0.05 <= clip["source_start"] and clip["source_end"] <= b + 0.05:
+                return a, b, picked[i]["shot_id"], i
         for a, b, sid in shots_by_range:
             if a - 0.05 <= clip["source_start"] and clip["source_end"] <= b + 0.05:
-                return (*kept.get(sid, (a, b)), sid)
+                return a, b, sid, None
         return None
 
     owners = [owner(c) for c in plan["clips"]]
@@ -718,7 +751,6 @@ def try_cut(
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
     notes = order_notes(clips)
     ideals = json.loads(Path(result["assembly"]).read_text(encoding="utf-8")).get("holds") if holds else None
-    wanted = {s["shot_id"]: ideals[i] for i, s in enumerate(picked)} if ideals else {}
     # Every wish is scaled by one factor; the first given hold shows it.
     scale = next((ideals[i] / h for i, h in enumerate(holds or []) if h is not None), 1.0) if ideals else 1.0
     if abs(scale - 1) > 0.01:
@@ -733,8 +765,7 @@ def try_cut(
                  for k, text in enumerate(planned_needs) if k not in needs]
     if final:
         problems += ending_problems(clips, needs, planned_needs)
-    need_by_shot = {s["shot_id"]: n for s, n in zip(picked, needs)}
-    clip_needs = [need_by_shot.get(o[2]) if o else None for o in owners]
+    clip_needs = [needs[o[3]] if o and o[3] is not None else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
     if voices or fixed:
@@ -754,7 +785,7 @@ def try_cut(
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
                    need=planned_needs[n] if n is not None else None,
-                   **({"wanted": wanted[o[2]]} if o and o[2] in wanted else {}),
+                   **({"wanted": ideals[o[3]]} if ideals and o and o[3] is not None else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])

@@ -633,14 +633,15 @@ class EditJobs:
             task.update(result)
             self._condition.notify_all()
 
-    def look_source(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
+    def look_source(self, video: str, start: float, end: float, catalog_path: Optional[str] = None,
+                    page: Optional[int] = None) -> dict:
         """See shots of a workspace source range; see ``agent_cut.look_source``."""
         from clipflow.application.editing.agent_cut import look_source
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
-        result = look_source(self.workspace.video(video), float(start), float(end), catalog=catalog)
-        self._journal("look_source", start=start, end=end, shots=len(result["shots"]), thinned=result["thinned"],
-                      sheets=len(result["sheets"]))
+        result = look_source(self.workspace.video(video), float(start), float(end), catalog=catalog, page=page)
+        self._journal("look_source", start=start, end=end, page=page, shots=len(result["shots"]),
+                      thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,

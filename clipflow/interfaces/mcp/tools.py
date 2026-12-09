@@ -234,15 +234,17 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(lambda: jobs.prepare_source(video, catalog_path))
 
     @server.tool(annotations=read, structured_output=False)
-    async def look_source(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None):
+    async def look_source(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
+                          page: Optional[int] = None):
         """See shots of an indexed source range: ids, source times, speech share, motion and frame sheets.
 
         Look at the whole source first, then zoom into the ranges you want; thinned=true means
         some shots were left out of this look and each shot shows its middle frame. Zoomed in (thinned=false)
         each shot shows its START, MIDDLE and END frames: a caption or another character at an edge can be
-        left out with try_cut trims. speech is the share of the shot where someone talks.
+        left out with try_cut trims. speech is the share of the shot where someone talks. A thinned look lists
+        skipped runs ({start, end, shots}); page=k shows the k-th 48 shots of the range in full, of pages.
         """
-        result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path))
+        result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path, page))
         return with_sheets(result, "look")
 
     @server.tool(annotations=read, structured_output=False)
@@ -312,7 +314,9 @@ def create_server(jobs):
         needs gives, for each shot, the index of the chapter need it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
         for six shots; every need gets at least one shot. trims keeps only part of a shot, one item per shot:
         null for the whole shot or [in, out] in source seconds, e.g. trims=[null, [410.9, 415.1]] to leave out
-        a caption at the start and another character at the end; a kept part needs at least 0.5 s. lines are
+        a caption at the start and another character at the end; a kept part needs at least 0.5 s. A shot may
+        appear twice when each use has its own trim and the trims do not overlap, e.g. a long shot's look and
+        its strike. lines are
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
         is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".

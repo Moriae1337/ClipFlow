@@ -78,10 +78,11 @@ def time_to_music(
 MAX_FREE_SHOTS = 64
 
 
-def resolve_shot_ids(snapshot: dict, shots: List[str]) -> List[dict]:
+def resolve_shot_ids(snapshot: dict, shots: List[str], allow_repeats: bool = False) -> List[dict]:
     """Return the snapshot shots named by full ids or unique prefixes of 8+ characters, in order.
 
-    :raises ValueError: An unknown, ambiguous, too short or repeated id, or more than 64 shots.
+    :param allow_repeats: Keep a repeated id; the caller checks that its uses keep different parts.
+    :raises ValueError: An unknown, ambiguous or too short id, a repeated one unless allowed, or more than 64 shots.
     """
     if len(shots) > MAX_FREE_SHOTS:
         raise ValueError(f"At most {MAX_FREE_SHOTS} shots; got {len(shots)}")
@@ -93,10 +94,27 @@ def resolve_shot_ids(snapshot: dict, shots: List[str]) -> List[dict]:
         found = [s for s in snapshot["shots"] if s["shot_id"].startswith(wanted)]
         if len(found) != 1:
             raise ValueError(f"Shot {wanted} is {'ambiguous' if found else 'not in this video'}")
-        if found[0] in picked:
+        if found[0] in picked and not allow_repeats:
             raise ValueError(f"Shot {wanted} is used twice")
         picked.append(found[0])
     return picked
+
+
+def repeat_problems(shots: List[dict], kept: Sequence[Tuple[float, float]],
+                    trims: Optional[Sequence[Optional[Sequence[float]]]]) -> Optional[str]:
+    """Name a shot used twice without a trim on every use or with kept parts that overlap, else ``None``."""
+    uses_by_shot: Dict[str, List[int]] = {}
+    for i, s in enumerate(shots):
+        uses_by_shot.setdefault(s["shot_id"], []).append(i)
+    for sid, uses in uses_by_shot.items():
+        if len(uses) < 2:
+            continue
+        if any(not trims or trims[i] is None for i in uses):
+            return f"shot {sid[:8]} is used {len(uses)} times; give each use its own trim"
+        parts = sorted(kept[i] for i in uses)
+        if any(b > c - 1 / 30 for (_, b), (c, _) in zip(parts, parts[1:])):
+            return f"shot {sid[:8]} is used twice with overlapping trims; keep different parts of it"
+    return None
 
 
 FREE_EDIT_SUMMARY = "Free edit: shots in the order the agent chose."
@@ -156,6 +174,9 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     if trims is not None and len(trims) != len(shots):
         raise ValueError(f"give trims: one [in, out] or null per shot; got {len(trims)} for {len(shots)} shots")
     kept = [trim_range(s, trims[i] if trims else None) for i, s in enumerate(shots)]
+    repeated = repeat_problems(shots, kept, trims)
+    if repeated:
+        raise ValueError(repeated)
     # Timing re-checks with safe spans; this rough check gives a clear message first.
     lengths = [b - a - 1 / 30 for a, b in kept]
     short = [s["shot_id"][:8] for s, length in zip(shots, lengths) if length < min_hold]
@@ -240,7 +261,7 @@ def free_edit(
         snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
         if snapshot is None:
             raise ValueError(f"Index {Path(video).name} first")
-        picked = resolve_shot_ids(snapshot, shots)
+        picked = resolve_shot_ids(snapshot, shots, allow_repeats=True)
         queries = []
         for shot in picked:
             ready = [r["description"] for r in database.descriptions_for(shot["shot_id"]) if r["status"] == "ready"]
