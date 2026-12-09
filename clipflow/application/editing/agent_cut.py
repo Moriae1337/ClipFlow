@@ -261,7 +261,8 @@ def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tup
 def look_song(audio: PathLike, directory: PathLike) -> Dict[str, Any]:
     """Describe a song for planning chapters: length, tempo, 5 s energy levels and beat-snapped chapter edges.
 
-    The first call writes ``music.json`` and ``song.json`` into ``directory``; later calls and try_cut reuse them.
+    The first call writes ``music.json``, ``song.json`` and ``ends.json`` (where plan_song may end the edit)
+    into ``directory``; later calls and try_cut reuse them.
 
     :returns: ``duration``, ``bpm``, ``energy`` (``level`` 0-9 per window), ``chapters`` (``music_start`` and
         ``duration`` that meet end to end) and the ``music`` path.
@@ -270,13 +271,17 @@ def look_song(audio: PathLike, directory: PathLike) -> Dict[str, Any]:
     from clipflow.application.editing.timing import analyze_music_with_activity
     from clipflow.application.steps import MUSIC_FORMAT
     from clipflow.catalog import fingerprint_source
+    from clipflow.music.phrases import end_candidates
 
     directory = Path(directory)
-    summary = directory / "song.json"
-    if summary.is_file():
+    summary, ends = directory / "song.json", directory / "ends.json"
+    if summary.is_file() and ends.is_file():
         return json.loads(summary.read_text(encoding="utf-8"))
     directory.mkdir(parents=True, exist_ok=True)
     analysis = analyze_music_with_activity(str(audio), target_window=15)
+    write_json_atomic(ends, end_candidates(analysis.music, analysis.activity))
+    if summary.is_file():  # looked at before ends.json existed; its chapters stay as the agent saw them
+        return json.loads(summary.read_text(encoding="utf-8"))
     music = analysis.music
     music_path = directory / "music.json"
     write_json_atomic(music_path, dict(format=MUSIC_FORMAT, kind="music", audio_sha256=fingerprint_source(audio),
@@ -343,32 +348,46 @@ def off_plan(clips: List[dict], source: Sequence[float]) -> List[str]:
 
 
 def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song: Dict[str, Any], brief: str,
-              why: str = "") -> Dict[str, Any]:
+              why: str = "", ends: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Check the agent's plan against the song's chapters and the source's footage.
 
     :param song: look_song's result for the song.
     :param brief: What the whole edit is about.
     :param why: Why the plan covers only part of the song.
-    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why`` and the normalized ``chapters``;
-        the last one has ``final`` true.
+    :param ends: look_song's ``ends.json``; a plan ending before the song moves its end to the music's
+        nearest phrase end within 1.5 s.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why``, the normalized ``chapters``
+        (the last one has ``final`` true) and ``end`` (``asked``, ``actual``, ``reason``) or ``None``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
+    from clipflow.music.phrases import snap_end
 
     with SourceCatalog(Path(catalog)) as database:
         snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
-    planned = [dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
+    planned =[dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
                     source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")).strip(),
                     needs=[str(n).strip() for n in c.get("needs") or [] if str(n).strip()],
                     flashback=bool(c.get("flashback", False))) for c in chapters]
     if planned:
         planned[-1]["final"] = True  # its last need is how the edit ends
     last = song["chapters"][-1]
-    problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
+    song_end = last["music_start"] + last["duration"]
+    end = None
+    if planned and ends:
+        closing = planned[-1]
+        asked = closing["music_start"] + closing["duration"]
+        # A plan that runs to the song's end stops where the song does; only an earlier end can cut mid-phrase.
+        if song_end - asked > 0.05:
+            actual, reason = snap_end(asked, ends.get("candidates", []), latest=song_end,
+                                      earliest=closing["music_start"] + closing["duration"] / 2)
+            closing["duration"] = round(actual - closing["music_start"], 3)
+            end = dict(asked=round(asked, 3), actual=round(actual, 3), reason=reason)
+    problems = plan_problems(planned, song_end, snapshot, why)
     return dict(status="problems" if problems else "ok", problems=problems, brief=brief.strip(), why=why.strip(),
-                chapters=planned)
+                chapters=planned, end=end)
 
 
 def seam_problems(clips: List[dict], previous: List[List[dict]]) -> List[str]:

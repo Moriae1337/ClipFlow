@@ -708,8 +708,11 @@ class EditJobs:
         if not (directory / "song.json").is_file():
             raise ValueError(f"call look_song first: see {song.name}'s energy and chapter edges before planning")
         source = self.workspace.video(video)
-        result = plan_song(source, list(chapters), catalog=catalog, song=look_song(song, directory), brief=brief,
-                           why=str(why or ""))
+        described = look_song(song, directory)  # also writes ends.json for a song looked at before it existed
+        ends = directory / "ends.json"
+        result = plan_song(source, list(chapters), catalog=catalog, song=described, brief=brief,
+                           why=str(why or ""),
+                           ends=json.loads(ends.read_text(encoding="utf-8")) if ends.is_file() else None)
         write_json_atomic(directory / "plan.json", dict(result, video=str(source)), ensure_ascii=False)
         self._journal("plan_song", chapters=[c["source"] for c in result["chapters"]], status=result["status"],
                       needs=[len(c["needs"]) for c in result["chapters"]], why=bool(result["why"]),
