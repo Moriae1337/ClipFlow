@@ -127,6 +127,17 @@ def cached_sequence_pacing(
     )
 
 
+def trim_safe_spans(safe: dict, shots: list) -> dict:
+    """Cut each position's safe spans to its shot's ``trim`` (``[in, out]`` source seconds), when it has one."""
+    trimmed = dict(safe)
+    for i, shot in enumerate(shots):
+        if shot.get("trim"):
+            a, b = shot["trim"]
+            # The agent keeps only this part of the shot, e.g. without a caption at its start.
+            trimmed[str(i)] = [(max(x, a), min(y, b)) for x, y in safe[str(i)] if min(y, b) - max(x, a) > 0]
+    return trimmed
+
+
 def time_sequence(
     sequence_path,
     audio_path,
@@ -186,6 +197,7 @@ def time_sequence(
     audio_hash = fingerprint_source(audio)
     safe = cached_safe_spans(candidates, report["source_id"], database.parent, scene_workers=1,
                              inspect=inspect_visual_sources)
+    safe = trim_safe_spans(safe, report["shots"])
     if assembled:
         minimum = chapter_options["min_hold"]
         capacities = [

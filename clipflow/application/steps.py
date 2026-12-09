@@ -5,7 +5,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.catalog import fingerprint_source
 from clipflow.contracts.music import MusicAnalysis
@@ -102,20 +102,41 @@ def resolve_shot_ids(snapshot: dict, shots: List[str]) -> List[dict]:
 FREE_EDIT_SUMMARY = "Free edit: shots in the order the agent chose."
 
 
+def trim_range(shot: dict, trim: Optional[Sequence[float]]) -> Tuple[float, float]:
+    """Return the source range of a shot the agent kept, its whole shot when ``trim`` is None.
+
+    :raises ValueError: ``trim`` is not ``[in, out]`` source seconds inside the shot.
+    """
+    a, b = shot["candidate"]["source_start"], shot["candidate"]["source_end"]
+    if trim is None:
+        return a, b
+    if (not isinstance(trim, (list, tuple)) or len(trim) != 2
+            or any(type(v) not in (int, float) or not math.isfinite(v) for v in trim)
+            or not a - 0.05 <= trim[0] < trim[1] <= b + 0.05):
+        raise ValueError(f"trim {trim} of shot {shot['shot_id'][:8]} must be [in, out] inside its {a:.2f}-{b:.2f} s")
+    return max(a, float(trim[0])), min(b, float(trim[1]))
+
+
 def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duration: float, min_hold: float,
-                  brief: str = "", purposes: Optional[List[str]] = None, final_hold: Optional[float] = None) -> dict:
+                  brief: str = "", purposes: Optional[List[str]] = None, final_hold: Optional[float] = None,
+                  trims: Optional[List[Optional[Sequence[float]]]] = None) -> dict:
     """Build a timing-ready assembly that keeps the given shots in order, one need per shot.
 
     :param queries: One searchable text per shot, e.g. its description.
     :param brief: What the edit is about; kept as the assembly's ``theme`` (the free-edit summary when empty).
     :param purposes: What each shot must show, e.g. its plan need; a generic label when omitted.
     :param final_hold: Shortest hold of the last shot in seconds; timing ignores it for a shorter last shot.
-    :raises ValueError: The shots are too short for ``min_hold`` or cannot fill ``duration`` seconds.
+    :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep; timing never leaves that part.
+    :raises ValueError: A trim outside its shot, shots too short for ``min_hold`` or that cannot fill
+        ``duration`` seconds.
     """
     from clipflow.application.editing.validation import validate_sequence_outline
 
+    if trims is not None and len(trims) != len(shots):
+        raise ValueError(f"give trims: one [in, out] or null per shot; got {len(trims)} for {len(shots)} shots")
+    kept = [trim_range(s, trims[i] if trims else None) for i, s in enumerate(shots)]
     # Timing re-checks with safe spans; this rough check gives a clear message first.
-    lengths = [s["candidate"]["source_end"] - s["candidate"]["source_start"] - 1 / 30 for s in shots]
+    lengths = [b - a - 1 / 30 for a, b in kept]
     short = [s["shot_id"][:8] for s, length in zip(shots, lengths) if length < min_hold]
     if short:
         raise ValueError(f"Shots shorter than {min_hold} s: {', '.join(short)}")
@@ -149,7 +170,8 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
         **({"final_hold": final_hold} if final_hold is not None else {}),
         chapters=chapters, parts=parts,
         shots=[dict(shot_id=s["shot_id"], part_index=i, chapter_index=p["chapter_index"],
-                    source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"])
+                    source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"],
+                    **({"trim": list(kept[i])} if trims and trims[i] is not None else {}))
                for i, (s, p) in enumerate(zip(shots, parts))],
     )
 
@@ -167,6 +189,7 @@ def free_edit(
     brief: str = "",
     purposes: Optional[List[str]] = None,
     final_hold: Optional[float] = None,
+    trims: Optional[List[Optional[Sequence[float]]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's own ordered shots on a song window, without a model.
 
@@ -174,6 +197,7 @@ def free_edit(
     :param brief: What the edit is about; stored as the assembly's theme.
     :param purposes: What each shot must show, one per shot; stored as the assembly's need purposes.
     :param final_hold: Shortest hold of the last shot in seconds when this window ends the edit.
+    :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep, e.g. without a caption at its start.
     :param output: New ``.mp4`` path; ``.assembly.json``, the plan and timing are written next to it.
     :raises ValueError: The video is not indexed, a shot is unknown or repeated, or the shots cannot
         fill the window.
@@ -196,7 +220,7 @@ def free_edit(
             queries.append(" ".join(words) or f"shot at {shot['candidate']['source_start']:g} s")
     assembly = Path(output).with_suffix(".assembly.json")
     write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS, brief,
-                                                purposes, final_hold),
+                                                purposes, final_hold, trims),
                       ensure_ascii=False, overwrite=False)
     result = time_to_music(assembly, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music)

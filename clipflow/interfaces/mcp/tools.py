@@ -238,7 +238,9 @@ def create_server(jobs):
         """See shots of an indexed source range: ids, source times, speech share, motion and frame sheets.
 
         Look at the whole source first, then zoom into the ranges you want; thinned=true means
-        some shots were left out of this look. speech is the share of the shot where someone talks.
+        some shots were left out of this look and each shot shows its middle frame. Zoomed in (thinned=false)
+        each shot shows its START, MIDDLE and END frames: a caption or another character at an edge can be
+        left out with try_cut trims. speech is the share of the shot where someone talks.
         """
         result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path))
         return with_sheets(result, "look")
@@ -265,8 +267,8 @@ def create_server(jobs):
         closes on, e.g. "the hero looks back, then walks away"; give it a shot that can hold 1.5 s.
         Use look_song's chapters for a whole song; a short edit is one chapter, with why saying why that
         window, e.g. "the chorus, the loudest part". Add "flashback": true only when the brief wants that
-        chapter to go back. Fix the problems and call again until status is "ok"; change the plan whenever
-        you find a better idea.
+        chapter to go back; notes name chapters that go back in the source, they do not block. Fix the
+        problems and call again until status is "ok"; change the plan whenever you find a better idea.
         """
         return await anyio.to_thread.run_sync(
             lambda: jobs.plan_song(video, audio, brief, chapters, why, catalog_path))
@@ -283,21 +285,25 @@ def create_server(jobs):
     async def try_cut(
         video: str, shots: list[str], needs: list[int], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
-        previous: Optional[list[str]] = None,
+        previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
     ):
         """Lay your shots, in your order, on the beats of one planned chapter, without a model.
 
         music_start and duration are a plan_song chapter's. shots are ids from look_source in edit order;
         needs gives, for each shot, the index of the chapter need it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
-        for six shots; every need gets at least one shot. lines are the source's own voice lines, e.g.
-        [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
+        for six shots; every need gets at least one shot. trims keeps only part of a shot, one item per shot:
+        null for the whole shot or [in, out] in source seconds, e.g. trims=[null, [410.9, 415.1]] to leave out
+        a caption at the start and another character at the end; a kept part needs at least 0.5 s. lines are
+        the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
         is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
-        The result gives the plan's brief, the chapter's story and each clip's need.
+        The result gives the plan's brief, the chapter's story and each clip's need. notes name clips that go
+        back in the source: they are not problems; keep the order if the story stays clear.
         """
         result = await anyio.to_thread.run_sync(
-            lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous))
+            lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
+                                 trims))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
