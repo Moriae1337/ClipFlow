@@ -18,7 +18,12 @@ from clipflow.application.editing.preflight import (
     supporting_capacity,
     verified_repair_feedback,
 )
-from clipflow.application.editing.retrieval import reject_talking_candidates, retrieve_outline, talking_shot_ids
+from clipflow.application.editing.retrieval import (
+    reject_talking_candidates,
+    retrieve_outline,
+    talking_shot_ids,
+    trust_outline_citations,
+)
 from clipflow.application.editing.timing import best_music_window, fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -50,6 +55,7 @@ def catalog_edit(
     shot_scope: Optional[Sequence[str]] = None,
     music_start: Optional[float] = None,
     known_talking: Optional[Callable[[], Set[str]]] = None,
+    trust_outline: bool = False,
 ) -> Dict[str, Any]:
     """Build a catalog edit, reusing completed stages and preserving unsuccessful work.
 
@@ -58,6 +64,8 @@ def catalog_edit(
     :param shot_scope: Shot IDs the outline and search may use; ``None`` keeps the whole catalog.
     :param music_start: Song second where the edit begins; ``None`` lets timing pick the window.
     :param known_talking: Returns shots seen elsewhere with a talking face, such as by other song chapters.
+    :param trust_outline: Take the outline's card-chosen shots without the image check, and the first
+        timed assembly without a model choice.
     :returns: Planned/rendered result or explicit budget, capacity or editorial status.
     :raises ValueError: Changed job identity, changed artifacts or unsafe output destinations.
     """
@@ -180,6 +188,8 @@ def catalog_edit(
     if music_start is not None:
         # Unset keeps existing job identities.
         identity["music_start"] = music_start
+    if trust_outline:
+        identity["trust_outline"] = True
     job.mkdir(parents=True, exist_ok=True)
     state_path = job / "state.json"
     if state_path.is_symlink():
@@ -261,7 +271,9 @@ def catalog_edit(
                 retrieved, _ = step(
                     f"preflight-retrieval-{revision}",
                     lambda p, outline=outline: retrieve_outline(
-                        outline, database, output_path=p, encoder=encoder
+                        outline, database, output_path=p, encoder=encoder,
+                        # Fast edits widen short needs with the cited shots' source neighbours first.
+                        neighbours=trust_outline,
                     ),
                     dict(outline_sha256=_digest(outline)),
                 )
@@ -278,7 +290,8 @@ def catalog_edit(
                     wide, _ = step(
                         f"preflight-retrieval-wide-{revision}",
                         lambda p, outline=outline: retrieve_outline(
-                            outline, database, output_path=p, encoder=encoder, hits_per_need=10
+                            outline, database, output_path=p, encoder=encoder, hits_per_need=10,
+                            neighbours=trust_outline,
                         ),
                         dict(outline_sha256=_digest(outline)),
                     )
@@ -326,25 +339,35 @@ def catalog_edit(
                             max_distinct_capacity=preflight.get("max_distinct_capacity"),
                         )
                     # Only timing is in doubt: verification follows, and a failed check becomes a draft.
-                verified, checks = step(
-                    # A wide list gets its own stage, so default-width jobs resume unchanged.
-                    f"verified-{revision}" if hits == 6 else f"verified-wide-{revision}",
-                    lambda p, outline=outline, known=dict(known): retrieve_outline(
-                        outline,
-                        database,
-                        output_path=p,
-                        provider=budgeted,
-                        encoder=encoder,
-                        max_model_dispatches=8,
-                        known_decisions=known,
-                        hits_per_need=hits,
-                        # A wide list needs smaller batches so the 20-image cap still checks its candidates.
-                        # 12 needs fill one sheet with every first hit and most second hits; b1b51267 used a
-                        # first hit for 140 of 144 needs, and the top-up still checks needs left without one.
-                        batch_size=12 if hits == 6 else 4,
-                    ),
-                    dict(outline_sha256=_digest(outline)),
-                )
+                if trust_outline:
+                    # Fast edits: the outline chose each shot from its image card; skip the paid check.
+                    verified, checks = step(
+                        f"trusted-{revision}",
+                        lambda p, retrieved=retrieved: write_json_atomic(
+                            p, trust_outline_citations(retrieved), ensure_ascii=False, overwrite=False
+                        ),
+                        dict(retrieval_sha256=_digest(retrieved)),
+                    )
+                else:
+                    verified, checks = step(
+                        # A wide list gets its own stage, so default-width jobs resume unchanged.
+                        f"verified-{revision}" if hits == 6 else f"verified-wide-{revision}",
+                        lambda p, outline=outline, known=dict(known): retrieve_outline(
+                            outline,
+                            database,
+                            output_path=p,
+                            provider=budgeted,
+                            encoder=encoder,
+                            max_model_dispatches=8,
+                            known_decisions=known,
+                            hits_per_need=hits,
+                            # A wide list needs smaller batches so the 20-image cap still checks its candidates.
+                            # 12 needs fill one sheet with every first hit and most second hits; b1b51267 used a
+                            # first hit for 140 of 144 needs, and the top-up still checks needs left without one.
+                            batch_size=12 if hits == 6 else 4,
+                        ),
+                        dict(outline_sha256=_digest(outline)),
+                    )
                 # Remember checked pairs so a repair revision pays only for new ones.
                 for part in json.loads(Path(verified).read_text(encoding="utf-8"))["parts"]:
                     for candidate in part["candidates"]:
@@ -397,11 +420,12 @@ def catalog_edit(
                     database,
                     output_path=p,
                     provider=budgeted,
-                    max_model_dispatches=1,
+                    max_model_dispatches=0 if trust_outline else 1,
                     scene_workers=scene_workers,
                     music_window=music_window,
                     verdicts=verdicts,
                     min_hold=CUT_MIN_HOLD_SECONDS,
+                    auto_select=trust_outline,
                 ),
                 dict(retrieval_sha256=_digest(verified)),
             )

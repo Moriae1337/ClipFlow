@@ -72,6 +72,7 @@ def generate_edit(
     voice_story: Optional[Union[Path, str]] = None,
     known_talking: Optional[Callable[[], Set[str]]] = None,
     plan_attempts: Optional[int] = None,
+    trust_outline: bool = False,
 ) -> Dict[str, Any]:
     """Prepare source evidence and build a catalog edit under one cumulative request limit.
 
@@ -82,6 +83,7 @@ def generate_edit(
     :param voice_story: A song chapter's ready ``stories.json``; its lines are cut without a new line search.
     :param known_talking: Returns shots other song chapters saw with a talking face.
     :param plan_attempts: Plans to try before a draft; an edit without voice repairs at most once.
+    :param trust_outline: Use the outline's card-chosen shots without the image check or a model assembly choice.
     :returns: Catalog result with preparation included in dispatch counts.
     """
     if (
@@ -328,6 +330,8 @@ def generate_edit(
             extra["known_talking"] = known_talking
         if plan_attempts is not None:
             extra["max_outline_repairs"] = min(plan_attempts - 1, 1)
+        if trust_outline:
+            extra["trust_outline"] = True
         if scope is not None:
             extra["shot_scope"] = scope
         if music_start is not None:
@@ -341,6 +345,8 @@ def generate_edit(
                 extra["known_talking"] = known_talking
             if plan_attempts is not None:
                 extra["plan_attempts"] = plan_attempts
+            if trust_outline:
+                extra["trust_outline"] = True
             # A song chapter keeps its window, its blocks and the song's chosen lines.
             for key, value in (("shot_scope", scope), ("music_start", music_start), ("voice_story", voice_story)):
                 if value is not None:
@@ -379,6 +385,7 @@ def generate_edit(
                 **{k: v for k, v in (("shot_scope", scope), ("music_start", music_start),
                                      ("known_talking", known_talking)) if v is not None},
                 **({"max_outline_repairs": min(plan_attempts - 1, 1)} if plan_attempts is not None else {}),
+                **({"trust_outline": True} if trust_outline else {}),
             )
             if music_only["status"] in ("planned", "rendered"):
                 music_only["status"] = "draft_needs_review"  # The user asked for dialogue and got none.

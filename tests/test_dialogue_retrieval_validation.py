@@ -276,3 +276,25 @@ def test_oversized_speaker_evidence_is_omitted_explicitly(database, transcript, 
     assert context["segments"] == []
     assert context["omitted_segments"] == len(windows[0]["segments"])
 
+
+
+def test_an_id_cut_at_its_colon_takes_the_only_supplied_id_starting_so(database, transcript):
+    # Live 5b4c: Gemma 4 E4B returned only the part before ':'.
+    first = save_transcript(database, "first-source", transcript)
+    request = prepare_retrieval_request(
+        [get_context_window(database, first, 5)], "Find a complete thought.",
+        target_duration_seconds=20, voice_budget_seconds=5,
+    )
+    assert ":" in first
+    result = validate(request, [candidate(first.split(":")[0])])
+    assert result.moments[0].transcript_id == first
+
+
+def test_an_id_shared_by_two_supplied_transcripts_names_them_in_the_error(database, transcript):
+    ids = [save_transcript(database, source, transcript) for source in ("source-a", "source-b")]
+    request = prepare_retrieval_request(
+        [get_context_window(database, t, 5) for t in ids], "Find a complete thought.",
+        target_duration_seconds=20, voice_budget_seconds=5,
+    )
+    with pytest.raises(ValueError, match=f"not supplied; use one of: {ids[0]}, {ids[1]}"):
+        validate(request, [candidate("source-")])

@@ -92,7 +92,8 @@ def render_preview(
         with open(script, "w", encoding="utf-8") as handle:
             handle.write(cmd[graph + 1])
         cmd[graph : graph + 2] = ["-/filter_complex", script]
-        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        # Inside the stdio MCP server stdin is the protocol pipe; FFmpeg must not read it.
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         diagnostic_lines = [line for line in result.stderr.splitlines() if line.strip()]
         annotate_trace(returncode=result.returncode, diagnostic_lines=len(diagnostic_lines))
         if result.returncode != 0:

@@ -15,6 +15,39 @@ def music_cut_points(music, start, end, extra=()):
     return [start, *sorted({t for t in times | set(extra) if start < t < end}), end]
 
 
+class TimingInfeasible(ValueError):
+    """No cut assignment fits; ``diagnosis`` says why in words an editor can act on."""
+
+    def __init__(self, message: str, diagnosis: str):
+        super().__init__(message)
+        self.diagnosis = diagnosis
+
+
+def infeasible_diagnosis(points, capacities, min_hold) -> str:
+    """Walk which cut points each shot in order can reach and name where the chain breaks.
+
+    :param points: Music-clock cut points of the window, first and last included.
+    :param capacities: Usable seconds of each shot, in edit order.
+    """
+    reach, end = {0}, len(points) - 1
+    for k, capacity in enumerate(capacities):
+        before = reach
+        reach = {r for r in range(len(points)) for left in before
+                 if min_hold - 1e-8 <= points[r] - points[left] <= capacity + 1e-8}
+        if not reach:
+            if points[end] - points[min(before)] < min_hold - 1e-8:
+                return f"the music ends before clip {k}; remove {len(capacities) - k} shot(s)"
+            return (f"clip {k} ({capacity:.2f} s) is shorter than the gap to the next cut on the music; "
+                    "use a longer shot there")
+    if end in reach:
+        return "the shots fit only with chapter or lock limits; try another order"
+    if max(reach) < end:
+        return (f"the shots fill {points[max(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s on the "
+                f"music's cuts; add about {points[end] - points[max(reach)]:.1f} s of footage")
+    return (f"the shots need at least {points[min(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s "
+            "on the music's cuts; remove a shot")
+
+
 # Shortest on-screen hold: one beat at fast tempos (~103 BPM is 0.58 s). Shots still need
 # this much source (MIN_HOLD_SECONDS) to be described and searched.
 CUT_MIN_HOLD_SECONDS = 0.5
@@ -198,12 +231,13 @@ def time_ordered_sequence(
         raise ValueError("No measured music events available for timing")
     if len(events) > 1000:
         raise ValueError("Timing preview needs a bounded music window")
-    best = None
+    best, last_points = None, None
     for start in [fixed_start] if fixed_start is not None else sorted({music.best_start, *events}):
         end = start + duration
         if end > music.best_end + 1e-8:
             continue
         points = music_cut_points(music, start, end, [*preferred, *lock_times])
+        last_points = points
         states = {0: (0.0, [start])}
         for slot, capacity in enumerate(capacities):
             lock = locked_spans[slot] if locked_spans else None
@@ -253,7 +287,10 @@ def time_ordered_sequence(
         if result is not None and (best is None or result < best):
             best = result
     if best is None:
-        raise ValueError("No music-event assignment fits every source capacity; revise sequence or duration")
+        message = "No music-event assignment fits every source capacity; revise sequence or duration"
+        if last_points is None:
+            raise ValueError(message)
+        raise TimingInfeasible(message, infeasible_diagnosis(last_points, capacities, min_hold))
     boundaries = best[1]
     placements = [
         dict(source_start=span[0], source_end=span[0] + b - a, timeline_start=a, timeline_end=b)
@@ -299,3 +336,34 @@ def time_ordered_sequence(
             else {}
         ),
     )
+
+
+def place_where_visible(timing: dict, spans: list, visible: list) -> dict:
+    """Slide each part's trim inside its safe spans to where verification saw the subject.
+
+    Timeline times and holds stay; only source times move. Sync slots and parts cut into
+    several slots stay as they are.
+    :param spans: Safe source spans per part index.
+    :param visible: ``start``/``middle``/``end``/``throughout`` per part index.
+    """
+    placements = [dict(p) for p in timing["placements"]]
+    # Music-only timing has no voice slots: every clip is its own part.
+    slots = timing.get("slots") or [dict(kind="part", part_index=i) for i in range(len(placements))]
+    parts = [s.get("part_index") for s in slots if s["kind"] == "part"]
+    margin = 1 / timing["fps"]
+    for p, slot in zip(placements, slots):
+        if slot["kind"] != "part" or parts.count(slot["part_index"]) > 1:
+            continue
+        where, shot = visible[slot["part_index"]], spans[slot["part_index"]]
+        hold = p["source_end"] - p["source_start"]
+        room = [(a, b - margin) for a, b in shot if b - margin - a >= hold - 1e-6]
+        if where in ("start", "throughout") or not room:
+            continue
+        if where == "end":
+            start = room[-1][1] - hold
+        else:
+            mid = (shot[0][0] + shot[-1][1]) / 2
+            a, b = min(room, key=lambda r: max(r[0] - mid, mid - r[1], 0))
+            start = min(max(mid - hold / 2, a), b - hold)
+        p["source_start"], p["source_end"] = start, start + hold
+    return dict(timing, placements=placements)

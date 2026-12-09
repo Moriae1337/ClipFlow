@@ -104,8 +104,8 @@ def fitted_gains(gains, levels, target=TARGET_VOICE_OVER_MUSIC_DB, ceiling=MAX_V
     ]
 
 
-# Deepest per-line music duck (about -20 dB); deeper sounds like the song stopped.
-MIN_MUSIC_DUCK = 0.1
+# Deepest per-line music duck (about -16 dB); deeper stands out (016a: user asked for a lighter dip).
+MIN_MUSIC_DUCK = 0.16
 
 
 def deeper_ducks(gains, levels, ceiling=MAX_VOICE_GAIN, target=TARGET_VOICE_OVER_MUSIC_DB) -> list[Optional[float]]:

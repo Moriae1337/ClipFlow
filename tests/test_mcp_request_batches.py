@@ -12,6 +12,14 @@ from clipflow.scenes.models import SceneCard, SceneDescriptionBatch
 pytest.importorskip("mcp")
 
 
+
+def submit_seen(model, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    pending = model.pending(request_id)
+    for card in (pending or {}).get("scene_cards", []):
+        model.card(request_id, card["scene_id"])
+    return model.submit(request_id, response)
+
 class BridgeJobs:
     """The job operations the tools use, backed by one real connected-model bridge."""
 
@@ -105,13 +113,16 @@ def test_invalid_sibling_stays_pending_while_valid_answer_is_delivered():
     answers, threads = publish(model, {"a": description_request("a"), "b": description_request("b")})
     server = create_server(BridgeJobs(model))
     first, second = model.pending_ids()
+    for request_id in (first, second):  # as get_model_requests would hand them out
+        for card in model.pending(request_id)["scene_cards"]:
+            model.card(request_id, card["scene_id"])
 
     submitted = call(server, "submit_model_responses", {
         "job_id": "job", "responses": {first: answer(2), second: '{"descriptions": "wrong"}'}})
     results = json.loads(content_blocks(submitted)[0][1])["results"]
     assert results[first] == "accepted" and results[second].startswith("rejected:")
     assert model.pending_ids() == [second]
-    model.submit(second, answer(2))
+    submit_seen(model, second, answer(2))
     for thread in threads:
         thread.join(5)
     assert set(answers) == {"a", "b"}
@@ -129,7 +140,7 @@ def test_cards_beyond_the_inline_budget_point_to_get_scene_card(monkeypatch):
     assert [kind for kind, _ in blocks].count("image") == 2
     (deferred,) = [json.loads(text) for kind, text in blocks if kind == "text" and '"inline": false' in text]
     assert deferred["scene_id"] == 2 and deferred["fetch_with"] == "get_scene_card"
-    model.submit(model.pending_ids()[0], answer(3))
+    submit_seen(model, model.pending_ids()[0], answer(3))
     for thread in threads:
         thread.join(5)
 
@@ -182,7 +193,7 @@ def test_sheet_layout_sends_one_labelled_image_per_request_and_short_schema():
     sheet = cv2.imdecode(np.frombuffer(base64.b64decode(images[0].data), np.uint8), cv2.IMREAD_COLOR)
     assert sheet is not None and sheet.shape[1] < 1300
     for request_id in list(model.pending_ids()):
-        model.submit(request_id, answer(len(model.pending(request_id)["scene_cards"])))
+        submit_seen(model, request_id, answer(len(model.pending(request_id)["scene_cards"])))
     for thread in threads:
         thread.join(5)
 
@@ -247,7 +258,7 @@ def test_batches_stop_at_the_response_size_limit_and_report_the_rest(monkeypatch
     more = [r for r in texts if "more_pending" in r]
     assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
     for request_id in model.pending_ids():
-        model.submit(request_id, answer(2))
+        submit_seen(model, request_id, answer(2))
     for thread in threads:
         thread.join(5)
     assert set(answers) == set("abc")
@@ -275,7 +286,39 @@ def test_batch_text_limit_ignores_images_until_the_image_cap(monkeypatch, image_
     more = [r for r in texts if "more_pending" in r]
     assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
     for request_id in model.pending_ids():
-        model.submit(request_id, answer(2))
+        submit_seen(model, request_id, answer(2))
     for thread in threads:
         thread.join(5)
     assert set(answers) == set("abc")
+
+
+def black_cards_request(tag, count):
+    import cv2
+    import numpy as np
+
+    image = bytes(cv2.imencode(".jpg", np.zeros((48, 256, 3), np.uint8))[1])
+    cards = [SceneCard(i, image, "image/jpeg") for i in range(count)]
+    return ModelRequest(system_prompt="Describe", storyboard={"tag": tag}, scene_cards=cards,
+                        response_schema=SceneDescriptionBatch)
+
+
+def test_an_answer_waits_until_its_cards_were_handed_out_and_single_reads_bring_them():
+    from clipflow.interfaces.mcp.tools import create_server
+
+    model = ConnectedModel(max_pending=1, timeout_seconds=10)
+    answers, threads = publish(model, {"a": black_cards_request("a", 40)})
+    server = create_server(BridgeJobs(model))
+    (request_id,) = model.pending_ids()
+    # Live 583d: outlines were answered by scripts from text alone; never more than a schema check.
+    for _ in range(3):
+        with pytest.raises(ValueError, match="40 scene cards you have not viewed"):
+            model.submit(request_id, answer(40))
+    blocks = content_blocks(call(server, "get_model_request", {"job_id": "job"}))
+    assert json.loads(blocks[0][1])["request_id"] == request_id
+    # 40 cards come as sheets of 16, 16 and 8 instead of one sheet too tall to read.
+    assert [kind for kind, _ in blocks[1:]] == ["text", "image"] * 3
+    assert "sheet 3:" in blocks[5][1]
+    model.submit(request_id, answer(40))
+    for thread in threads:
+        thread.join(5)
+    assert set(answers) == {"a"}

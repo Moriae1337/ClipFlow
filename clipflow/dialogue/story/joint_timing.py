@@ -1,7 +1,7 @@
 """Couple full source-voice placement to measured-event visual timing."""
 
 import math
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.dialogue.constants import MIN_PHRASE_PAUSE_SECONDS
@@ -12,11 +12,33 @@ from clipflow.dialogue.story.source_sync import (
     sync_span,
     sync_window,
 )
-from clipflow.dialogue.story.speech_cuts import speech_cut_preferences
 from clipflow.dialogue.story.timing import DialoguePlacementPolicy
-from clipflow.planning import time_ordered_sequence
+from clipflow.planning import offbeat_cut_options, time_ordered_sequence
 
 TIMING_POLICY = "joint-source-voice-v4-source-sync"
+
+
+def nudge_anchors_to_footage(
+    anchors: Sequence[int],
+    capacity: Sequence[float],
+    voice_before: Callable[[int, int], float],
+    sync_room: Callable[[int, int], float],
+) -> list[int]:
+    """Move each later cue's anchor to the first part where the voice before it fits the footage.
+
+    :param voice_before: Seconds of voice from cue ``i`` up to cue ``j``, pauses included.
+    :param sync_room: Seconds the own synced shots of cues ``i`` to ``j - 1`` may add.
+    :returns: Ordered part indexes; an anchor moves only while its parts run short and a later part exists.
+    """
+    moved = list(anchors)
+    for later in range(1, len(moved)):
+        moved[later] = max(moved[later], moved[later - 1])
+        while moved[later] < len(capacity) - 1 and any(
+            sum(capacity[moved[i] : moved[later] + 1]) + sync_room(i, later) + 1e-6 < voice_before(i, later)
+            for i in range(later)
+        ):
+            moved[later] += 1
+    return moved
 
 
 def time_dialogue_sequence(
@@ -30,16 +52,23 @@ def time_dialogue_sequence(
     words_by_cue: Optional[Mapping[str, Sequence[tuple[float, float, str]]]] = None,
     source_shots: Optional[Mapping[str, tuple[float, float]]] = None,
     sync_marks: Optional[Mapping[str, str]] = None,
+    phrase_anchors: Optional[Sequence[Mapping[str, Any]]] = None,
+    nudge_anchors: bool = False,
     **timing_options: Any,
 ) -> dict:
     """Find a complete bounded voice/visual placement, keeping every cue in source form.
 
     :param anchors: Per-cue visual part indexes, in playback order; voice may cross cuts.
     :param region: Soft placement preference in original music-file seconds, not a boundary.
-    :param words_by_cue: Optional source-time words per cue; cuts then prefer word boundaries.
+    :param words_by_cue: Optional source-time words per cue; synced openings end after their first phrase.
     :param source_shots: Optional source shot ranges by shot ID; each cue with words then opens on
         its own shot in sync where that fits, and only if no placement fits do all cues stay voice-over.
     :param sync_marks: Optional model-marked first phrase per cue ID; see ``first_phrase_end``.
+    :param phrase_anchors: Optional ``cue_id``, ``offset`` (seconds after the cue starts) and ``part_index``:
+        that part is on screen when the phrase begins. If no placement fits them, they are dropped.
+    :param nudge_anchors: Move a later cue to the first later part whose footage holds the voice before it,
+        instead of naming the shortfall; moves are listed in ``anchor_moves``.
+    :returns: The timing, marked ``offbeat_fallback`` when some cuts had to leave the music events.
     :raises ValueError: Invalid obligations, infeasibility or explicit search-budget exhaustion.
     """
     if (
@@ -52,6 +81,7 @@ def time_dialogue_sequence(
         or len({o["cue_id"] for o in options}) != len(options)
         or not all(math.isfinite(v) for v in region)
         or not music.best_start <= region[0] < region[1] <= music.best_end
+        or any(not 0 <= a["part_index"] < len(safe_spans) or a["offset"] < 0 for a in phrase_anchors or ())
     ):
         raise ValueError("Invalid ordered voice anchors or preferred music region")
     policy = DialoguePlacementPolicy()
@@ -100,6 +130,22 @@ def time_dialogue_sequence(
     # Live c64e68e7: the last line sat on part 13 of 15, whose shots hold 3.3 s for a 6.7 s line,
     # so every leaf failed; name the cue at once instead of exhausting the search.
     capacity = [sum(b - a for a, b in spans) for spans in safe_spans]
+    moves: list[dict[str, Any]] = []
+    if nudge_anchors:
+        # Live 2b3b ch0: parts 6-10 held 8.4 s for 8.5 s of voice; one part later fits without a new plan.
+        fitted = nudge_anchors_to_footage(
+            anchors,
+            capacity,
+            lambda i, j: remaining[i] - remaining[j],
+            lambda i, j: sum(own_sync_room(o) for o in options[i:j]),
+        )
+        moves = [
+            dict(cue_id=o["cue_id"], from_part=a, to_part=b) for o, a, b in zip(options, anchors, fitted) if a != b
+        ]
+        anchors = fitted
+        # A phrase still has to come after its cue's opening part.
+        opening = {o["cue_id"]: a for o, a in zip(options, anchors)}
+        phrase_anchors = [p for p in phrase_anchors or () if p["part_index"] > opening[p["cue_id"]]] or None
     for index, part in enumerate(anchors):
         tail = sum(capacity[part:]) + sum(own_sync_room(o) for o in options[index:])
         if tail + 1e-6 < remaining[index]:
@@ -121,21 +167,26 @@ def time_dialogue_sequence(
                     f"{options[index]['cue_id']} (part {first}) runs {voice:.1f} s while parts {first}-{last} hold "
                     f"{room:.1f} s of footage. Anchor the later cue to a later part; keep the shot count."
                 )
-    nodes, exhausted = 0, False
-    # Live 1310a169: voices packed at the start while their anchored parts sat at the end, so 512
-    # leaves failed; a voice-free visual timing shows where each anchored part lands.
-    try:
-        visual = time_ordered_sequence(
-            music,
-            safe_spans,
-            duration=music.best_duration,
-            fixed_start=music.best_start,
-            **({"chapter_indices": chapter_indices} if chapter_indices is not None else {}),
-            **timing_options,
-        )
-        guide: Optional[list[float]] = [visual["placements"][p]["timeline_start"] for p in anchors]
-    except ValueError:
-        guide = None
+    nodes, exhausted, budget = 0, False, max_nodes
+    cut_options: dict[str, Any] = {}
+
+    def visual_guide() -> Optional[list[float]]:
+        """Return each anchored part's start in a voice-free visual timing, or ``None`` if none fits."""
+        # Live 1310a169: voices packed at the start while their anchored parts sat at the end, so 512
+        # leaves failed; a voice-free visual timing shows where each anchored part lands.
+        try:
+            visual = time_ordered_sequence(
+                music,
+                safe_spans,
+                duration=music.best_duration,
+                fixed_start=music.best_start,
+                **({"chapter_indices": chapter_indices} if chapter_indices is not None else {}),
+                **timing_options,
+                **cut_options,
+            )
+        except ValueError:
+            return None
+        return [visual["placements"][p]["timeline_start"] for p in anchors]
 
     def sync_clips(voices: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Return the source-synced opening of every placed cue whose own shot fits one."""
@@ -183,7 +234,7 @@ def time_dialogue_sequence(
 
     def search(index: int, earliest: float, voices: list[dict[str, Any]]) -> Any:
         nonlocal nodes, exhausted
-        if nodes >= max_nodes:
+        if nodes >= budget:
             exhausted = True
             return None
         nodes += 1
@@ -203,6 +254,12 @@ def time_dialogue_sequence(
                             for a, v in zip(anchors, voices)
                             if a == part and v["cue_id"] not in syncs
                         ]
+                        + [
+                            v["timeline_start"] + p["offset"]
+                            for p in (phrase_anchors if use_phrases else ())
+                            for v in voices
+                            if p["part_index"] == part and p["cue_id"] == v["cue_id"]
+                        ]
                     )
                     locks.append(None)
                 else:
@@ -214,7 +271,9 @@ def time_dialogue_sequence(
                     part = slots[j - 1]["part_index"]
                 if chapter_indices is not None:
                     chapters.append(chapter_indices[part])
-            avoid, preferred = speech_cut_preferences(voices, words_by_cue) if words_by_cue else ((), None)
+            # Live cf04: under a voice 23 of 30 cuts left the beat for gaps between words. The picture
+            # may cut mid-word while the voice plays on; only a synced shot shows the mouth, and its
+            # locked span already ends on a beat outside the phrase.
             try:
                 timing = time_ordered_sequence(
                     music,
@@ -222,11 +281,10 @@ def time_dialogue_sequence(
                     duration=music.best_duration,
                     fixed_start=music.best_start,
                     required_times=required,
-                    avoid_spans=avoid,
-                    preferred_cuts=preferred,
                     locked_spans=locks if syncs else None,
                     **({"chapter_indices": chapters} if chapter_indices is not None else {}),
                     **timing_options,
+                    **cut_options,
                 )
             except ValueError:
                 return None
@@ -236,6 +294,8 @@ def time_dialogue_sequence(
                 slots=[dict(s, **syncs[s["cue_id"]]) if s["kind"] == "sync" else s for s in slots],
                 voice_search_nodes=nodes,
                 voice_policy=TIMING_POLICY,
+                **({"phrase_anchors": [dict(p) for p in phrase_anchors] if use_phrases else []}
+                   if phrase_anchors else {}),
             )
         latest = limit - remaining[index]
         option = options[index]
@@ -281,12 +341,42 @@ def time_dialogue_sequence(
         return None
 
     result = None
-    # Synced placements first; a fresh voice-over search keeps today's result when none fits.
-    for use_sync in ([True, False] if source_shots and words_by_cue else [False]):
-        nodes, exhausted = 0, False
-        result = search(0, music.best_start, [])
+    modes: list[tuple[dict[str, Any], int]] = [({}, max_nodes)]
+    if not {"preferred_cuts", "avoid_spans"} & timing_options.keys():
+        # Live ea8b05e2: on music events alone ch1's later line could not reach its part and ch2's
+        # shots held 1.25 s spare, so both exhausted the search; a few paid off-beat cuts timed each
+        # in under 5 nodes. Off-beat leaves are slow, so that pass gets a smaller budget.
+        modes.append((offbeat_cut_options(music, music.best_start, music.best_end, fps), max(1, max_nodes // 16)))
+    for cut_options, budget in modes:
+        guide = visual_guide()
+        # Synced placements first; a fresh voice-over search keeps today's result when none fits.
+        # Phrase anchors likewise: a plan without them beats no plan.
+        for use_phrases in ([True, False] if phrase_anchors else [False]):
+            for use_sync in ([True, False] if source_shots and words_by_cue else [False]):
+                nodes, exhausted = 0, False
+                result = search(0, music.best_start, [])
+                if result is not None:
+                    break
+            if result is not None:
+                break
+        if result is not None and phrase_anchors and not use_phrases:
+            # Live 0c9d ch1: 2 of 4 phrases had no room and all 4 were dropped; put back, in story
+            # order, each phrase that still times with the ones kept.
+            wanted, phrase_anchors, use_phrases = phrase_anchors, [], True
+            for phrase in wanted:
+                phrase_anchors.append(phrase)
+                nodes, exhausted = 0, False
+                trial = search(0, music.best_start, [])
+                if trial is None:
+                    phrase_anchors.pop()
+                else:
+                    result = trial
         if result is not None:
+            if cut_options:
+                result["offbeat_fallback"] = True
             break
+    if result is not None and moves:
+        result["anchor_moves"] = moves
     if result is None:
         raise ValueError(
             "Joint voice search budget exhausted"

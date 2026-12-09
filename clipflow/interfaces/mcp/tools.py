@@ -15,6 +15,8 @@ MAX_INLINE_CARD_BYTES = 8 * 1024 * 1024
 MAX_BATCH_RESPONSE_BYTES = 320 * 1024
 # Safety cap for base64 sheet images in one get_model_requests reply.
 MAX_BATCH_IMAGE_BYTES = 8 * 1024 * 1024
+# Live 583d: one sheet of 58 cards was ~4000 px tall; vision models shrink it past reading.
+SHEET_CARDS = 16
 
 
 def create_server(jobs):
@@ -26,6 +28,19 @@ def create_server(jobs):
     server = FastMCP("ClipFlow", instructions=SERVER_INSTRUCTIONS)
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+
+    def card_sheets(job_id, request_id, request) -> list:
+        """Label and tile a request's scene cards into sheets of up to SHEET_CARDS each."""
+        from clipflow.scenes.adapters.cards import compose_batch_sheet
+
+        cards = [jobs.card(job_id, request_id, c["scene_id"]) for c in request["scene_cards"]]
+        parts: list = []
+        for start in range(0, len(cards), SHEET_CARDS):
+            parts.append(TextContent(type="text", text=(
+                f"request_id={request_id} sheet {start // SHEET_CARDS + 1}: each SCENE header is the scene_id")))
+            parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(
+                compose_batch_sheet(cards[start : start + SHEET_CARDS])).decode("ascii")))
+        return parts
 
     @server.tool(annotations=write, structured_output=False)
     def start_edit(
@@ -109,9 +124,12 @@ def create_server(jobs):
         scene_workers: int = 4,
         description_workers: int = 4,
         vision_provider: Optional[str] = None,
+        model_scope: str = "images",
+        local_url: Optional[str] = None,
+        local_model: Optional[str] = None,
         dialogue: bool = False,
         voice_budget_seconds: Optional[float] = None,
-        quality: str = "balanced",
+        quality: str = "normal",
         chapter_workers: Optional[int] = None,
         plan_attempts: Optional[int] = None,
         duration: Optional[float] = None,
@@ -122,13 +140,17 @@ def create_server(jobs):
         Answer every request until the job completes; outputs.preview is the final video.
         A chapter that ends as a draft is kept; outputs.draft_review lists its shots to check.
         Pass model only when the connected agent's actual identity is known; the same model
-        lets a repeated run reuse earlier answers. vision_provider ("gemini", "openai" or
-        "anthropic") answers shot descriptions, search checks and block summaries through that API,
-        in parallel; the remaining requests still come to you.
+        lets a repeated run reuse earlier answers. vision_provider ("gemini", "openai",
+        "anthropic" or "local") answers shot descriptions, search checks and block summaries through
+        that model, in parallel; the remaining requests still come to you. model_scope="all" sends
+        every request to that model instead, and you only wait for the job to complete.
+        "local" is any OpenAI-compatible server (LM Studio, Ollama, llama.cpp); it is found on the
+        usual local ports with its only loaded model, or local_url and local_model name them.
         dialogue=True first chooses one story of the characters' own lines for the whole song
         (outputs voice_story); voice_budget_seconds caps their total length, the whole song by default.
-        quality trades care for speed: "draft" (1 plan per chapter), "balanced" (2) or "best" (3);
-        chapter_workers (chapters at once, 1-4) and plan_attempts (1-3) override the preset.
+        quality "fast" gives a quick first cut: one plan per chapter, whose shots chosen from the image
+        cards are used without a separate check; "normal" checks shots and may replan. chapter_workers
+        (chapters at once, 1-4) and plan_attempts (1-3) override the preset.
         duration edits only that many seconds of the song (10 or more), the liveliest part
         unless music_start sets where it begins.
         """
@@ -142,6 +164,9 @@ def create_server(jobs):
             scene_workers=scene_workers,
             description_workers=description_workers,
             vision_provider=vision_provider,
+            model_scope=model_scope,
+            local_url=local_url,
+            local_model=local_model,
             dialogue=dialogue,
             voice_budget_seconds=voice_budget_seconds,
             quality=quality,
@@ -190,6 +215,105 @@ def create_server(jobs):
             lambda: jobs.run_step(step, inputs, model=model, max_model_requests=max_model_requests)
         )
 
+    def with_sheets(result: dict, title: str) -> list:
+        """Return a tool result as JSON text followed by its labelled JPEG sheets."""
+        sheets = result.pop("sheets")
+        parts: list = [TextContent(type="text", text=json.dumps(result, indent=0))]
+        for number, sheet in enumerate(sheets, 1):
+            parts.append(TextContent(type="text", text=f"{title} sheet {number}: each SCENE header is a scene above"))
+            parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
+        return parts
+
+    @server.tool(annotations=write, structured_output=False)
+    async def prepare_source(video: str, catalog_path: Optional[str] = None) -> dict:
+        """Prepare a video before editing it: cut it into shots, then transcribe its speech with Whisper.
+
+        Call it first for a new video. It returns state "preparing" at once; call again every ~20 s until
+        state is "done" (shots, lines, seconds) or "failed". A prepared video returns "done" quickly.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.prepare_source(video, catalog_path))
+
+    @server.tool(annotations=read, structured_output=False)
+    async def look_source(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None):
+        """See shots of an indexed source range: ids, source times, speech share, motion and frame sheets.
+
+        Look at the whole source first, then zoom into the ranges you want; thinned=true means
+        some shots were left out of this look. speech is the share of the shot where someone talks.
+        """
+        result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path))
+        return with_sheets(result, "look")
+
+    @server.tool(annotations=read, structured_output=False)
+    async def look_song(audio: str) -> dict:
+        """See a song before cutting it in chapters: length, tempo, energy per 5 s (level 0-9) and chapter edges.
+
+        chapters meet end to end on beats; you may move an edge toward an energy change, but keep them meeting.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio))
+
+    @server.tool(annotations=write, structured_output=False)
+    async def plan_song(video: str, audio: str, chapters: list[dict], catalog_path: Optional[str] = None) -> dict:
+        """Before cutting a long song, plan every chapter: its source range in story order and what happens there.
+
+        chapters: one per look_song chapter, e.g. {"music_start": 0, "duration": 22.86, "source": [640, 740],
+        "story": "the ambush"}; add "flashback": true only when the brief wants that chapter to go back.
+        Fix the problems and call again until status is "ok"; try_cut then checks each chapter's shots stay
+        in its range.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.plan_song(video, audio, chapters, catalog_path))
+
+    @server.tool(annotations=read, structured_output=False)
+    async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None) -> dict:
+        """List the source's spoken lines in a range: line index, spoken time, text and reliable.
+
+        Use line indexes in try_cut lines; reliable=false lines have doubtful timing.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.find_lines(video, start, end, catalog_path))
+
+    @server.tool(annotations=write, structured_output=False)
+    async def try_cut(
+        video: str, shots: list[str], audio: str, music_start: float, duration: float,
+        catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
+        previous: Optional[list[str]] = None,
+    ):
+        """Lay your shots, in your order, on the beats of a song window, without a model.
+
+        shots are ids from look_source in edit order. lines are the source's own voice lines, e.g.
+        [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
+        is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
+        sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
+        previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
+        """
+        result = await anyio.to_thread.run_sync(
+            lambda: jobs.try_cut(video, shots, audio, music_start, duration, catalog_path, lines, previous))
+        return with_sheets(result, "cut")
+
+    @server.tool(annotations=write, structured_output=False)
+    async def check_cut(plan: str, seen: list[dict]) -> dict:
+        """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
+
+        seen: one item per clip, e.g. {"clip": 4, "what": "only Rival's hand with a knife at the edge",
+        "subject": "partial"}. Write what is in frame first, then subject: clear (the brief's subject is
+        well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none.
+        partial and none become problems: change those clips with try_cut and check again.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
+
+    @server.tool(annotations=write, structured_output=False)
+    async def apply_cut(
+        plan: Optional[str] = None, source_effects: bool = True, catalog_path: Optional[str] = None,
+        plans: Optional[list[str]] = None, keep: Optional[list[dict]] = None,
+    ) -> dict:
+        """Render a try_cut result with its voice lines and the source's sound effects; returns the preview.
+
+        plan is the "plan" path try_cut returned. While try_cut or check_cut problems are open it returns
+        state "open" with them: fix them, or keep one on purpose with keep=[{"chapter": n, "problem":
+        "<exact text>", "why": "<reason>"}]. Then it returns state "rendering"; call again with the same
+        plan every ~20 s until state is "done" (with preview) or "failed". For a song cut in chapters pass
+        plans: every chapter's plan in song order; they are joined into one video.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.apply_cut(plan, source_effects, catalog_path, plans, keep))
+
     @server.tool(annotations=write, structured_output=False)
     def start_block_map(
         video: str,
@@ -223,9 +347,12 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(lambda: jobs.status(job_id, wait_seconds))
 
     @server.tool(annotations=read, structured_output=False)
-    def get_model_request(job_id: str, request_id: Optional[str] = None) -> dict:
-        """Read a named pending request; omitted request_id selects the oldest unanswered one."""
-        return jobs.request(job_id, request_id) if request_id is not None else jobs.request(job_id)
+    def get_model_request(job_id: str, request_id: Optional[str] = None):
+        """Read a pending request with its scene cards; omitted request_id selects the oldest unanswered one."""
+        request = jobs.request(job_id, request_id) if request_id is not None else jobs.request(job_id)
+        return [TextContent(type="text", text=json.dumps(request, indent=0))] + card_sheets(
+            job_id, request["request_id"], request
+        )
 
     @server.tool(annotations=read, structured_output=False)
     def get_model_requests(
@@ -233,7 +360,7 @@ def create_server(jobs):
     ):
         """Read pending requests with their scene evidence inline.
 
-        layout="sheet" sends one labelled image per request (SCENE <scene_id> headers);
+        layout="sheet" sends labelled images of up to 16 cards each (SCENE <scene_id> headers);
         layout="cards" sends each scene card separately. include_schema=False keeps only
         the title of a response_schema you have already seen.
         Stops adding requests past ~320 KB of text or 8 MB of images; the reply then says how many remain.
@@ -252,14 +379,7 @@ def create_server(jobs):
             # One value per line: agents that spill large results to a file read it in line chunks.
             parts: List[Union[TextContent, ImageContent]] = [TextContent(type="text", text=json.dumps(request, indent=0))]
             if layout == "sheet" and request["scene_cards"]:
-                # One image per request: agents that inspect each image as a step take one step.
-                from clipflow.scenes.adapters.cards import compose_batch_sheet
-
-                cards = [jobs.card(job_id, request_id, c["scene_id"]) for c in request["scene_cards"]]
-                parts.append(TextContent(
-                    type="text", text=f"request_id={request_id} sheet: each SCENE header is the scene_id"))
-                parts.append(ImageContent(type="image", mimeType="image/jpeg",
-                                          data=base64.b64encode(compose_batch_sheet(cards)).decode("ascii")))
+                parts += card_sheets(job_id, request_id, request)
             else:
                 for card in request["scene_cards"]:
                     image = jobs.card(job_id, request_id, card["scene_id"])

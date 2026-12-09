@@ -10,6 +10,13 @@ from clipflow.application.mcp.jobs import EditJobs
 from clipflow.application.mcp.workspace import Workspace
 
 
+
+def submit_seen(jobs, job_id, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    for card in jobs.request(job_id, request_id).get("scene_cards", []):
+        jobs.card(job_id, request_id, card["scene_id"])
+    return jobs.submit(job_id, request_id, response)
+
 def wait(jobs, job_id, condition, seconds=20):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -31,7 +38,7 @@ def test_block_map_job_publishes_requests_one_by_one_and_records_them(indexed, t
             assert len(status["pending_request_ids"]) == 1
             request = jobs.request(job_id)
             assert request["storyboard"]["stage"] == "block_summary"
-            jobs.submit(job_id, request["request_id"], ANSWER)
+            submit_seen(jobs, job_id, request["request_id"], ANSWER)
         status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert status["state"] == "completed", status["error"]
         report = json.loads(open(status["outputs"]["block_map"], encoding="utf-8").read())
@@ -49,10 +56,10 @@ def test_block_map_workers_publish_requests_together(indexed, tmp_path):  # noqa
                                       model="test-agent", workers=2)["job_id"]
         status = wait(jobs, job_id, lambda s: len(s["pending_request_ids"]) == 2)
         for request_id in status["pending_request_ids"]:
-            jobs.submit(job_id, request_id, ANSWER)
+            submit_seen(jobs, job_id, request_id, ANSWER)
         status = wait(jobs, job_id, lambda s: s["pending_request_ids"] or s["state"] != "running")
         for request_id in status["pending_request_ids"]:
-            jobs.submit(job_id, request_id, ANSWER)
+            submit_seen(jobs, job_id, request_id, ANSWER)
         status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert status["state"] == "completed", status["error"]
         report = json.loads(open(status["outputs"]["block_map"], encoding="utf-8").read())
@@ -85,7 +92,7 @@ def test_block_selection_job_answers_one_request_and_publishes_the_selection(tmp
         request = jobs.request(job_id)
         assert request["storyboard"]["stage"] == "block_selection"
         assert request["storyboard"]["min_source_seconds"] == 40
-        jobs.submit(job_id, request["request_id"], json.dumps(dict(
+        submit_seen(jobs, job_id, request["request_id"], json.dumps(dict(
             status="ready", selected_block_indexes=[3], unmet_brief_parts=[], rationale="fight")))
         status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert status["state"] == "completed", status["error"]
@@ -198,7 +205,7 @@ def test_map_outline_job_answers_one_request_and_publishes_the_outline(indexed, 
         wait(jobs, job_id, lambda s: s["pending_request_ids"])
         request = jobs.request(job_id)
         assert request["storyboard"]["stage"] == "map_outline" and request["storyboard"]["chapter_count"] == 2
-        jobs.submit(job_id, request["request_id"], answer(chapter(22, [0]), chapter(45, [1, 2])))
+        submit_seen(jobs, job_id, request["request_id"], answer(chapter(22, [0]), chapter(45, [1, 2])))
         status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert status["state"] == "completed", status["error"]
         report = json.loads(open(status["outputs"]["map_outline"], encoding="utf-8").read())
@@ -237,7 +244,7 @@ def test_episode_map_job_answers_one_request_per_page_and_publishes_the_map(inde
         wait(jobs, job_id, lambda s: s["pending_request_ids"])
         request = jobs.request(job_id)
         assert request["storyboard"]["stage"] == "episode_map"
-        jobs.submit(job_id, request["request_id"], page(episode(1), episode(2)))
+        submit_seen(jobs, job_id, request["request_id"], page(episode(1), episode(2)))
         status = wait(jobs, job_id, lambda s: s["state"] in ("completed", "failed"))
         assert status["state"] == "completed", status["error"]
         report = json.loads(open(status["outputs"]["episode_map"], encoding="utf-8").read())

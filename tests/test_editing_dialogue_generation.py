@@ -17,6 +17,9 @@ from clipflow.dialogue.models import IsolatedDialogue
 
 
 class Provider(JointProvider):
+    # A connected agent's answers pass the submit check, which asks for every cue's later phrases.
+    show_phrases = True
+
     def generate(self, request, repair_hint=None):
         kind, data = request.response_schema.__name__, request.storyboard
         if kind == "DialogueMomentSelection":

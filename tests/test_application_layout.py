@@ -107,9 +107,11 @@ def test_application_operation_signatures_are_preserved():
             assert window.kind is inspect.Parameter.KEYWORD_ONLY and window.default is None
             verdicts = actual.parameters["verdicts"]
             assert verdicts.kind is inspect.Parameter.KEYWORD_ONLY and verdicts.default == ("confirmed",)
+            auto = actual.parameters["auto_select"]
+            assert auto.kind is inspect.Parameter.KEYWORD_ONLY and auto.default is False
             actual = actual.replace(parameters=[
                 parameter for parameter in actual.parameters.values()
-                if parameter.name not in ("scene_workers", "music_window", "verdicts")
+                if parameter.name not in ("scene_workers", "music_window", "verdicts", "auto_select")
             ])
         if name == "outline_source":
             grid = actual.parameters["beat_grid"]

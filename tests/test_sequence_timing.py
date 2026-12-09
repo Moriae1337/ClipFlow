@@ -238,3 +238,77 @@ def test_cut_preferences_move_a_cut_from_a_word_to_a_nearby_boundary():
     assert moved["boundaries"][1]==pytest.approx(cut+.25)
     with pytest.raises(ValueError,match="Cut preferences"):
         time_ordered_sequence(music(),spans,duration=4,fixed_start=10,avoid_spans=[(12,11,.5)])
+
+
+def visible_timing():
+    # Part 0 holds 2 s of a 0-6 s shot, part 1 is a synced line, part 2 holds 1 s of two safe pieces.
+    return dict(fps=30, slots=[dict(kind="part", part_index=0), dict(kind="sync", cue_id="a"),
+                               dict(kind="part", part_index=1), dict(kind="part", part_index=2)],
+                placements=[dict(source_start=0, source_end=2, timeline_start=0, timeline_end=2),
+                            dict(source_start=50, source_end=51, timeline_start=2, timeline_end=3),
+                            dict(source_start=10, source_end=11, timeline_start=3, timeline_end=4),
+                            dict(source_start=20, source_end=21, timeline_start=4, timeline_end=5)])
+
+
+SPANS = [[(0, 6)], [(10, 14)], [(20, 21.5), (23, 26)]]
+
+
+@pytest.mark.parametrize("where, expected", [
+    ("start", (0, 10, 20)), ("throughout", (0, 10, 20)),
+    ("end", (6 - 1 / 30 - 2, 14 - 1 / 30 - 1, 26 - 1 / 30 - 1)),
+    ("middle", (2, 11.5, 23)),
+])
+def test_trims_slide_to_where_verification_saw_the_subject(where, expected):
+    from clipflow.planning.sequence_timing import place_where_visible
+
+    timing = visible_timing()
+    moved = place_where_visible(timing, SPANS, [where] * 3)
+    parts = [p for p, s in zip(moved["placements"], timing["slots"]) if s["kind"] == "part"]
+    assert [p["source_start"] for p in parts] == pytest.approx(expected)
+    for before, after in zip(timing["placements"], moved["placements"]):
+        assert after["timeline_start"] == before["timeline_start"]
+        assert after["source_end"] - after["source_start"] == pytest.approx(before["source_end"] - before["source_start"])
+    assert moved["placements"][1] == timing["placements"][1]  # the synced line stays on its voice
+    assert timing["placements"][0]["source_start"] == 0  # the input is not changed
+
+
+def test_a_part_cut_into_several_slots_stays_in_place():
+    from clipflow.planning.sequence_timing import place_where_visible
+
+    timing = visible_timing()
+    timing["slots"][2] = dict(kind="part", part_index=0)
+    moved = place_where_visible(timing, SPANS, ["end"] * 3)
+    assert moved["placements"][0] == timing["placements"][0]
+    assert moved["placements"][2] == timing["placements"][2]
+
+
+def test_music_only_timing_treats_every_clip_as_its_own_part():
+    from clipflow.planning.sequence_timing import place_where_visible
+
+    timing = dict(fps=30, placements=[dict(source_start=0, source_end=2, timeline_start=0, timeline_end=2)])
+    moved = place_where_visible(timing, [[(0, 6)]], ["end"])
+    assert moved["placements"][0]["source_end"] == pytest.approx(6 - 1 / 30)
+    assert "slots" not in moved
+
+
+def test_a_music_chapter_trims_where_verification_saw_the_subject(library, candidates, tmp_path, monkeypatch):
+    from clipflow.application.editing import timing as module
+
+    retrieved = json.loads(candidates.read_text())
+    for part in retrieved["parts"]:
+        for c in part["candidates"]:
+            c["visible"] = "end"
+    candidates.write_text(json.dumps(retrieved))
+    prepare_timing_sequence(library, candidates)
+    assert {s["visible"] for s in json.loads(library[2].read_text())["shots"]} == {"end"}
+    audio = tmp_path / "song.mp3"
+    audio.write_bytes(b"audio")
+    monkeypatch.setattr(module, "inspect_visual_sources", lambda ids, candidates, **k:
+                        {str(i): [(c.source_start, c.source_end)] for i, c in enumerate(candidates)})
+    monkeypatch.setattr(module, "analyze_music_with_activity", lambda *a, **k: SimpleNamespace(music=music()))
+    result = module.time_sequence(library[2], audio, tmp_path / "timed.mp4", catalog_path=library[1], duration=4.5)
+    shots = json.loads(library[2].read_text())["shots"]
+    clips = json.loads(open(result["plan"]).read())["clips"]
+    for clip, shot in zip(clips, shots):
+        assert clip["source_end"] == pytest.approx(shot["source_end"] - 1 / 30)
+    assert any(c["source_start"] > s["source_start"] + 1e-6 for c, s in zip(clips, shots))  # trims really moved

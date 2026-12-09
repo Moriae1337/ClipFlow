@@ -16,6 +16,10 @@ from clipflow.interfaces.mcp.tools import create_server
 from clipflow.interfaces.mcp.transport import run_stdio
 
 
+# A real 8x8 JPEG: get_model_request tiles cards into a sheet.
+FIXTURE_JPEG = bytes(__import__("cv2").imencode(".jpg", __import__("numpy").zeros((8, 8, 3), "uint8"))[1])
+
+
 class Answer(BaseModel):
     scene: int
 
@@ -24,7 +28,7 @@ class Operations:
     def generate(self, job, progress):
         print("Python library chatter", flush=True)
         os.write(1, b"Native library chatter\n")
-        job.model.generate(ModelRequest("Pick a scene", {}, [SceneCard(3, b"fixture jpeg", "image/jpeg")], Answer))
+        job.model.generate(ModelRequest("Pick a scene", {}, [SceneCard(3, FIXTURE_JPEG, "image/jpeg")], Answer))
         return "finished"
 
     def publish(self, job, result):

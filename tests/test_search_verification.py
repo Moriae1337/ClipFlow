@@ -196,3 +196,17 @@ def test_one_reason_for_many_scenes_is_sent_back_at_submit():
     generic_verification_answer(json.dumps({"decisions": honest}))
     same_scene = [dict(d, reason="Only water and a stone edge.") for d in lazy if d["scene_id"] == 13]
     generic_verification_answer(json.dumps({"decisions": same_scene}))
+
+
+def test_where_the_subject_is_seen_reaches_the_part_candidates():
+    from clipflow.application.editing.retrieval import _record_part_candidates
+    from clipflow.scenes.models import SearchDecision
+
+    old = SearchDecision(query_index=0, scene_id=0, seen="A man", verdict="confirmed", reason="Shown")
+    assert old.visible == "throughout"  # answers cached before the field keep today's trims
+    hits = [dict(shot_id=s, source_start=0, source_end=3) for s in ("a", "b")]
+    decisions = {(0, "a"): dict(verdict="confirmed", seen="A man", reason="Shown", visible="end"),
+                 (0, "b"): dict(verdict="confirmed", seen="A man", reason="Shown")}
+    part = {}
+    _record_part_candidates(part, dict(hits=hits), decisions, {}, 0, 0)
+    assert [c.get("visible") for c in part["candidates"]] == ["end", None]

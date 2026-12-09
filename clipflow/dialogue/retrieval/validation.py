@@ -66,6 +66,11 @@ def validate_retrieved_references(
     moments = []
 
     for proposal in selection.moments:
+        if proposal.transcript_id not in supplied:
+            # Live 5b4c: Gemma 4 E4B copied the id only up to its ':'; a single supplied id starting so is unambiguous.
+            matches = [t for t in supplied if proposal.transcript_id and t.startswith(proposal.transcript_id)]
+            if len(matches) == 1:
+                proposal = proposal.model_copy(update={"transcript_id": matches[0]})
         # Live 26e4b06a: standalone moments came back with nearby segments listed as context;
         # the status is the verdict, so the stray list is dropped instead of failing the run.
         if proposal.context_status == "standalone" and proposal.context_segment_indexes:
@@ -73,7 +78,7 @@ def validate_retrieved_references(
         moments.append(proposal)
         windows = supplied.get(proposal.transcript_id)
         if windows is None:
-            raise ValueError("Selected transcript was not supplied")
+            raise ValueError(f"Selected transcript was not supplied; use one of: {', '.join(supplied)}")
 
         indexes = proposal.segment_indexes
         if indexes != list(range(indexes[0], indexes[-1] + 1)):

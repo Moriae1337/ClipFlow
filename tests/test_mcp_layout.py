@@ -65,6 +65,14 @@ def test_mcp_sdk_contract_matches_original():
                 "revise_chapter",
                 "list_steps",
                 "run_step",
+                "prepare_source",
+                "look_source",
+                "look_song",
+                "plan_song",
+                "find_lines",
+                "try_cut",
+                "check_cut",
+                "apply_cut",
                 "start_block_map",
                 "prepare_cut_audit",
                 "get_cut_audit_request",
@@ -134,7 +142,7 @@ def test_mcp_sdk_contract_matches_original():
         assert "request_id" not in request["inputSchema"]["required"]
         request["inputSchema"]["properties"].pop("request_id")
         assert request["description"] == (
-            "Read a named pending request; omitted request_id selects the oldest unanswered one."
+            "Read a pending request with its scene cards; omitted request_id selects the oldest unanswered one."
         )
         request["description"] = next(
             tool["description"] for tool in expected["tools"] if tool["name"] == "get_model_request"
@@ -175,6 +183,8 @@ def test_all_registered_tools_forward_to_the_same_job_operations():
         def __getattr__(self, name):
             def call(*args, **kwargs):
                 calls.append((name, args, kwargs))
+                if name == "request":  # get_model_request reads its id and cards back
+                    return {"operation": name, "request_id": "request", "scene_cards": []}
                 return SceneCard(3, b"offline jpeg", "image/jpeg") if name == "card" else {"operation": name}
 
             return call

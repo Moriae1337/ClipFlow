@@ -88,6 +88,7 @@ def generate_dialogue_edit(
     shot_scope=None,
     known_talking=None,
     plan_attempts=None,
+    trust_outline=False,
 ):
     """Build a complete voice-over trial with cumulative budgeting and verified stems.
 
@@ -97,6 +98,7 @@ def generate_dialogue_edit(
     :param shot_scope: Shot ids the trial may cut; only their descriptions must stay unchanged.
     :param known_talking: Returns shots seen elsewhere with a talking face, for the draft.
     :param plan_attempts: Joint plans to try before the draft; ``None`` keeps three.
+    :param trust_outline: Use the joint outline's card-chosen shots without image checks.
     :returns: Planned/rendered trial or an explicit unsuccessful editorial outcome.
     """
 
@@ -379,6 +381,8 @@ def generate_dialogue_edit(
                 **({"shot_scope": list(shot_scope)} if shot_scope is not None else {}),
                 known_talking=known_talking,
                 **({"plan_attempts": plan_attempts} if plan_attempts is not None else {}),
+                **({"trust_outline": True} if trust_outline else {}),
+                chapter_theme=theme,
             )
             # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
             unchanged()  # any change from outside the job still fails here

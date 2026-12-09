@@ -1,0 +1,83 @@
+"""BandIt Plus (Divide and Remaster) effects separation on the local GPU or CPU."""
+import logging
+import os
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+WEIGHTS = "model_bandit_plus_dnr_sdr_11.47.chpt"
+DEFAULT_WEIGHTS_DIR = Path(__file__).resolve().parents[3] / ".clipflow-models" / "bandit"
+# config_dnr_bandit_bsrnn_multi_mus64.yaml from the same release, model section.
+MODEL_CONFIG = dict(
+    in_channel=1, stems=["speech", "music", "effects"], band_specs="musical", n_bands=64, fs=44100,
+    require_no_overlap=False, require_no_gap=True, normalize_channel_independently=False,
+    treat_channel_as_feature=True, n_sqm_modules=8, emb_dim=128, rnn_dim=256, bidirectional=True,
+    rnn_type="GRU", mlp_dim=512, hidden_activation="Tanh", hidden_activation_kwargs=None, complex_mask=True,
+    n_fft=2048, win_length=2048, hop_length=512, window_fn="hann_window", wkwargs=None, power=None,
+    center=True, normalized=True, pad_mode="constant", onesided=True,
+)
+CHUNK = 264600  # 6 s, the training chunk
+OVERLAP = 4
+
+
+class BanditEffectsSeparator:
+    """Load BandIt Plus on first use and return its effects stem."""
+
+    sample_rate = 44100
+
+    def __init__(self, weights_dir: Optional[Path] = None) -> None:
+        self.weights = Path(weights_dir or os.environ.get("CLIPFLOW_BANDIT_DIR") or DEFAULT_WEIGHTS_DIR) / WEIGHTS
+        self._model: Any = None
+        self._device = "cpu"
+
+    def _load(self) -> Any:
+        if self._model is not None:
+            return self._model
+        if not self.weights.is_file():
+            raise RuntimeError(f"BandIt weights not found: {self.weights}")
+        try:
+            import torch
+
+            from clipflow.effects.adapters.bandit_model.bsrnn.wrapper import (
+                MultiMaskMultiSourceBandSplitRNNSimple,
+            )
+        except ImportError as error:
+            raise RuntimeError("Source effects need torch (the 'cuda' or 'dialogue' extras)") from error
+        model = MultiMaskMultiSourceBandSplitRNNSimple(**MODEL_CONFIG)
+        state = torch.load(self.weights, map_location="cpu", weights_only=True)
+        model.load_state_dict(state.get("state_dict", state))
+        self._device = "cuda" if torch.cuda.is_available() else "cpu"
+        logger.info("Loaded BandIt Plus on %s", self._device.upper())
+        self._model = model.to(self._device).eval()
+        return self._model
+
+    def effects(self, audio: np.ndarray) -> np.ndarray:
+        """Return the effects stem of stereo ``(samples, 2)`` audio at 44.1 kHz.
+
+        :raises RuntimeError: Missing weights or torch; inference errors propagate.
+        """
+        import torch
+        from torch.nn import functional as F
+
+        model = self._load()
+        mix = torch.from_numpy(np.ascontiguousarray(audio.T, dtype=np.float32))
+        step, fade = CHUNK // OVERLAP, CHUNK // 10
+        window = torch.ones(CHUNK)
+        ramp = torch.linspace(0, 1, fade)
+        window[:fade], window[-fade:] = ramp, ramp.flip(0)
+        border = CHUNK - step
+        # Pad so every real sample is covered by full-weight chunk middles.
+        padded = F.pad(mix, (border, border + CHUNK))
+        effects = MODEL_CONFIG["stems"].index("effects")
+        total = torch.zeros(2, padded.shape[-1])
+        weight = torch.zeros(padded.shape[-1])
+        with torch.no_grad():
+            for start in range(0, padded.shape[-1] - CHUNK + 1, step):
+                part = padded[:, start : start + CHUNK].unsqueeze(0).to(self._device)
+                total[:, start : start + CHUNK] += model(part)[0, effects].float().cpu() * window
+                weight[start : start + CHUNK] += window
+        out = (total / weight.clamp_min(1e-6))[:, border : border + mix.shape[-1]]
+        return out.T.numpy()

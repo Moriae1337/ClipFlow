@@ -26,7 +26,7 @@ def voice(tmp_path, monkeypatch):
     import clipflow.dialogue.store as store
     import clipflow.music as music
 
-    seen = SimpleNamespace(retrieval=None, overview=None, moments=2)
+    seen = SimpleNamespace(retrieval=None, overview=None, moments=2, stories=None)
     monkeypatch.setattr(music, "analyze_music_with_activity",
                         lambda path: SimpleNamespace(music=SimpleNamespace(duration=120.0)))
     monkeypatch.setattr(generation, "measure_dialogue_music_window", lambda *a, **k: dict(music_context={}))
@@ -47,7 +47,8 @@ def voice(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
     monkeypatch.setattr(store, "save_transcript", lambda *a: "src:t")
     options = [dict(cue_id="a", text="First.", source_start=40.0, source_end=42.0),
-               dict(cue_id="b", text="Second.", source_start=250.0, source_end=253.0)]
+               dict(cue_id="b", text="Second.", source_start=250.0, source_end=253.0),
+               dict(cue_id="long", text="A long exchange.", source_start=500.0, source_end=531.4)]
 
     def review(video, analysis, output, **kw):
         seen.retrieval, seen.max_duration = kw["retrieval"], kw["max_duration"]
@@ -60,7 +61,7 @@ def voice(tmp_path, monkeypatch):
         seen.overview = kw["overview_context"]
         path = Path(output) / "story.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(dict(moments=[dict(option=o) for o in options], stories=[
+        path.write_text(json.dumps(dict(moments=[dict(option=o) for o in options], stories=seen.stories or [
             dict(proposal=dict(beats=[dict(cue_id="b"), dict(cue_id="a")]))])), encoding="utf-8")
         return dict(status="review_ready", report=str(path))
 
@@ -94,6 +95,24 @@ def test_an_explicit_budget_is_kept(tmp_path, voice):
     assert result["voice_budget_seconds"] == 12.0 and voice.retrieval["voice_budget_source"] == "explicit"
     # The song budget reaches the line search uncut.
     assert voice.max_duration == 12.0
+
+
+def story_of(*cues):
+    return dict(proposal=dict(beats=[dict(cue_id=c) for c in cues]))
+
+
+def test_a_story_with_a_line_longer_than_a_chapter_gives_way_to_the_next(tmp_path, voice):
+    # Live 4d64: the best story opened on a 31.4 s exchange; no chapter holds more than 30 s.
+    voice.stories = [story_of("long", "a"), story_of("b", "a")]
+    assert [l["cue_id"] for l in choose(tmp_path)["lines"]] == ["b", "a"]
+
+
+def test_when_every_story_has_a_long_line_only_that_line_is_left_out(tmp_path, voice):
+    voice.stories = [story_of("long", "a"), story_of("b", "long")]
+    assert [l["cue_id"] for l in choose(tmp_path)["lines"]] == ["a"]
+    voice.stories = [story_of("long")]
+    result = choose(tmp_path / "again")
+    assert (result["status"], result["stage"]) == ("no_usable_voice", "line_length")
 
 
 def test_no_moments_means_no_usable_voice(tmp_path, voice):
@@ -213,6 +232,20 @@ def test_a_chapter_story_tells_only_its_lines_and_drops_links_to_earlier_chapter
         chapter_story(song_story, ["b", "c"], tmp_path / "chapter-1")
 
 
+def test_a_chapter_story_tells_the_later_story_the_song_took(tmp_path, song_story):
+    from clipflow.application.editing.song_voice import chapter_story
+
+    later = dict(audio="story-2.wav", proposal=dict(audience_takeaway="t2", beats=[
+        dict(cue_id="d", meaning="m", context_cue_ids=["d"])]))
+    data = dict(SONG_STORY, moments=SONG_STORY["moments"] + [dict(option=dict(cue_id="d"), audio="d.wav")],
+                stories=SONG_STORY["stories"] + [later])
+    song_story.write_text(json.dumps(data), encoding="utf-8")
+    path = chapter_story(song_story, ["d"], tmp_path / "chapter-1")
+    story = json.loads(path.read_text(encoding="utf-8"))["stories"][0]
+    assert story["proposal"]["audience_takeaway"] == "t2"
+    assert [b["cue_id"] for b in story["proposal"]["beats"]] == ["d"]
+
+
 def test_chapter_lines_must_come_from_the_song_story(tmp_path, song_story):
     from clipflow.application.editing.song_voice import chapter_story
 
@@ -220,18 +253,24 @@ def test_chapter_lines_must_come_from_the_song_story(tmp_path, song_story):
         chapter_story(song_story, ["b", "z"], tmp_path / "chapter-1")
 
 
-def voiced_song(song, monkeypatch, fail_voice=False):
+def voiced_song(song, monkeypatch, fail_voice=False, lines=None, refuse=0, planned_lines=None):
     """Run a song whose chapter 1 holds one line; returns the generate_edit calls with their voice options."""
     from clipflow.application import generate
     from clipflow.application.editing import map_outline, song_voice
     from tests.test_song_edit import outline
 
     monkeypatch.setattr(song_voice, "song_voice_story", lambda *a, **k: dict(
-        status="ready", lines=[dict(cue_id="a")], stories="song/stories.json", path="voice.json",
+        status="ready", lines=lines or [dict(cue_id="a")], stories="song/stories.json", path="voice.json",
         transcript="voice/transcript.json"))
     monkeypatch.setattr(song_voice, "chapter_story", lambda stories, cues, directory: (stories, cues))
 
     def planned(block_map, audio, db, brief, provider, output_dir, episode_map_path=None, voice_lines=None):
+        if planned_lines is not None:
+            planned_lines.append([l["cue_id"] for l in voice_lines or []])
+        if voice_lines and planned_lines is not None and len(planned_lines) <= refuse:
+            path = Path(output_dir) / "map_outline.json"
+            path.write_text(json.dumps(dict(status="insufficient_context", chapters=[])), encoding="utf-8")
+            return dict(output=str(path))
         result = outline(Path(output_dir))
         path = Path(result["output"])
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -300,3 +339,49 @@ def test_the_song_remembers_talking_faces_from_every_chapter(tmp_path):
     (tmp_path / "chapter-2.catalog-job").mkdir()
     (tmp_path / "chapter-2.catalog-job" / "verified-capacity-0.json").write_text("{}", encoding="utf-8")
     assert song_talking_shots(tmp_path) == {"a", "c"}
+
+
+def line(cue, seconds):
+    return dict(cue_id=cue, source_start=0.0, source_end=seconds)
+
+
+def test_a_refused_voice_outline_drops_its_longest_line_and_plans_again(song, monkeypatch):
+    # Live 4d64: the outline refused a 31.4 s line and the whole song failed at 10%.
+    seen = []
+    result, calls = voiced_song(song, monkeypatch, lines=[line("a", 9.0), line("long", 31.4)],
+                                refuse=1, planned_lines=seen)
+    assert seen == [["a", "long"], ["a"]]
+    assert ("chapter-1.mp4", True, ("song/stories.json", ["a"])) in calls
+    assert (song.root / "run" / "map_outline.1.insufficient_context.json").is_file()
+
+
+def test_when_every_voice_outline_is_refused_the_song_is_cut_to_music(song, monkeypatch):
+    seen = []
+    result, calls = voiced_song(song, monkeypatch, lines=[line("a", 9.0), line("b", 5.0)],
+                                refuse=2, planned_lines=seen)
+    assert seen == [["a", "b"], ["b"], []]
+    assert calls and not any(voiced for _, voiced, _ in calls)
+
+
+
+def test_a_voiced_chapter_that_falls_back_to_blocks_keeps_its_lines(song, monkeypatch):
+    from clipflow.application.editing import song as song_module
+
+    # Live cf04: block footage played music only, so two chapters lost their lines.
+    kept = []
+    monkeypatch.setattr(song_module, "fallback_with_voice",
+                        lambda plan, lines, voice, directory, music: kept.append(
+                            ([l["cue_id"] for l in lines], directory.name)) or plan)
+    song.statuses[1] = "insufficient_capacity"
+    result, _ = voiced_song(song, monkeypatch, fail_voice=True)
+    assert song.fallbacks and kept == [(["a"], "chapter-1.fallback-voice")]
+    assert result["chapters"][1]["status"] == "draft_needs_review"
+
+
+def test_a_voiced_chapter_cut_to_music_is_told_its_voice_is_gone(song, monkeypatch):
+    # Live 6616: the music-only ending kept "give the closing cue space" and held an empty 8 s shot.
+    voiced_song(song, monkeypatch, fail_voice=True)
+    themes = {name: theme for _, _, theme, name in (c for c in song.calls if isinstance(c, tuple))}
+    assert themes["chapter-1.block_selection.json"].endswith(
+        "\nThe planned voice lines could not be used: cut this chapter to the music alone.")
+    assert "voice lines" not in themes["chapter-0.block_selection.json"]

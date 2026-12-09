@@ -10,6 +10,10 @@ from clipflow.application.editing.models import AssemblyDecision, SequenceOutlin
 MAX_CONTEXT_SHARE = 1 / 3
 
 
+class MissingFocus(ValueError):
+    """A fresh ready outline names no focus."""
+
+
 def validate_sequence_outline(raw, known_ids, duration, chapter_count, require_focus=False):
     """Validate evidence references and normalize positive budgets without dropping chapters.
 
@@ -26,7 +30,7 @@ def validate_sequence_outline(raw, known_ids, duration, chapter_count, require_f
     ):
         raise ValueError("Outline chapters must match the requested count and status")
     if require_focus and outline.status == "ready" and not outline.focus:
-        raise ValueError("A ready outline must name its focus: who or what the brief is about")
+        raise MissingFocus("A ready outline must name its focus: who or what the brief is about")
     for chapter in outline.chapters:
         for need in chapter.needs:
             if not set(need.supporting_shot_ids) <= set(known_ids):

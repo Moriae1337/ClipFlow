@@ -41,15 +41,11 @@ def song_voice_story(
     """
     from clipflow.application.dialogue_reviews import build_dialogue_review
     from clipflow.application.dialogue_story_reviews import build_dialogue_story_review
-    from clipflow.application.editing.dialogue_generation import (
-        load_or_transcribe_dialogue_document,
-        measure_dialogue_music_window,
-    )
+    from clipflow.application.editing.dialogue_generation import measure_dialogue_music_window
+    from clipflow.application.editing.map_outline import CHAPTER_SECONDS
     from clipflow.application.editing.story_overview import story_overview
-    from clipflow.catalog import SourceCatalog, fingerprint_source
+    from clipflow.application.sources.preparation import ensure_transcript
     from clipflow.contracts.speech import SpeechAnalysis
-    from clipflow.dialogue.preparation.validation import validate_transcript
-    from clipflow.dialogue.store import save_transcript
     from clipflow.music import analyze_music_with_activity
 
     directory = Path(directory)
@@ -58,18 +54,11 @@ def song_voice_story(
     song = measure_dialogue_music_window(audio, length, include_music_context=True)
     # Unrounded: line search refuses a budget even 0.05 s past the song (live 742f98dc).
     budget = min(voice_budget_seconds or length, length)
-    source_id = fingerprint_source(video)
-    # Beside the catalog, so a new run of the same source does not transcribe it again (live b047597c).
-    document = load_or_transcribe_dialogue_document(
-        video, None, cache_dir=Path(catalog_path).resolve().parent / "speech-cache", source_path_str=source_id
-    )
+    document, transcript_id = ensure_transcript(video, catalog_path)
     analysis = SpeechAnalysis.model_validate(document)
-    validate_transcript(analysis)
     # Voiced chapters read this file instead of transcribing the whole source once each.
     transcript = directory / "transcript.json"
     write_json_atomic(transcript, document, ensure_ascii=False)
-    with SourceCatalog(catalog_path) as catalog:
-        transcript_id = save_transcript(catalog.connection, source_id, analysis)
     moments = build_dialogue_review(
         video, analysis, directory / "moments", provider=provider, cache_root=directory / "cache",
         max_model_requests=100, max_duration=budget,
@@ -94,12 +83,23 @@ def song_voice_story(
         return _finish(directory, dict(status="no_usable_voice", stage="stories"))
     story = json.loads(Path(stories["report"]).read_text(encoding="utf-8"))
     by_id = {m["option"]["cue_id"]: m["option"] for m in story["moments"]}
+
+    # Live 4d64: a 31.4 s exchange led the best story, but one chapter holds at most 30 s.
+    def fits(beat):
+        option = by_id[beat["cue_id"]]
+        return option["source_end"] - option["source_start"] <= CHAPTER_SECONDS[1]
+
     # Proposals come best first (story prompt); music fit happens per chapter, later.
+    chosen = next((s for s in story["stories"] if all(fits(b) for b in s["proposal"]["beats"])),
+                  story["stories"][0])
+    beats = [b for b in chosen["proposal"]["beats"] if fits(b)]
+    if not beats:
+        return _finish(directory, dict(status="no_usable_voice", stage="line_length"))
     lines = [
         dict(cue_id=beat["cue_id"], text=by_id[beat["cue_id"]]["text"],
              source_start=by_id[beat["cue_id"]]["source_start"], source_end=by_id[beat["cue_id"]]["source_end"],
              block_index=block_of(by_id[beat["cue_id"]]["source_start"], block_map))
-        for beat in story["stories"][0]["proposal"]["beats"]
+        for beat in beats
     ]
     return _finish(directory, dict(status="ready", voice_budget_seconds=budget, lines=lines,
                                    moments=moments["report"], stories=stories["report"],
@@ -121,7 +121,9 @@ def chapter_story(song_stories, cue_ids: Sequence[str], directory) -> Path:
     song_stories, directory = Path(song_stories).resolve(), Path(directory).resolve()
     data, origin = load_story_review(song_stories)
     wanted = set(cue_ids)
-    story = data["stories"][0]
+    # The song may have taken a later story whose lines fit its chapters.
+    story = next((s for s in data["stories"] if wanted <= {b["cue_id"] for b in s["proposal"]["beats"]}),
+                 data["stories"][0])
     beats = [dict(b, context_cue_ids=[c for c in b["context_cue_ids"] if c in wanted] or [b["cue_id"]])
              for b in story["proposal"]["beats"] if b["cue_id"] in wanted]
     if len(beats) != len(wanted):

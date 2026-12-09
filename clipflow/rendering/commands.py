@@ -106,7 +106,7 @@ def _build_video_filtergraph(
     return filter_parts
 
 
-MUSIC_DUCK_GAIN = 0.25
+MUSIC_DUCK_GAIN = 0.325
 MUSIC_DUCK_ATTACK_SECONDS = 0.2
 MUSIC_DUCK_RELEASE_SECONDS = 0.5
 
@@ -114,7 +114,7 @@ MUSIC_DUCK_RELEASE_SECONDS = 0.5
 def _music_duck_filter(edit_plan: EditPlan) -> str:
     """Return a music gain filter that lowers music under every dialogue overlay.
 
-    Gain is 0.25 (about -12 dB) while a line plays, ramping down 0.2 s before it
+    Gain is 0.325 (about -10 dB) while a line plays, ramping down 0.2 s before it
     and back up over 0.5 s after it; times are edit-relative seconds.
     :returns: A filter with a trailing comma, or an empty string without dialogue.
     """

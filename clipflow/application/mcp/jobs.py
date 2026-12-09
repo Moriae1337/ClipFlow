@@ -1,5 +1,6 @@
 """Coordinate background edit jobs while model decisions arrive through MCP."""
 
+import hashlib
 import json
 import math
 from dataclasses import dataclass, field
@@ -107,6 +108,8 @@ class EditJobs:
         self.operations = operations
         self._condition = Condition()
         self._jobs: dict[str, EditJob] = {}
+        self._cuts: dict[tuple, dict] = {}  # background apply_cut renders by plan paths
+        self._preps: dict[tuple, dict] = {}  # background prepare_source runs by video and catalog
         self._active = None
         self._closed = False
         self._revision = 0
@@ -298,6 +301,9 @@ class EditJobs:
         scene_workers: int = 4,
         description_workers: int = 4,
         vision_provider: Optional[str] = None,
+        model_scope: str = "images",
+        local_url: Optional[str] = None,
+        local_model: Optional[str] = None,
         dialogue: bool = False,
         voice_budget_seconds: Optional[float] = None,
         quality: str = DEFAULT_QUALITY,
@@ -322,11 +328,20 @@ class EditJobs:
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
             raise ValueError("Catalog path must identify a SQLite file")
         source, music = self.workspace.video(video), self.workspace.audio(audio)
-        if vision_provider not in (None, "gemini", "openai", "anthropic"):
-            raise ValueError("vision_provider must be gemini, openai or anthropic")
+        if vision_provider not in (None, "gemini", "openai", "anthropic", "local"):
+            raise ValueError("vision_provider must be gemini, openai, anthropic or local")
+        if model_scope not in ("images", "all") or (model_scope == "all" and not vision_provider):
+            raise ValueError('model_scope is "images" or "all", and "all" needs vision_provider')
+        if (local_url or local_model) and vision_provider != "local":
+            raise ValueError('local_url and local_model need vision_provider="local"')
         request = dict(video=str(source), audio=str(music), brief=brief, catalog=str(catalog))
         if vision_provider:
             request["vision_provider"] = vision_provider
+        # Only settings that differ from the default join the request, so earlier songs still resume.
+        for key, value in (("model_scope", None if model_scope == "images" else model_scope),
+                           ("local_url", local_url), ("local_model", local_model)):
+            if value:
+                request[key] = value
         if type(dialogue) is not bool:
             raise ValueError("dialogue must be true or false")
         if voice_budget_seconds is not None and (
@@ -391,6 +406,8 @@ class EditJobs:
             job.message = message
             job.revisions = revisions
             job.vision_provider = request.get("vision_provider")
+            job.model_scope = request.get("model_scope", "images")
+            job.local_url, job.local_model = request.get("local_url"), request.get("local_model")
             job.dialogue_enabled = bool(request.get("dialogue"))
             job.voice_budget_seconds = request.get("voice_budget_seconds")
             job.song_settings = {k: request[k] for k in (
@@ -580,6 +597,223 @@ class EditJobs:
             self._jobs[job_id] = job
             self._launch(job, "step")
             return self._snapshot(job)
+
+    def prepare_source(self, video: str, catalog_path: Optional[str] = None) -> dict:
+        """Start or check the background preparation of a source: shots, then its transcript.
+
+        Repeat the call until state is not preparing; a new episode's cutting and Whisper take minutes.
+
+        :returns: ``state`` "preparing", "done" with ``sources.preparation.prepare_source``'s result, or
+            "failed" with ``error``.
+        """
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        source = self.workspace.video(video)
+        key = (str(source), str(catalog))
+        with self._condition:
+            task = self._preps.get(key)
+            if task is not None and task["state"] == "failed" and not task.pop("_reported", False):
+                # Report a failure once; the next call tries again.
+                task["_reported"] = True
+                return {k: v for k, v in task.items() if k != "_reported"}
+            if task is None or task["state"] == "failed":
+                task = self._preps[key] = dict(state="preparing", video=str(source))
+                self._journal("prepare_source", video=source.name)
+                Thread(target=self._prepare, args=(source, catalog, task), daemon=True).start()
+            return dict(task)
+
+    def _prepare(self, source: Path, catalog: Path, task: dict) -> None:
+        """Run ``prepare_source`` and record its result or error in ``task``."""
+        from clipflow.application.sources.preparation import prepare_source
+
+        try:
+            result = dict(state="done", **prepare_source(source, catalog))
+        except Exception as error:  # reported to the agent; the server keeps running
+            result = dict(state="failed", error=f"{type(error).__name__}: {error}")
+        with self._condition:
+            task.update(result)
+            self._condition.notify_all()
+
+    def look_source(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
+        """See shots of a workspace source range; see ``agent_cut.look_source``."""
+        from clipflow.application.editing.agent_cut import look_source
+
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        result = look_source(self.workspace.video(video), float(start), float(end), catalog=catalog)
+        self._journal("look_source", start=start, end=end, shots=len(result["shots"]), thinned=result["thinned"],
+                      sheets=len(result["sheets"]))
+        return result
+
+    def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
+        """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
+        from clipflow.application.editing.agent_cut import find_lines
+
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        result = find_lines(self.workspace.video(video), float(start), float(end), catalog=catalog)
+        self._journal("find_lines", start=start, end=end, lines=len(result["lines"]))
+        return result
+
+    def _journal(self, tool: str, **fields) -> None:
+        """Append one agent-cut tool call to ``output/mcp/agent-cut.log.jsonl``; never fails the call.
+
+        Live f565: nothing showed which ranges the agent looked at before picking shots.
+        """
+        import time
+
+        try:
+            log = self.workspace.contained(self.workspace.root / "output" / "mcp" / "agent-cut.log.jsonl")
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(dict(time=time.strftime("%Y-%m-%dT%H:%M:%S"), tool=tool, **fields),
+                                        ensure_ascii=False) + "\n")
+        except (OSError, ValueError):
+            pass
+
+    def _cut_file(self, key: str, value: str) -> Path:
+        """Resolve a workspace ``.edit_plan.json`` given by the agent."""
+        path = Path(value)
+        found = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        if not found.is_file() or not found.name.endswith(".edit_plan.json"):
+            raise ValueError(f"{key} must be a plan path that try_cut returned: {value}")
+        return found
+
+    def _song_dir(self, audio: Path) -> Path:
+        """Return the folder caching one song's analysis for look_song and try_cut."""
+        from clipflow.catalog import fingerprint_source
+
+        return self.workspace.contained(self.workspace.root / "output" / "mcp" / ("song-" + fingerprint_source(audio)[:12]))
+
+    def look_song(self, audio: str) -> dict:
+        """Describe a workspace song for chapter planning; see ``agent_cut.look_song``."""
+        from clipflow.application.editing.agent_cut import look_song
+
+        song = self.workspace.audio(audio)
+        return look_song(song, self._song_dir(song))
+
+    def plan_song(self, video: str, audio: str, chapters: list, catalog_path: Optional[str] = None) -> dict:
+        """Check and keep the agent's whole-song plan; try_cut then names clips outside their chapter's range.
+
+        Live 36cd/36bf: chapters cut one by one spent the story's ending early and jumped back 138-221 s.
+        """
+        from clipflow.application.editing.agent_cut import look_song, plan_song
+
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        song = self.workspace.audio(audio)
+        directory = self._song_dir(song)
+        source = self.workspace.video(video)
+        result = plan_song(source, list(chapters), catalog=catalog, song=look_song(song, directory))
+        write_json_atomic(directory / "plan.json", dict(result, video=str(source)), ensure_ascii=False)
+        self._journal("plan_song", chapters=[c["source"] for c in result["chapters"]], status=result["status"],
+                      problems=result["problems"])
+        return result
+
+    def _planned_range(self, song: Path, video: Path, music_start: float) -> Optional[tuple]:
+        """Return the source range plan_song gave the chapter starting at ``music_start``, if any."""
+        path = self._song_dir(song) / "plan.json"
+        if not path.is_file():
+            return None
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        if plan.get("video") != str(video):
+            return None
+        for chapter in plan["chapters"]:
+            if abs(chapter["music_start"] - music_start) <= 0.05:
+                return tuple(chapter["source"])
+        return None
+
+    def try_cut(
+        self, video: str, shots: list, audio: str, music_start: float, duration: float,
+        catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
+    ) -> dict:
+        """Time the agent's shots and lines in a new run folder; see ``agent_cut.try_cut``."""
+        from clipflow.application.editing.agent_cut import try_cut
+
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        song = self.workspace.audio(audio)
+        earlier = [self._cut_file("previous", p) for p in previous or []]
+        music = self._song_dir(song) / "music.json"
+        directory = self.workspace.create_run("cut-" + uuid4().hex)
+        source = self.workspace.video(video)
+        result = try_cut(source, list(shots), song, directory / "cut.mp4",
+                         music_start=float(music_start), duration=float(duration), catalog=catalog,
+                         music=music if music.is_file() else None, lines=list(lines) if lines else None,
+                         previous=earlier or None, planned=self._planned_range(song, source, float(music_start)))
+        self._journal("try_cut", run=directory.name, music_start=music_start, duration=duration, shots=len(shots),
+                      lines=len(lines or []), status=result["status"], problems=result["problems"],
+                      fixed=result.get("fixed", []))
+        return result
+
+    def check_cut(self, plan: str, seen: list) -> dict:
+        """Record what the agent saw in each clip of a tried cut; see ``agent_cut.check_cut``."""
+        from clipflow.application.editing.agent_cut import check_cut
+
+        found = self._cut_file("plan", plan)
+        result = check_cut(found, list(seen))
+        self._journal("check_cut", run=found.parent.name, clips=len(seen), status=result["status"],
+                      problems=result["problems"],
+                      subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")})
+        return result
+
+    def apply_cut(
+        self, plan: Optional[str] = None, source_effects: bool = True, catalog_path: Optional[str] = None,
+        plans: Optional[list] = None, keep: Optional[list] = None,
+    ) -> dict:
+        """Start or check the background render of a try_cut plan, or of chapter plans joined into one song.
+
+        Repeat the call with the same plan(s) until state is not rendering. Live cut-3386: the render took
+        ~3.5 min and the agent's 3-min tool call gave up first.
+
+        :param keep: Open problems kept on purpose, ``{"chapter", "problem", "why"}``; any other open problem
+            stops the render (song-cut-016a applied with 24 open although told to apply only when ok).
+        :returns: ``state`` "open" with ``open_problems``, "rendering", "done" with ``agent_cut.apply_cut``'s
+            result, or "failed" with ``error``.
+        """
+        from clipflow.application.editing.agent_cut import unresolved
+
+        if (plan is None) == (not plans):
+            raise ValueError("Give either plan (one cut) or plans (chapters in song order)")
+        found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
+        if len(found) != len(set(found)):
+            raise ValueError("plans repeat a chapter")
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        key = tuple(found)
+        with self._condition:
+            task = self._cuts.get(key)
+            if task is None:
+                saved = self._cut_result_file(found)
+                if saved.is_file():  # rendered before this server started; return the whole result, not just the video
+                    return json.loads(saved.read_text(encoding="utf-8"))
+                left = unresolved(found, keep or ())
+                if left:
+                    return dict(state="open", open_problems=left, next=(
+                        "fix them with try_cut and check_cut, or keep one on purpose: "
+                        'keep=[{"chapter": n, "problem": "<exact text>", "why": "<reason>"}]'))
+                output = None if len(found) == 1 else self.workspace.create_run("song-cut-" + uuid4().hex)
+                task = self._cuts[key] = dict(state="rendering", plans=[str(p) for p in found])
+                self._journal("apply_cut", plans=[p.parent.name for p in found])
+                Thread(target=self._render_cut, args=(found, catalog, bool(source_effects), output, task),
+                       daemon=True).start()
+            return dict(task)
+
+    def _cut_result_file(self, found: list) -> Path:
+        """Return the file that keeps a finished apply_cut result for these plans across server restarts."""
+        key = hashlib.sha256("\n".join(str(p) for p in found).encode("utf-8")).hexdigest()[:16]
+        return self.workspace.root / "output" / "mcp" / "agent-cut-results" / f"{key}.json"
+
+    def _render_cut(self, plans: list, catalog: Path, source_effects: bool, output: Optional[Path], task: dict) -> None:
+        """Run ``agent_cut.apply_cut`` and record its result or error in ``task``."""
+        from clipflow.application.editing.agent_cut import apply_cut
+
+        try:
+            result = dict(state="done", **apply_cut(plans if len(plans) > 1 else plans[0], catalog=catalog,
+                                                     source_effects=source_effects, output_dir=output))
+        except Exception as error:  # reported to the agent; the server keeps running
+            result = dict(state="failed", error=f"{type(error).__name__}: {error}", plans=[str(p) for p in plans])
+        if result["state"] == "done":
+            write_json_atomic(self._cut_result_file(plans), result, ensure_ascii=False)
+        with self._condition:
+            # A done result names its own final plan; keep it.
+            task.clear()
+            task.update(result)
+            self._condition.notify_all()
 
     def start_block_map(
         self,

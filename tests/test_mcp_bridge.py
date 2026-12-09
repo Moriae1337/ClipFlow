@@ -11,6 +11,14 @@ from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import SceneCard
 
 
+
+def submit_seen(model, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    pending = model.pending(request_id)
+    for card in (pending or {}).get("scene_cards", []):
+        model.card(request_id, card["scene_id"])
+    return model.submit(request_id, response)
+
 class Answer(BaseModel):
     scene: int
 
@@ -39,22 +47,22 @@ def test_agent_sees_evidence_and_answers_each_request_once():
         assert bridge.card(pending["request_id"], 7).image_bytes == b"jpeg"
         for invalid in ('{}', '{"scene":NaN}', '{"scene":7,"extra":1e999}', 'not json'):
             with pytest.raises(ValueError):
-                bridge.submit(pending["request_id"], invalid)
+                submit_seen(bridge, pending["request_id"], invalid)
             assert bridge.pending()["request_id"] == pending["request_id"]
         answer = '{"scene": 7}'
-        bridge.submit(pending["request_id"], answer)
+        submit_seen(bridge, pending["request_id"], answer)
         assert result.result(timeout=2) == answer
         with pytest.raises(ValueError):
-            bridge.submit(pending["request_id"], answer)
+            submit_seen(bridge, pending["request_id"], answer)
         repaired = worker.submit(bridge.generate, request, "Choose a different scene")
         second = wait_pending(bridge)
         assert second["request_id"] != pending["request_id"]
         assert second["repair_hint"] == "Choose a different scene"
         with pytest.raises(ValueError):
-            bridge.submit(pending["request_id"], answer)
+            submit_seen(bridge, pending["request_id"], answer)
         with pytest.raises(ValueError):
             bridge.card(second["request_id"], 999)
-        bridge.submit(second["request_id"], json.dumps({"scene": 2}))
+        submit_seen(bridge, second["request_id"], json.dumps({"scene": 2}))
         assert json.loads(repaired.result(timeout=2)) == {"scene": 2}
 
 
@@ -99,9 +107,9 @@ def test_a_rejected_answer_stays_pending_and_a_third_is_taken():
         result = worker.submit(bridge.generate, request)
         pending = wait_pending(bridge)
         with pytest.raises(ValueError, match="same request_id: Pick scene 7."):
-            bridge.submit(pending["request_id"], '{"scene": 1}')
+            submit_seen(bridge, pending["request_id"], '{"scene": 1}')
         assert bridge.pending()["request_id"] == pending["request_id"]
-        bridge.submit(pending["request_id"], '{"scene": 7}')
+        submit_seen(bridge, pending["request_id"], '{"scene": 7}')
         assert result.result(timeout=2) == '{"scene": 7}'
 
         # After two rejections the answer is taken; the stage's own repair ladder handles it.
@@ -109,6 +117,6 @@ def test_a_rejected_answer_stays_pending_and_a_third_is_taken():
         pending = wait_pending(bridge)
         for _ in range(2):
             with pytest.raises(ValueError):
-                bridge.submit(pending["request_id"], '{"scene": 1}')
-        bridge.submit(pending["request_id"], '{"scene": 1}')
+                submit_seen(bridge, pending["request_id"], '{"scene": 1}')
+        submit_seen(bridge, pending["request_id"], '{"scene": 1}')
         assert result.result(timeout=2) == '{"scene": 1}'
