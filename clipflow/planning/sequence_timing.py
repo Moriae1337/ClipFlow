@@ -102,6 +102,7 @@ def time_ordered_sequence(
     avoid_spans=(),
     preferred_cuts=None,
     locked_spans=None,
+    final_hold=None,
 ):
     """Choose musical cuts without reordering shots, crossing source cuts or stretching.
 
@@ -113,6 +114,8 @@ def time_ordered_sequence(
     :param preferred_cuts: Optional music-clock times mapped to a cut bonus; added as candidates.
     :param locked_spans: Optional per-shot ``(start, end)`` music-clock times a shot must fill exactly,
         such as a source-synced dialogue clip; its safe span must cover the hold plus one frame.
+    :param final_hold: Optional shortest hold of the last shot in seconds, e.g. an ending that needs time to
+        land; ignored when the last shot cannot hold that long.
     :returns: Placements and boundaries on the original music clock.
     :raises ValueError: Invalid input or no complete feasible timing assignment.
     """
@@ -164,7 +167,15 @@ def time_ordered_sequence(
             raise ValueError("Source capacity is shorter than the required hold")
         spans.append(span)
     capacities = [b - a - 1 / fps for a, b in spans]
-    if sum(capacities) + 1e-8 < duration or duration + 1e-8 < len(spans) * min_hold:
+    floors = [min_hold] * len(spans)
+    if final_hold is not None:
+        if type(final_hold) not in (int, float) or not math.isfinite(final_hold) or final_hold <= 0:
+            raise ValueError("Final hold must be finite and positive")
+        # A last shot too short for the ending times as before (a floor at its exact capacity rarely meets
+        # a beat); the caller names the short ending.
+        if capacities[-1] + 1e-8 >= final_hold:
+            floors[-1] = max(min_hold, final_hold)
+    if sum(capacities) + 1e-8 < duration or duration + 1e-8 < math.fsum(floors):
         raise ValueError("Sequence capacity cannot fit the requested duration")
     has_chapters = chapter_indices is not None or chapter_durations is not None
     if has_chapters:
@@ -259,7 +270,7 @@ def time_ordered_sequence(
                         not points[left] <= t < points[right] for t in required_times[slot]
                     ):
                         continue
-                    if min_hold - 1e-8 <= hold <= capacity + 1e-8:
+                    if floors[slot] - 1e-8 <= hold <= capacity + 1e-8:
                         deviation = (
                             progress(points[left], points[right]) - 1
                             if pacing_spans

@@ -322,3 +322,19 @@ def test_free_assembly_explains_shots_that_cannot_fill_the_window(lengths, durat
     snapshot = free_snapshot(lengths)
     with pytest.raises(ValueError, match=message):
         steps.free_assembly(snapshot, snapshot["shots"], ["x"] * len(lengths), duration, 0.5)
+
+
+def test_free_assembly_keeps_the_ending_hold_for_timing():
+    from clipflow.application.editing.validation import timed_assembly_options
+
+    snapshot = free_snapshot([1.5] * 3 + [1.2])
+    ids = {s["shot_id"] for s in snapshot["shots"]}
+    ending = steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5, final_hold=1.5)
+    # Kept as asked: timing skips it for this 1.2 s last shot and try_cut names the short ending.
+    assert ending["final_hold"] == 1.5
+    assert timed_assembly_options(ending, ids, 4.0)["final_hold"] == ending["final_hold"]
+    plain = steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5)
+    assert "final_hold" not in plain and "final_hold" not in timed_assembly_options(plain, ids, 4.0)
+    with pytest.raises(ValueError, match="4 shots need at least 2.5 s"):
+        steps.free_assembly(free_snapshot([3] * 4), free_snapshot([3] * 4)["shots"], ["x"] * 4, 2.4, 0.5,
+                            final_hold=1.0)

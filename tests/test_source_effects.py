@@ -107,3 +107,23 @@ def test_spans_are_separated_in_one_pass_and_cut_back_to_their_own_clips(tmp_pat
     assert effects.add_source_effects(plan, tmp_path / "song.mp4", tmp_path, separator) is None
     assert separator.spans == pytest.approx([1.0 + 0.5 + 2.0 + 0.5])
     assert [p[0, 0] for p in seen["pieces"]] == pytest.approx([0.05, 0.1])
+
+
+def test_the_effects_bed_fades_out_with_the_song(tmp_path, monkeypatch):
+    import soundfile as sf
+
+    import clipflow.application.editing.effects as effects
+
+    # A 4 s song: the bed must fall from full to silence over the song's closing 0.5 s, like the music.
+    monkeypatch.setattr(effects, "_read_audio", lambda path, sr, start=None, duration=None:
+                        np.full((4 * 44100, 2), 0.1, np.float32))
+    monkeypatch.setattr(effects, "build_bed", lambda song, pieces, starts, sr: np.full_like(song, 0.2))
+    monkeypatch.setattr(effects.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(effects.os, "replace", lambda *args: None)
+    clip = SimpleNamespace(asset_path="a", source_start=0.0, source_end=4.0, timeline_start=0.0, timeline_end=4.0)
+    bed_path = effects.add_source_effects(SimpleNamespace(music_start=0.0, clips=[clip]), tmp_path / "song.mp4",
+                                          tmp_path, HalfLevel())
+    bed, sr = sf.read(bed_path)
+    assert np.abs(bed[: int(3.5 * sr) - 1]).min() == pytest.approx(0.2, abs=1e-3)
+    assert np.abs(bed[int(3.75 * sr)]).max() == pytest.approx(0.1, abs=1e-3)
+    assert np.abs(bed[-1]).max() == pytest.approx(0.0, abs=1e-3)
