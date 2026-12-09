@@ -643,6 +643,19 @@ class EditJobs:
                       sheets=len(result["sheets"]))
         return result
 
+    def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
+                  end: Optional[float] = None, frames: int = 8, size: str = "small", crop: Optional[list] = None,
+                  catalog_path: Optional[str] = None) -> dict:
+        """Show one workspace shot or short range up close; see ``agent_cut.look_shot``."""
+        from clipflow.application.editing.agent_cut import look_shot
+
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
+                           frames=frames, size=size, crop=crop)
+        self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
+                      crop=crop, sheets=len(result["sheets"]))
+        return result
+
     def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
         """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
         from clipflow.application.editing.agent_cut import find_lines

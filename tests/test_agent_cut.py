@@ -841,3 +841,90 @@ def test_look_source_shows_shot_edges_when_zoomed_in(monkeypatch, tmp_path):
     zoomed = agent_cut.look_source("v.mp4", 10, 15, catalog=tmp_path / "c.sqlite3")
     assert not zoomed["thinned"] and zoomed["frames"] == "start, middle, end"
     assert zoomed["sheets"] == [b"edges"] * 5
+
+
+def test_shot_frame_times_span_the_shot_and_stay_off_the_next_one():
+    times = agent_cut.shot_frame_times(10.0, 12.05, 5)
+    assert times == [10.0, 10.5, 11.0, 11.5, 12.0]
+    assert agent_cut.shot_frame_times(3.0, 3.02, 4) == [3.0] * 4
+
+
+def _one_shot_catalog(monkeypatch):
+    import clipflow.catalog as catalog
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return dict(shots=[shot("abcdef0123456789", 4.0, 6.05)])
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+
+
+def test_look_shot_times_a_shot_and_passes_size_and_crop(monkeypatch, tmp_path):
+    import clipflow.scenes as scenes
+
+    _one_shot_catalog(monkeypatch)
+    seen = {}
+
+    def sheets(path, times, **kwargs):
+        seen.update(path=path, times=times, **kwargs)
+        return [b"sheet"]
+
+    monkeypatch.setattr(scenes, "create_timed_frame_sheets", sheets)
+    result = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", shot="abcdef01", frames=5,
+                                 size="large", crop=[0, 0.7, 1, 1])
+    assert result["shot"] == "abcdef012345" and result["range"] == [4.0, 6.05]
+    assert [f["time"] for f in result["frames"]] == [4.0, 4.5, 5.0, 5.5, 6.0]
+    assert seen["path"] == "v.mp4" and seen["crop"] == [0, 0.7, 1, 1] and seen["per_sheet"] == 4
+    ranged = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", start=1, end=2.05, frames=4)
+    assert ranged["shot"] is None and ranged["range"] == [1.0, 2.05] and seen["crop"] is None
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    (dict(), "either shot or start"),
+    (dict(shot="abcdef01", start=0, end=1), "either shot or start"),
+    (dict(shot="abcdef01", frames=3), "frames"),
+    (dict(shot="abcdef01", frames=8.0), "frames"),
+    (dict(shot="abcdef01", size="huge"), "size"),
+    (dict(shot="abcdef01", crop=[0, 0, 0.05, 1]), "crop"),
+    (dict(shot="abcdef01", crop=[0, 0, 1]), "crop"),
+    (dict(start=0, end=31), "at most 30"),
+    (dict(start=5, end=5), "at most 30"),
+])
+def test_look_shot_rejects_bad_requests(monkeypatch, tmp_path, kwargs, message):
+    _one_shot_catalog(monkeypatch)
+    with pytest.raises(ValueError, match=message):
+        agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", **kwargs)
+
+
+def test_timed_frame_sheets_group_frames_and_crop_enlarges(tmp_path):
+    import cv2
+    import numpy as np
+
+    from clipflow.scenes import create_timed_frame_sheets
+
+    path = tmp_path / "half.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 90))
+    frame = np.zeros((90, 160, 3), np.uint8)
+    frame[45:] = 255  # bottom half white
+    for _ in range(30):
+        writer.write(frame)
+    writer.release()
+    times = [0.1 * k for k in range(10)]
+    small = create_timed_frame_sheets(str(path), times)
+    large = create_timed_frame_sheets(str(path), times, column_width=640, columns=2, per_sheet=4)
+    assert len(small) == 1 and len(large) == 3
+    whole = cv2.imdecode(np.frombuffer(small[0], np.uint8), cv2.IMREAD_GRAYSCALE)
+    cropped = cv2.imdecode(np.frombuffer(create_timed_frame_sheets(str(path), times[:1], crop=[0, 0.5, 1, 1])[0],
+                                         np.uint8), cv2.IMREAD_GRAYSCALE)
+    # A tile: 4 px border, 44 px header band, then the picture; the crop keeps only the white half.
+    assert whole[4 + 44 + 10, 10] < 60 and cropped[4 + 44 + 10, 10] > 200

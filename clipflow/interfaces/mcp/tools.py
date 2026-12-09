@@ -246,6 +246,22 @@ def create_server(jobs):
         return with_sheets(result, "look")
 
     @server.tool(annotations=read, structured_output=False)
+    async def look_shot(
+        video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
+        frames: int = 8, size: str = "small", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
+    ):
+        """See one shot or a short source range up close: 4-16 frames, each with its exact source time.
+
+        Give shot (an id from look_source) or start and end (at most 30 s apart). size="large" shows up to 4
+        bigger frames per sheet; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
+        [0, 0.7, 1, 1] for the bottom strip where captions sit. Use it before try_cut to find where a caption
+        or another character starts, then cut it off with trims using the times shown.
+        """
+        result = await anyio.to_thread.run_sync(
+            lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path))
+        return with_sheets(result, "shot")
+
+    @server.tool(annotations=read, structured_output=False)
     async def look_song(audio: str) -> dict:
         """See a song before cutting it in chapters: length, tempo, energy per 5 s (level 0-9) and chapter edges.
 
