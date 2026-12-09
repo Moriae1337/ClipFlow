@@ -330,3 +330,15 @@ def test_final_hold_gives_the_ending_time_and_leaves_other_cuts_alone():
     assert short==time_ordered_sequence(music(),short_spans,duration=4,min_hold=.5,fixed_start=10)
     with pytest.raises(ValueError,match="Final hold"):
         time_ordered_sequence(music(),spans,duration=4,fixed_start=10,final_hold=0)
+
+
+def test_desired_holds_lengthen_the_wished_shot_and_keep_the_order():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+    spans=[[(0,3)],[(4,7)],[(8,11)],[(12,15)]]
+    even=time_ordered_sequence(music(),spans,duration=4,min_hold=.5,fixed_start=10)
+    wished=time_ordered_sequence(music(),spans,duration=4,min_hold=.5,fixed_start=10,holds=[2,2/3,2/3,2/3])
+    holds=[p["timeline_end"]-p["timeline_start"] for p in wished["placements"]]
+    assert holds[0]>=1.5 and holds[0]>max(holds[1:]) and sum(holds)==pytest.approx(4)
+    assert [p["source_start"] for p in wished["placements"]]==[p["source_start"] for p in even["placements"]]
+    with pytest.raises(ValueError,match="Desired holds"):
+        time_ordered_sequence(music(),spans,duration=4,min_hold=.5,fixed_start=10,holds=[1,1,1])

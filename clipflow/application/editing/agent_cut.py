@@ -331,20 +331,66 @@ def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tup
     return clips, voices, problems
 
 
-def look_song(audio: PathLike, directory: PathLike) -> Dict[str, Any]:
+LOOK_SONG_ZOOM_SECONDS = 30.0  # a zoom lists every beat; a longer range reads as noise
+STRONG_HIT = 7  # off-beat hits at least this strong (0-9) are listed
+ON_BEAT_SECONDS = 0.05  # an onset this close to a beat is that beat
+
+
+def song_hits(music, start: float, end: float) -> Dict[str, Any]:
+    """List beats and strong off-beat hits of a song range with a 0-9 strength ranked within the song.
+
+    Raw accents sit in a narrow band (0.11-0.29 on the test song), so a rank reads better than the number.
+
+    :param music: The song's ``MusicAnalysis``; times are song seconds, as ``music_start``.
+    :returns: ``range``, ``bpm``, ``beats`` and ``hits`` as ``{time, strength}`` in time order.
+    """
+    from bisect import bisect_left
+
+    accent: Dict[float, float] = {}
+    for event in [*music.beats, *music.onsets]:
+        accent[event.time] = max(accent.get(event.time, 0.0), event.accent_score)
+    ranked = sorted(accent.values())
+    beat_times = sorted({b.time for b in music.beats})
+
+    def strength(time):
+        return min(9, bisect_left(ranked, accent[time]) * 10 // len(ranked))
+
+    def on_beat(time):
+        k = bisect_left(beat_times, time)
+        return any(abs(beat_times[j] - time) <= ON_BEAT_SECONDS for j in (k - 1, k) if 0 <= j < len(beat_times))
+
+    beats = [dict(time=round(t, 2), strength=strength(t)) for t in beat_times if start <= t < end]
+    hits = [dict(time=round(t, 2), strength=strength(t)) for t in sorted({o.time for o in music.onsets})
+            if start <= t < end and not on_beat(t) and strength(t) >= STRONG_HIT]
+    return dict(range=[start, end], bpm=round(music.bpm, 1), beats=beats, hits=hits)
+
+
+def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = None,
+              end: Optional[float] = None) -> Dict[str, Any]:
     """Describe a song for planning chapters: length, tempo, 5 s energy levels and beat-snapped chapter edges.
 
     The first call writes ``music.json`` and ``song.json`` into ``directory``; later calls and try_cut reuse them.
+    With ``start`` and ``end`` it zooms in instead and returns ``song_hits`` of that range.
 
     :returns: ``duration``, ``bpm``, ``energy`` (``level`` 0-9 per window), ``chapters`` (``music_start`` and
         ``duration`` that meet end to end) and the ``music`` path.
+    :raises ValueError: Only one of start and end, or a zoom range over 30 s or outside the song.
     """
     from clipflow.application.editing.map_outline import _snap, chapter_count, energy_profile
     from clipflow.application.editing.timing import analyze_music_with_activity
-    from clipflow.application.steps import MUSIC_FORMAT
+    from clipflow.application.steps import MUSIC_FORMAT, load_music
     from clipflow.catalog import fingerprint_source
 
     directory = Path(directory)
+    if (start is None) != (end is None):
+        raise ValueError("give both start and end to zoom in, or neither for the whole song")
+    if start is not None:
+        whole = look_song(audio, directory)
+        start, end = float(start), float(end)
+        if not 0 <= start < end <= whole["duration"] + 0.05 or end - start > LOOK_SONG_ZOOM_SECONDS:
+            raise ValueError(f"start and end must be an increasing range of at most {LOOK_SONG_ZOOM_SECONDS:g} s "
+                             f"inside the {whole['duration']:g} s song")
+        return song_hits(load_music(whole["music"], audio), start, end)
     summary = directory / "song.json"
     if summary.is_file():
         return json.loads(summary.read_text(encoding="utf-8"))
@@ -573,6 +619,7 @@ def try_cut(
     chapter: Optional[dict],
     needs: List[int],
     trims: Optional[List[Optional[List[float]]]] = None,
+    holds: Optional[List[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -587,6 +634,8 @@ def try_cut(
     :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep; clips, and their later moves to a
         quiet piece or a line's mouth, stay inside it.
+    :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
+        not add up, and each clip shows the ``wanted`` hold next to its real one.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
         jumps; they do not block apply_cut), ``plan``, ``clips`` (each with its ``need``), ``voices``,
         ``source_used`` and ``sheets``.
@@ -614,7 +663,7 @@ def try_cut(
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
                            purposes=[planned_needs[n] for n in needs],
-                           final_hold=FINAL_HOLD_SECONDS if final else None, trims=trims)
+                           final_hold=FINAL_HOLD_SECONDS if final else None, trims=trims, holds=holds)
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -668,6 +717,13 @@ def try_cut(
         problems += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
     notes = order_notes(clips)
+    ideals = json.loads(Path(result["assembly"]).read_text(encoding="utf-8")).get("holds") if holds else None
+    wanted = {s["shot_id"]: ideals[i] for i, s in enumerate(picked)} if ideals else {}
+    # Every wish is scaled by one factor; the first given hold shows it.
+    scale = next((ideals[i] / h for i, h in enumerate(holds or []) if h is not None), 1.0) if ideals else 1.0
+    if abs(scale - 1) > 0.01:
+        notes.append(f"holds add up to {duration / scale:.1f} s for {duration:g} s of music; "
+                     f"each was scaled by {scale:.2f}")
     if earlier:
         problems += seam_problems(clips, earlier)
         notes = seam_notes(clips, earlier) + notes
@@ -698,6 +754,7 @@ def try_cut(
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
                    need=planned_needs[n] if n is not None else None,
+                   **({"wanted": wanted[o[2]]} if o and o[2] in wanted else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])

@@ -363,3 +363,30 @@ def test_trimmed_safe_spans_keep_the_part_the_agent_chose():
     trimmed = trim_safe_spans(safe, [dict(trim=[10.9, 15.1]), dict(trim=[21.0, 23.0])])
     assert trimmed == {"0": [(10.9, 15.1)], "1": [(21.0, 22.0), (22.5, 23.0)]}
     assert trim_safe_spans(safe, [{}, {}]) == safe and safe["0"] == [(10.0, 16.0)]
+
+
+def test_desired_holds_fill_the_rest_evenly_and_scale_to_the_duration():
+    assert steps.desired_holds([2.0, None, None], [3.0] * 3, 4.0, 0.5) == [2.0, 1.0, 1.0]
+    # The wishes add up to 6 s for 4 s of music: every hold shrinks by the same factor.
+    assert steps.desired_holds([3.0, 1.5, 1.5], [3.0] * 3, 4.0, 0.5) == [2.0, 1.0, 1.0]
+    # Nothing is left for the free shot: it keeps the minimum and the rest scales.
+    assert steps.desired_holds([2.0, 2.0, None], [3.0] * 3, 4.0, 0.5) == pytest.approx([1.778, 1.778, 0.444])
+    with pytest.raises(ValueError, match="give holds"):
+        steps.desired_holds([1.0], [3.0] * 3, 4.0, 0.5)
+    with pytest.raises(ValueError, match="hold 0.3 of shot 1 must be 0.5-3.0 s"):
+        steps.desired_holds([None, 0.3, None], [3.0] * 3, 4.0, 0.5)
+    with pytest.raises(ValueError, match="hold 4 of shot 0"):
+        steps.desired_holds([4, None, None], [3.0] * 3, 4.0, 0.5)
+
+
+def test_free_assembly_keeps_holds_and_moves_chapter_budgets_with_them():
+    from clipflow.application.editing.validation import timed_assembly_options
+
+    snapshot = free_snapshot([3.0] * 10)
+    shots = snapshot["shots"]
+    holds = [1.0] * 5 + [None] * 5
+    assembly = steps.free_assembly(snapshot, shots, ["x"] * 10, 8.0, 0.5, holds=holds)
+    assert assembly["holds"] == [1.0] * 5 + [0.6] * 5
+    options = timed_assembly_options(assembly, {s["shot_id"] for s in shots}, 8.0)
+    assert options["chapter_durations"] == pytest.approx([5.0, 3.0]) and options["holds"] == assembly["holds"]
+    assert "holds" not in steps.free_assembly(snapshot, shots, ["x"] * 10, 8.0, 0.5)

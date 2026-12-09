@@ -262,12 +262,14 @@ def create_server(jobs):
         return with_sheets(result, "shot")
 
     @server.tool(annotations=read, structured_output=False)
-    async def look_song(audio: str) -> dict:
+    async def look_song(audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
         """See a song before cutting it in chapters: length, tempo, energy per 5 s (level 0-9) and chapter edges.
 
         chapters meet end to end on beats; you may move an edge toward an energy change, but keep them meeting.
+        With start and end (song seconds, at most 30 s apart) it zooms in: every beat and strong off-beat hit
+        with its strength 0-9 within the song. Cuts land on these; use holds in try_cut to reach a strong one.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio))
+        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end))
 
     @server.tool(annotations=write, structured_output=False)
     async def plan_song(
@@ -302,6 +304,7 @@ def create_server(jobs):
         video: str, shots: list[str], needs: list[int], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
+        holds: Optional[list[Optional[float]]] = None,
     ):
         """Lay your shots, in your order, on the beats of one planned chapter, without a model.
 
@@ -316,10 +319,13 @@ def create_server(jobs):
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes name clips that go
         back in the source: they are not problems; keep the order if the story stays clear.
+        holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
+        to let a face linger; cuts still land on beats, so a hold moves to the nearest fitting beat; at least
+        0.5 s. Each clip shows its wanted hold next to its real one in at.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
-                                 trims))
+                                 trims, holds))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)

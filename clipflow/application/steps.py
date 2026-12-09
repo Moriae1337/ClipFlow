@@ -117,9 +117,29 @@ def trim_range(shot: dict, trim: Optional[Sequence[float]]) -> Tuple[float, floa
     return max(a, float(trim[0])), min(b, float(trim[1]))
 
 
+def desired_holds(holds: Sequence[Optional[float]], lengths: Sequence[float], duration: float,
+                  min_hold: float) -> List[float]:
+    """Return each shot's ideal hold: the agent's wish or an even share of the rest, scaled to ``duration``.
+
+    :raises ValueError: A wish under ``min_hold`` or over its shot's kept length.
+    """
+    if len(holds) != len(lengths):
+        raise ValueError(f"give holds: one number of seconds or null per shot; got {len(holds)} for {len(lengths)} shots")
+    for i, (h, length) in enumerate(zip(holds, lengths)):
+        if h is not None and (type(h) not in (int, float) or not min_hold <= h <= length):
+            raise ValueError(f"hold {h} of shot {i} must be {min_hold:g}-{length:.1f} s (its kept length)")
+    free = [h for h in holds if h is None]
+    rest = duration - math.fsum(h for h in holds if h is not None)
+    share = max(min_hold, rest / len(free)) if free else 0.0
+    wished = [share if h is None else float(h) for h in holds]
+    scale = duration / math.fsum(wished)
+    return [round(w * scale, 3) for w in wished]
+
+
 def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duration: float, min_hold: float,
                   brief: str = "", purposes: Optional[List[str]] = None, final_hold: Optional[float] = None,
-                  trims: Optional[List[Optional[Sequence[float]]]] = None) -> dict:
+                  trims: Optional[List[Optional[Sequence[float]]]] = None,
+                  holds: Optional[List[Optional[float]]] = None) -> dict:
     """Build a timing-ready assembly that keeps the given shots in order, one need per shot.
 
     :param queries: One searchable text per shot, e.g. its description.
@@ -127,7 +147,8 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     :param purposes: What each shot must show, e.g. its plan need; a generic label when omitted.
     :param final_hold: Shortest hold of the last shot in seconds; timing ignores it for a shorter last shot.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep; timing never leaves that part.
-    :raises ValueError: A trim outside its shot, shots too short for ``min_hold`` or that cannot fill
+    :param holds: Per shot ``None`` or desired seconds on screen; kept as ``holds``, scaled to ``duration``.
+    :raises ValueError: A trim outside its shot, a hold outside ``min_hold`` and its kept length, shots too short for ``min_hold`` or that cannot fill
         ``duration`` seconds.
     """
     from clipflow.application.editing.validation import validate_sequence_outline
@@ -147,10 +168,16 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     floor = (len(shots) - 1) * min_hold + max(min_hold, ending)
     if floor > duration + 1e-8:
         raise ValueError(f"{len(shots)} shots need at least {floor:g} s; remove shots")
+    ideals = desired_holds(holds, lengths, duration, min_hold) if holds is not None else None
     # Timing reads chapters of at most 8 needs; spread the shots evenly over them.
     count = math.ceil(len(shots) / 8)
     sizes = [len(shots) // count + (i < len(shots) % count) for i in range(count)]
-    budgets = [duration * size / len(shots) for size in sizes]
+    if ideals is None:
+        budgets = [duration * size / len(shots) for size in sizes]
+    else:
+        # Wished holds move time between the internal chapters too; even budgets would pull it back.
+        edges = [sum(sizes[:i]) for i in range(count + 1)]
+        budgets = [math.fsum(ideals[a:b]) for a, b in zip(edges, edges[1:])]
     budgets[-1] = duration - math.fsum(budgets[:-1])
     chapters, start = [], 0
     for i, size in enumerate(sizes):
@@ -168,6 +195,7 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
         status="assembled_untimed", source_id=snapshot["source_id"], analysis_id=snapshot["analysis_id"],
         theme=brief.strip() or summary, summary=summary, target_duration=duration, chapter_durations=budgets, min_hold=min_hold,
         **({"final_hold": final_hold} if final_hold is not None else {}),
+        **({"holds": ideals} if ideals is not None else {}),
         chapters=chapters, parts=parts,
         shots=[dict(shot_id=s["shot_id"], part_index=i, chapter_index=p["chapter_index"],
                     source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"],
@@ -190,6 +218,7 @@ def free_edit(
     purposes: Optional[List[str]] = None,
     final_hold: Optional[float] = None,
     trims: Optional[List[Optional[Sequence[float]]]] = None,
+    holds: Optional[List[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's own ordered shots on a song window, without a model.
 
@@ -198,6 +227,7 @@ def free_edit(
     :param purposes: What each shot must show, one per shot; stored as the assembly's need purposes.
     :param final_hold: Shortest hold of the last shot in seconds when this window ends the edit.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep, e.g. without a caption at its start.
+    :param holds: Per shot ``None`` or desired seconds on screen; soft, cuts still land on music events.
     :param output: New ``.mp4`` path; ``.assembly.json``, the plan and timing are written next to it.
     :raises ValueError: The video is not indexed, a shot is unknown or repeated, or the shots cannot
         fill the window.
@@ -220,7 +250,7 @@ def free_edit(
             queries.append(" ".join(words) or f"shot at {shot['candidate']['source_start']:g} s")
     assembly = Path(output).with_suffix(".assembly.json")
     write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS, brief,
-                                                purposes, final_hold, trims),
+                                                purposes, final_hold, trims, holds),
                       ensure_ascii=False, overwrite=False)
     result = time_to_music(assembly, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music)

@@ -99,7 +99,7 @@ def test_mcp_tools_return_json_and_sheets():
 
     look, cut = anyio.run(check)
     assert calls == [("look_source", ("v.mp4", 5, 9, None)),
-                     ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None, None))]
+                     ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None, None, None))]
     assert [p.type for p in look] == ["text", "text", "image"]
     assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
     assert [p.type for p in cut] == ["text", "text", "image", "text", "image"]
@@ -928,3 +928,34 @@ def test_timed_frame_sheets_group_frames_and_crop_enlarges(tmp_path):
                                          np.uint8), cv2.IMREAD_GRAYSCALE)
     # A tile: 4 px border, 44 px header band, then the picture; the crop keeps only the white half.
     assert whole[4 + 44 + 10, 10] < 60 and cropped[4 + 44 + 10, 10] > 200
+
+
+def _hits_music():
+    from clipflow.contracts.music import BeatPoint, MusicAnalysis
+
+    beats = [BeatPoint(time=t * 0.5, accent_score=0.1 + 0.01 * t, is_downbeat=False) for t in range(40)]
+    onsets = [BeatPoint(time=t * 0.5 + 0.25, accent_score=0.9 if t == 4 else 0.05, is_downbeat=False)
+              for t in range(40)]
+    return MusicAnalysis(file_path="a.mp3", duration=20.0, bpm=120.0, beats=beats, onsets=onsets,
+                         best_start=0.0, best_end=20.0)
+
+
+def test_song_hits_rank_beats_and_list_only_strong_off_beat_hits():
+    hits = agent_cut.song_hits(_hits_music(), 2.0, 4.0)
+    assert [b["time"] for b in hits["beats"]] == [2.0, 2.5, 3.0, 3.5]
+    strengths = [b["strength"] for b in hits["beats"]]
+    assert strengths == sorted(strengths) and all(0 <= s <= 9 for s in strengths)
+    assert hits["hits"] == [dict(time=2.25, strength=9)] and hits["bpm"] == 120.0
+
+
+def test_look_song_zooms_into_a_short_range_only(monkeypatch, tmp_path):
+    import clipflow.application.steps as steps
+
+    (tmp_path / "song.json").write_text(json.dumps(dict(duration=20.0, music=str(tmp_path / "music.json"))))
+    monkeypatch.setattr(steps, "load_music", lambda path, audio: _hits_music())
+    assert agent_cut.look_song("a.mp3", tmp_path, 2, 4)["range"] == [2.0, 4.0]
+    for start, end in [(0, 31), (5, 5), (15, 21)]:
+        with pytest.raises(ValueError, match="at most 30 s"):
+            agent_cut.look_song("a.mp3", tmp_path, start, end)
+    with pytest.raises(ValueError, match="both start and end"):
+        agent_cut.look_song("a.mp3", tmp_path, 2)
