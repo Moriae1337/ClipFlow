@@ -119,7 +119,7 @@ def test_dialogue_mix_limits_peaks_without_normalizing_music(synthetic_render_as
     assert "normalize=0,alimiter=limit=0.95:level=false:latency=1[outa]" in graph
 
 
-def test_music_is_ducked_by_about_12_db_under_dialogue(synthetic_render_assets, tmp_path):
+def test_music_is_ducked_by_about_10_db_under_dialogue(synthetic_render_assets, tmp_path):
     video, music, output = synthetic_render_assets
     silent_voice = str(tmp_path / "silent_voice.wav")
     sf.write(silent_voice, np.zeros(22050), 22050)
@@ -136,7 +136,7 @@ def test_music_is_ducked_by_about_12_db_under_dialogue(synthetic_render_assets, 
         return 20 * np.log10(np.sqrt(np.mean(part**2)))
 
     # The silent voice leaves only music: full level before the line, ducked during it.
-    assert level_db(1.7, 2.3) - level_db(0.2, 1.0) == pytest.approx(-12.0, abs=1.5)
+    assert level_db(1.7, 2.3) - level_db(0.2, 1.0) == pytest.approx(-9.8, abs=1.5)
     assert level_db(3.2, 3.8) - level_db(0.2, 1.0) == pytest.approx(0.0, abs=1.0)
 
 

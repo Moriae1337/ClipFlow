@@ -10,6 +10,13 @@ from tests.test_catalog_edit import Provider, library, setup
 from tests.test_semantic_catalog_search import Encoder
 
 
+
+def submit_seen(jobs, job_id, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    for card in jobs.request(job_id, request_id).get("scene_cards", []):
+        jobs.card(job_id, request_id, card["scene_id"])
+    return jobs.submit(job_id, request_id, response)
+
 def wait(jobs, job_id):
     stop=time.monotonic()+8
     while time.monotonic()<stop:
@@ -48,7 +55,7 @@ def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_proto
                 assert jobs.card(job_id,pending['request_id'],card['scene_id']).image_bytes
             response=provider.generate(SimpleNamespace(storyboard=pending['storyboard'],
                 response_schema=SimpleNamespace(__name__=pending['response_schema']['title'])))
-            jobs.submit(job_id,pending['request_id'],response)
+            submit_seen(jobs, job_id, pending['request_id'],response)
         finished=wait(jobs,job_id)
         assert finished['state']=='completed',finished
         assert json.loads(Path(finished['outputs']['plan']).read_text())['clips']
@@ -81,7 +88,7 @@ def test_mcp_publishes_a_review_draft_that_after_effects_can_import(setup, monke
             duration=4.5, catalog_path=str(options['catalog_path']), max_model_requests=8)['job_id']
         while (state := wait(jobs, job_id))['state'] == 'awaiting_model':
             pending = jobs.request(job_id)
-            jobs.submit(job_id, pending['request_id'], provider.generate(SimpleNamespace(
+            submit_seen(jobs, job_id, pending['request_id'], provider.generate(SimpleNamespace(
                 storyboard=pending['storyboard'],
                 response_schema=SimpleNamespace(__name__=pending['response_schema']['title']))))
         assert state['state'] == 'completed', state
@@ -210,7 +217,7 @@ def test_description_handoffs_share_the_catalog_request_limit(setup,monkeypatch,
         assert wait(jobs,job_id)['state']=='awaiting_model'
         pending=jobs.request(job_id)
         assert pending['response_schema']['title']=='Answer'
-        jobs.submit(job_id,pending['request_id'],'{"scene":1}')
+        submit_seen(jobs, job_id, pending['request_id'],'{"scene":1}')
         failed=wait(jobs,job_id)
         assert failed['state']=='failed' and 'budget_exhausted' in failed['error']
         assert not failed['outputs']
@@ -230,7 +237,7 @@ def test_catalog_options_are_exposed_on_the_existing_mcp_tool(tmp_path):
         try:
             server=create_server(jobs)
             tools={t.name:t for t in await server.list_tools()}
-            assert len(tools)==28
+            assert len(tools)==36
             properties=tools['start_edit'].inputSchema['properties']
             assert properties['max_model_requests']['default'] is None
             assert 'catalog_description_limit' not in properties

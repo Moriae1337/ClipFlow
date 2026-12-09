@@ -12,6 +12,14 @@ from clipflow.application.model_recording import ModelRecording
 from test_description_stages import Cache, Provider, inputs, observed
 
 
+
+def submit_seen(model, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    pending = model.pending(request_id)
+    for card in (pending or {}).get("scene_cards", []):
+        model.card(request_id, card["scene_id"])
+    return model.submit(request_id, response)
+
 @pytest.mark.parametrize("workers", [None, 2])
 def test_batches_overlap_and_cache_publication_remains_on_coordinator(workers):
     first_started, second_done = Event(), Event()
@@ -202,7 +210,7 @@ def test_connected_model_remains_serial_through_recording_wrapper(monkeypatch, t
                 pending = bridge.pending()
                 if pending and pending["request_id"] not in answered:
                     index = pending["storyboard"]["scenes"][0]["scene_id"]
-                    bridge.submit(pending["request_id"], json.dumps({"descriptions": [observed(index)]}))
+                    submit_seen(bridge, pending["request_id"], json.dumps({"descriptions": [observed(index)]}))
                     answered.add(pending["request_id"])
                 else:
                     time.sleep(.005)

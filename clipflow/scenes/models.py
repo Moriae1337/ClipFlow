@@ -86,6 +86,8 @@ class SearchDecision(BaseModel):
     # Transcript timing cannot tell on-screen speech from an off-screen voice (rival: ~70% of
     # speech-timed shots showed no mouth); the image check can.
     talking_mouth: Literal["yes", "no", "unclear"] = "unclear"
+    # Live 9d45: the subject showed only at the shot's end, but trims start at its first frame.
+    visible: Literal["start", "middle", "end", "throughout"] = "throughout"
 
 
 class SearchVerification(BaseModel):

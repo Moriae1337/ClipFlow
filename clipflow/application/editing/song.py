@@ -14,14 +14,13 @@ from clipflow.infrastructure.json_io import write_json_atomic
 KEPT_STATUSES = ("planned", "draft_needs_review")
 # A correction replaces a chapter only when its result ranks at least as high as the current one.
 STATUS_RANK = {"draft_needs_review": 1, "planned": 2}
-# Speed against care for one song: chapters edited at once and plans tried per chapter.
-# An explicit knob wins over its preset.
+# Speed against care for one song: chapters edited at once, plans tried per chapter, and whether a
+# chapter takes its outline's card-chosen shots without the image check. An explicit knob wins over its preset.
 QUALITY_PRESETS = {
-    "draft": dict(chapter_workers=3, plan_attempts=1),
-    "balanced": dict(chapter_workers=3, plan_attempts=2),
-    "best": dict(chapter_workers=3, plan_attempts=3),
+    "fast": dict(chapter_workers=3, plan_attempts=1, trust_outline=True),
+    "normal": dict(chapter_workers=3, plan_attempts=2, trust_outline=False),
 }
-DEFAULT_QUALITY = "balanced"
+DEFAULT_QUALITY = "normal"
 # Block summaries past this go through episodes first; Night city's 75 blocks hold ~27k characters.
 EPISODE_MAP_CHARS = 20_000
 
@@ -71,8 +70,8 @@ def song_talking_shots(output: Path) -> set:
 
 def song_settings(
     quality: str = DEFAULT_QUALITY, chapter_workers: Optional[int] = None, plan_attempts: Optional[int] = None
-) -> Dict[str, int]:
-    """Resolve a quality preset and explicit knobs into ``chapter_workers`` and ``plan_attempts``.
+) -> Dict[str, Any]:
+    """Resolve a quality preset and explicit knobs into ``chapter_workers``, ``plan_attempts`` and ``trust_outline``.
 
     :raises ValueError: An unknown quality, 1-4 chapter workers or 1-3 plan attempts exceeded.
     """
@@ -84,7 +83,7 @@ def song_settings(
         raise ValueError("plan_attempts must be an integer from 1 to 3")
     preset = QUALITY_PRESETS[quality]
     return dict(chapter_workers=chapter_workers or preset["chapter_workers"],
-                plan_attempts=plan_attempts or preset["plan_attempts"])
+                plan_attempts=plan_attempts or preset["plan_attempts"], trust_outline=preset["trust_outline"])
 
 
 def song_window(audio: Path, output: Path, duration: float, music_start: Optional[float] = None) -> Path:
@@ -100,8 +99,8 @@ def song_window(audio: Path, output: Path, duration: float, music_start: Optiona
     if start < 0 or start + duration > music.duration + 1e-6:
         raise ValueError(f"Song window {start:g}-{start + duration:g} s must lie within the {music.duration:.2f} s song")
     target = Path(output) / "song.wav"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", repr(float(start)), "-t", repr(float(duration)),
-                    "-i", str(audio), str(target)], check=True)
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", repr(float(start)), "-t",
+                    repr(float(duration)), "-i", str(audio), str(target)], check=True, stdin=subprocess.DEVNULL)
     return target
 
 
@@ -109,6 +108,40 @@ def needs_episodes(block_map: Path) -> bool:
     """Tell whether the chapter plan should read episodes instead of every block summary."""
     blocks = json.loads(Path(block_map).read_text(encoding="utf-8")).get("blocks", [])
     return sum(len(b.get("summary", "")) for b in blocks) > EPISODE_MAP_CHARS
+
+
+def fallback_with_voice(plan, lines: list, voice: dict, directory: Path, music):
+    """Isolate a fallback chapter's lines and lay them over its footage, mixed like a voiced chapter.
+
+    :param lines: The chapter's voice lines, in story order.
+    :param voice: Song voice result; ``moments`` names the report with each line's source option.
+    :raises ValueError: A line has no source option or its voice cannot be isolated.
+    """
+    from dataclasses import fields
+
+    from clipflow.application.editing.dialogue_generation import isolate_verified_dialogue_stems
+    from clipflow.application.editing.fallback import place_fallback_voice
+    from clipflow.dialogue.models import DialogueOption
+    from clipflow.rendering.voice_levels import fit_voice_mix
+
+    moments = json.loads(Path(voice["moments"]).read_text(encoding="utf-8"))["moments"]
+    by_id = {m["option"]["cue_id"]: m["option"] for m in moments}
+    if any(l["cue_id"] not in by_id for l in lines):
+        raise ValueError("A fallback line has no source option")
+    names = {f.name for f in fields(DialogueOption)}
+    options = [DialogueOption(**{k: tuple(v) if isinstance(v, list) else v
+                                 for k, v in by_id[l["cue_id"]].items() if k in names}) for l in lines]
+    directory.mkdir(parents=True, exist_ok=True)
+    stems = isolate_verified_dialogue_stems(options, directory, joint_sha256="fallback")["stems"]
+    plan = place_fallback_voice(
+        plan, [(stems[o.cue_id]["asset_path"], stems[o.cue_id]["source_start"], stems[o.cue_id]["source_end"])
+               for o in options], music)
+    mix = fit_voice_mix(plan) if plan.dialogue_overlays else None
+    if mix is not None:
+        plan = plan.model_copy(update={"dialogue_overlays": [
+            o.model_copy(update={"gain": g, "music_duck": d})
+            for o, g, d in zip(plan.dialogue_overlays, mix["gains"], mix["ducks"])]})
+    return plan
 
 
 def find_episode_map(candidates: Iterable[Path], block_map: Path) -> Optional[Path]:
@@ -151,6 +184,7 @@ def make_song_edit(
     chapter_ready: Callable[[dict], None] = lambda chapter: None,
     next_revision: Callable[[set, bool], Optional[dict]] = lambda blocked, close: None,
     revision_finished: Callable[[dict], None] = lambda revision: None,
+    source_effects: bool = True,
 ) -> Dict[str, Any]:
     """Plan and render the whole song as consecutive chapters with one connected provider.
 
@@ -159,7 +193,7 @@ def make_song_edit(
     :param dialogue: Choose one story of source voice lines for the whole song (``voice/song.voice.json``).
     :param voice_budget_seconds: Most line seconds; ``None`` makes the whole song the ceiling.
     :param max_model_dispatches: Per-chapter cap; the provider's own lifetime limit bounds the whole song.
-    :param quality: ``draft``, ``balanced`` or ``best``: a preset of the two knobs below.
+    :param quality: ``fast`` (one plan per chapter, its card-chosen shots unchecked) or ``normal``.
     :param chapter_workers: Chapters edited at once; fallbacks, join and review stay in music order.
     :param plan_attempts: Plans each chapter may try before its draft; ``None`` takes the preset's.
     :param duration: Seconds of the song to edit; ``None`` edits the whole song.
@@ -171,6 +205,7 @@ def make_song_edit(
         chapter is not in ``blocked``, or None; ``close=True`` comes
         once before the join and must atomically return a last correction or stop accepting new ones.
     :param revision_finished: Called with each correction's outcome: ``done``, ``kept_previous`` or ``failed``.
+    :param source_effects: Mix each clip's own source sound effects quietly under the rendered song.
     :returns: Joined plan path, rendered preview, outline, per-chapter results and draft review entries.
     :raises ValueError: An unindexable source, an outline without chapters, or a chapter that stopped;
         finished chapters stay in ``output_dir`` for inspection.
@@ -184,9 +219,8 @@ def make_song_edit(
     from clipflow.application.editing.map_outline import outline_map
     from clipflow.application.editing.timing import analyze_music_with_activity, check_music_windows
     from clipflow.application.generate import generate_edit
-    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
-    from clipflow.application.sources.indexing import index_source
-    from clipflow.catalog import SourceCatalog, fingerprint_source
+    from clipflow.application.sources.preparation import ensure_shots
+    from clipflow.catalog import fingerprint_source
     from clipflow.catalog.cache import shared_catalog_locks
     from clipflow.contracts.plan import EditPlan
     from clipflow.rendering import render_preview
@@ -198,14 +232,7 @@ def make_song_edit(
         audio = song_window(audio, output, duration, music_start)
     progress(2, "Indexing source")
     source_id = fingerprint_source(video)
-    snapshot = None
-    if Path(catalog_path).is_file():
-        with SourceCatalog(catalog_path) as catalog:
-            snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
-    if snapshot is None:
-        index_source(video, catalog_path)
-        with SourceCatalog(catalog_path) as catalog:
-            snapshot = catalog.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+    snapshot = ensure_shots(video, catalog_path)
     block_map = find_block_map(block_maps, source_id, snapshot["analysis_id"])
     if block_map is None:
         progress(5, "Mapping source blocks")
@@ -234,10 +261,24 @@ def make_song_edit(
             # No usable lines never stops the song; it is cut to the music alone.
             logger.warning("No voice story for the song: %s stage", voice.get("stage"))
     progress(10, "Planning chapters over the song")
-    planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output,
-                          episode_map_path=episodes,
-                          voice_lines=voice["lines"] if voice and voice["status"] == "ready" else None)
-    outline = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
+    lines = voice["lines"] if voice and voice["status"] == "ready" else None
+    retries = 0
+    while True:
+        planned = outline_map(block_map, audio, catalog_path, brief, provider=provider, output_dir=output,
+                              episode_map_path=episodes, voice_lines=lines)
+        outline = json.loads(Path(planned["output"]).read_text(encoding="utf-8"))
+        if outline["chapters"] or not lines:
+            break
+        # Never stop the song for its voice: the longest line goes, the song is planned again,
+        # and only when no line is left is it cut to the music alone.
+        longest = max(lines, key=lambda l: l["source_end"] - l["source_start"])
+        logger.warning("Chapter outline is %s with the voice story; dropping line %s",
+                       outline["status"], longest["cue_id"])
+        retries += 1
+        Path(planned["output"]).rename(output / f"map_outline.{retries}.{outline['status']}.json")
+        lines = [l for l in lines if l is not longest]
+    if voice and voice["status"] == "ready" and lines != voice["lines"]:
+        voice = dict(voice, lines=lines or [], status="ready" if lines else "dropped")
     if not outline["chapters"]:
         raise ValueError(f"Chapter outline is {outline['status']}: no chapters to edit")
     # b1b51267 failed on its last chapter after 40 min; every window is checked before the first chapter.
@@ -253,7 +294,14 @@ def make_song_edit(
         name = f"chapter-{i}" if not version else f"chapter-{i}.r{version}"
         step = f"correction {version}" if version else chapter["title"]
         progress(10 + 80 * i / count, f"Chapter {i + 1}/{count}: {step}")
-        def cut(target, **voiced):
+        def cut(target, extra="", **voiced):
+            # Fast edits skip the image check that flags talking faces; the outline sees the cards and
+            # must avoid them where no voice plays.
+            quiet = ("\nAvoid shots where a face is talking: no voice plays here."
+                     if settings["trust_outline"] and not voiced.get("dialogue") else "")
+            # Live 0c9d: one cited shot per need left no slack after trims; 3 of 4 chapters became drafts.
+            spare = ("\nCite every card shot that could carry a need, not only the best one: "
+                     "spare shots keep the cut whole." if settings["trust_outline"] else "")
             return generate_edit(
                 video,
                 audio,
@@ -261,7 +309,8 @@ def make_song_edit(
                 provider=provider,
                 catalog_path=catalog_path,
                 # Every earlier note stays, so a second correction does not undo the first.
-                theme=chapter["purpose"] + "".join(f"\nUser correction: {n}" for n in notes.get(i, ())),
+                theme=chapter["purpose"] + extra + quiet + spare
+                + "".join(f"\nUser correction: {n}" for n in notes.get(i, ())),
                 duration=chapter["duration"],
                 music_start=chapter["music_start"],
                 block_selection_path=output / chapter["selection"],
@@ -270,6 +319,7 @@ def make_song_edit(
                 description_workers=description_workers,
                 known_talking=lambda: song_talking_shots(output),
                 plan_attempts=settings["plan_attempts"],
+                trust_outline=settings["trust_outline"],
                 **voiced,
             )
 
@@ -290,9 +340,15 @@ def make_song_edit(
                     result = None
             if result is None:
                 # A voiced chapter that cannot be cut with its lines still plays its music and footage.
-                result = cut(output / (f"{name}.music.mp4" if lines else f"{name}.mp4"))
-        except ValueError as error:
-            # Cancellation and replay misses are RuntimeErrors and still stop the song.
+                # Live 6616: the voiced purpose ("give the closing cue space") made the music-only cut
+                # hold an empty 8 s establishing shot; the outline must know the voice is gone.
+                silent = ("\nThe planned voice lines could not be used: cut this chapter to the music alone."
+                          if lines else "")
+                result = cut(output / (f"{name}.music.mp4" if lines else f"{name}.mp4"), extra=silent)
+        except Exception as error:
+            if isinstance(error, (RuntimeError, TimeoutError)):
+                raise  # Cancellation, replay misses and a silent agent still stop the song; it resumes later.
+            # Live ea8b: a TypeError in one chapter's feedback stopped a song with two finished chapters.
             return dict(status="failed", error=f"{type(error).__name__}: {error}"), None
         if result["status"] not in KEPT_STATUSES:
             return result, None
@@ -409,6 +465,14 @@ def make_song_edit(
                 snapshot, selection, music, start, start + chapter["duration"], video, audio,
                 used=[(c.source_start, c.source_end) for plan in plans for c in plan.clips],
             )
+            lines = chapter.get("voice_lines") if voice and voice["status"] == "ready" else None
+            if lines:
+                # Live cf04: two fallback chapters played music only and lost 4 of 8 lines.
+                try:
+                    fallback = fallback_with_voice(fallback, lines, voice, output / f"chapter-{i}.fallback-voice",
+                                                   music)
+                except (ValueError, OSError) as error:
+                    logger.warning("Chapter %d/%d fallback keeps music only: %s", i + 1, count, error)
             path = output / f"chapter-{i}.fallback.edit_plan.json"
             write_json_atomic(path, fallback.model_dump(mode="json"), ensure_ascii=False)
             result = dict(status="draft_needs_review", plan=str(path),
@@ -427,6 +491,17 @@ def make_song_edit(
     write_json_atomic(plan_path, joined.model_dump(mode="json"), ensure_ascii=False)
     progress(95, "Rendering the whole song")
     preview = Path(render_preview(joined, str(output / "song.mp4")))
+    effects = None
+    if source_effects:
+        progress(97, "Adding source sound effects")
+        from clipflow.application.editing.effects import add_source_effects
+        from clipflow.bootstrap import create_effects_separator
+
+        try:
+            effects = add_source_effects(joined, preview, output / "effects", create_effects_separator())
+        except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
+            # Never stops the song: it keeps music and voice only, as before.
+            logger.warning("Source effects skipped: %s", error)
     report = dict(
         status="draft_needs_review" if review else "completed",
         plan=str(plan_path),
@@ -435,6 +510,7 @@ def make_song_edit(
         block_map=str(block_map),
         episode_map=str(episodes) if episodes else None,
         voice_story=voice["path"] if voice else None,
+        source_effects=str(effects) if effects else None,
         chapters=chapters,
         review=review,
         # The outline names brief parts that no block shows; the agent should tell the user.

@@ -18,6 +18,21 @@ from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment, SceneCard
 
 
+
+def submit_seen(model, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    pending = model.pending(request_id)
+    for card in (pending or {}).get("scene_cards", []):
+        model.card(request_id, card["scene_id"])
+    return model.submit(request_id, response)
+
+
+def jobs_submit_seen(jobs, job_id, request_id, response):
+    """Hand out every scene card of the request, as an agent viewing it would, then submit."""
+    for card in jobs.request(job_id, request_id).get("scene_cards", []):
+        jobs.card(job_id, request_id, card["scene_id"])
+    return jobs.submit(job_id, request_id, response)
+
 def request(index):
     return ModelRequest("Choose", {"index": index}, [SceneCard(0, str(index).encode(), "image/jpeg")], Answer)
 
@@ -41,14 +56,14 @@ def test_reverse_answers_keep_evidence_and_invalid_answers_isolated():
             assert bridge.pending()["request_id"] == ids[0]
             for invalid in ('{}', '{"scene":NaN}', 'not json'):
                 with pytest.raises(ValueError):
-                    bridge.submit(ids[1], invalid)
+                    submit_seen(bridge, ids[1], invalid)
                 assert bridge.pending_ids() == ids
             for key in reversed(ids):
                 index = bridge.pending(key)["storyboard"]["index"]
                 assert bridge.card(key, 0).image_bytes == str(index).encode()
-                bridge.submit(key, json.dumps({"scene": index}))
+                submit_seen(bridge, key, json.dumps({"scene": index}))
                 with pytest.raises(ValueError):
-                    bridge.submit(key, json.dumps({"scene": index}))
+                    submit_seen(bridge, key, json.dumps({"scene": index}))
                 with pytest.raises(ValueError):
                     bridge.card(key, 0)
             assert [json.loads(f.result(timeout=2))["scene"] for f in futures] == [0, 1, 2]
@@ -86,7 +101,7 @@ def test_timeout_removes_only_its_own_handoff():
             with pytest.raises(TimeoutError):
                 first.result(timeout=2)
             assert bridge.pending_ids() == [second_id]
-            bridge.submit(second_id, '{"scene":2}')
+            submit_seen(bridge, second_id, '{"scene":2}')
             assert json.loads(second.result(timeout=2)) == {"scene": 2}
         finally:
             bridge.cancel()
@@ -101,7 +116,7 @@ def test_pending_and_lifetime_budgets_cannot_be_exceeded():
             with pytest.raises(RuntimeError, match="limit"):
                 bridge.generate(request(3))
             for key in ids:
-                bridge.submit(key, '{"scene":0}')
+                submit_seen(bridge, key, '{"scene":0}')
             for future in futures:
                 future.result(timeout=2)
             with pytest.raises(RuntimeError, match="limit"):
@@ -156,7 +171,7 @@ def test_job_status_and_named_requests_support_two_waiting_calls(tmp_path):
             pending = jobs.request(job_id, key)
             index = pending["storyboard"]["index"]
             assert jobs.card(job_id, key, 0).image_bytes == str(index).encode()
-            jobs.submit(job_id, key, json.dumps({"scene": index}))
+            jobs_submit_seen(jobs, job_id, key, json.dumps({"scene": index}))
         done = until(jobs, job_id, lambda s: s["state"] == "completed")
         assert done["pending_request_ids"] == []
     finally:

@@ -77,6 +77,21 @@ def test_one_command_and_resume_do_not_repeat_completed_paid_stages(setup):
     assert Path(result['plan']).is_file() and Path(result['timing']).is_file()
 
 
+def test_a_fast_edit_cuts_the_outline_shots_with_one_model_request(setup):
+    # Live c00e: 31 requests in 22 min; the image check confirmed 52 of 71 cited shots and code the rest.
+    module,options,renders=setup
+    provider=Provider()
+    result=module.catalog_edit(**options,provider=provider,max_model_dispatches=3,trust_outline=True)
+    assert result['status']=='planned' and result['model_dispatches']==1
+    assert [r.response_schema.__name__ for r in provider.requests]==['SequenceOutline']
+    outline=json.loads(Path(options['output_path']).with_suffix('.catalog-job').joinpath('outline-0.json').read_text())
+    cited=[n['supporting_shot_ids'][0] for c in outline['chapters'] for n in c['needs']]
+    plan=json.loads(Path(result['plan']).read_text())
+    assert len(plan['clips'])==3
+    trusted=json.loads(Path(options['output_path']).with_suffix('.catalog-job').joinpath('trusted-0.json').read_text())
+    assert [p['verified_shot_ids'] for p in trusted['parts']]==[[sid] for sid in cited]
+
+
 @pytest.mark.parametrize("workers", [1, 4])
 def test_catalog_inspections_receive_scene_workers(setup, monkeypatch, workers):
     from clipflow.application.editing import planning, preflight
@@ -298,7 +313,7 @@ def test_shot_scope_keeps_outline_search_and_cuts_inside_the_scope(setup, librar
     scope=[ids[0],ids[2]]
     searched=[]
     real=retrieval.hybrid_search
-    monkeypatch.setattr(retrieval,'hybrid_search',lambda *a,**k: searched.append(k['shot_ids']) or real(*a,**k))
+    monkeypatch.setattr(retrieval,'hybrid_search',lambda *a,**k: searched.append((k['shot_ids'],k['min_similarity'])) or real(*a,**k))
     provider=ScopedProvider()
     result=module.catalog_edit(**dict(options,duration=3.0),provider=provider,max_model_dispatches=3,
                                shot_scope=scope)
@@ -307,7 +322,9 @@ def test_shot_scope_keeps_outline_search_and_cuts_inside_the_scope(setup, librar
     # The model sees short IDs; source times show which catalog shots were offered.
     starts=[s['candidate']['source_start'] for s in library[3]['shots']]
     assert [s['source_start'] for s in outline_request.storyboard['scenes']]==[round(starts[0],2),round(starts[2],2)]
-    assert searched and all(sorted(s)==sorted(scope) for s in searched)
+    # Text search runs over the scope; the outline's own picks are looked up only inside it.
+    assert searched and all(sorted(s)==sorted(scope) for s, m in searched if m >= 0)
+    assert all(set(s) <= set(scope) for s, m in searched if m < 0)
     plan=json.loads(Path(result['plan']).read_text(encoding='utf-8'))
     assert plan['clips'] and {c['source_start'] for c in plan['clips']} <= {0.0, 4.0}
     with pytest.raises(ValueError,match='identity'):
@@ -492,20 +509,14 @@ class RejectFirstNeed(Provider):
         return super().generate(request)
 
 
-def test_need_without_confirmed_shots_becomes_a_flagged_draft_not_an_error(setup):
-    module, options, _ = setup
-    result = module.catalog_edit(**options, provider=RejectFirstNeed(), max_model_dispatches=8,
-                                 max_outline_repairs=0)
-    assert result['status'] == 'draft_needs_review'
-    assert [(x['part_index'], x['verdict']) for x in result['review']] == [(0, 'rejected')]
-
-
-def test_need_without_confirmed_shots_first_asks_for_a_repaired_outline(setup):
+def test_a_rejected_outline_pick_is_kept_instead_of_a_draft_or_a_new_outline(setup):
+    # Live cf04: the check rejected the outline's own picks and two voiced chapters lost their lines.
     module, options, _ = setup
     provider = RejectFirstNeed()
-    module.catalog_edit(**options, provider=provider, max_model_dispatches=8)
+    result = module.catalog_edit(**options, provider=provider, max_model_dispatches=8)
+    assert result['status'] == 'planned', result
     outlines = [r for r in provider.requests if r.response_schema.__name__ == 'SequenceOutline']
-    assert len(outlines) == 2 and 'Verified capacity feedback' in outlines[1].storyboard['theme']
+    assert len(outlines) == 1
 
 
 def test_verified_repair_feedback_names_missing_seconds_thin_needs_rejected_shots_and_first_event(tmp_path):

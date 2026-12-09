@@ -106,6 +106,26 @@ def test_the_model_sees_short_shot_ids_and_the_report_keeps_catalog_ids(library)
                        duration=4,chapter_count=2,provider=Provider(["s1","s2","s999"],["s999","s2","s3"]))
 
 
+def test_an_outline_without_focus_after_its_repair_is_planned_without_the_focus_check(library):
+    # Live 4157 ch2: the agent left focus out twice and the hint spoke of shot IDs; the chapter was lost.
+    from clipflow.application.editing.planning import outline_source
+
+    class Provider:
+        name,model="fake","no-focus"
+        def __init__(self): self.hints=[]
+        def generate(self,request,repair_hint=None):
+            self.hints.append(repair_hint)
+            return json.dumps(payload(["s1","s2","s3"]))
+
+    p=Provider()
+    output=library[2].with_name("no-focus.json")
+    r=outline_source(library[0],library[1],theme="Focusless",output_path=output,duration=4,
+                     chapter_count=2,provider=p)
+    assert r["status"]=="ready" and r["model_dispatches"]==2
+    assert "must name its focus" in p.hints[1] and "shot_id" not in p.hints[1]
+    assert json.loads(output.read_text())["focus"]==[]
+
+
 def test_insufficient_raw_material_stops_before_model_dispatch(library):
     from clipflow.application.editing.planning import outline_source
     class Forbidden:
@@ -190,7 +210,8 @@ def test_outline_and_verification_prompts_carry_the_sieve():
 def test_a_fresh_ready_outline_must_name_its_focus():
     from clipflow.application.editing.validation import validate_sequence_outline
     raw = json.dumps(payload(["a","b","c"]))
-    with pytest.raises(ValueError, match="must name its focus"):
+    from clipflow.application.editing.validation import MissingFocus
+    with pytest.raises(MissingFocus, match="must name its focus"):
         validate_sequence_outline(raw,{"a","b","c"},40,2,require_focus=True)
     validate_sequence_outline(raw,{"a","b","c"},40,2)
     empty = json.dumps(dict(status="insufficient_context",summary="Not enough evidence",chapters=[]))

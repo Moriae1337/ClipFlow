@@ -68,6 +68,8 @@ include = ["clipflow*"]
 target-version = "py39"
 line-length = 110
 src = ["clipflow", "tests"]
+# Vendored BandIt inference code stays as upstream wrote it.
+extend-exclude = ["clipflow/effects/adapters/bandit_model"]
 
 [tool.ruff.lint]
 select = [

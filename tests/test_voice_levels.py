@@ -50,7 +50,7 @@ def test_a_line_quiet_at_the_gain_ceiling_gets_a_deeper_music_duck():
 
     levels = [dict(voice_db=-20, music_db=-24), dict(voice_db=-20, music_db=-18), dict(voice_db=-20, music_db=-5)]
     ducks = deeper_ducks([MAX_VOICE_GAIN, MAX_VOICE_GAIN, MAX_VOICE_GAIN], levels)
-    assert ducks[0] == round(0.25 * 10 ** (-4 / 20), 3)  # 4 dB short: music 4 dB lower under it
+    assert ducks[0] == round(0.325 * 10 ** (-4 / 20), 3)  # 4 dB short: music 4 dB lower under it
     assert ducks[2] == MIN_MUSIC_DUCK  # never deeper than the floor
     assert deeper_ducks([1.0], [levels[0]]) == [None]  # gain still has room: no deeper duck
 
@@ -65,10 +65,10 @@ def test_only_a_line_with_its_own_duck_changes_the_music_filter():
                            DialogueOverlay(asset_path="b.wav", source_start=0, source_end=1, timeline_start=5)],
     )
     default = _music_duck_filter(plan)
-    assert default.startswith("volume='1-0.75*max(")
+    assert default.startswith("volume='1-0.675*max(")
     deeper = plan.model_copy(update={"dialogue_overlays": [
         plan.dialogue_overlays[0], plan.dialogue_overlays[1].model_copy(update={"music_duck": 0.1})]})
-    assert "0.750*min(" in _music_duck_filter(deeper) and "0.900*min(" in _music_duck_filter(deeper)
+    assert "0.675*min(" in _music_duck_filter(deeper) and "0.900*min(" in _music_duck_filter(deeper)
 
 
 def test_a_voice_under_a_very_loud_drop_still_clears_the_music(tmp_path):

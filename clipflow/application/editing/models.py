@@ -75,10 +75,20 @@ class VoiceStart(BaseModel):
     sync_until_text: Optional[str] = Field(default=None, max_length=300)
 
 
+class PhraseStart(BaseModel):
+    """A later phrase of a locked cue that begins while this need is on screen."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    cue_id: str = Field(min_length=1)
+    phrase_index: int = Field(ge=1, strict=True)
+
+
 class VoiceNeed(SequenceNeed):
     """One ordered visual need that may open locked voice cues."""
 
     voice_starts: List[VoiceStart] = Field(default_factory=list, max_length=8)
+    # Live c00e ch1: a 28 s cue was anchored only at its start, so "Senbon Zakura" played over Ichigo.
+    phrase_starts: List[PhraseStart] = Field(default_factory=list, max_length=8)
 
 
 class VoiceChapter(SequenceChapter):

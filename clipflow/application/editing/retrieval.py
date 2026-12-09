@@ -88,12 +88,15 @@ def prepare_retrieval_batch(
     known=frozenset(),
     hits_per_need=6,
     demote=None,
+    neighbours=False,
 ):
     """Prepare ``hits_per_need`` hits per need and at most twenty validated source evidence assets.
 
     :param shot_ids: Optional shot scope applied inside search, before ranking.
     :param known: ``(visual_query, shot_id)`` pairs already decided; they take no image slot.
     :param demote: Optional shot_id -> 0..1 share passed to search; see ``hybrid_search``.
+    :param neighbours: Rank each cited shot's uncited source neighbours right after it, and keep every
+        hit's evidence: no image check follows, so the twenty-image cap does not apply.
     """
     ranked = [
         hybrid_search(
@@ -110,11 +113,47 @@ def prepare_retrieval_batch(
         )
         for p in needs.parts
     ]
+    # Eyes decide: the outline picked these shots from their image cards; text search only adds more.
+    chosen = [
+        [s for s in getattr(p, "supporting_shot_ids", None) or () if shot_ids is None or s in shot_ids]
+        for p in needs.parts
+    ]
+    cited = [
+        hybrid_search(
+            catalog.connection, snapshot["analysis_id"], p.visual_query, encoder,
+            limit=len(ids), min_similarity=-1.0, shot_ids=ids,
+        )
+        if ids else []
+        for p, ids in zip(needs.parts, chosen)
+    ]
+    # Live 000d ch0: search hits came from anywhere and 6 cuts jumped back in time; a cited shot's source
+    # neighbours continue the same moment, like stretching a range in VIVID.
+    near = [[] for _ in needs.parts]
+    if neighbours:
+        order = sorted(
+            (s for s in snapshot["shots"] if shot_ids is None or s["shot_id"] in shot_ids),
+            key=lambda s: s["candidate"]["source_start"],
+        )
+        at = {s["shot_id"]: i for i, s in enumerate(order)}
+        taken = {sid for ids in chosen for sid in ids}
+        for k, (p, ids) in enumerate(zip(needs.parts, chosen)):
+            side = list(dict.fromkeys(
+                order[j]["shot_id"] for sid in ids if sid in at for j in (at[sid] - 1, at[sid] + 1)
+                if 0 <= j < len(order) and order[j]["shot_id"] not in taken
+            ))
+            near[k] = hybrid_search(
+                catalog.connection, snapshot["analysis_id"], p.visual_query, encoder,
+                limit=len(side), min_similarity=-1.0, shot_ids=side,
+            ) if side else []
+    ranked = [
+        c + n + [h for h in r if h["shot_id"] not in {x["shot_id"] for x in c + n}]
+        for c, n, r in zip(cited, near, ranked)
+    ]
     groups = [dict(query=p.visual_query, hits=hits) for p, hits in zip(needs.parts, spread_hits(ranked, hits_per_need))]
     pool: dict[str, dict[str, Any]] = {}
     for rank in range(hits_per_need):
         for group in groups:
-            if rank < len(group["hits"]) and len(pool) < POOL_LIMIT:
+            if rank < len(group["hits"]) and (neighbours or len(pool) < POOL_LIMIT):
                 hit = group["hits"][rank]
                 if (group["query"], hit["shot_id"]) not in known:
                     pool.setdefault(hit["shot_id"], hit)
@@ -189,6 +228,7 @@ def verify_search_pool(root, groups, pool, provider, known=frozenset()):
                 seen=d.seen,
                 reason=d.reason,
                 talking_mouth=d.talking_mouth,
+                visible=d.visible,
             )
             for d in decisions.values()
         ],
@@ -267,6 +307,7 @@ def _record_part_candidates(
     :param part: Updated in place; candidate and confirmation order is retained.
     """
     candidates = []
+    cited = set(part.get("supporting_shot_ids") or ())
     for hit in group["hits"]:
         decision = decisions.get((local, hit["shot_id"]))
         verdict = decision["verdict"] if decision else "not_checked"
@@ -277,6 +318,11 @@ def _record_part_candidates(
             if hit["shot_id"] not in pool
             else "Verification not performed."
         )
+        if hit["shot_id"] in cited and verdict in ("rejected", "uncertain"):
+            # Live cf04: 57 of 90 checks said "not the full requested action" and two voiced chapters
+            # lost their lines. The outline chose this shot from its image card; the check only adds
+            # where in the shot the subject is seen.
+            verdict, reason = "confirmed", "Chosen by the outline from its image card. Check: " + reason
         candidates.append(
             dict(
                 shot_id=hit["shot_id"],
@@ -287,6 +333,7 @@ def _record_part_candidates(
                 source_end=hit["source_end"],
                 semantic_similarity=hit.get("semantic_similarity"),
                 **({"talking_mouth": decision["talking_mouth"]} if decision and "talking_mouth" in decision else {}),
+                **({"visible": decision["visible"]} if decision and "visible" in decision else {}),
             )
         )
     confirmed = [d["shot_id"] for d in candidates if d["verdict"] == "confirmed"]
@@ -331,6 +378,36 @@ def reject_talking_candidates(report, talking) -> dict:
     return dict(data, retrieval_sha256=hashlib.sha256(Path(report).read_bytes()).hexdigest())
 
 
+def trust_outline_citations(report) -> dict:
+    """Return an unchecked retrieval report whose needs keep only their own cited shots, as confirmed.
+
+    Fast edits skip the image check: the outline chose these shots from their cards. Live c00e: the
+    check confirmed 52 of 71 cited shots and code confirms the rest anyway. Cited shots missing from
+    the retrieval pool have no evidence image and stay unconfirmed. The copy keeps ``retrieval_sha256``.
+    """
+    data = json.loads(Path(report).read_text(encoding="utf-8"))
+    pool = {h["shot_id"] for h in data["retrieval_pool"]}
+    for part in data["parts"]:
+        cited = set(part["supporting_shot_ids"]) & pool
+        for c in part["candidates"]:
+            if c["shot_id"] in cited:
+                c.update(verdict="confirmed", reason="Chosen by the outline from its image card.")
+        part["verified_shot_ids"] = [c["shot_id"] for c in part["candidates"] if c["verdict"] == "confirmed"]
+        part["status"] = "confirmed_candidates" if part["verified_shot_ids"] else "no_confirmed_candidate"
+    assignment = can_fill_distinct_parts([dict(allowed_shot_ids=p["verified_shot_ids"]) for p in data["parts"]])
+    shared: dict[str, list[int]] = {}
+    for part in data["parts"]:
+        for sid in part["verified_shot_ids"]:
+            shared.setdefault(sid, []).append(part["part_index"])
+    return dict(
+        data,
+        status="candidates_ready" if assignment else "needs_revision",
+        distinct_assignment_possible=assignment,
+        shared_candidates={sid: indices for sid, indices in shared.items() if len(indices) > 1},
+        retrieval_sha256=hashlib.sha256(Path(report).read_bytes()).hexdigest(),
+    )
+
+
 def retrieve_outline(
     outline_path,
     catalog_path,
@@ -343,6 +420,7 @@ def retrieve_outline(
     known_decisions=None,
     hits_per_need=6,
     demote=None,
+    neighbours=False,
 ):
     """Retrieve candidates, optionally checking images within a cache-miss budget.
 
@@ -351,6 +429,7 @@ def retrieve_outline(
     :param known_decisions: Earlier verdicts by ``(visual_query, shot_id)`` for the same catalog
         analysis; those pairs are reused instead of checked again.
     :param demote: Optional shot_id -> 0..1 share that lowers search rank a little.
+    :param neighbours: Without image checks, also offer each cited shot's source neighbours (fast edits).
     :returns: Retrieval status, not a selected or timed montage.
     """
     if (
@@ -422,7 +501,7 @@ def retrieve_outline(
             ])
             groups, pool, _ = prepare_retrieval_batch(
                 catalog, snapshot, needs, encoder, database.parent, shot_ids=scope, known=set(known),
-                hits_per_need=hits_per_need, demote=demote,
+                hits_per_need=hits_per_need, demote=demote, neighbours=neighbours and provider is None,
             )
             pool_all.update(pool)
             decisions = {}
@@ -475,6 +554,7 @@ def retrieve_outline(
                             verdict=c["verdict"],
                             reason=c["reason"],
                             **({"talking_mouth": c["talking_mouth"]} if "talking_mouth" in c else {}),
+                            **({"visible": c["visible"]} if "visible" in c else {}),
                         )
             empty = [
                 p

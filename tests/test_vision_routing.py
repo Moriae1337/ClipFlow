@@ -48,7 +48,7 @@ def test_the_song_request_keeps_the_vision_provider_and_rejects_unknown_ones(tmp
     jobs = EditJobs(Workspace(tmp_path), operations=Operations())
     try:
         with pytest.raises(ValueError, match="vision_provider"):
-            jobs.start_song_edit("v.mp4", "a.mp3", "Brief", vision_provider="local")
+            jobs.start_song_edit("v.mp4", "a.mp3", "Brief", vision_provider="mistral")
         job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", vision_provider="gemini")["job_id"]
         deadline = time.monotonic() + 10
         while jobs.status(job_id)["state"] == "running" and time.monotonic() < deadline:

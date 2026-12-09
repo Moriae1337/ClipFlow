@@ -684,7 +684,7 @@ def test_coordinator_rejects_unsupported_rollout_inputs_before_dispatch(tmp_path
     assert not provider.requests
 
 
-def test_coordinator_expansion_then_revision_1_wave_and_idempotent_resume(tmp_path, monkeypatch):
+def test_coordinator_keeps_rejected_outline_picks_in_rev_0_and_resumes_idempotently(tmp_path, monkeypatch):
     global _BLOCK0_REJECT_IDS
     specs = _make_long_specs()
     # Start with 5 ready shots in block 0 [0,120) and 0 ready shots in block 1 [120,240).
@@ -713,8 +713,9 @@ def test_coordinator_expansion_then_revision_1_wave_and_idempotent_resume(tmp_pa
         )
         assert result["status"] == "planned", result
         assert result["context_policy"] == "hierarchical-context-v1"
-        assert result["revision_id"] == "rev-1"
-        assert result["revisions_used"] == 2
+        # Live cf04: the checks reject the outline's own picks, which stay, so no revision is spent.
+        assert result["revision_id"] == "rev-0"
+        assert result["revisions_used"] == 1
         assert Path(result["plan"]).is_file()
         assert Path(result["timing"]).is_file()
 
@@ -808,7 +809,7 @@ def test_coordinator_dialogue_retrieval_single_ledger_end_to_end(tmp_path, monke
     assert "dialogue_joint_timing" in stages
 
 
-def test_coordinator_diagnoses_confirmed_capacity_and_tampering_reason_codes(tmp_path, monkeypatch):
+def test_coordinator_keeps_rejected_picks_and_diagnoses_evidence_and_tampering(tmp_path, monkeypatch):
     global _BLOCK0_REJECT_IDS
     specs = [(i * 4.5, i * 4.5 + 4.0) for i in range(6)]
     source, audio, db, snapshot, _ = _make_source_catalog(
@@ -832,7 +833,8 @@ def test_coordinator_diagnoses_confirmed_capacity_and_tampering_reason_codes(tmp
             max_model_dispatches=15,
             encoder=Encoder(),
         )
-        assert res_conf["status"] == "insufficient_confirmed_capacity"
+        # The outline's own picks survive a rejecting check, so confirmed capacity does not run out.
+        assert res_conf["status"] == "planned", res_conf
     finally:
         _BLOCK0_REJECT_IDS = set()
 

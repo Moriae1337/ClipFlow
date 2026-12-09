@@ -17,6 +17,7 @@ from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.plan import EditPlan, TimelineClip
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import music_cut_points, offbeat_cut_options, plan_music_pacing, time_ordered_sequence
+from clipflow.planning.sequence_timing import place_where_visible
 from clipflow.rendering import render_preview
 from clipflow.scenes import inspect_visual_sources
 
@@ -277,6 +278,11 @@ def time_sequence(
         fixed_start=fixed_start,
         **chapter_options,
         **offbeat,
+    )
+    timing = place_where_visible(
+        timing,
+        [safe[str(i)] for i in range(len(candidates))],
+        [s.get("visible", "throughout") for s in report["shots"]],
     )
     if offbeat:
         # Cuts the audience may see off the music; review these first.

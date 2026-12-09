@@ -164,6 +164,27 @@ def test_a_line_anchored_before_the_previous_line_can_end_is_named_at_once():
         time_dialogue_sequence(music, spans, [voice("a", 1, 11), voice("b", 100, 101)], [0, 2], region=(0, 30))
 
 
+def test_a_line_anchored_too_early_moves_to_the_first_part_that_holds_the_voice_before_it():
+    # Live 2b3b ch0: parts 6-10 held 8.4 s for 8.5 s of voice; the fast edit had no second plan.
+    music = MusicAnalysis(
+        file_path="music.wav", duration=40, bpm=120, best_start=0, best_end=30,
+        beats=[BeatPoint(time=i * 0.5) for i in range(61)],
+    )
+    from clipflow.dialogue.story.joint_timing import time_dialogue_sequence
+
+    spans = [[(i * 10, i * 10 + 3)] for i in range(12)]
+    lines = [voice("a", 1, 11), voice("b", 100, 101)]
+    phrase = [dict(cue_id="b", offset=0.5, part_index=3)]
+    result = time_dialogue_sequence(music, spans, lines, [0, 2], region=(0, 30), nudge_anchors=True,
+                                    phrase_anchors=phrase)
+    assert result["anchor_moves"] == [dict(cue_id="b", from_part=2, to_part=3)]
+    part = result["placements"][3]
+    assert part["timeline_start"] <= result["voices"][1]["timeline_start"] < part["timeline_end"]
+    assert not result.get("phrase_anchors")  # its phrase part no longer follows the opening
+    with pytest.raises(ValueError, match="Cue b opens on part 2"):
+        time_dialogue_sequence(music, spans, lines, [0, 2], region=(0, 30))
+
+
 @pytest.mark.parametrize("case", ["source_overlap", "late_anchor", "unknown_anchor", "capacity", "too_long"])
 def test_invalid_or_infeasible_obligations_fail_without_partial_voice(case):
     options, anchors, safe = [voice()], [0], None
@@ -184,6 +205,24 @@ def test_invalid_or_infeasible_obligations_fail_without_partial_voice(case):
 def test_joint_search_limit_is_explicit():
     with pytest.raises(ValueError, match="budget|limit"):
         joint(max_nodes=1)
+
+
+def test_shots_too_tight_for_music_events_are_timed_with_a_few_off_beat_cuts():
+    # Live ea8b05e2: the shots held 1.25 s spare and no on-beat timing existed, so every leaf failed.
+    sparse = MusicAnalysis(
+        file_path="music.wav", duration=30, bpm=30, best_start=10, best_end=18,
+        beats=[BeatPoint(time=10 + i * 2) for i in range(5)],
+    )
+    from clipflow.dialogue.story.joint_timing import time_dialogue_sequence
+    from clipflow.planning import time_ordered_sequence
+
+    spans = [[(i * 10, i * 10 + 2.8)] for i in range(3)]
+    with pytest.raises(ValueError):
+        time_ordered_sequence(sparse, spans, duration=8, fixed_start=10)
+    result = time_dialogue_sequence(sparse, spans, [voice(end=4)], [0], region=(10, 18))
+    assert result["offbeat_fallback"] is True
+    assert result["boundaries"][0] == 10 and result["boundaries"][-1] == 18
+    assert all(p["timeline_end"] - p["timeline_start"] <= 2.8 for p in result["placements"])
 
 
 def test_opt_in_required_music_times_constrain_the_correct_shot():
@@ -250,6 +289,8 @@ def prepared(library, tmp_path, monkeypatch):
 
 class JointProvider:
     name, model = "fixture", "joint-voice"
+    # Phrase anchors move parts in time; fixtures built on today's placements leave them out.
+    show_phrases = False
 
     def __init__(self, reject_trims=False, drop_ending_on_replan=False, uncertain_trim=None, refuse_assembly=False):
         self.requests, self.reject_trims, self.drop = [], reject_trims, drop_ending_on_replan
@@ -280,6 +321,12 @@ class JointProvider:
                                     visual_query="Blond man raises hand",
                                     supporting_shot_ids=[s["shot_id"]],
                                     voice_starts=starts if i == 0 else [],
+                                    # Each later need shows the next phrase of every cue that has one.
+                                    phrase_starts=[
+                                        dict(cue_id=v["cue_id"], phrase_index=i)
+                                        for v in data["voice_script"]
+                                        if self.show_phrases and 0 < i < len(v.get("phrases") or [])
+                                    ],
                                 )
                                 for i, s in enumerate(data["scenes"][:3])
                             ],
@@ -355,6 +402,90 @@ def test_full_catalog_preview_retains_script_and_resumes_without_calls(prepared)
         **options, provider=provider, max_model_requests=0, encoder=Encoder()
     )
     assert again["new_model_dispatches"] == 0 and len(provider.requests) == calls
+
+
+def test_a_voiced_chapter_outline_reads_the_chapter_theme_instead_of_the_story_brief(prepared):
+    # Live 000d: the song brief stood in for the chapter, so user corrections never reached the outline.
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    provider = JointProvider()
+    theme = "Ichigo faces Byakuya.\nUser correction: more of the sword clash"
+    module.build_dialogue_timing_review(
+        **options, provider=provider, max_model_requests=8, encoder=Encoder(), chapter_theme=theme
+    )
+    outline = next(r for r in provider.requests if r.response_schema.__name__ == "VoiceOutline")
+    assert outline.storyboard["theme"] == theme
+
+
+def test_a_fast_voiced_chapter_asks_only_for_its_outline_and_the_mouth_audit(prepared):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    provider = JointProvider()
+    result = module.build_dialogue_timing_review(
+        **options, provider=provider, max_model_requests=8, encoder=Encoder(), trust_outline=True
+    )
+    assert result["status"] == "review_ready"
+    # The trim audit stays: it is the one look at the cut shots that catches talking mouths.
+    assert [r.response_schema.__name__ for r in provider.requests] == ["VoiceOutline", "DialogueTrimAudit"]
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert not report.get("draft") and len(report["shots"]) == 3 and len(report["voices"]) == 1
+
+
+def test_a_fast_chapter_short_on_cited_shots_widens_its_needs_with_search_hits(prepared, monkeypatch):
+    # Live 0c9d: one cited shot per need left 3 of 4 fast chapters 0.1-0.7 s short; all became drafts.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real, calls = module.assemble_outline, []
+
+    def short_on_cited(retrieved, catalog, *, output_path, verdicts=("confirmed",), **kwargs):
+        calls.append(tuple(verdicts))
+        if tuple(verdicts) == ("confirmed",):
+            Path(output_path).write_text(json.dumps(dict(status="insufficient_capacity", max_distinct_capacity=1.0)))
+            return dict(status="insufficient_capacity")
+        return real(retrieved, catalog, output_path=output_path, verdicts=verdicts, **kwargs)
+
+    monkeypatch.setattr(module, "assemble_outline", short_on_cited)
+    provider = JointProvider()
+    result = module.build_dialogue_timing_review(
+        **options, provider=provider, max_model_requests=8, encoder=Encoder(), trust_outline=True
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    assert calls == [("confirmed",), ("confirmed", "not_checked")]
+    assert [r.response_schema.__name__ for r in provider.requests] == ["VoiceOutline", "DialogueTrimAudit"]
+    assert result["status"] == "review_ready" and not report.get("draft") and len(report["voices"]) == 1
+
+
+def test_a_last_normal_plan_short_on_confirmed_shots_widens_before_the_line_draft(prepared, monkeypatch):
+    # Live 0c9d: the line draft dropped the outline; its own scenes showed other people talking.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real, calls = module.assemble_outline, []
+
+    def short_on_confirmed(retrieved, catalog, *, output_path, verdicts=("confirmed",), **kwargs):
+        calls.append(tuple(verdicts))
+        if tuple(verdicts) == ("confirmed",):
+            Path(output_path).write_text(json.dumps(dict(status="insufficient_capacity", max_distinct_capacity=1.0)))
+            return dict(status="insufficient_capacity")
+        return real(retrieved, catalog, output_path=output_path, verdicts=verdicts, **kwargs)
+
+    monkeypatch.setattr(module, "assemble_outline", short_on_confirmed)
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(), max_model_requests=12, encoder=Encoder(), plan_attempts=2
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    # The first plan is replanned as before; only the last one widens, and rejected shots stay out.
+    assert calls == [("confirmed",), ("confirmed",), ("confirmed", "uncertain", "not_checked")]
+    assert result["status"] == "review_ready" and not report.get("draft")
 
 
 def test_a_refused_assembly_hands_over_a_draft_over_the_lines_own_scene(prepared):
@@ -440,6 +571,37 @@ def test_draft_mutes_other_lines_shots_and_keeps_talking_ones_when_nothing_quiet
     )
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert asked and report["draft"]["reason"].startswith("Draft:")
+
+
+def test_draft_gives_back_whole_only_the_shots_without_a_quiet_piece(prepared, monkeypatch):
+    # Live 0c9d ch2: when quiet pieces did not time, every shot came back whole and 5 showed speech.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    turn, timed, real = [0], [], module.time_dialogue_sequence
+
+    def every_other_quiet(spans, speech, min_hold):
+        turn[0] += 1
+        return [(a, a + 1.0) for a, b in spans if b - a > 1.0] if turn[0] % 2 else []
+
+    def first_fails(music, spans, *args, **kwargs):
+        timed.append([list(s) for s in spans])
+        if len(timed) == 1:
+            raise ValueError("quiet pieces do not time")
+        return real(music, spans, *args, **kwargs)
+
+    monkeypatch.setattr(module, "quiet_spans", every_other_quiet)
+    monkeypatch.setattr(module, "time_dialogue_sequence", first_fails)
+    result = module.build_dialogue_timing_review(
+        **options, provider=JointProvider(refuse_assembly=True), max_model_requests=8, encoder=Encoder()
+    )
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
+    quiet, mixed = timed[0], timed[1]
+    assert report["draft"]["reason"].startswith("Draft:")
+    # The quiet pieces stay as they were; the shots that had none come back whole beside them.
+    assert len(mixed) > len(quiet) and all(s in mixed for s in quiet)
 
 
 def test_rejected_trims_keep_the_beat_cut_plan_marked_for_review(prepared):
@@ -570,21 +732,17 @@ def test_voice_outline_request_advertises_visual_search_limits(prepared):
     assert any(r.response_schema.__name__ == "VoiceOutline" for r in provider.requests)
 
 
-def test_words_move_cuts_under_voice_out_of_word_cores():
+def test_words_under_a_voice_do_not_pull_cuts_off_the_beat():
+    # Live cf04: word gaps beat the music under every line; the picture may cut mid-word.
     plain = joint(region=(11, 18))
     cue = plain["voices"][0]
     shift = cue["timeline_start"] - cue["source_start"]
-    under = [b for b in plain["boundaries"][1:-1] if cue["timeline_start"] < b < cue["timeline_end"]]
-    assert under
-    words = []
-    for b in under:
-        src = b - shift
-        words += [(src - 0.3, src + 0.3, "word"), (src + 0.35, src + 0.6, "end.")]
-    words.sort()
+    words = sorted((b - shift - 0.3, b - shift + 0.3, "word") for b in plain["boundaries"][1:-1]
+                   if cue["timeline_start"] < b < cue["timeline_end"])
+    assert words
     result = joint(region=(11, 18), words_by_cue={cue["cue_id"]: words})
-    cores = [(s + shift + 0.04, e + shift - 0.04) for s, e, _ in words]
     assert result["voices"] == plain["voices"]
-    assert not any(a < b < c for b in result["boundaries"][1:-1] for a, c in cores)
+    assert result["boundaries"] == plain["boundaries"]
 
 
 def test_capacity_guidance_counts_one_shot_per_need(tmp_path):
@@ -728,8 +886,8 @@ def test_a_short_chapter_sends_the_outline_back_before_verification(prepared, mo
 
 
 
-def test_needs_without_a_confirmed_shot_are_named_for_a_third_outline(prepared, monkeypatch):
-    """Live e220c59d: capacity used the first outline, two empty needs the second; a third may fix them."""
+def test_a_check_that_rejects_the_outline_picks_needs_no_third_outline(prepared, monkeypatch):
+    """Live cf04: the outline's own picks stay when a check rejects them, so no outline is spent on it."""
     import json
     from pathlib import Path
 
@@ -775,10 +933,9 @@ def test_needs_without_a_confirmed_shot_are_named_for_a_third_outline(prepared, 
     )
 
     assert result["status"] == "review_ready"
-    assert len(seen) == 3
-    retrieval = seen[2][-1]
-    assert retrieval["stage"] == "retrieval"
-    assert "have no confirmed shot" in retrieval["guidance"]
+    # The first outline failed on capacity; the second keeps its picks despite the rejecting check.
+    assert len(seen) == 2
+    assert not any(f["stage"] == "retrieval" for f in seen[1])
 
 SYNC_WORDS = {"long": [(101.0, 101.8, "Run"), (101.8, 102.2, "now."), (102.6, 104.0, "Hide")]}
 
@@ -846,7 +1003,8 @@ def test_dialogue_search_ranks_talking_shots_lower_without_dropping_them(prepare
     original = retrieval.hybrid_search
 
     def spy(*args, **kwargs):
-        seen.append(kwargs.get("demote"))
+        if kwargs["min_similarity"] >= 0:  # the outline's own picks are looked up without ranking
+            seen.append(kwargs.get("demote"))
         return original(*args, **kwargs)
 
     monkeypatch.setattr(retrieval, "hybrid_search", spy)
@@ -912,6 +1070,34 @@ def test_a_talking_shot_is_swapped_for_a_quiet_one_without_a_new_outline(prepare
     assert result["status"] == "review_ready"
     report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert not report.get("draft") and report["revision"] == 0
+    assert report["timing"]["placements"][0]["source_start"] != first["start"]
+
+
+def test_a_shot_talking_between_lines_is_swapped_for_a_quiet_one(prepared, monkeypatch):
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    first = {}
+    real_quiet = module.quiet_spans
+
+    def talking(timing, speech):
+        part = next(p for p, s in zip(timing["placements"], timing["slots"]) if s["kind"] == "part")
+        first.setdefault("start", part["source_start"])
+        return [0] if part["source_start"] == first["start"] else []
+
+    def quiet(spans, speech, min_hold):
+        return [] if any(a <= first["start"] < b for a, b in spans) else real_quiet(spans, [], min_hold)
+
+    # Live 879b: the shot talks while no line plays; nothing under a voice talks.
+    monkeypatch.setattr(module, "talking_under_voice", lambda timing, speech: [])
+    monkeypatch.setattr(module, "talking_between_lines", talking)
+    monkeypatch.setattr(module, "quiet_spans", quiet)
+    result = module.build_dialogue_timing_review(**options, provider=JointProvider(), max_model_requests=8,
+                                                 encoder=Encoder())
+    assert result["status"] == "review_ready"
+    report = json.loads(Path(result["report"]).read_text(encoding="utf-8"))
     assert report["timing"]["placements"][0]["source_start"] != first["start"]
 
 
@@ -1012,6 +1198,88 @@ def test_a_cue_stays_on_its_need_when_needs_are_added_before_it():
     assert all("voice_starts" not in n for c in report["chapters"] for n in c["needs"])
 
 
+def _phrase_outline(phrase_needs):
+    import json
+
+    def need(shot, cues=(), phrases=()):
+        return dict(purpose="Show it", visual_query="man raises hand", supporting_shot_ids=[shot],
+                    voice_starts=[dict(cue_id=c) for c in cues],
+                    phrase_starts=[dict(cue_id="long", phrase_index=i) for i in phrases])
+
+    needs = [need("shot0", ["long"], phrase_needs.get(0, ())), *(need(f"shot{i}", (), phrase_needs.get(i, ()))
+                                                              for i in range(1, 4))]
+    return json.dumps(dict(status="ready", summary="Talk", focus=["man"], chapters=[
+        dict(purpose="talk", duration_budget_seconds=10, needs=needs)]))
+
+
+PHRASE_CONTEXT = dict(source_id="s", analysis_id="a", theme="t", capacity={},
+                      scenes=[dict(shot_id=f"shot{i}") for i in range(4)])
+PHRASE_SCRIPT = [dict(cue_id="long", phrases=[dict(index=0, offset=0.0, text="That's right."),
+                                              dict(index=1, offset=3.0, text="Behold my Bankai!"),
+                                              dict(index=2, offset=5.0, text="Senbon Zakura.")])]
+
+
+def test_a_later_phrase_anchors_the_need_on_screen_when_it_begins():
+    # Live c00e ch1: a 28 s cue was anchored only at its start, so "Senbon Zakura" played over Ichigo.
+    from clipflow.application.editing.dialogue_timing import unshown_phrases, validate_dialogue_outline
+
+    report = validate_dialogue_outline(_phrase_outline({1: [1], 3: [2]}), PHRASE_CONTEXT, PHRASE_SCRIPT, 10.0, 1)
+    assert [(a["phrase_index"], a["part_index"], a["offset"]) for a in report["phrase_anchors"]] == [(1, 1, 3.0), (2, 3, 5.0)]
+    assert all("phrase_starts" not in n for c in report["chapters"] for n in c["needs"])
+    assert unshown_phrases(PHRASE_SCRIPT, report["phrase_anchors"]) == []
+
+
+@pytest.mark.parametrize("phrases", [{0: [1]}, {1: [5]}, {1: [2], 2: [1]}])
+def test_a_phrase_off_its_cue_or_out_of_order_is_sent_back(phrases):
+    from clipflow.application.editing.dialogue_timing import validate_dialogue_outline
+
+    with pytest.raises(ValueError, match="listed phrase index"):
+        validate_dialogue_outline(_phrase_outline(phrases), PHRASE_CONTEXT, PHRASE_SCRIPT, 10.0, 1)
+
+
+def test_a_dropped_need_renumbers_phrase_anchors_and_drops_its_own():
+    # A need without a shot is dropped; a phrase anchored on it goes, later ones follow their needs.
+    from clipflow.application.editing.dialogue_timing import drop_unfilled_needs
+
+    verified, outlined = fitted_needs([["a"], [], ["b"], ["c"]], [0, 0, 0, 1], anchors=[0])
+    outlined["phrase_anchors"] = [dict(cue_id="line 0", phrase_index=1, part_index=1, offset=2.0),
+                                  dict(cue_id="line 0", phrase_index=2, part_index=3, offset=5.0)]
+    _, outline, dropped = drop_unfilled_needs(verified, outlined)
+    assert dropped == [1]
+    assert outline["phrase_anchors"] == [dict(cue_id="line 0", phrase_index=2, part_index=2, offset=5.0)]
+
+
+def test_a_cue_with_phrases_but_no_phrase_starts_is_named_at_submit():
+    from clipflow.application.editing.dialogue_timing import unshown_phrases, validate_dialogue_outline
+
+    report = validate_dialogue_outline(_phrase_outline({}), PHRASE_CONTEXT, PHRASE_SCRIPT, 10.0, 1)
+    (problem,) = unshown_phrases(PHRASE_SCRIPT, report["phrase_anchors"])
+    assert problem.startswith("Cue long has 3 phrases but no phrase_starts")
+
+
+def test_the_phrase_part_is_on_screen_when_the_phrase_begins():
+    result = joint(phrase_anchors=[dict(cue_id="long", offset=4.5, part_index=2)])
+    at = result["voices"][0]["timeline_start"] + 4.5
+    part = result["placements"][2]
+    assert part["timeline_start"] <= at < part["timeline_end"]
+    assert result["phrase_anchors"] == [dict(cue_id="long", offset=4.5, part_index=2)]
+
+
+def test_phrase_anchors_that_fit_no_timing_are_dropped_instead_of_the_plan():
+    # Part 0 cannot be on screen 5.5 s into a cue that opens on it: its shot holds 4 s.
+    result = joint(phrase_anchors=[dict(cue_id="long", offset=5.5, part_index=0)])
+    assert result["voices"] and result["phrase_anchors"] == []
+
+
+def test_a_phrase_with_no_room_is_dropped_alone_and_the_others_stay():
+    # Live 0c9d ch1: 2 of 4 phrases had no room and all 4 were dropped.
+    shown = dict(cue_id="long", offset=4.5, part_index=2)
+    result = joint(phrase_anchors=[dict(cue_id="long", offset=5.5, part_index=0), shown])
+    at = result["voices"][0]["timeline_start"] + 4.5
+    part = result["placements"][2]
+    assert result["phrase_anchors"] == [shown] and part["timeline_start"] <= at < part["timeline_end"]
+
+
 def test_transcript_speech_under_a_line_goes_to_the_image_audit_instead_of_a_draft(prepared, monkeypatch):
     # Live 615da49d: transcript speech failed 8 of 20 fight shots and threw away the only timed plan.
     import json
@@ -1065,6 +1333,38 @@ def test_assembly_times_shots_on_the_music_and_explains_when_none_fit(prepared, 
     assert feedback["guidance"].startswith("No confirmed shots time on the music beats")
 
 
+def test_too_little_distinct_footage_names_the_seconds_in_the_next_outline_request(prepared, monkeypatch):
+    # Live 4157 ch1: a bare "insufficient_capacity" came back as the same outline, word for word.
+    import json
+
+    from tests.test_semantic_catalog_search import Encoder
+
+    module, options = prepared
+    real, calls = module.assemble_outline, []
+
+    def assemble(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            Path(kwargs["output_path"]).write_text(json.dumps(dict(
+                status="insufficient_capacity", max_distinct_capacity=29.34, target_duration=29.66)), encoding="utf-8")
+            return
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, "assemble_outline", assemble)
+    seen = []
+
+    class SnapshotProvider(JointProvider):
+        def generate(self, request, repair_hint=None):
+            if request.response_schema.__name__ == "VoiceOutline":
+                seen.append(json.loads(json.dumps(request.storyboard["feedback"])))
+            return super().generate(request, repair_hint)
+
+    module.build_dialogue_timing_review(**options, provider=SnapshotProvider(), max_model_requests=12, encoder=Encoder())
+    (feedback,) = seen[1]
+    assert feedback["details"] == "insufficient_capacity"
+    assert feedback["guidance"].startswith("Confirmed shots, each used once, give 29.34 of 29.66 seconds.")
+
+
 def test_a_draft_continues_a_lines_own_shot_after_its_synced_opening(prepared, monkeypatch):
     # Live 615da49d: the draft rewound each line's own shot right after its synced opening.
     import json
@@ -1104,6 +1404,24 @@ def test_chapter_whose_cited_shots_cannot_fill_it_is_named():
     assert problems[1].startswith("Chapter 2 has a 3.5 s budget")
 
 
+def test_one_too_short_supporting_shot_does_not_zero_the_outline(tmp_path):
+    import json
+
+    from clipflow.application.editing.preflight import supporting_capacity
+
+    snapshot = dict(shots=[dict(shot_id=s, candidate=dict(source_start=0.0, source_end=d))
+                           for s, d in (("a", 2.0), ("b", 3.0), ("c", 0.75))])
+    outline = tmp_path / "outline.json"
+
+    def capacity(*cited):
+        outline.write_text(json.dumps(dict(parts=[dict(supporting_shot_ids=[s]) for s in cited])), encoding="utf-8")
+        return supporting_capacity(outline, snapshot)
+
+    # Live 6616: a 0.75 s shot made the free check report 0 s and cost a blind outline retry.
+    assert capacity("a", "b", "c") == pytest.approx(5.0 - 2 / 30)
+    assert capacity("c") == 0.0
+
+
 def test_outline_answer_check_sends_a_short_chapter_back_at_submit(prepared):
     import json
 
@@ -1113,6 +1431,8 @@ def test_outline_answer_check_sends_a_short_chapter_back_at_submit(prepared):
     checked = []
 
     class Checking(JointProvider):
+        show_phrases = True
+
         def generate(self, request, repair_hint=None):
             raw = super().generate(request, repair_hint)
             if request.response_schema.__name__ == "VoiceOutline":

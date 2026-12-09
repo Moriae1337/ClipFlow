@@ -140,8 +140,56 @@ def outline_rewinds(chapters: list, scenes: list) -> list[str]:
     return problems
 
 
+def outline_walks_list(chapters: list, scenes: list) -> list[str]:
+    """Name an outline that cites the scene list from its top, one after another, instead of choosing.
+
+    :param scenes: The scenes as sent, in list order; ``shot_id`` values match the answer's citations.
+    """
+    index = {s["shot_id"]: i for i, s in enumerate(scenes)}
+    cited = [index[s] for c in chapters for n in c["needs"] for s in n["supporting_shot_ids"] if s in index]
+    steps = [b - a for a, b in zip(cited, cited[1:])]
+    # Live 583d: scenes 0..14 of 58 in list order, purposes written to fit; the fight itself was never cited.
+    # A walk that reaches the list's last fifth is a short scope used whole (6616: 10 of 10), not a stop at the top.
+    walked = len(steps) >= 5 and cited[0] <= 1 and sum(s == 1 for s in steps) >= 0.8 * len(steps)
+    if walked and max(cited) + 1 <= 0.8 * len(scenes):
+        return [
+            f"Your needs cite scenes {cited[0]}, {cited[1]}, {cited[2]}, ... one after another from the top of "
+            "the list. The list is in source order, not ranked: look at each card and cite the shots that "
+            "show each need, from anywhere in the list."
+        ]
+    return []
+
+
+# A cited shot at or above this measured speech share shows a talking mouth unless a line owns it.
+MOSTLY_SPEECH = 0.5
+
+
+def silent_talkers(chapters: list, scenes: list) -> list[str]:
+    """Name needs whose shot is mostly speech that no voice line of the script belongs to.
+
+    :param scenes: The scenes as sent, with ``source_speech`` and ``own_scene_of``.
+    """
+    by_id = {s["shot_id"]: s for s in scenes}
+    needs = [n for c in chapters for n in c["needs"]]
+    found = [
+        (i, n["purpose"])
+        for i, n in enumerate(needs)
+        if (s := by_id.get((n["supporting_shot_ids"] or [None])[0]))
+        and s.get("source_speech", 0) >= MOSTLY_SPEECH
+        and not s.get("own_scene_of")
+    ]
+    # Live 879b ch0: 5 of 13 needs cited shots at 0.78-0.92 speech; mouths moved with no voice heard.
+    if not found:
+        return []
+    return [
+        "Needs " + ", ".join(f"{i} ('{p[:40]}')" for i, p in found) + " show someone talking "
+        f"(source_speech at least {MOSTLY_SPEECH}) but no voice line belongs to that shot: the mouth would "
+        "move in silence. Cite a quiet shot for them, or a shot that is a line's own scene."
+    ]
+
+
 def supporting_capacity(outline_path, snapshot, *, min_hold: float = 0.8) -> float:
-    """Return the most seconds one distinct supporting shot per need can give; 0 when a need has none.
+    """Return the most seconds one distinct supporting shot per need can give; needs without a usable shot add nothing.
 
     Uses whole-shot durations minus one frame, as the capacity preflight does.
     """
@@ -155,7 +203,10 @@ def supporting_capacity(outline_path, snapshot, *, min_hold: float = 0.8) -> flo
         [dict(shot_id=sid, capacity=length[sid]) for sid in part["supporting_shot_ids"] if length[sid] >= min_hold]
         for part in outline["parts"]
     ]
-    return (max_distinct_capacity(groups) or 0.0) if all(groups) else 0.0
+    # Live 6616: one too-short shot zeroed the whole outline and cost a blind retry, though
+    # retrieval still finds that need other shots; only usable shots count.
+    usable = [g for g in groups if g]
+    return (max_distinct_capacity(usable) or 0.0) if usable else 0.0
 
 
 def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = 0.8) -> dict:

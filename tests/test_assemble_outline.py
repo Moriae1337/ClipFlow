@@ -199,3 +199,14 @@ def test_draft_widens_only_needs_that_cannot_time_with_confirmed_shots(library,c
     saved=json.loads(output.read_text())
     assert [x["part_index"] for x in saved["review"]]==[0]
     assert saved["parts"][1]["allowed_shot_ids"]==[kept] and saved["shots"][1]["shot_id"]==kept
+
+
+def test_a_widened_need_prefers_hits_between_its_neighbours_own_shots():
+    # Live 000d ch0: widened hits came from anywhere in the source; 6 cuts jumped back in time.
+    from clipflow.application.editing.planning import between_neighbours
+    starts=[[150.0],[],[190.0],[]]
+    assert between_neighbours(1,170.0,starts) and not between_neighbours(1,204.0,starts)
+    assert not between_neighbours(1,120.0,starts)
+    # Needs without own shots are skipped; the edges are open.
+    assert between_neighbours(3,250.0,starts) and not between_neighbours(3,180.0,starts)
+    assert between_neighbours(0,10.0,[[],[20.0]]) and between_neighbours(0,5.0,[[]])

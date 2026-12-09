@@ -59,6 +59,8 @@ visible driving context. For alternatives joined by 'or', one supported alternat
 is enough. Do not require irrelevant details absent from the query.
 The query's main subject must itself be clearly visible: a scene showing only its surroundings,
 crowds, effects or traces is rejected.
+For a confirmed scene, set visible to where in its contact sheet the main subject is clearly seen:
+start, middle, end, or throughout.
 rejected: the visible content does not meet the requested need, including missing
 essential objects or clearly different actions. uncertain: the samples, occlusion,
 crop, identity or timing prevent a reliable decision. Unknown character names must

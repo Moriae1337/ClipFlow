@@ -42,6 +42,7 @@ class _PendingRequest:
     answer: Optional[str] = None
     published: float = field(default_factory=time.monotonic)
     rejections: int = 0
+    viewed: set = field(default_factory=set)  # scene_ids whose card was handed to the agent
 
 
 class ConnectedModel:
@@ -160,21 +161,30 @@ class ConnectedModel:
     def card(self, request_id: str, scene_id: int) -> SceneCard:
         """Return evidence only from the named unanswered request."""
         with self._condition:
-            request = self._require_request(request_id).request
-            for card in request.scene_cards:
+            item = self._require_request(request_id)
+            for card in item.request.scene_cards:
                 if card.candidate_index == scene_id:
+                    item.viewed.add(scene_id)
                     return card
             raise ValueError("Unknown scene card for this request")
 
     def submit(self, request_id: str, response: str) -> None:
         """Validate and deliver an answer once; a rejected answer stays pending for a fix.
 
-        :raises ValueError: Invalid JSON or schema, or problems found by the request's answer check.
+        :raises ValueError: Invalid JSON or schema, scene cards never handed out, or problems found by
+            the request's answer check.
         """
         with self._condition:
             item = self._require_request(request_id)
             payload = json.loads(response, parse_constant=_reject_constant, parse_float=_finite_float)
             item.request.response_schema.model_validate(payload)
+            unseen = {card.candidate_index for card in item.request.scene_cards} - item.viewed
+            if unseen:
+                # Live 583d: three outlines answered by scripts from text alone; no card was ever opened.
+                raise ValueError(
+                    f"This request has {len(unseen)} scene cards you have not viewed. Call get_model_request "
+                    "or get_model_requests for it, look at them, then submit again."
+                )
             check = item.request.answer_check if item.rejections < MAX_SUBMIT_REJECTIONS else None
         # Live 2ab98f79, a3b67f56: semantic errors surfaced only after submit, costing a new request each.
         problems = check(response) if check else []  # Outside the lock: sibling requests stay free.

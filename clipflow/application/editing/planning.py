@@ -7,11 +7,13 @@ import math
 from pathlib import Path
 from typing import Any, Optional, Sequence, cast
 
+from clipflow.application.editing.attempts import answer_check
 from clipflow.application.editing.cache import cached_catalog_request
 from clipflow.application.editing.inspection_cache import cached_safe_spans
-from clipflow.application.editing.models import AssemblyDecision, SequenceOutline
+from clipflow.application.editing.models import AssemblyDecision, AssemblyReason, SequenceOutline
 from clipflow.application.editing.prompts import ASSEMBLY_PROMPT, OUTLINE_PROMPT
 from clipflow.application.editing.validation import (
+    MissingFocus,
     confirmed_assembly_candidates,
     validate_assembly_selection,
     validate_sequence_outline,
@@ -87,6 +89,15 @@ def _catalog_shot_ids(raw: str, aliases: dict) -> str:
         for need in chapter.get("needs") or []:
             need["supporting_shot_ids"] = [aliases.get(i, i) for i in need.get("supporting_shot_ids") or []]
     return json.dumps(data, ensure_ascii=False)
+
+
+def _walk_check(raw: str, scenes: list) -> None:
+    """Raise when a ready outline cites the scene list in order from its top; see ``outline_walks_list``."""
+    from clipflow.application.editing.preflight import outline_walks_list
+
+    outline = json.loads(raw)
+    if outline.get("status") == "ready" and (problems := outline_walks_list(outline.get("chapters", []), scenes)):
+        raise ValueError(" ".join(problems))
 
 
 def outline_source(
@@ -190,7 +201,8 @@ def outline_source(
             dict(s, shot_id=alias, scene_id=i) for i, (alias, s) in enumerate(zip(aliases, scenes))
         ])
         cards = [] if prepare_only else outline_scene_cards(snapshot, [s["shot_id"] for s in scenes], source)
-        request = ModelRequest(OUTLINE_PROMPT, sent, cards, SequenceOutline)
+        request = ModelRequest(OUTLINE_PROMPT, sent, cards, SequenceOutline,
+                               answer_check=answer_check(lambda raw: _walk_check(raw, sent["scenes"])))
         metadata = dict(model_dispatches=0)
         if prepare_only:
             report = dict(
@@ -220,13 +232,21 @@ def outline_source(
                     )
                 except ValueError as error:
                     # Live c589a7ed ch3: one mistyped ID of 24 stopped the song; ask once more.
-                    hint = (f"{error}. Every supporting_shot_ids value must be one of the supplied "
-                            f"scene shot_id values, s1 to s{len(aliases)}.")
+                    # Live 4157 ch2: focus was missing, yet the hint spoke of shot IDs and the same answer came back.
+                    hint = f"{error}." + ("" if isinstance(error, MissingFocus) else
+                                          " Every supporting_shot_ids value must be one of the supplied "
+                                          f"scene shot_id values, s1 to s{len(aliases)}.")
                     raw = _catalog_shot_ids(provider.generate(request, repair_hint=hint), aliases)
                     metadata = dict(metadata, model_dispatches=metadata["model_dispatches"] + 1)
-            outline, parts = validate_sequence_outline(
-                raw, {s["shot_id"] for s in scenes}, duration, chapter_count, require_focus=True
-            )
+            try:
+                outline, parts = validate_sequence_outline(
+                    raw, {s["shot_id"] for s in scenes}, duration, chapter_count, require_focus=True
+                )
+            except MissingFocus:
+                # Live 4157 ch2: two answers without focus sent the chapter to block footage; a plan
+                # without the focus check is better than none.
+                logger.warning("Outline named no focus after a repair; planning without the focus check")
+                outline, parts = validate_sequence_outline(raw, {s["shot_id"] for s in scenes}, duration, chapter_count)
             report = dict(
                 format=1,
                 source_id=source_id,
@@ -253,6 +273,16 @@ def outline_source(
         )
 
 
+def between_neighbours(index: int, start: float, starts: list) -> bool:
+    """Whether a source start sits between the nearest earlier and later needs' own shots.
+
+    :param starts: Per need, the source starts of its own (trusted) shots; empty lists are skipped.
+    """
+    before = next((s for s in reversed(starts[:index]) if s), [])
+    after = next((s for s in starts[index + 1 :] if s), [])
+    return (not before or start >= max(before)) and (not after or start <= min(after))
+
+
 def assemble_outline(
     retrieval_path,
     catalog_path,
@@ -266,12 +296,14 @@ def assemble_outline(
     scene_workers=1,
     music_window=None,
     verdicts=("confirmed",),
+    auto_select=False,
 ):
     """Prepare complete safe assignments; default operation makes no provider requests.
 
     :param music_window: Fixed-window analysis; only assignments that time on its music events are offered.
     :param verdicts: Image-check verdicts allowed into assembly; wider sets build a draft whose
         non-confirmed shots are listed in ``review``.
+    :param auto_select: Take the first offered proposal without a model choice, as fast edits do.
     """
     if (
         type(max_model_dispatches) is not int
@@ -478,7 +510,14 @@ def assemble_outline(
                 best = max((capacity[s] for s in wide[i]), default=0)
                 return best - max((capacity[s] for s in trusted[i]), default=0)
 
-            for wide in (wide, confirmed):
+            # Live 000d ch0: 9 widened hits came from anywhere in the source; 6 cuts jumped back in time.
+            # A widened need first takes hits that sit between its neighbours' own shots.
+            starts = [[metadata[s]["source_start"] for s in group] for group in trusted]
+            ordered = [
+                [sid for sid in group if sid in trusted[i] or between_neighbours(i, metadata[sid]["source_start"], starts)]
+                for i, group in enumerate(wide)
+            ]
+            for wide in (ordered, wide, confirmed):  # in-order hits first, then any hit, as before
                 widened = set()
                 for i in sorted((i for i in range(len(parts)) if gain(i) > 0), key=gain, reverse=True):
                     widened.add(i)
@@ -490,7 +529,19 @@ def assemble_outline(
         status = "assembly_prepared" if search["proposals"] else search["status"]
         audit = None
         selection = None
-        if provider is not None and search["proposals"]:
+        if auto_select and search["proposals"]:
+            # Fast edits: the outline already chose each shot from its card; the first timed set stands.
+            selection = AssemblyDecision(
+                status="ready",
+                proposal_index=0,
+                summary="First timed proposal, chosen without a model review.",
+                reasons=[
+                    AssemblyReason(part_index=i, purpose=p["purpose"], transition_reason="Fast edit: not reviewed.")
+                    for i, p in enumerate(parts)
+                ],
+            )
+            status = validate_assembly_selection(selection, len(search["proposals"]), len(parts))
+        elif provider is not None and search["proposals"]:
             proposal_ids = list(
                 dict.fromkeys(sid for proposal in search["proposals"] for sid in proposal["shot_ids"])
             )
@@ -567,12 +618,15 @@ def assemble_outline(
             selected_decision = cast(AssemblyDecision, selection)
             chosen = search["proposals"][selected_decision.proposal_index]
             report["chapter_durations"] = chosen["chapter_durations"]
+            seen_at = {(i, c["shot_id"]): c.get("visible", "throughout")
+                       for i, p in enumerate(retrieved["parts"]) for c in p["candidates"]}
             report["shots"] = [
                 dict(
                     metadata[sid],
                     **reason.model_dump(),
                     chapter_index=parts[i]["chapter_index"],
                     safe_capacity=capacity[sid],
+                    visible=seen_at.get((i, sid), "throughout"),
                 )
                 for i, (sid, reason) in enumerate(zip(chosen["shot_ids"], selected_decision.reasons))
             ]

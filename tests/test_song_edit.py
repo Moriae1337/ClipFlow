@@ -76,6 +76,10 @@ def song(tmp_path, monkeypatch):
         status = statuses.get(int(name.split("-")[1].split(".")[0]), "planned")
         if status == "raise":
             raise ValueError("No music-event assignment fits every source capacity")
+        if status == "bug":
+            raise TypeError("unsupported format string passed to NoneType.__format__")
+        if status == "silent":
+            raise TimeoutError("Connected agent did not answer before the model deadline")
         plan = Path(output).with_suffix(".edit_plan.json")
         plan.write_text(json.dumps(dict(start=kw["music_start"])), encoding="utf-8")
         review = [dict(part_index=0, verdict="rejected")] if status == "draft_needs_review" else []
@@ -89,9 +93,16 @@ def song(tmp_path, monkeypatch):
                             model_dump=lambda mode: json.loads(text))))
     monkeypatch.setattr(join, "join_edit_plans", lambda plans: joined.append([p.start for p in plans]) or plans[0])
     monkeypatch.setattr(rendering, "render_preview", lambda plan, path: (Path(path).write_bytes(b"mp4"), path)[1])
+    import clipflow.application.editing.effects as effects_module
+    import clipflow.bootstrap as bootstrap
+
+    effects = []
+    monkeypatch.setattr(bootstrap, "create_effects_separator", lambda: "separator")
+    monkeypatch.setattr(effects_module, "add_source_effects",
+                        lambda plan, song, work, separator: effects.append((Path(song).name, separator)) or None)
     (tmp_path / "catalog.sqlite3").write_bytes(b"")
     return SimpleNamespace(calls=calls, statuses=statuses, joined=joined, root=tmp_path, song_seconds=song_seconds,
-                           fallbacks=fallbacks, episode_plans=episode_plans)
+                           fallbacks=fallbacks, episode_plans=episode_plans, effects=effects)
 
 
 def run(song, **kw):
@@ -125,6 +136,8 @@ def test_draft_chapters_are_kept_and_their_review_is_collected(song):
 @pytest.mark.parametrize("status, reason", [
     ("insufficient_capacity", "insufficient_capacity"),
     ("raise", "ValueError: No music-event assignment fits every source capacity"),
+    # Live ea8b: a TypeError in one chapter stopped a song with two finished chapters.
+    ("bug", "TypeError: unsupported format string passed to NoneType.__format__"),
 ])
 def test_a_failed_chapter_becomes_block_footage_and_the_song_is_still_joined(song, status, reason):
     # Never cut the song: b1b51267 delivered nothing although six of seven chapters were planned.
@@ -161,6 +174,13 @@ def test_two_chapters_are_edited_at_once_and_joined_in_music_order(song, monkeyp
 def test_one_chapter_worker_keeps_chapters_strictly_in_order(song):
     run(song, chapter_workers=1)
     assert [c[0] for c in song.calls[1:]] == [0.0, 20.0, 45.0]
+
+def test_a_silent_agent_still_stops_the_song_so_it_can_resume(song):
+    song.statuses[1] = "silent"
+    with pytest.raises(TimeoutError):
+        run(song)
+    assert song.joined == []
+
 
 def test_cancellation_still_stops_the_song(song, monkeypatch):
     from clipflow.application import generate
@@ -735,12 +755,12 @@ def test_an_episode_map_of_the_same_block_map_is_reused(song):
     assert song.episode_plans == [ready] and result["episode_map"] == str(ready)
 
 
-def test_balanced_is_the_default_and_an_explicit_knob_wins_over_its_preset():
+def test_normal_is_the_default_and_an_explicit_knob_wins_over_its_preset():
     from clipflow.application.editing.song import song_settings
 
-    assert song_settings() == dict(chapter_workers=3, plan_attempts=2)
-    assert song_settings("draft", plan_attempts=3) == dict(chapter_workers=3, plan_attempts=3)
-    for bad in (dict(quality="fast"), dict(chapter_workers=0), dict(plan_attempts=4), dict(plan_attempts=True)):
+    assert song_settings() == dict(chapter_workers=3, plan_attempts=2, trust_outline=False)
+    assert song_settings("fast", plan_attempts=3) == dict(chapter_workers=3, plan_attempts=3, trust_outline=True)
+    for bad in (dict(quality="draft"), dict(chapter_workers=0), dict(plan_attempts=4), dict(plan_attempts=True)):
         with pytest.raises(ValueError):
             song_settings(**bad)
 
@@ -750,15 +770,19 @@ def test_each_chapter_tries_as_many_plans_as_its_quality_allows(song, monkeypatc
 
     seen, original = [], generate.generate_edit
     monkeypatch.setattr(generate, "generate_edit",
-                        lambda *a, **kw: seen.append(kw["plan_attempts"]) or original(*a, **kw))
-    run(song, quality="draft")
-    assert seen == [1, 1, 1]
+                        lambda *a, **kw: seen.append((kw["plan_attempts"], kw["trust_outline"],
+                                                      "face is talking" in kw["theme"],
+                                                      "spare shots" in kw["theme"])) or original(*a, **kw))
+    run(song, quality="fast")
+    # Fast music chapters skip the image check that flags talking faces, so the outline is told to avoid them;
+    # live 0c9d: one cited shot per need left no slack, so the outline is asked for spare shots too.
+    assert seen == [(1, True, True, True)] * 3
 
 
 def test_an_unknown_quality_is_refused_before_any_work(song_jobs):
     jobs, fake = song_jobs
     with pytest.raises(ValueError, match="quality"):
-        jobs.start_song_edit("v.mp4", "a.mp3", "Brief", quality="fast")
+        jobs.start_song_edit("v.mp4", "a.mp3", "Brief", quality="best")
     with pytest.raises(ValueError, match="plan_attempts"):
         jobs.start_song_edit("v.mp4", "a.mp3", "Brief", plan_attempts=9)
     assert fake.models == []
@@ -767,7 +791,7 @@ def test_an_unknown_quality_is_refused_before_any_work(song_jobs):
 def test_a_follow_up_correction_keeps_the_voice_and_quality_of_the_song(song_jobs):
     jobs, fake = song_jobs
     job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", dialogue=True, voice_budget_seconds=30.0,
-                                  quality="draft", chapter_workers=1)["job_id"]
+                                  quality="fast", chapter_workers=1)["job_id"]
     assert fake.planned.wait(5)
     fake.finish.set()
     assert wait_done(jobs, job_id)["state"] == "completed"
@@ -775,7 +799,7 @@ def test_a_follow_up_correction_keeps_the_voice_and_quality_of_the_song(song_job
     wait_done(jobs, followed)
     job = jobs._jobs[followed]
     assert (job.dialogue_enabled, job.voice_budget_seconds) == (True, 30.0)
-    assert job.song_settings == dict(quality="draft", chapter_workers=1)
+    assert job.song_settings == dict(quality="fast", chapter_workers=1)
 
 
 def test_a_song_window_is_cut_from_the_liveliest_part_unless_a_start_is_given(tmp_path, monkeypatch):
@@ -825,3 +849,18 @@ def test_a_song_window_is_checked_and_kept_with_the_job(song_jobs):
         jobs.start_song_edit("v.mp4", "a.mp3", "Brief", music_start=4.0)
     job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", duration=20.0)["job_id"]
     assert jobs._jobs[job_id].song_settings == dict(duration=20.0)
+
+
+def test_the_rendered_song_gets_its_source_effects_and_a_failure_keeps_it(song, monkeypatch):
+    import clipflow.application.editing.effects as effects_module
+
+    result = run(song)
+    assert song.effects == [("song.mp4", "separator")] and result["status"] == "completed"
+
+    def broken(plan, song_path, work, separator):
+        raise RuntimeError("BandIt weights not found")
+
+    monkeypatch.setattr(effects_module, "add_source_effects", broken)
+    result = run(song)
+    assert result["status"] == "completed" and result["source_effects"] is None
+    assert Path(result["preview"]).read_bytes() == b"mp4"

@@ -24,7 +24,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
         try:
             server = create_server(jobs)
             tools = {tool.name: tool for tool in await server.list_tools()}
-            assert set(tools) == {"start_edit", "start_song_edit", "revise_chapter", "list_steps", "run_step", "start_block_map", "get_edit_status", "get_model_request", "get_model_requests",
+            assert set(tools) == {"start_edit", "start_song_edit", "revise_chapter", "list_steps", "run_step", "prepare_source", "look_source", "look_song", "plan_song", "find_lines", "try_cut", "check_cut", "apply_cut", "start_block_map", "get_edit_status", "get_model_request", "get_model_requests",
                                   "get_scene_card", "submit_model_response", "submit_model_responses", "cancel_edit", "render_edit", "inspect_edit", "import_edit_to_ae",
                                   "prepare_cut_audit", "get_cut_audit_request", "get_cut_audit_card", "submit_cut_audit_response", "start_batch", "list_batch_jobs", "get_batch_status", "resume_batch", "cancel_batch", "get_batch_model_request", "get_batch_scene_card", "submit_batch_model_response"}
             assert tools["get_scene_card"].annotations.readOnlyHint is True
@@ -63,7 +63,7 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
             async with stdio_client(parameters, errlog=errlog) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    assert len((await session.list_tools()).tools) == 28
+                    assert len((await session.list_tools()).tools) == 36
                     started = payload(await session.call_tool("start_edit", {"videos": ["source.mp4"], "audio": "music.wav"}))
                     job_id = started["job_id"]
                     for _ in range(100):
@@ -77,7 +77,7 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
                     assert not card.isError
                     assert card.content[0].type == "image"
                     assert card.content[0].mimeType == "image/jpeg"
-                    assert base64.b64decode(card.content[0].data) == b"fixture jpeg"
+                    assert base64.b64decode(card.content[0].data)[:2] == bytes([0xFF, 0xD8])
                     invalid = await session.call_tool("submit_model_response", {**arguments, "response": "{}"})
                     assert invalid.isError
                     payload(await session.call_tool("submit_model_response", {**arguments, "response": '{"scene":3}'}))

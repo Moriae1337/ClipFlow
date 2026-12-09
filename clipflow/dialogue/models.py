@@ -98,7 +98,7 @@ class DialogueMomentSelection(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     status: Literal["ready", "insufficient_context"]
-    moments: list[DialogueMomentProposal] = Field(max_length=12)
+    moments: list[DialogueMomentProposal]
 
 
 @dataclass(frozen=True)
@@ -161,7 +161,7 @@ class RetrievedMomentSelection(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     status: Literal["ready", "insufficient_context"]
-    moments: list[RetrievedMomentProposal] = Field(max_length=12)
+    moments: list[RetrievedMomentProposal]
 
 
 class ConversationSummary(BaseModel):

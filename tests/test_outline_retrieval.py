@@ -94,7 +94,9 @@ def test_uncertainty_is_not_a_negative_decision(library):
     result=run(library,outline(library),Uncertain(),max_model_dispatches=2)
     report=json.loads(library[2].read_text())
     assert result["status"]=="needs_more_evidence"
-    assert all(p["status"]=="uncertain" for p in report["parts"])
+    # Shots the outline chose stay; the rest keep the check's uncertainty.
+    assert all(c["verdict"]=="uncertain" for p in report["parts"] for c in p["candidates"]
+               if c["shot_id"] not in p["supporting_shot_ids"])
 
 
 def test_an_empty_later_answer_is_asked_again_within_the_budget(library):
@@ -217,7 +219,36 @@ def test_top_up_checks_hits_the_image_cap_left_out_only_for_empty_needs(library,
     rejected = report["batches"][0]["image_shot_ids"][0]
     # The rejected pairs are reused, not sent again, and do not take the single image slot.
     assert all(rejected not in b["image_shot_ids"] for b in top_ups)
-    assert all(c["verdict"] == "rejected" for p in report["parts"][:8] for c in p["candidates"] if c["shot_id"] == rejected)
+    assert all(c["verdict"] == "rejected" for p in report["parts"][:8] for c in p["candidates"]
+               if c["shot_id"] == rejected and rejected not in p["supporting_shot_ids"])
+
+
+def test_the_outline_chosen_shot_leads_and_survives_a_rejecting_check(library, monkeypatch):
+    from clipflow.application.editing import retrieval
+
+    class Reject(Provider):
+        def generate(self, request):
+            self.requests.append(request)
+            return json.dumps(dict(decisions=[dict(p, seen="Sampled frames", verdict="rejected",
+                                                   reason="Not the full requested action.")
+                                              for p in request.storyboard["pairs"]]))
+    path = outline(library)
+    chosen = library[3]["shots"][0]["shot_id"]  # needs 0, 3 and 6 cite it
+    real = retrieval.hybrid_search
+
+    def text_search_misses_it(*args, **kwargs):
+        hits = real(*args, **kwargs)
+        # Live cf04: text search missed shots the outline chose, so they never reached the candidates.
+        return hits if kwargs["min_similarity"] < 0 else [h for h in hits if h["shot_id"] != chosen]
+    monkeypatch.setattr(retrieval, "hybrid_search", text_search_misses_it)
+    run(library, path, Reject(), max_model_dispatches=2)
+    report = json.loads(library[2].read_text())
+    first = report["parts"][0]["candidates"]
+    assert first[0]["shot_id"] == chosen and first[0]["verdict"] == "confirmed"
+    assert first[0]["reason"].startswith("Chosen by the outline from its image card. Check: Not the full")
+    assert report["parts"][0]["verified_shot_ids"] == [chosen]
+    assert all(c["verdict"] == "rejected" for c in first[1:])
+
 
 
 def test_top_up_without_budget_keeps_earlier_verdicts(library, monkeypatch):
@@ -228,3 +259,41 @@ def test_top_up_without_budget_keeps_earlier_verdicts(library, monkeypatch):
     assert result["status"] == "verification_pending"
     assert not any(b.get("top_up") for b in report["batches"])
     assert report["parts"][0]["verified_shot_ids"]
+
+
+def test_trusted_citations_confirm_only_a_needs_own_pooled_shots(tmp_path):
+    from clipflow.application.editing.retrieval import trust_outline_citations
+
+    def candidate(sid):
+        return dict(shot_id=sid, verdict="not_checked", reason="Verification not performed.")
+
+    report = tmp_path / "retrieved.json"
+    report.write_text(json.dumps(dict(
+        retrieval_pool=[dict(shot_id="a"), dict(shot_id="b")],
+        parts=[
+            dict(part_index=0, supporting_shot_ids=["a"], candidates=[candidate("a"), candidate("b")]),
+            dict(part_index=1, supporting_shot_ids=["c"], candidates=[candidate("c"), candidate("b")]),
+        ],
+    )))
+    trusted = trust_outline_citations(report)
+    assert [p["verified_shot_ids"] for p in trusted["parts"]] == [["a"], []]
+    assert trusted["parts"][0]["candidates"][1]["verdict"] == "not_checked"
+    assert trusted["distinct_assignment_possible"] is False and trusted["status"] == "needs_revision"
+    assert len(trusted["retrieval_sha256"]) == 64
+
+
+def test_fast_retrieval_ranks_a_cited_shots_free_source_neighbours_right_after_it(library):
+    # Live 000d ch0: widened search hits came from anywhere and 6 cuts jumped back in time.
+    shots=sorted(library[3]["shots"],key=lambda s:s["candidate"]["source_start"])
+    ids=[s["shot_id"] for s in shots]
+    needs=[dict(purpose="Need 0",visual_query="Man hand",supporting_shot_ids=[ids[1]]),
+           dict(purpose="Need 1",visual_query="Man hand",supporting_shot_ids=[ids[0]])]
+    path=library[2].with_name("outline.json")
+    path.write_text(json.dumps(dict(source_id=library[3]["source_id"],analysis_id=library[3]["analysis_id"],
+        status="ready",summary="One chapter",theme="Portrait",target_duration=4,
+        chapters=[dict(purpose="Chapter",duration_budget_seconds=4,needs=needs)])))
+    run(library,path,neighbours=True)
+    parts=json.loads(library[2].read_text())["parts"]
+    # Need 0's other neighbour is cited by need 1, so only the free one follows its own shot.
+    assert [c["shot_id"] for c in parts[0]["candidates"][:2]]==[ids[1],ids[2]]
+    assert parts[1]["candidates"][0]["shot_id"]==ids[0]

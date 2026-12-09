@@ -119,13 +119,16 @@ class EditOperations:
         return plan, outputs
 
     def _song_model(self, job):
-        """Return the agent, or the agent with image-only requests routed to the chosen API."""
+        """Return the agent, the agent with image-only requests routed to the chosen model, or that model alone."""
         if not getattr(job, "vision_provider", None):
             return job.model
         from clipflow.application.mcp.routing import RoutedModel
         from clipflow.bootstrap import create_vision_provider
 
-        return RoutedModel(job.model, create_vision_provider(job.vision_provider, job.workspace.root))
+        api = create_vision_provider(job.vision_provider, job.workspace.root,
+                                     url=getattr(job, "local_url", None), model=getattr(job, "local_model", None))
+        # "all": the agent only starts the job; every answer comes from this model.
+        return api if getattr(job, "model_scope", "images") == "all" else RoutedModel(job.model, api)
 
     def step(self, job) -> dict:
         """Run one model step of the pipeline with connected-agent answers, recording every exchange."""
