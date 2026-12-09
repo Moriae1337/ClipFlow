@@ -21,7 +21,7 @@ QUALITY_PRESETS = {
     "normal": dict(chapter_workers=3, plan_attempts=2, trust_outline=False),
 }
 DEFAULT_QUALITY = "normal"
-# Block summaries past this go through episodes first; Night city's 75 blocks hold ~27k characters.
+# Block summaries past this go through episodes first; a 37-minute source's 75 blocks hold ~27k characters.
 EPISODE_MAP_CHARS = 20_000
 
 logger = logging.getLogger(__name__)

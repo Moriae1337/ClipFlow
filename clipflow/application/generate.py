@@ -31,7 +31,7 @@ def description_sample_size(duration: float) -> int:
     return min(400, max(30, math.ceil(duration * 3)))
 
 
-# Retrieval matches only part of the chosen footage (about half on the Mira run).
+# Retrieval matches only part of the chosen footage (about half on one test run).
 SOURCE_COVERAGE_TARGET = 3.0
 
 
@@ -162,7 +162,7 @@ def generate_edit(
         except (ImportError, OSError, ValueError) as error:
             raise ValueError(
                 "Catalog search needs a local semantic runtime and cached MiniLM weights; "
-                "see docs/catalog-edit.md#local-search-setup. No model request was made."
+                "see README.md#local-search-setup. No model request was made."
             ) from error
     report = progress or (lambda percent, message: None)
     source_id, audio_id = fingerprint_source(video), fingerprint_source(audio)

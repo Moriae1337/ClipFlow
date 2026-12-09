@@ -26,12 +26,12 @@ def test_compute_block_bounds_scales_up_to_32_blocks_and_matches_long_source():
     assert short_width == 120
     assert short_bounds == ((0.0, 45.5),)
 
-    long_source_width, long_source_bounds = compute_block_bounds(2223.032)
-    assert long_source_width == 120
-    assert len(long_source_bounds) == 19
-    assert long_source_bounds[0] == (0.0, 120.0)
-    assert long_source_bounds[-2] == (2040.0, 2160.0)
-    assert long_source_bounds[-1] == (2160.0, 2223.032)
+    long_width, long_bounds = compute_block_bounds(2223.032)
+    assert long_width == 120
+    assert len(long_bounds) == 19
+    assert long_bounds[0] == (0.0, 120.0)
+    assert long_bounds[-2] == (2040.0, 2160.0)
+    assert long_bounds[-1] == (2160.0, 2223.032)
 
     exact_width, exact_bounds = compute_block_bounds(3840.0)
     assert exact_width == 120

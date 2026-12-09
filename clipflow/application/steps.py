@@ -200,7 +200,7 @@ def search_shots(video: PathLike, queries: List[str], output: PathLike, *, catal
                  limit: int = 6) -> Dict[str, Any]:
     """Find described shots of an indexed video by meaning; writes a JSON list and an HTML review.
 
-    :param queries: One to eight plain-text descriptions, e.g. "Rival kicks the girl".
+    :param queries: One to eight plain-text descriptions, e.g. "a man kicks the door".
     :param limit: Hits kept per query.
     """
     from clipflow.application.sources.search import search_source

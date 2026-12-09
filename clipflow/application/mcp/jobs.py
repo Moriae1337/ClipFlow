@@ -228,7 +228,7 @@ class EditJobs:
             if not interpretation.is_file() or interpretation.suffix.lower() != ".json":
                 raise ValueError("Music interpretation must be an existing workspace JSON cache")
         if block_selection is None and not dialogue and duration > SHORT_EDIT_SECONDS:
-            # Whole-video edits over ~100 described scenes cannot fill long music (Night city, 2026-11-10).
+            # Whole-video edits over ~100 described scenes cannot fill long music (37-minute source, 2026-11-10).
             raise ValueError(
                 f"start_edit covers at most {SHORT_EDIT_SECONDS:g} s without block_selection; "
                 "for longer music use start_song_edit"

@@ -3,7 +3,7 @@
 from clipflow.contracts.speech import SpeechAnalysis
 
 # The longest fifth of pauses opens a conversation; the threshold adapts to each video
-# (live transcripts: 1.2 s for mira, 2.6 s for kade), but a pause under 1 s never does.
+# (live transcripts: 1.2 s and 2.6 s in two sources), but a pause under 1 s never does.
 LONG_PAUSE_QUANTILE = 0.8
 MIN_CONVERSATION_PAUSE_SECONDS = 1.0
 

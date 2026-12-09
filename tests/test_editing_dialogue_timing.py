@@ -1593,7 +1593,7 @@ def test_a_need_without_a_shot_is_dropped_and_the_anchor_keeps_its_need():
 def test_two_needs_with_one_shared_shot_keep_the_anchor_s_need():
     from clipflow.application.editing.dialogue_timing import drop_unfilled_needs
 
-    # Live e1131344: "Mentor's eyes widen" twice had one shot between them.
+    # Live e1131344: "the mentor's eyes widen" twice had one shot between them.
     verified, outlined = fitted_needs([["eyes"], ["x"], ["eyes"]], [0, 0, 1], anchors=[2])
     assert drop_unfilled_needs(verified, outlined)[2] == [0]
 

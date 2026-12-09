@@ -10,7 +10,7 @@ $ffprobe = (Get-Command ffprobe -ErrorAction Stop).Source
 Push-Location $root
 try {
 $semanticModel = & uv run --no-sync --extra semantic python -c "from huggingface_hub import snapshot_download; from clipflow.catalog.settings import MODEL, REVISION; print(snapshot_download(MODEL, revision=REVISION, local_files_only=True))"
-if ($LASTEXITCODE -ne 0) { throw "Prepare the local semantic model first; see docs/catalog-edit.md#local-search-setup." }
+if ($LASTEXITCODE -ne 0) { throw "Prepare the local semantic model first; see README.md#local-search-setup." }
 & uv --cache-dir .clipflow-cache/uv run --no-sync --with pyinstaller python -m PyInstaller --noconfirm --clean --onefile --name ClipFlow `
     --paths $root --distpath $built --workpath $staging --specpath $staging `
     --add-binary "$ffmpeg;." --add-binary "$ffprobe;." `

@@ -257,10 +257,10 @@ def create_server(jobs):
     ) -> dict:
         """Before any cut, after look_song, write your plan: the brief and chapters with what each must show.
 
-        brief: what the whole edit is about, e.g. "Hero, dark and slow, his face".
+        brief: what the whole edit is about, e.g. "the hero, dark and slow, his face".
         chapters: in song order, meeting end to end, e.g. {"music_start": 42.1, "duration": 20.0,
-        "source": [300, 900], "story": "Hero watches calmly, then strikes", "needs": ["Hero close-up,
-        looks at the camera", "Hero reads a book", "shadows behind him", "the strike"]}: story says what the
+        "source": [300, 900], "story": "the hero watches calmly, then strikes", "needs": ["hero close-up,
+        looks at the camera", "the hero reads a book", "shadows behind him", "the strike"]}: story says what the
         chapter is about, needs are 3-6 shot ideas. Use look_song's chapters for a whole song; a short edit is
         one chapter, with why saying why that window, e.g. "the chorus, the loudest part". Add "flashback": true
         only when the brief wants that chapter to go back. Fix the problems and call again until status is "ok";
@@ -302,7 +302,7 @@ def create_server(jobs):
     async def check_cut(plan: str, seen: list[dict]) -> dict:
         """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
 
-        seen: one item per clip, e.g. {"clip": 4, "what": "only Rival's hand with a knife at the edge",
+        seen: one item per clip, e.g. {"clip": 4, "what": "only the rival's hand with a knife at the edge",
         "subject": "partial", "fits": "no"}. Write what is in frame first, then subject: clear (the brief's
         subject is well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none;
         then fits: does the clip show its need from try_cut, yes, partly or no.
