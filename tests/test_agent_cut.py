@@ -27,11 +27,13 @@ def clip(start, end):
     return dict(source_start=start, source_end=end)
 
 
-def test_cut_problems_names_talking_and_back_jumps():
-    problems = agent_cut.cut_problems([clip(10, 12), clip(2, 4), clip(5, 6)], [(2.0, 4.0)])
-    assert len(problems) == 2
-    assert problems[0].startswith("clip 1: someone speaks")
-    assert problems[1].startswith("clip 1 goes back 8.0 s")
+def test_cut_problems_name_talking_and_back_jumps_are_only_notes():
+    clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
+    problems = agent_cut.cut_problems(clips, [(2.0, 4.0)])
+    assert len(problems) == 1 and problems[0].startswith("clip 1: someone speaks")
+    assert agent_cut.order_notes(clips) == [
+        "clip 1 goes back 8.0 s in the source; make sure it does not contradict what the viewer already saw"]
+    assert agent_cut.order_notes([clip(0, 2), clip(3, 5)]) == []
 
 
 def test_a_quiet_forward_cut_has_no_problems():
@@ -48,7 +50,7 @@ def test_try_cut_reports_an_untimable_cut_instead_of_raising(monkeypatch, tmp_pa
     result = agent_cut.try_cut("v.mp4", ["abcdefgh"], "a.mp3", tmp_path / "cut.mp4", music_start=0, duration=20,
                                catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0])
     assert result == dict(status="problems", brief="Rival", story="the ambush",
-                          problems=["Shots cover 4.0 of 20 s; add shots or shorten"],
+                          problems=["Shots cover 4.0 of 20 s; add shots or shorten"], notes=[],
                           plan=None, clips=[], voices=[], sheets=[])
 
 
@@ -97,7 +99,7 @@ def test_mcp_tools_return_json_and_sheets():
 
     look, cut = anyio.run(check)
     assert calls == [("look_source", ("v.mp4", 5, 9, None)),
-                     ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None))]
+                     ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None, None))]
     assert [p.type for p in look] == ["text", "text", "image"]
     assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
     assert [p.type for p in cut] == ["text", "text", "image", "text", "image"]
@@ -324,14 +326,16 @@ def test_jobs_apply_cut_reports_a_failed_render(monkeypatch, tmp_path):
     assert state == dict(state="failed", error="ValueError: no stem", plans=[str(plan.resolve())])
 
 
-def test_seam_problems_name_repeated_footage_and_a_back_jump():
+def test_seam_problems_name_repeated_footage_and_a_back_jump_is_a_note():
     earlier = [[clip(100, 102), clip(105, 107)], [clip(200, 202), clip(210, 212)]]
-    problems = agent_cut.seam_problems([clip(106, 108), clip(220, 221)], earlier)
-    assert problems == [
-        "clip 0 repeats footage of chapter 0 (source 106.0-108.0); pick another shot",
-        "clip 0 goes back 104.0 s from the end of the previous chapter; fine for a flashback, otherwise reorder",
-    ]
+    cut = [clip(106, 108), clip(220, 221)]
+    assert agent_cut.seam_problems(cut, earlier) == [
+        "clip 0 repeats footage of chapter 0 (source 106.0-108.0); pick another shot"]
+    assert agent_cut.seam_notes(cut, earlier) == [
+        "clip 0 goes back 104.0 s from the end of the previous chapter; make sure it does not contradict what "
+        "the viewer already saw"]
     assert agent_cut.seam_problems([clip(215, 216)], earlier) == []
+    assert agent_cut.seam_notes([clip(215, 216)], earlier) == []
 
 
 def test_look_song_gives_chapters_that_meet_on_beats(monkeypatch, tmp_path):
@@ -461,8 +465,10 @@ def test_plan_problems_check_edges_footage_and_order():
     thin = [good[0], dict(good[1], source=[60.0, 70.0])]
     assert agent_cut.plan_problems(thin, 40.0, snap)[0].startswith("chapter 1: source 60-70 holds 10.0 s")
     back = [dict(good[0], source=[30.0, 60.0]), dict(good[1], source=[0.0, 30.0])]
-    assert agent_cut.plan_problems(back, 40.0, snap)[0].startswith("chapter 1 starts before chapter 0")
-    assert agent_cut.plan_problems([back[0], dict(back[1], flashback=True)], 40.0, snap) == []
+    # Going back in the source is a note for the agent, never a problem that blocks the plan.
+    assert agent_cut.plan_problems(back, 40.0, snap) == []
+    assert agent_cut.plan_notes(back)[0].startswith("chapter 1 starts before chapter 0 in the source")
+    assert agent_cut.plan_notes([back[0], dict(back[1], flashback=True)]) == []
     assert agent_cut.plan_problems(good, 39.0, snap) == ["chapters end at 40.00 s; the song lasts 39.00 s"]
 
 
@@ -758,3 +764,80 @@ def test_check_cut_names_a_wrong_ending(tmp_path):
                                         dict(clip=1, what="Hero sitting", subject="clear", fits="no")])
     assert result["problems"] == ['clip 1 ends the edit and should show "he walks away" but shows Hero sitting; '
                                   "pick a shot that does, or change the plan with plan_song"]
+
+
+def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 10.0), shot("bbbbbbbb2", 20.0, 30.0)])
+    # Clip 0 starts at the trim's in point, where someone talks until 6 s.
+    clips = [dict(asset_path="v.mp4", source_start=22.0, source_end=24.0, timeline_start=0.0, timeline_end=2.0),
+             dict(asset_path="v.mp4", source_start=2.5, source_end=4.5, timeline_start=2.0, timeline_end=4.0)]
+    made = {}
+
+    def free_edit(video, shots, audio, output, **kwargs):
+        made.update(kwargs)
+        plan = output.with_suffix(".edit_plan.json")
+        plan.write_text(json.dumps(dict(clips=clips)))
+        return dict(plan=str(plan))
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return snapshot
+
+    monkeypatch.setattr("clipflow.application.steps.free_edit", free_edit)
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: [(2.5, 6.0)])
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
+    chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "the knife"], source=[0.0, 60.0])
+    result = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
+                               duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
+                               trims=[None, [2.5, 8.1]])
+    assert made["trims"] == [None, [2.5, 8.1]]
+    # The quiet piece 0-2.5 s lies outside the trim (say a caption); the clip moves to 6-8 s instead.
+    assert result["clips"][1]["source"] == [6.0, 8.0] and result["fixed"] == ["clip 1 moved to a quiet part of its shot"]
+    assert result["problems"] == [] and result["status"] == "ok"
+    assert result["notes"] == [
+        "clip 1 goes back 16.0 s in the source; make sure it does not contradict what the viewer already saw"]
+    assert json.loads((tmp_path / "cut.check.json").read_text(encoding="utf-8"))["problems"] == []
+
+
+def test_look_source_shows_shot_edges_when_zoomed_in(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    many = dict(shots=[shot(f"s{i:011d}", float(i), i + 1.0) for i in range(60)])
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return many
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "frame_sheets", lambda spans: [b"middle"] * len(spans))
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [b"edges"] * len(spans))
+    whole = agent_cut.look_source("v.mp4", 0, 60, catalog=tmp_path / "c.sqlite3")
+    assert whole["thinned"] and whole["frames"] == "middle" and set(whole["sheets"]) == {b"middle"}
+    zoomed = agent_cut.look_source("v.mp4", 10, 15, catalog=tmp_path / "c.sqlite3")
+    assert not zoomed["thinned"] and zoomed["frames"] == "start, middle, end"
+    assert zoomed["sheets"] == [b"edges"] * 5

@@ -338,3 +338,28 @@ def test_free_assembly_keeps_the_ending_hold_for_timing():
     with pytest.raises(ValueError, match="4 shots need at least 2.5 s"):
         steps.free_assembly(free_snapshot([3] * 4), free_snapshot([3] * 4)["shots"], ["x"] * 4, 2.4, 0.5,
                             final_hold=1.0)
+
+
+def test_free_assembly_keeps_only_the_trimmed_part_of_a_shot():
+    snapshot = free_snapshot([3.0] * 3)
+    shots = snapshot["shots"]
+    a = shots[1]["candidate"]["source_start"]
+    assembly = steps.free_assembly(snapshot, shots, ["x"] * 3, 4.0, 0.5, trims=[None, [a + 0.5, a + 2.0], None])
+    assert "trim" not in assembly["shots"][0] and assembly["shots"][1]["trim"] == [a + 0.5, a + 2.0]
+    # The indexed range stays for timing's checks; only trim narrows the shot.
+    assert assembly["shots"][1]["source_start"] == a
+    with pytest.raises(ValueError, match="shorter than 0.5"):
+        steps.free_assembly(snapshot, shots, ["x"] * 3, 4.0, 0.5, trims=[None, [a + 0.5, a + 0.9], None])
+    with pytest.raises(ValueError, match=r"must be \[in, out\] inside"):
+        steps.free_assembly(snapshot, shots, ["x"] * 3, 4.0, 0.5, trims=[None, [a - 1.0, a + 2.0], None])
+    with pytest.raises(ValueError, match="one \\[in, out\\] or null per shot"):
+        steps.free_assembly(snapshot, shots, ["x"] * 3, 4.0, 0.5, trims=[None])
+
+
+def test_trimmed_safe_spans_keep_the_part_the_agent_chose():
+    from clipflow.application.editing.timing import trim_safe_spans
+
+    safe = {"0": [(10.0, 16.0)], "1": [(20.0, 22.0), (22.5, 26.0)]}
+    trimmed = trim_safe_spans(safe, [dict(trim=[10.9, 15.1]), dict(trim=[21.0, 23.0])])
+    assert trimmed == {"0": [(10.9, 15.1)], "1": [(21.0, 22.0), (22.5, 23.0)]}
+    assert trim_safe_spans(safe, [{}, {}]) == safe and safe["0"] == [(10.0, 16.0)]

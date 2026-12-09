@@ -85,11 +85,12 @@ def cut_sheets(spans: List[Tuple[str, float, float]]) -> List[bytes]:
 
 
 def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
-    """List shots of a source range with time, speech share and motion, plus sheets of their middle frames.
+    """List shots of a source range with time, speech share and motion, plus sheets of their frames.
 
     :param start: Source second where the range starts; ``end`` is in source seconds too.
-    :returns: ``shots`` (``scene`` is the SCENE number on the sheets), ``thinned``, ``speech_known``
-        and ``sheets`` as JPEG bytes.
+    :returns: ``shots`` (``scene`` is the SCENE number on the sheets), ``thinned``, ``speech_known``,
+        ``frames`` (each shot's middle frame when thinned, else its start, middle and end) and ``sheets``
+        as JPEG bytes.
     :raises ValueError: The video is not indexed or the range is empty.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -113,9 +114,13 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike)
             speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
             motion=round(c.get("motion_score", 0.5), 2),
         ))
-    sheets = frame_sheets([(s["candidate"]["file_path"], s["candidate"]["source_start"],
-                            s["candidate"]["source_end"]) for s in shots])
-    return dict(range=[start, end], shots=listed, thinned=thinned, speech_known=speech is not None, sheets=sheets)
+    spans = [(s["candidate"]["file_path"], s["candidate"]["source_start"], s["candidate"]["source_end"])
+             for s in shots]
+    # Live 2026-12-09: a caption or another character at a shot's edge showed only on try_cut's sheet;
+    # zoomed in, the first and last frames show them before the cut.
+    sheets = frame_sheets(spans) if thinned else cut_sheets(spans)
+    return dict(range=[start, end], shots=listed, thinned=thinned, speech_known=speech is not None,
+                frames="middle" if thinned else "start, middle, end", sheets=sheets)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
@@ -226,11 +231,15 @@ def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                 problems.append(
                     f"clip {i}: someone speaks in the source here ({share:.0%}); with no voice a moving mouth "
                     f"is silent - {offer}pick a quieter shot or one where no mouth is seen")
-        if i and clip["source_start"] < clips[i - 1]["source_start"]:
-            problems.append(
-                f"clip {i} goes back {clips[i - 1]['source_start'] - clip['source_start']:.1f} s in the source; "
-                "fine for a flashback, otherwise reorder")
     return problems
+
+
+def order_notes(clips: List[dict]) -> List[str]:
+    """Name clips that go back in the source, so the agent can check the story does not contradict itself."""
+    # Live 2026-12-09: a hard order made the agent take longer shots with captions at their edges.
+    return [f"clip {i} goes back {clips[i - 1]['source_start'] - c['source_start']:.1f} s in the source; "
+            "make sure it does not contradict what the viewer already saw"
+            for i, c in enumerate(clips) if i and c["source_start"] < clips[i - 1]["source_start"]]
 
 
 def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tuple[float, float]]]
@@ -299,7 +308,7 @@ MIN_NEEDS, MAX_NEEDS = 3, 6  # shot ideas per chapter: enough to check against, 
 
 
 def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: str = "") -> List[str]:
-    """Check a plan: chapters meet end to end, move forward, hold enough footage and say what they show.
+    """Check a plan: chapters meet end to end, hold enough footage and say what they show.
 
     :param chapters: ``{music_start, duration, source: [start, end], story, needs, flashback?}`` in song order.
     :param song_end: Last song second, as look_song's chapters give it.
@@ -317,9 +326,6 @@ def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: st
         if footage < ch["duration"]:
             problems.append(f"chapter {k}: source {a:.0f}-{b:.0f} holds {footage:.1f} s of footage for "
                             f"{ch['duration']:.1f} s of music; widen it")
-        if k and a < chapters[k - 1]["source"][0] and not ch.get("flashback"):
-            problems.append(f"chapter {k} starts before chapter {k - 1} in the source, undoing what the viewer "
-                            "already saw; move it later or mark flashback: true if the brief wants one")
         if not ch.get("story"):
             problems.append(f"chapter {k}: write its story: what this part of the edit is about")
         needs = ch.get("needs", [])
@@ -332,6 +338,14 @@ def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: st
         problems.append(f"the plan covers {start:.2f}-{edge:.2f} s of the {song_end:.2f} s song; "
                         "say in why why this window, or plan the whole song")
     return problems
+
+
+def plan_notes(chapters: List[dict]) -> List[str]:
+    """Name chapters that start before the previous one in the source and are not marked flashback."""
+    return [f"chapter {k} starts before chapter {k - 1} in the source; make sure it does not undo what the viewer "
+            "already saw, or mark flashback: true if the brief wants one"
+            for k, ch in enumerate(chapters)
+            if k and ch["source"][0] < chapters[k - 1]["source"][0] and not ch.get("flashback")]
 
 
 def off_plan(clips: List[dict], source: Sequence[float]) -> List[str]:
@@ -349,8 +363,8 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     :param song: look_song's result for the song.
     :param brief: What the whole edit is about.
     :param why: Why the plan covers only part of the song.
-    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why`` and the normalized ``chapters``;
-        the last one has ``final`` true.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``notes`` (source order jumps; they do not block),
+        ``brief``, ``why`` and the normalized ``chapters``; the last one has ``final`` true.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -367,12 +381,12 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
         planned[-1]["final"] = True  # its last need is how the edit ends
     last = song["chapters"][-1]
     problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
-    return dict(status="problems" if problems else "ok", problems=problems, brief=brief.strip(), why=why.strip(),
-                chapters=planned)
+    return dict(status="problems" if problems else "ok", problems=problems, notes=plan_notes(planned),
+                brief=brief.strip(), why=why.strip(), chapters=planned)
 
 
 def seam_problems(clips: List[dict], previous: List[List[dict]]) -> List[str]:
-    """Name clips that reuse footage of an earlier chapter and a back jump across the join.
+    """Name clips that reuse footage of an earlier chapter.
 
     :param previous: Clips of each earlier chapter, in chapter order.
     """
@@ -384,12 +398,16 @@ def seam_problems(clips: List[dict], previous: List[List[dict]]) -> List[str]:
                 problems.append(f"clip {i} repeats footage of chapter {k} (source {clip['source_start']:.1f}-"
                                 f"{clip['source_end']:.1f}); pick another shot")
                 break
-    if clips and previous and previous[-1]:
-        jump = previous[-1][-1]["source_start"] - clips[0]["source_start"]
-        if jump > 0:
-            problems.append(f"clip 0 goes back {jump:.1f} s from the end of the previous chapter; "
-                            "fine for a flashback, otherwise reorder")
     return problems
+
+
+def seam_notes(clips: List[dict], previous: List[List[dict]]) -> List[str]:
+    """Name a back jump in the source across the join with the previous chapter."""
+    if not (clips and previous and previous[-1]):
+        return []
+    jump = previous[-1][-1]["source_start"] - clips[0]["source_start"]
+    return [f"clip 0 goes back {jump:.1f} s from the end of the previous chapter; make sure it does not "
+            "contradict what the viewer already saw"] if jump > 0 else []
 
 
 def source_used(clips: List[dict], previous: List[List[dict]], source_end: float) -> Dict[str, Any]:
@@ -490,6 +508,7 @@ def try_cut(
     previous: Optional[List[PathLike]] = None,
     chapter: Optional[dict],
     needs: List[int],
+    trims: Optional[List[Optional[List[float]]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -502,8 +521,11 @@ def try_cut(
         plan with problems refuses the cut. A ``final`` chapter's last shot holds at least
         ``FINAL_HOLD_SECONDS`` and must show its last need.
     :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
-    :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``plan``, ``clips`` (each
-        with its ``need``), ``voices``, ``source_used`` and ``sheets``.
+    :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep; clips, and their later moves to a
+        quiet piece or a line's mouth, stay inside it.
+    :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
+        jumps; they do not block apply_cut), ``plan``, ``clips`` (each with its ``need``), ``voices``,
+        ``source_used`` and ``sheets``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.steps import free_edit
@@ -512,8 +534,8 @@ def try_cut(
     brief, story = (chapter or {}).get("brief"), (chapter or {}).get("story")
 
     def failed(problem, sheets=()):
-        return dict(status="problems", brief=brief, story=story, problems=[problem], plan=None, clips=[], voices=[],
-                    sheets=list(sheets))
+        return dict(status="problems", brief=brief, story=story, problems=[problem], notes=[], plan=None, clips=[],
+                    voices=[], sheets=list(sheets))
 
     if chapter is None:
         return failed(f"no plan_song chapter covers {music_start:.2f} s for {duration:.2f} s; "
@@ -528,7 +550,7 @@ def try_cut(
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
                            purposes=[planned_needs[n] for n in needs],
-                           final_hold=FINAL_HOLD_SECONDS if final else None)
+                           final_hold=FINAL_HOLD_SECONDS if final else None, trims=trims)
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -545,13 +567,18 @@ def try_cut(
         return failed(str(error))
     plan_path = Path(result["plan"])
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    from clipflow.application.steps import resolve_shot_ids, trim_range
+
+    picked = resolve_shot_ids(snapshot, shots) if snapshot else []
+    # A trimmed shot's dirty edges stay out: syncing and quiet moves work inside the part the agent kept.
+    kept = {s["shot_id"]: trim_range(s, trims[i] if trims else None) for i, s in enumerate(picked)}
     shots_by_range = [(s["candidate"]["source_start"], s["candidate"]["source_end"], s["shot_id"])
                       for s in (snapshot or {}).get("shots", [])]
 
     def owner(clip):
         for a, b, sid in shots_by_range:
             if a - 0.05 <= clip["source_start"] and clip["source_end"] <= b + 0.05:
-                return a, b, sid
+                return (*kept.get(sid, (a, b)), sid)
         return None
 
     owners = [owner(c) for c in plan["clips"]]
@@ -576,17 +603,17 @@ def try_cut(
         energy = json.loads(song.read_text(encoding="utf-8")).get("energy", [])
         problems += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
+    notes = order_notes(clips)
     if earlier:
         problems += seam_problems(clips, earlier)
+        notes = seam_notes(clips, earlier) + notes
     problems += off_plan(clips, chapter["source"])
     # The agent's own plan is what the cut is checked against: an idea left without a shot is named.
     problems += [f'need {k} ("{text}") has no shot; add one or change the plan with plan_song'
                  for k, text in enumerate(planned_needs) if k not in needs]
     if final:
         problems += ending_problems(clips, needs, planned_needs)
-    from clipflow.application.steps import resolve_shot_ids
-
-    need_by_shot = {s["shot_id"]: n for s, n in zip(resolve_shot_ids(snapshot, shots), needs)} if snapshot else {}
+    need_by_shot = {s["shot_id"]: n for s, n in zip(picked, needs)}
     clip_needs = [need_by_shot.get(o[2]) if o else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
@@ -610,8 +637,8 @@ def try_cut(
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
-    return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, fixed=fixed,
-                plan=str(plan_path),
+    return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, notes=notes,
+                fixed=fixed, plan=str(plan_path),
                 clips=listed,
                 voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2))
                         for v in voices],
