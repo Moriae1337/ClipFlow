@@ -45,8 +45,8 @@ def test_try_cut_reports_an_untimable_cut_instead_of_raising(monkeypatch, tmp_pa
 
     monkeypatch.setattr("clipflow.application.steps.free_edit", short)
     result = agent_cut.try_cut("v.mp4", ["abcdefgh"], "a.mp3", tmp_path / "cut.mp4",
-                               music_start=0, duration=20, catalog=tmp_path / "c.sqlite3")
-    assert result == dict(status="problems", problems=["Shots cover 4.0 of 20 s; add shots or shorten"],
+                               music_start=0, duration=20, catalog=tmp_path / "c.sqlite3", brief=" Rival ")
+    assert result == dict(status="problems", brief="Rival", problems=["Shots cover 4.0 of 20 s; add shots or shorten"],
                           plan=None, clips=[], voices=[], sheets=[])
 
 
@@ -65,20 +65,20 @@ def test_mcp_tools_return_json_and_sheets():
             calls.append(("look_source", args))
             return dict(shots=[dict(scene=0)], sheets=[b"\xff\xd8look"])
 
-        def try_cut(self, *args):
-            calls.append(("try_cut", args))
+        def try_cut(self, *args, **kwargs):
+            calls.append(("try_cut", args, kwargs))
             return dict(status="ok", problems=[], sheets=[b"\xff\xd8cut", b"\xff\xd8two"])
 
     async def check():
         server = create_server(Jobs())
         look = await server.call_tool("look_source", {"video": "v.mp4", "start": 5, "end": 9})
         cut = await server.call_tool("try_cut", {"video": "v.mp4", "shots": ["abcdefgh"], "audio": "a.mp3",
-                                                 "music_start": 3, "duration": 20})
+                                                 "music_start": 3, "duration": 20, "brief": "Rival"})
         return list(look[0] if isinstance(look, tuple) else look), list(cut[0] if isinstance(cut, tuple) else cut)
 
     look, cut = anyio.run(check)
     assert calls == [("look_source", ("v.mp4", 5, 9, None)),
-                     ("try_cut", ("v.mp4", ["abcdefgh"], "a.mp3", 3, 20, None, None, None))]
+                     ("try_cut", ("v.mp4", ["abcdefgh"], "a.mp3", 3, 20, None, None, None), {"brief": "Rival"})]
     assert [p.type for p in look] == ["text", "text", "image"]
     assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
     assert [p.type for p in cut] == ["text", "text", "image", "text", "image"]
@@ -465,9 +465,9 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_cut, "try_cut", lambda *a, **k: seen.update(k) or dict(status="ok", problems=[]))
     jobs = EditJobs(Workspace(tmp_path), operations=object())
     assert jobs.plan_song("v.mp4", "s.mp3", [dict(music_start=0, duration=20, source=[30, 60])])["status"] == "ok"
-    jobs.try_cut("v.mp4", ["a"], "s.mp3", 0.0, 20.0)
-    assert seen["planned"] == (30.0, 60.0)
-    jobs.try_cut("v.mp4", ["a"], "s.mp3", 20.0, 20.0)
+    jobs.try_cut("v.mp4", ["a"], "s.mp3", 0.0, 20.0, brief="Rival")
+    assert seen["planned"] == (30.0, 60.0) and seen["brief"] == "Rival"
+    jobs.try_cut("v.mp4", ["a"], "s.mp3", 20.0, 20.0, brief="Rival")
     assert seen["planned"] is None
 
 
@@ -487,11 +487,40 @@ def test_check_cut_turns_partial_and_unseen_clips_into_problems(tmp_path):
     saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
     assert [s["subject"] for s in saved["seen"]] == ["clear", "partial"]
     ok = agent_cut.check_cut(plan, [dict(clip=k, what="Mentor", subject="clear") for k in range(3)])
-    assert ok == dict(status="ok", problems=[])
+    assert ok == dict(status="ok", problems=[], brief=None)
     vague = agent_cut.check_cut(plan, [dict(clip=0, what="", subject="clear"), dict(clip=1, what="x", subject="none"),
                                        dict(clip=2, what="y", subject="maybe")])
     assert vague["problems"][0] == "clip 0: write what is in frame, then subject clear, partial or none"
     assert "clip 1: the brief's subject is not in frame (x); pick a shot that shows it" in vague["problems"]
+
+
+def test_check_cut_returns_the_brief_the_cut_was_made_for(tmp_path):
+    from clipflow.application.steps import FREE_EDIT_SUMMARY
+
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text(json.dumps(dict(clips=[{}])))
+    seen = [dict(clip=0, what="Hero's face", subject="clear")]
+    assembly = tmp_path / "cut.assembly.json"
+    assembly.write_text(json.dumps(dict(theme=FREE_EDIT_SUMMARY)))
+    assert agent_cut.check_cut(plan, seen)["brief"] is None
+    assembly.write_text(json.dumps(dict(theme="Hero, dark and slow")))
+    assert agent_cut.check_cut(plan, seen) == dict(status="ok", problems=[], brief="Hero, dark and slow")
+    saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
+    assert saved["brief"] == "Hero, dark and slow"
+
+
+def test_jobs_try_cut_refuses_a_missing_or_empty_brief(tmp_path):
+    import pytest
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    with pytest.raises(TypeError):
+        jobs.try_cut("v.mp4", ["a"], "s.mp3", 0.0, 20.0)
+    for brief in ("", "   ", "x" * 2001):
+        with pytest.raises(ValueError, match="Brief must contain 1-2000 characters"):
+            jobs.try_cut("v.mp4", ["a"], "s.mp3", 0.0, 20.0, brief=brief)
 
 
 def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):

@@ -272,7 +272,7 @@ def create_server(jobs):
 
     @server.tool(annotations=write, structured_output=False)
     async def try_cut(
-        video: str, shots: list[str], audio: str, music_start: float, duration: float,
+        video: str, shots: list[str], audio: str, music_start: float, duration: float, brief: str,
         catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None,
     ):
@@ -283,9 +283,11 @@ def create_server(jobs):
         is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
+        brief: what this edit is about, e.g. "Hero, dark and slow, his face"; check_cut's subject is its subject.
         """
         result = await anyio.to_thread.run_sync(
-            lambda: jobs.try_cut(video, shots, audio, music_start, duration, catalog_path, lines, previous))
+            lambda: jobs.try_cut(video, shots, audio, music_start, duration, catalog_path, lines, previous,
+                                 brief=brief))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
@@ -296,6 +298,7 @@ def create_server(jobs):
         "subject": "partial"}. Write what is in frame first, then subject: clear (the brief's subject is
         well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none.
         partial and none become problems: change those clips with try_cut and check again.
+        The result's brief names that subject.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
 

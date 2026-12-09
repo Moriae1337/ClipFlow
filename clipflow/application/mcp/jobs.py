@@ -722,10 +722,17 @@ class EditJobs:
     def try_cut(
         self, video: str, shots: list, audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
+        *, brief: str,
     ) -> dict:
-        """Time the agent's shots and lines in a new run folder; see ``agent_cut.try_cut``."""
-        from clipflow.application.editing.agent_cut import try_cut
+        """Time the agent's shots and lines in a new run folder; see ``agent_cut.try_cut``.
 
+        :raises ValueError: The brief is empty or longer than ``MAX_BRIEF_CHARS``.
+        """
+        from clipflow.application.editing.agent_cut import try_cut
+        from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
+
+        if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
+            raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         song = self.workspace.audio(audio)
         earlier = [self._cut_file("previous", p) for p in previous or []]
@@ -735,8 +742,10 @@ class EditJobs:
         result = try_cut(source, list(shots), song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
                          music=music if music.is_file() else None, lines=list(lines) if lines else None,
-                         previous=earlier or None, planned=self._planned_range(song, source, float(music_start)))
-        self._journal("try_cut", run=directory.name, music_start=music_start, duration=duration, shots=len(shots),
+                         previous=earlier or None, planned=self._planned_range(song, source, float(music_start)),
+                         brief=brief)
+        self._journal("try_cut", run=directory.name, brief=bool(brief), music_start=music_start, duration=duration,
+                      shots=len(shots),
                       lines=len(lines or []), status=result["status"], problems=result["problems"],
                       fixed=result.get("fixed", []))
         return result

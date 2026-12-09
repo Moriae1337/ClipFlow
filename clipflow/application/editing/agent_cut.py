@@ -448,6 +448,7 @@ def try_cut(
     lines: Optional[List[dict]] = None,
     previous: Optional[List[PathLike]] = None,
     planned: Optional[Tuple[float, float]] = None,
+    brief: str,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -457,19 +458,22 @@ def try_cut(
     :param lines: ``{segments: [first, last], at_clip}`` per line; segments index ``find_lines``.
     :param previous: Plans of the song's earlier chapters, in order; repeats and the join are checked.
     :param planned: This chapter's source range from plan_song; clips outside it are named.
-    :returns: ``status`` ("ok" or "problems"), ``problems``, ``plan``, ``clips``, ``voices``, ``source_used``
-        and ``sheets``.
+    :param brief: What the edit is about; kept in the assembly so check_cut judges its subject.
+    :returns: ``status`` ("ok" or "problems"), ``brief``, ``problems``, ``plan``, ``clips``, ``voices``,
+        ``source_used`` and ``sheets``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.steps import free_edit
     from clipflow.catalog import SourceCatalog, fingerprint_source
 
     def failed(problem, sheets=()):
-        return dict(status="problems", problems=[problem], plan=None, clips=[], voices=[], sheets=list(sheets))
+        return dict(status="problems", brief=brief, problems=[problem], plan=None, clips=[], voices=[],
+                    sheets=list(sheets))
 
+    brief = brief.strip()
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
-                           catalog=catalog, music=music)
+                           catalog=catalog, music=music, brief=brief)
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -539,11 +543,21 @@ def try_cut(
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o) in enumerate(zip(clips, owners))]
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
-    return dict(status="problems" if problems else "ok", problems=problems, fixed=fixed, plan=str(plan_path),
+    return dict(status="problems" if problems else "ok", brief=brief, problems=problems, fixed=fixed,
+                plan=str(plan_path),
                 clips=listed,
                 voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2))
                         for v in voices],
                 source_used=source_used(clips, earlier, end), sheets=sheets)
+
+
+def cut_brief(plan: Path) -> Optional[str]:
+    """Return the brief a try_cut plan was made for, or ``None`` for a cut made without one."""
+    from clipflow.application.steps import FREE_EDIT_SUMMARY
+
+    assembly = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".assembly.json")
+    theme = json.loads(assembly.read_text(encoding="utf-8")).get("theme") if assembly.is_file() else None
+    return None if theme in (None, "", FREE_EDIT_SUMMARY) else theme
 
 
 def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
@@ -551,7 +565,7 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.seen.json`` is written next to it.
     :param seen: ``{clip, what, subject}`` per clip; ``subject`` is "clear", "partial" or "none".
-    :returns: ``status`` ("ok" or "problems") and ``problems``.
+    :returns: ``status`` ("ok" or "problems"), ``problems`` and the cut's ``brief`` (``None`` for older cuts).
     """
     plan = Path(plan)
     count = len(json.loads(plan.read_text(encoding="utf-8"))["clips"])
@@ -573,7 +587,7 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
                             "where it is clearly in frame")
         elif item["subject"] == "none":
             problems.append(f"clip {k}: the brief's subject is not in frame ({item['what']}); pick a shot that shows it")
-    result = dict(status="problems" if problems else "ok", problems=problems)
+    result = dict(status="problems" if problems else "ok", problems=problems, brief=cut_brief(plan))
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
                       dict(result, seen=[found[k] for k in sorted(found)]), ensure_ascii=False)
     return result

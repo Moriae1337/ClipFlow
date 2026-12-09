@@ -99,10 +99,15 @@ def resolve_shot_ids(snapshot: dict, shots: List[str]) -> List[dict]:
     return picked
 
 
-def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duration: float, min_hold: float) -> dict:
+FREE_EDIT_SUMMARY = "Free edit: shots in the order the agent chose."
+
+
+def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duration: float, min_hold: float,
+                  brief: str = "") -> dict:
     """Build a timing-ready assembly that keeps the given shots in order, one need per shot.
 
     :param queries: One searchable text per shot, e.g. its description.
+    :param brief: What the edit is about; kept as the assembly's ``theme`` (the free-edit summary when empty).
     :raises ValueError: The shots are too short for ``min_hold`` or cannot fill ``duration`` seconds.
     """
     from clipflow.application.editing.validation import validate_sequence_outline
@@ -127,14 +132,14 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
                       supporting_shot_ids=[shots[j]["shot_id"]]) for j in range(start, start + size)]
         chapters.append(dict(purpose=f"Part {i + 1} of a free edit", duration_budget_seconds=budgets[i], needs=needs))
         start += size
-    summary = "Free edit: shots in the order the agent chose."
+    summary = FREE_EDIT_SUMMARY
     _, parts = validate_sequence_outline(json.dumps(dict(status="ready", summary=summary, chapters=chapters)),
                                          {s["shot_id"] for s in shots}, duration, len(chapters))
     for part, shot in zip(parts, shots):
         part["allowed_shot_ids"] = [shot["shot_id"]]
     return dict(
         status="assembled_untimed", source_id=snapshot["source_id"], analysis_id=snapshot["analysis_id"],
-        theme=summary, summary=summary, target_duration=duration, chapter_durations=budgets, min_hold=min_hold,
+        theme=brief.strip() or summary, summary=summary, target_duration=duration, chapter_durations=budgets, min_hold=min_hold,
         chapters=chapters, parts=parts,
         shots=[dict(shot_id=s["shot_id"], part_index=i, chapter_index=p["chapter_index"],
                     source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"])
@@ -152,10 +157,12 @@ def free_edit(
     duration: float,
     catalog: PathLike = DEFAULT_CATALOG,
     music: Optional[PathLike] = None,
+    brief: str = "",
 ) -> Dict[str, Any]:
     """Lay the agent's own ordered shots on a song window, without a model.
 
     :param shots: Shot ids from ``search``, in edit order; unique 8+ character prefixes are enough.
+    :param brief: What the edit is about; stored as the assembly's theme.
     :param output: New ``.mp4`` path; ``.assembly.json``, the plan and timing are written next to it.
     :raises ValueError: The video is not indexed, a shot is unknown or repeated, or the shots cannot
         fill the window.
@@ -177,7 +184,7 @@ def free_edit(
             words = list(dict.fromkeys(w for w in re.findall(r"[^\W_]+", text) if len(w) <= 64))[:16]
             queries.append(" ".join(words) or f"shot at {shot['candidate']['source_start']:g} s")
     assembly = Path(output).with_suffix(".assembly.json")
-    write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS),
+    write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS, brief),
                       ensure_ascii=False, overwrite=False)
     result = time_to_music(assembly, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music)

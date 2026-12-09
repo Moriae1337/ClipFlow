@@ -304,6 +304,13 @@ def test_free_assembly_keeps_order_and_passes_the_timing_check():
     assert options["chapter_durations"] == [4.0, 4.0]
 
 
+def test_free_assembly_keeps_the_brief_as_its_theme():
+    snapshot = free_snapshot([1.5] * 4)
+    briefed = steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5, brief=" Hero, dark ")
+    assert briefed["theme"] == "Hero, dark" and briefed["summary"] == steps.FREE_EDIT_SUMMARY
+    assert steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5)["theme"] == steps.FREE_EDIT_SUMMARY
+
+
 @pytest.mark.parametrize("lengths, duration, message", [
     ([0.4, 2], 2, "shorter than 0.5"),
     ([1, 1], 5, "cover 1.9 of 5 s"),
