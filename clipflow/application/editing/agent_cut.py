@@ -466,8 +466,8 @@ def try_cut(
     music: Optional[PathLike] = None,
     lines: Optional[List[dict]] = None,
     previous: Optional[List[PathLike]] = None,
-    planned: Optional[Tuple[float, float]] = None,
-    brief: str,
+    chapter: Optional[dict],
+    needs: List[int],
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -476,23 +476,32 @@ def try_cut(
     :param output: New ``.mp4`` path; the assembly, plan, timing and ``.voices.json`` are written next to it.
     :param lines: ``{segments: [first, last], at_clip}`` per line; segments index ``find_lines``.
     :param previous: Plans of the song's earlier chapters, in order; repeats and the join are checked.
-    :param planned: This chapter's source range from plan_song; clips outside it are named.
-    :param brief: What the edit is about; kept in the assembly so check_cut judges its subject.
-    :returns: ``status`` ("ok" or "problems"), ``brief``, ``problems``, ``plan``, ``clips``, ``voices``,
-        ``source_used`` and ``sheets``.
+    :param chapter: This cut's plan_song chapter with the plan's ``brief``; ``None`` refuses the cut.
+    :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
+    :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``plan``, ``clips`` (each
+        with its ``need``), ``voices``, ``source_used`` and ``sheets``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.steps import free_edit
     from clipflow.catalog import SourceCatalog, fingerprint_source
 
+    brief, story = (chapter or {}).get("brief"), (chapter or {}).get("story")
+
     def failed(problem, sheets=()):
-        return dict(status="problems", brief=brief, problems=[problem], plan=None, clips=[], voices=[],
+        return dict(status="problems", brief=brief, story=story, problems=[problem], plan=None, clips=[], voices=[],
                     sheets=list(sheets))
 
-    brief = brief.strip()
+    if chapter is None:
+        return failed(f"no plan_song chapter covers {music_start:.2f} s for {duration:.2f} s; "
+                      "call look_song, then plan_song (one chapter is enough for a short edit)")
+    planned_needs = chapter["needs"]
+    if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
+        return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
+                      f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
-                           catalog=catalog, music=music, brief=brief)
+                           catalog=catalog, music=music, brief=brief or "",
+                           purposes=[planned_needs[n] for n in needs])
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -542,8 +551,14 @@ def try_cut(
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
     if earlier:
         problems += seam_problems(clips, earlier)
-    if planned:
-        problems += off_plan(clips, planned)
+    problems += off_plan(clips, chapter["source"])
+    # The agent's own plan is what the cut is checked against: an idea left without a shot is named.
+    problems += [f'need {k} ("{text}") has no shot; add one or change the plan with plan_song'
+                 for k, text in enumerate(planned_needs) if k not in needs]
+    from clipflow.application.steps import resolve_shot_ids
+
+    need_by_shot = {s["shot_id"]: n for s, n in zip(resolve_shot_ids(snapshot, shots), needs)} if snapshot else {}
+    clip_needs = [need_by_shot.get(o[2]) if o else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
     if voices or fixed:
@@ -554,15 +569,19 @@ def try_cut(
                           overwrite=False)
     write_json_atomic(Path(output).with_suffix(".check.json"),
                       dict(status="problems" if problems else "ok", problems=problems), overwrite=False)
+    write_json_atomic(Path(output).with_suffix(".chapter.json"),
+                      dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs),
+                      ensure_ascii=False, overwrite=False)
     starts = {v["at_clip"]: v["line"] for v in voices}
     listed = [dict(scene=i, shot=o[2][:SHOT_ID_CHARS] if o else None,
                    at=[round(c["timeline_start"], 2), round(c["timeline_end"], 2)],
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
+                   need=planned_needs[n] if n is not None else None,
                    **({"line_starts": starts[i]} if i in starts else {}))
-              for i, (c, o) in enumerate(zip(clips, owners))]
+              for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
-    return dict(status="problems" if problems else "ok", brief=brief, problems=problems, fixed=fixed,
+    return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, fixed=fixed,
                 plan=str(plan_path),
                 clips=listed,
                 voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2))
@@ -570,33 +589,44 @@ def try_cut(
                 source_used=source_used(clips, earlier, end), sheets=sheets)
 
 
-def cut_brief(plan: Path) -> Optional[str]:
-    """Return the brief a try_cut plan was made for, or ``None`` for a cut made without one."""
-    from clipflow.application.steps import FREE_EDIT_SUMMARY
+FITS_NEED = ("yes", "partly", "no")
 
-    assembly = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".assembly.json")
-    theme = json.loads(assembly.read_text(encoding="utf-8")).get("theme") if assembly.is_file() else None
-    return None if theme in (None, "", FREE_EDIT_SUMMARY) else theme
+
+def cut_chapter(plan: Path) -> Optional[dict]:
+    """Return the plan chapter a try_cut plan was cut for (``brief``, ``story``, ``needs``, ``clip_needs``).
+
+    ``None`` for a cut made before plans were required.
+    """
+    path = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".chapter.json")
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
     """Record what the agent saw in every clip of a tried cut and name clips whose subject is not clearly seen.
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.seen.json`` is written next to it.
-    :param seen: ``{clip, what, subject}`` per clip; ``subject`` is "clear", "partial" or "none".
-    :returns: ``status`` ("ok" or "problems"), ``problems`` and the cut's ``brief`` (``None`` for older cuts).
+    :param seen: ``{clip, what, subject, fits}`` per clip; ``subject`` is "clear", "partial" or "none" and
+        ``fits`` ("yes", "partly" or "no") says whether the clip shows its planned need; older cuts have no needs.
+    :returns: ``status`` ("ok" or "problems"), ``problems`` and the cut's ``brief`` and ``story``
+        (``None`` for older cuts).
     """
     plan = Path(plan)
     count = len(json.loads(plan.read_text(encoding="utf-8"))["clips"])
+    chapter = cut_chapter(plan)
+    clip_needs = (chapter or {}).get("clip_needs") or [None] * count
     found, problems = {}, []
     for item in seen:
         k, what, subject = int(item.get("clip", -1)), str(item.get("what", "")).strip(), str(item.get("subject", ""))
+        fits = str(item.get("fits", ""))
+        need = clip_needs[k] if 0 <= k < len(clip_needs) else None
         if not 0 <= k < count:
             problems.append(f"clip {k} is not in this cut of {count} clips")
         elif not what or subject not in SUBJECT_SEEN:
             problems.append(f"clip {k}: write what is in frame, then subject clear, partial or none")
+        elif need is not None and fits not in FITS_NEED:
+            problems.append(f'clip {k}: say whether it shows its need "{chapter["needs"][need]}": fits yes, partly or no')
         else:
-            found[k] = dict(clip=k, what=what, subject=subject)
+            found[k] = dict(clip=k, what=what, subject=subject, **({"fits": fits} if need is not None else {}))
     missing = [str(k) for k in range(count) if k not in found]
     if missing:
         problems.append("look at every clip on the sheet; not described: " + ", ".join(missing))
@@ -606,7 +636,11 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
                             "where it is clearly in frame")
         elif item["subject"] == "none":
             problems.append(f"clip {k}: the brief's subject is not in frame ({item['what']}); pick a shot that shows it")
-    result = dict(status="problems" if problems else "ok", problems=problems, brief=cut_brief(plan))
+        if item.get("fits") in ("partly", "no"):
+            problems.append(f'clip {k} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
+                            "pick a shot that does, or change the plan with plan_song")
+    result = dict(status="problems" if problems else "ok", problems=problems, brief=(chapter or {}).get("brief"),
+                  story=(chapter or {}).get("story"))
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
                       dict(result, seen=[found[k] for k in sorted(found)]), ensure_ascii=False)
     return result

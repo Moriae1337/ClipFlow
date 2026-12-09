@@ -309,6 +309,8 @@ def test_free_assembly_keeps_the_brief_as_its_theme():
     briefed = steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5, brief=" Hero, dark ")
     assert briefed["theme"] == "Hero, dark" and briefed["summary"] == steps.FREE_EDIT_SUMMARY
     assert steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5)["theme"] == steps.FREE_EDIT_SUMMARY
+    planned = steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5, purposes=["a", "b", "c", "d"])
+    assert [n["purpose"] for c in planned["chapters"] for n in c["needs"]] == ["a", "b", "c", "d"]
 
 
 @pytest.mark.parametrize("lengths, duration, message", [

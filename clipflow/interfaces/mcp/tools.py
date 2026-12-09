@@ -279,22 +279,23 @@ def create_server(jobs):
 
     @server.tool(annotations=write, structured_output=False)
     async def try_cut(
-        video: str, shots: list[str], audio: str, music_start: float, duration: float, brief: str,
+        video: str, shots: list[str], needs: list[int], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None,
     ):
-        """Lay your shots, in your order, on the beats of a song window, without a model.
+        """Lay your shots, in your order, on the beats of one planned chapter, without a model.
 
-        shots are ids from look_source in edit order. lines are the source's own voice lines, e.g.
+        music_start and duration are a plan_song chapter's. shots are ids from look_source in edit order;
+        needs gives, for each shot, the index of the chapter need it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
+        for six shots; every need gets at least one shot. lines are the source's own voice lines, e.g.
         [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
         is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
-        brief: what this edit is about, e.g. "Hero, dark and slow, his face"; check_cut's subject is its subject.
+        The result gives the plan's brief, the chapter's story and each clip's need.
         """
         result = await anyio.to_thread.run_sync(
-            lambda: jobs.try_cut(video, shots, audio, music_start, duration, catalog_path, lines, previous,
-                                 brief=brief))
+            lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
@@ -302,10 +303,11 @@ def create_server(jobs):
         """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
 
         seen: one item per clip, e.g. {"clip": 4, "what": "only Rival's hand with a knife at the edge",
-        "subject": "partial"}. Write what is in frame first, then subject: clear (the brief's subject is
-        well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none.
-        partial and none become problems: change those clips with try_cut and check again.
-        The result's brief names that subject.
+        "subject": "partial", "fits": "no"}. Write what is in frame first, then subject: clear (the brief's
+        subject is well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none;
+        then fits: does the clip show its need from try_cut, yes, partly or no.
+        partial, none, partly and no become problems: change those clips with try_cut, or the plan with
+        plan_song, and check again. The result gives the brief and the chapter's story.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
 

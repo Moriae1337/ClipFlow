@@ -716,8 +716,8 @@ class EditJobs:
                       problems=result["problems"])
         return result
 
-    def _planned_range(self, song: Path, video: Path, music_start: float) -> Optional[tuple]:
-        """Return the source range plan_song gave the chapter starting at ``music_start``, if any."""
+    def _planned_chapter(self, song: Path, video: Path, music_start: float, duration: float) -> Optional[dict]:
+        """Return the plan_song chapter for this song window, with the plan's brief, or ``None``."""
         path = self._song_dir(song) / "plan.json"
         if not path.is_file():
             return None
@@ -725,24 +725,17 @@ class EditJobs:
         if plan.get("video") != str(video):
             return None
         for chapter in plan["chapters"]:
-            if abs(chapter["music_start"] - music_start) <= 0.05:
-                return tuple(chapter["source"])
+            if abs(chapter["music_start"] - music_start) <= 0.05 and abs(chapter["duration"] - duration) <= 0.05:
+                return dict(chapter, brief=plan.get("brief"))
         return None
 
     def try_cut(
-        self, video: str, shots: list, audio: str, music_start: float, duration: float,
+        self, video: str, shots: list, needs: list, audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
-        *, brief: str,
     ) -> dict:
-        """Time the agent's shots and lines in a new run folder; see ``agent_cut.try_cut``.
-
-        :raises ValueError: The brief is empty or longer than ``MAX_BRIEF_CHARS``.
-        """
+        """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
-        from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
 
-        if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
-            raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         song = self.workspace.audio(audio)
         earlier = [self._cut_file("previous", p) for p in previous or []]
@@ -752,10 +745,10 @@ class EditJobs:
         result = try_cut(source, list(shots), song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
                          music=music if music.is_file() else None, lines=list(lines) if lines else None,
-                         previous=earlier or None, planned=self._planned_range(song, source, float(music_start)),
-                         brief=brief)
-        self._journal("try_cut", run=directory.name, brief=bool(brief), music_start=music_start, duration=duration,
-                      shots=len(shots),
+                         previous=earlier or None, needs=list(needs),
+                         chapter=self._planned_chapter(song, source, float(music_start), float(duration)))
+        self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
+                      duration=duration, shots=len(shots), needs=list(needs),
                       lines=len(lines or []), status=result["status"], problems=result["problems"],
                       fixed=result.get("fixed", []))
         return result
@@ -768,7 +761,8 @@ class EditJobs:
         result = check_cut(found, list(seen))
         self._journal("check_cut", run=found.parent.name, clips=len(seen), status=result["status"],
                       problems=result["problems"],
-                      subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")})
+                      subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")},
+                      fits={f: sum(1 for item in seen if item.get("fits") == f) for f in ("yes", "partly", "no")})
         return result
 
     def apply_cut(
