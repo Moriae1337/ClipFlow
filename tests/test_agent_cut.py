@@ -44,10 +44,28 @@ def test_try_cut_reports_an_untimable_cut_instead_of_raising(monkeypatch, tmp_pa
         raise ValueError("Shots cover 4.0 of 20 s; add shots or shorten")
 
     monkeypatch.setattr("clipflow.application.steps.free_edit", short)
-    result = agent_cut.try_cut("v.mp4", ["abcdefgh"], "a.mp3", tmp_path / "cut.mp4",
-                               music_start=0, duration=20, catalog=tmp_path / "c.sqlite3")
-    assert result == dict(status="problems", problems=["Shots cover 4.0 of 20 s; add shots or shorten"],
+    chapter = dict(brief="Rival", story="the ambush", needs=["a", "b", "c"], source=[0, 60])
+    result = agent_cut.try_cut("v.mp4", ["abcdefgh"], "a.mp3", tmp_path / "cut.mp4", music_start=0, duration=20,
+                               catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0])
+    assert result == dict(status="problems", brief="Rival", story="the ambush",
+                          problems=["Shots cover 4.0 of 20 s; add shots or shorten"],
                           plan=None, clips=[], voices=[], sheets=[])
+
+
+def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
+    def cut(chapter, needs):
+        return agent_cut.try_cut("v.mp4", ["abcdefgh", "ijklmnop"], "a.mp3", tmp_path / "cut.mp4", music_start=42.1,
+                                 duration=20, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=needs)
+
+    assert cut(None, [0, 1])["problems"] == [
+        "no plan_song chapter covers 42.10 s for 20.00 s; call look_song, then plan_song "
+        "(one chapter is enough for a short edit)"]
+    chapter = dict(brief="Rival", story="the ambush", needs=["a", "b", "c"], source=[0, 60])
+    message = "give needs: one index of this chapter's 3 needs per shot (0-2), e.g. needs=[0, 0, 1, 2] for four shots"
+    for needs in ([0], [0, 3], [0, -1], [0, "1"]):
+        assert cut(chapter, needs)["problems"] == [message]
+    assert cut(dict(chapter, plan_status="problems"), [0, 1])["problems"] == [
+        "the plan still has problems; fix them with plan_song until its status is ok, then cut"]
 
 
 def test_mcp_tools_return_json_and_sheets():
@@ -73,12 +91,13 @@ def test_mcp_tools_return_json_and_sheets():
         server = create_server(Jobs())
         look = await server.call_tool("look_source", {"video": "v.mp4", "start": 5, "end": 9})
         cut = await server.call_tool("try_cut", {"video": "v.mp4", "shots": ["abcdefgh"], "audio": "a.mp3",
-                                                 "music_start": 3, "duration": 20})
+                                                 "needs": [0], "music_start": 3,
+                                                 "duration": 20})
         return list(look[0] if isinstance(look, tuple) else look), list(cut[0] if isinstance(cut, tuple) else cut)
 
     look, cut = anyio.run(check)
     assert calls == [("look_source", ("v.mp4", 5, 9, None)),
-                     ("try_cut", ("v.mp4", ["abcdefgh"], "a.mp3", 3, 20, None, None, None))]
+                     ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None))]
     assert [p.type for p in look] == ["text", "text", "image"]
     assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
     assert [p.type for p in cut] == ["text", "text", "image", "text", "image"]
@@ -433,8 +452,9 @@ def _snapshot(*ranges):
 
 def test_plan_problems_check_edges_footage_and_order():
     snap = _snapshot((0.0, 30.0), (30.0, 60.0), (60.0, 70.0))
-    good = [dict(music_start=0.0, duration=20.0, source=[0.0, 30.0]),
-            dict(music_start=20.0, duration=20.0, source=[30.0, 60.0])]
+    told = dict(story="the ambush", needs=["Rival close-up", "the knife", "the fall"])
+    good = [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0]),
+            dict(told, music_start=20.0, duration=20.0, source=[30.0, 60.0])]
     assert agent_cut.plan_problems(good, 40.0, snap) == []
     gap = [good[0], dict(good[1], music_start=21.0)]
     assert agent_cut.plan_problems(gap, 41.0, snap) == ["chapter 1 starts at 21.00 s; the previous one ends at 20.00 s"]
@@ -443,7 +463,21 @@ def test_plan_problems_check_edges_footage_and_order():
     back = [dict(good[0], source=[30.0, 60.0]), dict(good[1], source=[0.0, 30.0])]
     assert agent_cut.plan_problems(back, 40.0, snap)[0].startswith("chapter 1 starts before chapter 0")
     assert agent_cut.plan_problems([back[0], dict(back[1], flashback=True)], 40.0, snap) == []
-    assert agent_cut.plan_problems(good, 45.0, snap) == ["chapters end at 40.00 s; the song lasts 45.00 s"]
+    assert agent_cut.plan_problems(good, 39.0, snap) == ["chapters end at 40.00 s; the song lasts 39.00 s"]
+
+
+def test_a_plan_says_what_each_chapter_shows_and_why_a_window():
+    snap = _snapshot((0.0, 30.0), (30.0, 60.0))
+    window = [dict(music_start=10.0, duration=20.0, source=[0.0, 60.0], story="",
+                   needs=["Rival close-up", "the knife"])]
+    assert agent_cut.plan_problems(window, 45.0, snap) == [
+        "chapter 0: write its story: what this part of the edit is about",
+        'chapter 0: give 3-6 needs, one shot idea each, e.g. "Hero close-up, looks at the camera"; got 2',
+        "the plan covers 10.00-30.00 s of the 45.00 s song; say in why why this window, or plan the whole song",
+    ]
+    told = [dict(window[0], story="the ambush", needs=["a", "b", "c"])]
+    assert agent_cut.plan_problems(told, 45.0, snap, why="the chorus") == []
+    assert agent_cut.plan_problems([dict(told[0], needs=list("abcdefg"))], 45.0, snap, why="x")[0].endswith("got 7")
 
 
 def test_off_plan_names_clips_outside_the_range():
@@ -459,16 +493,29 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     (tmp_path / "v.mp4").write_bytes(b"v")
     (tmp_path / "s.mp3").write_bytes(b"s")
     monkeypatch.setattr(agent_cut, "look_song", lambda audio, directory: dict(chapters=[dict(music_start=0.0, duration=20.0)]))
-    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song: dict(
-        status="ok", problems=[], chapters=[dict(music_start=0.0, duration=20.0, source=[30.0, 60.0])]))
+    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song, brief, why: dict(
+        status="ok", problems=[], brief=brief, why=why,
+        chapters=[dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"])]))
     seen = {}
     monkeypatch.setattr(agent_cut, "try_cut", lambda *a, **k: seen.update(k) or dict(status="ok", problems=[]))
     jobs = EditJobs(Workspace(tmp_path), operations=object())
-    assert jobs.plan_song("v.mp4", "s.mp3", [dict(music_start=0, duration=20, source=[30, 60])])["status"] == "ok"
-    jobs.try_cut("v.mp4", ["a"], "s.mp3", 0.0, 20.0)
-    assert seen["planned"] == (30.0, 60.0)
-    jobs.try_cut("v.mp4", ["a"], "s.mp3", 20.0, 20.0)
-    assert seen["planned"] is None
+    chapters = [dict(music_start=0, duration=20, source=[30, 60])]
+    with pytest.raises(ValueError, match="call look_song first"):
+        jobs.plan_song("v.mp4", "s.mp3", "Rival", chapters)
+    (jobs._song_dir(tmp_path / "s.mp3") / "song.json").parent.mkdir(parents=True)
+    (jobs._song_dir(tmp_path / "s.mp3") / "song.json").write_text("{}")
+    for brief in ("", " ", "x" * 2001):
+        with pytest.raises(ValueError, match="Brief must contain 1-2000 characters"):
+            jobs.plan_song("v.mp4", "s.mp3", brief, chapters)
+    assert jobs.plan_song("v.mp4", "s.mp3", "Rival", chapters)["status"] == "ok"
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 20.0)
+    assert seen["chapter"] == dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"],
+                                   brief="Rival", plan_status="ok")
+    assert seen["needs"] == [0]
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0)
+    assert seen["chapter"] is None
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 15.0)
+    assert seen["chapter"] is None
 
 
 def test_check_cut_turns_partial_and_unseen_clips_into_problems(tmp_path):
@@ -487,11 +534,79 @@ def test_check_cut_turns_partial_and_unseen_clips_into_problems(tmp_path):
     saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
     assert [s["subject"] for s in saved["seen"]] == ["clear", "partial"]
     ok = agent_cut.check_cut(plan, [dict(clip=k, what="Mentor", subject="clear") for k in range(3)])
-    assert ok == dict(status="ok", problems=[])
+    assert ok == dict(status="ok", problems=[], brief=None, story=None)
     vague = agent_cut.check_cut(plan, [dict(clip=0, what="", subject="clear"), dict(clip=1, what="x", subject="none"),
                                        dict(clip=2, what="y", subject="maybe")])
     assert vague["problems"][0] == "clip 0: write what is in frame, then subject clear, partial or none"
     assert "clip 1: the brief's subject is not in frame (x); pick a shot that shows it" in vague["problems"]
+
+
+def test_try_cut_gives_each_clip_its_need_and_names_unused_needs(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
+    clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=3.5, timeline_start=0.0, timeline_end=3.0),
+             dict(asset_path="v.mp4", source_start=4.5, source_end=7.5, timeline_start=3.0, timeline_end=6.0)]
+    made = {}
+
+    def free_edit(*args, **kwargs):
+        made.update(kwargs)
+        (tmp_path / "cut.edit_plan.json").write_text(json.dumps(dict(clips=clips)))
+        return dict(plan=str(tmp_path / "cut.edit_plan.json"))
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return snapshot
+
+    monkeypatch.setattr("clipflow.application.steps.free_edit", free_edit)
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
+    chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "the knife", "the fall"],
+                   source=[0.0, 60.0])
+    result = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
+                               duration=6, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[2, 0])
+    assert made["brief"] == "Rival" and made["purposes"] == ["the fall", "Rival close-up"]
+    assert [c["need"] for c in result["clips"]] == ["Rival close-up", "the fall"]
+    assert result["problems"] == ['need 1 ("the knife") has no shot; add one or change the plan with plan_song']
+    assert (result["brief"], result["story"]) == ("Rival", "the ambush")
+    saved = json.loads((tmp_path / "cut.chapter.json").read_text(encoding="utf-8"))
+    assert saved["clip_needs"] == [0, 2]
+
+
+def test_check_cut_checks_every_clip_against_its_need(tmp_path):
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text(json.dumps(dict(clips=[{}, {}, {}])))
+    (tmp_path / "cut.chapter.json").write_text(json.dumps(dict(
+        brief="Hero, dark and slow", story="he watches, then strikes",
+        needs=["Hero close-up", "shadows behind him"], clip_needs=[0, 1, 1])))
+    result = agent_cut.check_cut(plan, [
+        dict(clip=0, what="Hero's face", subject="clear", fits="yes"),
+        dict(clip=1, what="Hero reading", subject="clear", fits="no"),
+        dict(clip=2, what="a street", subject="clear"),
+    ])
+    assert result == dict(status="problems", brief="Hero, dark and slow", story="he watches, then strikes",
+                          problems=[
+        'clip 2: say whether it shows its need "shadows behind him": fits yes, partly or no',
+        "look at every clip on the sheet; not described: 2",
+        'clip 1 should show "shadows behind him" but shows Hero reading; pick a shot that does, '
+        "or change the plan with plan_song",
+    ])
+    saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
+    assert [s["fits"] for s in saved["seen"]] == ["yes", "no"]
+    ok = agent_cut.check_cut(plan, [dict(clip=k, what="Hero", subject="clear", fits="yes") for k in range(3)])
+    assert ok["status"] == "ok"
 
 
 def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):

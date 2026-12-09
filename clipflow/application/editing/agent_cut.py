@@ -295,13 +295,18 @@ def look_song(audio: PathLike, directory: PathLike) -> Dict[str, Any]:
     return result
 
 
-def plan_problems(chapters: List[dict], song_end: float, snapshot: dict) -> List[str]:
-    """Check a whole-song plan: chapters meet end to end, source ranges move forward and hold enough footage.
+MIN_NEEDS, MAX_NEEDS = 3, 6  # shot ideas per chapter: enough to check against, few enough to stay quick
 
-    :param chapters: ``{music_start, duration, source: [start, end], story, flashback?}`` in song order.
-    :param song_end: Song second where the last chapter must end, as look_song's chapters give it.
+
+def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: str = "") -> List[str]:
+    """Check a plan: chapters meet end to end, move forward, hold enough footage and say what they show.
+
+    :param chapters: ``{music_start, duration, source: [start, end], story, needs, flashback?}`` in song order.
+    :param song_end: Last song second, as look_song's chapters give it.
+    :param why: Why the plan covers only part of the song; required for such a window.
     """
-    problems, edge = [], 0.0
+    problems = []
+    start = edge = chapters[0]["music_start"] if chapters else 0.0
     for k, ch in enumerate(chapters):
         a, b = ch["source"]
         if abs(ch["music_start"] - edge) > 0.05:
@@ -315,12 +320,21 @@ def plan_problems(chapters: List[dict], song_end: float, snapshot: dict) -> List
         if k and a < chapters[k - 1]["source"][0] and not ch.get("flashback"):
             problems.append(f"chapter {k} starts before chapter {k - 1} in the source, undoing what the viewer "
                             "already saw; move it later or mark flashback: true if the brief wants one")
-    if abs(edge - song_end) > 0.05:
+        if not ch.get("story"):
+            problems.append(f"chapter {k}: write its story: what this part of the edit is about")
+        needs = ch.get("needs", [])
+        if not MIN_NEEDS <= len(needs) <= MAX_NEEDS:
+            problems.append(f"chapter {k}: give {MIN_NEEDS}-{MAX_NEEDS} needs, one shot idea each, "
+                            f'e.g. "Hero close-up, looks at the camera"; got {len(needs)}')
+    if edge > song_end + 0.05:
         problems.append(f"chapters end at {edge:.2f} s; the song lasts {song_end:.2f} s")
+    elif (start > 0.05 or song_end - edge > 0.05) and not why.strip():
+        problems.append(f"the plan covers {start:.2f}-{edge:.2f} s of the {song_end:.2f} s song; "
+                        "say in why why this window, or plan the whole song")
     return problems
 
 
-def off_plan(clips: List[dict], source: Tuple[float, float]) -> List[str]:
+def off_plan(clips: List[dict], source: Sequence[float]) -> List[str]:
     """Name clips outside their chapter's planned source range."""
     a, b = source
     return [f"clip {i} (source {c['source_start']:.1f}) is outside this chapter's planned range {a:.0f}-{b:.0f}; "
@@ -328,11 +342,14 @@ def off_plan(clips: List[dict], source: Tuple[float, float]) -> List[str]:
             for i, c in enumerate(clips) if c["source_start"] < a - 0.05 or c["source_end"] > b + 0.05]
 
 
-def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song: Dict[str, Any]) -> Dict[str, Any]:
-    """Check the agent's whole-song plan against the song's chapters and the source's footage.
+def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song: Dict[str, Any], brief: str,
+              why: str = "") -> Dict[str, Any]:
+    """Check the agent's plan against the song's chapters and the source's footage.
 
     :param song: look_song's result for the song.
-    :returns: ``status`` ("ok" or "problems"), ``problems`` and the normalized ``chapters``.
+    :param brief: What the whole edit is about.
+    :param why: Why the plan covers only part of the song.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why`` and the normalized ``chapters``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -342,11 +359,13 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     planned = [dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
-                    source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")),
+                    source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")).strip(),
+                    needs=[str(n).strip() for n in c.get("needs") or [] if str(n).strip()],
                     flashback=bool(c.get("flashback", False))) for c in chapters]
     last = song["chapters"][-1]
-    problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot)
-    return dict(status="problems" if problems else "ok", problems=problems, chapters=planned)
+    problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
+    return dict(status="problems" if problems else "ok", problems=problems, brief=brief.strip(), why=why.strip(),
+                chapters=planned)
 
 
 def seam_problems(clips: List[dict], previous: List[List[dict]]) -> List[str]:
@@ -447,7 +466,8 @@ def try_cut(
     music: Optional[PathLike] = None,
     lines: Optional[List[dict]] = None,
     previous: Optional[List[PathLike]] = None,
-    planned: Optional[Tuple[float, float]] = None,
+    chapter: Optional[dict],
+    needs: List[int],
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -456,20 +476,35 @@ def try_cut(
     :param output: New ``.mp4`` path; the assembly, plan, timing and ``.voices.json`` are written next to it.
     :param lines: ``{segments: [first, last], at_clip}`` per line; segments index ``find_lines``.
     :param previous: Plans of the song's earlier chapters, in order; repeats and the join are checked.
-    :param planned: This chapter's source range from plan_song; clips outside it are named.
-    :returns: ``status`` ("ok" or "problems"), ``problems``, ``plan``, ``clips``, ``voices``, ``source_used``
-        and ``sheets``.
+    :param chapter: This cut's plan_song chapter with the plan's ``brief`` and ``plan_status``; ``None`` or a
+        plan with problems refuses the cut.
+    :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
+    :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``plan``, ``clips`` (each
+        with its ``need``), ``voices``, ``source_used`` and ``sheets``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.steps import free_edit
     from clipflow.catalog import SourceCatalog, fingerprint_source
 
-    def failed(problem, sheets=()):
-        return dict(status="problems", problems=[problem], plan=None, clips=[], voices=[], sheets=list(sheets))
+    brief, story = (chapter or {}).get("brief"), (chapter or {}).get("story")
 
+    def failed(problem, sheets=()):
+        return dict(status="problems", brief=brief, story=story, problems=[problem], plan=None, clips=[], voices=[],
+                    sheets=list(sheets))
+
+    if chapter is None:
+        return failed(f"no plan_song chapter covers {music_start:.2f} s for {duration:.2f} s; "
+                      "call look_song, then plan_song (one chapter is enough for a short edit)")
+    if chapter.get("plan_status", "ok") != "ok":
+        return failed("the plan still has problems; fix them with plan_song until its status is ok, then cut")
+    planned_needs = chapter["needs"]
+    if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
+        return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
+                      f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
-                           catalog=catalog, music=music)
+                           catalog=catalog, music=music, brief=brief or "",
+                           purposes=[planned_needs[n] for n in needs])
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -519,8 +554,14 @@ def try_cut(
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
     if earlier:
         problems += seam_problems(clips, earlier)
-    if planned:
-        problems += off_plan(clips, planned)
+    problems += off_plan(clips, chapter["source"])
+    # The agent's own plan is what the cut is checked against: an idea left without a shot is named.
+    problems += [f'need {k} ("{text}") has no shot; add one or change the plan with plan_song'
+                 for k, text in enumerate(planned_needs) if k not in needs]
+    from clipflow.application.steps import resolve_shot_ids
+
+    need_by_shot = {s["shot_id"]: n for s, n in zip(resolve_shot_ids(snapshot, shots), needs)} if snapshot else {}
+    clip_needs = [need_by_shot.get(o[2]) if o else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
     if voices or fixed:
@@ -531,39 +572,64 @@ def try_cut(
                           overwrite=False)
     write_json_atomic(Path(output).with_suffix(".check.json"),
                       dict(status="problems" if problems else "ok", problems=problems), overwrite=False)
+    write_json_atomic(Path(output).with_suffix(".chapter.json"),
+                      dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs),
+                      ensure_ascii=False, overwrite=False)
     starts = {v["at_clip"]: v["line"] for v in voices}
     listed = [dict(scene=i, shot=o[2][:SHOT_ID_CHARS] if o else None,
                    at=[round(c["timeline_start"], 2), round(c["timeline_end"], 2)],
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
+                   need=planned_needs[n] if n is not None else None,
                    **({"line_starts": starts[i]} if i in starts else {}))
-              for i, (c, o) in enumerate(zip(clips, owners))]
+              for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
-    return dict(status="problems" if problems else "ok", problems=problems, fixed=fixed, plan=str(plan_path),
+    return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, fixed=fixed,
+                plan=str(plan_path),
                 clips=listed,
                 voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2))
                         for v in voices],
                 source_used=source_used(clips, earlier, end), sheets=sheets)
 
 
+FITS_NEED = ("yes", "partly", "no")
+
+
+def cut_chapter(plan: Path) -> Optional[dict]:
+    """Return the plan chapter a try_cut plan was cut for (``brief``, ``story``, ``needs``, ``clip_needs``).
+
+    ``None`` for a cut made before plans were required.
+    """
+    path = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".chapter.json")
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
 def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
     """Record what the agent saw in every clip of a tried cut and name clips whose subject is not clearly seen.
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.seen.json`` is written next to it.
-    :param seen: ``{clip, what, subject}`` per clip; ``subject`` is "clear", "partial" or "none".
-    :returns: ``status`` ("ok" or "problems") and ``problems``.
+    :param seen: ``{clip, what, subject, fits}`` per clip; ``subject`` is "clear", "partial" or "none" and
+        ``fits`` ("yes", "partly" or "no") says whether the clip shows its planned need; older cuts have no needs.
+    :returns: ``status`` ("ok" or "problems"), ``problems`` and the cut's ``brief`` and ``story``
+        (``None`` for older cuts).
     """
     plan = Path(plan)
     count = len(json.loads(plan.read_text(encoding="utf-8"))["clips"])
+    chapter = cut_chapter(plan)
+    clip_needs = (chapter or {}).get("clip_needs") or [None] * count
     found, problems = {}, []
     for item in seen:
         k, what, subject = int(item.get("clip", -1)), str(item.get("what", "")).strip(), str(item.get("subject", ""))
+        fits = str(item.get("fits", ""))
+        need = clip_needs[k] if 0 <= k < len(clip_needs) else None
         if not 0 <= k < count:
             problems.append(f"clip {k} is not in this cut of {count} clips")
         elif not what or subject not in SUBJECT_SEEN:
             problems.append(f"clip {k}: write what is in frame, then subject clear, partial or none")
+        elif need is not None and fits not in FITS_NEED:
+            problems.append(f'clip {k}: say whether it shows its need "{chapter["needs"][need]}": fits yes, partly or no')
         else:
-            found[k] = dict(clip=k, what=what, subject=subject)
+            found[k] = dict(clip=k, what=what, subject=subject, **({"fits": fits} if need is not None else {}))
     missing = [str(k) for k in range(count) if k not in found]
     if missing:
         problems.append("look at every clip on the sheet; not described: " + ", ".join(missing))
@@ -573,7 +639,11 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
                             "where it is clearly in frame")
         elif item["subject"] == "none":
             problems.append(f"clip {k}: the brief's subject is not in frame ({item['what']}); pick a shot that shows it")
-    result = dict(status="problems" if problems else "ok", problems=problems)
+        if item.get("fits") in ("partly", "no"):
+            problems.append(f'clip {k} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
+                            "pick a shot that does, or change the plan with plan_song")
+    result = dict(status="problems" if problems else "ok", problems=problems, brief=(chapter or {}).get("brief"),
+                  story=(chapter or {}).get("story"))
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
                       dict(result, seen=[found[k] for k in sorted(found)]), ensure_ascii=False)
     return result

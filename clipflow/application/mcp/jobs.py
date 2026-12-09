@@ -689,25 +689,35 @@ class EditJobs:
         song = self.workspace.audio(audio)
         return look_song(song, self._song_dir(song))
 
-    def plan_song(self, video: str, audio: str, chapters: list, catalog_path: Optional[str] = None) -> dict:
-        """Check and keep the agent's whole-song plan; try_cut then names clips outside their chapter's range.
+    def plan_song(self, video: str, audio: str, brief: str, chapters: list, why: str = "",
+                  catalog_path: Optional[str] = None) -> dict:
+        """Check and keep the agent's plan; try_cut then cuts only planned chapters, against their needs.
 
         Live 36cd/36bf: chapters cut one by one spent the story's ending early and jumped back 138-221 s.
+
+        :raises ValueError: An empty or too long brief, or a song look_song has not described yet.
         """
         from clipflow.application.editing.agent_cut import look_song, plan_song
+        from clipflow.application.editing.block_selection import MAX_BRIEF_CHARS
 
+        if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
+            raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         song = self.workspace.audio(audio)
         directory = self._song_dir(song)
+        if not (directory / "song.json").is_file():
+            raise ValueError(f"call look_song first: see {song.name}'s energy and chapter edges before planning")
         source = self.workspace.video(video)
-        result = plan_song(source, list(chapters), catalog=catalog, song=look_song(song, directory))
+        result = plan_song(source, list(chapters), catalog=catalog, song=look_song(song, directory), brief=brief,
+                           why=str(why or ""))
         write_json_atomic(directory / "plan.json", dict(result, video=str(source)), ensure_ascii=False)
         self._journal("plan_song", chapters=[c["source"] for c in result["chapters"]], status=result["status"],
+                      needs=[len(c["needs"]) for c in result["chapters"]], why=bool(result["why"]),
                       problems=result["problems"])
         return result
 
-    def _planned_range(self, song: Path, video: Path, music_start: float) -> Optional[tuple]:
-        """Return the source range plan_song gave the chapter starting at ``music_start``, if any."""
+    def _planned_chapter(self, song: Path, video: Path, music_start: float, duration: float) -> Optional[dict]:
+        """Return the plan_song chapter for this song window, with the plan's brief and status, or ``None``."""
         path = self._song_dir(song) / "plan.json"
         if not path.is_file():
             return None
@@ -715,15 +725,15 @@ class EditJobs:
         if plan.get("video") != str(video):
             return None
         for chapter in plan["chapters"]:
-            if abs(chapter["music_start"] - music_start) <= 0.05:
-                return tuple(chapter["source"])
+            if abs(chapter["music_start"] - music_start) <= 0.05 and abs(chapter["duration"] - duration) <= 0.05:
+                return dict(chapter, brief=plan.get("brief"), plan_status=plan.get("status"))
         return None
 
     def try_cut(
-        self, video: str, shots: list, audio: str, music_start: float, duration: float,
+        self, video: str, shots: list, needs: list, audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
     ) -> dict:
-        """Time the agent's shots and lines in a new run folder; see ``agent_cut.try_cut``."""
+        """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
@@ -735,8 +745,10 @@ class EditJobs:
         result = try_cut(source, list(shots), song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
                          music=music if music.is_file() else None, lines=list(lines) if lines else None,
-                         previous=earlier or None, planned=self._planned_range(song, source, float(music_start)))
-        self._journal("try_cut", run=directory.name, music_start=music_start, duration=duration, shots=len(shots),
+                         previous=earlier or None, needs=list(needs),
+                         chapter=self._planned_chapter(song, source, float(music_start), float(duration)))
+        self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
+                      duration=duration, shots=len(shots), needs=list(needs),
                       lines=len(lines or []), status=result["status"], problems=result["problems"],
                       fixed=result.get("fixed", []))
         return result
@@ -749,7 +761,8 @@ class EditJobs:
         result = check_cut(found, list(seen))
         self._journal("check_cut", run=found.parent.name, clips=len(seen), status=result["status"],
                       problems=result["problems"],
-                      subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")})
+                      subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")},
+                      fits={f: sum(1 for item in seen if item.get("fits") == f) for f in ("yes", "partly", "no")})
         return result
 
     def apply_cut(

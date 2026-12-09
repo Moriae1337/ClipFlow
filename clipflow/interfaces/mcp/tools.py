@@ -252,15 +252,22 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio))
 
     @server.tool(annotations=write, structured_output=False)
-    async def plan_song(video: str, audio: str, chapters: list[dict], catalog_path: Optional[str] = None) -> dict:
-        """Before cutting a long song, plan every chapter: its source range in story order and what happens there.
+    async def plan_song(
+        video: str, audio: str, brief: str, chapters: list[dict], why: str = "", catalog_path: Optional[str] = None,
+    ) -> dict:
+        """Before any cut, after look_song, write your plan: the brief and chapters with what each must show.
 
-        chapters: one per look_song chapter, e.g. {"music_start": 0, "duration": 22.86, "source": [640, 740],
-        "story": "the ambush"}; add "flashback": true only when the brief wants that chapter to go back.
-        Fix the problems and call again until status is "ok"; try_cut then checks each chapter's shots stay
-        in its range.
+        brief: what the whole edit is about, e.g. "Hero, dark and slow, his face".
+        chapters: in song order, meeting end to end, e.g. {"music_start": 42.1, "duration": 20.0,
+        "source": [300, 900], "story": "Hero watches calmly, then strikes", "needs": ["Hero close-up,
+        looks at the camera", "Hero reads a book", "shadows behind him", "the strike"]}: story says what the
+        chapter is about, needs are 3-6 shot ideas. Use look_song's chapters for a whole song; a short edit is
+        one chapter, with why saying why that window, e.g. "the chorus, the loudest part". Add "flashback": true
+        only when the brief wants that chapter to go back. Fix the problems and call again until status is "ok";
+        change the plan whenever you find a better idea.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.plan_song(video, audio, chapters, catalog_path))
+        return await anyio.to_thread.run_sync(
+            lambda: jobs.plan_song(video, audio, brief, chapters, why, catalog_path))
 
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None) -> dict:
@@ -272,20 +279,23 @@ def create_server(jobs):
 
     @server.tool(annotations=write, structured_output=False)
     async def try_cut(
-        video: str, shots: list[str], audio: str, music_start: float, duration: float,
+        video: str, shots: list[str], needs: list[int], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None,
     ):
-        """Lay your shots, in your order, on the beats of a song window, without a model.
+        """Lay your shots, in your order, on the beats of one planned chapter, without a model.
 
-        shots are ids from look_source in edit order. lines are the source's own voice lines, e.g.
+        music_start and duration are a plan_song chapter's. shots are ids from look_source in edit order;
+        needs gives, for each shot, the index of the chapter need it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
+        for six shots; every need gets at least one shot. lines are the source's own voice lines, e.g.
         [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
         is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
+        The result gives the plan's brief, the chapter's story and each clip's need.
         """
         result = await anyio.to_thread.run_sync(
-            lambda: jobs.try_cut(video, shots, audio, music_start, duration, catalog_path, lines, previous))
+            lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
@@ -293,9 +303,11 @@ def create_server(jobs):
         """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
 
         seen: one item per clip, e.g. {"clip": 4, "what": "only Rival's hand with a knife at the edge",
-        "subject": "partial"}. Write what is in frame first, then subject: clear (the brief's subject is
-        well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none.
-        partial and none become problems: change those clips with try_cut and check again.
+        "subject": "partial", "fits": "no"}. Write what is in frame first, then subject: clear (the brief's
+        subject is well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none;
+        then fits: does the clip show its need from try_cut, yes, partly or no.
+        partial, none, partly and no become problems: change those clips with try_cut, or the plan with
+        plan_song, and check again. The result gives the brief and the chapter's story.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
 
