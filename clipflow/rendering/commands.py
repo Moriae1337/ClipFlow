@@ -143,15 +143,26 @@ def _music_duck_filter(edit_plan: EditPlan) -> str:
     return f"volume='1-{1 - MUSIC_DUCK_GAIN}*{depth}':eval=frame,"
 
 
+END_FADE_SECONDS = 0.5  # the edit's sound fades out instead of cutting off on the last frame
+
+
+def end_fade(total: float) -> tuple[float, float]:
+    """Return the start and length of the closing fade of a ``total``-second edit; at most a quarter of it."""
+    length = min(END_FADE_SECONDS, total / 4)
+    return max(0.0, total - length), length
+
+
 def _build_audio_filtergraph(
     edit_plan: EditPlan,
     music_idx: int,
     dialogue_input_start: int,
 ) -> list[str]:
-    """Construct audio filters for music windowing, dialogue, and mixing."""
+    """Construct audio filters for music windowing, dialogue, mixing and the closing fade."""
     filter_parts: list[str] = []
     m_start = edit_plan.music_start
     m_end = edit_plan.music_end
+    fade_start, fade_length = end_fade(m_end - m_start)
+    fade = f"afade=t=out:st={fade_start:.3f}:d={fade_length:.3f}"
     filter_parts.append(
         f"[{music_idx}:a]atrim=start={m_start:.6f}:end={m_end:.6f},"
         f"asetpts=PTS-STARTPTS,{_music_duck_filter(edit_plan)}"
@@ -176,10 +187,10 @@ def _build_audio_filtergraph(
         filter_parts.append(
             f"{''.join(audio_labels)}amix=inputs={len(audio_labels)}:duration=first:"
             "dropout_transition=0:normalize=0,"
-            "alimiter=limit=0.95:level=false:latency=1[outa]"
+            "alimiter=limit=0.95:level=false:latency=1," + fade + "[outa]"
         )
     else:
-        filter_parts.append("[music]anull[outa]")
+        filter_parts.append(f"[music]{fade}[outa]")
     return filter_parts
 
 

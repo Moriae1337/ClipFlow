@@ -116,7 +116,7 @@ def test_dialogue_mix_limits_peaks_without_normalizing_music(synthetic_render_as
     assert not os.path.exists(commands[0][commands[0].index("-/filter_complex") + 1])
     graph = graphs[0]
     assert "dynaudnorm=f=150:g=9" in graph
-    assert "normalize=0,alimiter=limit=0.95:level=false:latency=1[outa]" in graph
+    assert "normalize=0,alimiter=limit=0.95:level=false:latency=1,afade=t=out:st=0.750:d=0.250[outa]" in graph
 
 
 def test_music_is_ducked_by_about_10_db_under_dialogue(synthetic_render_assets, tmp_path):
@@ -137,7 +137,9 @@ def test_music_is_ducked_by_about_10_db_under_dialogue(synthetic_render_assets, 
 
     # The silent voice leaves only music: full level before the line, ducked during it.
     assert level_db(1.7, 2.3) - level_db(0.2, 1.0) == pytest.approx(-9.8, abs=1.5)
-    assert level_db(3.2, 3.8) - level_db(0.2, 1.0) == pytest.approx(0.0, abs=1.0)
+    # Back to full level after the release, before the closing fade (3.5-4.0 s).
+    assert level_db(3.05, 3.45) - level_db(0.2, 1.0) == pytest.approx(0.0, abs=1.0)
+    assert level_db(3.85, 3.95) - level_db(0.2, 1.0) < -10
 
 
 @pytest.mark.parametrize("rate,offset_frames", [("30", 0), ("30", 1), ("30", 3), ("30000/1001", 1)])

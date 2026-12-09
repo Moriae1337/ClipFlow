@@ -177,4 +177,6 @@ def timed_assembly_options(report: dict[str, Any], known_ids: set[str], duration
         chapter_indices=[p["chapter_index"] for p in canonical_parts],
         chapter_durations=budgets,
         min_hold=report["min_hold"],
+        # Only an agent cut that ends the edit carries one; older assemblies time as before.
+        **({"final_hold": report["final_hold"]} if report.get("final_hold") is not None else {}),
     )

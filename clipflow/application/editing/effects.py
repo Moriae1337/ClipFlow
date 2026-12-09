@@ -11,6 +11,7 @@ import numpy as np
 from clipflow.contracts.plan import EditPlan
 from clipflow.effects.bed import build_bed
 from clipflow.effects.ports import EffectsSeparator
+from clipflow.rendering.commands import end_fade
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,11 @@ def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
     if not bed.any():
         logger.info("No clip has source effects to mix")
         return None
+    # The song fades out at its end; the source's hits and steps must not cut off on the last frame either.
+    _, length = end_fade(len(song) / sr)
+    n = min(len(bed), int(round(length * sr)))
+    if n:
+        bed[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)[:, None]
     work_dir.mkdir(parents=True, exist_ok=True)
     bed_path = work_dir / "song.effects.wav"
     sf.write(bed_path, bed, sr)

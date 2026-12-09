@@ -663,3 +663,98 @@ def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeyp
     assert jobs.apply_cut(plans=plans, keep=unexplained)["state"] == "open"
     kept = [dict(chapter=0, problem="line 1 ends 0.1 s after the edit", why="the song fades there")]
     assert jobs.apply_cut(plans=plans, keep=kept)["state"] in ("rendering", "done")
+
+
+def test_plan_song_marks_the_last_chapter_as_the_ending(monkeypatch):
+    import clipflow.catalog as catalog
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return _snapshot((0.0, 30.0), (30.0, 60.0))
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    told = dict(story="the ambush", needs=["Rival close-up", "the knife", "he walks away"])
+    song = dict(chapters=[dict(music_start=0.0, duration=20.0), dict(music_start=20.0, duration=20.0)])
+    result = agent_cut.plan_song("v.mp4", [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0]),
+                                           dict(told, music_start=20.0, duration=20.0, source=[30.0, 60.0])],
+                                 catalog="c.sqlite3", song=song, brief="Rival")
+    assert result["status"] == "ok"
+    assert [c.get("final", False) for c in result["chapters"]] == [False, True]
+
+
+def test_ending_problems_want_the_last_need_held_long_enough():
+    needs = ["Rival close-up", "the knife", "he walks away"]
+    held = [timed(0, 3, 0, 3), timed(3, 5, 10, 12)]
+    assert agent_cut.ending_problems(held, [0, 2], needs) == []
+    assert agent_cut.ending_problems(held, [2, 1], needs) == [
+        'the edit ends with this chapter: its last shot must show the ending, need 2 ("he walks away")']
+    assert agent_cut.ending_problems([timed(0, 4, 0, 4), timed(4, 4.5, 10, 10.5)], [0, 2], needs) == [
+        "the last clip holds 0.5 s; the ending needs a shot of at least 1.5 s"]
+
+
+def test_try_cut_holds_the_ending_of_the_last_chapter(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
+    clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=3.5, timeline_start=0.0, timeline_end=3.0),
+             dict(asset_path="v.mp4", source_start=4.5, source_end=5.5, timeline_start=3.0, timeline_end=4.0)]
+    made = {}
+
+    def free_edit(video, shots, audio, output, **kwargs):
+        made.update(kwargs)
+        plan = output.with_suffix(".edit_plan.json")
+        plan.write_text(json.dumps(dict(clips=clips)))
+        return dict(plan=str(plan))
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return snapshot
+
+    monkeypatch.setattr("clipflow.application.steps.free_edit", free_edit)
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
+    chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "he walks away"], source=[0.0, 60.0])
+    middle = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "middle.mp4", music_start=0,
+                               duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1])
+    assert made["final_hold"] is None and middle["problems"] == []
+    last = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "last.mp4", music_start=0,
+                             duration=4, catalog=tmp_path / "c.sqlite3", chapter=dict(chapter, final=True),
+                             needs=[1, 0])
+    assert made["final_hold"] == agent_cut.FINAL_HOLD_SECONDS
+    assert last["problems"] == [
+        'the edit ends with this chapter: its last shot must show the ending, need 1 ("he walks away")',
+        "the last clip holds 1.0 s; the ending needs a shot of at least 1.5 s"]
+    assert json.loads((tmp_path / "last.chapter.json").read_text(encoding="utf-8"))["final"] is True
+
+
+def test_check_cut_names_a_wrong_ending(tmp_path):
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text(json.dumps(dict(clips=[{}, {}])))
+    (tmp_path / "cut.chapter.json").write_text(json.dumps(dict(
+        brief="Hero", story="he leaves", needs=["Hero close-up", "he walks away"], clip_needs=[0, 1], final=True)))
+    result = agent_cut.check_cut(plan, [dict(clip=0, what="Hero's face", subject="clear", fits="yes"),
+                                        dict(clip=1, what="Hero sitting", subject="clear", fits="no")])
+    assert result["problems"] == ['clip 1 ends the edit and should show "he walks away" but shows Hero sitting; '
+                                  "pick a shot that does, or change the plan with plan_song"]

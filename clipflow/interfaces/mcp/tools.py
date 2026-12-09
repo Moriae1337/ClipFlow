@@ -261,9 +261,10 @@ def create_server(jobs):
         chapters: in song order, meeting end to end, e.g. {"music_start": 42.1, "duration": 20.0,
         "source": [300, 900], "story": "the hero watches calmly, then strikes", "needs": ["hero close-up,
         looks at the camera", "the hero reads a book", "shadows behind him", "the strike"]}: story says what the
-        chapter is about, needs are 3-6 shot ideas. Use look_song's chapters for a whole song; a short edit is
-        one chapter, with why saying why that window, e.g. "the chorus, the loudest part". Add "flashback": true
-        only when the brief wants that chapter to go back. Fix the problems and call again until status is "ok";
+        chapter is about, needs are 3-6 shot ideas. The last chapter's last need is the ending: what the edit
+        closes on, e.g. "the hero looks back, then walks away"; give it a shot that can hold 1.5 s.
+        Use look_song's chapters for a whole song; a short edit is one chapter, with why saying why that
+        window, e.g. "the chorus, the loudest part". Add "flashback": true only when the brief wants that chapter to go back. Fix the problems and call again until status is "ok";
         change the plan whenever you find a better idea.
         """
         return await anyio.to_thread.run_sync(

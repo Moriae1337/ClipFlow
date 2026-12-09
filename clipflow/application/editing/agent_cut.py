@@ -349,7 +349,8 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     :param song: look_song's result for the song.
     :param brief: What the whole edit is about.
     :param why: Why the plan covers only part of the song.
-    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why`` and the normalized ``chapters``.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``brief``, ``why`` and the normalized ``chapters``;
+        the last one has ``final`` true.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -362,6 +363,8 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
                     source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")).strip(),
                     needs=[str(n).strip() for n in c.get("needs") or [] if str(n).strip()],
                     flashback=bool(c.get("flashback", False))) for c in chapters]
+    if planned:
+        planned[-1]["final"] = True  # its last need is how the edit ends
     last = song["chapters"][-1]
     problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
     return dict(status="problems" if problems else "ok", problems=problems, brief=brief.strip(), why=why.strip(),
@@ -454,6 +457,25 @@ def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: 
     return problems
 
 
+FINAL_HOLD_SECONDS = 1.5  # the closing shot needs time to land; beat-length clips end the edit abruptly
+
+
+def ending_problems(clips: List[dict], needs: List[int], planned_needs: List[str]) -> List[str]:
+    """Name what keeps the cut of the edit's last chapter from ending on its planned closing shot.
+
+    :param needs: Chapter need index per shot; the last need is the ending.
+    """
+    problems, last = [], len(planned_needs) - 1
+    if needs and needs[-1] != last:
+        problems.append(f'the edit ends with this chapter: its last shot must show the ending, '
+                        f'need {last} ("{planned_needs[last]}")')
+    hold = clips[-1]["timeline_end"] - clips[-1]["timeline_start"] if clips else 0.0
+    if hold < FINAL_HOLD_SECONDS - 0.05:
+        problems.append(f"the last clip holds {hold:.1f} s; the ending needs a shot of at least "
+                        f"{FINAL_HOLD_SECONDS:g} s")
+    return problems
+
+
 def try_cut(
     video: PathLike,
     shots: List[str],
@@ -477,7 +499,8 @@ def try_cut(
     :param lines: ``{segments: [first, last], at_clip}`` per line; segments index ``find_lines``.
     :param previous: Plans of the song's earlier chapters, in order; repeats and the join are checked.
     :param chapter: This cut's plan_song chapter with the plan's ``brief`` and ``plan_status``; ``None`` or a
-        plan with problems refuses the cut.
+        plan with problems refuses the cut. A ``final`` chapter's last shot holds at least
+        ``FINAL_HOLD_SECONDS`` and must show its last need.
     :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``plan``, ``clips`` (each
         with its ``need``), ``voices``, ``source_used`` and ``sheets``.
@@ -497,14 +520,15 @@ def try_cut(
                       "call look_song, then plan_song (one chapter is enough for a short edit)")
     if chapter.get("plan_status", "ok") != "ok":
         return failed("the plan still has problems; fix them with plan_song until its status is ok, then cut")
-    planned_needs = chapter["needs"]
+    planned_needs, final = chapter["needs"], bool(chapter.get("final"))
     if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
         return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
                       f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
-                           purposes=[planned_needs[n] for n in needs])
+                           purposes=[planned_needs[n] for n in needs],
+                           final_hold=FINAL_HOLD_SECONDS if final else None)
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -558,6 +582,8 @@ def try_cut(
     # The agent's own plan is what the cut is checked against: an idea left without a shot is named.
     problems += [f'need {k} ("{text}") has no shot; add one or change the plan with plan_song'
                  for k, text in enumerate(planned_needs) if k not in needs]
+    if final:
+        problems += ending_problems(clips, needs, planned_needs)
     from clipflow.application.steps import resolve_shot_ids
 
     need_by_shot = {s["shot_id"]: n for s, n in zip(resolve_shot_ids(snapshot, shots), needs)} if snapshot else {}
@@ -573,7 +599,7 @@ def try_cut(
     write_json_atomic(Path(output).with_suffix(".check.json"),
                       dict(status="problems" if problems else "ok", problems=problems), overwrite=False)
     write_json_atomic(Path(output).with_suffix(".chapter.json"),
-                      dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs),
+                      dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs, final=final),
                       ensure_ascii=False, overwrite=False)
     starts = {v["at_clip"]: v["line"] for v in voices}
     listed = [dict(scene=i, shot=o[2][:SHOT_ID_CHARS] if o else None,
@@ -640,7 +666,8 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
         elif item["subject"] == "none":
             problems.append(f"clip {k}: the brief's subject is not in frame ({item['what']}); pick a shot that shows it")
         if item.get("fits") in ("partly", "no"):
-            problems.append(f'clip {k} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
+            ends = " ends the edit and" if (chapter or {}).get("final") and k == count - 1 else ""
+            problems.append(f'clip {k}{ends} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
                             "pick a shot that does, or change the plan with plan_song")
     result = dict(status="problems" if problems else "ok", problems=problems, brief=(chapter or {}).get("brief"),
                   story=(chapter or {}).get("story"))

@@ -312,3 +312,21 @@ def test_a_music_chapter_trims_where_verification_saw_the_subject(library, candi
     for clip, shot in zip(clips, shots):
         assert clip["source_end"] == pytest.approx(shot["source_end"] - 1 / 30)
     assert any(c["source_start"] > s["source_start"] + 1e-6 for c, s in zip(clips, shots))  # trims really moved
+
+
+def test_final_hold_gives_the_ending_time_and_leaves_other_cuts_alone():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+    spans=[[(0,3)],[(4,7)],[(8,11)],[(12,15)]]
+    plain=time_ordered_sequence(music(),spans,duration=4,min_hold=.5,fixed_start=10)
+    assert plain==time_ordered_sequence(music(),spans,duration=4,min_hold=.5,fixed_start=10,final_hold=None)
+    assert plain["boundaries"]==pytest.approx([10,11,12,13,14])
+    ending=time_ordered_sequence(music(),spans,duration=4,min_hold=.5,fixed_start=10,final_hold=1.5)
+    holds=[p["timeline_end"]-p["timeline_start"] for p in ending["placements"]]
+    assert holds[-1]>=1.5 and sum(holds)==pytest.approx(4)
+    assert all(t in {b.time for b in music().beats} for t in ending["boundaries"][1:-1])
+    # A last shot too short for the ending still times as without the hold; the caller names it.
+    short_spans=[[(0,3)],[(4,7)],[(8,9.1)]]
+    short=time_ordered_sequence(music(),short_spans,duration=4,min_hold=.5,fixed_start=10,final_hold=1.5)
+    assert short==time_ordered_sequence(music(),short_spans,duration=4,min_hold=.5,fixed_start=10)
+    with pytest.raises(ValueError,match="Final hold"):
+        time_ordered_sequence(music(),spans,duration=4,fixed_start=10,final_hold=0)
