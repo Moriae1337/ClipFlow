@@ -43,7 +43,6 @@ extensions/clipflow-cep/worker/ClipFlow.exe
 *.jpeg
 *.png
 *.gif
-!docs/**
 
 # JSON files (exclude runtime artifacts, preserve config & fixtures)
 *.json

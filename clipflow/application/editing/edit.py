@@ -114,7 +114,7 @@ def catalog_edit(
     if music_start is not None:
         music_window = fixed_music_window(audio, music_start, duration)
     elif interpretation is None:
-        # rival3 c245352e: capacity alone passed assembly, then no beat assignment fit the 12 shots.
+        # Live c245352e: capacity alone passed assembly, then no beat assignment fit the 12 shots.
         music_window = best_music_window(audio, duration)
     else:
         music_window = None

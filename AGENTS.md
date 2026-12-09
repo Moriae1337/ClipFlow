@@ -14,7 +14,7 @@
 - Use canonical feature imports in new code; legacy redirects preserve existing callers and patch locations.
 - Shared contracts stay independent of features. Features use public operations and policies, never another feature's adapters; application/bootstrap own composition. The retained VideoAnalysisCache facade is an explicit migration exception.
 - Preserve schema JSON, prompt literals, cache keys/versions, time axes and failure ordering during refactors. Prefer prepared evidence and pure decision/command helpers to hidden I/O.
-- See docs/compatibility-and-verification.md for offline checks and supported-import policy.
+- See README.md for offline checks and supported-import policy.
 
 # Collaboration workflow
 

@@ -51,9 +51,8 @@ def test_packaging_and_documented_scripts_resolve_catalog_imports():
     root = Path(__file__).parents[1]
     snippets = []
     for relative in (
-        "docs/evaluations/evaluate_mira_full_queries.py",
         "scripts/build-worker.ps1",
-        "docs/catalog-edit.md",
+        "README.md",
     ):
         target = root / relative
         if target.exists():

@@ -12,7 +12,7 @@ from clipflow.contracts.inference import ModelRequest
 from clipflow.infrastructure.json_io import write_json_atomic
 
 EPISODE_MAP_RECIPE = "episode-map-v1"
-# About 49 k characters of block text per request on Night city (818 characters per block).
+# About 49 k characters of block text per request on a 37-minute source (818 characters per block).
 EPISODE_PAGE_BLOCKS = 60
 EPISODE_BLOCKS = (1, 12)
 EPISODE_PROMPT = """Group consecutive blocks into story episodes. An episode is one continuous part of the story:

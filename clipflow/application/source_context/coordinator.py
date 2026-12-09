@@ -504,7 +504,7 @@ def _validate_hierarchical_inputs(
         except (ImportError, OSError, ValueError) as error:
             raise ValueError(
                 "Catalog search needs a local semantic runtime and cached MiniLM weights; "
-                "see docs/catalog-edit.md#local-search-setup. No model request was made."
+                "see README.md#local-search-setup. No model request was made."
             ) from error
     if interpretation:
         _check_interpretation(interpretation, audio, fingerprint_source(audio), duration)

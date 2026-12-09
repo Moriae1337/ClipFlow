@@ -83,7 +83,7 @@ class SearchDecision(BaseModel):
     seen: str = Field(min_length=1, max_length=300)
     verdict: Literal["confirmed", "rejected", "uncertain"]
     reason: str = Field(min_length=1, max_length=600)
-    # Transcript timing cannot tell on-screen speech from an off-screen voice (rival: ~70% of
+    # Transcript timing cannot tell on-screen speech from an off-screen voice (one source: ~70% of
     # speech-timed shots showed no mouth); the image check can.
     talking_mouth: Literal["yes", "no", "unclear"] = "unclear"
     # Live 9d45: the subject showed only at the shot's end, but trims start at its first frame.

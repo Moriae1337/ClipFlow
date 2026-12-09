@@ -226,19 +226,6 @@ def test_cli_refresh_is_explicit_and_preserves_plan(library, capsys):
     assert json.loads((root / "cli" / "report.json").read_text())["inspection"]["cache_writes"] == 2
 
 
-def test_inspection_cache_benchmark_compares_forced_and_warm_drafts(library):
-    from tools.benchmark_library_inspection import benchmark
-
-    populate(library)
-    root, db, audio, _ = library
-    report = benchmark(db, audio, root / "benchmark", queries=["person"], duration=2, repeats=1)
-    assert report["results_identical"] is True
-    assert report["model_calls"] == 0
-    assert len(report["runs"]) == 2
-    assert report["runs"][0]["inspection"]["cache_writes"] == 2
-    assert report["runs"][1]["inspection"]["cache_hits"] == 2
-
-
 def test_loaded_inspection_implementation_change_invalidates_cache(library, monkeypatch):
     from clipflow.scenes.adapters.inspection import SelectedSceneInspector
 

@@ -210,7 +210,7 @@ def talking_under_voice(timing: dict, speech) -> list[int]:
 def talking_between_lines(timing: dict, speech) -> list[int]:
     """Return part indexes whose clip shows original speech while no voice line plays.
 
-    Live 73b64c1c: Mentor and Rival talked on screen between lines with no voice heard.
+    Live 73b64c1c: two characters talked on screen between lines with no voice heard.
     :param speech: Transcript segment spans in source seconds.
     """
     parts = [p for p, s in zip(timing["placements"], timing["slots"]) if s["kind"] == "part"]
@@ -309,7 +309,7 @@ def mute_mouth_rejections(decisions: list, suspects: set, voiced: set = frozense
         mouth = d.get("talking_mouth", "unclear")
         return d["part_index"] not in voiced and (mouth == "yes" or (mouth != "no" and d["part_index"] in suspects))
 
-    # Live d167dbf2: Rival's mouth moved in golden light where the transcript had no words.
+    # Live d167dbf2: a character's mouth moved in golden light where the transcript had no words.
     return [
         dict(d, verdict="rejected", reason="A face talks on screen without its own voice. " + d["reason"])
         if talking(d)
