@@ -717,7 +717,7 @@ class EditJobs:
         return result
 
     def _planned_chapter(self, song: Path, video: Path, music_start: float, duration: float) -> Optional[dict]:
-        """Return the plan_song chapter for this song window, with the plan's brief, or ``None``."""
+        """Return the plan_song chapter for this song window, with the plan's brief and status, or ``None``."""
         path = self._song_dir(song) / "plan.json"
         if not path.is_file():
             return None
@@ -726,7 +726,7 @@ class EditJobs:
             return None
         for chapter in plan["chapters"]:
             if abs(chapter["music_start"] - music_start) <= 0.05 and abs(chapter["duration"] - duration) <= 0.05:
-                return dict(chapter, brief=plan.get("brief"))
+                return dict(chapter, brief=plan.get("brief"), plan_status=plan.get("status"))
         return None
 
     def try_cut(

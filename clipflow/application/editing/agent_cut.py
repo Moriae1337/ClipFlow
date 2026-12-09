@@ -476,7 +476,8 @@ def try_cut(
     :param output: New ``.mp4`` path; the assembly, plan, timing and ``.voices.json`` are written next to it.
     :param lines: ``{segments: [first, last], at_clip}`` per line; segments index ``find_lines``.
     :param previous: Plans of the song's earlier chapters, in order; repeats and the join are checked.
-    :param chapter: This cut's plan_song chapter with the plan's ``brief``; ``None`` refuses the cut.
+    :param chapter: This cut's plan_song chapter with the plan's ``brief`` and ``plan_status``; ``None`` or a
+        plan with problems refuses the cut.
     :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``plan``, ``clips`` (each
         with its ``need``), ``voices``, ``source_used`` and ``sheets``.
@@ -494,6 +495,8 @@ def try_cut(
     if chapter is None:
         return failed(f"no plan_song chapter covers {music_start:.2f} s for {duration:.2f} s; "
                       "call look_song, then plan_song (one chapter is enough for a short edit)")
+    if chapter.get("plan_status", "ok") != "ok":
+        return failed("the plan still has problems; fix them with plan_song until its status is ok, then cut")
     planned_needs = chapter["needs"]
     if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
         return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "

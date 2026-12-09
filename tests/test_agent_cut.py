@@ -64,6 +64,8 @@ def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
     message = "give needs: one index of this chapter's 3 needs per shot (0-2), e.g. needs=[0, 0, 1, 2] for four shots"
     for needs in ([0], [0, 3], [0, -1], [0, "1"]):
         assert cut(chapter, needs)["problems"] == [message]
+    assert cut(dict(chapter, plan_status="problems"), [0, 1])["problems"] == [
+        "the plan still has problems; fix them with plan_song until its status is ok, then cut"]
 
 
 def test_mcp_tools_return_json_and_sheets():
@@ -508,7 +510,7 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     assert jobs.plan_song("v.mp4", "s.mp3", "Rival", chapters)["status"] == "ok"
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 20.0)
     assert seen["chapter"] == dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"],
-                                   brief="Rival")
+                                   brief="Rival", plan_status="ok")
     assert seen["needs"] == [0]
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0)
     assert seen["chapter"] is None
