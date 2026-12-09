@@ -179,4 +179,6 @@ def timed_assembly_options(report: dict[str, Any], known_ids: set[str], duration
         min_hold=report["min_hold"],
         # Only an agent cut that ends the edit carries one; older assemblies time as before.
         **({"final_hold": report["final_hold"]} if report.get("final_hold") is not None else {}),
+        # The agent's wished holds per shot; assemblies without them time on even shares.
+        **({"holds": report["holds"]} if report.get("holds") is not None else {}),
     )

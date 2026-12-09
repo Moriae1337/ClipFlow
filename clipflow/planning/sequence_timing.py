@@ -103,6 +103,7 @@ def time_ordered_sequence(
     preferred_cuts=None,
     locked_spans=None,
     final_hold=None,
+    holds=None,
 ):
     """Choose musical cuts without reordering shots, crossing source cuts or stretching.
 
@@ -116,6 +117,8 @@ def time_ordered_sequence(
         such as a source-synced dialogue clip; its safe span must cover the hold plus one frame.
     :param final_hold: Optional shortest hold of the last shot in seconds, e.g. an ending that needs time to
         land; ignored when the last shot cannot hold that long.
+    :param holds: Optional per-shot desired hold in seconds, each slot's ideal instead of an even share;
+        soft: floors, capacities and beats still decide.
     :returns: Placements and boundaries on the original music clock.
     :raises ValueError: Invalid input or no complete feasible timing assignment.
     """
@@ -152,6 +155,9 @@ def time_ordered_sequence(
     ):
         raise ValueError("Locked spans must map every shot to None or an increasing time pair")
     lock_times = [t for lock in locked_spans or () if lock for t in lock]
+    if holds is not None and (len(holds) != len(safe_spans) or any(
+            type(h) not in (int, float) or not math.isfinite(h) or h <= 0 for h in holds)):
+        raise ValueError("Desired holds must give one positive time per shot")
 
     @lru_cache(maxsize=None)
     def cut_cost(time):
@@ -253,7 +259,9 @@ def time_ordered_sequence(
         for slot, capacity in enumerate(capacities):
             lock = locked_spans[slot] if locked_spans else None
             ideal = (
-                chapter_durations[chapter_indices[slot]] / chapter_counts[chapter_indices[slot]]
+                holds[slot]
+                if holds is not None
+                else chapter_durations[chapter_indices[slot]] / chapter_counts[chapter_indices[slot]]
                 if has_chapters
                 else duration / len(spans)
             )
@@ -273,7 +281,7 @@ def time_ordered_sequence(
                     if floors[slot] - 1e-8 <= hold <= capacity + 1e-8:
                         deviation = (
                             progress(points[left], points[right]) - 1
-                            if pacing_spans
+                            if pacing_spans and holds is None
                             else (hold - ideal) / ideal
                         )
                         value = (

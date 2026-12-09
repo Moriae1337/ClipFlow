@@ -695,12 +695,12 @@ class EditJobs:
 
         return self.workspace.contained(self.workspace.root / "output" / "mcp" / ("song-" + fingerprint_source(audio)[:12]))
 
-    def look_song(self, audio: str) -> dict:
-        """Describe a workspace song for chapter planning; see ``agent_cut.look_song``."""
+    def look_song(self, audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
+        """Describe a workspace song for chapter planning, or zoom into a range; see ``agent_cut.look_song``."""
         from clipflow.application.editing.agent_cut import look_song
 
         song = self.workspace.audio(audio)
-        return look_song(song, self._song_dir(song))
+        return look_song(song, self._song_dir(song), start, end)
 
     def plan_song(self, video: str, audio: str, brief: str, chapters: list, why: str = "",
                   catalog_path: Optional[str] = None) -> dict:
@@ -745,7 +745,7 @@ class EditJobs:
     def try_cut(
         self, video: str, shots: list, needs: list, audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
-        trims: Optional[list] = None,
+        trims: Optional[list] = None, holds: Optional[list] = None,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
@@ -760,10 +760,11 @@ class EditJobs:
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
                          music=music if music.is_file() else None, lines=list(lines) if lines else None,
                          previous=earlier or None, needs=list(needs), trims=list(trims) if trims else None,
+                         holds=list(holds) if holds else None,
                          chapter=self._planned_chapter(song, source, float(music_start), float(duration)))
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots), needs=list(needs), trims=list(trims or []),
-                      lines=len(lines or []), status=result["status"], problems=result["problems"],
+                      holds=list(holds or []), lines=len(lines or []), status=result["status"], problems=result["problems"],
                       notes=result.get("notes", []),
                       fixed=result.get("fixed", []))
         return result
