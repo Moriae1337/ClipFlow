@@ -390,3 +390,20 @@ def test_free_assembly_keeps_holds_and_moves_chapter_budgets_with_them():
     options = timed_assembly_options(assembly, {s["shot_id"] for s in shots}, 8.0)
     assert options["chapter_durations"] == pytest.approx([5.0, 3.0]) and options["holds"] == assembly["holds"]
     assert "holds" not in steps.free_assembly(snapshot, shots, ["x"] * 10, 8.0, 0.5)
+
+
+def test_a_shot_used_twice_needs_its_own_trim_on_each_use():
+    from clipflow.application.editing.timing import repeats_keep_apart
+
+    snapshot = free_snapshot([8.0, 3.0])
+    long, short = snapshot["shots"]
+    twice = steps.resolve_shot_ids(snapshot, ["00000000", "01010101", "00000000"], allow_repeats=True)
+    assembly = steps.free_assembly(snapshot, twice, ["x"] * 3, 6.0, 0.5, trims=[[0.0, 3.0], None, [5.0, 8.0]])
+    assert [s["shot_id"] for s in assembly["shots"]] == [long["shot_id"], short["shot_id"], long["shot_id"]]
+    assert repeats_keep_apart(assembly["shots"])
+    with pytest.raises(ValueError, match="give each use its own trim"):
+        steps.free_assembly(snapshot, twice, ["x"] * 3, 6.0, 0.5, trims=[[0.0, 3.0], None, None])
+    with pytest.raises(ValueError, match="overlapping trims"):
+        steps.free_assembly(snapshot, twice, ["x"] * 3, 6.0, 0.5, trims=[[0.0, 5.0], None, [4.0, 8.0]])
+    assert not repeats_keep_apart([dict(shot_id="a", trim=[0, 3]), dict(shot_id="a")])
+    assert not repeats_keep_apart([dict(shot_id="a", trim=[0, 3]), dict(shot_id="a", trim=[2.99, 5])])

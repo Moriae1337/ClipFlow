@@ -98,7 +98,7 @@ def test_mcp_tools_return_json_and_sheets():
         return list(look[0] if isinstance(look, tuple) else look), list(cut[0] if isinstance(cut, tuple) else cut)
 
     look, cut = anyio.run(check)
-    assert calls == [("look_source", ("v.mp4", 5, 9, None)),
+    assert calls == [("look_source", ("v.mp4", 5, 9, None, None)),
                      ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None, None, None))]
     assert [p.type for p in look] == ["text", "text", "image"]
     assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
@@ -959,3 +959,77 @@ def test_look_song_zooms_into_a_short_range_only(monkeypatch, tmp_path):
             agent_cut.look_song("a.mp3", tmp_path, start, end)
     with pytest.raises(ValueError, match="both start and end"):
         agent_cut.look_song("a.mp3", tmp_path, 2)
+
+
+def test_try_cut_gives_each_use_of_a_repeated_shot_its_own_need(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 10.0)])
+    clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=2.5, timeline_start=0.0, timeline_end=2.0),
+             dict(asset_path="v.mp4", source_start=5.5, source_end=7.5, timeline_start=2.0, timeline_end=4.0)]
+
+    def free_edit(video, shots, audio, output, **kwargs):
+        plan = output.with_suffix(".edit_plan.json")
+        plan.write_text(json.dumps(dict(clips=clips)))
+        return dict(plan=str(plan))
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return snapshot
+
+    monkeypatch.setattr("clipflow.application.steps.free_edit", free_edit)
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
+    chapter = dict(brief="Rival", story="look, then strike", needs=["the look", "the strike"], source=[0.0, 60.0])
+    result = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
+                               duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
+                               trims=[[0.0, 3.0], [5.0, 8.0]])
+    assert [c["need"] for c in result["clips"]] == ["the look", "the strike"]
+    assert json.loads((tmp_path / "cut.chapter.json").read_text(encoding="utf-8"))["clip_needs"] == [0, 1]
+
+
+def test_look_source_names_skipped_runs_and_pages_through_them(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    many = dict(shots=[shot(f"s{i:011d}", float(i), i + 1.0) for i in range(60)])
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return many
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "frame_sheets", lambda spans: [])
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
+    whole = agent_cut.look_source("v.mp4", 0, 60, catalog=tmp_path / "c.sqlite3")
+    assert whole["thinned"] and whole["pages"] == 2 and whole["page"] is None
+    assert sum(g["shots"] for g in whole["skipped"]) == 12
+    shown = {s["start"] for s in whole["shots"]}
+    assert all(g["start"] not in shown and g["end"] - 1 not in shown for g in whole["skipped"])
+    second = agent_cut.look_source("v.mp4", 0, 60, catalog=tmp_path / "c.sqlite3", page=1)
+    assert not second["thinned"] and second["skipped"] == [] and [s["start"] for s in second["shots"]] == [
+        float(i) for i in range(48, 60)]
+    with pytest.raises(ValueError, match="page must be 0-1"):
+        agent_cut.look_source("v.mp4", 0, 60, catalog=tmp_path / "c.sqlite3", page=2)
