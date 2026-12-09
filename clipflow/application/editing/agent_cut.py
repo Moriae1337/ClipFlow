@@ -123,6 +123,70 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike)
                 frames="middle" if thinned else "start, middle, end", sheets=sheets)
 
 
+LOOK_SHOT_FRAMES = (4, 16)
+LOOK_SHOT_SECONDS = 30.0  # a longer range belongs to look_source
+LOOK_SHOT_SIZES = {"small": dict(column_width=384, columns=4, per_sheet=16),
+                   "large": dict(column_width=640, columns=2, per_sheet=4)}
+
+
+def shot_frame_times(start: float, end: float, frames: int, edge: float = 0.05) -> List[float]:
+    """Return ``frames`` evenly spaced times from the first to the last frame of ``[start, end)``.
+
+    :param edge: Seconds kept off ``end``, more than one frame at 24-30 fps, so the last time never
+        rounds onto the next shot's first frame.
+    """
+    first, last = start, max(start, end - edge)
+    return [round(first + (last - first) * k / (frames - 1), 3) for k in range(frames)]
+
+
+def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None, start: Optional[float] = None,
+              end: Optional[float] = None, frames: int = 8, size: str = "small",
+              crop: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+    """Show frames of one shot or source range with their exact times, optionally larger or cropped.
+
+    Live 2026-12-09: trims were guessed from START/MIDDLE/END frames without times, and a character
+    flashing 0.3 s before a shot's end never showed.
+
+    :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
+    :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}`` and ``sheets``.
+    :raises ValueError: Neither or both of shot and range, an unknown shot, a range over 30 s, or bad
+        frames, size or crop.
+    """
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.application.steps import resolve_shot_ids
+    from clipflow.catalog import SourceCatalog, fingerprint_source
+    from clipflow.scenes import create_timed_frame_sheets
+
+    if (shot is None) == (start is None or end is None):
+        raise ValueError("give either shot or start and end")
+    if type(frames) is not int or not LOOK_SHOT_FRAMES[0] <= frames <= LOOK_SHOT_FRAMES[1]:
+        raise ValueError(f"frames must be a whole number from {LOOK_SHOT_FRAMES[0]} to {LOOK_SHOT_FRAMES[1]}")
+    if size not in LOOK_SHOT_SIZES:
+        raise ValueError(f"size must be one of {', '.join(LOOK_SHOT_SIZES)}")
+    if crop is not None and (
+            len(crop) != 4 or any(type(v) not in (int, float) for v in crop)
+            or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)
+            or crop[2] - crop[0] < 0.1 or crop[3] - crop[1] < 0.1):
+        raise ValueError("crop must be [x0, y0, x1, y1] fractions from 0 to 1, each side at least 0.1")
+    with SourceCatalog(Path(catalog)) as database:
+        snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+    if snapshot is None:
+        raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
+    if shot is not None:
+        found = resolve_shot_ids(snapshot, [shot])[0]
+        sid, path = found["shot_id"], found["candidate"]["file_path"]
+        start, end = found["candidate"]["source_start"], found["candidate"]["source_end"]
+    else:
+        sid, path = None, str(video)
+        start, end = float(start), float(end)
+        if not 0 <= start < end or end - start > LOOK_SHOT_SECONDS:
+            raise ValueError(f"start and end must be an increasing range of at most {LOOK_SHOT_SECONDS:g} s")
+    times = shot_frame_times(start, end, frames)
+    sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None, **LOOK_SHOT_SIZES[size])
+    return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
+                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], sheets=sheets)
+
+
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
     """List transcript lines of a source range: index, spoken time, text and whether its timing is reliable.
 

@@ -15,7 +15,7 @@ SERVER_INSTRUCTIONS = (
     "notebooks to analyze it, and do not read workspace files instead; ClipFlow does the arithmetic and checks. "
     "To edit by hand, when the user asks you to edit yourself: prepare_source the video (repeat until done), "
     "then look_source the whole source, then zoom into "
-    "ranges; find_lines for the characters' own lines. Always look_song, then plan_song with the brief: chapters "
+    "ranges; look_shot a shot up close before trimming it; find_lines for the characters' own lines. Always look_song, then plan_song with the brief: chapters "
     "in story order with their source range, story and 3-6 needs (shot ideas), the ending in the last chapter; "
     "a short edit is one chapter with why that window. Call try_cut for a planned chapter with your shots, the "
     "need each shot shows and your lines, fix every named problem and look at its sheets until status is ok; "

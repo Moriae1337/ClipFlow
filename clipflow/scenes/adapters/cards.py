@@ -326,6 +326,59 @@ def create_frame_cards(
     return cards
 
 
+def create_timed_frame_sheets(
+    file_path: str,
+    times: Sequence[float],
+    *,
+    column_width: int = 384,
+    columns: int = 4,
+    per_sheet: int = 16,
+    crop: Optional[Sequence[float]] = None,
+    jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
+) -> list[bytes]:
+    """Return JPEG sheets of frames at ``times`` (source seconds), each headed by its number and time.
+
+    :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge; the whole frame when None.
+    :raises ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
+    """
+    capture = cv2.VideoCapture(file_path)
+    if not capture.isOpened():
+        raise ValueError(f"Could not open video '{file_path}'.")
+    tiles = []
+    try:
+        fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+        for number, timestamp in enumerate(times):
+            frame = _read_frame(capture, timestamp, fps)
+            if crop:
+                h, w = frame.shape[:2]
+                frame = frame[round(crop[1] * h):round(crop[3] * h), round(crop[0] * w):round(crop[2] * w)]
+            height = max(1, round(frame.shape[0] * column_width / frame.shape[1]))
+            image = cv2.resize(frame, (column_width, height), interpolation=cv2.INTER_AREA)
+            band = np.full((SHEET_HEADER_HEIGHT, column_width, 3), 255, np.uint8)
+            cv2.putText(band, f"#{number}  {timestamp:.2f} s", (10, 33), cv2.FONT_HERSHEY_SIMPLEX,
+                        1.0, (0, 0, 0), 2, cv2.LINE_AA)
+            tiles.append(cv2.vconcat([band, image]))
+    finally:
+        capture.release()
+    sheets = []
+    for first in range(0, len(tiles), per_sheet):
+        group = tiles[first:first + per_sheet]
+        rows = []
+        for start in range(0, len(group), columns):
+            row = group[start:start + columns]
+            tallest = max(tile.shape[0] for tile in row)
+            row = [cv2.copyMakeBorder(t, 0, tallest - t.shape[0], 0, 0, cv2.BORDER_CONSTANT, value=(0, 0, 0))
+                   for t in row]
+            row += [np.zeros_like(row[0])] * (columns - len(row))
+            rows.append(cv2.hconcat([cv2.copyMakeBorder(t, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=(90, 90, 90))
+                                     for t in row]))
+        ok, encoded = cv2.imencode(".jpg", cv2.vconcat(rows), [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+        if not ok:
+            raise ValueError("Could not encode a timed frame sheet")
+        sheets.append(encoded.tobytes())
+    return sheets
+
+
 @traced("video.create_description_cards")
 def create_description_cards(
     candidates: list[CandidateSegment], max_frames: int = 12
