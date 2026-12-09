@@ -265,9 +265,8 @@ def create_server(jobs):
         closes on, e.g. "the hero looks back, then walks away"; give it a shot that can hold 1.5 s.
         Use look_song's chapters for a whole song; a short edit is one chapter, with why saying why that
         window, e.g. "the chorus, the loudest part". Add "flashback": true only when the brief wants that
-        chapter to go back. A plan that ends before the song gets its end moved up to 1.5 s to where the music
-        closes a phrase; end says where and why, and try_cut takes the returned chapters' durations. Fix the
-        problems and call again until status is "ok"; change the plan whenever you find a better idea.
+        chapter to go back. Fix the problems and call again until status is "ok"; change the plan whenever
+        you find a better idea.
         """
         return await anyio.to_thread.run_sync(
             lambda: jobs.plan_song(video, audio, brief, chapters, why, catalog_path))

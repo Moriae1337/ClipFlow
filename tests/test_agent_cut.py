@@ -346,7 +346,7 @@ def test_look_song_gives_chapters_that_meet_on_beats(monkeypatch, tmp_path):
 
     def analyze(path, target_window):
         calls.append(path)
-        return SimpleNamespace(music=music, activity=SimpleNamespace(reason="silent", samples=()))
+        return SimpleNamespace(music=music, activity=SimpleNamespace(reason="silent"))
 
     monkeypatch.setattr("clipflow.application.editing.timing.analyze_music_with_activity", analyze)
     monkeypatch.setattr("clipflow.catalog.fingerprint_source", lambda path: "a" * 64)
@@ -360,11 +360,6 @@ def test_look_song_gives_chapters_that_meet_on_beats(monkeypatch, tmp_path):
     assert abs(chapters[-1]["music_start"] + chapters[-1]["duration"] - 95.3) < 1e-3
     assert (tmp_path / "song" / "music.json").is_file()
     assert agent_cut.look_song("s.mp3", tmp_path / "song") == song and len(calls) == 1
-    assert json.loads((tmp_path / "song" / "ends.json").read_text(encoding="utf-8"))["candidates"]
-    # A song looked at before ends.json existed is analysed once more for it; its chapters stay.
-    (tmp_path / "song" / "ends.json").unlink()
-    assert agent_cut.look_song("s.mp3", tmp_path / "song") == song and len(calls) == 2
-    assert (tmp_path / "song" / "ends.json").is_file()
 
 
 def test_apply_cut_joins_chapters_with_their_voices(monkeypatch, tmp_path):
@@ -498,7 +493,7 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     (tmp_path / "v.mp4").write_bytes(b"v")
     (tmp_path / "s.mp3").write_bytes(b"s")
     monkeypatch.setattr(agent_cut, "look_song", lambda audio, directory: dict(chapters=[dict(music_start=0.0, duration=20.0)]))
-    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song, brief, why, ends=None: dict(
+    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song, brief, why: dict(
         status="ok", problems=[], brief=brief, why=why,
         chapters=[dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"])]))
     seen = {}
@@ -693,19 +688,8 @@ def test_plan_song_marks_the_last_chapter_as_the_ending(monkeypatch):
     result = agent_cut.plan_song("v.mp4", [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0]),
                                            dict(told, music_start=20.0, duration=20.0, source=[30.0, 60.0])],
                                  catalog="c.sqlite3", song=song, brief="Rival")
-    assert result["status"] == "ok" and result["end"] is None
+    assert result["status"] == "ok"
     assert [c.get("final", False) for c in result["chapters"]] == [False, True]
-    # A plan ending before the song moves its end to the nearest phrase end and says why.
-    ends = dict(candidates=[dict(time=19.0, kind="bar", drop_db=0.5), dict(time=20.6, kind="phrase", drop_db=6.0)])
-    window = agent_cut.plan_song("v.mp4", [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0])],
-                                 catalog="c.sqlite3", song=song, brief="Rival", why="the first verse", ends=ends)
-    assert window["chapters"][0]["duration"] == 20.6
-    assert window["end"] == dict(asked=20.0, actual=20.6, reason="phrase end: the music falls 6 dB after it")
-    # A plan that runs to the song's end keeps it.
-    whole = agent_cut.plan_song("v.mp4", [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0]),
-                                          dict(told, music_start=20.0, duration=20.0, source=[30.0, 60.0])],
-                                catalog="c.sqlite3", song=song, brief="Rival", ends=ends)
-    assert whole["end"] is None and whole["chapters"][-1]["duration"] == 20.0
 
 
 def test_ending_problems_want_the_last_need_held_long_enough():
