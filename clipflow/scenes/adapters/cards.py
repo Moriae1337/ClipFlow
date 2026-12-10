@@ -335,10 +335,12 @@ def create_timed_frame_sheets(
     per_sheet: int = 16,
     crop: Optional[Sequence[float]] = None,
     jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
+    labels: Optional[Sequence[str]] = None,
 ) -> list[bytes]:
     """Return JPEG sheets of frames at ``times`` (source seconds), each headed by its number and time.
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge; the whole frame when None.
+    :param labels: One header per frame in place of its number and time.
     :raises ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
     """
     capture = cv2.VideoCapture(file_path)
@@ -355,7 +357,8 @@ def create_timed_frame_sheets(
             height = max(1, round(frame.shape[0] * column_width / frame.shape[1]))
             image = cv2.resize(frame, (column_width, height), interpolation=cv2.INTER_AREA)
             band = np.full((SHEET_HEADER_HEIGHT, column_width, 3), 255, np.uint8)
-            cv2.putText(band, f"#{number}  {timestamp:.2f} s", (10, 33), cv2.FONT_HERSHEY_SIMPLEX,
+            text = labels[number] if labels is not None else f"#{number}  {timestamp:.2f} s"
+            cv2.putText(band, text, (10, 33), cv2.FONT_HERSHEY_SIMPLEX,
                         1.0, (0, 0, 0), 2, cv2.LINE_AA)
             tiles.append(cv2.vconcat([band, image]))
     finally:
