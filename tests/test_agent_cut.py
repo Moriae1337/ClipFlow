@@ -29,8 +29,8 @@ def clip(start, end):
 
 def test_cut_problems_name_talking_and_back_jumps_are_only_notes():
     clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
-    problems = agent_cut.cut_problems(clips, [(2.0, 4.0)])
-    assert len(problems) == 1 and problems[0].startswith("clip 1: someone speaks")
+    problems, notes = agent_cut.cut_findings(clips, [(2.0, 4.0)])
+    assert problems == [] and len(notes) == 1 and notes[0].startswith("clip 1: someone speaks")
     assert agent_cut.order_notes(clips) == [
         "clip 1 goes back 8.0 s in the source; make sure it does not contradict what the viewer already saw"]
     assert agent_cut.order_notes([clip(0, 2), clip(3, 5)]) == []
@@ -122,7 +122,7 @@ def test_source_speech_uses_word_times_not_stretched_segments(monkeypatch):
 
     speech = agent_cut.source_speech(Database(), "source")
     assert agent_cut.cut_problems([clip(20, 30)], speech) == []
-    assert agent_cut.cut_problems([clip(50, 51.2)], speech)[0].startswith("clip 0: someone speaks")
+    assert agent_cut.cut_findings([clip(50, 51.2)], speech)[1][0].startswith("clip 0: someone speaks")
 
 
 def timed(t0, t1, s0, s1):
@@ -424,9 +424,12 @@ def test_still_under_loud_names_long_frozen_shots_in_loud_music():
     energy = [dict(start=0, end=5, level=9), dict(start=5, end=10, level=2)]
     clips = [timed(0, 4, 0, 4), timed(5, 9, 10, 14), timed(4, 5, 20, 21)]
     problems = agent_cut.still_under_loud(clips, [0.0, 0.0, 0.0], energy)
-    assert problems == ["clip 0 holds a still shot 4.0 s while the music is loud (level 9); put a moving shot "
-                        "there or add a shot to cut it shorter"]
+    assert problems == ["clip 0 holds a still shot 4.0 s while the music is loud (level 9); a moving shot or one "
+                        "more cut may fit better"]
     assert agent_cut.still_under_loud(clips, [0.5, 0.0, 0.0], energy) == []
+    # A line over the clip: its speaker may hold still while the music is ducked.
+    line = dict(line=0, at_clip=0, at=0.5, duration=3.0)
+    assert agent_cut.still_under_loud(clips, [0.0, 0.0, 0.0], energy, [line]) == []
 
 
 def test_jobs_journal_records_a_call(tmp_path):
@@ -638,12 +641,14 @@ def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):
 
 def test_cut_problems_offer_a_talking_clip_its_own_line():
     clips = [timed(0, 2, 10, 12)]
-    problems = agent_cut.cut_problems(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
-    assert problems == ['clip 0: someone speaks in the source here (100%); with no voice a moving mouth is silent - '
-                        'if its line fits the story here, give it that line ({"segments": [7, 8], "at_clip": 0}); '
-                        'otherwise pick a quieter shot or one where no mouth is seen']
-    assert agent_cut.cut_problems(clips, [(10.0, 12.0)])[0].endswith(
-        "is silent - pick a quieter shot or one where no mouth is seen")
+    _, notes = agent_cut.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
+    assert notes == ['clip 0: someone speaks in the source here (100%); with no voice a moving mouth is silent - '
+                     'if its line fits the story here, give it that line ({"segments": [7, 8], "at_clip": 0}); '
+                     'otherwise a quieter shot or one where no mouth is seen may fit better; keep it if no mouth '
+                     'moves on the sheet']
+    assert agent_cut.cut_findings(clips, [(10.0, 12.0)])[1][0].endswith(
+        "is silent - a quieter shot or one where no mouth is seen may fit better; keep it if no mouth moves on "
+        "the sheet")
 
 
 def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeypatch, tmp_path):
@@ -1148,3 +1153,12 @@ def test_check_sheets_show_each_clip_in_one_labelled_row(monkeypatch):
     assert calls[0][2][:3] == ["clip 0 START", "clip 0 MIDDLE", "clip 0 END"] and len(calls[0][1]) == 12
     assert calls[1][2] == ["clip 4 START", "clip 4 MIDDLE", "clip 4 END"]
     assert calls[1][1] == [4.05, 4.5, 4.95]
+
+
+def test_overrun_notes_name_a_line_heard_over_the_next_clip():
+    clips = [timed(0, 2.3, 42.5, 44.8), timed(2.3, 6, 53, 56.7), timed(6, 8, 60, 62)]
+    long_line = dict(line=0, at_clip=0, at=0.0, duration=4.0)
+    short_line = dict(line=1, at_clip=1, at=3.0, duration=3.5)
+    assert agent_cut.overrun_notes(clips, [long_line, short_line], [(41.9, 46.6), None, None]) == [
+        "line 0 runs 1.7 s past clip 0 into clip 1; hold clip 0 longer (its shot has 4.7 s), or make sure "
+        "clip 1 shows the speaker"]
