@@ -641,6 +641,8 @@ def test_plan_song_marks_the_last_chapter_as_the_ending(monkeypatch):
             return _moment_snapshot()
 
     monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
     monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
     moment = lambda sid, role: dict(shot=sid, saw="close: the rival's face", role=role, over=[])
     first = [moment("shot00000", "Rival close-up"), moment("shot00001", "the knife"), moment("shot00002", "a look")]
@@ -814,6 +816,8 @@ def _one_shot_catalog(monkeypatch):
 
     monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
     monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
 
 
 def test_look_shot_times_a_shot_and_passes_size_and_crop(monkeypatch, tmp_path):
@@ -1097,6 +1101,8 @@ def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blin
             return _moment_snapshot()
 
     monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
     monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
     song = dict(chapters=[dict(music_start=0.0, duration=20.0)])
     frame = dict(music_start=0.0, duration=20.0, source=[0.0, 60.0])
@@ -1249,6 +1255,9 @@ def test_look_final_shows_cuts_and_line_starts_and_records_the_answer(monkeypatc
     assert look["status"] == "look" and look["sheets"] == [b"s"]
     assert shown["labels"] == ["line 0 starts", "cut 0|1 before", "cut 0|1 after", "cut 1|2 before", "cut 1|2 after"]
     assert [round(t, 2) for t in shown["times"]] == [1.54, 1.94, 2.54, 4.94, 5.54]
+    kept = agent_cut.look_final(final, tmp_path / "cut.final.mp4", dict(lines="Gin smiles", worst="cut 1|2", redo=False))
+    assert kept["status"] == "answer" and kept["problems"] == [
+        "you named cut 1|2 as the worst: fix it (redo: true), or say in keep why it stays"]
     done = agent_cut.look_final(final, tmp_path / "cut.final.mp4", dict(lines="Gin smiles", worst="cut 1|2", redo=True))
     assert done["status"] == "done" and done["next"].startswith("change the moments")
     assert json.loads((tmp_path / "cut.final.look.json").read_text(encoding="utf-8"))["answer"]["worst"] == "cut 1|2"
@@ -1273,3 +1282,44 @@ def test_jobs_look_final_waits_for_the_render(monkeypatch, tmp_path):
                                                                                    video=str(video), sheets=[]))
     result = jobs.look_final(plan=str(plan))
     assert result["final"].endswith("cut.final.edit_plan.json") and result["video"].endswith("cut.final.mp4")
+
+
+def test_scene_notes_name_a_line_over_a_shot_from_another_scene():
+    voices = [dict(line=0, at_clip=0, source_start=74.6, source_end=76.1),
+              dict(line=1, at_clip=1, source_start=42.5, source_end=44.0)]
+    assert agent_cut.scene_notes(voices, [(134.7, 144.6), (35.4, 38.5)]) == [
+        "line 0 (source 74.6) plays over clip 0, a shot from 134.7 s, another scene: its lips will not match; "
+        "check on the sheet that no other character talks there and no mouth moves to other words"]
+
+
+def test_story_notes_show_order_width_one_framing_and_silent_talk():
+    snap = _moment_snapshot()
+    m = lambda sid, saw, **kw: dict(shot=sid, saw=saw, role="r", **kw)
+    chapter = dict(source=[0.0, 60.0], moments=[m("shot00002", "close: a smile"), m("shot00000", "close: eyes"),
+                                                m("shot00003", "close: a grin", line=[1, 1]),
+                                                m("shot00004", "Close: him again")])
+    notes = agent_cut.story_notes(0, chapter, snap, [(20.0, 30.0)], 60.0)
+    assert notes == [
+        "chapter 0 moment 0: someone talks in this shot (100%) and it has no line; give it its line, or check on its "
+        "frames that no mouth moves",
+        "chapter 0: moments go 20 -> 0 -> 30 -> 40 s in the source; is that the story you want?",
+        "chapter 0: source 0-60 is most of the video; narrow it to the scene you tell",
+        "chapter 0: 4 of 4 moments are close; a wide or an action shot would give them room"]
+    calm = dict(source=[0.0, 20.0], moments=[m("shot00000", "wide: a roof"), m("shot00001", "close: a face")])
+    assert agent_cut.story_notes(0, calm, snap, None, 60.0) == []
+
+
+def test_look_shot_shows_speech_and_the_lines_spoken_in_the_shot(monkeypatch, tmp_path):
+    import types
+
+    import clipflow.scenes as scenes
+
+    _one_shot_catalog(monkeypatch)
+    seg = lambda text, a, b: types.SimpleNamespace(text=text, start=a, end=b, words=[])
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: [(4.5, 5.5)])
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: types.SimpleNamespace(
+        segments=[seg("Bye-bye now.", 4.6, 5.4), seg("Later.", 9.0, 10.0)]))
+    monkeypatch.setattr(scenes, "create_timed_frame_sheets", lambda path, times, **kw: [])
+    monkeypatch.setattr(scenes, "find_inner_cuts", lambda path, start, end: [])
+    result = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", shot="abcdef01")
+    assert result["speech"] == 0.49 and result["lines"] == [dict(line=0, text="Bye-bye now.")]

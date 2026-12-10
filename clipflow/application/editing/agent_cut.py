@@ -177,7 +177,8 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
     :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
-        where the picture changes at once inside the range, a hint for trims), ``ask`` and ``sheets``.
+        where the picture changes at once inside the range, a hint for trims), ``speech`` (share of the range
+        where someone talks), ``lines`` spoken in it (find_lines indexes), ``ask`` and ``sheets``.
     :raises ValueError: Neither or both of shot and range, an unknown shot, a range over 30 s, or bad
         frames, size or crop.
     """
@@ -198,7 +199,9 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
             or crop[2] - crop[0] < 0.1 or crop[3] - crop[1] < 0.1):
         raise ValueError("crop must be [x0, y0, x1, y1] fractions from 0 to 1, each side at least 0.1")
     with SourceCatalog(Path(catalog)) as database:
-        snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+        source_id = fingerprint_source(video)
+        snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        speech, analysis = source_speech(database, source_id), load_transcript(database, source_id)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     if shot is not None:
@@ -214,9 +217,13 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None, **LOOK_SHOT_SIZES[size])
     # Live 2026-12-09: on a fast AMV one detected shot held three pictures; the agent trimmed by guess.
     cuts = find_inner_cuts(path, start, end)
+    # Live 2026-12-10: talking shots were picked with no line and stayed silent mouths; show it while choosing.
+    spoken = [dict(line=n, text=s.text.strip()) for n, s in enumerate(analysis.segments if analysis else [])
+              if s.text.strip() and s.end > start and s.start < end]
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
-                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts, ask=LOOK_SHOT_ASK,
-                sheets=sheets)
+                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts,
+                speech=round(source_speech_fraction(start, end, speech), 2) if speech else None, lines=spoken,
+                ask=LOOK_SHOT_ASK, sheets=sheets)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
@@ -542,12 +549,15 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
         planned[-1]["final"] = True  # its last moment is how the edit ends
     last = song["chapters"][-1]
     problems += plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
+    with SourceCatalog(Path(catalog)) as database:
+        speech = source_speech(database, fingerprint_source(video))
+    video_end = max((s["candidate"]["source_end"] for s in snapshot.get("shots", [])), default=0.0)
     for k, chapter in enumerate(planned):
         found, wanted, hints = moment_findings(k, chapter, snapshot, looked, (hits or [])[k] if hits and k < len(hits)
                                                else [])
         problems += found
         todo += wanted
-        notes += hints
+        notes += hints + story_notes(k, chapter, snapshot, speech, video_end)
     status = "problems" if problems else "draft" if todo else "ok"
     return dict(status=status, problems=problems, todo=todo, notes=plan_notes(planned) + notes,
                 brief=brief.strip(), why=why.strip(), chapters=planned)
@@ -559,6 +569,40 @@ MIN_MOMENTS, MAX_MOMENTS = 3, 16  # moments per chapter: enough to tell a story,
 PLAN_HIT_STRENGTH = 8  # a beat or hit this strong (0-9) is worth a moment that lands on it
 HIT_SECONDS = 0.3  # a moment's hit this close to a song hit lands on it
 LISTED_HITS = 6
+
+
+WIDE_SOURCE_SHARE = 0.5  # a chapter drawing on more of the video than this has no one scene to tell
+SAME_FRAMING_SHARE = 0.8  # this share of moments with one framing reads as one shot repeated
+
+
+def story_notes(k: int, chapter: dict, snapshot: dict, speech: Optional[List[Tuple[float, float]]],
+                video_end: float) -> List[str]:
+    """Return short hints on a chapter's story: its moments' source order, a too wide source, one framing
+    repeated and talking shots with no line."""
+    # Live 2026-12-10: a 0-210 s chapter jumped 15 -> 35 -> 46 -> 82 -> 67 -> 134 -> 23 s with 6 smiling close-ups.
+    notes, starts, framings = [], [], []
+    for j, m in enumerate(chapter["moments"]):
+        found = next((s for s in snapshot.get("shots", []) if m["shot"] and s["shot_id"].startswith(m["shot"])), None)
+        if found is None:
+            continue
+        a, b = m.get("trim") or (found["candidate"]["source_start"], found["candidate"]["source_end"])
+        starts.append(a)
+        framings.append(m["saw"].split(":")[0].split()[0].lower() if m["saw"].split() else "")
+        share = source_speech_fraction(a, b, speech) if speech else 0.0
+        if share >= MOSTLY_SPEECH and "line" not in m:
+            notes.append(f"chapter {k} moment {j}: someone talks in this shot ({share:.0%}) and it has no line; "
+                         "give it its line, or check on its frames that no mouth moves")
+    if any(b < a for a, b in zip(starts, starts[1:])):
+        notes.append(f"chapter {k}: moments go " + " -> ".join(f"{a:.0f}" for a in starts)
+                     + " s in the source; is that the story you want?")
+    a, b = chapter["source"]
+    if video_end and b - a > WIDE_SOURCE_SHARE * video_end:
+        notes.append(f"chapter {k}: source {a:.0f}-{b:.0f} is most of the video; narrow it to the scene you tell")
+    top = max(set(framings), key=framings.count) if framings else ""
+    if len(framings) >= 4 and top and framings.count(top) >= SAME_FRAMING_SHARE * len(framings):
+        notes.append(f"chapter {k}: {framings.count(top)} of {len(framings)} moments are {top}; a wide or an "
+                     "action shot would give them room")
+    return notes
 
 
 def normalize_moment(moment: dict) -> dict:
@@ -759,6 +803,22 @@ def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: 
             problems.append(f"clip {i} holds a still shot {hold:.1f} s while the music is loud "
                             f"(level {max(levels)}); a moving shot or one more cut may fit better")
     return problems
+
+
+OTHER_SCENE_SECONDS = 20.0  # a shot this far from its line in the source belongs to another scene
+
+
+def scene_notes(voices: List[dict], shot_of: List[Optional[Tuple[float, float]]]) -> List[str]:
+    """Name lines laid over a shot from another scene, so the agent checks that no one else talks there."""
+    notes = []
+    for v in voices:
+        k = v["at_clip"]
+        shot = shot_of[k] if 0 <= k < len(shot_of) else None
+        if shot and (v["source_start"] > shot[1] + OTHER_SCENE_SECONDS or v["source_end"] < shot[0] - OTHER_SCENE_SECONDS):
+            notes.append(f"line {v['line']} (source {v['source_start']:.1f}) plays over clip {k}, a shot from "
+                         f"{shot[0]:.1f} s, another scene: its lips will not match; check on the sheet that no "
+                         "other character talks there and no mouth moves to other words")
+    return notes
 
 
 LINE_OVERRUN_SECONDS = 1.0  # a line running this far into the next clip is heard over another picture
@@ -969,7 +1029,8 @@ def try_cut(
         mouth_notes += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy,
                                         voices)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
-    notes = mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners]) + order_notes(clips)
+    notes = (mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners])
+             + scene_notes(voices, [o[:2] if o else None for o in owners]) + order_notes(clips))
     if looked is not None:
         by_id = {s["shot_id"]: s for s in (snapshot or {}).get("shots", [])}
         unseen = sorted({i for i, o in enumerate(owners) if o and o[2] in by_id and not was_looked(by_id[o[2]], looked)})
@@ -1140,7 +1201,7 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
 
 FINAL_LOOK_SECONDS = 0.3  # frames this far either side of a cut, and after a line starts
 FINAL_ASK = ("for each line, what the viewer sees as it starts; the worst cut and why; redo: true if you will "
-             "change the cut. Answer with answer={lines, worst, redo}.")
+             "change the cut, or keep: why it stays. Answer with answer={lines, worst, redo, keep}.")
 
 
 def final_marks(final_plan: dict) -> List[Tuple[float, str]]:
@@ -1164,15 +1225,20 @@ def look_final(final_plan: PathLike, video: PathLike, answer: Optional[dict] = N
 
     :param final_plan: The ``.final.edit_plan.json`` apply_cut wrote; ``.final.look.json`` keeps the answer.
     :param video: The rendered video.
-    :param answer: ``{lines, worst, redo}``; ``None`` shows the frames. It never blocks: a redo goes back to
-        plan_song or try_cut.
-    :returns: ``status`` "look" with ``marks``, ``ask`` and ``sheets``, or "done" with the recorded ``answer``.
+    :param answer: ``{lines, worst, redo, keep}``; ``None`` shows the frames. A named worst cut needs redo or
+        a keep reason; it never blocks the render, and a redo goes back to plan_song or try_cut.
+    :returns: ``status`` "look" with ``marks``, ``ask`` and ``sheets``, "answer" with ``problems`` for an
+        answer to complete, or "done" with the recorded ``answer``.
     """
     from clipflow.scenes import create_timed_frame_sheets
 
     final_plan = Path(final_plan)
     record = final_plan.with_name(final_plan.name[: -len(".edit_plan.json")] + ".look.json")
     if answer is not None:
+        # Live 2026-12-10: the agent named its worst cut, then kept it with redo false and no reason.
+        if str(answer.get("worst", "")).strip() and not answer.get("redo") and not str(answer.get("keep", "")).strip():
+            return dict(status="answer", problems=[
+                f"you named {answer['worst']} as the worst: fix it (redo: true), or say in keep why it stays"])
         write_json_atomic(record, dict(answer=answer), ensure_ascii=False)
         redo = bool(answer.get("redo"))
         return dict(status="done", answer=answer, next=(

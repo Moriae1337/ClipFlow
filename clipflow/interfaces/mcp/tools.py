@@ -256,7 +256,9 @@ def create_server(jobs):
 
         Look at a shot before you plan it: plan_song takes only shots you looked at, as moments with what you
         saw (ask says what to write). Give shot (an id from look_source) or start and end (at most 30 s apart).
-        size="large" (the default) shows up to 4 big frames per sheet, "small" more and smaller; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
+        speech is the share of the shot where someone talks and lines the find_lines lines spoken in it: a
+        talking shot with no line shows a silent mouth. size="large" (the default) shows up to 4 big frames
+        per sheet, "small" more and smaller; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
         [0, 0.7, 1, 1] for the bottom strip where captions sit. Use it before try_cut to find where a caption
         or another character starts, then cut it off with trims using the times shown. cuts lists times
         inside the range where the picture changes at once (a cut the shot detection missed, or a flash);
@@ -288,8 +290,9 @@ def create_server(jobs):
         "source": [300, 900], "story": "the hero watches calmly, then strikes", "moments": [{"shot": "ab12cd34",
         "saw": "close: his face, eyes on the camera, the same in the last frame", "role": "he notices her",
         "line": 412, "hit": 44.3, "over": [{"shot": "ef56ab78", "saw": "wide: his back in the rain"}]}]}.
-        A moment is a shot you looked at with look_shot: saw is what its first and last frame show (who,
-        close/medium/wide, a face or a back), role what it does in the story; line (a find_lines index or
+        A moment is a shot you looked at with look_shot: saw is what its first and last frame show, starting
+        with close, medium or wide (who, a face or a back), role what happens in it, e.g. "he draws his
+        sword", not a mood; line (a find_lines index or
         [first, last]) plays that line over it, hit is a song time it should land on, trim [in, out] keeps a
         part of it, over lists shots you compared it with. Moments are in edit order; the last chapter's last
         moment is the ending, a shot that can hold 1.5 s. Build it step by step: look_shot a shot, then call
@@ -309,7 +312,8 @@ def create_server(jobs):
 
         Use line indexes in try_cut lines; reliable=false lines have doubtful timing. A line's own shot may
         show the speaker's back or a wide view: look_shot it before using it, and lay the line over another
-        shot of the speaker when that shows them better.
+        shot of the speaker when that shows them better, best from the same scene and with no one else
+        talking there.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.find_lines(video, start, end, catalog_path))
 
@@ -332,8 +336,9 @@ def create_server(jobs):
         appear twice when each use has its own trim and the trims do not overlap, e.g. a long shot's look and
         its strike. lines are
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
-        is the line's own shot, the voice starts where the mouth moves in it; any other shot of the speaker
-        works too, e.g. a close-up of their face, and the voice then starts with that clip. Read problems and the
+        is the line's own shot, the voice starts where the mouth moves in it. Another shot of the speaker
+        works too, best from the same scene, and the voice then starts with that clip: check on its frames
+        that no other character talks there and no mouth moves to other words. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes are not problems:
@@ -371,8 +376,8 @@ def create_server(jobs):
 
         Give the same plan or plans as apply_cut. Frames are labelled "cut 2|3 before", "cut 2|3 after" and
         "line 0 starts" (0.3 s in). Then answer={"lines": "what the viewer sees as each line starts",
-        "worst": "the worst cut and why", "redo": false}. It never blocks; with redo true change the moments
-        with plan_song or the cut with try_cut, check_cut and apply_cut again.
+        "worst": "the worst cut and why", "redo": true} to fix it: change the moments with plan_song or the
+        cut with try_cut, check_cut and apply_cut again; or "redo": false with "keep": why the worst cut stays.
         """
         result = await anyio.to_thread.run_sync(lambda: jobs.look_final(plan, plans, answer))
         return with_sheets(result, "final", "frames of the rendered edit") if "sheets" in result else result
