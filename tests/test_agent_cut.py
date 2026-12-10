@@ -1392,3 +1392,38 @@ def test_a_voice_over_part_of_a_clip_leaves_only_its_unvoiced_talk_silent():
     late = dict(over, at=2.0, duration=2.0)
     assert agent_cut.cut_findings(clips, [(10.0, 11.8)], [late])[0][0].startswith(
         "clip 0 talks in the source (45%) and is silent here")
+
+
+def test_clear_edges_slides_a_clip_off_another_shots_frames(monkeypatch):
+    import clipflow.scenes as scenes
+
+    cuts = {"tail": [62.29]}
+    monkeypatch.setattr(scenes, "find_inner_cuts",
+                        lambda path, start, end, edge=0: [c for c in cuts["tail"] if start <= c <= end])
+    clip = dict(asset_path="v.mp4", source_start=57.05, source_end=62.3, timeline_start=5.17, timeline_end=10.43)
+    slid, note = agent_cut.clear_edges(clip, (56.63, 62.33), 2, [])
+    assert (round(slid["source_start"], 2), round(slid["source_end"], 2)) == (56.94, 62.19)
+    assert slid["timeline_end"] == 10.43
+    assert note == "clip 2 slid 0.11 s earlier in its shot to leave out another shot's frames at its end"
+    stuck, note = agent_cut.clear_edges(clip, (57.05, 62.33), 2, [])
+    assert stuck is clip and note.startswith("clip 2 shows another shot's frames at its end (a cut at 62.29 s)")
+    cuts["tail"] = []
+    assert agent_cut.clear_edges(clip, (56.63, 62.33), 2, []) == (clip, None)
+
+
+def test_a_line_rings_on_after_its_last_word_but_stops_before_the_next():
+    import types
+
+    word = lambda w, a, b: types.SimpleNamespace(word=w, start=a, end=b, probability=0.9)
+    seg = lambda text, words: types.SimpleNamespace(text=text, start=words[0].start, end=words[-1].end, words=words,
+                                                     no_speech_prob=0.0, avg_logprob=-0.1, id=0)
+    from clipflow.contracts.speech import SpeechAnalysis
+
+    analysis = SpeechAnalysis.model_validate(dict(file_path="s.mp4", duration=100, segments=[
+        dict(text="Bye-bye now.", start=74.7, end=75.9, words=[dict(word="Bye-bye", start=74.7, end=75.3, probability=0.9),
+                                                             dict(word="now.", start=75.58, end=75.92, probability=0.9)]),
+        dict(text="So.", start=76.2, end=76.5, words=[dict(word="So.", start=76.2, end=76.5, probability=0.9)]),
+        dict(text="Later.", start=90.0, end=91.0, words=[dict(word="Later.", start=90.0, end=91.0, probability=0.9)])]))
+    near, far = agent_cut.line_spans(analysis, [dict(segments=[0, 0], at_clip=0), dict(segments=[2, 2], at_clip=1)])
+    assert round(near["source_end"], 2) == 76.15  # 0.05 s before "So."
+    assert round(far["source_end"], 2) == 91.5  # 0.5 s of tail

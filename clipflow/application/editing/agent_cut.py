@@ -269,8 +269,15 @@ def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
         if not 0 <= first <= last < len(analysis.segments):
             raise ValueError(f"line {k}: segments {first}-{last} are not in the transcript")
         span = policy.span_for(analysis, tuple(range(first, last + 1)))
-        spans.append(dict(line=k, at_clip=at, text=span.text, source_start=span.start, source_end=span.end,
-                          duration=span.end - span.start))
+        # Live 2026-12-10: lines stopped 0.18 s after the last word, cut off mid-breath; let the sound ring on,
+        # never into the next spoken word.
+        segment = analysis.segments[last]
+        word_end = segment.words[-1].end if segment.words else segment.end
+        after = [s.words[0].start if s.words else s.start for s in analysis.segments[last + 1:] if s.text.strip()]
+        end = max(span.end, min(word_end + LINE_TAIL_SECONDS, (after[0] if after else math.inf) - NEXT_WORD_GAP,
+                                getattr(analysis, "duration", None) or math.inf))
+        spans.append(dict(line=k, at_clip=at, text=span.text, source_start=span.start, source_end=end,
+                          duration=end - span.start))
     return spans
 
 
@@ -367,6 +374,48 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                                 f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
                 break
     return problems, notes
+
+
+EDGE_SECONDS = 0.25  # a cut this close to a clip's edge leaves a few frames of another shot: a flicker
+EDGE_MARGIN = 0.1  # OpenCV times can trail the render's seek by a frame or two; slide past them
+
+
+def clear_edges(clip: dict, shot: Optional[Tuple[float, float]], k: int, synced: List[dict]
+                ) -> Tuple[dict, Optional[str]]:
+    """Slide a clip inside its shot off a picture cut near its start or end, keeping its length.
+
+    :param shot: The kept source range the clip may move in.
+    :param synced: Lines in sync with this clip; a slide that would lose their sync is not made.
+    :returns: The slid clip with what was done; the same clip with a note when it cannot move; or the same
+        clip with ``None`` when no edge shows another shot.
+    """
+    from clipflow.scenes import find_inner_cuts
+
+    a, b = clip["source_start"], clip["source_end"]
+    try:
+        tail = [c for c in find_inner_cuts(clip["asset_path"], max(a, b - 2 * EDGE_SECONDS), b + 0.01, edge=0)
+                if c > b - EDGE_SECONDS]
+        head = [c for c in find_inner_cuts(clip["asset_path"], a, min(b, a + 2 * EDGE_SECONDS), edge=0)
+                if c < a + EDGE_SECONDS]
+    except ValueError:
+        return clip, None
+    # Live 2026-12-10: clips ended on 1-2 frames of the next shot, a flicker at two cuts of a good edit.
+    shift = -(b - tail[0] + EDGE_MARGIN) if tail else (head[-1] - a + EDGE_MARGIN) if head else 0.0
+    if not shift:
+        return clip, None
+    side = "end" if tail else "start"
+    moved = dict(clip, source_start=a + shift, source_end=b + shift)
+    room = shot is not None and shot[0] - 0.05 <= a + shift and b + shift <= shot[1] + 0.05
+    if room and all(in_sync(moved, v) for v in synced):
+        return moved, (f"clip {k} slid {abs(shift):.2f} s {'earlier' if shift < 0 else 'later'} in its shot to leave "
+                       f"out another shot's frames at its {side}")
+    at = tail[0] if tail else head[-1]
+    return clip, (f"clip {k} shows another shot's frames at its {side} (a cut at {at:.2f} s): a flicker; trim it "
+                  "to stay inside one picture or pick another part of the shot")
+
+
+LINE_TAIL_SECONDS = 0.5  # a line may ring on this long after its last word, over the next clip if need be
+NEXT_WORD_GAP = 0.05  # and stops this long before the next spoken word
 
 
 SILENT_MOUTH_SHARE = 0.4  # a clip talking this much of its length reads as a mouth moving with no voice
@@ -1079,9 +1128,18 @@ def try_cut(
             if moved is not None:
                 clips[i] = moved
                 fixed.append(f"clip {i} moved to a quiet part of its shot")
+    edge_notes = []
+    for i, (clip, found) in enumerate(zip(clips, owners)):
+        slid, note = clear_edges(clip, found[:2] if found else None, i, [v for v in voices if in_sync(clip, v)])
+        if slid is not clip:
+            clips[i] = slid
+            fixed.append(note)
+        elif note:
+            edge_notes.append(note)
     spoken = [(n, s.words[0].start if s.words else s.start, s.words[-1].end if s.words else s.end)
               for n, s in enumerate(analysis.segments if analysis is not None else []) if s.text.strip()]
     found, mouth_notes = cut_findings(clips, speech, voices, spoken)
+    mouth_notes += edge_notes
     problems += found
     motion_by_shot = {s["shot_id"]: s["candidate"].get("motion_score") for s in (snapshot or {}).get("shots", [])}
     song = Path(music).with_name("song.json") if music is not None else None
