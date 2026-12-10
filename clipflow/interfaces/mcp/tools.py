@@ -252,7 +252,7 @@ def create_server(jobs):
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
         frames: int = 8, size: str = "small", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
     ):
-        """See one shot or a short source range up close: 4-16 frames, each with its exact source time.
+        """Look at one shot or a short source range up close: 4-16 frames, each with its exact source time.
 
         Give shot (an id from look_source) or start and end (at most 30 s apart). size="large" shows up to 4
         bigger frames per sheet; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
@@ -300,7 +300,9 @@ def create_server(jobs):
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
-        Use line indexes in try_cut lines; reliable=false lines have doubtful timing.
+        Use line indexes in try_cut lines; reliable=false lines have doubtful timing. A line's own shot may
+        show the speaker's back or a wide view: look_shot it before using it, and lay the line over another
+        shot of the speaker when that shows them better.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.find_lines(video, start, end, catalog_path))
 
@@ -321,7 +323,8 @@ def create_server(jobs):
         appear twice when each use has its own trim and the trims do not overlap, e.g. a long shot's look and
         its strike. lines are
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
-        is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
+        is the line's own shot, the voice starts where the mouth moves in it; any other shot of the speaker
+        works too, e.g. a close-up of their face, and the voice then starts with that clip. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes name clips that go
@@ -340,9 +343,11 @@ def create_server(jobs):
         """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
 
         seen: one item per clip, e.g. {"clip": 4, "what": "only the rival's hand with a knife at the edge",
-        "subject": "partial", "fits": "no"}. Write what is in frame first, then subject: clear (the brief's
-        subject is well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none;
-        then fits: does the clip show its need from try_cut, yes, partly or no.
+        "framing": "close", "subject": "partial", "fits": "no"}. Write what is in frame first, then framing
+        (close, medium or wide), then subject: clear (the brief's subject is well seen and big enough),
+        partial (only a part: a hand, a back, the frame's edge) or none; then fits: does the clip show its
+        need from try_cut, yes, partly or no. For a clip a line plays over also give speaker: face, side,
+        back, far or absent, how the one who speaks is seen there; back, far and absent come back as notes.
         partial, none, partly and no become problems: change those clips with try_cut, or the plan with
         plan_song, and check again. The result gives the brief and the chapter's story.
         """

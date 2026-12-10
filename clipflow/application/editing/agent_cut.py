@@ -829,6 +829,25 @@ def try_cut(
 
 
 FITS_NEED = ("yes", "partly", "no")
+FRAMINGS = ("close", "medium", "wide")
+SPEAKER_SEEN = ("face", "side", "back", "far", "absent")  # how a line's speaker is seen while it plays
+SPEAKER_WORDS = dict(back="the speaker's back", far="the speaker far away", absent="no speaker")
+VOICE_OVERLAP_SECONDS = 0.3  # a line over less of a clip than this does not play over it
+
+
+def voiced_clips(plan: Path) -> Dict[int, int]:
+    """Map each clip of a tried cut that a line plays over to that line's index, from ``.voices.json``."""
+    path = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".voices.json")
+    if not path.is_file():
+        return {}
+    clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
+    voiced = {}
+    for voice in json.loads(path.read_text(encoding="utf-8"))["voices"]:
+        a, b = voice["at"], voice["at"] + voice["duration"]
+        for k, clip in enumerate(clips):
+            if min(b, clip["timeline_end"]) - max(a, clip["timeline_start"]) >= VOICE_OVERLAP_SECONDS:
+                voiced.setdefault(k, voice["line"])
+    return voiced
 
 
 def cut_chapter(plan: Path) -> Optional[dict]:
@@ -844,28 +863,40 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
     """Record what the agent saw in every clip of a tried cut and name clips whose subject is not clearly seen.
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.seen.json`` is written next to it.
-    :param seen: ``{clip, what, subject, fits}`` per clip; ``subject`` is "clear", "partial" or "none" and
-        ``fits`` ("yes", "partly" or "no") says whether the clip shows its planned need; older cuts have no needs.
-    :returns: ``status`` ("ok" or "problems"), ``problems`` and the cut's ``brief`` and ``story``
-        (``None`` for older cuts).
+    :param seen: ``{clip, what, framing, subject, fits, speaker}`` per clip; ``framing`` is "close", "medium" or
+        "wide", ``subject`` "clear", "partial" or "none" and ``fits`` ("yes", "partly" or "no") says whether the
+        clip shows its planned need; older cuts have no needs. ``speaker`` (one of ``SPEAKER_SEEN``) is asked
+        only of clips a line plays over.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``notes`` (lines over a speaker whose face is not
+        seen; they do not block) and the cut's ``brief`` and ``story`` (``None`` for older cuts).
     """
     plan = Path(plan)
     count = len(json.loads(plan.read_text(encoding="utf-8"))["clips"])
     chapter = cut_chapter(plan)
     clip_needs = (chapter or {}).get("clip_needs") or [None] * count
+    # Live 2026-12-10: a line played 5.7 s over the speaker's back and the agent called it a clear close-up;
+    # framing and the speaker's face can only be answered from the sheet.
+    voiced = voiced_clips(plan)
     found, problems = {}, []
     for item in seen:
         k, what, subject = int(item.get("clip", -1)), str(item.get("what", "")).strip(), str(item.get("subject", ""))
-        fits = str(item.get("fits", ""))
+        fits, framing, speaker = str(item.get("fits", "")), str(item.get("framing", "")), str(item.get("speaker", ""))
         need = clip_needs[k] if 0 <= k < len(clip_needs) else None
         if not 0 <= k < count:
             problems.append(f"clip {k} is not in this cut of {count} clips")
         elif not what or subject not in SUBJECT_SEEN:
             problems.append(f"clip {k}: write what is in frame, then subject clear, partial or none")
+        elif framing not in FRAMINGS:
+            problems.append(f"clip {k}: say its framing from the sheet: close, medium or wide")
+        elif k in voiced and speaker not in SPEAKER_SEEN:
+            problems.append(f"clip {k}: line {voiced[k]} plays over it; say how its speaker is seen: "
+                            f"{', '.join(SPEAKER_SEEN)}")
         elif need is not None and fits not in FITS_NEED:
             problems.append(f'clip {k}: say whether it shows its need "{chapter["needs"][need]}": fits yes, partly or no')
         else:
-            found[k] = dict(clip=k, what=what, subject=subject, **({"fits": fits} if need is not None else {}))
+            found[k] = dict(clip=k, what=what, framing=framing, subject=subject,
+                            **({"speaker": speaker} if k in voiced else {}),
+                            **({"fits": fits} if need is not None else {}))
     missing = [str(k) for k in range(count) if k not in found]
     if missing:
         problems.append("look at every clip on the sheet; not described: " + ", ".join(missing))
@@ -879,8 +910,12 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
             ends = " ends the edit and" if (chapter or {}).get("final") and k == count - 1 else ""
             problems.append(f'clip {k}{ends} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
                             "pick a shot that does, or change the plan with plan_song")
-    result = dict(status="problems" if problems else "ok", problems=problems, brief=(chapter or {}).get("brief"),
-                  story=(chapter or {}).get("story"))
+    notes = [f"line {voiced[k]} plays over clip {k}, which shows {SPEAKER_WORDS[item['speaker']]}; a shot where "
+             "the speaker faces the camera carries a line better: put its at_clip on one in try_cut, or keep "
+             "this if it is on purpose"
+             for k, item in sorted(found.items()) if item.get("speaker") in SPEAKER_WORDS]
+    result = dict(status="problems" if problems else "ok", problems=problems, notes=notes,
+                  brief=(chapter or {}).get("brief"), story=(chapter or {}).get("story"))
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
                       dict(result, seen=[found[k] for k in sorted(found)]), ensure_ascii=False)
     return result

@@ -528,8 +528,8 @@ def test_check_cut_turns_partial_and_unseen_clips_into_problems(tmp_path):
     plan = tmp_path / "cut.edit_plan.json"
     plan.write_text(json.dumps(dict(clips=[{}, {}, {}])))
     result = agent_cut.check_cut(plan, [
-        dict(clip=0, what="Rival's face, close-up", subject="clear"),
-        dict(clip=1, what="only a hand with a knife", subject="partial"),
+        dict(clip=0, what="Rival's face, close-up", framing="close", subject="clear"),
+        dict(clip=1, what="only a hand with a knife", framing="close", subject="partial"),
     ])
     assert result["status"] == "problems"
     assert result["problems"] == [
@@ -539,10 +539,10 @@ def test_check_cut_turns_partial_and_unseen_clips_into_problems(tmp_path):
     ]
     saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
     assert [s["subject"] for s in saved["seen"]] == ["clear", "partial"]
-    ok = agent_cut.check_cut(plan, [dict(clip=k, what="Mentor", subject="clear") for k in range(3)])
-    assert ok == dict(status="ok", problems=[], brief=None, story=None)
-    vague = agent_cut.check_cut(plan, [dict(clip=0, what="", subject="clear"), dict(clip=1, what="x", subject="none"),
-                                       dict(clip=2, what="y", subject="maybe")])
+    ok = agent_cut.check_cut(plan, [dict(clip=k, what="Mentor", framing="close", subject="clear") for k in range(3)])
+    assert ok == dict(status="ok", problems=[], notes=[], brief=None, story=None)
+    vague = agent_cut.check_cut(plan, [dict(clip=0, what="", framing="close", subject="clear"), dict(clip=1, what="x", framing="close", subject="none"),
+                                       dict(clip=2, what="y", framing="close", subject="maybe")])
     assert vague["problems"][0] == "clip 0: write what is in frame, then subject clear, partial or none"
     assert "clip 1: the brief's subject is not in frame (x); pick a shot that shows it" in vague["problems"]
 
@@ -598,11 +598,11 @@ def test_check_cut_checks_every_clip_against_its_need(tmp_path):
         brief="Hero, dark and slow", story="he watches, then strikes",
         needs=["Hero close-up", "shadows behind him"], clip_needs=[0, 1, 1])))
     result = agent_cut.check_cut(plan, [
-        dict(clip=0, what="Hero's face", subject="clear", fits="yes"),
-        dict(clip=1, what="Hero reading", subject="clear", fits="no"),
-        dict(clip=2, what="a street", subject="clear"),
+        dict(clip=0, what="Hero's face", framing="close", subject="clear", fits="yes"),
+        dict(clip=1, what="Hero reading", framing="close", subject="clear", fits="no"),
+        dict(clip=2, what="a street", framing="close", subject="clear"),
     ])
-    assert result == dict(status="problems", brief="Hero, dark and slow", story="he watches, then strikes",
+    assert result == dict(status="problems", brief="Hero, dark and slow", story="he watches, then strikes", notes=[],
                           problems=[
         'clip 2: say whether it shows its need "shadows behind him": fits yes, partly or no',
         "look at every clip on the sheet; not described: 2",
@@ -611,7 +611,7 @@ def test_check_cut_checks_every_clip_against_its_need(tmp_path):
     ])
     saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
     assert [s["fits"] for s in saved["seen"]] == ["yes", "no"]
-    ok = agent_cut.check_cut(plan, [dict(clip=k, what="Hero", subject="clear", fits="yes") for k in range(3)])
+    ok = agent_cut.check_cut(plan, [dict(clip=k, what="Hero", framing="close", subject="clear", fits="yes") for k in range(3)])
     assert ok["status"] == "ok"
 
 
@@ -760,8 +760,8 @@ def test_check_cut_names_a_wrong_ending(tmp_path):
     plan.write_text(json.dumps(dict(clips=[{}, {}])))
     (tmp_path / "cut.chapter.json").write_text(json.dumps(dict(
         brief="Hero", story="he leaves", needs=["Hero close-up", "he walks away"], clip_needs=[0, 1], final=True)))
-    result = agent_cut.check_cut(plan, [dict(clip=0, what="Hero's face", subject="clear", fits="yes"),
-                                        dict(clip=1, what="Hero sitting", subject="clear", fits="no")])
+    result = agent_cut.check_cut(plan, [dict(clip=0, what="Hero's face", framing="close", subject="clear", fits="yes"),
+                                        dict(clip=1, what="Hero sitting", framing="close", subject="clear", fits="no")])
     assert result["problems"] == ['clip 1 ends the edit and should show "he walks away" but shows Hero sitting; '
                                   "pick a shot that does, or change the plan with plan_song"]
 
@@ -1083,3 +1083,31 @@ def test_a_clip_outside_the_plan_cannot_be_kept(monkeypatch, tmp_path):
     keep = [dict(chapter=0, problem=outside, why="needed"), dict(chapter=0, problem="clip 2 is dark", why="mood")]
     assert agent_cut.unresolved([tmp_path / "cut.edit_plan.json"], keep) == [
         f"chapter 0: {outside} (cannot be kept: widen the chapter's source with plan_song)"]
+
+
+def test_check_cut_asks_framing_and_how_the_speaker_of_a_line_is_seen(tmp_path):
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text(json.dumps(dict(clips=[dict(timeline_start=0.0, timeline_end=5.7),
+                                           dict(timeline_start=5.7, timeline_end=9.1),
+                                           dict(timeline_start=9.1, timeline_end=12.0)])))
+    # Line 0 plays over clip 0 and 0.2 s into clip 1, too little to count; line 1 over clip 1.
+    (tmp_path / "cut.voices.json").write_text(json.dumps(dict(voices=[
+        dict(line=0, at=0.1, duration=5.8), dict(line=1, at=5.9, duration=3.0)])))
+    missing = agent_cut.check_cut(plan, [dict(clip=0, what="Gin's back", subject="partial"),
+                                         dict(clip=1, what="Gin", framing="wide", subject="clear"),
+                                         dict(clip=2, what="Gin smiles", framing="close", subject="clear")])
+    assert missing["problems"][:2] == ["clip 0: say its framing from the sheet: close, medium or wide",
+                                       "clip 1: line 1 plays over it; say how its speaker is seen: face, side, "
+                                       "back, far, absent"]
+    result = agent_cut.check_cut(plan, [
+        dict(clip=0, what="Gin's back against the sky", framing="medium", subject="clear", speaker="back"),
+        dict(clip=1, what="Gin far on a rooftop", framing="wide", subject="clear", speaker="far"),
+        dict(clip=2, what="Gin smiles", framing="close", subject="clear")])
+    assert result["status"] == "ok" and result["problems"] == []
+    assert result["notes"] == [
+        "line 0 plays over clip 0, which shows the speaker's back; a shot where the speaker faces the camera "
+        "carries a line better: put its at_clip on one in try_cut, or keep this if it is on purpose",
+        "line 1 plays over clip 1, which shows the speaker far away; a shot where the speaker faces the camera "
+        "carries a line better: put its at_clip on one in try_cut, or keep this if it is on purpose"]
+    saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
+    assert [s.get("speaker") for s in saved["seen"]] == ["back", "far", None]
