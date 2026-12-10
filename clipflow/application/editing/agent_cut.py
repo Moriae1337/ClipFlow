@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -334,7 +335,13 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
             problems.append(f"clip {i} shows another mouth talking ({share:.0%}) under line "
                             f"{under[0]['line']}; pick a quiet shot")
             continue
-        if share >= SILENT_MOUTH_SHARE and share * length >= SILENT_MOUTH_SECONDS and not under:
+        # Talk the edit plays no voice over: a line heard over part of the clip covers only that part.
+        heard = [(max(v["at"], clip["timeline_start"]) - clip["timeline_start"] + clip["source_start"],
+                  min(v["at"] + v["duration"], clip["timeline_end"]) - clip["timeline_start"] + clip["source_start"])
+                 for v in under]
+        silent = source_speech_fraction(clip["source_start"], clip["source_end"], speech or [], exempt=exempt + heard)
+        if silent >= SILENT_MOUTH_SHARE and silent * length >= SILENT_MOUTH_SECONDS:
+            share = silent
             said = [n for n, a, b in spoken if b > clip["source_start"] and a < clip["source_end"]]
             # Live 1947: clear close-ups talk; "pick a quieter shot" left 13 silent mouths and 2 lines in a song.
             # Live 2026-12-10: as a note it was skipped, and the agent dropped lines to clear other problems,
@@ -960,6 +967,7 @@ def try_cut(
     trims: Optional[List[Optional[List[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,
     looked: Optional[dict] = None,
+    own_lines: bool = True,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -979,6 +987,8 @@ def try_cut(
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
         not add up, and each clip shows the ``wanted`` hold next to its real one.
+    :param own_lines: Give a clip that talks with no voice its own whole line when that adds no problem; the
+        cut is then written as a ``-voiced`` sibling of ``output``.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
         jumps; they do not block apply_cut), ``plan``, ``clips`` (each with its ``need``), ``voices``,
         ``source_used`` and ``sheets``.
@@ -1126,13 +1136,54 @@ def try_cut(
                    **({"wanted": ideals[o[3]]} if ideals and o and o[3] is not None else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
+    talking = silent_lines(problems)
+    if own_lines and talking:
+        # Live 2026-12-10: the user would rather hear a talking mouth than drop it; first the agent should
+        # avoid talking shots, but a talking clip it keeps speaks its own whole line, never a cut word.
+        def again(added, name):
+            return try_cut(video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
+                           music_start=music_start, duration=duration, catalog=catalog, music=music,
+                           lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
+                           trims=trims, holds=holds, looked=looked, own_lines=False)
+
+        tries = [list(talking.values())] + ([[line] for line in talking.values()] if len(talking) > 1 else [])
+        chosen = []
+        for k, added in enumerate(tries):
+            added = [*chosen, *added] if k else added
+            voiced = again(added, "voiced" if not k else f"voiced{k}")
+            if not set(voiced["problems"]) - set(problems):  # the new lines bring no problem of their own
+                chosen, best = added, voiced
+                if not k:
+                    break
+        if chosen:
+            texts = {v["at_clip"]: v["text"] for v in voiced_lines(best)}
+            best["notes"] = [f'clip {line["at_clip"]} talked with no voice; it now speaks its own line '
+                             f'{line["segments"][0]} ("{texts.get(line["at_clip"], "")}"), whole. If the edit gets '
+                             "too talky, pick a quiet shot or trim it to its quiet part" for line in chosen] + best["notes"]
+            return best
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
     return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, notes=notes,
                 fixed=fixed, plan=str(plan_path),
                 clips=listed,
-                voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2))
+                voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2),
+                             at_clip=v["at_clip"])
                         for v in voices],
                 source_used=source_used(clips, earlier, end), sheets=sheets)
+
+
+def silent_lines(problems: List[str]) -> Dict[int, dict]:
+    """Return the own line each silent talking clip was offered, by clip, from try_cut's problems."""
+    found = {}
+    for text in problems:
+        match = re.match(r"clip (\d+) talks in the source .*?give it its line \((\{[^}]*\})\)", text)
+        if match:
+            found[int(match.group(1))] = json.loads(match.group(2))
+    return found
+
+
+def voiced_lines(result: dict) -> List[dict]:
+    """Return a try_cut result's placed voices with their clips."""
+    return [v for v in result.get("voices", []) if "at_clip" in v]
 
 
 FITS_NEED = ("yes", "partly", "no")

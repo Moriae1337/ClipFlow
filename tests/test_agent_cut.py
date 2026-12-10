@@ -1372,3 +1372,23 @@ def test_jobs_apply_cut_says_what_follows_a_render_state():
     assert "in ~20 s" in _with_next(dict(state="rendering"))["next"]
     assert _with_next(dict(state="done"))["next"].startswith("look_final")
     assert "next" not in _with_next(dict(state="failed"))
+
+
+def test_silent_lines_read_the_line_each_talking_clip_was_offered():
+    problems = ['clip 4 talks in the source (100%) and is silent here: give it its line ({"segments": [12, 12], '
+                '"at_clip": 4}), or pick another shot; if no mouth is seen on its frames, keep this problem in '
+                "apply_cut with why", "clip 2 talks in the source (60%) and is silent here: pick another shot",
+                "line 3 starts 0.4 s before line 2 ends; move one of them"]
+    assert agent_cut.silent_lines(problems) == {4: {"segments": [12, 12], "at_clip": 4}}
+
+
+def test_a_voice_over_part_of_a_clip_leaves_only_its_unvoiced_talk_silent():
+    clips = [timed(0, 4, 10, 14)]
+    # Another line is heard over the clip's first 2 s, where it talks; its last 2 s are quiet.
+    over = dict(line=0, at_clip=1, at=-1.0, duration=3.0, source_start=50.0, source_end=53.0)
+    assert agent_cut.cut_findings(clips, [(10.0, 12.0)], [over])[0] == [
+        "clip 0 shows another mouth talking (50%) under line 0; pick a quiet shot"]
+    # Heard over its quiet end, the clip still talks silently at its start.
+    late = dict(over, at=2.0, duration=2.0)
+    assert agent_cut.cut_findings(clips, [(10.0, 11.8)], [late])[0][0].startswith(
+        "clip 0 talks in the source (45%) and is silent here")
