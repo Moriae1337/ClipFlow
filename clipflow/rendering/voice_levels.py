@@ -117,8 +117,12 @@ def fitted_gains(gains, levels, target=TARGET_VOICE_OVER_MUSIC_DB, ceiling=MAX_V
 
 DEFAULT_DUCK_DB = -4.0
 MAX_DUCK_DB = 12.0  # the deepest dip a person may ask for, in dB
-# Under this many dB over the music in the voice band a line may be hard to hear; it gets a note, not a deeper dip.
-QUIET_VOICE_OVER_MUSIC_DB = 4.0
+# Live 2026-12-10: a line at the gain ceiling sat 1.8 dB under the music and the agent only reported it. A line
+# this close to the music in the voice band dips deeper under itself alone, never past the floor, on the same soft
+# curve; one still this close after that gets a note.
+BURIED_VOICE_OVER_MUSIC_DB = 3.0
+QUIET_VOICE_OVER_MUSIC_DB = BURIED_VOICE_OVER_MUSIC_DB
+BURIED_DUCK_FLOOR_DB = -8.0
 
 
 def duck_gain(duck_db: float) -> float:
@@ -129,6 +133,27 @@ def duck_gain(duck_db: float) -> float:
     if not -MAX_DUCK_DB <= duck_db <= 0:
         raise ValueError(f"duck_db must be 0 to -{MAX_DUCK_DB:g} dB")
     return round(10 ** (duck_db / 20), 3)
+
+
+def buried_ducks(ducks: list, levels: list[dict], base: float) -> list:
+    """Deepen the dip under lines sitting under ``BURIED_VOICE_OVER_MUSIC_DB`` in the voice band; others keep theirs.
+
+    :param base: The music gain a line without its own duck uses.
+    :returns: One music gain per line; a deeper one stops at ``BURIED_DUCK_FLOOR_DB``.
+    """
+    floor = 10 ** (BURIED_DUCK_FLOOR_DB / 20)
+    deeper = []
+    for duck, level in zip(ducks, levels):
+        gain = base if duck is None else duck
+        margin = level.get("voice_band_db", 0.0) - level.get("music_band_db", -180.0)
+        if margin < BURIED_VOICE_OVER_MUSIC_DB and gain > floor:
+            # The voice band dips twice (broad, then band), so each step moves the band margin twice over.
+            wanted = round(max(floor, gain * 10 ** ((margin - BURIED_VOICE_OVER_MUSIC_DB) / 40)), 3)
+            # Under half a dB is not heard; keep the line's dip instead of a note about nothing.
+            deeper.append(wanted if wanted < gain * 10 ** (-0.5 / 20) else duck)
+        else:
+            deeper.append(duck)
+    return deeper
 
 
 def quiet_notes(levels: list[dict], duck_db: float) -> list[str]:
@@ -164,5 +189,15 @@ def fit_voice_mix(plan: EditPlan, duck_db: Optional[float] = None) -> Optional[d
     levels = measure_voice_levels(_with_mix(plan, gains, ducks))
     if levels is None:
         return None
+    notes = []
+    deeper = buried_ducks(ducks, levels, duck_gain(DEFAULT_DUCK_DB if duck_db is None else duck_db))
+    if deeper != ducks:
+        notes = [f"line {k} sat {b['voice_band_db'] - b['music_band_db']:.1f} dB over the music; the music dips to "
+                 f"{20 * np.log10(d):.0f} dB under it alone"
+                 for k, (b, d, o) in enumerate(zip(levels, deeper, ducks)) if d != o]
+        ducks = deeper
+        levels = measure_voice_levels(_with_mix(plan, gains, ducks))
+        if levels is None:
+            return None
     return dict(gains=gains, ducks=ducks, levels=levels,
-                notes=quiet_notes(levels, DEFAULT_DUCK_DB if duck_db is None else duck_db))
+                notes=notes + quiet_notes(levels, DEFAULT_DUCK_DB if duck_db is None else duck_db))

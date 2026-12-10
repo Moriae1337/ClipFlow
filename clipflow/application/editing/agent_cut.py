@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -268,8 +269,15 @@ def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
         if not 0 <= first <= last < len(analysis.segments):
             raise ValueError(f"line {k}: segments {first}-{last} are not in the transcript")
         span = policy.span_for(analysis, tuple(range(first, last + 1)))
-        spans.append(dict(line=k, at_clip=at, text=span.text, source_start=span.start, source_end=span.end,
-                          duration=span.end - span.start))
+        # Live 2026-12-10: lines stopped 0.18 s after the last word, cut off mid-breath; let the sound ring on,
+        # never into the next spoken word.
+        segment = analysis.segments[last]
+        word_end = segment.words[-1].end if segment.words else segment.end
+        after = [s.words[0].start if s.words else s.start for s in analysis.segments[last + 1:] if s.text.strip()]
+        end = max(span.end, min(word_end + LINE_TAIL_SECONDS, (after[0] if after else math.inf) - NEXT_WORD_GAP,
+                                getattr(analysis, "duration", None) or math.inf))
+        spans.append(dict(line=k, at_clip=at, text=span.text, source_start=span.start, source_end=end,
+                          duration=end - span.start))
     return spans
 
 
@@ -321,27 +329,37 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
         synced = [v for v in voices if in_sync(clip, v)]
         exempt = [(v["source_start"], v["source_end"]) for v in synced]
         share = source_speech_fraction(clip["source_start"], clip["source_end"], speech or [], exempt=exempt)
-        if share >= MOSTLY_SPEECH:
-            own = [v for v in voices if clip["source_end"] > v["source_start"]
-                   and clip["source_start"] < v["source_end"] and v not in synced]
-            under = [v for v in voices if v["at"] < clip["timeline_end"]
-                     and clip["timeline_start"] < v["at"] + v["duration"]]
-            if own:
-                problems.append(f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
-                                f"start line {own[0]['line']} at this clip or use another shot")
-            elif under:
-                problems.append(f"clip {i} shows another mouth talking ({share:.0%}) under line "
-                                f"{under[0]['line']}; pick a quiet shot")
-            else:
-                said = [n for n, a, b in spoken if b > clip["source_start"] and a < clip["source_end"]]
-                # Live 1947: clear close-ups talk; "pick a quieter shot" left 13 silent mouths and 2 lines in a song.
-                own = json.dumps(dict(segments=[said[0], said[-1]], at_clip=i)) if said else ""
-                offer = f"if its line fits the story here, give it that line ({own}); otherwise " if said else ""
-                # Live 2026-12-10: as a problem it pushed shot swaps by rule; whether a mouth shows is seen on the sheet.
-                notes.append(
-                    f"clip {i}: someone speaks in the source here ({share:.0%}); with no voice a moving mouth "
-                    f"is silent - {offer}a quieter shot or one where no mouth is seen may fit better; keep it if "
-                    "no mouth moves on the sheet")
+        length = clip["source_end"] - clip["source_start"]
+        own = [v for v in voices if clip["source_end"] > v["source_start"]
+               and clip["source_start"] < v["source_end"] and v not in synced]
+        under = [v for v in voices if v["at"] < clip["timeline_end"]
+                 and clip["timeline_start"] < v["at"] + v["duration"]]
+        if share >= MOSTLY_SPEECH and own:
+            problems.append(f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
+                            f"start line {own[0]['line']} at this clip or use another shot")
+            continue
+        if share >= MOSTLY_SPEECH and under:
+            problems.append(f"clip {i} shows another mouth talking ({share:.0%}) under line "
+                            f"{under[0]['line']}; pick a quiet shot")
+            continue
+        # Talk the edit plays no voice over: a line heard over part of the clip covers only that part.
+        heard = [(max(v["at"], clip["timeline_start"]) - clip["timeline_start"] + clip["source_start"],
+                  min(v["at"] + v["duration"], clip["timeline_end"]) - clip["timeline_start"] + clip["source_start"])
+                 for v in under]
+        silent = source_speech_fraction(clip["source_start"], clip["source_end"], speech or [], exempt=exempt + heard)
+        if silent >= SILENT_MOUTH_SHARE and silent * length >= SILENT_MOUTH_SECONDS:
+            share = silent
+            said = [n for n, a, b in spoken if b > clip["source_start"] and a < clip["source_end"]]
+            # Live 1947: clear close-ups talk; "pick a quieter shot" left 13 silent mouths and 2 lines in a song.
+            # Live 2026-12-10: as a note it was skipped, and the agent dropped lines to clear other problems,
+            # leaving four of eight clips talking with no voice; a problem with three ways out and a keep.
+            quiet = quiet_part(clip["source_start"], clip["source_end"], speech or [], exempt)
+            ways = ([f"give it its line ({json.dumps(dict(segments=[said[0], said[-1]], at_clip=i))})"] if said else [])
+            ways += [f"trim it to its quiet part ({quiet[0]:.2f}-{quiet[1]:.2f} s)"] if quiet else []
+            ways += ["pick another shot"]
+            problems.append(f"clip {i} talks in the source ({share:.0%}) and is silent here: "
+                            + (", ".join(ways[:-1]) + ", or " if len(ways) > 1 else "") + ways[-1]
+                            + "; if no mouth is seen on its frames, keep this problem in apply_cut with why")
             continue
         # Live 2026-12-10: "Bye-bye now" started 0.6 s early over a night shot whose mouth was open mid-word; the
         # clip as a whole talked too little to count, so check the part the voice plays over.
@@ -356,6 +374,65 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                                 f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
                 break
     return problems, notes
+
+
+EDGE_SECONDS = 0.25  # a cut this close to a clip's edge leaves a few frames of another shot: a flicker
+EDGE_MARGIN = 0.1  # OpenCV times can trail the render's seek by a frame or two; slide past them
+
+
+def clear_edges(clip: dict, shot: Optional[Tuple[float, float]], k: int, synced: List[dict]
+                ) -> Tuple[dict, Optional[str]]:
+    """Slide a clip inside its shot off a picture cut near its start or end, keeping its length.
+
+    :param shot: The kept source range the clip may move in.
+    :param synced: Lines in sync with this clip; a slide that would lose their sync is not made.
+    :returns: The slid clip with what was done; the same clip with a note when it cannot move; or the same
+        clip with ``None`` when no edge shows another shot.
+    """
+    from clipflow.scenes import find_inner_cuts
+
+    a, b = clip["source_start"], clip["source_end"]
+    try:
+        tail = [c for c in find_inner_cuts(clip["asset_path"], max(a, b - 2 * EDGE_SECONDS), b + 0.01, edge=0)
+                if c > b - EDGE_SECONDS]
+        head = [c for c in find_inner_cuts(clip["asset_path"], a, min(b, a + 2 * EDGE_SECONDS), edge=0)
+                if c < a + EDGE_SECONDS]
+    except ValueError:
+        return clip, None
+    # Live 2026-12-10: clips ended on 1-2 frames of the next shot, a flicker at two cuts of a good edit.
+    shift = -(b - tail[0] + EDGE_MARGIN) if tail else (head[-1] - a + EDGE_MARGIN) if head else 0.0
+    if not shift:
+        return clip, None
+    side = "end" if tail else "start"
+    moved = dict(clip, source_start=a + shift, source_end=b + shift)
+    room = shot is not None and shot[0] - 0.05 <= a + shift and b + shift <= shot[1] + 0.05
+    if room and all(in_sync(moved, v) for v in synced):
+        return moved, (f"clip {k} slid {abs(shift):.2f} s {'earlier' if shift < 0 else 'later'} in its shot to leave "
+                       f"out another shot's frames at its {side}")
+    at = tail[0] if tail else head[-1]
+    return clip, (f"clip {k} shows another shot's frames at its {side} (a cut at {at:.2f} s): a flicker; trim it "
+                  "to stay inside one picture or pick another part of the shot")
+
+
+LINE_TAIL_SECONDS = 0.5  # a line may ring on this long after its last word, over the next clip if need be
+NEXT_WORD_GAP = 0.05  # and stops this long before the next spoken word
+
+
+SILENT_MOUTH_SHARE = 0.4  # a clip talking this much of its length reads as a mouth moving with no voice
+SILENT_MOUTH_SECONDS = 0.5  # less talk than this is a breath or noise, not a sentence
+
+
+def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
+               exempt: List[Tuple[float, float]] = ()) -> Optional[Tuple[float, float]]:
+    """Return the longest stretch of ``[start, end)`` with no speech, at least 0.5 s, or ``None``."""
+    talk = sorted((max(a, start), min(b, end)) for a, b in speech if b > start and a < end
+                  and not any(x <= a and b <= y for x, y in exempt))
+    best, at = None, start
+    for a, b in [*talk, (end, end)]:
+        if a - at >= SILENT_MOUTH_SECONDS and (best is None or a - at > best[1] - best[0]):
+            best = (at, a)
+        at = max(at, b)
+    return best
 
 
 def order_notes(clips: List[dict]) -> List[str]:
@@ -939,6 +1016,7 @@ def try_cut(
     trims: Optional[List[Optional[List[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,
     looked: Optional[dict] = None,
+    own_lines: bool = True,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -958,6 +1036,8 @@ def try_cut(
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
         not add up, and each clip shows the ``wanted`` hold next to its real one.
+    :param own_lines: Give a clip that talks with no voice its own whole line when that adds no problem; the
+        cut is then written as a ``-voiced`` sibling of ``output``.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
         jumps; they do not block apply_cut), ``plan``, ``clips`` (each with its ``need``), ``voices``,
         ``source_used`` and ``sheets``.
@@ -1048,9 +1128,18 @@ def try_cut(
             if moved is not None:
                 clips[i] = moved
                 fixed.append(f"clip {i} moved to a quiet part of its shot")
+    edge_notes = []
+    for i, (clip, found) in enumerate(zip(clips, owners)):
+        slid, note = clear_edges(clip, found[:2] if found else None, i, [v for v in voices if in_sync(clip, v)])
+        if slid is not clip:
+            clips[i] = slid
+            fixed.append(note)
+        elif note:
+            edge_notes.append(note)
     spoken = [(n, s.words[0].start if s.words else s.start, s.words[-1].end if s.words else s.end)
               for n, s in enumerate(analysis.segments if analysis is not None else []) if s.text.strip()]
     found, mouth_notes = cut_findings(clips, speech, voices, spoken)
+    mouth_notes += edge_notes
     problems += found
     motion_by_shot = {s["shot_id"]: s["candidate"].get("motion_score") for s in (snapshot or {}).get("shots", [])}
     song = Path(music).with_name("song.json") if music is not None else None
@@ -1105,13 +1194,54 @@ def try_cut(
                    **({"wanted": ideals[o[3]]} if ideals and o and o[3] is not None else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
+    talking = silent_lines(problems)
+    if own_lines and talking:
+        # Live 2026-12-10: the user would rather hear a talking mouth than drop it; first the agent should
+        # avoid talking shots, but a talking clip it keeps speaks its own whole line, never a cut word.
+        def again(added, name):
+            return try_cut(video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
+                           music_start=music_start, duration=duration, catalog=catalog, music=music,
+                           lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
+                           trims=trims, holds=holds, looked=looked, own_lines=False)
+
+        tries = [list(talking.values())] + ([[line] for line in talking.values()] if len(talking) > 1 else [])
+        chosen = []
+        for k, added in enumerate(tries):
+            added = [*chosen, *added] if k else added
+            voiced = again(added, "voiced" if not k else f"voiced{k}")
+            if not set(voiced["problems"]) - set(problems):  # the new lines bring no problem of their own
+                chosen, best = added, voiced
+                if not k:
+                    break
+        if chosen:
+            texts = {v["at_clip"]: v["text"] for v in voiced_lines(best)}
+            best["notes"] = [f'clip {line["at_clip"]} talked with no voice; it now speaks its own line '
+                             f'{line["segments"][0]} ("{texts.get(line["at_clip"], "")}"), whole. If the edit gets '
+                             "too talky, pick a quiet shot or trim it to its quiet part" for line in chosen] + best["notes"]
+            return best
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
     return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, notes=notes,
                 fixed=fixed, plan=str(plan_path),
                 clips=listed,
-                voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2))
+                voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2),
+                             at_clip=v["at_clip"])
                         for v in voices],
                 source_used=source_used(clips, earlier, end), sheets=sheets)
+
+
+def silent_lines(problems: List[str]) -> Dict[int, dict]:
+    """Return the own line each silent talking clip was offered, by clip, from try_cut's problems."""
+    found = {}
+    for text in problems:
+        match = re.match(r"clip (\d+) talks in the source .*?give it its line \((\{[^}]*\})\)", text)
+        if match:
+            found[int(match.group(1))] = json.loads(match.group(2))
+    return found
+
+
+def voiced_lines(result: dict) -> List[dict]:
+    """Return a try_cut result's placed voices with their clips."""
+    return [v for v in result.get("voices", []) if "at_clip" in v]
 
 
 FITS_NEED = ("yes", "partly", "no")

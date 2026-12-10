@@ -27,10 +27,11 @@ def clip(start, end):
     return dict(source_start=start, source_end=end)
 
 
-def test_cut_problems_name_talking_and_back_jumps_are_only_notes():
+def test_a_talking_clip_with_no_voice_is_a_problem_and_back_jumps_are_only_notes():
     clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
     problems, notes = agent_cut.cut_findings(clips, [(2.0, 4.0)])
-    assert problems == [] and len(notes) == 1 and notes[0].startswith("clip 1: someone speaks")
+    assert problems == ["clip 1 talks in the source (100%) and is silent here: pick another shot; if no mouth is "
+                        "seen on its frames, keep this problem in apply_cut with why"] and notes == []
     assert agent_cut.order_notes(clips) == [
         "clip 1 goes back 8.0 s in the source; make sure it does not contradict what the viewer already saw"]
     assert agent_cut.order_notes([clip(0, 2), clip(3, 5)]) == []
@@ -122,7 +123,7 @@ def test_source_speech_uses_word_times_not_stretched_segments(monkeypatch):
 
     speech = agent_cut.source_speech(Database(), "source")
     assert agent_cut.cut_problems([clip(20, 30)], speech) == []
-    assert agent_cut.cut_findings([clip(50, 51.2)], speech)[1][0].startswith("clip 0: someone speaks")
+    assert agent_cut.cut_findings([clip(50, 51.2)], speech)[0][0].startswith("clip 0 talks in the source (83%)")
 
 
 def timed(t0, t1, s0, s1):
@@ -585,16 +586,17 @@ def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):
     assert seen["labels"] == ("START", "MIDDLE", "END")
 
 
-def test_cut_problems_offer_a_talking_clip_its_own_line():
-    clips = [timed(0, 2, 10, 12)]
-    _, notes = agent_cut.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
-    assert notes == ['clip 0: someone speaks in the source here (100%); with no voice a moving mouth is silent - '
-                     'if its line fits the story here, give it that line ({"segments": [7, 8], "at_clip": 0}); '
-                     'otherwise a quieter shot or one where no mouth is seen may fit better; keep it if no mouth '
-                     'moves on the sheet']
-    assert agent_cut.cut_findings(clips, [(10.0, 12.0)])[1][0].endswith(
-        "is silent - a quieter shot or one where no mouth is seen may fit better; keep it if no mouth moves on "
-        "the sheet")
+def test_a_silent_talking_clip_is_offered_its_line_its_quiet_part_or_another_shot():
+    clips = [timed(0, 4, 10, 14)]
+    problems, _ = agent_cut.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
+    assert problems == ['clip 0 talks in the source (50%) and is silent here: give it its line ({"segments": [7, 8], '
+                        '"at_clip": 0}), trim it to its quiet part (12.00-14.00 s), or pick another shot; if no mouth '
+                        "is seen on its frames, keep this problem in apply_cut with why"]
+    # A breath or a short word is not a sentence: no problem.
+    assert agent_cut.cut_findings([timed(0, 1, 10, 11)], [(10.0, 10.45)])[0] == []
+    assert agent_cut.cut_findings([timed(0, 4, 10, 14)], [(10.0, 11.0)])[0] == []  # 25% of the clip
+    assert agent_cut.quiet_part(10, 14, [(10.5, 11.0), (13.8, 14.0)]) == (11.0, 13.8)
+    assert agent_cut.quiet_part(10, 11, [(10.2, 10.9)]) is None
 
 
 def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeypatch, tmp_path):
@@ -1370,3 +1372,58 @@ def test_jobs_apply_cut_says_what_follows_a_render_state():
     assert "in ~20 s" in _with_next(dict(state="rendering"))["next"]
     assert _with_next(dict(state="done"))["next"].startswith("look_final")
     assert "next" not in _with_next(dict(state="failed"))
+
+
+def test_silent_lines_read_the_line_each_talking_clip_was_offered():
+    problems = ['clip 4 talks in the source (100%) and is silent here: give it its line ({"segments": [12, 12], '
+                '"at_clip": 4}), or pick another shot; if no mouth is seen on its frames, keep this problem in '
+                "apply_cut with why", "clip 2 talks in the source (60%) and is silent here: pick another shot",
+                "line 3 starts 0.4 s before line 2 ends; move one of them"]
+    assert agent_cut.silent_lines(problems) == {4: {"segments": [12, 12], "at_clip": 4}}
+
+
+def test_a_voice_over_part_of_a_clip_leaves_only_its_unvoiced_talk_silent():
+    clips = [timed(0, 4, 10, 14)]
+    # Another line is heard over the clip's first 2 s, where it talks; its last 2 s are quiet.
+    over = dict(line=0, at_clip=1, at=-1.0, duration=3.0, source_start=50.0, source_end=53.0)
+    assert agent_cut.cut_findings(clips, [(10.0, 12.0)], [over])[0] == [
+        "clip 0 shows another mouth talking (50%) under line 0; pick a quiet shot"]
+    # Heard over its quiet end, the clip still talks silently at its start.
+    late = dict(over, at=2.0, duration=2.0)
+    assert agent_cut.cut_findings(clips, [(10.0, 11.8)], [late])[0][0].startswith(
+        "clip 0 talks in the source (45%) and is silent here")
+
+
+def test_clear_edges_slides_a_clip_off_another_shots_frames(monkeypatch):
+    import clipflow.scenes as scenes
+
+    cuts = {"tail": [62.29]}
+    monkeypatch.setattr(scenes, "find_inner_cuts",
+                        lambda path, start, end, edge=0: [c for c in cuts["tail"] if start <= c <= end])
+    clip = dict(asset_path="v.mp4", source_start=57.05, source_end=62.3, timeline_start=5.17, timeline_end=10.43)
+    slid, note = agent_cut.clear_edges(clip, (56.63, 62.33), 2, [])
+    assert (round(slid["source_start"], 2), round(slid["source_end"], 2)) == (56.94, 62.19)
+    assert slid["timeline_end"] == 10.43
+    assert note == "clip 2 slid 0.11 s earlier in its shot to leave out another shot's frames at its end"
+    stuck, note = agent_cut.clear_edges(clip, (57.05, 62.33), 2, [])
+    assert stuck is clip and note.startswith("clip 2 shows another shot's frames at its end (a cut at 62.29 s)")
+    cuts["tail"] = []
+    assert agent_cut.clear_edges(clip, (56.63, 62.33), 2, []) == (clip, None)
+
+
+def test_a_line_rings_on_after_its_last_word_but_stops_before_the_next():
+    import types
+
+    word = lambda w, a, b: types.SimpleNamespace(word=w, start=a, end=b, probability=0.9)
+    seg = lambda text, words: types.SimpleNamespace(text=text, start=words[0].start, end=words[-1].end, words=words,
+                                                     no_speech_prob=0.0, avg_logprob=-0.1, id=0)
+    from clipflow.contracts.speech import SpeechAnalysis
+
+    analysis = SpeechAnalysis.model_validate(dict(file_path="s.mp4", duration=100, segments=[
+        dict(text="Bye-bye now.", start=74.7, end=75.9, words=[dict(word="Bye-bye", start=74.7, end=75.3, probability=0.9),
+                                                             dict(word="now.", start=75.58, end=75.92, probability=0.9)]),
+        dict(text="So.", start=76.2, end=76.5, words=[dict(word="So.", start=76.2, end=76.5, probability=0.9)]),
+        dict(text="Later.", start=90.0, end=91.0, words=[dict(word="Later.", start=90.0, end=91.0, probability=0.9)])]))
+    near, far = agent_cut.line_spans(analysis, [dict(segments=[0, 0], at_clip=0), dict(segments=[2, 2], at_clip=1)])
+    assert round(near["source_end"], 2) == 76.15  # 0.05 s before "So."
+    assert round(far["source_end"], 2) == 91.5  # 0.5 s of tail

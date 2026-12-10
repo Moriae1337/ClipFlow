@@ -73,7 +73,9 @@ def test_duck_db_is_bounded_and_quiet_lines_get_a_note_not_a_deeper_dip():
         with pytest.raises(ValueError, match="duck_db must be 0 to -12 dB"):
             duck_gain(bad)
     levels = [dict(voice_band_db=-20, music_band_db=-23.2), dict(voice_band_db=-20, music_band_db=-30)]
-    assert quiet_notes(levels, -4) == ["line 0 sits 3.2 dB over the music; pass duck_db=-6 if it is hard to hear"]
+    assert quiet_notes(levels, -4) == []  # 3.2 dB clears the 3 dB mark
+    levels[0]["music_band_db"] = -22.2
+    assert quiet_notes(levels, -4) == ["line 0 sits 2.2 dB over the music; pass duck_db=-6 if it is hard to hear"]
     assert quiet_notes(levels, -11)[0].endswith("pass duck_db=-12 if it is hard to hear")
 
 
@@ -122,3 +124,17 @@ def test_a_line_ends_where_its_voice_actually_fades(tmp_path):
     running = tmp_path / "running.wav"
     soundfile.write(running, tone, rate)
     assert audible_tail(running, 0.2, 1.0) == 0.0
+
+
+
+def test_a_buried_line_dips_deeper_under_itself_alone_down_to_the_floor():
+    from clipflow.rendering.voice_levels import buried_ducks
+
+    levels = [dict(voice_band_db=-20, music_band_db=-18.2), dict(voice_band_db=-20, music_band_db=-30),
+              dict(voice_band_db=-20, music_band_db=-5)]
+    ducks = buried_ducks([None, None, None], levels, 0.631)
+    # -1.8 dB is 4.8 dB short; the band dips twice, so the broad dip deepens by 2.4 dB.
+    assert ducks[0] == round(0.631 * 10 ** (-4.8 / 40), 3) and ducks[1] is None
+    assert ducks[2] == round(10 ** (-8 / 20), 3)  # never past -8 dB
+    assert buried_ducks([0.2], [levels[0]], 0.631) == [0.2]  # a deeper dip asked for stays
+    assert buried_ducks([None], [dict(voice_band_db=-20, music_band_db=-22.99)], 0.631) == [None]  # unheard change

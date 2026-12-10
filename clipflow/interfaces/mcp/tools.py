@@ -345,8 +345,10 @@ def create_server(jobs):
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes are not problems:
-        clips that go back in the source, a mouth that talks with no voice, a still shot under loud music, a
-        line heard over the next clip; check them on the sheets and change what you see is wrong.
+        clips that go back in the source, a still shot under loud music, a line heard over the next clip;
+        check them on the sheets and change what you see is wrong. Prefer shots where no one talks, or trim to
+        a shot's quiet part: a clip whose mouth talks with no voice gets its own whole line when that adds no
+        problem (a note says so), otherwise it is a problem to fix.
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
         to let a face linger; cuts still land on beats, so a hold moves to the nearest fitting beat; at least
         0.5 s. Each clip shows its wanted hold next to its real one in at.
