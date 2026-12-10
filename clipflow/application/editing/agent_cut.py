@@ -342,6 +342,19 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                     f"clip {i}: someone speaks in the source here ({share:.0%}); with no voice a moving mouth "
                     f"is silent - {offer}a quieter shot or one where no mouth is seen may fit better; keep it if "
                     "no mouth moves on the sheet")
+            continue
+        # Live 2026-12-10: "Bye-bye now" started 0.6 s early over a night shot whose mouth was open mid-word; the
+        # clip as a whole talked too little to count, so check the part the voice plays over.
+        for v in voices:
+            a, b = max(v["at"], clip["timeline_start"]), min(v["at"] + v["duration"], clip["timeline_end"])
+            if b <= a or v in synced:
+                continue
+            offset = clip["source_start"] - clip["timeline_start"]
+            part = source_speech_fraction(a + offset, b + offset, speech or [], exempt=exempt)
+            if part >= MOSTLY_SPEECH:
+                problems.append(f"clip {i} shows another mouth talking ({part:.0%}) while line {v['line']} plays "
+                                f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
+                break
     return problems, notes
 
 
@@ -544,7 +557,8 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
         planned.append(dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
                             source=[float(c["source"][0]), float(c["source"][1])],
                             story=str(c.get("story") or before.get("story") or "").strip(), moments=moments,
-                            needs=[m["role"] for m in moments], flashback=bool(c.get("flashback", False))))
+                            needs=[m["role"] for m in moments], flashback=bool(c.get("flashback", False)),
+                            **({"jump": str(c["jump"]).strip()} if str(c.get("jump") or "").strip() else {})))
     if planned:
         planned[-1]["final"] = True  # its last moment is how the edit ends
     last = song["chapters"][-1]
@@ -556,8 +570,9 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
         found, wanted, hints = moment_findings(k, chapter, snapshot, looked, (hits or [])[k] if hits and k < len(hits)
                                                else [])
         problems += found
-        todo += wanted
-        notes += hints + story_notes(k, chapter, snapshot, speech, video_end)
+        story_todo, story_hints = story_notes(k, chapter, snapshot, speech, video_end)
+        todo += wanted + story_todo
+        notes += hints + story_hints
     status = "problems" if problems else "draft" if todo else "ok"
     return dict(status=status, problems=problems, todo=todo, notes=plan_notes(planned) + notes,
                 brief=brief.strip(), why=why.strip(), chapters=planned)
@@ -576,37 +591,46 @@ SAME_FRAMING_SHARE = 0.8  # this share of moments with one framing reads as one 
 
 
 def story_notes(k: int, chapter: dict, snapshot: dict, speech: Optional[List[Tuple[float, float]]],
-                video_end: float) -> List[str]:
-    """Return short hints on a chapter's story: its moments' source order, a too wide source, one framing
-    repeated and talking shots with no line."""
-    # Live 2026-12-10: a 0-210 s chapter jumped 15 -> 35 -> 46 -> 82 -> 67 -> 134 -> 23 s with 6 smiling close-ups.
-    notes, starts, framings = [], [], []
+                video_end: float) -> Tuple[List[str], List[str]]:
+    """Return a chapter's story todo and hints.
+
+    A moment going back in the source, or a source spanning most of the video, stays todo until put in
+    order, narrowed, or explained in ``jump``; one framing repeated and talking shots with no line are hints.
+    """
+    # Live 2026-12-10: a 0-210 s chapter jumped 15 -> 35 -> 46 -> 82 -> 67 -> 134 -> 23 s with 6 smiling close-ups;
+    # as notes only, the next run went 47 -> 68 -> 135 -> 75 -> 109 -> 126 -> 166 s over 46-173 s anyway.
+    todo, notes, starts, framings, jumps = [], [], [], [], []
     for j, m in enumerate(chapter["moments"]):
         found = next((s for s in snapshot.get("shots", []) if m["shot"] and s["shot_id"].startswith(m["shot"])), None)
         if found is None:
             continue
         a, b = m.get("trim") or (found["candidate"]["source_start"], found["candidate"]["source_end"])
         starts.append(a)
+        jumps.append(bool(m.get("jump")))
         framings.append(m["saw"].split(":")[0].split()[0].lower() if m["saw"].split() else "")
         share = source_speech_fraction(a, b, speech) if speech else 0.0
         if share >= MOSTLY_SPEECH and "line" not in m:
             notes.append(f"chapter {k} moment {j}: someone talks in this shot ({share:.0%}) and it has no line; "
                          "give it its line, or check on its frames that no mouth moves")
-    if any(b < a for a, b in zip(starts, starts[1:])):
-        notes.append(f"chapter {k}: moments go " + " -> ".join(f"{a:.0f}" for a in starts)
-                     + " s in the source; is that the story you want?")
+    order = " -> ".join(f"{a:.0f}" for a in starts)
+    for j in range(1, len(starts)):
+        if starts[j] < starts[j - 1] and not jumps[j]:
+            todo.append(f"chapter {k}: moments go {order} s in the source; moment {j} goes back to {starts[j]:.0f} s: "
+                        "put the moments in story order, or say in that moment's jump why the story goes back")
+            break
     a, b = chapter["source"]
-    if video_end and b - a > WIDE_SOURCE_SHARE * video_end:
-        notes.append(f"chapter {k}: source {a:.0f}-{b:.0f} is most of the video; narrow it to the scene you tell")
+    if video_end and b - a > WIDE_SOURCE_SHARE * video_end and not chapter.get("jump"):
+        todo.append(f"chapter {k}: source {a:.0f}-{b:.0f} is most of the video; narrow it to the scene you tell, "
+                    "or say in the chapter's jump why the edit spans scenes")
     top = max(set(framings), key=framings.count) if framings else ""
     if len(framings) >= 4 and top and framings.count(top) >= SAME_FRAMING_SHARE * len(framings):
         notes.append(f"chapter {k}: {framings.count(top)} of {len(framings)} moments are {top}; a wide or an "
                      "action shot would give them room")
-    return notes
+    return todo, notes
 
 
 def normalize_moment(moment: dict) -> dict:
-    """Return a plan moment with stripped text, ``line`` as ``[first, last]`` and optional hit, trim and over."""
+    """Return a plan moment with stripped text, ``line`` as ``[first, last]`` and optional hit, jump, trim and over."""
     line = moment.get("line")
     if type(line) is int:
         line = [line, line]
@@ -619,6 +643,7 @@ def normalize_moment(moment: dict) -> dict:
                 role=str(moment.get("role", "")).strip(),
                 **({"line": line} if line else {}),
                 **({"hit": float(moment["hit"])} if isinstance(moment.get("hit"), (int, float)) else {}),
+                **({"jump": str(moment["jump"]).strip()} if str(moment.get("jump") or "").strip() else {}),
                 **({"trim": [float(trim[0]), float(trim[1])]} if isinstance(trim, (list, tuple)) and len(trim) == 2
                    else {}),
                 over=[dict(shot=str(o.get("shot", "")).strip(), saw=str(o.get("saw", "")).strip())
@@ -806,6 +831,7 @@ def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: 
 
 
 OTHER_SCENE_SECONDS = 20.0  # a shot this far from its line in the source belongs to another scene
+EARLY_LINE_SECONDS = 0.3  # a line spoken this long before its clip's shot starts belongs to the shot before
 
 
 def scene_notes(voices: List[dict], shot_of: List[Optional[Tuple[float, float]]]) -> List[str]:
@@ -818,6 +844,10 @@ def scene_notes(voices: List[dict], shot_of: List[Optional[Tuple[float, float]]]
             notes.append(f"line {v['line']} (source {v['source_start']:.1f}) plays over clip {k}, a shot from "
                          f"{shot[0]:.1f} s, another scene: its lips will not match; check on the sheet that no "
                          "other character talks there and no mouth moves to other words")
+        elif shot and shot[0] - OTHER_SCENE_SECONDS <= v["source_start"] < shot[0] - EARLY_LINE_SECONDS:
+            notes.append(f"line {v['line']} is spoken at {v['source_start']:.1f} s, before clip {k}'s shot starts "
+                         f"({shot[0]:.1f} s): its own shot is the one before, and its voice may start over the "
+                         "clip before this one")
     return notes
 
 
@@ -1136,12 +1166,12 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.looked.json`` keeps the progress and
         ``.seen.json`` the finished check.
-    :param answer: ``{first, last, fits}`` about the clip on screen: what its first and last frame show, and
-        for a clip with a planned need whether it shows it ("yes", "partly" or "no"). ``None`` shows the clip
+    :param answer: ``{first, last, fits, bad}`` about the clip on screen: what its first and last frame show,
+        for a clip with a planned need whether it shows it ("yes", "partly" or "no"), and a bad frame or "none". ``None`` shows the clip
         on screen again, or clip 0 at the start.
     :returns: While clips are left: ``status`` "look", ``clip``, ``clips``, ``planned`` (the moment's saw or
         need), ``line``, ``ask``, ``problems`` with the last answer and ``sheets``. After the last clip:
-        ``status`` ("ok" or "problems"), ``problems``, ``seen``, ``brief`` and ``story``.
+        ``status`` ("ok" or "problems"), ``problems``, ``seen``, ``brief``, ``story`` and, when ok, ``next``.
     """
     plan = Path(plan)
     clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
@@ -1161,7 +1191,8 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
                + ". What do its FIRST and its LAST frame show: who is in frame, close/medium/wide, a face or a back?"
                + (f" Line {voiced[k]} plays over it: who is seen while it plays?" if k in voiced else "")
                + (" fits: does it show its need, yes, partly or no?" if n is not None else "")
-               + " Answer with answer={first, last" + (", fits" if n is not None else "") + "}.")
+               + " bad: is any frame washed out, a flash, black, or an object instead of a person? Say what, or none."
+               + " Answer with answer={first, last" + (", fits" if n is not None else "") + ", bad}.")
         return dict(status="look", clip=k, clips=count, planned=planned, line=voiced.get(k), ask=ask,
                     problems=problems, brief=chapter.get("brief"), story=chapter.get("story"),
                     sheets=clip_sheet(clips[k], k))
@@ -1175,13 +1206,19 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
     n = clip_needs[k] if k < len(clip_needs) else None
     first, last = str(answer.get("first", "")).strip(), str(answer.get("last", "")).strip()
     fits = str(answer.get("fits", ""))
+    bad = str(answer.get("bad", "")).strip()
     if not first or not last:
         problems.append(f"clip {k}: write what its first and its last frame show")
+        return show(k)
+    if not bad:
+        problems.append(f"clip {k}: write bad: a washed-out, flash or black frame, or an object instead of a "
+                        "person, or none")
         return show(k)
     if n is not None and fits not in FITS_NEED:
         problems.append(f'clip {k}: say whether it shows its need "{needs[n]}": fits yes, partly or no')
         return show(k)
-    state["answers"][str(k)] = dict(clip=k, first=first, last=last, **({"fits": fits} if n is not None else {}))
+    state["answers"][str(k)] = dict(clip=k, first=first, last=last, bad=bad,
+                                    **({"fits": fits} if n is not None else {}))
     if k + 1 < count:
         return show(k + 1)
     seen = [state["answers"][str(i)] for i in range(count) if str(i) in state["answers"]]
@@ -1191,14 +1228,22 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
             ends = " ends the edit and" if chapter.get("final") and i == count - 1 else ""
             problems.append(f'clip {i}{ends} should show "{needs[clip_needs[i]]}" but shows {item["first"]} ... '
                             f"{item['last']}; pick a shot that does, or change the plan with plan_song")
+        # Live 2026-12-10: a washed-out frame and a closed gate passed as fits yes; the agent had seen both.
+        if item.get("bad", "none").strip(" .").lower() not in ("none", "no", ""):
+            problems.append(f"clip {item['clip']} has a bad frame: {item['bad']}; trim it off or pick another shot")
     write_json_atomic(marker, dict(shown=count, answers=state["answers"]), ensure_ascii=False)
     result = dict(status="problems" if problems else "ok", problems=problems, brief=chapter.get("brief"),
                   story=chapter.get("story"))
+    if not problems:
+        # Live 2026-12-10: an ok with no next step read as the end; two runs stopped before rendering.
+        result["next"] = NEXT_RENDER
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
                       dict(result, seen=seen), ensure_ascii=False)
     return dict(result, seen=seen)
 
 
+NEXT_RENDER = ("apply_cut this plan, call apply_cut again every ~20 s until state is done, then look_final: "
+               "the edit is not finished until you looked at it")
 FINAL_LOOK_SECONDS = 0.3  # frames this far either side of a cut, and after a line starts
 FINAL_ASK = ("for each line, what the viewer sees as it starts; the worst cut and why; redo: true if you will "
              "change the cut, or keep: why it stays. Answer with answer={lines, worst, redo, keep}.")
