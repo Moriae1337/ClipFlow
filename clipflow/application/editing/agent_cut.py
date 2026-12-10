@@ -321,27 +321,31 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
         synced = [v for v in voices if in_sync(clip, v)]
         exempt = [(v["source_start"], v["source_end"]) for v in synced]
         share = source_speech_fraction(clip["source_start"], clip["source_end"], speech or [], exempt=exempt)
-        if share >= MOSTLY_SPEECH:
-            own = [v for v in voices if clip["source_end"] > v["source_start"]
-                   and clip["source_start"] < v["source_end"] and v not in synced]
-            under = [v for v in voices if v["at"] < clip["timeline_end"]
-                     and clip["timeline_start"] < v["at"] + v["duration"]]
-            if own:
-                problems.append(f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
-                                f"start line {own[0]['line']} at this clip or use another shot")
-            elif under:
-                problems.append(f"clip {i} shows another mouth talking ({share:.0%}) under line "
-                                f"{under[0]['line']}; pick a quiet shot")
-            else:
-                said = [n for n, a, b in spoken if b > clip["source_start"] and a < clip["source_end"]]
-                # Live 1947: clear close-ups talk; "pick a quieter shot" left 13 silent mouths and 2 lines in a song.
-                own = json.dumps(dict(segments=[said[0], said[-1]], at_clip=i)) if said else ""
-                offer = f"if its line fits the story here, give it that line ({own}); otherwise " if said else ""
-                # Live 2026-12-10: as a problem it pushed shot swaps by rule; whether a mouth shows is seen on the sheet.
-                notes.append(
-                    f"clip {i}: someone speaks in the source here ({share:.0%}); with no voice a moving mouth "
-                    f"is silent - {offer}a quieter shot or one where no mouth is seen may fit better; keep it if "
-                    "no mouth moves on the sheet")
+        length = clip["source_end"] - clip["source_start"]
+        own = [v for v in voices if clip["source_end"] > v["source_start"]
+               and clip["source_start"] < v["source_end"] and v not in synced]
+        under = [v for v in voices if v["at"] < clip["timeline_end"]
+                 and clip["timeline_start"] < v["at"] + v["duration"]]
+        if share >= MOSTLY_SPEECH and own:
+            problems.append(f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
+                            f"start line {own[0]['line']} at this clip or use another shot")
+            continue
+        if share >= MOSTLY_SPEECH and under:
+            problems.append(f"clip {i} shows another mouth talking ({share:.0%}) under line "
+                            f"{under[0]['line']}; pick a quiet shot")
+            continue
+        if share >= SILENT_MOUTH_SHARE and share * length >= SILENT_MOUTH_SECONDS and not under:
+            said = [n for n, a, b in spoken if b > clip["source_start"] and a < clip["source_end"]]
+            # Live 1947: clear close-ups talk; "pick a quieter shot" left 13 silent mouths and 2 lines in a song.
+            # Live 2026-12-10: as a note it was skipped, and the agent dropped lines to clear other problems,
+            # leaving four of eight clips talking with no voice; a problem with three ways out and a keep.
+            quiet = quiet_part(clip["source_start"], clip["source_end"], speech or [], exempt)
+            ways = ([f"give it its line ({json.dumps(dict(segments=[said[0], said[-1]], at_clip=i))})"] if said else [])
+            ways += [f"trim it to its quiet part ({quiet[0]:.2f}-{quiet[1]:.2f} s)"] if quiet else []
+            ways += ["pick another shot"]
+            problems.append(f"clip {i} talks in the source ({share:.0%}) and is silent here: "
+                            + (", ".join(ways[:-1]) + ", or " if len(ways) > 1 else "") + ways[-1]
+                            + "; if no mouth is seen on its frames, keep this problem in apply_cut with why")
             continue
         # Live 2026-12-10: "Bye-bye now" started 0.6 s early over a night shot whose mouth was open mid-word; the
         # clip as a whole talked too little to count, so check the part the voice plays over.
@@ -356,6 +360,23 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                                 f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
                 break
     return problems, notes
+
+
+SILENT_MOUTH_SHARE = 0.4  # a clip talking this much of its length reads as a mouth moving with no voice
+SILENT_MOUTH_SECONDS = 0.5  # less talk than this is a breath or noise, not a sentence
+
+
+def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
+               exempt: List[Tuple[float, float]] = ()) -> Optional[Tuple[float, float]]:
+    """Return the longest stretch of ``[start, end)`` with no speech, at least 0.5 s, or ``None``."""
+    talk = sorted((max(a, start), min(b, end)) for a, b in speech if b > start and a < end
+                  and not any(x <= a and b <= y for x, y in exempt))
+    best, at = None, start
+    for a, b in [*talk, (end, end)]:
+        if a - at >= SILENT_MOUTH_SECONDS and (best is None or a - at > best[1] - best[0]):
+            best = (at, a)
+        at = max(at, b)
+    return best
 
 
 def order_notes(clips: List[dict]) -> List[str]:

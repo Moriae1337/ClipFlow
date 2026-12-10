@@ -27,10 +27,11 @@ def clip(start, end):
     return dict(source_start=start, source_end=end)
 
 
-def test_cut_problems_name_talking_and_back_jumps_are_only_notes():
+def test_a_talking_clip_with_no_voice_is_a_problem_and_back_jumps_are_only_notes():
     clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
     problems, notes = agent_cut.cut_findings(clips, [(2.0, 4.0)])
-    assert problems == [] and len(notes) == 1 and notes[0].startswith("clip 1: someone speaks")
+    assert problems == ["clip 1 talks in the source (100%) and is silent here: pick another shot; if no mouth is "
+                        "seen on its frames, keep this problem in apply_cut with why"] and notes == []
     assert agent_cut.order_notes(clips) == [
         "clip 1 goes back 8.0 s in the source; make sure it does not contradict what the viewer already saw"]
     assert agent_cut.order_notes([clip(0, 2), clip(3, 5)]) == []
@@ -122,7 +123,7 @@ def test_source_speech_uses_word_times_not_stretched_segments(monkeypatch):
 
     speech = agent_cut.source_speech(Database(), "source")
     assert agent_cut.cut_problems([clip(20, 30)], speech) == []
-    assert agent_cut.cut_findings([clip(50, 51.2)], speech)[1][0].startswith("clip 0: someone speaks")
+    assert agent_cut.cut_findings([clip(50, 51.2)], speech)[0][0].startswith("clip 0 talks in the source (83%)")
 
 
 def timed(t0, t1, s0, s1):
@@ -585,16 +586,17 @@ def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):
     assert seen["labels"] == ("START", "MIDDLE", "END")
 
 
-def test_cut_problems_offer_a_talking_clip_its_own_line():
-    clips = [timed(0, 2, 10, 12)]
-    _, notes = agent_cut.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
-    assert notes == ['clip 0: someone speaks in the source here (100%); with no voice a moving mouth is silent - '
-                     'if its line fits the story here, give it that line ({"segments": [7, 8], "at_clip": 0}); '
-                     'otherwise a quieter shot or one where no mouth is seen may fit better; keep it if no mouth '
-                     'moves on the sheet']
-    assert agent_cut.cut_findings(clips, [(10.0, 12.0)])[1][0].endswith(
-        "is silent - a quieter shot or one where no mouth is seen may fit better; keep it if no mouth moves on "
-        "the sheet")
+def test_a_silent_talking_clip_is_offered_its_line_its_quiet_part_or_another_shot():
+    clips = [timed(0, 4, 10, 14)]
+    problems, _ = agent_cut.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
+    assert problems == ['clip 0 talks in the source (50%) and is silent here: give it its line ({"segments": [7, 8], '
+                        '"at_clip": 0}), trim it to its quiet part (12.00-14.00 s), or pick another shot; if no mouth '
+                        "is seen on its frames, keep this problem in apply_cut with why"]
+    # A breath or a short word is not a sentence: no problem.
+    assert agent_cut.cut_findings([timed(0, 1, 10, 11)], [(10.0, 10.45)])[0] == []
+    assert agent_cut.cut_findings([timed(0, 4, 10, 14)], [(10.0, 11.0)])[0] == []  # 25% of the clip
+    assert agent_cut.quiet_part(10, 14, [(10.5, 11.0), (13.8, 14.0)]) == (11.0, 13.8)
+    assert agent_cut.quiet_part(10, 11, [(10.2, 10.9)]) is None
 
 
 def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeypatch, tmp_path):
