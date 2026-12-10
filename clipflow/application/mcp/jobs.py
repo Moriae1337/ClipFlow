@@ -813,23 +813,35 @@ class EditJobs:
                       fixed=result.get("fixed", []))
         return result
 
-    def check_cut(self, plan: str, seen: Optional[list] = None) -> dict:
-        """Show a tried cut's clips, or record what the agent saw in each; see ``agent_cut.check_cut``."""
+    def check_cut(self, plan: str, answer: Optional[dict] = None) -> dict:
+        """Show a tried cut one clip at a time and record each answer; see ``agent_cut.check_cut``."""
         from clipflow.application.editing.agent_cut import check_cut
 
         found = self._cut_file("plan", plan)
-        if not seen:
-            result = check_cut(found)
-            self._journal("check_cut", run=found.parent.name, look=True, sheets=len(result["sheets"]))
-            return result
-        result = check_cut(found, list(seen))
-        self._journal("check_cut", run=found.parent.name, clips=len(seen), status=result["status"],
-                      problems=result["problems"],
-                      subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")},
-                      fits={f: sum(1 for item in seen if item.get("fits") == f) for f in ("yes", "partly", "no")},
-                      framings={f: sum(1 for item in seen if item.get("framing") == f) for f in ("close", "medium", "wide")},
-                      speakers=[item.get("speaker") for item in seen if item.get("speaker")],
-                      notes=result.get("notes", []))
+        result = check_cut(found, dict(answer) if answer is not None else None)
+        self._journal("check_cut", run=found.parent.name, answer=answer, status=result["status"],
+                      shown=result.get("clip"), problems=result["problems"])
+        return result
+
+    def look_final(self, plan: Optional[str] = None, plans: Optional[list] = None,
+                   answer: Optional[dict] = None) -> dict:
+        """Show frames of a finished apply_cut render around its cuts and lines; see ``agent_cut.look_final``.
+
+        :raises ValueError: Neither or both of plan and plans, or a render that has not finished.
+        """
+        from clipflow.application.editing.agent_cut import look_final
+
+        if (plan is None) == (not plans):
+            raise ValueError("Give either plan (one cut) or plans (chapters in song order), as for apply_cut")
+        found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
+        saved = self._cut_result_file(found)
+        if not saved.is_file():
+            raise ValueError("apply_cut has not finished for these plans; call apply_cut until state is done")
+        rendered = json.loads(saved.read_text(encoding="utf-8"))
+        result = look_final(Path(rendered["plan"]), Path(rendered["preview"]),
+                            dict(answer) if answer is not None else None)
+        self._journal("look_final", plans=[p.parent.name for p in found], status=result["status"], answer=answer,
+                      marks=len(result.get("marks", [])))
         return result
 
     def apply_cut(

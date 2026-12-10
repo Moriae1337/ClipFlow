@@ -349,23 +349,33 @@ def create_server(jobs):
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
-    async def check_cut(plan: str, seen: Optional[list[dict]] = None):
-        """Look at every clip of a tried cut and say what you see, before you apply it.
+    async def check_cut(plan: str, answer: Optional[dict] = None):
+        """Look at a tried cut clip by clip before you apply it: each call shows one clip large.
 
-        First call it with only plan: it shows each clip's start, middle and end frames, large, with the
-        questions for each clip. Answer them from those frames in a second call with seen, one item per
-        clip, e.g. {"clip": 4, "what": "only the rival's hand with a knife at the edge", "framing": "close", "subject": "partial", "fits": "no"}. Write what is in frame first, then framing
-        (close, medium or wide), then subject: clear (the brief's subject is well seen and big enough),
-        partial (only a part: a hand, a back, the frame's edge) or none; then fits: does the clip show its
-        need from try_cut, yes, partly or no. For a clip a line plays over also give speaker: face, side,
-        back, far or absent, how the one who speaks is seen there, and looks: camera, aside, down or unseen;
-        back, far and absent come back as notes.
-        partial, none, partly and no become problems: change those clips with try_cut, or the plan with
-        plan_song, and check again. The result gives the brief and the chapter's story.
+        Call it with only plan: it shows clip 0 (its start, middle and end frame) and what you planned it as.
+        Answer that clip from its frames with answer={"first": "...", "last": "...", "fits": "yes"}: what
+        its first and its last frame show (who is in frame, close/medium/wide, a face or a back, and who is
+        seen while a line plays), and fits, whether it shows its need: yes, partly or no. Each answer shows
+        the next clip; after the last one the status is "ok" or "problems" (fits partly or no, a wrong
+        ending): change those clips with try_cut, or the moments with plan_song, and check again. When what
+        you see differs from what you planned, that clip needs another shot. The result gives the brief
+        and the chapter's story.
         """
-        result = await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
-        return (with_sheets(result, "check", "one row per clip, headed by its clip number")
-                if "sheets" in result else result)
+        result = await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, answer))
+        return with_sheets(result, "check", "one clip: its START, MIDDLE and END frame") if "sheets" in result else result
+
+    @server.tool(annotations=read, structured_output=False)
+    async def look_final(plan: Optional[str] = None, plans: Optional[list[str]] = None,
+                         answer: Optional[dict] = None):
+        """Look at the rendered edit after apply_cut is done: frames around every cut and at every line's start.
+
+        Give the same plan or plans as apply_cut. Frames are labelled "cut 2|3 before", "cut 2|3 after" and
+        "line 0 starts" (0.3 s in). Then answer={"lines": "what the viewer sees as each line starts",
+        "worst": "the worst cut and why", "redo": false}. It never blocks; with redo true change the moments
+        with plan_song or the cut with try_cut, check_cut and apply_cut again.
+        """
+        result = await anyio.to_thread.run_sync(lambda: jobs.look_final(plan, plans, answer))
+        return with_sheets(result, "final", "frames of the rendered edit") if "sheets" in result else result
 
     @server.tool(annotations=write, structured_output=False)
     async def apply_cut(

@@ -73,6 +73,7 @@ def test_mcp_sdk_contract_matches_original():
                 "find_lines",
                 "try_cut",
                 "check_cut",
+                "look_final",
                 "apply_cut",
                 "start_block_map",
                 "prepare_cut_audit",

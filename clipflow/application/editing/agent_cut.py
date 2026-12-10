@@ -14,7 +14,6 @@ PathLike = Union[Path, str]
 LOOK_SHOTS = 48
 SHEET_FRAMES = 16
 CUT_SHEET_CLIPS = 10
-SUBJECT_SEEN = ("clear", "partial", "none")
 SHOT_ID_CHARS = 12
 
 
@@ -1002,7 +1001,8 @@ def try_cut(
     write_json_atomic(Path(output).with_suffix(".check.json"),
                       dict(status="problems" if problems else "ok", problems=problems), overwrite=False)
     write_json_atomic(Path(output).with_suffix(".chapter.json"),
-                      dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs, final=final),
+                      dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs, final=final,
+                           saws=[m["saw"] for m in moments]),
                       ensure_ascii=False, overwrite=False)
     starts = {v["at_clip"]: v["line"] for v in voices}
     listed = [dict(scene=i, shot=o[2][:SHOT_ID_CHARS] if o else None,
@@ -1024,49 +1024,23 @@ def try_cut(
 
 
 FITS_NEED = ("yes", "partly", "no")
-FRAMINGS = ("close", "medium", "wide")
-SPEAKER_SEEN = ("face", "side", "back", "far", "absent")  # how a line's speaker is seen while it plays
-SPEAKER_WORDS = dict(back="the speaker's back", far="the speaker far away", absent="no speaker")
 VOICE_OVERLAP_SECONDS = 0.3  # a line over less of a clip than this does not play over it
 
 
-LOOKS = ("camera", "aside", "down", "unseen")  # where a line's speaker looks
-CHECK_SHEET_CLIPS = 4  # clips per check sheet: one row of start, middle and end frames each
-
-
 def look_marker(plan: Path) -> Path:
-    """Return the file that records check_cut showing a plan's clips."""
+    """Return the file that keeps check_cut's progress: the clip on screen and the answers so far."""
     return plan.with_name(plan.name[: -len(".edit_plan.json")] + ".looked.json")
 
 
-def check_sheets(clips: List[dict]) -> List[bytes]:
-    """Return large sheets of each clip's start, middle and end frame, one row per clip headed "clip n"."""
-    from itertools import groupby
-
+def clip_sheet(clip: dict, k: int) -> List[bytes]:
+    """Return one large row of a clip's start, middle and end frame, headed "clip k START" and so on."""
     from clipflow.scenes import create_timed_frame_sheets
 
-    sheets = []
-    for path, group in groupby(enumerate(clips), key=lambda item: item[1]["asset_path"]):
-        group = list(group)
-        for first in range(0, len(group), CHECK_SHEET_CLIPS):
-            times, labels = [], []
-            for k, clip in group[first:first + CHECK_SHEET_CLIPS]:
-                a, b = clip["source_start"], clip["source_end"]
-                edge = min(0.05, (b - a) / 4)
-                for name, t in (("START", a + edge), ("MIDDLE", (a + b) / 2), ("END", b - edge)):
-                    times.append(t)
-                    labels.append(f"clip {k} {name}")
-            sheets += create_timed_frame_sheets(path, times, column_width=384, columns=3, per_sheet=len(times),
-                                                labels=labels)
-    return sheets
-
-
-def clip_questions(count: int, voiced: Dict[int, int]) -> List[dict]:
-    """Return what to answer for each clip from the check sheets: facts the lines' text cannot give."""
-    return [dict(clip=k, ask="framing: close, medium or wide; what: what the person does and holds; subject; fits"
-                 + (f"; line {voiced[k]} plays here: speaker ({', '.join(SPEAKER_SEEN)}) and looks "
-                    f"({', '.join(LOOKS)}), where the speaker looks" if k in voiced else ""))
-            for k in range(count)]
+    a, b = clip["source_start"], clip["source_end"]
+    edge = min(0.05, (b - a) / 4)
+    marks = (("START", a + edge), ("MIDDLE", (a + b) / 2), ("END", b - edge))
+    return create_timed_frame_sheets(clip["asset_path"], [t for _, t in marks], column_width=512, columns=3,
+                                     per_sheet=3, labels=[f"clip {k} {name}" for name, _ in marks])
 
 
 def voiced_clips(plan: Path) -> Dict[int, int]:
@@ -1085,7 +1059,7 @@ def voiced_clips(plan: Path) -> Dict[int, int]:
 
 
 def cut_chapter(plan: Path) -> Optional[dict]:
-    """Return the plan chapter a try_cut plan was cut for (``brief``, ``story``, ``needs``, ``clip_needs``).
+    """Return the plan chapter a try_cut plan was cut for (``brief``, ``story``, ``needs``, ``clip_needs``, ``saws``).
 
     ``None`` for a cut made before plans were required.
     """
@@ -1093,77 +1067,122 @@ def cut_chapter(plan: Path) -> Optional[dict]:
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
-def check_cut(plan: PathLike, seen: Optional[List[dict]] = None) -> Dict[str, Any]:
-    """Show a tried cut's clips with questions, then record what the agent saw in every clip.
+def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
+    """Show a tried cut one clip at a time; each answer is about the clip just shown, then the next one shows.
 
-    Live 2026-12-10: with try_cut's sheets many calls back, answers came from the lines' text and called a
-    back and a white flash "face"; asked next to the frame, the same agent described it right.
+    Live 2026-12-10: shown 4 clips per sheet with 8 questions, the agent answered in 4 s from the lines' text
+    and called a back, a white flash and a ceiling "face"; asked about one frame next to it, it was right.
 
-    :param plan: The ``.edit_plan.json`` try_cut returned; ``.seen.json`` is written next to it.
-    :param seen: ``{clip, what, framing, subject, fits, speaker}`` per clip; ``framing`` is "close", "medium" or
-        "wide", ``subject`` "clear", "partial" or "none" and ``fits`` ("yes", "partly" or "no") says whether the
-        clip shows its planned need; older cuts have no needs. ``speaker`` (one of ``SPEAKER_SEEN``) is asked
-        only of clips a line plays over, with ``looks`` (one of ``LOOKS``). Omit ``seen`` to get the clips.
-    :returns: Without ``seen``: ``status`` "look", ``questions`` per clip and ``sheets``. With it: ``status``
-        ("ok" or "problems"), ``problems``, ``notes`` (lines over a speaker whose face is not
-        seen; they do not block) and the cut's ``brief`` and ``story`` (``None`` for older cuts).
+    :param plan: The ``.edit_plan.json`` try_cut returned; ``.looked.json`` keeps the progress and
+        ``.seen.json`` the finished check.
+    :param answer: ``{first, last, fits}`` about the clip on screen: what its first and last frame show, and
+        for a clip with a planned need whether it shows it ("yes", "partly" or "no"). ``None`` shows the clip
+        on screen again, or clip 0 at the start.
+    :returns: While clips are left: ``status`` "look", ``clip``, ``clips``, ``planned`` (the moment's saw or
+        need), ``line``, ``ask``, ``problems`` with the last answer and ``sheets``. After the last clip:
+        ``status`` ("ok" or "problems"), ``problems``, ``seen``, ``brief`` and ``story``.
     """
     plan = Path(plan)
-    count = len(json.loads(plan.read_text(encoding="utf-8"))["clips"])
-    chapter = cut_chapter(plan)
-    clip_needs = (chapter or {}).get("clip_needs") or [None] * count
-    # Live 2026-12-10: a line played 5.7 s over the speaker's back and the agent called it a clear close-up;
-    # framing and the speaker's face can only be answered from the sheet.
+    clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
+    count, chapter = len(clips), cut_chapter(plan) or {}
+    clip_needs = chapter.get("clip_needs") or [None] * count
+    saws, needs = chapter.get("saws") or [], chapter.get("needs") or []
     voiced = voiced_clips(plan)
-    if not seen:
-        clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
-        write_json_atomic(look_marker(plan), dict(clips=count))
-        return dict(status="look", questions=clip_questions(count, voiced), brief=(chapter or {}).get("brief"),
-                    story=(chapter or {}).get("story"), sheets=check_sheets(clips))
-    found, problems = {}, []
-    if not look_marker(plan).is_file():
-        problems.append("call check_cut with only the plan first and answer from the sheets it shows")
+    marker = look_marker(plan)
+    state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
+    problems = []
+
+    def show(k):
+        write_json_atomic(marker, dict(shown=k, answers=(state or {}).get("answers", {})), ensure_ascii=False)
+        n = clip_needs[k] if k < len(clip_needs) else None
+        planned = saws[n] if n is not None and n < len(saws) else needs[n] if n is not None and n < len(needs) else None
+        ask = (f"clip {k} of {count}" + (f": you planned it as \"{planned}\"" if planned else "")
+               + ". What do its FIRST and its LAST frame show: who is in frame, close/medium/wide, a face or a back?"
+               + (f" Line {voiced[k]} plays over it: who is seen while it plays?" if k in voiced else "")
+               + (" fits: does it show its need, yes, partly or no?" if n is not None else "")
+               + " Answer with answer={first, last" + (", fits" if n is not None else "") + "}.")
+        return dict(status="look", clip=k, clips=count, planned=planned, line=voiced.get(k), ask=ask,
+                    problems=problems, brief=chapter.get("brief"), story=chapter.get("story"),
+                    sheets=clip_sheet(clips[k], k))
+
+    if answer is None or state is None:
+        if answer is not None:
+            problems.append("answer the clip check_cut shows: start with only the plan")
+        state = state if answer is None and state else dict(shown=0, answers={})
+        return show(state["shown"])
+    k = state["shown"]
+    n = clip_needs[k] if k < len(clip_needs) else None
+    first, last = str(answer.get("first", "")).strip(), str(answer.get("last", "")).strip()
+    fits = str(answer.get("fits", ""))
+    if not first or not last:
+        problems.append(f"clip {k}: write what its first and its last frame show")
+        return show(k)
+    if n is not None and fits not in FITS_NEED:
+        problems.append(f'clip {k}: say whether it shows its need "{needs[n]}": fits yes, partly or no')
+        return show(k)
+    state["answers"][str(k)] = dict(clip=k, first=first, last=last, **({"fits": fits} if n is not None else {}))
+    if k + 1 < count:
+        return show(k + 1)
+    seen = [state["answers"][str(i)] for i in range(count) if str(i) in state["answers"]]
     for item in seen:
-        k, what, subject = int(item.get("clip", -1)), str(item.get("what", "")).strip(), str(item.get("subject", ""))
-        fits, framing, speaker = str(item.get("fits", "")), str(item.get("framing", "")), str(item.get("speaker", ""))
-        need = clip_needs[k] if 0 <= k < len(clip_needs) else None
-        if not 0 <= k < count:
-            problems.append(f"clip {k} is not in this cut of {count} clips")
-        elif not what or subject not in SUBJECT_SEEN:
-            problems.append(f"clip {k}: write what is in frame, then subject clear, partial or none")
-        elif framing not in FRAMINGS:
-            problems.append(f"clip {k}: say its framing from the sheet: close, medium or wide")
-        elif k in voiced and (speaker not in SPEAKER_SEEN or str(item.get("looks", "")) not in LOOKS):
-            problems.append(f"clip {k}: line {voiced[k]} plays over it; say how its speaker is seen: "
-                            f"{', '.join(SPEAKER_SEEN)}, and where they look: {', '.join(LOOKS)}")
-        elif need is not None and fits not in FITS_NEED:
-            problems.append(f'clip {k}: say whether it shows its need "{chapter["needs"][need]}": fits yes, partly or no')
-        else:
-            found[k] = dict(clip=k, what=what, framing=framing, subject=subject,
-                            **({"speaker": speaker, "looks": str(item["looks"])} if k in voiced else {}),
-                            **({"fits": fits} if need is not None else {}))
-    missing = [str(k) for k in range(count) if k not in found]
-    if missing:
-        problems.append("look at every clip on the sheet; not described: " + ", ".join(missing))
-    for k, item in sorted(found.items()):
-        if item["subject"] == "partial":
-            problems.append(f"clip {k}: only part of the subject is seen ({item['what']}); pick a piece or a shot "
-                            "where it is clearly in frame")
-        elif item["subject"] == "none":
-            problems.append(f"clip {k}: the brief's subject is not in frame ({item['what']}); pick a shot that shows it")
         if item.get("fits") in ("partly", "no"):
-            ends = " ends the edit and" if (chapter or {}).get("final") and k == count - 1 else ""
-            problems.append(f'clip {k}{ends} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
-                            "pick a shot that does, or change the plan with plan_song")
-    notes = [f"line {voiced[k]} plays over clip {k}, which shows {SPEAKER_WORDS[item['speaker']]}; a shot where "
-             "the speaker faces the camera carries a line better: put its at_clip on one in try_cut, or keep "
-             "this if it is on purpose"
-             for k, item in sorted(found.items()) if item.get("speaker") in SPEAKER_WORDS]
-    result = dict(status="problems" if problems else "ok", problems=problems, notes=notes,
-                  brief=(chapter or {}).get("brief"), story=(chapter or {}).get("story"))
+            i = item["clip"]
+            ends = " ends the edit and" if chapter.get("final") and i == count - 1 else ""
+            problems.append(f'clip {i}{ends} should show "{needs[clip_needs[i]]}" but shows {item["first"]} ... '
+                            f"{item['last']}; pick a shot that does, or change the plan with plan_song")
+    write_json_atomic(marker, dict(shown=count, answers=state["answers"]), ensure_ascii=False)
+    result = dict(status="problems" if problems else "ok", problems=problems, brief=chapter.get("brief"),
+                  story=chapter.get("story"))
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
-                      dict(result, seen=[found[k] for k in sorted(found)]), ensure_ascii=False)
-    return result
+                      dict(result, seen=seen), ensure_ascii=False)
+    return dict(result, seen=seen)
+
+
+FINAL_LOOK_SECONDS = 0.3  # frames this far either side of a cut, and after a line starts
+FINAL_ASK = ("for each line, what the viewer sees as it starts; the worst cut and why; redo: true if you will "
+             "change the cut. Answer with answer={lines, worst, redo}.")
+
+
+def final_marks(final_plan: dict) -> List[Tuple[float, str]]:
+    """Return ``(video second, label)`` around every cut and at every line's start of a rendered edit plan."""
+    clips = final_plan["clips"]
+    origin, end = clips[0]["timeline_start"], clips[-1]["timeline_end"]
+    marks = []
+    for i, clip in enumerate(clips[:-1]):
+        t = clip["timeline_end"] - origin
+        marks += [(t - FINAL_LOOK_SECONDS, f"cut {i}|{i + 1} before"), (t + FINAL_LOOK_SECONDS, f"cut {i}|{i + 1} after")]
+    for j, line in enumerate(final_plan.get("dialogue_overlays") or []):
+        marks.append((line["timeline_start"] - origin + FINAL_LOOK_SECONDS, f"line {j} starts"))
+    length = end - origin
+    return sorted((min(max(t, 0.0), length - 0.05), label) for t, label in marks)
+
+
+def look_final(final_plan: PathLike, video: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
+    """Show frames of a rendered edit around every cut and at every line's start, and record what was seen.
+
+    The rendered video, not the plan, is what the viewer gets: VIVID-style review of the output.
+
+    :param final_plan: The ``.final.edit_plan.json`` apply_cut wrote; ``.final.look.json`` keeps the answer.
+    :param video: The rendered video.
+    :param answer: ``{lines, worst, redo}``; ``None`` shows the frames. It never blocks: a redo goes back to
+        plan_song or try_cut.
+    :returns: ``status`` "look" with ``marks``, ``ask`` and ``sheets``, or "done" with the recorded ``answer``.
+    """
+    from clipflow.scenes import create_timed_frame_sheets
+
+    final_plan = Path(final_plan)
+    record = final_plan.with_name(final_plan.name[: -len(".edit_plan.json")] + ".look.json")
+    if answer is not None:
+        write_json_atomic(record, dict(answer=answer), ensure_ascii=False)
+        redo = bool(answer.get("redo"))
+        return dict(status="done", answer=answer, next=(
+            "change the moments with plan_song or the cut with try_cut, then check_cut and apply_cut again"
+            if redo else "the edit is done"))
+    marks = final_marks(json.loads(final_plan.read_text(encoding="utf-8")))
+    sheets = create_timed_frame_sheets(str(video), [t for t, _ in marks], column_width=384, columns=4, per_sheet=16,
+                                       labels=[label for _, label in marks])
+    return dict(status="look", marks=[dict(time=round(t, 2), label=label) for t, label in marks], ask=FINAL_ASK,
+                sheets=sheets)
 
 
 def voiced_plan(plan: Path, catalog: PathLike) -> Tuple[Any, List[dict], List[str]]:
@@ -1201,7 +1220,7 @@ def open_cut_problems(plan: Path) -> List[str]:
     check_path, seen_path = base.with_suffix(".check.json"), base.with_suffix(".seen.json")
     check = json.loads(check_path.read_text(encoding="utf-8")) if check_path.is_file() else {}
     seen = (json.loads(seen_path.read_text(encoding="utf-8"))["problems"] if seen_path.is_file()
-            else ["not looked at: call check_cut with what every clip shows"])
+            else ["not checked: call check_cut and answer it clip by clip"])
     return check.get("problems", []) + seen
 
 
