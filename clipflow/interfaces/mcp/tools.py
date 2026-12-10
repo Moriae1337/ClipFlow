@@ -252,12 +252,15 @@ def create_server(jobs):
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
         frames: int = 8, size: str = "small", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
     ):
-        """See one shot or a short source range up close: 4-16 frames, each with its exact source time.
+        """Look at one shot or a short source range up close: 4-16 frames, each with its exact source time.
 
         Give shot (an id from look_source) or start and end (at most 30 s apart). size="large" shows up to 4
         bigger frames per sheet; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
         [0, 0.7, 1, 1] for the bottom strip where captions sit. Use it before try_cut to find where a caption
-        or another character starts, then cut it off with trims using the times shown.
+        or another character starts, then cut it off with trims using the times shown. cuts lists times
+        inside the range where the picture changes at once (a cut the shot detection missed, or a flash);
+        check them on the frames and trim at one only to drop a picture you do not want: pictures that
+        belong together can stay in one longer clip.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path))
@@ -297,7 +300,9 @@ def create_server(jobs):
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
-        Use line indexes in try_cut lines; reliable=false lines have doubtful timing.
+        Use line indexes in try_cut lines; reliable=false lines have doubtful timing. A line's own shot may
+        show the speaker's back or a wide view: look_shot it before using it, and lay the line over another
+        shot of the speaker when that shows them better.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.find_lines(video, start, end, catalog_path))
 
@@ -318,7 +323,8 @@ def create_server(jobs):
         appear twice when each use has its own trim and the trims do not overlap, e.g. a long shot's look and
         its strike. lines are
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
-        is the line's own shot, the voice starts where the mouth moves in it. Read problems and the
+        is the line's own shot, the voice starts where the mouth moves in it; any other shot of the speaker
+        works too, e.g. a close-up of their face, and the voice then starts with that clip. Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes name clips that go
@@ -337,9 +343,11 @@ def create_server(jobs):
         """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
 
         seen: one item per clip, e.g. {"clip": 4, "what": "only the rival's hand with a knife at the edge",
-        "subject": "partial", "fits": "no"}. Write what is in frame first, then subject: clear (the brief's
-        subject is well seen and big enough), partial (only a part: a hand, a back, the frame's edge) or none;
-        then fits: does the clip show its need from try_cut, yes, partly or no.
+        "framing": "close", "subject": "partial", "fits": "no"}. Write what is in frame first, then framing
+        (close, medium or wide), then subject: clear (the brief's subject is well seen and big enough),
+        partial (only a part: a hand, a back, the frame's edge) or none; then fits: does the clip show its
+        need from try_cut, yes, partly or no. For a clip a line plays over also give speaker: face, side,
+        back, far or absent, how the one who speaks is seen there; back, far and absent come back as notes.
         partial, none, partly and no become problems: change those clips with try_cut, or the plan with
         plan_song, and check again. The result gives the brief and the chapter's story.
         """
@@ -354,7 +362,8 @@ def create_server(jobs):
 
         plan is the "plan" path try_cut returned. While try_cut or check_cut problems are open it returns
         state "open" with them: fix them, or keep one on purpose with keep=[{"chapter": n, "problem":
-        "<exact text>", "why": "<reason>"}]. Then it returns state "rendering"; call again with the same
+        "<exact text>", "why": "<reason>"}]. A clip outside its chapter's planned source cannot be kept:
+        widen that chapter's source with plan_song and try_cut again. Then it returns state "rendering"; call again with the same
         plan every ~20 s until state is "done" (with preview) or "failed". For a song cut in chapters pass
         plans: every chapter's plan in song order; they are joined into one video.
         """

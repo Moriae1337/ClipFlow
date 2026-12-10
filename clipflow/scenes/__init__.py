@@ -19,6 +19,7 @@ _EXPORTS = {
     "create_scene_cards": "clipflow.scenes.adapters.cards",
     "create_frame_cards": "clipflow.scenes.adapters.cards",
     "create_timed_frame_sheets": "clipflow.scenes.adapters.cards",
+    "find_inner_cuts": "clipflow.scenes.adapters.cards",
     "export_scene_cards": "clipflow.scenes.adapters.cards",
     "sample_scene_times": "clipflow.scenes.adapters.cards",
     "sample_trim_times": "clipflow.scenes.adapters.cards",

@@ -177,14 +177,15 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     flashing 0.3 s before a shot's end never showed.
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
-    :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}`` and ``sheets``.
+    :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
+        where the picture changes at once inside the range, a hint for trims) and ``sheets``.
     :raises ValueError: Neither or both of shot and range, an unknown shot, a range over 30 s, or bad
         frames, size or crop.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.steps import resolve_shot_ids
     from clipflow.catalog import SourceCatalog, fingerprint_source
-    from clipflow.scenes import create_timed_frame_sheets
+    from clipflow.scenes import create_timed_frame_sheets, find_inner_cuts
 
     if (shot is None) == (start is None or end is None):
         raise ValueError("give either shot or start and end")
@@ -212,8 +213,10 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SHOT_SECONDS:g} s")
     times = shot_frame_times(start, end, frames)
     sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None, **LOOK_SHOT_SIZES[size])
+    # Live 2026-12-09: on a fast AMV one detected shot held three pictures; the agent trimmed by guess.
+    cuts = find_inner_cuts(path, start, end)
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
-                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], sheets=sheets)
+                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts, sheets=sheets)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
@@ -614,6 +617,31 @@ def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: 
     return problems
 
 
+HOLDS_SLACK = 0.1  # wished holds within 10% of the chapter are scaled quietly
+
+
+def holds_problem(holds: Optional[List[Optional[float]]], duration: float) -> Optional[str]:
+    """Name holds that ask for clearly more or less time than the chapter has, else ``None``.
+
+    Live 2026-12-10: holds of 27.1 s for 20 s were scaled by 0.74 and the short clips, already at the
+    floor, left the whole cut to the long face shots (3.2 s became 1.4 s).
+    """
+    from clipflow.planning import CUT_MIN_HOLD_SECONDS
+
+    given = [h for h in holds or [] if type(h) in (int, float)]
+    if not given:
+        return None
+    wished = math.fsum(given) + CUT_MIN_HOLD_SECONDS * (len(holds) - len(given))
+    if wished > duration * (1 + HOLDS_SLACK):
+        extra = wished - duration
+        return (f"holds ask for {wished:.1f} s but this chapter has {duration:.1f} s; take out {extra:.1f} s: "
+                f"drop about {math.ceil(extra / (wished / len(holds)))} clips or shorten holds, and keep the "
+                "ones that matter long")
+    if len(given) == len(holds) and wished < duration * (1 - HOLDS_SLACK):
+        return f"holds ask for {wished:.1f} s of {duration:.1f} s; raise them or add a shot"
+    return None
+
+
 FINAL_HOLD_SECONDS = 1.5  # the closing shot needs time to land; beat-length clips end the edit abruptly
 
 
@@ -688,6 +716,9 @@ def try_cut(
     if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
         return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
                       f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
+    problem = holds_problem(holds, duration)
+    if problem:
+        return failed(problem)
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
@@ -798,6 +829,25 @@ def try_cut(
 
 
 FITS_NEED = ("yes", "partly", "no")
+FRAMINGS = ("close", "medium", "wide")
+SPEAKER_SEEN = ("face", "side", "back", "far", "absent")  # how a line's speaker is seen while it plays
+SPEAKER_WORDS = dict(back="the speaker's back", far="the speaker far away", absent="no speaker")
+VOICE_OVERLAP_SECONDS = 0.3  # a line over less of a clip than this does not play over it
+
+
+def voiced_clips(plan: Path) -> Dict[int, int]:
+    """Map each clip of a tried cut that a line plays over to that line's index, from ``.voices.json``."""
+    path = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".voices.json")
+    if not path.is_file():
+        return {}
+    clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
+    voiced = {}
+    for voice in json.loads(path.read_text(encoding="utf-8"))["voices"]:
+        a, b = voice["at"], voice["at"] + voice["duration"]
+        for k, clip in enumerate(clips):
+            if min(b, clip["timeline_end"]) - max(a, clip["timeline_start"]) >= VOICE_OVERLAP_SECONDS:
+                voiced.setdefault(k, voice["line"])
+    return voiced
 
 
 def cut_chapter(plan: Path) -> Optional[dict]:
@@ -813,28 +863,40 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
     """Record what the agent saw in every clip of a tried cut and name clips whose subject is not clearly seen.
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.seen.json`` is written next to it.
-    :param seen: ``{clip, what, subject, fits}`` per clip; ``subject`` is "clear", "partial" or "none" and
-        ``fits`` ("yes", "partly" or "no") says whether the clip shows its planned need; older cuts have no needs.
-    :returns: ``status`` ("ok" or "problems"), ``problems`` and the cut's ``brief`` and ``story``
-        (``None`` for older cuts).
+    :param seen: ``{clip, what, framing, subject, fits, speaker}`` per clip; ``framing`` is "close", "medium" or
+        "wide", ``subject`` "clear", "partial" or "none" and ``fits`` ("yes", "partly" or "no") says whether the
+        clip shows its planned need; older cuts have no needs. ``speaker`` (one of ``SPEAKER_SEEN``) is asked
+        only of clips a line plays over.
+    :returns: ``status`` ("ok" or "problems"), ``problems``, ``notes`` (lines over a speaker whose face is not
+        seen; they do not block) and the cut's ``brief`` and ``story`` (``None`` for older cuts).
     """
     plan = Path(plan)
     count = len(json.loads(plan.read_text(encoding="utf-8"))["clips"])
     chapter = cut_chapter(plan)
     clip_needs = (chapter or {}).get("clip_needs") or [None] * count
+    # Live 2026-12-10: a line played 5.7 s over the speaker's back and the agent called it a clear close-up;
+    # framing and the speaker's face can only be answered from the sheet.
+    voiced = voiced_clips(plan)
     found, problems = {}, []
     for item in seen:
         k, what, subject = int(item.get("clip", -1)), str(item.get("what", "")).strip(), str(item.get("subject", ""))
-        fits = str(item.get("fits", ""))
+        fits, framing, speaker = str(item.get("fits", "")), str(item.get("framing", "")), str(item.get("speaker", ""))
         need = clip_needs[k] if 0 <= k < len(clip_needs) else None
         if not 0 <= k < count:
             problems.append(f"clip {k} is not in this cut of {count} clips")
         elif not what or subject not in SUBJECT_SEEN:
             problems.append(f"clip {k}: write what is in frame, then subject clear, partial or none")
+        elif framing not in FRAMINGS:
+            problems.append(f"clip {k}: say its framing from the sheet: close, medium or wide")
+        elif k in voiced and speaker not in SPEAKER_SEEN:
+            problems.append(f"clip {k}: line {voiced[k]} plays over it; say how its speaker is seen: "
+                            f"{', '.join(SPEAKER_SEEN)}")
         elif need is not None and fits not in FITS_NEED:
             problems.append(f'clip {k}: say whether it shows its need "{chapter["needs"][need]}": fits yes, partly or no')
         else:
-            found[k] = dict(clip=k, what=what, subject=subject, **({"fits": fits} if need is not None else {}))
+            found[k] = dict(clip=k, what=what, framing=framing, subject=subject,
+                            **({"speaker": speaker} if k in voiced else {}),
+                            **({"fits": fits} if need is not None else {}))
     missing = [str(k) for k in range(count) if k not in found]
     if missing:
         problems.append("look at every clip on the sheet; not described: " + ", ".join(missing))
@@ -848,8 +910,12 @@ def check_cut(plan: PathLike, seen: List[dict]) -> Dict[str, Any]:
             ends = " ends the edit and" if (chapter or {}).get("final") and k == count - 1 else ""
             problems.append(f'clip {k}{ends} should show "{chapter["needs"][clip_needs[k]]}" but shows {item["what"]}; '
                             "pick a shot that does, or change the plan with plan_song")
-    result = dict(status="problems" if problems else "ok", problems=problems, brief=(chapter or {}).get("brief"),
-                  story=(chapter or {}).get("story"))
+    notes = [f"line {voiced[k]} plays over clip {k}, which shows {SPEAKER_WORDS[item['speaker']]}; a shot where "
+             "the speaker faces the camera carries a line better: put its at_clip on one in try_cut, or keep "
+             "this if it is on purpose"
+             for k, item in sorted(found.items()) if item.get("speaker") in SPEAKER_WORDS]
+    result = dict(status="problems" if problems else "ok", problems=problems, notes=notes,
+                  brief=(chapter or {}).get("brief"), story=(chapter or {}).get("story"))
     write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
                       dict(result, seen=[found[k] for k in sorted(found)]), ensure_ascii=False)
     return result
@@ -894,14 +960,25 @@ def open_cut_problems(plan: Path) -> List[str]:
     return check.get("problems", []) + seen
 
 
+# The plan is changed with plan_song, not kept around: live 2026-12-10 kept 3 clips outside it.
+UNKEEPABLE = ("outside this chapter's planned range",)
+
+
 def unresolved(plans: Sequence[Path], keep: Sequence[dict] = ()) -> List[str]:
     """Return chapter-numbered open problems of plans, minus those kept on purpose with a reason.
 
     :param keep: ``{"chapter", "problem", "why"}`` items; ``problem`` is the exact text and ``why`` must not be empty.
+        A problem naming ``UNKEEPABLE`` text stays open whatever ``keep`` says.
     """
     kept = {(int(k.get("chapter", 0)), k.get("problem")) for k in keep if str(k.get("why", "")).strip()}
-    return [f"chapter {n}: {problem}" for n, plan in enumerate(plans) for problem in open_cut_problems(plan)
-            if (n, problem) not in kept]
+    left = []
+    for n, plan in enumerate(plans):
+        for problem in open_cut_problems(plan):
+            fixed_only = any(text in problem for text in UNKEEPABLE)
+            if (n, problem) not in kept or fixed_only:
+                left.append(f"chapter {n}: {problem}" + (
+                    " (cannot be kept: widen the chapter's source with plan_song)" if fixed_only else ""))
+    return left
 
 
 def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, source_effects: bool = True,

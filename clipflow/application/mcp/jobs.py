@@ -654,7 +654,7 @@ class EditJobs:
         result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
                            frames=frames, size=size, crop=crop)
         self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
-                      crop=crop, sheets=len(result["sheets"]))
+                      crop=crop, cuts=result["cuts"], sheets=len(result["sheets"]))
         return result
 
     def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
@@ -779,7 +779,10 @@ class EditJobs:
         self._journal("check_cut", run=found.parent.name, clips=len(seen), status=result["status"],
                       problems=result["problems"],
                       subjects={s: sum(1 for item in seen if item.get("subject") == s) for s in ("clear", "partial", "none")},
-                      fits={f: sum(1 for item in seen if item.get("fits") == f) for f in ("yes", "partly", "no")})
+                      fits={f: sum(1 for item in seen if item.get("fits") == f) for f in ("yes", "partly", "no")},
+                      framings={f: sum(1 for item in seen if item.get("framing") == f) for f in ("close", "medium", "wide")},
+                      speakers=[item.get("speaker") for item in seen if item.get("speaker")],
+                      notes=result.get("notes", []))
         return result
 
     def apply_cut(
