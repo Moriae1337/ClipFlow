@@ -654,7 +654,7 @@ class EditJobs:
         result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
                            frames=frames, size=size, crop=crop)
         self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
-                      crop=crop, sheets=len(result["sheets"]))
+                      crop=crop, cuts=result["cuts"], sheets=len(result["sheets"]))
         return result
 
     def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:

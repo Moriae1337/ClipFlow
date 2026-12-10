@@ -177,14 +177,15 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     flashing 0.3 s before a shot's end never showed.
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
-    :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}`` and ``sheets``.
+    :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
+        where the picture changes at once inside the range, a hint for trims) and ``sheets``.
     :raises ValueError: Neither or both of shot and range, an unknown shot, a range over 30 s, or bad
         frames, size or crop.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.application.steps import resolve_shot_ids
     from clipflow.catalog import SourceCatalog, fingerprint_source
-    from clipflow.scenes import create_timed_frame_sheets
+    from clipflow.scenes import create_timed_frame_sheets, find_inner_cuts
 
     if (shot is None) == (start is None or end is None):
         raise ValueError("give either shot or start and end")
@@ -212,8 +213,10 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SHOT_SECONDS:g} s")
     times = shot_frame_times(start, end, frames)
     sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None, **LOOK_SHOT_SIZES[size])
+    # Live 2026-12-09: on a fast AMV one detected shot held three pictures; the agent trimmed by guess.
+    cuts = find_inner_cuts(path, start, end)
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
-                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], sheets=sheets)
+                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts, sheets=sheets)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:

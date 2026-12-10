@@ -379,6 +379,48 @@ def create_timed_frame_sheets(
     return sheets
 
 
+def find_inner_cuts(file_path: str, start: float, end: float, *, merge: float = 0.2,
+                    edge: float = 0.1) -> list[float]:
+    """Return source times inside ``[start, end)`` where the picture changes at once, e.g. a missed cut.
+
+    A frame differs from the one before by at least 4x the range's median change and 20 HSV levels;
+    changes closer than ``merge`` seconds, such as a flash, count once. Times within ``edge`` of either
+    end are the shot's own cuts and are left out. Each time is the first frame of the new picture.
+
+    :raises ValueError: The video cannot be opened.
+    """
+    capture = cv2.VideoCapture(file_path)
+    if not capture.isOpened():
+        raise ValueError(f"Could not open video '{file_path}'.")
+    changes, previous = [], None
+    try:
+        capture.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
+        while True:
+            ok, frame = capture.read()
+            # Read after decoding: before it, the position is the previous frame's time.
+            timestamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            if not ok or timestamp >= end:
+                break
+            small = cv2.cvtColor(cv2.resize(frame, (64, 36), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2HSV)
+            small = small.astype(np.float32)
+            if previous is not None:
+                changes.append((timestamp, float(np.abs(small - previous).mean())))
+            previous = small
+    finally:
+        capture.release()
+    if not changes:
+        return []
+    threshold = max(20.0, 4 * float(np.median([d for _, d in changes])))
+    cuts: list[float] = []
+    for timestamp, difference in changes:
+        if difference < threshold or not start + edge <= timestamp <= end - edge:
+            continue
+        if cuts and timestamp - cuts[-1] < merge:
+            continue
+        cuts.append(round(timestamp, 2))
+    return cuts
+
+
 @traced("video.create_description_cards")
 def create_description_cards(
     candidates: list[CandidateSegment], max_frames: int = 12

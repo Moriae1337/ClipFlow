@@ -880,11 +880,13 @@ def test_look_shot_times_a_shot_and_passes_size_and_crop(monkeypatch, tmp_path):
         return [b"sheet"]
 
     monkeypatch.setattr(scenes, "create_timed_frame_sheets", sheets)
+    monkeypatch.setattr(scenes, "find_inner_cuts", lambda path, start, end: [5.0])
     result = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", shot="abcdef01", frames=5,
                                  size="large", crop=[0, 0.7, 1, 1])
     assert result["shot"] == "abcdef012345" and result["range"] == [4.0, 6.05]
     assert [f["time"] for f in result["frames"]] == [4.0, 4.5, 5.0, 5.5, 6.0]
     assert seen["path"] == "v.mp4" and seen["crop"] == [0, 0.7, 1, 1] and seen["per_sheet"] == 4
+    assert result["cuts"] == [5.0]
     ranged = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", start=1, end=2.05, frames=4)
     assert ranged["shot"] is None and ranged["range"] == [1.0, 2.05] and seen["crop"] is None
 
@@ -1033,3 +1035,20 @@ def test_look_source_names_skipped_runs_and_pages_through_them(monkeypatch, tmp_
         float(i) for i in range(48, 60)]
     with pytest.raises(ValueError, match="page must be 0-1"):
         agent_cut.look_source("v.mp4", 0, 60, catalog=tmp_path / "c.sqlite3", page=2)
+
+
+def test_inner_cuts_find_hard_changes_and_count_a_quick_transition_once(tmp_path):
+    import cv2
+    import numpy as np
+
+    from clipflow.scenes import find_inner_cuts
+
+    path = tmp_path / "cuts.mp4"
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10, (160, 90))
+    colors = [(0, 0, 0)] * 10 + [(255, 255, 255)] * 10 + [(0, 0, 255)] + [(0, 255, 0)] * 9
+    for color in colors:
+        writer.write(np.full((90, 160, 3), color, np.uint8))
+    writer.release()
+    assert find_inner_cuts(str(path), 0.0, 3.0) == [1.0, 2.0]
+    # The range's own edges are the shot's cuts, not inner ones.
+    assert find_inner_cuts(str(path), 1.0, 2.0) == []

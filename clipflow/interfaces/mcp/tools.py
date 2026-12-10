@@ -257,7 +257,9 @@ def create_server(jobs):
         Give shot (an id from look_source) or start and end (at most 30 s apart). size="large" shows up to 4
         bigger frames per sheet; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
         [0, 0.7, 1, 1] for the bottom strip where captions sit. Use it before try_cut to find where a caption
-        or another character starts, then cut it off with trims using the times shown.
+        or another character starts, then cut it off with trims using the times shown. cuts lists times
+        inside the range where the picture changes at once (a cut the shot detection missed, or a flash);
+        check them on the frames and trim at one to keep a single picture.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path))
