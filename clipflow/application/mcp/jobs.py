@@ -645,7 +645,7 @@ class EditJobs:
         return result
 
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
-                  end: Optional[float] = None, frames: int = 8, size: str = "small", crop: Optional[list] = None,
+                  end: Optional[float] = None, frames: int = 8, size: str = "large", crop: Optional[list] = None,
                   catalog_path: Optional[str] = None) -> dict:
         """Show one workspace shot or short range up close; see ``agent_cut.look_shot``."""
         from clipflow.application.editing.agent_cut import look_shot
@@ -653,9 +653,32 @@ class EditJobs:
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
                            frames=frames, size=size, crop=crop)
+        self._remember_looked(self.workspace.video(video), result["shot"], None if shot else result["range"])
         self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
                       crop=crop, cuts=result["cuts"], sheets=len(result["sheets"]))
         return result
+
+    def _looked_file(self) -> Path:
+        """Return the file recording which shots and ranges look_shot showed, per source path."""
+        return self.workspace.contained(self.workspace.root / "output" / "mcp" / "looked.json")
+
+    def _looked(self, video: Path) -> dict:
+        """Return ``{"shots": [...], "ranges": [...]}`` look_shot showed of one source."""
+        path = self._looked_file()
+        seen = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        return seen.get(str(video), dict(shots=[], ranges=[]))
+
+    def _remember_looked(self, video: Path, shot: Optional[str], window: Optional[list]) -> None:
+        """Record a look_shot so plan_song and try_cut know the agent saw it."""
+        path = self._looked_file()
+        seen = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        entry = seen.setdefault(str(video), dict(shots=[], ranges=[]))
+        if shot and shot not in entry["shots"]:
+            entry["shots"].append(shot)
+        if window:
+            entry["ranges"].append(list(window))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(path, seen)
 
     def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
         """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
@@ -722,13 +745,31 @@ class EditJobs:
         if not (directory / "song.json").is_file():
             raise ValueError(f"call look_song first: see {song.name}'s energy and chapter edges before planning")
         source = self.workspace.video(video)
-        result = plan_song(source, list(chapters), catalog=catalog, song=look_song(song, directory), brief=brief,
-                           why=str(why or ""))
-        write_json_atomic(directory / "plan.json", dict(result, video=str(source)), ensure_ascii=False)
+        saved_path = directory / "plan.json"
+        saved = json.loads(saved_path.read_text(encoding="utf-8")) if saved_path.is_file() else {}
+        whole = look_song(song, directory)
+        result = plan_song(source, list(chapters), catalog=catalog, song=whole, brief=brief, why=str(why or ""),
+                           looked=self._looked(source),
+                           saved=saved.get("chapters") if saved.get("video") == str(source) else None,
+                           hits=self._chapter_hits(song, whole, chapters))
+        write_json_atomic(saved_path, dict(result, video=str(source)), ensure_ascii=False)
         self._journal("plan_song", chapters=[c["source"] for c in result["chapters"]], status=result["status"],
-                      needs=[len(c["needs"]) for c in result["chapters"]], why=bool(result["why"]),
-                      problems=result["problems"])
+                      moments=[len(c.get("moments", [])) for c in result["chapters"]], why=bool(result["why"]),
+                      problems=result["problems"], todo=result.get("todo", []))
         return result
+
+    def _chapter_hits(self, song: Path, whole: dict, chapters: list) -> Optional[list]:
+        """Return each chapter window's beats and hits with strength, or ``None`` when the song cannot be read."""
+        from clipflow.application.editing.agent_cut import song_hits
+        from clipflow.application.steps import load_music
+
+        try:
+            music = load_music(whole["music"], song)
+            spans = [song_hits(music, float(c["music_start"]), float(c["music_start"]) + float(c["duration"]))
+                     for c in chapters]
+        except (KeyError, OSError, TypeError, ValueError):
+            return None
+        return [sorted([*s["beats"], *s["hits"]], key=lambda h: h["time"]) for s in spans]
 
     def _planned_chapter(self, song: Path, video: Path, music_start: float, duration: float) -> Optional[dict]:
         """Return the plan_song chapter for this song window, with the plan's brief and status, or ``None``."""
@@ -744,7 +785,7 @@ class EditJobs:
         return None
 
     def try_cut(
-        self, video: str, shots: list, needs: list, audio: str, music_start: float, duration: float,
+        self, video: str, shots: Optional[list], needs: Optional[list], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
         trims: Optional[list] = None, holds: Optional[list] = None,
     ) -> dict:
@@ -757,14 +798,16 @@ class EditJobs:
         music = self._song_dir(song) / "music.json"
         directory = self.workspace.create_run("cut-" + uuid4().hex)
         source = self.workspace.video(video)
-        result = try_cut(source, list(shots), song, directory / "cut.mp4",
+        result = try_cut(source, list(shots) if shots else None, song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
                          music=music if music.is_file() else None, lines=list(lines) if lines else None,
-                         previous=earlier or None, needs=list(needs), trims=list(trims) if trims else None,
-                         holds=list(holds) if holds else None,
-                         chapter=self._planned_chapter(song, source, float(music_start), float(duration)))
+                         previous=earlier or None, needs=list(needs) if needs is not None else None,
+                         trims=list(trims) if trims else None, holds=list(holds) if holds else None,
+                         chapter=self._planned_chapter(song, source, float(music_start), float(duration)),
+                         looked=self._looked(source))
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
-                      duration=duration, shots=len(shots), needs=list(needs), trims=list(trims or []),
+                      duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
+                      trims=list(trims or []),
                       holds=list(holds or []), lines=len(lines or []), status=result["status"], problems=result["problems"],
                       notes=result.get("notes", []),
                       fixed=result.get("fixed", []))

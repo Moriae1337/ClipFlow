@@ -250,12 +250,13 @@ def create_server(jobs):
     @server.tool(annotations=read, structured_output=False)
     async def look_shot(
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
-        frames: int = 8, size: str = "small", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
+        frames: int = 8, size: str = "large", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
     ):
         """Look at one shot or a short source range up close: 4-16 frames, each with its exact source time.
 
-        Give shot (an id from look_source) or start and end (at most 30 s apart). size="large" shows up to 4
-        bigger frames per sheet; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
+        Look at a shot before you plan it: plan_song takes only shots you looked at, as moments with what you
+        saw (ask says what to write). Give shot (an id from look_source) or start and end (at most 30 s apart).
+        size="large" (the default) shows up to 4 big frames per sheet, "small" more and smaller; crop=[x0, y0, x1, y1] (fractions 0-1) enlarges part of the frame, e.g.
         [0, 0.7, 1, 1] for the bottom strip where captions sit. Use it before try_cut to find where a caption
         or another character starts, then cut it off with trims using the times shown. cuts lists times
         inside the range where the picture changes at once (a cut the shot detection missed, or a flash);
@@ -280,18 +281,24 @@ def create_server(jobs):
     async def plan_song(
         video: str, audio: str, brief: str, chapters: list[dict], why: str = "", catalog_path: Optional[str] = None,
     ) -> dict:
-        """Before any cut, after look_song, write your plan: the brief and chapters with what each must show.
+        """Build your plan while you look: the brief and chapters made of moments, shots you looked at.
 
         brief: what the whole edit is about, e.g. "the hero, dark and slow, his face".
         chapters: in song order, meeting end to end, e.g. {"music_start": 42.1, "duration": 20.0,
-        "source": [300, 900], "story": "the hero watches calmly, then strikes", "needs": ["hero close-up,
-        looks at the camera", "the hero reads a book", "shadows behind him", "the strike"]}: story says what the
-        chapter is about, needs are 3-6 shot ideas. The last chapter's last need is the ending: what the edit
-        closes on, e.g. "the hero looks back, then walks away"; give it a shot that can hold 1.5 s.
+        "source": [300, 900], "story": "the hero watches calmly, then strikes", "moments": [{"shot": "ab12cd34",
+        "saw": "close: his face, eyes on the camera, the same in the last frame", "role": "he notices her",
+        "line": 412, "hit": 44.3, "over": [{"shot": "ef56ab78", "saw": "wide: his back in the rain"}]}]}.
+        A moment is a shot you looked at with look_shot: saw is what its first and last frame show (who,
+        close/medium/wide, a face or a back), role what it does in the story; line (a find_lines index or
+        [first, last]) plays that line over it, hit is a song time it should land on, trim [in, out] keeps a
+        part of it, over lists shots you compared it with. Moments are in edit order; the last chapter's last
+        moment is the ending, a shot that can hold 1.5 s. Build it step by step: look_shot a shot, then call
+        again with "add": [new moments] for that chapter (or "moments" to replace them); status is "draft"
+        while todo asks for more moments, and story comes from your moments once they fill the chapter.
         Use look_song's chapters for a whole song; a short edit is one chapter, with why saying why that
         window, e.g. "the chorus, the loudest part". Add "flashback": true only when the brief wants that
-        chapter to go back; notes name chapters that go back in the source, they do not block. Fix the
-        problems and call again until status is "ok"; change the plan whenever you find a better idea.
+        chapter to go back. notes are hints (shots to compare, strong hits with no moment); they do not block.
+        Fix the problems until status is "ok"; change the plan whenever you see a better shot.
         """
         return await anyio.to_thread.run_sync(
             lambda: jobs.plan_song(video, audio, brief, chapters, why, catalog_path))
@@ -308,15 +315,17 @@ def create_server(jobs):
 
     @server.tool(annotations=write, structured_output=False)
     async def try_cut(
-        video: str, shots: list[str], needs: list[int], audio: str, music_start: float, duration: float,
-        catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
+        video: str, audio: str, music_start: float, duration: float, shots: Optional[list[str]] = None,
+        needs: Optional[list[int]] = None, catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
         holds: Optional[list[Optional[float]]] = None,
     ):
-        """Lay your shots, in your order, on the beats of one planned chapter, without a model.
+        """Lay a planned chapter's moments on the beats of its music, without a model.
 
-        music_start and duration are a plan_song chapter's. shots are ids from look_source in edit order;
-        needs gives, for each shot, the index of the chapter need it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
+        music_start and duration are a plan_song chapter's. Leave shots out to cut the chapter's moments in
+        their order, with their trims and lines; each clip then shows the saw you wrote, to check against the
+        sheets. Or give shots, ids in edit order, e.g. to add a shot for footage; a shot you never looked at
+        gets a note. needs gives, for each shot, the index of the chapter moment it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
         for six shots; every need gets at least one shot. trims keeps only part of a shot, one item per shot:
         null for the whole shot or [in, out] in source seconds, e.g. trims=[null, [410.9, 415.1]] to leave out
         a caption at the start and another character at the end; a kept part needs at least 0.5 s. A shot may
