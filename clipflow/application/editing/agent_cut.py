@@ -169,7 +169,7 @@ def shot_frame_times(start: float, end: float, frames: int, edge: float = 0.05) 
 
 
 def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None, start: Optional[float] = None,
-              end: Optional[float] = None, frames: int = 8, size: str = "small",
+              end: Optional[float] = None, frames: int = 8, size: str = "large",
               crop: Optional[Sequence[float]] = None) -> Dict[str, Any]:
     """Show frames of one shot or source range with their exact times, optionally larger or cropped.
 
@@ -178,7 +178,7 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
     :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
-        where the picture changes at once inside the range, a hint for trims) and ``sheets``.
+        where the picture changes at once inside the range, a hint for trims), ``ask`` and ``sheets``.
     :raises ValueError: Neither or both of shot and range, an unknown shot, a range over 30 s, or bad
         frames, size or crop.
     """
@@ -216,7 +216,8 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     # Live 2026-12-09: on a fast AMV one detected shot held three pictures; the agent trimmed by guess.
     cuts = find_inner_cuts(path, start, end)
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
-                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts, sheets=sheets)
+                frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts, ask=LOOK_SHOT_ASK,
+                sheets=sheets)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
@@ -458,9 +459,9 @@ MIN_NEEDS, MAX_NEEDS = 3, 6  # shot ideas per chapter: enough to check against, 
 
 
 def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: str = "") -> List[str]:
-    """Check a plan: chapters meet end to end, hold enough footage and say what they show.
+    """Check a plan's frame: chapters meet end to end and their source holds enough footage.
 
-    :param chapters: ``{music_start, duration, source: [start, end], story, needs, flashback?}`` in song order.
+    :param chapters: ``{music_start, duration, source: [start, end], flashback?}`` in song order.
     :param song_end: Last song second, as look_song's chapters give it.
     :param why: Why the plan covers only part of the song; required for such a window.
     """
@@ -476,12 +477,6 @@ def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: st
         if footage < ch["duration"]:
             problems.append(f"chapter {k}: source {a:.0f}-{b:.0f} holds {footage:.1f} s of footage for "
                             f"{ch['duration']:.1f} s of music; widen it")
-        if not ch.get("story"):
-            problems.append(f"chapter {k}: write its story: what this part of the edit is about")
-        needs = ch.get("needs", [])
-        if not MIN_NEEDS <= len(needs) <= MAX_NEEDS:
-            problems.append(f"chapter {k}: give {MIN_NEEDS}-{MAX_NEEDS} needs, one shot idea each, "
-                            f'e.g. "Hero close-up, looks at the camera"; got {len(needs)}')
     if edge > song_end + 0.05:
         problems.append(f"chapters end at {edge:.2f} s; the song lasts {song_end:.2f} s")
     elif (start > 0.05 or song_end - edge > 0.05) and not why.strip():
@@ -507,14 +502,23 @@ def off_plan(clips: List[dict], source: Sequence[float]) -> List[str]:
 
 
 def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song: Dict[str, Any], brief: str,
-              why: str = "") -> Dict[str, Any]:
-    """Check the agent's plan against the song's chapters and the source's footage.
+              why: str = "", looked: Optional[dict] = None, saved: Optional[List[dict]] = None,
+              hits: Optional[List[List[dict]]] = None) -> Dict[str, Any]:
+    """Check the agent's plan, built from moments it saw, against the song's chapters and the source's footage.
+
+    Live 2026-12-10: needs written before looking became "close-up, face" over a back and a white flash;
+    a plan is now made of shots the agent looked at, with what it saw in them.
 
     :param song: look_song's result for the song.
     :param brief: What the whole edit is about.
     :param why: Why the plan covers only part of the song.
-    :returns: ``status`` ("ok" or "problems"), ``problems``, ``notes`` (source order jumps; they do not block),
-        ``brief``, ``why`` and the normalized ``chapters``; the last one has ``final`` true.
+    :param looked: ``{"shots": [id prefixes], "ranges": [[start, end]]}`` the agent opened with look_shot;
+        ``None`` skips that check.
+    :param saved: The chapters of the plan saved before; a chapter given ``add`` appends to its moments.
+    :param hits: Strong beats and hits (``{time, strength}``) of each chapter's window, in chapter order.
+    :returns: ``status`` ("ok", "draft" while moments are missing, or "problems"), ``problems``, ``todo``,
+        ``notes`` (hints; they do not block), ``brief``, ``why`` and the normalized ``chapters``, whose
+        ``needs`` are their moments' roles; the last one has ``final`` true.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog, fingerprint_source
@@ -523,16 +527,144 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
         snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
-    planned = [dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
-                    source=[float(c["source"][0]), float(c["source"][1])], story=str(c.get("story", "")).strip(),
-                    needs=[str(n).strip() for n in c.get("needs") or [] if str(n).strip()],
-                    flashback=bool(c.get("flashback", False))) for c in chapters]
+    planned, problems, todo, notes = [], [], [], []
+    for k, c in enumerate(chapters):
+        before = next((s for s in saved or [] if abs(s["music_start"] - float(c["music_start"])) <= 0.05), {})
+        raw = c["moments"] if "moments" in c else before.get("moments", [])
+        moments = [normalize_moment(m) for m in [*raw, *(c.get("add") or [])] if isinstance(m, dict)]
+        if c.get("needs") and not moments:
+            problems.append(f"chapter {k}: needs written before looking are not taken; look_shot shots and give "
+                            'each as a moment: {"shot", "saw", "role"}')
+        planned.append(dict(music_start=float(c["music_start"]), duration=float(c["duration"]),
+                            source=[float(c["source"][0]), float(c["source"][1])],
+                            story=str(c.get("story") or before.get("story") or "").strip(), moments=moments,
+                            needs=[m["role"] for m in moments], flashback=bool(c.get("flashback", False))))
     if planned:
-        planned[-1]["final"] = True  # its last need is how the edit ends
+        planned[-1]["final"] = True  # its last moment is how the edit ends
     last = song["chapters"][-1]
-    problems = plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
-    return dict(status="problems" if problems else "ok", problems=problems, notes=plan_notes(planned),
+    problems += plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
+    for k, chapter in enumerate(planned):
+        found, wanted, hints = moment_findings(k, chapter, snapshot, looked, (hits or [])[k] if hits and k < len(hits)
+                                               else [])
+        problems += found
+        todo += wanted
+        notes += hints
+    status = "problems" if problems else "draft" if todo else "ok"
+    return dict(status=status, problems=problems, todo=todo, notes=plan_notes(planned) + notes,
                 brief=brief.strip(), why=why.strip(), chapters=planned)
+
+
+LOOK_SHOT_ASK = ("to plan this shot, add it to plan_song as a moment: saw = who is in frame, close/medium/wide, "
+                 "a face or a back, in the first and the last frame; role = what it does in the story")
+MIN_MOMENTS, MAX_MOMENTS = 3, 16  # moments per chapter: enough to tell a story, few enough to check
+PLAN_HIT_STRENGTH = 8  # a beat or hit this strong (0-9) is worth a moment that lands on it
+HIT_SECONDS = 0.3  # a moment's hit this close to a song hit lands on it
+LISTED_HITS = 6
+
+
+def normalize_moment(moment: dict) -> dict:
+    """Return a plan moment with stripped text, ``line`` as ``[first, last]`` and optional hit, trim and over."""
+    line = moment.get("line")
+    if type(line) is int:
+        line = [line, line]
+    elif isinstance(line, (list, tuple)) and len(line) == 2 and all(type(n) is int for n in line):
+        line = [line[0], line[1]]
+    else:
+        line = None
+    trim = moment.get("trim")
+    return dict(shot=str(moment.get("shot", "")).strip(), saw=str(moment.get("saw", "")).strip(),
+                role=str(moment.get("role", "")).strip(),
+                **({"line": line} if line else {}),
+                **({"hit": float(moment["hit"])} if isinstance(moment.get("hit"), (int, float)) else {}),
+                **({"trim": [float(trim[0]), float(trim[1])]} if isinstance(trim, (list, tuple)) and len(trim) == 2
+                   else {}),
+                over=[dict(shot=str(o.get("shot", "")).strip(), saw=str(o.get("saw", "")).strip())
+                      for o in moment.get("over") or [] if isinstance(o, dict)])
+
+
+def was_looked(shot: dict, looked: dict) -> bool:
+    """Return whether look_shot showed a snapshot shot, by its id or a range holding its middle."""
+    c = shot["candidate"]
+    middle = (c["source_start"] + c["source_end"]) / 2
+    return (any(shot["shot_id"].startswith(p) for p in looked.get("shots", []))
+            or any(a <= middle <= b for a, b in looked.get("ranges", [])))
+
+
+def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict],
+                    hits: List[dict]) -> Tuple[List[str], List[str], List[str]]:
+    """Check one chapter's moments: each is a shot the agent looked at, with what it saw and its role.
+
+    :param hits: Song beats and hits ``{time, strength}`` in the chapter's window.
+    :returns: Problems (block the plan), todo (keep it a draft) and notes (hints only).
+    """
+    from clipflow.application.steps import resolve_shot_ids, trim_range
+
+    problems, todo, notes = [], [], []
+    a, b = chapter["source"]
+    moments, footage, used = chapter["moments"], 0.0, set()
+
+    def resolve(j, wanted):
+        try:
+            return resolve_shot_ids(snapshot, [wanted])[0]
+        except ValueError as error:
+            problems.append(f"chapter {k} moment {j}: {error}")
+            return None
+
+    for j, m in enumerate(moments):
+        found = resolve(j, m["shot"])
+        if found is None:
+            continue
+        # The one hard rule: a planned shot is one the agent has seen.
+        if looked is not None and not was_looked(found, looked):
+            problems.append(f"chapter {k} moment {j}: look_shot {m['shot']} first, then write what you saw in it")
+        if not m["saw"]:
+            problems.append(f"chapter {k} moment {j}: write saw: who is in frame, close/medium/wide, a face or a "
+                            "back, in its first and last frame")
+        if not m["role"]:
+            problems.append(f"chapter {k} moment {j}: write role: what this moment does in the story")
+        start, end = found["candidate"]["source_start"], found["candidate"]["source_end"]
+        if "trim" in m:
+            t0, t1 = m["trim"]
+            if not (start - 0.05 <= t0 < t1 <= end + 0.05 and t1 - t0 >= 0.5):
+                problems.append(f"chapter {k} moment {j}: trim {t0:.2f}-{t1:.2f} must keep at least 0.5 s inside "
+                                f"its shot {start:.2f}-{end:.2f}")
+            else:
+                start, end = trim_range(found, m["trim"])
+        if end <= a or start >= b:
+            problems.append(f"chapter {k} moment {j}: shot {m['shot']} (source {start:.1f}-{end:.1f}) is outside "
+                            f"this chapter's source {a:.0f}-{b:.0f}; widen source or pick another shot")
+        if "hit" in m and not chapter["music_start"] <= m["hit"] <= chapter["music_start"] + chapter["duration"]:
+            problems.append(f"chapter {k} moment {j}: hit {m['hit']:.2f} is outside this chapter's music")
+        for o in m["over"]:
+            other = resolve(j, o["shot"])
+            if other is not None and looked is not None and not was_looked(other, looked):
+                problems.append(f"chapter {k} moment {j}: look_shot {o['shot']} first: compare with shots you saw")
+            if not o["saw"]:
+                problems.append(f"chapter {k} moment {j}: write saw for {o['shot']}, the shot you compared with")
+        if not m["over"]:
+            notes.append(f"chapter {k} moment {j}: compare {m['shot']} with one more shot of the same idea and "
+                         "add it to over")
+        if (found["shot_id"], start) not in used:
+            used.add((found["shot_id"], start))
+            footage += max(0.0, min(end, b) - max(start, a))
+    if len(moments) > MAX_MOMENTS:
+        problems.append(f"chapter {k}: {len(moments)} moments; keep at most {MAX_MOMENTS}")
+    if len(moments) < MIN_MOMENTS:
+        todo.append(f"chapter {k}: {len(moments)} moments; look_shot shots of {a:.0f}-{b:.0f} s and add at least "
+                    f"{MIN_MOMENTS}, each a shot you looked at")
+    elif footage < chapter["duration"]:
+        todo.append(f"chapter {k}: your moments' shots hold {footage:.1f} s for {chapter['duration']:.1f} s of "
+                    f"music; look_shot more of {a:.0f}-{b:.0f} s and add moments")
+    elif not chapter["story"]:
+        problems.append(f"chapter {k}: write its story from your moments: what happens in this part of the edit")
+    landed = [m["hit"] for m in moments if "hit" in m]
+    open_hits = [h for h in hits if h["strength"] >= PLAN_HIT_STRENGTH
+                 and not any(abs(h["time"] - t) <= HIT_SECONDS for t in landed)]
+    if open_hits:
+        notes.append(f"chapter {k}: strong hits with no moment: "
+                     + ", ".join(f"{h['time']:.2f} ({h['strength']})" for h in open_hits[:LISTED_HITS])
+                     + "; give a moment hit=<time> where a shot should land on one")
+    return problems, todo, notes
 
 
 def seam_problems(clips: List[dict], previous: List[List[dict]]) -> List[str]:
@@ -703,7 +835,7 @@ def ending_problems(clips: List[dict], needs: List[int], planned_needs: List[str
 
 def try_cut(
     video: PathLike,
-    shots: List[str],
+    shots: Optional[List[str]],
     audio: PathLike,
     output: PathLike,
     *,
@@ -714,9 +846,10 @@ def try_cut(
     lines: Optional[List[dict]] = None,
     previous: Optional[List[PathLike]] = None,
     chapter: Optional[dict],
-    needs: List[int],
+    needs: Optional[List[int]] = None,
     trims: Optional[List[Optional[List[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,
+    looked: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -728,7 +861,10 @@ def try_cut(
     :param chapter: This cut's plan_song chapter with the plan's ``brief`` and ``plan_status``; ``None`` or a
         plan with problems refuses the cut. A ``final`` chapter's last shot holds at least
         ``FINAL_HOLD_SECONDS`` and must show its last need.
+    :param shots: Shot ids in edit order; ``None`` takes the chapter's moments, with their trims and lines
+        unless ``trims`` or ``lines`` are given.
     :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
+    :param looked: What look_shot showed, as for ``plan_song``; clips of shots never looked at get a note.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep; clips, and their later moves to a
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
@@ -750,9 +886,21 @@ def try_cut(
     if chapter is None:
         return failed(f"no plan_song chapter covers {music_start:.2f} s for {duration:.2f} s; "
                       "call look_song, then plan_song (one chapter is enough for a short edit)")
+    if chapter.get("plan_status", "ok") == "draft":
+        return failed("the plan is a draft: look_shot more shots and add the moments plan_song asks for, then cut")
     if chapter.get("plan_status", "ok") != "ok":
         return failed("the plan still has problems; fix them with plan_song until its status is ok, then cut")
     planned_needs, final = chapter["needs"], bool(chapter.get("final"))
+    moments = chapter.get("moments") or []
+    if shots is None:
+        if not moments:
+            return failed("give shots, or plan moments with plan_song and leave shots out to cut them")
+        shots, needs = [m["shot"] for m in moments], list(range(len(moments)))
+        if trims is None and any("trim" in m for m in moments):
+            trims = [m.get("trim") for m in moments]
+        if lines is None and any("line" in m for m in moments):
+            lines = [dict(segments=m["line"], at_clip=j) for j, m in enumerate(moments) if "line" in m]
+    needs = needs if needs is not None else []
     if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
         return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
                       f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
@@ -823,6 +971,10 @@ def try_cut(
                                         voices)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
     notes = mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners]) + order_notes(clips)
+    if looked is not None:
+        by_id = {s["shot_id"]: s for s in (snapshot or {}).get("shots", [])}
+        unseen = sorted({i for i, o in enumerate(owners) if o and o[2] in by_id and not was_looked(by_id[o[2]], looked)})
+        notes += [f"clip {i}: you did not look_shot this shot; look at it before you keep it" for i in unseen]
     ideals = json.loads(Path(result["assembly"]).read_text(encoding="utf-8")).get("holds") if holds else None
     # Every wish is scaled by one factor; the first given hold shows it.
     scale = next((ideals[i] / h for i, h in enumerate(holds or []) if h is not None), 1.0) if ideals else 1.0
@@ -858,6 +1010,7 @@ def try_cut(
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
                    need=planned_needs[n] if n is not None else None,
+                   **({"saw": moments[n]["saw"]} if n is not None and n < len(moments) else {}),
                    **({"wanted": ideals[o[3]]} if ideals and o and o[3] is not None else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]

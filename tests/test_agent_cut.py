@@ -477,16 +477,11 @@ def test_plan_problems_check_edges_footage_and_order():
 
 def test_a_plan_says_what_each_chapter_shows_and_why_a_window():
     snap = _snapshot((0.0, 30.0), (30.0, 60.0))
-    window = [dict(music_start=10.0, duration=20.0, source=[0.0, 60.0], story="",
-                   needs=["Rival close-up", "the knife"])]
+    window = [dict(music_start=10.0, duration=20.0, source=[0.0, 60.0])]
     assert agent_cut.plan_problems(window, 45.0, snap) == [
-        "chapter 0: write its story: what this part of the edit is about",
-        'chapter 0: give 3-6 needs, one shot idea each, e.g. "Hero close-up, looks at the camera"; got 2',
         "the plan covers 10.00-30.00 s of the 45.00 s song; say in why why this window, or plan the whole song",
     ]
-    told = [dict(window[0], story="the ambush", needs=["a", "b", "c"])]
-    assert agent_cut.plan_problems(told, 45.0, snap, why="the chorus") == []
-    assert agent_cut.plan_problems([dict(told[0], needs=list("abcdefg"))], 45.0, snap, why="x")[0].endswith("got 7")
+    assert agent_cut.plan_problems(window, 45.0, snap, why="the chorus") == []
 
 
 def test_off_plan_names_clips_outside_the_range():
@@ -502,7 +497,7 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     (tmp_path / "v.mp4").write_bytes(b"v")
     (tmp_path / "s.mp3").write_bytes(b"s")
     monkeypatch.setattr(agent_cut, "look_song", lambda audio, directory: dict(chapters=[dict(music_start=0.0, duration=20.0)]))
-    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song, brief, why: dict(
+    monkeypatch.setattr(agent_cut, "plan_song", lambda video, chapters, catalog, song, brief, why, **kw: dict(
         status="ok", problems=[], brief=brief, why=why,
         chapters=[dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"])]))
     seen = {}
@@ -692,17 +687,22 @@ def test_plan_song_marks_the_last_chapter_as_the_ending(monkeypatch):
             return False
 
         def get_source_analysis(self, source_id, version):
-            return _snapshot((0.0, 30.0), (30.0, 60.0))
+            return _moment_snapshot()
 
     monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
     monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
-    told = dict(story="the ambush", needs=["Rival close-up", "the knife", "he walks away"])
+    moment = lambda sid, role: dict(shot=sid, saw="close: the rival's face", role=role, over=[])
+    first = [moment("shot00000", "Rival close-up"), moment("shot00001", "the knife"), moment("shot00002", "a look")]
+    second = [moment("shot00003", "the run"), moment("shot00004", "the fall"), moment("shot00005", "he walks away")]
     song = dict(chapters=[dict(music_start=0.0, duration=20.0), dict(music_start=20.0, duration=20.0)])
-    result = agent_cut.plan_song("v.mp4", [dict(told, music_start=0.0, duration=20.0, source=[0.0, 30.0]),
-                                           dict(told, music_start=20.0, duration=20.0, source=[30.0, 60.0])],
+    result = agent_cut.plan_song("v.mp4", [dict(story="the ambush", moments=first, music_start=0.0, duration=20.0,
+                                                source=[0.0, 30.0]),
+                                           dict(story="the escape", moments=second, music_start=20.0, duration=20.0,
+                                                source=[30.0, 60.0])],
                                  catalog="c.sqlite3", song=song, brief="Rival")
     assert result["status"] == "ok"
     assert [c.get("final", False) for c in result["chapters"]] == [False, True]
+    assert result["chapters"][1]["needs"] == ["the run", "the fall", "he walks away"]
 
 
 def test_ending_problems_want_the_last_need_held_long_enough():
@@ -1162,3 +1162,137 @@ def test_overrun_notes_name_a_line_heard_over_the_next_clip():
     assert agent_cut.overrun_notes(clips, [long_line, short_line], [(41.9, 46.6), None, None]) == [
         "line 0 runs 1.7 s past clip 0 into clip 1; hold clip 0 longer (its shot has 4.7 s), or make sure "
         "clip 1 shows the speaker"]
+
+
+def _moment_snapshot():
+    return {"shots": [{"shot_id": f"shot0000{i}xyz", "candidate": dict(source_start=10.0 * i, source_end=10.0 * i + 10)}
+                      for i in range(6)]}
+
+
+def test_moment_findings_take_only_shots_the_agent_looked_at():
+    snap = _moment_snapshot()
+    chapter = dict(music_start=0.0, duration=20.0, source=[0.0, 30.0], story="", moments=[
+        dict(shot="shot00000", saw="medium: Gin full height, sword in hand", role="he meets the kid", hit=5.0,
+             over=[dict(shot="shot00001", saw="his back")]),
+        dict(shot="shot00002", saw="", role="", over=[])])
+    looked = dict(shots=["shot00000xyz"], ranges=[[9.0, 16.0]])
+    problems, todo, notes = agent_cut.moment_findings(0, chapter, snap, looked, [
+        dict(time=5.1, strength=9), dict(time=12.0, strength=8), dict(time=14.0, strength=3)])
+    assert problems == [
+        "chapter 0 moment 1: look_shot shot00002 first, then write what you saw in it",
+        "chapter 0 moment 1: write saw: who is in frame, close/medium/wide, a face or a back, in its first and "
+        "last frame",
+        "chapter 0 moment 1: write role: what this moment does in the story"]
+    assert todo == ["chapter 0: 2 moments; look_shot shots of 0-30 s and add at least 3, each a shot you looked at"]
+    assert notes == [
+        "chapter 0 moment 1: compare shot00002 with one more shot of the same idea and add it to over",
+        "chapter 0: strong hits with no moment: 12.00 (8); give a moment hit=<time> where a shot should land on one"]
+
+
+def test_moment_findings_keep_a_short_plan_a_draft_and_then_ask_its_story():
+    snap = _moment_snapshot()
+    seen = lambda sid: dict(shot=sid, saw="close: a face", role="a look", over=[dict(shot="shot00005", saw="x")])
+    chapter = dict(music_start=0.0, duration=25.0, source=[0.0, 60.0], story="",
+                   moments=[seen("shot00000"), seen("shot00001"), dict(seen("shot00002"), trim=[20.0, 22.0])])
+    _, todo, _ = agent_cut.moment_findings(0, chapter, snap, None, [])
+    assert todo == ["chapter 0: your moments' shots hold 22.0 s for 25.0 s of music; look_shot more of 0-60 s "
+                    "and add moments"]
+    full = dict(chapter, moments=chapter["moments"] + [seen("shot00003")])
+    problems, todo, _ = agent_cut.moment_findings(0, full, snap, None, [])
+    assert todo == [] and problems == ["chapter 0: write its story from your moments: what happens in this part "
+                                       "of the edit"]
+
+
+def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blind(monkeypatch):
+    import clipflow.catalog as catalog
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return _moment_snapshot()
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    song = dict(chapters=[dict(music_start=0.0, duration=20.0)])
+    frame = dict(music_start=0.0, duration=20.0, source=[0.0, 60.0])
+    blind = agent_cut.plan_song("v.mp4", [dict(frame, needs=["a face", "a knife", "a fall"])], catalog="c",
+                                song=song, brief="Rival", why="x")
+    assert blind["status"] == "problems" and blind["problems"][0].startswith(
+        "chapter 0: needs written before looking are not taken")
+    one = dict(shot="shot00000", saw="close: a face", role="a look", line=[3, 4])
+    draft = agent_cut.plan_song("v.mp4", [dict(frame, moments=[one])], catalog="c", song=song, brief="Rival", why="x")
+    assert draft["status"] == "draft" and draft["chapters"][0]["moments"][0]["line"] == [3, 4]
+    more = [dict(one, shot="shot00001", line=7), dict(one, shot="shot00002")]
+    done = agent_cut.plan_song("v.mp4", [dict(frame, add=more, story="a look, then a fall")], catalog="c", song=song,
+                               brief="Rival", why="x", saved=draft["chapters"], looked=dict(shots=["shot0000"]))
+    assert done["status"] == "ok" and [m["shot"] for m in done["chapters"][0]["moments"]] == [
+        "shot00000", "shot00001", "shot00002"]
+    assert done["chapters"][0]["moments"][1]["line"] == [7, 7]
+
+
+def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, tmp_path):
+    import clipflow.catalog as catalog
+
+    snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
+    clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=3.5, timeline_start=0.0, timeline_end=3.0),
+             dict(asset_path="v.mp4", source_start=4.5, source_end=6.5, timeline_start=3.0, timeline_end=5.0)]
+    made = {}
+
+    def free_edit(video, shots, audio, output, **kwargs):
+        made.update(kwargs, shots=shots)
+        plan = output.with_suffix(".edit_plan.json")
+        plan.write_text(json.dumps(dict(clips=clips)))
+        return dict(plan=str(plan))
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return snapshot
+
+    monkeypatch.setattr("clipflow.application.steps.free_edit", free_edit)
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
+    moments = [dict(shot="aaaaaaaa", saw="close: Gin smiles", role="a smile"),
+               dict(shot="bbbbbbbb", saw="wide: a roof", role="the roof", trim=[4.5, 6.5])]
+    chapter = dict(brief="Gin", story="a smile", needs=["a smile", "the roof"], moments=moments, source=[0.0, 60.0])
+    result = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "cut.mp4", music_start=0, duration=5,
+                               catalog=tmp_path / "c.sqlite3", chapter=chapter, looked=dict(shots=["aaaaaaaa1"]))
+    assert made["shots"] == ["aaaaaaaa", "bbbbbbbb"] and made["trims"] == [None, [4.5, 6.5]]
+    assert [c["saw"] for c in result["clips"]] == ["close: Gin smiles", "wide: a roof"]
+    assert "clip 1: you did not look_shot this shot; look at it before you keep it" in result["notes"]
+    draft = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "d.mp4", music_start=0, duration=5,
+                              catalog=tmp_path / "c.sqlite3", chapter=dict(chapter, plan_status="draft"))
+    assert draft["problems"][0].startswith("the plan is a draft")
+
+
+def test_jobs_look_shot_remembers_what_the_agent_saw(monkeypatch, tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    (tmp_path / "v.mp4").write_bytes(b"v")
+    monkeypatch.setattr(agent_cut, "look_shot", lambda video, **k: dict(
+        shot=k["shot"], range=[1.0, 2.0] if k["shot"] else [k["start"], k["end"]], cuts=[], sheets=[]))
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    jobs.look_shot("v.mp4", shot="abcdefgh1234")
+    jobs.look_shot("v.mp4", start=5.0, end=9.0)
+    jobs.look_shot("v.mp4", shot="abcdefgh1234")
+    assert jobs._looked(tmp_path / "v.mp4") == dict(shots=["abcdefgh1234"], ranges=[[5.0, 9.0]])
