@@ -300,7 +300,10 @@ def create_server(jobs):
         while todo asks for more moments, and story comes from your moments once they fill the chapter.
         Use look_song's chapters for a whole song; a short edit is one chapter, with why saying why that
         window, e.g. "the chorus, the loudest part". Add "flashback": true only when the brief wants that
-        chapter to go back. notes are hints (shots to compare, strong hits with no moment); they do not block.
+        chapter to go back. Keep moments in story order and the source to the scene you tell: a moment that
+        goes back in the source, or a source spanning most of the video, stays todo until you fix it or say
+        why in "jump" (on that moment, or on the chapter for a wide source), e.g. "jump": "he remembers her".
+        notes are hints (shots to compare, strong hits with no moment); they do not block.
         Fix the problems until status is "ok"; change the plan whenever you see a better shot.
         """
         return await anyio.to_thread.run_sync(
@@ -358,11 +361,13 @@ def create_server(jobs):
         """Look at a tried cut clip by clip before you apply it: each call shows one clip large.
 
         Call it with only plan: it shows clip 0 (its start, middle and end frame) and what you planned it as.
-        Answer that clip from its frames with answer={"first": "...", "last": "...", "fits": "yes"}: what
-        its first and its last frame show (who is in frame, close/medium/wide, a face or a back, and who is
-        seen while a line plays), and fits, whether it shows its need: yes, partly or no. Each answer shows
-        the next clip; after the last one the status is "ok" or "problems" (fits partly or no, a wrong
-        ending): change those clips with try_cut, or the moments with plan_song, and check again. When what
+        Answer that clip from its frames with answer={"first": "...", "last": "...", "fits": "yes",
+        "bad": "none"}: what its first and its last frame show (who is in frame, close/medium/wide, a face or
+        a back, and who is seen while a line plays), fits, whether it shows its need: yes, partly or no, and
+        bad, a washed-out, flash or black frame or an object instead of a person, or "none". Each answer shows
+        the next clip; after the last one the status is "ok" with next (apply_cut, then look_final) or
+        "problems" (fits partly or no, a bad frame, a wrong ending): change those clips with try_cut, or the
+        moments with plan_song, and check again. When what
         you see differs from what you planned, that clip needs another shot. The result gives the brief
         and the chapter's story.
         """

@@ -23,7 +23,7 @@ SERVER_INSTRUCTIONS = (
     "what you saw until status is ok; "
     "then check_cut clip by clip: each call shows one clip large and what you planned it as; answer what "
     "its first and last frame show and whether it fits, fixing what differs from your plan; "
-    "then apply_cut renders it, and look_final shows the rendered edit around its cuts and lines: say what the viewer sees and redo what is wrong. For several chapters cut each with try_cut passing previous=[earlier chapter "
+    "then apply_cut renders it (call it again every ~20 s until done), and look_final shows the rendered edit around its cuts and lines: say what the viewer sees and redo what is wrong; the edit is finished only after look_final. For several chapters cut each with try_cut passing previous=[earlier chapter "
     "plans], then apply_cut(plans=[every chapter plan in order]); try_cut's source_used shows how far the song "
     "has gone in the source. "
     "Otherwise use start_song_edit or start_edit. "

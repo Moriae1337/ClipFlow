@@ -96,6 +96,16 @@ class EditJob:
     step_output: Optional[Path] = None
 
 
+def _with_next(result: dict) -> dict:
+    """Tell the agent what follows a render state: keep calling while it renders, then look_final."""
+    # Live 2026-12-10: "rendering" with no next step read as the end; the agent waited for the user.
+    if result.get("state") == "rendering":
+        return dict(result, next="call apply_cut again with the same plan in ~20 s until state is done, then look_final")
+    if result.get("state") == "done":
+        return dict(result, next="look_final with this plan: the edit is not finished until you looked at it")
+    return result
+
+
 class EditJobs:
     """Keep one active native operation and synchronize its model handoffs."""
 
@@ -755,7 +765,7 @@ class EditJobs:
         write_json_atomic(saved_path, dict(result, video=str(source)), ensure_ascii=False)
         self._journal("plan_song", chapters=[c["source"] for c in result["chapters"]], status=result["status"],
                       moments=[len(c.get("moments", [])) for c in result["chapters"]], why=bool(result["why"]),
-                      problems=result["problems"], todo=result.get("todo", []))
+                      problems=result["problems"], todo=result.get("todo", []), notes=result.get("notes", []))
         return result
 
     def _chapter_hits(self, song: Path, whole: dict, chapters: list) -> Optional[list]:
@@ -876,7 +886,7 @@ class EditJobs:
             if task is None:
                 saved = self._cut_result_file(found)
                 if saved.is_file():  # rendered before this server started; return the whole result, not just the video
-                    return json.loads(saved.read_text(encoding="utf-8"))
+                    return _with_next(json.loads(saved.read_text(encoding="utf-8")))
                 left = unresolved(found, keep or ())
                 if left:
                     return dict(state="open", open_problems=left, next=(
@@ -887,7 +897,7 @@ class EditJobs:
                 self._journal("apply_cut", plans=[p.parent.name for p in found], duck_db=duck_db)
                 Thread(target=self._render_cut, args=(found, catalog, bool(source_effects), output, task, duck_db),
                        daemon=True).start()
-            return dict(task)
+            return _with_next(dict(task))
 
     def _cut_result_file(self, found: list) -> Path:
         """Return the file that keeps a finished apply_cut result for these plans across server restarts."""
