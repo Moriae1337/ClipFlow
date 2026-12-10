@@ -527,6 +527,7 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
 def test_check_cut_turns_partial_and_unseen_clips_into_problems(tmp_path):
     plan = tmp_path / "cut.edit_plan.json"
     plan.write_text(json.dumps(dict(clips=[{}, {}, {}])))
+    (tmp_path / "cut.looked.json").write_text("{}")
     result = agent_cut.check_cut(plan, [
         dict(clip=0, what="Rival's face, close-up", framing="close", subject="clear"),
         dict(clip=1, what="only a hand with a knife", framing="close", subject="partial"),
@@ -597,6 +598,7 @@ def test_check_cut_checks_every_clip_against_its_need(tmp_path):
     (tmp_path / "cut.chapter.json").write_text(json.dumps(dict(
         brief="Hero, dark and slow", story="he watches, then strikes",
         needs=["Hero close-up", "shadows behind him"], clip_needs=[0, 1, 1])))
+    (tmp_path / "cut.looked.json").write_text("{}")
     result = agent_cut.check_cut(plan, [
         dict(clip=0, what="Hero's face", framing="close", subject="clear", fits="yes"),
         dict(clip=1, what="Hero reading", framing="close", subject="clear", fits="no"),
@@ -760,6 +762,7 @@ def test_check_cut_names_a_wrong_ending(tmp_path):
     plan.write_text(json.dumps(dict(clips=[{}, {}])))
     (tmp_path / "cut.chapter.json").write_text(json.dumps(dict(
         brief="Hero", story="he leaves", needs=["Hero close-up", "he walks away"], clip_needs=[0, 1], final=True)))
+    (tmp_path / "cut.looked.json").write_text("{}")
     result = agent_cut.check_cut(plan, [dict(clip=0, what="Hero's face", framing="close", subject="clear", fits="yes"),
                                         dict(clip=1, what="Hero sitting", framing="close", subject="clear", fits="no")])
     assert result["problems"] == ['clip 1 ends the edit and should show "he walks away" but shows Hero sitting; '
@@ -1093,15 +1096,17 @@ def test_check_cut_asks_framing_and_how_the_speaker_of_a_line_is_seen(tmp_path):
     # Line 0 plays over clip 0 and 0.2 s into clip 1, too little to count; line 1 over clip 1.
     (tmp_path / "cut.voices.json").write_text(json.dumps(dict(voices=[
         dict(line=0, at=0.1, duration=5.8), dict(line=1, at=5.9, duration=3.0)])))
+    (tmp_path / "cut.looked.json").write_text("{}")
     missing = agent_cut.check_cut(plan, [dict(clip=0, what="Gin's back", subject="partial"),
                                          dict(clip=1, what="Gin", framing="wide", subject="clear"),
                                          dict(clip=2, what="Gin smiles", framing="close", subject="clear")])
     assert missing["problems"][:2] == ["clip 0: say its framing from the sheet: close, medium or wide",
                                        "clip 1: line 1 plays over it; say how its speaker is seen: face, side, "
-                                       "back, far, absent"]
+                                       "back, far, absent, and where they look: camera, aside, down, unseen"]
     result = agent_cut.check_cut(plan, [
-        dict(clip=0, what="Gin's back against the sky", framing="medium", subject="clear", speaker="back"),
-        dict(clip=1, what="Gin far on a rooftop", framing="wide", subject="clear", speaker="far"),
+        dict(clip=0, what="Gin's back against the sky", framing="medium", subject="clear", speaker="back",
+             looks="unseen"),
+        dict(clip=1, what="Gin far on a rooftop", framing="wide", subject="clear", speaker="far", looks="aside"),
         dict(clip=2, what="Gin smiles", framing="close", subject="clear")])
     assert result["status"] == "ok" and result["problems"] == []
     assert result["notes"] == [
@@ -1111,3 +1116,35 @@ def test_check_cut_asks_framing_and_how_the_speaker_of_a_line_is_seen(tmp_path):
         "carries a line better: put its at_clip on one in try_cut, or keep this if it is on purpose"]
     saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
     assert [s.get("speaker") for s in saved["seen"]] == ["back", "far", None]
+
+
+def test_check_cut_shows_the_clips_with_questions_before_taking_answers(monkeypatch, tmp_path):
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text(json.dumps(dict(clips=[
+        dict(asset_path="v.mp4", source_start=0.0, source_end=2.0, timeline_start=0.0, timeline_end=2.0),
+        dict(asset_path="v.mp4", source_start=5.0, source_end=7.0, timeline_start=2.0, timeline_end=4.0)])))
+    (tmp_path / "cut.voices.json").write_text(json.dumps(dict(voices=[dict(line=3, at=2.1, duration=1.5)])))
+    monkeypatch.setattr(agent_cut, "check_sheets", lambda clips: [b"sheet"] * len(clips))
+    answers = [dict(clip=0, what="Gin holds a sword", framing="medium", subject="clear"),
+               dict(clip=1, what="Gin smiles", framing="close", subject="clear", speaker="face", looks="camera")]
+    early = agent_cut.check_cut(plan, answers)
+    assert early["problems"] == ["call check_cut with only the plan first and answer from the sheets it shows"]
+    look = agent_cut.check_cut(plan)
+    assert look["status"] == "look" and look["sheets"] == [b"sheet", b"sheet"]
+    assert "speaker" not in look["questions"][0]["ask"] and "line 3 plays here" in look["questions"][1]["ask"]
+    assert agent_cut.check_cut(plan, answers)["status"] == "ok"
+    saved = json.loads((tmp_path / "cut.seen.json").read_text(encoding="utf-8"))
+    assert saved["seen"][1]["looks"] == "camera"
+
+
+def test_check_sheets_show_each_clip_in_one_labelled_row(monkeypatch):
+    import clipflow.scenes as scenes
+
+    calls = []
+    monkeypatch.setattr(scenes, "create_timed_frame_sheets",
+                        lambda path, times, **kw: calls.append((path, times, kw["labels"])) or [b"s"])
+    clips = [dict(asset_path="v.mp4", source_start=float(k), source_end=k + 1.0) for k in range(5)]
+    assert agent_cut.check_sheets(clips) == [b"s", b"s"]
+    assert calls[0][2][:3] == ["clip 0 START", "clip 0 MIDDLE", "clip 0 END"] and len(calls[0][1]) == 12
+    assert calls[1][2] == ["clip 4 START", "clip 4 MIDDLE", "clip 4 END"]
+    assert calls[1][1] == [4.05, 4.5, 4.95]

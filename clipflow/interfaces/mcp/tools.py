@@ -215,12 +215,12 @@ def create_server(jobs):
             lambda: jobs.run_step(step, inputs, model=model, max_model_requests=max_model_requests)
         )
 
-    def with_sheets(result: dict, title: str) -> list:
+    def with_sheets(result: dict, title: str, caption: str = "each SCENE header is a scene above") -> list:
         """Return a tool result as JSON text followed by its labelled JPEG sheets."""
         sheets = result.pop("sheets")
         parts: list = [TextContent(type="text", text=json.dumps(result, indent=0))]
         for number, sheet in enumerate(sheets, 1):
-            parts.append(TextContent(type="text", text=f"{title} sheet {number}: each SCENE header is a scene above"))
+            parts.append(TextContent(type="text", text=f"{title} sheet {number}: {caption}"))
             parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
         return parts
 
@@ -339,19 +339,23 @@ def create_server(jobs):
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
-    async def check_cut(plan: str, seen: list[dict]) -> dict:
-        """Say what you see in every clip of a tried cut, from its sheet, before you apply it.
+    async def check_cut(plan: str, seen: Optional[list[dict]] = None):
+        """Look at every clip of a tried cut and say what you see, before you apply it.
 
-        seen: one item per clip, e.g. {"clip": 4, "what": "only the rival's hand with a knife at the edge",
-        "framing": "close", "subject": "partial", "fits": "no"}. Write what is in frame first, then framing
+        First call it with only plan: it shows each clip's start, middle and end frames, large, with the
+        questions for each clip. Answer them from those frames in a second call with seen, one item per
+        clip, e.g. {"clip": 4, "what": "only the rival's hand with a knife at the edge", "framing": "close", "subject": "partial", "fits": "no"}. Write what is in frame first, then framing
         (close, medium or wide), then subject: clear (the brief's subject is well seen and big enough),
         partial (only a part: a hand, a back, the frame's edge) or none; then fits: does the clip show its
         need from try_cut, yes, partly or no. For a clip a line plays over also give speaker: face, side,
-        back, far or absent, how the one who speaks is seen there; back, far and absent come back as notes.
+        back, far or absent, how the one who speaks is seen there, and looks: camera, aside, down or unseen;
+        back, far and absent come back as notes.
         partial, none, partly and no become problems: change those clips with try_cut, or the plan with
         plan_song, and check again. The result gives the brief and the chapter's story.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
+        result = await anyio.to_thread.run_sync(lambda: jobs.check_cut(plan, seen))
+        return (with_sheets(result, "check", "one row per clip, headed by its clip number")
+                if "sheets" in result else result)
 
     @server.tool(annotations=write, structured_output=False)
     async def apply_cut(

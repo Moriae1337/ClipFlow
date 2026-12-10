@@ -770,11 +770,15 @@ class EditJobs:
                       fixed=result.get("fixed", []))
         return result
 
-    def check_cut(self, plan: str, seen: list) -> dict:
-        """Record what the agent saw in each clip of a tried cut; see ``agent_cut.check_cut``."""
+    def check_cut(self, plan: str, seen: Optional[list] = None) -> dict:
+        """Show a tried cut's clips, or record what the agent saw in each; see ``agent_cut.check_cut``."""
         from clipflow.application.editing.agent_cut import check_cut
 
         found = self._cut_file("plan", plan)
+        if not seen:
+            result = check_cut(found)
+            self._journal("check_cut", run=found.parent.name, look=True, sheets=len(result["sheets"]))
+            return result
         result = check_cut(found, list(seen))
         self._journal("check_cut", run=found.parent.name, clips=len(seen), status=result["status"],
                       problems=result["problems"],
