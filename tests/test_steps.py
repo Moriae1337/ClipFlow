@@ -407,3 +407,11 @@ def test_a_shot_used_twice_needs_its_own_trim_on_each_use():
         steps.free_assembly(snapshot, twice, ["x"] * 3, 6.0, 0.5, trims=[[0.0, 5.0], None, [4.0, 8.0]])
     assert not repeats_keep_apart([dict(shot_id="a", trim=[0, 3]), dict(shot_id="a")])
     assert not repeats_keep_apart([dict(shot_id="a", trim=[0, 3]), dict(shot_id="a", trim=[2.99, 5])])
+
+
+def test_short_footage_names_what_the_trims_leave_out():
+    snapshot = free_snapshot([3.0, 3.0])
+    with pytest.raises(ValueError, match=r"Shots cover 2\.9 of 4 s; add shots or shorten; your trims leave out "
+                                         r"2\.0 s of clip 0, 1\.0 s of clip 1: widen them"):
+        steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 2, 4.0, 0.5,
+                            trims=[[0.0, 1.0], [10.0, 12.0]])

@@ -617,6 +617,31 @@ def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: 
     return problems
 
 
+HOLDS_SLACK = 0.1  # wished holds within 10% of the chapter are scaled quietly
+
+
+def holds_problem(holds: Optional[List[Optional[float]]], duration: float) -> Optional[str]:
+    """Name holds that ask for clearly more or less time than the chapter has, else ``None``.
+
+    Live 2026-12-10: holds of 27.1 s for 20 s were scaled by 0.74 and the short clips, already at the
+    floor, left the whole cut to the long face shots (3.2 s became 1.4 s).
+    """
+    from clipflow.planning import CUT_MIN_HOLD_SECONDS
+
+    given = [h for h in holds or [] if type(h) in (int, float)]
+    if not given:
+        return None
+    wished = math.fsum(given) + CUT_MIN_HOLD_SECONDS * (len(holds) - len(given))
+    if wished > duration * (1 + HOLDS_SLACK):
+        extra = wished - duration
+        return (f"holds ask for {wished:.1f} s but this chapter has {duration:.1f} s; take out {extra:.1f} s: "
+                f"drop about {math.ceil(extra / (wished / len(holds)))} clips or shorten holds, and keep the "
+                "ones that matter long")
+    if len(given) == len(holds) and wished < duration * (1 - HOLDS_SLACK):
+        return f"holds ask for {wished:.1f} s of {duration:.1f} s; raise them or add a shot"
+    return None
+
+
 FINAL_HOLD_SECONDS = 1.5  # the closing shot needs time to land; beat-length clips end the edit abruptly
 
 
@@ -691,6 +716,9 @@ def try_cut(
     if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
         return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
                       f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
+    problem = holds_problem(holds, duration)
+    if problem:
+        return failed(problem)
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
@@ -897,14 +925,25 @@ def open_cut_problems(plan: Path) -> List[str]:
     return check.get("problems", []) + seen
 
 
+# The plan is changed with plan_song, not kept around: live 2026-12-10 kept 3 clips outside it.
+UNKEEPABLE = ("outside this chapter's planned range",)
+
+
 def unresolved(plans: Sequence[Path], keep: Sequence[dict] = ()) -> List[str]:
     """Return chapter-numbered open problems of plans, minus those kept on purpose with a reason.
 
     :param keep: ``{"chapter", "problem", "why"}`` items; ``problem`` is the exact text and ``why`` must not be empty.
+        A problem naming ``UNKEEPABLE`` text stays open whatever ``keep`` says.
     """
     kept = {(int(k.get("chapter", 0)), k.get("problem")) for k in keep if str(k.get("why", "")).strip()}
-    return [f"chapter {n}: {problem}" for n, plan in enumerate(plans) for problem in open_cut_problems(plan)
-            if (n, problem) not in kept]
+    left = []
+    for n, plan in enumerate(plans):
+        for problem in open_cut_problems(plan):
+            fixed_only = any(text in problem for text in UNKEEPABLE)
+            if (n, problem) not in kept or fixed_only:
+                left.append(f"chapter {n}: {problem}" + (
+                    " (cannot be kept: widen the chapter's source with plan_song)" if fixed_only else ""))
+    return left
 
 
 def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, source_effects: bool = True,

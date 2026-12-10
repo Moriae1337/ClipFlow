@@ -1052,3 +1052,34 @@ def test_inner_cuts_find_hard_changes_and_count_a_quick_transition_once(tmp_path
     assert find_inner_cuts(str(path), 0.0, 3.0) == [1.0, 2.0]
     # The range's own edges are the shot's cuts, not inner ones.
     assert find_inner_cuts(str(path), 1.0, 2.0) == []
+
+
+def test_infeasible_diagnosis_asks_to_widen_the_shortest_clips():
+    from clipflow.planning.sequence_timing import infeasible_diagnosis
+
+    message = infeasible_diagnosis([k / 2 for k in range(13)], [1.0, 0.6, 1.0, 0.7], 0.5)
+    assert message.startswith("the shots fill")
+    assert "widen the trims of the shortest clips first (clip 1: 0.60 s, clip 3: 0.70 s)" in message
+    assert "widen" not in infeasible_diagnosis([0.0, 2.0, 4.0, 6.0], [2.0, 2.0], 0.5)
+
+
+@pytest.mark.parametrize("holds, duration, expected", [
+    (None, 20.0, None),
+    ([None, None], 20.0, None),
+    ([3.2, 3.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.9], 20.0,
+     "holds ask for 27.1 s but this chapter has 20.0 s; take out 7.1 s: drop about 4 clips"),
+    ([10.0, 11.0], 20.0, None),  # within 10%: scaled quietly
+    ([5.0, None], 20.0, None),  # the free shot takes the rest
+    ([5.0, 5.0], 20.0, "holds ask for 10.0 s of 20.0 s; raise them or add a shot"),
+])
+def test_holds_problem_names_a_budget_the_chapter_cannot_meet(holds, duration, expected):
+    problem = agent_cut.holds_problem(holds, duration)
+    assert problem == expected if expected is None else problem.startswith(expected)
+
+
+def test_a_clip_outside_the_plan_cannot_be_kept(monkeypatch, tmp_path):
+    outside = "clip 7 (source 364.8) is outside this chapter's planned range 108-362; follow the plan"
+    monkeypatch.setattr(agent_cut, "open_cut_problems", lambda plan: [outside, "clip 2 is dark"])
+    keep = [dict(chapter=0, problem=outside, why="needed"), dict(chapter=0, problem="clip 2 is dark", why="mood")]
+    assert agent_cut.unresolved([tmp_path / "cut.edit_plan.json"], keep) == [
+        f"chapter 0: {outside} (cannot be kept: widen the chapter's source with plan_song)"]

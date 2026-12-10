@@ -183,7 +183,13 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     if short:
         raise ValueError(f"Shots shorter than {min_hold} s: {', '.join(short)}")
     if sum(lengths) < duration:
-        raise ValueError(f"Shots cover {sum(lengths):.1f} of {duration:g} s; add shots or shorten")
+        # Live 2026-12-10: "add shots" alone grew a cut from 5 to 22 tight trims; name the footage the trims leave.
+        spare = [(i, s["candidate"]["source_end"] - s["candidate"]["source_start"] - (b - a))
+                 for i, (s, (a, b)) in enumerate(zip(shots, kept))]
+        spare = sorted(((i, left) for i, left in spare if left >= 0.3), key=lambda item: -item[1])[:5]
+        hint = ("; your trims leave out " + ", ".join(f"{left:.1f} s of clip {i}" for i, left in spare) +
+                ": widen them" if spare else "")
+        raise ValueError(f"Shots cover {sum(lengths):.1f} of {duration:g} s; add shots or shorten{hint}")
     # A last shot too short for the ending times without its hold; try_cut names the short ending instead.
     ending = final_hold if final_hold is not None and lengths[-1] >= final_hold else min_hold
     floor = (len(shots) - 1) * min_hold + max(min_hold, ending)

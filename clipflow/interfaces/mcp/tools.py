@@ -259,7 +259,8 @@ def create_server(jobs):
         [0, 0.7, 1, 1] for the bottom strip where captions sit. Use it before try_cut to find where a caption
         or another character starts, then cut it off with trims using the times shown. cuts lists times
         inside the range where the picture changes at once (a cut the shot detection missed, or a flash);
-        check them on the frames and trim at one to keep a single picture.
+        check them on the frames and trim at one only to drop a picture you do not want: pictures that
+        belong together can stay in one longer clip.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path))
@@ -356,7 +357,8 @@ def create_server(jobs):
 
         plan is the "plan" path try_cut returned. While try_cut or check_cut problems are open it returns
         state "open" with them: fix them, or keep one on purpose with keep=[{"chapter": n, "problem":
-        "<exact text>", "why": "<reason>"}]. Then it returns state "rendering"; call again with the same
+        "<exact text>", "why": "<reason>"}]. A clip outside its chapter's planned source cannot be kept:
+        widen that chapter's source with plan_song and try_cut again. Then it returns state "rendering"; call again with the same
         plan every ~20 s until state is "done" (with preview) or "failed". For a song cut in chapters pass
         plans: every chapter's plan in song order; they are joined into one video.
         """

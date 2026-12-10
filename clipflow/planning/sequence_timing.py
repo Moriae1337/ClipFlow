@@ -42,11 +42,22 @@ def infeasible_diagnosis(points, capacities, min_hold) -> str:
     if end in reach:
         return "the shots fit only with chapter or lock limits; try another order"
     if max(reach) < end:
-        return (f"the shots fill {points[max(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s on the "
-                f"music's cuts; add about {points[end] - points[max(reach)]:.1f} s of footage")
+        message = (f"the shots fill {points[max(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s on the "
+                   f"music's cuts; add about {points[end] - points[max(reach)]:.1f} s of footage")
+        # Live 2026-12-10: "add footage" alone grew a cut from 5 to 22 slivers of ~0.65 s; widening the
+        # shortest clips adds time without adding cuts.
+        short = sorted((c, k) for k, c in enumerate(capacities) if c < SHORT_CLIP_SECONDS)[:5]
+        if short:
+            message += ("; widen the trims of the shortest clips first (" +
+                        ", ".join(f"clip {k}: {c:.2f} s" for c, k in sorted(short, key=lambda s: s[1])) +
+                        "), since a new short shot fills little between the music's cuts")
+        return message
     return (f"the shots need at least {points[min(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s "
             "on the music's cuts; remove a shot")
 
+
+# A clip shorter than this fills little between the music's cuts; widening it beats adding another one.
+SHORT_CLIP_SECONDS = 1.0
 
 # Shortest on-screen hold: one beat at fast tempos (~103 BPM is 0.58 s). Shots still need
 # this much source (MIN_HOLD_SECONDS) to be described and searched.
