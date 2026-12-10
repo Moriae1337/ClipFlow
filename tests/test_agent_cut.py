@@ -1,4 +1,5 @@
 import json
+import math
 
 import pytest
 
@@ -1427,3 +1428,59 @@ def test_a_line_rings_on_after_its_last_word_but_stops_before_the_next():
     near, far = agent_cut.line_spans(analysis, [dict(segments=[0, 0], at_clip=0), dict(segments=[2, 2], at_clip=1)])
     assert round(near["source_end"], 2) == 76.15  # 0.05 s before "So."
     assert round(far["source_end"], 2) == 91.5  # 0.5 s of tail
+
+
+def test_muted_spans_find_digital_silence_but_not_short_pauses(tmp_path):
+    import subprocess
+
+    clip = tmp_path / "half_muted.wav"
+    # 2 s of tone, a 1 s pause, 1 s of tone, then 3 s of nothing.
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=7",
+                    "-af", "volume=enable='between(t,2,3)+gte(t,4)':volume=0", str(clip)], check=True)
+    [(a, b)] = agent_cut.muted_spans(clip)
+    assert abs(a - 4.0) <= 0.15 and abs(b - 7.0) <= 0.15
+    assert agent_cut.muted_spans(tmp_path / "missing.mp4") == []
+
+
+def test_muted_share_and_text_name_the_silent_part():
+    muted = [(115.0, 219.3)]
+    assert agent_cut.muted_share(110.0, 120.0, muted) == 0.5
+    assert agent_cut.muted_share(10.0, 20.0, muted) == 0.0
+    assert agent_cut.muted_text(134.7, 143.5, muted) == "115.0-219.3 s"
+    assert agent_cut.muted_text(1.0, 2.0, [(0.0, math.inf)]) == "the whole video"
+
+
+def test_plan_song_refuses_moments_from_a_part_with_no_sound(monkeypatch):
+    import clipflow.catalog as catalog
+
+    class Catalog:
+        def __init__(self, path):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_source_analysis(self, source_id, version):
+            return _moment_snapshot()
+
+    monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: None)
+    monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
+    monkeypatch.setattr(agent_cut, "muted_spans", lambda video: [(30.0, 60.0)])
+    moment = lambda sid, role: dict(shot=sid, saw="close: the rival's face", role=role, over=[])
+    first = [moment("shot00000", "Rival close-up"), moment("shot00001", "the knife"), moment("shot00002", "a look")]
+    second = [moment("shot00003", "the run"), moment("shot00004", "the fall"), moment("shot00005", "he walks away")]
+    song = dict(chapters=[dict(music_start=0.0, duration=20.0), dict(music_start=20.0, duration=20.0)])
+    result = agent_cut.plan_song("v.mp4", [dict(story="the ambush", moments=first, music_start=0.0, duration=20.0,
+                                                source=[0.0, 30.0]),
+                                           dict(story="the escape", moments=second, music_start=20.0, duration=20.0,
+                                                source=[30.0, 60.0])],
+                                 catalog="c.sqlite3", song=song, brief="Rival")
+    assert result["status"] == "problems"
+    assert [p.split(":")[0] for p in result["problems"]] == ["chapter 1 moment 0", "chapter 1 moment 1",
+                                                             "chapter 1 moment 2"]
+    assert result["problems"][0].startswith(
+        "chapter 1 moment 0: shot shot00003 is from a part of the source with no sound (30.0-60.0 s); a mouth")

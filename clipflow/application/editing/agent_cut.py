@@ -1,8 +1,10 @@
 """Tools for an agent that edits by itself: look at the source, try a cut, read its problems."""
 
+import functools
 import json
 import math
 import re
+import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -33,6 +35,71 @@ def source_speech(database: Any, source_id: str) -> Optional[List[Tuple[float, f
     # 48de: one segment spanned 34 s of fight with only 3 words; raw segments marked it all as talking.
     analysis = load_transcript(database, source_id)
     return None if analysis is None else spoken_spans(analysis.model_dump(mode="json"))
+
+
+MUTED_DB = -70.0  # dBFS: a source this quiet has no sound at all, e.g. muted by whoever uploaded it
+MUTED_SECONDS = 2.0  # shorter silences are pauses
+MUTED_SHARE = 0.3  # a shot with this much of it muted may show talk no one can hear
+MUTED_WINDOW = 0.1
+
+
+@functools.lru_cache(maxsize=8)
+def _muted_spans(path: str, stamp: Tuple[int, int]) -> Tuple[Tuple[float, float], ...]:
+    import numpy as np
+
+    rate = 8000
+    run = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
+                         capture_output=True)
+    if run.returncode != 0:
+        return ()
+    samples = np.frombuffer(run.stdout, np.int16).astype(np.float32) / 32768
+    step = int(rate * MUTED_WINDOW)
+    if len(samples) < step:
+        return ((0.0, math.inf),)  # no sound track at all
+    windows = samples[: len(samples) // step * step].reshape(-1, step)
+    quiet = 20 * np.log10(np.sqrt((windows ** 2).mean(axis=1)) + 1e-12) < MUTED_DB
+    spans, begin = [], None
+    for k, still in enumerate([*quiet, False]):
+        if still and begin is None:
+            begin = k
+        elif not still and begin is not None:
+            if (k - begin) * MUTED_WINDOW >= MUTED_SECONDS:
+                spans.append((round(begin * MUTED_WINDOW, 2), round(k * MUTED_WINDOW, 2)))
+            begin = None
+    return tuple(spans)
+
+
+def muted_spans(video: PathLike) -> List[Tuple[float, float]]:
+    """Return source spans, at least 2 s long, where the video's sound is digital silence.
+
+    Live 2026-12-10: bleach.mp4 went silent from 117 s to its end; its talking shots had no transcript there,
+    passed every silent-mouth check and became an edit of mouths talking with no voice.
+
+    :returns: ``(start, end)`` in source seconds; ``[(0, inf)]`` with no sound track; ``[]`` when the
+        video cannot be read.
+    """
+    try:
+        stat = Path(video).stat()
+    except OSError:
+        return []
+    return list(_muted_spans(str(Path(video).resolve()), (stat.st_mtime_ns, stat.st_size)))
+
+
+def muted_share(start: float, end: float, muted: List[Tuple[float, float]]) -> float:
+    """Return the share of ``[start, end)`` that falls in muted spans."""
+    if end <= start:
+        return 0.0
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in muted) / (end - start)
+
+
+def muted_text(start: float, end: float, muted: List[Tuple[float, float]]) -> str:
+    """Name the muted span that overlaps ``[start, end)`` most, as ``a-b s``."""
+    a, b = max(muted, key=lambda s: min(end, s[1]) - max(start, s[0]))
+    return f"{a:.1f}-{b:.1f} s" if math.isfinite(b) else "the whole video"
+
+
+MUTED_PICK = ("a mouth there may talk with no voice and none of its lines can be heard; pick a shot from a part "
+              "with sound")
 
 
 def shots_in_range(snapshot: dict, start: float, end: float, limit: int = LOOK_SHOTS) -> Tuple[List[dict], bool]:
@@ -108,8 +175,9 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
     :param page: Show the range's shots page by page, ``LOOK_SHOTS`` each in source order with all three
         frames, instead of the thinned overview; ``pages`` says how many there are.
     :returns: ``shots`` (``scene`` is the SCENE number on the sheets), ``thinned``, ``skipped`` (runs a
-        thinned look left out), ``page``, ``pages``, ``speech_known``, ``frames`` (each shot's middle frame
-        when thinned, else its start, middle and end) and ``sheets`` as JPEG bytes.
+        thinned look left out), ``page``, ``pages``, ``speech_known``, ``muted`` (source spans with no
+        sound at all; their shots carry ``no_sound`` and are kept out of plans), ``frames`` (each shot's middle
+        frame when thinned, else its start, middle and end) and ``sheets`` as JPEG bytes.
     :raises ValueError: The video is not indexed, the range is empty or the page is outside it.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -123,6 +191,7 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
         if snapshot is None:
             raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
         speech = source_speech(database, source_id)
+    muted = muted_spans(video)
     # Live 2026-12-09: thinning hid which shots were left out; skipped names them, page shows them.
     found = shots_in_range(snapshot, start, end, limit=10**6)[0]
     pages = max(1, math.ceil(len(found) / LOOK_SHOTS))
@@ -135,11 +204,15 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
     listed = []
     for index, shot in enumerate(shots):
         c = shot["candidate"]
+        silent = muted_share(c["source_start"], c["source_end"], muted)
         listed.append(dict(
             scene=index, shot=shot["shot_id"][:SHOT_ID_CHARS], start=round(c["source_start"], 2),
             end=round(c["source_end"], 2), length=round(c["source_end"] - c["source_start"], 2),
-            speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
+            # With no sound no one is heard talking, so a speech share of 0 would read as a quiet shot.
+            speech=source_speech_fraction(c["source_start"], c["source_end"], speech)
+            if speech and silent < MUTED_SHARE else None,
             motion=round(c.get("motion_score", 0.5), 2),
+            **({"no_sound": round(silent, 2)} if silent >= MUTED_SHARE else {}),
         ))
     spans = [(s["candidate"]["file_path"], s["candidate"]["source_start"], s["candidate"]["source_end"])
              for s in shots]
@@ -148,7 +221,7 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
     sheets = frame_sheets(spans) if thinned else cut_sheets(spans)
     return dict(range=[start, end], shots=listed, thinned=thinned,
                 skipped=skipped_gaps(found, shots) if thinned else [], page=page, pages=pages,
-                speech_known=speech is not None,
+                speech_known=speech is not None, muted=[[a, b] for a, b in muted if b > start and a < end],
                 frames="middle" if thinned else "start, middle, end", sheets=sheets)
 
 
@@ -221,10 +294,14 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     # Live 2026-12-10: talking shots were picked with no line and stayed silent mouths; show it while choosing.
     spoken = [dict(line=n, text=s.text.strip()) for n, s in enumerate(analysis.segments if analysis else [])
               if s.text.strip() and s.end > start and s.start < end]
+    muted = muted_spans(video)
+    silent = muted_share(start, end, muted)
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
                 frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts,
-                speech=round(source_speech_fraction(start, end, speech), 2) if speech else None, lines=spoken,
-                ask=LOOK_SHOT_ASK, sheets=sheets)
+                speech=round(source_speech_fraction(start, end, speech), 2) if speech and silent < MUTED_SHARE
+                else None, lines=spoken,
+                ask=f"no sound here ({muted_text(start, end, muted)}): {MUTED_PICK}" if silent >= MUTED_SHARE
+                else LOOK_SHOT_ASK, sheets=sheets)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
@@ -643,7 +720,16 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     with SourceCatalog(Path(catalog)) as database:
         speech = source_speech(database, fingerprint_source(video))
     video_end = max((s["candidate"]["source_end"] for s in snapshot.get("shots", [])), default=0.0)
+    muted = muted_spans(video)
     for k, chapter in enumerate(planned):
+        for j, m in enumerate(chapter["moments"]):
+            found = next((s for s in snapshot.get("shots", []) if m["shot"] and s["shot_id"].startswith(m["shot"])),
+                         None)
+            if found is not None:
+                a, b = m.get("trim") or (found["candidate"]["source_start"], found["candidate"]["source_end"])
+                if muted_share(a, b, muted) >= MUTED_SHARE:
+                    problems.append(f"chapter {k} moment {j}: shot {m['shot']} is from a part of the source with "
+                                    f"no sound ({muted_text(a, b, muted)}); {MUTED_PICK}")
         found, wanted, hints = moment_findings(k, chapter, snapshot, looked, (hits or [])[k] if hits and k < len(hits)
                                                else [])
         problems += found
@@ -1141,6 +1227,12 @@ def try_cut(
     found, mouth_notes = cut_findings(clips, speech, voices, spoken)
     mouth_notes += edge_notes
     problems += found
+    muted = muted_spans(video)
+    for i, clip in enumerate(clips):
+        a, b = clip["source_start"], clip["source_end"]
+        if muted_share(a, b, muted) >= MUTED_SHARE:
+            problems.append(f"clip {i} is from a part of the source with no sound ({muted_text(a, b, muted)}); "
+                            f"{MUTED_PICK}")
     motion_by_shot = {s["shot_id"]: s["candidate"].get("motion_score") for s in (snapshot or {}).get("shots", [])}
     song = Path(music).with_name("song.json") if music is not None else None
     if song is not None and song.is_file():

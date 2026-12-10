@@ -241,7 +241,8 @@ def create_server(jobs):
         Look at the whole source first, then zoom into the ranges you want; thinned=true means
         some shots were left out of this look and each shot shows its middle frame. Zoomed in (thinned=false)
         each shot shows its START, MIDDLE and END frames: a caption or another character at an edge can be
-        left out with try_cut trims. speech is the share of the shot where someone talks. A thinned look lists
+        left out with try_cut trims. speech is the share of the shot where someone talks; no_sound marks a shot
+        from a part of the video with no sound at all, whose talk cannot be heard, so plans refuse it. A thinned look lists
         skipped runs ({start, end, shots}); page=k shows the k-th 48 shots of the range in full, of pages.
         """
         result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path, page))
