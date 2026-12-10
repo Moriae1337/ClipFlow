@@ -1,3 +1,4 @@
+import pytest
 import numpy as np
 import soundfile
 
@@ -45,40 +46,45 @@ def test_an_unmixable_plan_keeps_its_gains(tmp_path):
     assert measure_voice_levels(plan) is None
 
 
-def test_a_line_quiet_at_the_gain_ceiling_gets_a_deeper_music_duck():
-    from clipflow.rendering.voice_levels import MIN_MUSIC_DUCK, deeper_ducks
+def test_music_dips_softly_and_holds_through_short_pauses():
+    from clipflow.rendering.commands import _duck_spans, _music_duck_filter
 
-    levels = [dict(voice_db=-20, music_db=-24), dict(voice_db=-20, music_db=-18), dict(voice_db=-20, music_db=-5)]
-    ducks = deeper_ducks([MAX_VOICE_GAIN, MAX_VOICE_GAIN, MAX_VOICE_GAIN], levels)
-    assert ducks[0] == round(0.325 * 10 ** (-4 / 20), 3)  # 4 dB short: music 4 dB lower under it
-    assert ducks[2] == MIN_MUSIC_DUCK  # never deeper than the floor
-    assert deeper_ducks([1.0], [levels[0]]) == [None]  # gain still has room: no deeper duck
-
-
-def test_only_a_line_with_its_own_duck_changes_the_music_filter():
-    from clipflow.rendering.commands import _music_duck_filter
-
-    plan = EditPlan(
-        music_path="m.wav", music_start=0, music_end=10,
-        clips=[TimelineClip(asset_path="v.mp4", source_start=0, source_end=10, timeline_start=0, timeline_end=10)],
-        dialogue_overlays=[DialogueOverlay(asset_path="a.wav", source_start=0, source_end=1, timeline_start=1),
-                           DialogueOverlay(asset_path="b.wav", source_start=0, source_end=1, timeline_start=5)],
-    )
-    default = _music_duck_filter(plan)
-    assert default.startswith("volume='1-0.675*max(")
-    deeper = plan.model_copy(update={"dialogue_overlays": [
-        plan.dialogue_overlays[0], plan.dialogue_overlays[1].model_copy(update={"music_duck": 0.1})]})
-    assert "0.675*min(" in _music_duck_filter(deeper) and "0.900*min(" in _music_duck_filter(deeper)
+    overlay = lambda start, length, duck=None: DialogueOverlay(asset_path="a.wav", source_start=0, source_end=length,
+                                                               timeline_start=start, music_duck=duck)
+    clip = [TimelineClip(asset_path="v.mp4", source_start=0, source_end=20, timeline_start=0, timeline_end=20)]
+    plan = EditPlan(music_path="m.wav", music_start=0, music_end=20, clips=clip,
+                    dialogue_overlays=[overlay(5, 1), overlay(0, 2), overlay(3, 1, 0.5), overlay(10, 1)])
+    # Live ichimaru 2026-12-10: five dips under close lines pumped; a pause under 2 s keeps one dip.
+    assert _duck_spans(plan) == [(0.0, 6.0, 0.5), (10.0, 11.0, 0.631)]
+    music = _music_duck_filter(plan)
+    assert music.startswith("volume='1-max(0.500*(0.5-0.5*cos(PI*min(clip((t+0.400)/0.4,0,1),clip((7.200-t)/1.2")
+    assert "acrossover=split=300 4000[duck_low][duck_voice][duck_high];[duck_voice]volume='1-max(" in music
+    assert music.endswith("[duck_low][duck_band][duck_high]amix=inputs=3:normalize=0,")
+    flat = plan.model_copy(update={"dialogue_overlays": [o.model_copy(update={"music_duck": 1.0})
+                                                         for o in plan.dialogue_overlays]})
+    assert _music_duck_filter(flat) == ""  # duck_db=0 leaves the music as it is
 
 
-def test_a_voice_under_a_very_loud_drop_still_clears_the_music(tmp_path):
+def test_duck_db_is_bounded_and_quiet_lines_get_a_note_not_a_deeper_dip():
+    from clipflow.rendering.voice_levels import duck_gain, quiet_notes
+
+    assert duck_gain(-4) == 0.631 and duck_gain(0) == 1.0 and duck_gain(-12) == 0.251
+    for bad in (1, -13):
+        with pytest.raises(ValueError, match="duck_db must be 0 to -12 dB"):
+            duck_gain(bad)
+    levels = [dict(voice_band_db=-20, music_band_db=-23.2), dict(voice_band_db=-20, music_band_db=-30)]
+    assert quiet_notes(levels, -4) == ["line 0 sits 3.2 dB over the music; pass duck_db=-6 if it is hard to hear"]
+    assert quiet_notes(levels, -11)[0].endswith("pass duck_db=-12 if it is hard to hear")
+
+
+def test_a_voice_under_a_very_loud_drop_is_lifted_without_ducking_deeper(tmp_path):
     from clipflow.rendering.voice_levels import fit_voice_mix
 
     rate, rng = 44100, np.random.default_rng(1)
     music, voice = tmp_path / "music.wav", tmp_path / "voice.wav"
     soundfile.write(music, (0.9 * rng.standard_normal(rate * 4)).clip(-1, 1), rate)
     t = np.arange(int(rate * 1.5)) / rate
-    soundfile.write(voice, 0.3 * np.sin(2 * np.pi * 220 * t) * (1 + np.sin(2 * np.pi * 3 * t)) / 2, rate)
+    soundfile.write(voice, 0.3 * np.sin(2 * np.pi * 800 * t) * (1 + np.sin(2 * np.pi * 3 * t)) / 2, rate)
     plan = EditPlan(
         music_path=str(music), music_start=0, music_end=4,
         clips=[TimelineClip(asset_path=str(music), source_start=0, source_end=4, timeline_start=0, timeline_end=4)],
@@ -89,8 +95,15 @@ def test_a_voice_under_a_very_loud_drop_still_clears_the_music(tmp_path):
     mix = fit_voice_mix(plan)
     after = mix["levels"][0]
     assert before["voice_db"] < before["music_db"]  # buried under the drop at the base gain
-    assert mix["gains"] == [MAX_VOICE_GAIN] and mix["ducks"][0] is not None
-    assert after["voice_db"] - after["music_db"] >= 6.0
+    # The voice is lifted to the ceiling; the music keeps its soft dip instead of a deeper one.
+    assert mix["gains"] == [MAX_VOICE_GAIN] and mix["ducks"] == [None]
+    assert after["voice_db"] > before["voice_db"] and "voice_band_db" in after
+    assert mix_with(fit_voice_mix(plan, -12)) > mix_with(mix)
+
+
+def mix_with(mix):
+    level = mix["levels"][0]
+    return level["voice_band_db"] - level["music_band_db"]
 
 
 def test_a_line_ends_where_its_voice_actually_fades(tmp_path):

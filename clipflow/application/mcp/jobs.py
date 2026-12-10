@@ -846,7 +846,7 @@ class EditJobs:
 
     def apply_cut(
         self, plan: Optional[str] = None, source_effects: bool = True, catalog_path: Optional[str] = None,
-        plans: Optional[list] = None, keep: Optional[list] = None,
+        plans: Optional[list] = None, keep: Optional[list] = None, duck_db: Optional[float] = None,
     ) -> dict:
         """Start or check the background render of a try_cut plan, or of chapter plans joined into one song.
 
@@ -855,11 +855,15 @@ class EditJobs:
 
         :param keep: Open problems kept on purpose, ``{"chapter", "problem", "why"}``; any other open problem
             stops the render (song-cut-016a applied with 24 open although told to apply only when ok).
+        :param duck_db: Music dip under each line, 0 to -12 dB; ``None`` is -4.
         :returns: ``state`` "open" with ``open_problems``, "rendering", "done" with ``agent_cut.apply_cut``'s
             result, or "failed" with ``error``.
         """
         from clipflow.application.editing.agent_cut import unresolved
+        from clipflow.rendering.voice_levels import duck_gain
 
+        if duck_db is not None:
+            duck_gain(float(duck_db))
         if (plan is None) == (not plans):
             raise ValueError("Give either plan (one cut) or plans (chapters in song order)")
         found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
@@ -880,8 +884,8 @@ class EditJobs:
                         'keep=[{"chapter": n, "problem": "<exact text>", "why": "<reason>"}]'))
                 output = None if len(found) == 1 else self.workspace.create_run("song-cut-" + uuid4().hex)
                 task = self._cuts[key] = dict(state="rendering", plans=[str(p) for p in found])
-                self._journal("apply_cut", plans=[p.parent.name for p in found])
-                Thread(target=self._render_cut, args=(found, catalog, bool(source_effects), output, task),
+                self._journal("apply_cut", plans=[p.parent.name for p in found], duck_db=duck_db)
+                Thread(target=self._render_cut, args=(found, catalog, bool(source_effects), output, task, duck_db),
                        daemon=True).start()
             return dict(task)
 
@@ -890,13 +894,15 @@ class EditJobs:
         key = hashlib.sha256("\n".join(str(p) for p in found).encode("utf-8")).hexdigest()[:16]
         return self.workspace.root / "output" / "mcp" / "agent-cut-results" / f"{key}.json"
 
-    def _render_cut(self, plans: list, catalog: Path, source_effects: bool, output: Optional[Path], task: dict) -> None:
+    def _render_cut(self, plans: list, catalog: Path, source_effects: bool, output: Optional[Path], task: dict,
+                    duck_db: Optional[float] = None) -> None:
         """Run ``agent_cut.apply_cut`` and record its result or error in ``task``."""
         from clipflow.application.editing.agent_cut import apply_cut
 
         try:
             result = dict(state="done", **apply_cut(plans if len(plans) > 1 else plans[0], catalog=catalog,
-                                                     source_effects=source_effects, output_dir=output))
+                                                     source_effects=source_effects, output_dir=output,
+                                                     duck_db=duck_db))
         except Exception as error:  # reported to the agent; the server keeps running
             result = dict(state="failed", error=f"{type(error).__name__}: {error}", plans=[str(p) for p in plans])
         if result["state"] == "done":
