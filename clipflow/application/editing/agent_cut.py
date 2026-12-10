@@ -293,7 +293,13 @@ def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
     :param voices: Placed lines with ``at`` (timeline second), ``duration`` and their source span.
     :param spoken: ``(line, start, end)`` of the source's transcript lines in source seconds, as find_lines numbers them.
     """
-    problems = []
+    return cut_findings(clips, speech, voices, spoken)[0]
+
+
+def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
+                 voices: List[dict] = (), spoken: List[Tuple[int, float, float]] = ()) -> Tuple[List[str], List[str]]:
+    """Return a timed cut's problems and its notes; a talking mouth with no voice is only a note."""
+    problems, notes = [], []
     end = max((c.get("timeline_end", 0.0) for c in clips), default=0.0)
     ordered = sorted(voices, key=lambda v: v["at"])
     for v in ordered:
@@ -324,10 +330,12 @@ def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                 # Live 1947: clear close-ups talk; "pick a quieter shot" left 13 silent mouths and 2 lines in a song.
                 own = json.dumps(dict(segments=[said[0], said[-1]], at_clip=i)) if said else ""
                 offer = f"if its line fits the story here, give it that line ({own}); otherwise " if said else ""
-                problems.append(
+                # Live 2026-12-10: as a problem it pushed shot swaps by rule; whether a mouth shows is seen on the sheet.
+                notes.append(
                     f"clip {i}: someone speaks in the source here ({share:.0%}); with no voice a moving mouth "
-                    f"is silent - {offer}pick a quieter shot or one where no mouth is seen")
-    return problems
+                    f"is silent - {offer}a quieter shot or one where no mouth is seen may fit better; keep it if "
+                    "no mouth moves on the sheet")
+    return problems, notes
 
 
 def order_notes(clips: List[dict]) -> List[str]:
@@ -600,21 +608,53 @@ STILL_MOTION = 0.05  # motion_score of a nearly frozen shot
 LOUD_LEVEL = 7  # look_song energy level (0-9) of a loud passage
 
 
-def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: List[dict]) -> List[str]:
-    """Name clips that hold a still shot for long while the music is loud.
+def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: List[dict],
+                     voices: List[dict] = ()) -> List[str]:
+    """Name clips that hold a still shot for long while the music is loud, as notes.
 
     :param energy: ``look_song`` windows with ``start``/``end`` relative to the song and a 0-9 ``level``.
+    :param voices: Placed lines; a clip a line plays over is left out, since the music is ducked under it.
     """
+    # Live 2026-12-10: as a problem it cut a 4 s line's own shot to 2.3 s; a speaker held still is normal.
     problems = []
     for i, (clip, motion) in enumerate(zip(clips, motions)):
         hold = clip["timeline_end"] - clip["timeline_start"]
         if motion is None or hold < STILL_HOLD_SECONDS or motion > STILL_MOTION:
             continue
+        if any(voice_overlap(clip, v) >= VOICE_OVERLAP_SECONDS for v in voices):
+            continue
         levels = [w["level"] for w in energy if w["start"] < clip["timeline_end"] and w["end"] > clip["timeline_start"]]
         if levels and sum(levels) / len(levels) >= LOUD_LEVEL:
             problems.append(f"clip {i} holds a still shot {hold:.1f} s while the music is loud "
-                            f"(level {max(levels)}); put a moving shot there or add a shot to cut it shorter")
+                            f"(level {max(levels)}); a moving shot or one more cut may fit better")
     return problems
+
+
+LINE_OVERRUN_SECONDS = 1.0  # a line running this far into the next clip is heard over another picture
+
+
+def voice_overlap(clip: dict, voice: dict) -> float:
+    """Return the seconds a placed line plays over a clip, on the timeline."""
+    return max(0.0, min(clip["timeline_end"], voice["at"] + voice["duration"])
+               - max(clip["timeline_start"], voice["at"]))
+
+
+def overrun_notes(clips: List[dict], voices: List[dict], shot_of: List[Optional[Tuple[float, float]]]) -> List[str]:
+    """Name lines that run on past their clip into the next one, with how long the line's shot is.
+
+    :param shot_of: Source range of each clip's shot, or ``None`` when unknown.
+    """
+    notes = []
+    for v in voices:
+        k = v["at_clip"]
+        if not 0 <= k < len(clips) - 1:
+            continue
+        over = v["at"] + v["duration"] - clips[k]["timeline_end"]
+        if over > LINE_OVERRUN_SECONDS:
+            room = f" (its shot has {shot_of[k][1] - shot_of[k][0]:.1f} s)" if shot_of[k] else ""
+            notes.append(f"line {v['line']} runs {over:.1f} s past clip {k} into clip {k + 1}; hold clip {k} "
+                         f"longer{room}, or make sure clip {k + 1} shows the speaker")
+    return notes
 
 
 HOLDS_SLACK = 0.1  # wished holds within 10% of the chapter are scaled quietly
@@ -773,14 +813,16 @@ def try_cut(
                 fixed.append(f"clip {i} moved to a quiet part of its shot")
     spoken = [(n, s.words[0].start if s.words else s.start, s.words[-1].end if s.words else s.end)
               for n, s in enumerate(analysis.segments if analysis is not None else []) if s.text.strip()]
-    problems += cut_problems(clips, speech, voices, spoken)
+    found, mouth_notes = cut_findings(clips, speech, voices, spoken)
+    problems += found
     motion_by_shot = {s["shot_id"]: s["candidate"].get("motion_score") for s in (snapshot or {}).get("shots", [])}
     song = Path(music).with_name("song.json") if music is not None else None
     if song is not None and song.is_file():
         energy = json.loads(song.read_text(encoding="utf-8")).get("energy", [])
-        problems += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy)
+        mouth_notes += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy,
+                                        voices)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
-    notes = order_notes(clips)
+    notes = mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners]) + order_notes(clips)
     ideals = json.loads(Path(result["assembly"]).read_text(encoding="utf-8")).get("holds") if holds else None
     # Every wish is scaled by one factor; the first given hold shows it.
     scale = next((ideals[i] / h for i, h in enumerate(holds or []) if h is not None), 1.0) if ideals else 1.0
