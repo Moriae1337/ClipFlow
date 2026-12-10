@@ -217,7 +217,7 @@ def apply_fixture(monkeypatch, tmp_path, effects):
 
     monkeypatch.setattr("clipflow.application.editing.dialogue_generation.isolate_verified_dialogue_stems", isolate)
     monkeypatch.setattr("clipflow.rendering.render_preview", render)
-    monkeypatch.setattr("clipflow.rendering.voice_levels.fit_voice_mix", lambda edit: None)
+    monkeypatch.setattr("clipflow.rendering.voice_levels.fit_voice_mix", lambda edit, duck_db=None: None)
     monkeypatch.setattr("clipflow.catalog.fingerprint_source", lambda path: "f" * 64)
     monkeypatch.setattr("clipflow.catalog.SourceCatalog", lambda path: contextlib.nullcontext(None))
     monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
@@ -278,7 +278,7 @@ def test_jobs_apply_cut_renders_in_background_and_reports_state(monkeypatch, tmp
     (run / "cut.seen.json").write_text('{"problems": []}')
     release = threading.Event()
 
-    def slow(path, catalog, source_effects, output_dir):
+    def slow(path, catalog, source_effects, output_dir, duck_db=None):
         release.wait(5)
         return dict(preview=str(path.with_name("cut.final.mp4")), plan=str(path.with_name("cut.final.edit_plan.json")),
                     open_problems=[])
@@ -312,7 +312,7 @@ def test_jobs_apply_cut_reports_a_failed_render(monkeypatch, tmp_path):
     plan.write_text("{}")
     (run / "cut.seen.json").write_text('{"problems": []}')
 
-    def broken(path, catalog, source_effects, output_dir):
+    def broken(path, catalog, source_effects, output_dir, duck_db=None):
         raise ValueError("no stem")
 
     monkeypatch.setattr(agent_cut, "apply_cut", broken)

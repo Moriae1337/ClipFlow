@@ -106,41 +106,55 @@ def _build_video_filtergraph(
     return filter_parts
 
 
-MUSIC_DUCK_GAIN = 0.325
-MUSIC_DUCK_ATTACK_SECONDS = 0.2
-MUSIC_DUCK_RELEASE_SECONDS = 0.5
+# Live ichimaru 2026-12-10: a 13-16 dB dip pumping under five close lines sounded artificial; the user wanted
+# it barely heard. The music dips 4 dB, and 4 dB more in the voice band, so bass and rhythm stay put.
+MUSIC_DUCK_GAIN = 0.631  # about -4 dB
+MUSIC_DUCK_ATTACK_SECONDS = 0.4
+MUSIC_DUCK_RELEASE_SECONDS = 1.2
+MUSIC_DUCK_HOLD_SECONDS = 2.0  # a pause shorter than this keeps the music down instead of pumping
+VOICE_BAND_HZ = (300, 4000)
+
+
+def _duck_spans(edit_plan: EditPlan) -> list[tuple[float, float, float]]:
+    """Return edit-relative ``(start, end, gain)`` dips, joining lines closer than the hold; the deeper gain wins."""
+    spans: list[list[float]] = []
+    lines = sorted(
+        (max(0.0, o.timeline_start - edit_plan.music_start), o.source_end - o.source_start,
+         o.music_duck if o.music_duck is not None else MUSIC_DUCK_GAIN)
+        for o in edit_plan.dialogue_overlays)
+    for start, length, gain in lines:
+        end = start + length
+        if spans and start - spans[-1][1] < MUSIC_DUCK_HOLD_SECONDS:
+            spans[-1][1], spans[-1][2] = max(spans[-1][1], end), min(spans[-1][2], gain)
+        else:
+            spans.append([start, end, gain])
+    return [(a, b, g) for a, b, g in spans]
 
 
 def _music_duck_filter(edit_plan: EditPlan) -> str:
-    """Return a music gain filter that lowers music under every dialogue overlay.
+    """Return music filters that dip the music softly under dialogue, and the voice band once more.
 
-    Gain is 0.325 (about -10 dB) while a line plays, ramping down 0.2 s before it
-    and back up over 0.5 s after it; times are edit-relative seconds.
-    :returns: A filter with a trailing comma, or an empty string without dialogue.
+    Each dip eases in over 0.4 s before a line and out over 1.2 s after it on a cosine curve; lines
+    closer than 2 s share one dip. Times are edit-relative seconds.
+    :returns: Filters with a trailing comma, or an empty string without dialogue or with no dip.
     """
-    if not edit_plan.dialogue_overlays:
+    spans = [s for s in _duck_spans(edit_plan) if s[2] < 1.0]
+    if not spans:
         return ""
     attack, release = MUSIC_DUCK_ATTACK_SECONDS, MUSIC_DUCK_RELEASE_SECONDS
-    # A line too quiet at the voice gain ceiling ducks the music deeper; without one the command stays as before.
-    per_line = any(o.music_duck is not None for o in edit_plan.dialogue_overlays)
     depths = []
-    for overlay in edit_plan.dialogue_overlays:
-        start = max(0.0, overlay.timeline_start - edit_plan.music_start)
-        end = start + overlay.source_end - overlay.source_start
-        # Rising ramp before the line and falling ramp after it; min() keeps the plateau.
+    for start, end, gain in spans:
         ramp = f"min(clip((t{attack - start:+.3f})/{attack},0,1),clip(({end + release:.3f}-t)/{release},0,1))"
-        if per_line:
-            duck = overlay.music_duck if overlay.music_duck is not None else MUSIC_DUCK_GAIN
-            ramp = f"{1 - duck:.3f}*{ramp}"
-        depths.append(ramp)
-    # FFmpeg's max() is binary, so nest it for several lines.
+        depths.append(f"{1 - gain:.3f}*(0.5-0.5*cos(PI*{ramp}))")
+    # FFmpeg's max() is binary, so nest it for several dips.
     depth = depths[0]
     for other in depths[1:]:
         depth = f"max({depth},{other})"
+    low, high = VOICE_BAND_HZ
     # Quotes keep the expression's commas from splitting the filter chain.
-    if per_line:
-        return f"volume='1-{depth}':eval=frame,"
-    return f"volume='1-{1 - MUSIC_DUCK_GAIN}*{depth}':eval=frame,"
+    dip = f"volume='1-{depth}':eval=frame"
+    return (f"{dip},acrossover=split={low} {high}[duck_low][duck_voice][duck_high];[duck_voice]{dip}[duck_band];"
+            "[duck_low][duck_band][duck_high]amix=inputs=3:normalize=0,")
 
 
 END_FADE_SECONDS = 0.5  # the edit's sound fades out instead of cutting off on the last frame

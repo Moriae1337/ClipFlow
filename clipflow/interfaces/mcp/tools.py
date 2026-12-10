@@ -385,7 +385,7 @@ def create_server(jobs):
     @server.tool(annotations=write, structured_output=False)
     async def apply_cut(
         plan: Optional[str] = None, source_effects: bool = True, catalog_path: Optional[str] = None,
-        plans: Optional[list[str]] = None, keep: Optional[list[dict]] = None,
+        plans: Optional[list[str]] = None, keep: Optional[list[dict]] = None, duck_db: Optional[float] = None,
     ) -> dict:
         """Render a try_cut result with its voice lines and the source's sound effects; returns the preview.
 
@@ -394,9 +394,12 @@ def create_server(jobs):
         "<exact text>", "why": "<reason>"}]. A clip outside its chapter's planned source cannot be kept:
         widen that chapter's source with plan_song and try_cut again. Then it returns state "rendering"; call again with the same
         plan every ~20 s until state is "done" (with preview) or "failed". For a song cut in chapters pass
-        plans: every chapter's plan in song order; they are joined into one video.
+        plans: every chapter's plan in song order; they are joined into one video. duck_db is how far the
+        music dips under each line, 0 to -12 dB (default -4, 0 keeps it as is): use what the user asked for.
+        A done result's notes name lines close to the music, with a deeper duck_db to try.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.apply_cut(plan, source_effects, catalog_path, plans, keep))
+        return await anyio.to_thread.run_sync(
+            lambda: jobs.apply_cut(plan, source_effects, catalog_path, plans, keep, duck_db))
 
     @server.tool(annotations=write, structured_output=False)
     def start_block_map(

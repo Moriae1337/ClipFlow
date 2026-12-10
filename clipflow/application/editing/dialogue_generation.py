@@ -433,7 +433,6 @@ def generate_dialogue_edit(
                 write_json_atomic(path, dict(mix=fit_voice_mix(plan)), overwrite=False)
 
             # Live diavolo runs: lines sat only 4-5 dB over the ducked chorus; lift each quiet line alone.
-            # Live c64e68e7: the last line stayed 2 dB over the drop at the gain ceiling; duck deeper there.
             _, fitted = step("voice-mix", voice_mix)
             levels = None
             if fitted["mix"] is not None:

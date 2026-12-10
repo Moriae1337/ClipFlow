@@ -1312,14 +1312,15 @@ def unresolved(plans: Sequence[Path], keep: Sequence[dict] = ()) -> List[str]:
 
 
 def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, source_effects: bool = True,
-              output_dir: Optional[PathLike] = None) -> Dict[str, Any]:
+              output_dir: Optional[PathLike] = None, duck_db: Optional[float] = None) -> Dict[str, Any]:
     """Render tried cuts with their isolated lines and the source's effects; several plans become one song.
 
     :param plan: The ``.edit_plan.json`` of a try_cut, or chapter plans in song order; each plan's
         ``.voices.json`` and ``.check.json`` sit next to it.
     :param output_dir: Where a joined song is written (``song.final.mp4``); one plan renders next to itself.
+    :param duck_db: How far the music dips under each line, 0 to -12 dB; ``None`` is -4.
     :returns: ``preview``, ``plan``, ``voices``, ``source_effects``, ``open_problems`` from the last tries
-        (chapter-numbered when joined) and ``seconds`` per stage.
+        (chapter-numbered when joined), ``notes`` on lines close to the music and ``seconds`` per stage.
     :raises ValueError: Not a try_cut plan, chapters that do not meet, an existing final video, or a line's
         voice that cannot be isolated.
     """
@@ -1329,8 +1330,10 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
 
     from clipflow.application.editing.join import join_edit_plans, voice_join_problems
     from clipflow.rendering import render_preview
-    from clipflow.rendering.voice_levels import fit_voice_mix
+    from clipflow.rendering.voice_levels import DEFAULT_DUCK_DB, duck_gain, fit_voice_mix
 
+    duck_db = DEFAULT_DUCK_DB if duck_db is None else float(duck_db)
+    duck_gain(duck_db)  # refuse a bad dip before any work
     plans = [Path(p) for p in plan] if isinstance(plan, (list, tuple)) else [Path(plan)]
     if not plans or any(not p.name.endswith(".edit_plan.json") for p in plans):
         raise ValueError("Give the plan paths that try_cut returned")
@@ -1356,9 +1359,13 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
         edit = join_edit_plans(edits)
         problems = [f"chapter {k}: {p}" for k, (_, _, found) in enumerate(voiced) for p in found]
         problems += voice_join_problems(edits)
+    notes = []
     if edit.dialogue_overlays:
-        mix = fit_voice_mix(edit)
+        edit = edit.model_copy(update={"dialogue_overlays": [
+            o.model_copy(update={"music_duck": duck_gain(duck_db)}) for o in edit.dialogue_overlays]})
+        mix = fit_voice_mix(edit, duck_db)
         if mix is not None:
+            notes = mix["notes"]
             edit = edit.model_copy(update={"dialogue_overlays": [
                 o.model_copy(update={"gain": g, "music_duck": d})
                 for o, g, d in zip(edit.dialogue_overlays, mix["gains"], mix["ducks"])]})
@@ -1380,4 +1387,4 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
     seconds["effects"] = round(time.monotonic() - clock, 1)
     logging.getLogger(__name__).info("apply_cut seconds: %s", seconds)
     return dict(preview=str(preview), plan=str(final_plan), voices=[v["text"] for v in voices],
-                source_effects=effects is not None, open_problems=problems, seconds=seconds)
+                source_effects=effects is not None, open_problems=problems, notes=notes, seconds=seconds)
