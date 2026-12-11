@@ -2,23 +2,68 @@
 
 AI-assisted first-cut generator for video editors.
 
-`generate` (CLI) and MCP `start_edit` are the supported editing entry points. They index a
-source, fill missing scene descriptions, plan chapters, retrieve footage and time the cut to
-the music. Existing catalogs and exact model responses are reused, so a job with the same
-source, music, model and output resumes instead of starting over.
+## Editing through MCP
+
+Use Python 3.10+ for the MCP server. Install the extras below, prepare the local
+encoder, then configure your MCP client to launch the following stdio command
+with the project environment active. Use an absolute path to the executable
+if the client runs outside that environment.
+
+~~~powershell
+.\.venv\Scripts\clipflow-mcp.exe --workspace C:\Projects\ClipFlow
+~~~
+
+Keep media and outputs inside the workspace. ClipFlow sends model requests to
+the connected agent. It needs no provider API keys or `.env` file. The agent
+receives the requested context and scene cards.
+
+| Previous workflow | Current entry point |
+| --- | --- |
+| `clipflow generate` for a short cut | `start_edit(videos=["source.mp4"], audio="music.wav", brief="Portrait", duration=20)` |
+| Whole song or music longer than 40 seconds | `start_song_edit(video="source.mp4", audio="song.mp3", brief="Portrait")` |
+| `generate-library --ai-fusion` | `start_batch` for a folder, or offline `generate-library --prepare-fusion` followed by `--fusion-response` |
+| `audit-library-cut --ai-audit` | `prepare_cut_audit`, `get_cut_audit_request`, `get_cut_audit_card`, `submit_cut_audit_response` |
+| Panel generation | Start an MCP edit, then use `import_edit_to_ae` or import a saved plan in the panel |
+
+Poll `get_edit_status`. For each pending request use `get_model_request`, inspect
+the evidence, then call `submit_model_response`. Use `max_model_requests` to
+bound requests. For short edits use `render_edit` when the plan is ready.
+Song jobs join chapters and render automatically. Batch jobs use their own
+`get_batch_status`, `get_batch_model_request`, `get_batch_scene_card` and
+`submit_batch_model_response` tools. Supply `model` only when the connected
+agent's identity is known so cached answers can be reused correctly.
+
+For Agent Cut, inspect footage and music with `prepare_source`, `look_source`,
+`look_shot` and `look_song`. Build and review a sequence with `try_cut` and
+`check_cut` before rendering with `apply_cut`.
+
+Song jobs optionally accept `vision_provider="local"` for a local Chat Completions
+server such as LM Studio, Ollama or llama.cpp. Set `local_url` and `local_model`
+if discovery is ambiguous. The default `model_scope="images"` keeps editorial
+requests with the agent. Use `model_scope="all"` to run all song model requests
+on that server.
+
+### Offline CLI
+
+Run `clipflow --help` to list commands. `describe-scenes` and `describe-source`
+prepare cards only. MCP edits request missing descriptions and visual checks.
+`search-source` searches indexed descriptions locally, without `--verify-visual`.
+`attribute-speakers` prepares evidence or accepts a saved `--response`.
+The CLI no longer accepts cloud provider, model, key or request-timeout flags.
+Existing music interpretation recordings remain readable. Python callers of
+`interpret_music` supply an explicit `dispatch` callable for cache misses.
 
 ## Local search setup
 
-Generation checks the local encoder before any paid preparation. Install the semantic extra
+Catalog generation checks the local encoder before requesting descriptions. Install the semantic extra
 and download its pinned weights once (public model weights, not source footage):
 
 ```bash
-uv sync --extra semantic --extra vlm
-uv run --extra semantic python -c "from huggingface_hub import snapshot_download; from clipflow.catalog.settings import MODEL, REVISION; snapshot_download(MODEL, revision=REVISION)"
+uv sync --extra semantic --extra mcp
+uv run --extra semantic --extra mcp python -c "from huggingface_hub import snapshot_download; from clipflow.catalog.settings import MODEL, REVISION; snapshot_download(MODEL, revision=REVISION)"
 ```
 
-Editing then loads these weights offline. The Windows worker build includes this snapshot;
-restart a running MCP server after updating.
+Editing then loads these weights offline. Restart a running MCP server after updating.
 
 ## Offline verification
 

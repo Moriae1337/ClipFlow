@@ -30,9 +30,6 @@ dev = [
     "mypy>=1.10.0",
     "pre-commit>=3.7.0",
 ]
-vlm = [
-    "google-genai>=1.0.0",
-]
 semantic = [
     "sentence-transformers>=3.4,<4",
 ]
@@ -110,7 +107,6 @@ module = [
     "soundfile.*",
     "demucs.*",
     "faster_whisper.*",
-    "google.genai.*",
     "sentence_transformers.*",
 ]
 ignore_missing_imports = true

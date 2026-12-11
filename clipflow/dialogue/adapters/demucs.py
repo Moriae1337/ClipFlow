@@ -57,7 +57,7 @@ class DemucsDialogueSeparator:
         except ImportError as error:
             raise RuntimeError(
                 "Dialogue isolation requires the optional 'dialogue' dependencies. "
-                "Install them with `uv run --extra vlm --extra dialogue ...`."
+                "Install them with `uv run --extra dialogue ...`."
             ) from error
 
         output_dir.mkdir(parents=True, exist_ok=True)
