@@ -7,7 +7,6 @@ import pytest
 from tests.test_assemble_outline import candidates as candidates
 
 from clipflow.contracts.music import BeatPoint, MusicAnalysis
-from clipflow.interfaces.commands import providers as command_providers
 from clipflow.music.models import PacingSpan
 
 

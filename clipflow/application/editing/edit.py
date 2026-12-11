@@ -461,7 +461,7 @@ def catalog_edit(
 
             _, timed = step("timing", timing_operation, dict(assembly_sha256=_digest(assembly)))
         except _BudgetExhausted:
-            return result("budget_exhausted", message="Increase --max-model-dispatches to resume this job")
+            return result("budget_exhausted", message="Increase max_model_requests when restarting the edit")
         finally:
             # Live e9bf737e: false descriptions failed every run; the next run describes those shots again.
             retire_false_descriptions(job, database, encoder)

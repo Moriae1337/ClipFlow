@@ -232,15 +232,14 @@ def test_failed_dispatch_is_recorded(library):
 
 
 def test_cli_prepare_never_constructs_a_provider(library, monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Offline operation attempted inference")
+
+    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
     from clipflow.interfaces.cli import main
-    from clipflow.interfaces.commands import providers
 
     root, db, audio = seed(library)
 
-    def forbidden(args):
-        raise AssertionError("Prepare mode must not construct an AI provider")
-
-    monkeypatch.setattr(providers, "create_provider", forbidden)
     assert (
         main(
             [

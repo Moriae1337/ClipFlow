@@ -3,33 +3,20 @@
 from typing import Optional
 
 
-def create_director_provider(name="openai", *, api_key: Optional[str] = None, model: Optional[str] = None):
-    """Construct the selected provider; requests run only when it is called."""
-    from clipflow.planning.adapters.factory import DirectorProviderFactory
+def create_vision_provider(
+    name: str,
+    root,
+    *,
+    url: Optional[str] = None,
+    model: Optional[str] = None,
+):
+    """Construct the optional local vision provider."""
+    if name != "local":
+        raise ValueError("Only local vision providers are supported")
 
-    return DirectorProviderFactory.create(name, api_key=api_key, model=model)
+    from clipflow.planning.adapters.local import LocalDirectorProvider
 
-
-def create_vision_provider(name: str, root, *, url: Optional[str] = None, model: Optional[str] = None):
-    """Construct an API provider for image-only requests, reading missing keys from ``root/.env``.
-
-    :param url: Local server base URL; found among the usual local ports when omitted.
-    :param model: Local model name; the server's only model when omitted.
-    """
-    import os
-    from pathlib import Path
-
-    env = Path(root) / ".env"
-    if env.is_file():
-        for line in env.read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.strip().partition("=")
-            if sep and key and not key.startswith("#"):
-                os.environ.setdefault(key.strip(), value.strip().strip('"'))
-    if name == "local":
-        from clipflow.planning.adapters.local import LocalDirectorProvider
-
-        return LocalDirectorProvider(url=url, model=model)
-    return create_director_provider(name)
+    return LocalDirectorProvider(url=url, model=model)
 
 
 def create_dialogue_preparation_service(cache=None):

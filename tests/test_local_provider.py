@@ -126,3 +126,35 @@ def test_an_answer_lost_to_a_short_context_says_so(monkeypatch):
     serve(monkeypatch, {"http://localhost:1234/v1": ["gemma"]}, [empty])
     with pytest.raises(RuntimeError, match=r"no answer \(length, 7019 prompt \+ 1173 answer tokens\).*longer context"):
         local.LocalDirectorProvider().generate(DirectorRequest("system", {}, [], SearchVerification))
+
+
+def test_repair_preserves_unicode_and_strict_nested_objects():
+    request = DirectorRequest("system", {"k": "кадр"}, [], SearchVerification)
+    body = local._chat_body(request, "model", "retry", strict=True)
+    assert body["messages"][1]["content"] == [{
+        "type": "text",
+        "text": 'retry\nStoryboard metadata:\n{"k": "кадр"}\nThe following labelled images are scene cards.',
+    }]
+    nested = {"type": "object", "properties": {"x": {"type": "integer", "default": 1}}}
+    assert local._strict_schema({"anyOf": [nested]}) == {"anyOf": [{
+        "type": "object", "properties": {"x": {"type": "integer"}},
+        "required": ["x"], "additionalProperties": False,
+    }]}
+
+
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_local_retries_only_transient_http_errors(monkeypatch, status):
+    from clipflow.contracts.inference import TransientDirectorProviderError
+    from clipflow.planning.adapters import base
+
+    errors = [HTTPError("u", status, "offline", {}, BytesIO(b"failure")) for _ in range(2)]
+    posts = serve(monkeypatch, {"http://localhost:1234/v1": ["model"]}, errors)
+    sleeps = []
+    monkeypatch.setattr(base.time, "sleep", sleeps.append)
+    expected = RuntimeError if status == 403 else TransientDirectorProviderError
+    with pytest.raises(expected) as failure:
+        local.LocalDirectorProvider().generate(DirectorRequest("system", {}, [], SearchVerification))
+    assert len(posts) == (1 if status == 403 else 2)
+    assert sleeps == ([] if status == 403 else [1])
+    if status != 403:
+        assert failure.value.cause.code == status

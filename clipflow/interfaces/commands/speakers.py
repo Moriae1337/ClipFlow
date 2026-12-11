@@ -1,16 +1,14 @@
-"""CLI entry for local voice attribution and explicitly optional identity inference."""
+"""CLI entry for local voice attribution and saved identity responses."""
 
 import json
 import logging
 
 from clipflow.application.speaker_transcripts import build_speaker_review
-from clipflow.interfaces.commands.providers import create_provider
 
 
 def handle_attribute_speakers(args) -> int:
     """Publish an attributed transcript and review, preserving all input files."""
     try:
-        provider = None if args.prepare_only or args.response else create_provider(args)
         result = build_speaker_review(
             args.video,
             args.transcript,
@@ -22,7 +20,7 @@ def handle_attribute_speakers(args) -> int:
             threshold=args.threshold,
             references_path=args.references,
             context=args.context,
-            provider=provider,
+            provider=None,
             response_path=args.response,
         )
         print(json.dumps(result, ensure_ascii=False))

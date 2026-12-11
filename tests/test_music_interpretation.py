@@ -2,7 +2,6 @@
 
 import json
 import wave
-from types import SimpleNamespace
 
 import pytest
 
@@ -201,77 +200,3 @@ def test_cache_hit_does_not_report_new_provider_usage(tmp_path):
     assert cached.provenance.cache_hit
     assert cached.provenance.usage == {}
     assert cached.provenance.latency_seconds == 0
-
-
-@pytest.mark.parametrize("malformed", [False, True])
-def test_gemini_adapter_sends_one_audio_structured_request_with_retries_disabled(tmp_path, monkeypatch, malformed):
-    import sys
-
-    from clipflow.music.interpretation import analyze_audio_request
-
-    captures = {}
-
-    def generate_content(**kwargs):
-        captures.update(kwargs)
-        return SimpleNamespace(text="not json" if malformed else json.dumps(description(captures["request"]).payload),
-                               usage_metadata=SimpleNamespace(prompt_token_count=17,
-                                   prompt_tokens_details=[SimpleNamespace(modality="AUDIO", token_count=10)]))
-
-    class Settings:
-        def __init__(self, **kwargs):
-            self.__dict__.update(kwargs)
-
-    class Client:
-        def __init__(self, **kwargs):
-            captures["client"] = kwargs
-            self.models = SimpleNamespace(generate_content=generate_content)
-
-        def close(self):
-            captures["closed"] = True
-
-    types = SimpleNamespace(HttpOptions=Settings, HttpRetryOptions=Settings,
-                            GenerateContentConfig=Settings,
-                            Part=SimpleNamespace(from_bytes=lambda **kwargs: kwargs))
-    monkeypatch.setitem(sys.modules, "google.genai", SimpleNamespace(Client=Client, types=types))
-    monkeypatch.setitem(sys.modules, "google.genai.types", types)
-    monkeypatch.setitem(sys.modules, "google", SimpleNamespace(genai=sys.modules["google.genai"]))
-
-    def dispatch(request):
-        captures["request"] = request
-        return analyze_audio_request(request, api_key="test-key")
-
-    result = interpret_music(audio_file(tmp_path), 0, 15, model="gemini-test", dispatch=dispatch)
-    assert result.status == ("unknown" if malformed else "observed")
-    assert captures["contents"][1]["mime_type"] == "audio/wav"
-    assert captures["client"]["http_options"].retry_options.attempts == 1
-    assert captures["config"].response_mime_type == "application/json"
-    assert captures["closed"]
-    assert result.provenance.usage["audio_tokens"] == 10
-
-
-def test_real_sdk_can_convert_the_adapter_response_schema_without_network(monkeypatch):
-    genai = pytest.importorskip("google.genai")
-    from google.genai import _transformers
-
-    from clipflow.music.interpretation import analyze_audio_request
-    from clipflow.music.models import AudioInterpretationRequest
-
-    class Client:
-        def __init__(self, **kwargs):
-            self.models = self
-
-        def generate_content(self, **kwargs):
-            schema = _transformers.t_schema(None, kwargs["config"].response_schema)
-            assert schema.properties["passages"].items.properties["end"].minimum == 0
-            assert schema.additional_properties is None
-            assert schema.properties["passages"].items.additional_properties is None
-            assert schema.properties["lyrics"].items.additional_properties is None
-            return SimpleNamespace(text="{}", usage_metadata=None)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(genai, "Client", Client)
-    response = analyze_audio_request(AudioInterpretationRequest("gemini-test", b"offline", 0, 20),
-                                     api_key="offline-test-key")
-    assert response.payload == "{}"

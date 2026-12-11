@@ -51,13 +51,11 @@ def test_cache_dispatch_uses_canonical_cache_and_directory_dependencies(monkeypa
     assert json.loads(capsys.readouterr().out)["limit_bytes"] == 123
 
 
-def test_scene_description_dispatch_uses_canonical_provider_and_export_dependencies(monkeypatch, tmp_path, capsys):
+def test_scene_description_dispatch_uses_offline_export(monkeypatch, tmp_path, capsys):
     from clipflow.interfaces import cli
 
-    provider = object()
     cache = object()
     seen = []
-    monkeypatch.setattr(review_commands, "create_director_provider", lambda *args, **kwargs: provider)
     monkeypatch.setattr(review_commands, "VideoAnalysisCache", lambda directory: cache)
 
     def export(video, output, supplied_cache, **kwargs):
@@ -66,8 +64,8 @@ def test_scene_description_dispatch_uses_canonical_provider_and_export_dependenc
 
     monkeypatch.setattr(review_commands, "export_scene_description_review", export)
     assert cli.main(["describe-scenes", "--video", "unused.mp4", "--output-dir", str(tmp_path)]) == 0
-    assert seen == [(Path("unused.mp4"), cache, provider)]
-    assert json.loads(capsys.readouterr().out)["api_requested"] is True
+    assert seen == [(Path("unused.mp4"), cache, None)]
+    assert json.loads(capsys.readouterr().out)["api_requested"] is False
 
 
 def test_plan_review_dispatch_uses_canonical_export_dependency(monkeypatch, tmp_path, capsys):

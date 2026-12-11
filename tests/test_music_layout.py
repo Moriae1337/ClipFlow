@@ -19,7 +19,6 @@ def test_music_models_and_operations_have_canonical_owners():
     assert analysis.refine_attack_times.__module__ == analysis.__name__
     assert analysis.select_edit_window.__module__ == analysis.__name__
     assert interpretation.interpret_music.__module__ == interpretation.__name__
-    assert interpretation.analyze_audio_request.__module__ == interpretation.__name__
     request = interpretation.AudioInterpretationRequest('test', b'audio', 0, 1)
     assert request.system_prompt == interpretation.SYSTEM_PROMPT
     assert request.response_schema is models.MusicDescription

@@ -250,59 +250,6 @@ def test_trial_mix_has_correct_offset_duration_and_unchanged_voice_source(tmp_pa
         mix_story_audition(a, b, 5.5, tmp_path / "truncated.wav")
 
 
-def test_gemini_delivery_adapter_sends_actual_wav_bytes_and_disables_retries(tmp_path, monkeypatch):
-    import hashlib
-    import sys
-    from types import ModuleType, SimpleNamespace
-
-    from clipflow.contracts.inference import ModelRequest
-    from clipflow.dialogue.adapters.delivery import GeminiDeliveryModel
-    from clipflow.dialogue.models import VocalDeliveryObservation
-
-    audio = tmp_path / "voice.wav"
-    wav(audio)
-    calls = {}
-
-    class Client:
-        def __init__(self, **kwargs):
-            calls["client"] = kwargs
-            self.models = self
-
-        def generate_content(self, **kwargs):
-            calls["request"] = kwargs
-            return SimpleNamespace(
-                text='{"description":"restrained","intelligibility":"clear","uncertainty":[]}'
-            )
-
-        def close(self):
-            calls["closed"] = True
-
-    module = ModuleType("google.genai")
-    module.Client = Client
-    module.types = SimpleNamespace(
-        HttpOptions=lambda **kw: kw,
-        HttpRetryOptions=lambda **kw: kw,
-        GenerateContentConfig=lambda **kw: kw,
-        Part=SimpleNamespace(from_bytes=lambda **kw: kw),
-    )
-    parent = ModuleType("google")
-    parent.genai = module
-    monkeypatch.setitem(sys.modules, "google", parent)
-    monkeypatch.setitem(sys.modules, "google.genai", module)
-    monkeypatch.setenv("GEMINI_API_KEY", "offline-test-not-a-real-key")
-    request = ModelRequest(
-        "Listen to these bytes",
-        dict(audio_sha256=hashlib.sha256(audio.read_bytes()).hexdigest()),
-        [],
-        VocalDeliveryObservation,
-    )
-    raw = GeminiDeliveryModel(audio, "gemini-offline-fixture").generate(request)
-    assert json.loads(raw)["description"] == "restrained"
-    assert calls["request"]["contents"][1]["data"] == audio.read_bytes()
-    assert calls["client"]["http_options"]["retry_options"]["attempts"] == 1
-    assert calls["closed"]
-
-
 def test_music_mutation_after_model_answer_prevents_publication(tmp_path, monkeypatch):
     class MutatingProvider(Provider):
         def generate(self, prepared, repair_hint=None):

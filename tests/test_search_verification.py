@@ -6,7 +6,6 @@ import pytest
 from tests.test_catalog_search import caption, library
 
 from clipflow.contracts.media import SceneCard
-from clipflow.interfaces.commands import providers as command_providers
 
 
 def pair(query=0, scene=0, verdict="confirmed"):
@@ -112,16 +111,6 @@ def test_budgeted_and_empty_queries_do_not_become_confirmed(library,tmp_path):
     assert report["queries"][1]["verified_hits"] == []
     assert report["results"] == []
     assert any(h["visual_verification"]["verdict"] == "not_checked" for h in report["queries"][0]["hits"])
-
-
-def test_cli_explicit_verification_constructs_provider(library,tmp_path,monkeypatch,capsys):
-    from clipflow.interfaces import cli
-    provider = ReviewProvider("rejected")
-    monkeypatch.setattr(command_providers, "create_director_provider",lambda *a,**k:provider)
-    assert cli.main(["search-source","--video",str(library[3]),"--catalog",str(library[4]),
-        "--query","goggles","--verify-visual","--output",str(tmp_path/"cli.json")]) == 0
-    assert json.loads(capsys.readouterr().out)["selected"] == 0
-    assert provider.calls == 1
 
 
 def test_corrupt_assets_prevent_dispatch(library,tmp_path):

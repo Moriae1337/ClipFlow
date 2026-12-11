@@ -430,27 +430,11 @@ def test_changed_stem_or_transcript_blocks_reuse(generation):
         run(**args, provider=Provider(), max_model_dispatches=0)
 
 
-def test_cli_and_mcp_expose_explicit_opt_in():
+def test_mcp_exposes_explicit_opt_in():
     import inspect
 
     from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.interfaces.parser import build_parser
 
-    args = build_parser().parse_args(
-        [
-            "generate",
-            "--video",
-            "source.mp4",
-            "--audio",
-            "music.wav",
-            "--output",
-            "edit.mp4",
-            "--dialogue",
-            "--transcript",
-            "speech.json",
-        ]
-    )
-    assert args.dialogue and args.transcript == Path("speech.json")
     parameters = inspect.signature(EditJobs.start_edit).parameters
     assert parameters["dialogue"].default is False and "transcript_path" in parameters
 

@@ -1,19 +1,14 @@
-"""Search catalog evidence with explicit optional visual verification."""
+"""Search catalog evidence locally."""
 
 import json
 import logging
 
 from clipflow.application.sources.search import search_source
-from clipflow.interfaces.commands.providers import create_provider
 
 
 def handle_source_search(args) -> int:
-    """Search indexed evidence, constructing a provider only for explicit visual checks."""
+    """Search indexed evidence locally."""
     try:
-        verification_options = {}
-        if args.verify_visual:
-            provider = create_provider(args)
-            verification_options["verification_provider"] = provider
         result = search_source(
             args.video,
             args.catalog,
@@ -26,7 +21,6 @@ def handle_source_search(args) -> int:
             rebuild_index=args.rebuild_index,
             search_mode=args.search_mode,
             min_similarity=args.min_similarity,
-            **verification_options,
         )
         print(json.dumps({**result, "output": str(result["output"]), "review": str(result["review"])}))
         return 0

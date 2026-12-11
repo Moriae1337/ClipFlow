@@ -128,27 +128,15 @@ def test_connected_agent_can_complete_indexed_generation(generation, monkeypatch
         jobs.close()
 
 
-def test_cli_exposes_retrieval_options():
-    from clipflow.interfaces.parser import build_parser
+def test_mcp_exposes_retrieval_options():
+    import inspect
 
-    args = build_parser().parse_args(
-        [
-            "generate",
-            "--video",
-            "source.mp4",
-            "--audio",
-            "music.wav",
-            "--output",
-            "edit.mp4",
-            "--dialogue",
-            "--dialogue-retrieval",
-            "--voice-budget",
-            "6",
-            "--dialogue-keywords",
-            "die kill",
-        ]
-    )
-    assert args.dialogue_retrieval and args.voice_budget == 6 and args.dialogue_keywords == "die kill"
+    from clipflow.application.mcp.jobs import EditJobs
+
+    options = inspect.signature(EditJobs.start_edit).parameters
+    assert options["dialogue_retrieval"].default is False
+    assert options["voice_budget_seconds"].default is None
+    assert options["dialogue_keywords"].default is None
 
 
 def direct_review(generation):

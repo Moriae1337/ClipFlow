@@ -1,5 +1,6 @@
 """OpenAI-compatible local server adapter (LM Studio, Ollama, llama.cpp, vLLM)."""
 
+import base64
 import json
 import socket
 from typing import Any, Optional, cast
@@ -11,8 +12,6 @@ from pydantic import BaseModel
 from clipflow.contracts.inference import DirectorRequest
 from clipflow.planning.adapters.base import DirectorProvider
 from clipflow.planning.adapters.constants import RETRYABLE_STATUS_CODES
-from clipflow.planning.adapters.openai import _build_body as _responses_body
-from clipflow.planning.adapters.schemas import _strict_schema
 from clipflow.tracing import annotate_trace
 
 # Default ports of LM Studio, Ollama and llama.cpp; any other server needs local_url.
@@ -44,16 +43,46 @@ def find_local_server(url: Optional[str] = None, model: Optional[str] = None) ->
     raise ValueError("No local model server answers; start LM Studio, Ollama or llama.cpp, or pass local_url")
 
 
+def _strict_schema(schema: Any) -> Any:
+    """Adapt Pydantic's schema to the strict subset accepted by local chat servers."""
+    if isinstance(schema, list):
+        return [_strict_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    result: dict[str, Any] = {key: _strict_schema(value) for key, value in schema.items() if key != "default"}
+    if result.get("type") == "object":
+        properties = result.get("properties", {})
+        result["required"] = list(properties)
+        result["additionalProperties"] = False
+    return result
+
+
 def _chat_body(request: DirectorRequest, model: str, repair_hint: Optional[str], strict: bool) -> dict[str, Any]:
-    """Build a Chat Completions payload with the same text, labels and images as the OpenAI adapter.
+    """Build a Chat Completions payload with labelled scene cards.
 
     :param strict: Ask for the JSON schema; without it the server only promises JSON.
     """
-    content = [
-        {"type": "text", "text": p["text"]} if p["type"] == "input_text"
-        else {"type": "image_url", "image_url": {"url": p["image_url"]}}
-        for p in _responses_body(request, model, repair_hint)["input"][0]["content"]
+    content: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": ((repair_hint + "\n") if repair_hint else "")
+            + "Storyboard metadata:\n"
+            + json.dumps(request.storyboard, ensure_ascii=False)
+            + "\nThe following labelled images are scene cards.",
+        }
     ]
+    for card in sorted(request.scene_cards, key=lambda item: item.candidate_index):
+        encoded = base64.b64encode(card.image_bytes).decode("ascii")
+        content.extend(
+            [
+                {"type": "text", "text": f"SCENE_CARD scene_id={card.candidate_index}"},
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{card.mime_type};base64,{encoded}"},
+                },
+            ]
+        )
+
     schema = cast(type[BaseModel], request.response_schema).model_json_schema()
     fmt = ({"type": "json_schema", "json_schema": {"name": "director_plan", "strict": True,
                                                      "schema": _strict_schema(schema)}}
@@ -78,7 +107,8 @@ class LocalDirectorProvider(DirectorProvider):
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None,
                  url: Optional[str] = None, **kwargs):
         self.url, found = find_local_server(url, model)
-        super().__init__(api_key=api_key, model=found, **kwargs)
+        self.api_key = api_key
+        super().__init__(model=found, **kwargs)
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}

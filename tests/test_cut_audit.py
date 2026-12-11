@@ -174,13 +174,11 @@ def test_existing_audit_directory_is_never_overwritten(cut):
 
 
 def test_cli_prepare_never_creates_provider(cut, monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Offline operation attempted inference")
+
+    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
     from clipflow.interfaces.cli import main
-    from clipflow.interfaces.commands import providers
-
-    def fail(args):
-        raise AssertionError("No provider in default audit prepare mode")
-
-    monkeypatch.setattr(providers, "create_provider", fail)
     assert (
         main(["audit-library-cut", "--cut-dir", str(cut[1]), "--output-dir", str(cut[0] / "cli-audit")]) == 0
     )

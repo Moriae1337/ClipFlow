@@ -4,11 +4,11 @@ import json
 import logging
 import sys
 
+from clipflow.application.mcp.bridge import ConnectedModel
 from clipflow.application.sources.descriptions import describe_source, review_source
 from clipflow.application.sources.indexing import index_source
 from clipflow.application.sources.inventory import import_videos
 from clipflow.application.sources.library_indexing import index_library, library_status
-from clipflow.interfaces.commands.providers import create_provider
 
 
 def handle_library_indexing(args) -> int:
@@ -72,15 +72,14 @@ def handle_source_descriptions(args) -> int:
         if args.command == "review-source":
             result = {"review": review_source(args.video, args.catalog, review_path=args.review_path)}
         else:
-            provider = create_provider(args)
             result = describe_source(
                 args.video,
                 args.catalog,
-                provider,
+                ConnectedModel(),
                 limit=args.limit,
                 batch_size=args.batch_size,
                 max_frames=args.max_frames,
-                prepare_only=args.prepare_only,
+                prepare_only=True,
                 review_path=args.review_path,
                 **(
                     {"additional": args.additional, "job_path": args.job}

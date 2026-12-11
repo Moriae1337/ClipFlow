@@ -180,49 +180,6 @@
                 "choices": null
               },
               {
-                "dest": "director_provider",
-                "option_strings": [
-                  "--director-provider"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": "openai",
-                "type": null,
-                "choices": [
-                  "gemini",
-                  "openai",
-                  "anthropic"
-                ]
-              },
-              {
-                "dest": "model",
-                "option_strings": [
-                  "--model"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "api_key",
-                "option_strings": [
-                  "--api-key"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
                 "dest": "cache_dir",
                 "option_strings": [
                   "--cache-dir"
@@ -236,29 +193,196 @@
                 "choices": null
               },
               {
-                "dest": "refresh_descriptions",
-                "option_strings": [
-                  "--refresh-descriptions"
-                ],
-                "required": false,
-                "nargs": 0,
-                "help": "Regenerate descriptions through the API, replacing cached entries.",
-                "const": true,
-                "default": false,
-                "type": null,
-                "choices": null
-              },
-              {
                 "dest": "prepare_only",
                 "option_strings": [
                   "--prepare-only"
                 ],
                 "required": false,
                 "nargs": 0,
-                "help": "Export cards without making any API requests.",
+                "help": "Export cards (default).",
                 "const": true,
                 "default": false,
                 "type": null,
+                "choices": null
+              }
+            ]
+          },
+          "import-videos": {
+            "prog": "clipflow import-videos",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "folder",
+                "option_strings": [
+                  "--folder"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "catalog",
+                "option_strings": [
+                  "--catalog"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": ".clipflow-library/catalog.sqlite3",
+                "type": "pathlib.Path",
+                "choices": null
+              }
+            ]
+          },
+          "index-library": {
+            "prog": "clipflow index-library",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "folder",
+                "option_strings": [
+                  "--folder"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "catalog",
+                "option_strings": [
+                  "--catalog"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": ".clipflow-library/catalog.sqlite3",
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "retry_failed",
+                "option_strings": [
+                  "--retry-failed"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Retry failed jobs once this run.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "decoder_threads",
+                "option_strings": [
+                  "--decoder-threads"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "FFmpeg threads per window decoder: 0=automatic, 1–16=explicit limit.",
+                "const": null,
+                "default": 0,
+                "type": "builtins.int",
+                "choices": null
+              },
+              {
+                "dest": "workers",
+                "option_strings": [
+                  "--workers"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Concurrent CPU windows: 1–16 (default: 8).",
+                "const": null,
+                "default": 8,
+                "type": "builtins.int",
+                "choices": null
+              },
+              {
+                "dest": "window_seconds",
+                "option_strings": [
+                  "--window-seconds"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Window length, 0–600 seconds (default: 60). Existing plans keep their size.",
+                "const": null,
+                "default": null,
+                "type": "builtins.float",
+                "choices": null
+              }
+            ]
+          },
+          "library-status": {
+            "prog": "clipflow library-status",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "catalog",
+                "option_strings": [
+                  "--catalog"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": ".clipflow-library/catalog.sqlite3",
+                "type": "pathlib.Path",
                 "choices": null
               }
             ]
@@ -305,7 +429,7 @@
                 "nargs": null,
                 "help": null,
                 "const": null,
-                "default": ".clipflow-library\\catalog.sqlite3",
+                "default": ".clipflow-library/catalog.sqlite3",
                 "type": "pathlib.Path",
                 "choices": null
               },
@@ -366,7 +490,7 @@
                 "nargs": null,
                 "help": null,
                 "const": null,
-                "default": ".clipflow-library\\catalog.sqlite3",
+                "default": ".clipflow-library/catalog.sqlite3",
                 "type": "pathlib.Path",
                 "choices": null
               },
@@ -433,62 +557,6 @@
                 "const": null,
                 "default": 12,
                 "type": "builtins.int",
-                "choices": null
-              },
-              {
-                "dest": "director_provider",
-                "option_strings": [
-                  "--director-provider"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": "openai",
-                "type": null,
-                "choices": [
-                  "openai",
-                  "gemini",
-                  "anthropic"
-                ]
-              },
-              {
-                "dest": "model",
-                "option_strings": [
-                  "--model"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "api_key",
-                "option_strings": [
-                  "--api-key"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "request_timeout",
-                "option_strings": [
-                  "--request-timeout"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": "builtins.float",
                 "choices": null
               },
               {
@@ -561,7 +629,7 @@
                 "nargs": null,
                 "help": null,
                 "const": null,
-                "default": ".clipflow-library\\catalog.sqlite3",
+                "default": ".clipflow-library/catalog.sqlite3",
                 "type": "pathlib.Path",
                 "choices": null
               },
@@ -576,226 +644,6 @@
                 "const": null,
                 "default": null,
                 "type": "pathlib.Path",
-                "choices": null
-              }
-            ]
-          },
-          "generate": {
-            "prog": "clipflow generate",
-            "description": null,
-            "allow_abbrev": false,
-            "actions": [
-              {
-                "dest": "help",
-                "option_strings": [
-                  "-h",
-                  "--help"
-                ],
-                "required": false,
-                "nargs": 0,
-                "help": "show this help message and exit",
-                "const": null,
-                "default": "==SUPPRESS==",
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "video",
-                "option_strings": [
-                  "--video"
-                ],
-                "required": true,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": "pathlib.Path",
-                "choices": null
-              },
-              {
-                "dest": "audio",
-                "option_strings": [
-                  "--audio"
-                ],
-                "required": true,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": "pathlib.Path",
-                "choices": null
-              },
-              {
-                "dest": "output",
-                "option_strings": [
-                  "--output"
-                ],
-                "required": true,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": "pathlib.Path",
-                "choices": null
-              },
-              {
-                "dest": "catalog",
-                "option_strings": [
-                  "--catalog"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": ".clipflow-library\\catalog.sqlite3",
-                "type": "pathlib.Path",
-                "choices": null
-              },
-              {
-                "dest": "theme",
-                "option_strings": [
-                  "--theme"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": "Dynamic cinematic storyline with character focus",
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "duration",
-                "option_strings": [
-                  "--duration"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": 40,
-                "type": "builtins.float",
-                "choices": null
-              },
-              {
-                "dest": "max_model_dispatches",
-                "option_strings": [
-                  "--max-model-dispatches"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": "Total fresh request ceiling across job resumes; default zero permits cached requests only.",
-                "const": null,
-                "default": 0,
-                "type": "builtins.int",
-                "choices": null
-              },
-              {
-                "dest": "music_interpretation",
-                "option_strings": [
-                  "--music-interpretation"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": "Existing audio interpretation cache enabling adaptive pacing; no new audio request.",
-                "const": null,
-                "default": null,
-                "type": "pathlib.Path",
-                "choices": null
-              },
-              {
-                "dest": "render_preview",
-                "option_strings": [
-                  "--render-preview"
-                ],
-                "required": false,
-                "nargs": 0,
-                "help": null,
-                "const": true,
-                "default": false,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "dialogue",
-                "option_strings": [
-                  "--dialogue"
-                ],
-                "required": false,
-                "nargs": 0,
-                "help": "Generate a complete original-voice trial with selected stems; requires audition.",
-                "const": true,
-                "default": false,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "transcript",
-                "option_strings": [
-                  "--transcript"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": "Existing source SpeechAnalysis JSON; requires --dialogue. Otherwise uses local ASR.",
-                "const": null,
-                "default": null,
-                "type": "pathlib.Path",
-                "choices": null
-              },
-              {
-                "dest": "director_provider",
-                "option_strings": [
-                  "--director-provider"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": "openai",
-                "type": null,
-                "choices": [
-                  "openai",
-                  "gemini",
-                  "anthropic"
-                ]
-              },
-              {
-                "dest": "model",
-                "option_strings": [
-                  "--model"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "api_key",
-                "option_strings": [
-                  "--api-key"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "request_timeout",
-                "option_strings": [
-                  "--request-timeout"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": "builtins.float",
                 "choices": null
               }
             ]
@@ -842,7 +690,7 @@
                 "nargs": null,
                 "help": null,
                 "const": null,
-                "default": ".clipflow-library\\catalog.sqlite3",
+                "default": ".clipflow-library/catalog.sqlite3",
                 "type": "pathlib.Path",
                 "choices": null
               },
@@ -967,75 +815,6 @@
                 "default": 0.3,
                 "type": "builtins.float",
                 "choices": null
-              },
-              {
-                "dest": "verify_visual",
-                "option_strings": [
-                  "--verify-visual"
-                ],
-                "required": false,
-                "nargs": 0,
-                "help": "Verify budgeted candidates in one cached vision-model request; may incur API charges.",
-                "const": true,
-                "default": false,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "director_provider",
-                "option_strings": [
-                  "--director-provider"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": "openai",
-                "type": null,
-                "choices": [
-                  "openai",
-                  "gemini",
-                  "anthropic"
-                ]
-              },
-              {
-                "dest": "model",
-                "option_strings": [
-                  "--model"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "api_key",
-                "option_strings": [
-                  "--api-key"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": null,
-                "choices": null
-              },
-              {
-                "dest": "request_timeout",
-                "option_strings": [
-                  "--request-timeout"
-                ],
-                "required": false,
-                "nargs": null,
-                "help": null,
-                "const": null,
-                "default": null,
-                "type": "builtins.float",
-                "choices": null
               }
             ]
           },
@@ -1080,6 +859,521 @@
                 "required": false,
                 "nargs": null,
                 "help": "Cache directory (default: user-level ClipFlow cache).",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              }
+            ]
+          },
+          "attribute-speakers": {
+            "prog": "clipflow attribute-speakers",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "video",
+                "option_strings": [
+                  "--video"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "transcript",
+                "option_strings": [
+                  "--transcript"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "output_dir",
+                "option_strings": [
+                  "--output-dir"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "turns",
+                "option_strings": [
+                  "--turns"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Reuse source-fingerprinted diarization JSON.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "segmentation_model",
+                "option_strings": [
+                  "--segmentation-model"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "embedding_model",
+                "option_strings": [
+                  "--embedding-model"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "num_speakers",
+                "option_strings": [
+                  "--num-speakers"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "builtins.int",
+                "choices": null
+              },
+              {
+                "dest": "threshold",
+                "option_strings": [
+                  "--threshold"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": 0.5,
+                "type": "builtins.float",
+                "choices": null
+              },
+              {
+                "dest": "references",
+                "option_strings": [
+                  "--references"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Explicit source-bound character/voice references.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "context",
+                "option_strings": [
+                  "--context"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Context for tentative character names; never identity proof.",
+                "const": null,
+                "default": "",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "prepare_only",
+                "option_strings": [
+                  "--prepare-only"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Publish voice evidence without identity-model calls.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "response",
+                "option_strings": [
+                  "--response"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Apply a saved structured identity response without API calls.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              }
+            ]
+          },
+          "generate-library": {
+            "prog": "clipflow generate-library",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "catalog",
+                "option_strings": [
+                  "--catalog"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "audio",
+                "option_strings": [
+                  "--audio"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "output_dir",
+                "option_strings": [
+                  "--output-dir"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": "New directory for plan, report and HTML review.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "query",
+                "option_strings": [
+                  "--query"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": "Plain-text need; repeat for 1–8 needs.",
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "duration",
+                "option_strings": [
+                  "--duration"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Target seconds, rounded to frames: 1–120.",
+                "const": null,
+                "default": 40,
+                "type": "builtins.float",
+                "choices": null
+              },
+              {
+                "dest": "max_candidates",
+                "option_strings": [
+                  "--max-candidates"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Shared inspected-shot budget: 1–64.",
+                "const": null,
+                "default": 32,
+                "type": "builtins.int",
+                "choices": null
+              },
+              {
+                "dest": "max_source_share",
+                "option_strings": [
+                  "--max-source-share"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Fraction of frames per content identity, rounded up to one frame.",
+                "const": null,
+                "default": 0.5,
+                "type": "builtins.float",
+                "choices": null
+              },
+              {
+                "dest": "fps",
+                "option_strings": [
+                  "--fps"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": 30,
+                "type": "builtins.int",
+                "choices": [
+                  24,
+                  30,
+                  60
+                ]
+              },
+              {
+                "dest": "refresh_inspection",
+                "option_strings": [
+                  "--refresh-inspection"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Re-measure selected safe spans instead of reusing verified inspection cache.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "scene_workers",
+                "option_strings": [
+                  "--scene-workers"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Parallel scene inspectors: 1–8; default auto (up to 4).",
+                "const": null,
+                "default": null,
+                "type": "builtins.int",
+                "choices": null
+              },
+              {
+                "dest": "brief",
+                "option_strings": [
+                  "--brief"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Global editorial intent, up to 4000 characters.",
+                "const": null,
+                "default": "",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "prepare_fusion",
+                "option_strings": [
+                  "--prepare-fusion"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Export global context/request without AI calls or a plan.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "fusion_response",
+                "option_strings": [
+                  "--fusion-response"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Apply a saved context-bound fusion response.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "render_preview",
+                "option_strings": [
+                  "--render-preview"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": null,
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              }
+            ]
+          },
+          "audit-library-cut": {
+            "prog": "clipflow audit-library-cut",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "cut_dir",
+                "option_strings": [
+                  "--cut-dir"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": "Library output containing plan.json and report.json.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "output_dir",
+                "option_strings": [
+                  "--output-dir"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": "New audit directory; source edit remains unchanged.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "audit_response",
+                "option_strings": [
+                  "--audit-response"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Apply a saved response bound to the exact prepared evidence.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              }
+            ]
+          },
+          "step": {
+            "prog": "clipflow step",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "step",
+                "option_strings": [],
+                "required": false,
+                "nargs": "?",
+                "help": "Step name from --list.",
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "list",
+                "option_strings": [
+                  "--list"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Print every step with its inputs and output.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "inputs",
+                "option_strings": [
+                  "--in"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "One step input; repeat for each.",
+                "const": null,
+                "default": [],
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "out",
+                "option_strings": [
+                  "--out"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "New output file.",
                 "const": null,
                 "default": null,
                 "type": "pathlib.Path",

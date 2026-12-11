@@ -71,7 +71,7 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
 @pytest.mark.parametrize("module,source", [
     ("clipflow.planning.example", "from ..music.models import CutGrid"),
     ("clipflow.planning.example", "from clipflow.scenes import compute_visual_focus_features"),
-    ("clipflow.bootstrap", "from clipflow.planning.adapters.factory import DirectorProviderFactory"),
+    ("clipflow.bootstrap", "from clipflow.planning.adapters.local import LocalDirectorProvider"),
     ("clipflow.contracts.example", "from .media import CandidateSegment"),
     ("clipflow.application.example", "from clipflow.dialogue.story.timing import DialoguePlacementPolicy"),
 ])
