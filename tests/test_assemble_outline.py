@@ -8,7 +8,6 @@ from tests.test_outline_retrieval import Provider as Verifier
 from tests.test_outline_retrieval import outline
 from tests.test_semantic_catalog_search import Encoder
 
-from clipflow.interfaces.commands import providers as command_providers
 
 
 @pytest.fixture

@@ -6,7 +6,6 @@ import json
 import pytest
 from tests.catalog_fixtures import library
 
-from clipflow.interfaces.commands import providers as command_providers
 
 
 def payload(ids):

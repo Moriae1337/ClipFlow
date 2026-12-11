@@ -35,7 +35,7 @@ def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_proto
     from clipflow.application import generate
     monkeypatch.setattr(generate, "LocalTextEncoder", Encoder)
     import clipflow.bootstrap
-    monkeypatch.setattr(clipflow.bootstrap,'create_director_provider',lambda *a,**k:pytest.fail('Inference adapter constructed'))
+    monkeypatch.setattr(clipflow.bootstrap, "create_vision_provider", lambda *a, **k: pytest.fail("Local model constructed"))
     monkeypatch.setattr(retrieve_outline,'LocalTextEncoder',Encoder)
     def render(plan,path):
         Path(path).write_bytes(b'preview')

@@ -4,20 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from clipflow.interfaces.commands import generation as generation_commands
-from clipflow.interfaces.commands import providers as command_providers
 from clipflow.interfaces.parser import build_parser
 
 
-def test_generate_has_one_catalog_path_and_no_old_mode_flags():
-    args = build_parser().parse_args(['generate', '--video', 'source.mp4', '--audio', 'song.mp3', '--output', 'edit.mp4'])
-    assert args.video == Path('source.mp4')
-    assert args.duration == 40
-    assert args.dialogue is False and args.transcript is None
-    for name in ('mode', 'pacing', 'visual_planner', 'scene_descriptions', 'refine_visuals', 'no_cache'):
-        assert not hasattr(args, name)
+def test_generate_is_rejected_even_with_complete_arguments():
     with pytest.raises(SystemExit):
-        build_parser().parse_args(['generate', '--video', 'source.mp4', '--audio', 'song.mp3', '--output', 'edit.mp4', '--mode', 'vlm'])
+        build_parser().parse_args(["generate", "--video", "v", "--audio", "a", "--output", "o"])
 
 
 def test_mcp_has_no_parallel_editing_modes():
@@ -121,17 +113,6 @@ def test_frozen_planning_rejects_corrupt_evidence_before_another_request(setup):
     with pytest.raises(ValueError, match='evidence changed'):
         generate_edit(**options, max_model_dispatches=10)
     assert len(provider.requests) == 3
-
-
-def test_progress_is_derived_and_cannot_overwrite_music(tmp_path, monkeypatch):
-    from clipflow.interfaces import cli
-    monkeypatch.setattr(command_providers, 'create_director_provider', lambda *a, **k: Provider())
-    monkeypatch.setattr(generation_commands, 'generate_edit', lambda **k: pytest.fail('Generation started'))
-    music = tmp_path / 'edit.progress.json'
-    music.write_bytes(b'keep music')
-    assert cli.main(['generate', '--video', 'source.mp4', '--audio', str(music),
-                     '--output', str(tmp_path / 'edit.mp4')]) == 1
-    assert music.read_bytes() == b'keep music'
 
 
 def _block_selection(tmp_path, catalog_path, video_path, indexes=(0,)):

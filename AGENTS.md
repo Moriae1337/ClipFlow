@@ -11,6 +11,7 @@
 
 # Architecture
 
+- For editing, MCP or media review work, read [the agent editing architecture](docs/agent-editing-architecture.md). Extend existing operations incrementally, preserve clients without native video, and keep editorial control independent of media support.
 - Use canonical feature imports in new code; legacy redirects preserve existing callers and patch locations.
 - Shared contracts stay independent of features. Features use public operations and policies, never another feature's adapters; application/bootstrap own composition. The retained VideoAnalysisCache facade is an explicit migration exception.
 - Preserve schema JSON, prompt literals, cache keys/versions, time axes and failure ordering during refactors. Prefer prepared evidence and pure decision/command helpers to hidden I/O.

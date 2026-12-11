@@ -5,8 +5,6 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
-from clipflow.planning.defaults import DEFAULT_TARGET_THEME
-
 
 def build_parser() -> argparse.ArgumentParser:
     """Build command line argument parser."""
@@ -31,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_parser.add_argument("--cache-dir", type=Path)
 
     describe_parser = subparsers.add_parser(
-        "describe-scenes", help="Review short descriptions of a small source-scene sample."
+        "describe-scenes", help="Export cards for a small source-scene sample."
     )
     describe_parser.add_argument("--video", "-v", type=Path, required=True)
     describe_parser.add_argument("--output-dir", "-o", type=Path, required=True)
@@ -45,19 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     describe_parser.add_argument(
         "--max-frames", type=int, default=12, help="Maximum frames per 2fps grid: 3–24 (default: 12)."
     )
-    describe_parser.add_argument(
-        "--director-provider", choices=["gemini", "openai", "anthropic"], default="openai"
-    )
-    describe_parser.add_argument("--model")
-    describe_parser.add_argument("--api-key")
     describe_parser.add_argument("--cache-dir", type=Path)
     describe_parser.add_argument(
-        "--refresh-descriptions",
-        action="store_true",
-        help="Regenerate descriptions through the API, replacing cached entries.",
-    )
-    describe_parser.add_argument(
-        "--prepare-only", action="store_true", help="Export cards without making any API requests."
+        "--prepare-only", action="store_true", help="Export cards (default)."
     )
 
     import_parser = subparsers.add_parser(
@@ -88,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     index_parser.add_argument("--workers", type=int, default=8, help="Concurrent CPU windows: 1–16 (default: 8).")
 
     source_descriptions = subparsers.add_parser(
-        "describe-source", help="Describe catalog scenes in resumable batches."
+        "describe-source", help="Prepare catalog cards for the connected agent."
     )
     source_descriptions.add_argument("--video", "-v", type=Path, required=True)
     source_descriptions.add_argument(
@@ -109,12 +97,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     source_descriptions.add_argument("--max-frames", type=int, default=12, help="Sample cap per card: 3–24.")
     source_descriptions.add_argument(
-        "--director-provider", choices=["openai", "gemini", "anthropic"], default="openai"
-    )
-    source_descriptions.add_argument("--model")
-    source_descriptions.add_argument("--api-key")
-    source_descriptions.add_argument("--request-timeout", type=float)
-    source_descriptions.add_argument(
         "--prepare-only", action="store_true", help="Persist cards and review without model calls."
     )
     source_descriptions.add_argument("--review-path", type=Path)
@@ -126,58 +108,8 @@ def build_parser() -> argparse.ArgumentParser:
     source_review.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
     source_review.add_argument("--review-path", type=Path)
 
-    gen_parser = subparsers.add_parser("generate", help="Build a resumable edit through the source catalog.")
-    gen_parser.add_argument("--video", type=Path, required=True)
-    gen_parser.add_argument("--audio", type=Path, required=True)
-    gen_parser.add_argument("--output", type=Path, required=True)
-    gen_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
-    gen_parser.add_argument("--theme", default=DEFAULT_TARGET_THEME)
-    gen_parser.add_argument("--duration", type=float, default=40)
-    gen_parser.add_argument(
-        "--max-model-dispatches",
-        type=int,
-        default=0,
-        help="Total fresh request ceiling across job resumes; default zero permits cached requests only.",
-    )
-    gen_parser.add_argument(
-        "--music-interpretation",
-        type=Path,
-        help="Existing audio interpretation cache enabling adaptive pacing; no new audio request.",
-    )
-    gen_parser.add_argument("--render-preview", action="store_true")
-    gen_parser.add_argument(
-        "--dialogue",
-        action="store_true",
-        help="Generate a complete original-voice trial with selected stems; requires audition.",
-    )
-    gen_parser.add_argument(
-        "--transcript",
-        type=Path,
-        help="Existing source SpeechAnalysis JSON; requires --dialogue. Otherwise uses local ASR.",
-    )
-    gen_parser.add_argument(
-        "--dialogue-retrieval",
-        action="store_true",
-        help="Use bounded transcript retrieval for dialogue; requires --dialogue.",
-    )
-    gen_parser.add_argument(
-        "--voice-budget",
-        type=float,
-        help="Total source speech seconds including padding; requires --dialogue-retrieval.",
-    )
-    gen_parser.add_argument(
-        "--dialogue-keywords",
-        help="Optional literal keywords; otherwise one bounded query-planning request is used.",
-    )
-    gen_parser.add_argument(
-        "--director-provider", choices=["openai", "gemini", "anthropic"], default="openai"
-    )
-    gen_parser.add_argument("--model")
-    gen_parser.add_argument("--api-key")
-    gen_parser.add_argument("--request-timeout", type=float)
-
     search_parser = subparsers.add_parser(
-        "search-source", help="Search descriptions locally, with optional cached visual checks."
+        "search-source", help="Search descriptions locally."
     )
     search_parser.add_argument("--video", "-v", type=Path, required=True)
     search_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
@@ -218,18 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.30,
         help="Provisional minimum cosine for semantic candidates; not confidence.",
     )
-    search_parser.add_argument(
-        "--verify-visual",
-        action="store_true",
-        help="Verify budgeted candidates in one cached vision-model request; may incur API charges.",
-    )
-    search_parser.add_argument(
-        "--director-provider", choices=["openai", "gemini", "anthropic"], default="openai"
-    )
-    search_parser.add_argument("--model")
-    search_parser.add_argument("--api-key")
-    search_parser.add_argument("--request-timeout", type=float)
-
     cache_parser = subparsers.add_parser("cache", help="Inspect or clear the local video cache.")
     cache_parser.add_argument("action", choices=["info", "clear"])
     cache_parser.add_argument(
@@ -261,13 +181,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--response", type=Path, help="Apply a saved structured identity response without API calls."
     )
-    speakers.add_argument("--director-provider", choices=["openai", "gemini", "anthropic"], default="openai")
-    speakers.add_argument("--model")
-    speakers.add_argument("--api-key")
-    speakers.add_argument("--request-timeout", type=float)
 
     library = subparsers.add_parser(
-        "generate-library", help="First cut across library descriptions; optional explicit global AI fusion."
+        "generate-library", help="First cut across library descriptions; optionally apply saved fusion decisions."
     )
     library.add_argument("--catalog", type=Path, required=True)
     library.add_argument("--audio", type=Path, required=True)
@@ -294,23 +210,12 @@ def build_parser() -> argparse.ArgumentParser:
     fusion = library.add_mutually_exclusive_group()
     fusion.add_argument("--prepare-fusion", action="store_true", help="Export global context/request without AI calls or a plan.")
     fusion.add_argument("--fusion-response", type=Path, help="Apply a saved context-bound fusion response.")
-    fusion.add_argument("--ai-fusion", action="store_true", help="Request global editorial selection; may incur API charges.")
-    library.add_argument("--director-provider", choices=["openai", "gemini", "anthropic"], default="openai")
-    library.add_argument("--model")
-    library.add_argument("--api-key")
-    library.add_argument("--request-timeout", type=float)
     library.add_argument("--render-preview", action="store_true")
 
-    audit=subparsers.add_parser("audit-library-cut",help="Prepare final trim/cut image evidence; optional explicit AI review.")
+    audit=subparsers.add_parser("audit-library-cut",help="Prepare final trim/cut image evidence; optionally apply a saved review.")
     audit.add_argument("--cut-dir",type=Path,required=True,help="Library output containing plan.json and report.json.")
     audit.add_argument("--output-dir",type=Path,required=True,help="New audit directory; source edit remains unchanged.")
-    audit_mode=audit.add_mutually_exclusive_group()
-    audit_mode.add_argument("--ai-audit",action="store_true",help="Review all sampled cards with a model; may incur API charges.")
-    audit_mode.add_argument("--audit-response",type=Path,help="Apply a saved response bound to the exact prepared evidence.")
-    audit.add_argument("--director-provider",choices=["openai","gemini","anthropic"],default="openai")
-    audit.add_argument("--model")
-    audit.add_argument("--api-key")
-    audit.add_argument("--request-timeout",type=float)
+    audit.add_argument("--audit-response",type=Path,help="Apply a saved response bound to the exact prepared evidence.")
 
     step = subparsers.add_parser("step", help="Run one pipeline step on files, or list the steps.")
     step.add_argument("step", nargs="?", help="Step name from --list.")

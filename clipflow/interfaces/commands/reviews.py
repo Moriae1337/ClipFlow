@@ -3,7 +3,6 @@
 import json
 import logging
 
-from clipflow.bootstrap import create_director_provider
 from clipflow.contracts.plan import EditPlan
 from clipflow.infrastructure.cache import VideoAnalysisCache
 from clipflow.infrastructure.cache_store import default_cache_dir
@@ -30,31 +29,25 @@ def handle_inspect_plan(args) -> int:
 
 
 def handle_describe_scenes(args) -> int:
-    """Export source-scene evidence and optional descriptions with a saved trace.
+    """Export source-scene evidence with a saved trace.
 
-    :returns: Zero on success, one on export/provider failure.
+    :returns: Zero on success, one on export failure.
     """
     output_dir = args.output_dir.expanduser().resolve()
     with trace_run("describe_scenes") as trace:
         try:
-            provider = (
-                None
-                if args.prepare_only
-                else create_director_provider(args.director_provider, api_key=args.api_key, model=args.model)
-            )
             cache = VideoAnalysisCache((args.cache_dir or default_cache_dir()).expanduser().resolve())
             index = export_scene_description_review(
                 args.video,
                 output_dir,
                 cache,
-                provider=provider,
+                provider=None,
                 limit=args.limit,
                 sampling=args.sampling,
                 max_frames=args.max_frames,
-                refresh_descriptions=args.refresh_descriptions,
             )
             print(
-                json.dumps({"status": "success", "review": str(index), "api_requested": provider is not None})
+                json.dumps({"status": "success", "review": str(index), "api_requested": False})
             )
             trace.status = "ok"
             return 0

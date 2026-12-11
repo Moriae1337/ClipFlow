@@ -9,8 +9,6 @@ from tests.catalog_fixtures import library
 from tests.test_semantic_catalog_search import Encoder
 
 from clipflow.contracts.music import BeatPoint, MusicAnalysis
-from clipflow.interfaces.commands import generation as generation_commands
-from clipflow.interfaces.commands import providers as command_providers
 
 
 class Provider:
@@ -272,29 +270,6 @@ def test_successful_raw_response_reaches_cache_before_post_dispatch_ledger_write
     result=module.catalog_edit(**options,provider=provider,max_model_dispatches=3)
     assert result['status']=='planned' and len(provider.requests)==3
 
-
-def test_cli_routes_existing_catalog_and_explicit_budget(monkeypatch,tmp_path,capsys):
-    from clipflow.application.editing import edit as module
-    from clipflow.interfaces import cli
-    seen=[]
-    monkeypatch.setattr(command_providers, 'create_director_provider',lambda *a,**k:Provider())
-    monkeypatch.setattr(generation_commands, 'generate_edit',lambda **k:seen.append(k) or dict(status='planned'))
-    assert cli.main(['generate','--video','video.mp4','--audio','song.mp3',
-        '--output',str(tmp_path/'edit.mp4'),'--theme','Portrait','--duration','40',
-        '--max-model-dispatches','7','--render-preview'])==0
-    assert seen[0]['max_model_dispatches']==7 and seen[0]['render'] is True
-    assert json.loads(capsys.readouterr().out)['status']=='planned'
-
-
-
-@pytest.mark.parametrize('status,code', [('draft_needs_review', 0), ('verified_capacity_short', 1)])
-def test_cli_treats_a_review_draft_as_a_delivered_plan(monkeypatch, tmp_path, capsys, status, code):
-    from clipflow.interfaces import cli
-    monkeypatch.setattr(command_providers, 'create_director_provider', lambda *a, **k: Provider())
-    monkeypatch.setattr(generation_commands, 'generate_edit', lambda **k: dict(status=status, review=[]))
-    assert cli.main(['generate', '--video', 'video.mp4', '--audio', 'song.mp3',
-        '--output', str(tmp_path / 'edit.mp4'), '--theme', 'Portrait', '--duration', '40']) == code
-    assert json.loads(capsys.readouterr().out)['status'] == status
 
 class ScopedProvider(Provider):
     def generate(self, request):

@@ -10,7 +10,6 @@ from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog
 from clipflow.catalog.cache import save_evidence_image
 from clipflow.contracts.media import CandidateSegment
-from clipflow.interfaces.commands import providers as command_providers
 
 
 def caption(subject="Blond man", action="Raises hand", final="Hand beside goggles"):
@@ -183,9 +182,11 @@ def test_v3_failure_rolls_back_fts_table_and_version(tmp_path, monkeypatch):
 
 
 def test_search_cli_has_no_provider(library, tmp_path, monkeypatch, capsys):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Offline operation attempted inference")
+
+    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
     from clipflow.interfaces import cli
-    def forbidden(*a, **k): raise AssertionError("Search cannot construct an API provider")
-    monkeypatch.setattr(command_providers, "create_director_provider",forbidden)
     output = tmp_path / "cli.json"
     assert cli.main(["search-source","--video",str(library[3]),"--catalog",str(library[4]),
                      "--query","goggles","--output",str(output)]) == 0

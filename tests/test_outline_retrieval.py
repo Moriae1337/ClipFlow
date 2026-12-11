@@ -6,7 +6,6 @@ import pytest
 from tests.catalog_fixtures import library
 from tests.test_semantic_catalog_search import Encoder
 
-from clipflow.interfaces.commands import providers as command_providers
 
 
 def outline(library):

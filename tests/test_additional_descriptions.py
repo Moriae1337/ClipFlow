@@ -8,7 +8,6 @@ from tests.test_source_descriptions import Provider
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog
 from clipflow.contracts.media import CandidateSegment, SceneCard
-from clipflow.interfaces.commands import providers as command_providers
 from clipflow.interfaces.commands import sources as source_commands
 
 
@@ -153,9 +152,7 @@ def test_cli_additional_and_limit_are_mutually_exclusive():
 
 def test_cli_passes_additional_job_to_application(tmp_path, monkeypatch, capsys):
     from clipflow.interfaces import cli
-    provider = Provider()
     seen = []
-    monkeypatch.setattr(command_providers, "create_director_provider", lambda *a, **k: provider)
     monkeypatch.setattr(source_commands, "describe_source", lambda *a, **k: seen.append(k) or
                         {"review": tmp_path / "review.html", "planned_batches": 3})
     assert cli.main(["describe-source", "--video", "s.mp4", "--additional", "15",

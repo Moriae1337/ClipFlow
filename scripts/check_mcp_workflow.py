@@ -76,7 +76,7 @@ async def check(root: Path, video: Path, music: Path):
         "import sys, urllib.request, clipflow.bootstrap",
         "def forbidden(*args, **kwargs):",
         "    raise AssertionError('Inference API invoked')",
-        "clipflow.bootstrap.create_director_provider = forbidden",
+        "clipflow.bootstrap.create_vision_provider = forbidden",
         "urllib.request.urlopen = forbidden",
         "from clipflow.interfaces.mcp_server import main",
         "sys.exit(main())",

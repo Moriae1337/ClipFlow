@@ -9,11 +9,7 @@ from clipflow.application.editing.cut_audit import prepare_cut_audit, review_cut
 def handle_cut_audit(args):
     try:
         result = prepare_cut_audit(args.cut_dir, args.output_dir)
-        if args.ai_audit:
-            from clipflow.interfaces.commands.providers import create_provider
-
-            result = review_cut_audit(args.output_dir, provider=create_provider(args))
-        elif args.audit_response is not None:
+        if args.audit_response is not None:
             with args.audit_response.open(encoding="utf-8") as source:
                 response = source.read(256 * 1024 + 1)
             result = review_cut_audit(args.output_dir, response=response)

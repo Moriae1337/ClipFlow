@@ -1,4 +1,4 @@
-"""CLI command ownership preserves parsing and conditional provider construction."""
+"""CLI command ownership preserves parsing and offline operation."""
 
 import argparse
 import inspect
@@ -39,7 +39,7 @@ def parser_contract(parser):
     }
 
 
-def test_original_cli_parser_and_entry_signature_are_unchanged():
+def test_offline_cli_parser_and_entry_signature():
     from clipflow.interfaces.cli import main
     from clipflow.interfaces.parser import build_parser
 
@@ -49,22 +49,6 @@ def test_original_cli_parser_and_entry_signature_are_unchanged():
         .replace("\\\\", "/")
     )
     actual = parser_contract(build_parser())
-    # New feature commands are additive; retain the frozen contract of existing commands.
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("attribute-speakers")
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("import-videos")
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("index-library")
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("library-status")
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("generate-library")
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("audit-library-cut")
-    next(a for a in actual["actions"] if a["dest"] == "command")["choices"].pop("step")
-    generation = next(a for a in actual["actions"] if a["dest"] == "command")["choices"]["generate"]
-    additions = {"dialogue_retrieval", "voice_budget", "dialogue_keywords"}
-    fields = {a["dest"]: a for a in generation["actions"] if a["dest"] in additions}
-    assert set(fields) == additions
-    assert fields["dialogue_retrieval"]["default"] is False
-    assert fields["voice_budget"]["type"] == "builtins.float"
-    assert all(not field["required"] for field in fields.values())
-    generation["actions"] = [a for a in generation["actions"] if a["dest"] not in additions]
     assert actual == expected["parser"]
     # Compare the callable contract, not Python-version-dependent annotation repr.
     assert inspect.signature(main) == inspect.Signature(
@@ -87,7 +71,7 @@ import sys
 from clipflow.interfaces.cli import main
 assert main([]) == 0
 assert not any(name in sys.modules for name in (
-    'cv2', 'librosa', 'clipflow.application.generate', 'clipflow.planning.adapters.factory',
+    'cv2', 'librosa', 'clipflow.application.generate', 'clipflow.planning.adapters.local',
 ))
 """,
         ],
@@ -97,38 +81,20 @@ assert not any(name in sys.modules for name in (
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("timeout", [0, -1, float("nan"), float("inf")])
-def test_provider_setup_rejects_invalid_timeout_before_factory(monkeypatch, timeout):
-    from clipflow.interfaces.commands import providers
+def test_cli_excludes_autonomous_generation_and_cloud_options():
+    from clipflow.interfaces.parser import build_parser
 
-    monkeypatch.setattr(
-        providers, "create_director_provider", lambda *a, **k: pytest.fail("Provider constructed")
-    )
-    with pytest.raises(ValueError, match="Request timeout must be positive and finite"):
-        providers.create_provider(SimpleNamespace(request_timeout=timeout))
-
-
-@pytest.mark.parametrize("timeout", [None, 17])
-def test_provider_setup_preserves_factory_arguments_and_timeout(monkeypatch, timeout):
-    from clipflow.interfaces.commands import providers
-
-    calls = []
-    provider = SimpleNamespace(timeout_seconds=120)
-    monkeypatch.setattr(
-        providers, "create_director_provider", lambda *a, **k: calls.append((a, k)) or provider
-    )
-    args = SimpleNamespace(
-        request_timeout=timeout, director_provider="openai", api_key="offline", model="test"
-    )
-    assert providers.create_provider(args) is provider
-    assert calls == [(("openai",), {"api_key": "offline", "model": "test"})]
-    assert provider.timeout_seconds == (120 if timeout is None else timeout)
+    commands = next(a for a in build_parser()._actions if a.dest == "command").choices
+    assert "generate" not in commands
+    retired = {"--api-key", "--model", "--director-provider", "--request-timeout",
+               "--verify-visual", "--ai-fusion", "--ai-audit", "--refresh-descriptions"}
+    for command in commands.values():
+        assert retired.isdisjoint(command._option_string_actions)
 
 
 @pytest.mark.parametrize(
     "command,arguments,family,handler",
     [
-        ("generate", ["--video", "v", "--audio", "a", "--output", "o"], "generation", "handle_generate"),
         ("index-source", ["--video", "v"], "sources", "handle_index_source"),
         ("describe-source", ["--video", "v"], "sources", "handle_source_descriptions"),
         ("review-source", ["--video", "v"], "sources", "handle_source_descriptions"),

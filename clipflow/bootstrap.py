@@ -3,13 +3,6 @@
 from typing import Optional
 
 
-def create_director_provider(name="openai", *, api_key: Optional[str] = None, model: Optional[str] = None):
-    """Construct the selected provider; requests run only when it is called."""
-    from clipflow.planning.adapters.factory import DirectorProviderFactory
-
-    return DirectorProviderFactory.create(name, api_key=api_key, model=model)
-
-
 def create_vision_provider(
     name: str,
     root,
