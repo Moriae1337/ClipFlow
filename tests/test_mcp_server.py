@@ -25,9 +25,10 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             server = create_server(jobs)
             tools = {tool.name: tool for tool in await server.list_tools()}
             assert set(tools) == {"start_edit", "start_song_edit", "revise_chapter", "list_steps", "run_step", "prepare_source", "look_source", "look_shot", "look_song", "plan_song", "find_lines", "try_cut", "check_cut", "look_final", "apply_cut", "start_block_map", "get_edit_status", "get_model_request", "get_model_requests",
-                                  "get_scene_card", "submit_model_response", "submit_model_responses", "cancel_edit", "render_edit", "inspect_edit", "import_edit_to_ae",
+                                  "inspect_frames", "get_scene_card", "submit_model_response", "submit_model_responses", "cancel_edit", "render_edit", "inspect_edit", "import_edit_to_ae",
                                   "prepare_cut_audit", "get_cut_audit_request", "get_cut_audit_card", "submit_cut_audit_response", "start_batch", "list_batch_jobs", "get_batch_status", "resume_batch", "cancel_batch", "get_batch_model_request", "get_batch_scene_card", "submit_batch_model_response"}
             assert tools["get_scene_card"].annotations.readOnlyHint is True
+            assert tools["inspect_frames"].annotations.readOnlyHint is True
             assert tools["get_model_requests"].annotations.readOnlyHint is True
             assert tools["submit_model_responses"].annotations.readOnlyHint is False
             assert tools["start_edit"].annotations.readOnlyHint is False
@@ -63,7 +64,7 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
             async with stdio_client(parameters, errlog=errlog) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    assert len((await session.list_tools()).tools) == 38
+                    assert len((await session.list_tools()).tools) == 39
                     started = payload(await session.call_tool("start_edit", {"videos": ["source.mp4"], "audio": "music.wav"}))
                     job_id = started["job_id"]
                     for _ in range(100):

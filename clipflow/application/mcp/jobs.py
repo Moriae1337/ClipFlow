@@ -654,6 +654,13 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def inspect_frames(self, video: str, timestamps: list[float]) -> dict:
+        """Inspect workspace footage or an existing render."""
+        from clipflow.application.editing.inspection import inspect_frames
+
+        path = self.workspace.video(video, allow_generated=True)
+        return inspect_frames(path, timestamps)
+
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
                   end: Optional[float] = None, frames: int = 8, size: str = "large", crop: Optional[list] = None,
                   catalog_path: Optional[str] = None) -> dict:

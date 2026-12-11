@@ -31,7 +31,7 @@ def test_mcp_registers_workspace_scoped_batch_control_and_native_images(batch_me
     async def check():
         server = create_server(jobs)
         tools = {t.name: t for t in await server.list_tools()}
-        assert NAMES <= tools.keys() and len(tools) == 38
+        assert NAMES <= tools.keys() and len(tools) == 39
         assert tools["get_batch_status"].annotations.readOnlyHint
         assert not tools["start_batch"].annotations.readOnlyHint
         start = server._tool_manager.get_tool("start_batch").fn

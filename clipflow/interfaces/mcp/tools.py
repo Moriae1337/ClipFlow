@@ -251,6 +251,16 @@ def create_server(jobs):
         return with_sheets(result, "look")
 
     @server.tool(annotations=read, structured_output=False)
+    async def inspect_frames(video: str, timestamps: list[float]):
+        """Inspect 1–16 frames at video-relative times in seconds.
+
+        Accepts source footage and rendered videos without indexing.
+        Returns labelled JPEG sheets in the requested order.
+        """
+        result = await anyio.to_thread.run_sync(jobs.inspect_frames, video, timestamps)
+        return with_sheets(result, "frames", "frame number and sampled video time")
+
+    @server.tool(annotations=read, structured_output=False)
     async def look_shot(
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
         frames: int = 8, size: str = "large", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
