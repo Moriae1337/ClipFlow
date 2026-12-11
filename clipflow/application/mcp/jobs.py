@@ -654,6 +654,13 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def inspect_frames(self, video: str, timestamps: list[float]) -> dict:
+        """Inspect workspace footage or an existing render."""
+        from clipflow.application.editing.inspection import inspect_frames
+
+        path = self.workspace.video(video, allow_generated=True)
+        return inspect_frames(path, timestamps)
+
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
                   end: Optional[float] = None, frames: int = 8, size: str = "large", crop: Optional[list] = None,
                   catalog_path: Optional[str] = None) -> dict:
@@ -729,12 +736,13 @@ class EditJobs:
 
         return self.workspace.contained(self.workspace.root / "output" / "mcp" / ("song-" + fingerprint_source(audio)[:12]))
 
-    def look_song(self, audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
+    def look_song(self, audio: str, start: Optional[float] = None, end: Optional[float] = None,
+                  *, detailed: bool = False) -> dict:
         """Describe a workspace song for chapter planning, or zoom into a range; see ``agent_cut.look_song``."""
         from clipflow.application.editing.agent_cut import look_song
 
         song = self.workspace.audio(audio)
-        return look_song(song, self._song_dir(song), start, end)
+        return look_song(song, self._song_dir(song), start, end, detailed=detailed)
 
     def plan_song(self, video: str, audio: str, brief: str, chapters: list, why: str = "",
                   catalog_path: Optional[str] = None) -> dict:

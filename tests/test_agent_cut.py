@@ -904,6 +904,26 @@ def test_song_hits_rank_beats_and_list_only_strong_off_beat_hits():
     assert hits["hits"] == [dict(time=2.25, strength=9)] and hits["bpm"] == 120.0
 
 
+def test_detailed_song_keeps_weak_and_coincident_onsets(monkeypatch, tmp_path):
+    import clipflow.application.steps as steps
+
+    music = _hits_music()
+    music.onsets[4].time = 2.0
+    music.onsets[5].time = 2.731234
+    (tmp_path / "song.json").write_text(json.dumps(dict(duration=20.0, music="music.json")))
+    monkeypatch.setattr(steps, "load_music", lambda path, audio: music)
+    result = agent_cut.look_song("a.mp3", tmp_path, 2, 3, detailed=True)
+    assert [p["time"] for p in result["beats"]] == [2.0, 2.5]
+    assert [p["time"] for p in result["onsets"]] == [2.0, 2.731234]
+    assert result["onsets"][1]["accent_score"] == 0.05
+    assert result["beats"][0]["onset_strength"] == music.beats[4].strength
+    assert agent_cut.look_song("a.mp3", tmp_path, 2, 3) == agent_cut.song_hits(music, 2, 3)
+    with pytest.raises(ValueError, match="both start and end"):
+        agent_cut.look_song("a.mp3", tmp_path, detailed=True)
+    with pytest.raises(ValueError, match="at most 30 s"):
+        agent_cut.look_song("a.mp3", tmp_path, 0, 31, detailed=True)
+
+
 def test_look_song_zooms_into_a_short_range_only(monkeypatch, tmp_path):
     import clipflow.application.steps as steps
 

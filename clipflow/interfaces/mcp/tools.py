@@ -251,6 +251,16 @@ def create_server(jobs):
         return with_sheets(result, "look")
 
     @server.tool(annotations=read, structured_output=False)
+    async def inspect_frames(video: str, timestamps: list[float]):
+        """Inspect 1–16 frames at video-relative times in seconds.
+
+        Accepts source footage and rendered videos without indexing.
+        Returns labelled JPEG sheets in the requested order.
+        """
+        result = await anyio.to_thread.run_sync(jobs.inspect_frames, video, timestamps)
+        return with_sheets(result, "frames", "frame number and sampled video time")
+
+    @server.tool(annotations=read, structured_output=False)
     async def look_shot(
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
         frames: int = 8, size: str = "large", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
@@ -273,14 +283,18 @@ def create_server(jobs):
         return with_sheets(result, "shot")
 
     @server.tool(annotations=read, structured_output=False)
-    async def look_song(audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
+    async def look_song(audio: str, start: Optional[float] = None, end: Optional[float] = None,
+                        detailed: bool = False) -> dict:
         """See a song before cutting it in chapters: length, tempo, energy per 5 s (level 0-9) and chapter edges.
 
-        chapters meet end to end on beats; you may move an edge toward an energy change, but keep them meeting.
-        With start and end (song seconds, at most 30 s apart) it zooms in: every beat and strong off-beat hit
-        with its strength 0-9 within the song. Cuts land on these; use holds in try_cut to reach a strong one.
+        Keep adjacent chapters touching. With start and end in song seconds (at most 30 s apart),
+        the default lists beats and strong off-beat hits ranked 0-9 within the song.
+        Set detailed=true with both bounds for all detected beats and onsets in [start, end),
+        including weak and coincident events. Time is unrounded. onset_strength and accent_score
+        are normalized 0-1. Beat accents combine onset and bass when available. A tracked beat
+        may have no audible attack. Cuts can use either list and holds are preferences.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end))
+        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end, detailed=detailed))
 
     @server.tool(annotations=write, structured_output=False)
     async def plan_song(
