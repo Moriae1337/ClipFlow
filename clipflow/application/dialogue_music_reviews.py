@@ -197,11 +197,8 @@ def build_dialogue_music_review(
                         raise ValueError("Original cue audition is required")
                     voice = origin.parent / name
                     if delivery_factory is None:
-                        from clipflow.dialogue.adapters.delivery import GeminiDeliveryModel
-
-                        observer = GeminiDeliveryModel(voice, audio_model)
-                    else:
-                        observer = delivery_factory(voice, audio_model)
+                        raise ValueError("Audio delivery requires an explicit delivery_factory")
+                    observer = delivery_factory(voice, audio_model)
                     request = ModelRequest(
                         DELIVERY_PROMPT,
                         dict(

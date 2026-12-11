@@ -226,15 +226,14 @@ def test_connected_model_remains_serial_through_recording_wrapper(monkeypatch, t
 
 
 
-def test_builtin_http_adapters_overlap_independent_description_requests(monkeypatch):
-    from clipflow.planning.adapters.openai import OpenAIDirectorProvider
-    from clipflow.planning.adapters import openai
+def test_local_http_adapter_overlaps_independent_description_requests(monkeypatch):
+    from clipflow.planning.adapters import local
     from io import BytesIO
     first_started, second_done = Event(), Event()
     def http(request, timeout):
         payload = json.loads(request.data)
-        labels = [part["text"] for part in payload["input"][0]["content"]
-                  if part.get("type") == "input_text" and part["text"].startswith("SCENE_CARD")]
+        labels = [part["text"] for part in payload["messages"][1]["content"]
+                  if part.get("type") == "text" and part["text"].startswith("SCENE_CARD")]
         index = int(labels[0].split("=")[1])
         if index == 0:
             first_started.set()
@@ -243,9 +242,10 @@ def test_builtin_http_adapters_overlap_independent_description_requests(monkeypa
             assert first_started.wait(5)
             second_done.set()
         text = json.dumps({"descriptions": [observed(index)]})
-        return BytesIO(json.dumps({"output_text": text}).encode())
-    monkeypatch.setattr(openai, "urlopen", http)
-    result = descriptions.SceneDescriber(OpenAIDirectorProvider(api_key="offline"), batch_size=1).describe(*inputs())
+        return BytesIO(json.dumps({"choices": [{"message": {"content": text}}]}).encode())
+    monkeypatch.setattr(local, "_models", lambda url: ["offline"])
+    monkeypatch.setattr(local, "urlopen", http)
+    result = descriptions.SceneDescriber(local.LocalDirectorProvider(), batch_size=1).describe(*inputs())
     assert [item.scene_id for item in result] == [0, 1, 2]
 
 

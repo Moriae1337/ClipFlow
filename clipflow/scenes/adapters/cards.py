@@ -495,5 +495,5 @@ def export_scene_cards(cards: list[SceneCard], directory: Path) -> list[Path]:
         path = directory / f"scene_{card.candidate_index:04d}.jpg"
         path.write_bytes(card.image_bytes)
         paths.append(path)
-    logger.info("Exported %d Gemini scene cards to %s", len(paths), directory)
+    logger.info("Exported %d scene cards to %s", len(paths), directory)
     return paths

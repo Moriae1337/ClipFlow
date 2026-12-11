@@ -107,7 +107,8 @@ class LocalDirectorProvider(DirectorProvider):
     def __init__(self, api_key: Optional[str] = None, model: Optional[str] = None,
                  url: Optional[str] = None, **kwargs):
         self.url, found = find_local_server(url, model)
-        super().__init__(api_key=api_key, model=found, **kwargs)
+        self.api_key = api_key
+        super().__init__(model=found, **kwargs)
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}

@@ -1,7 +1,6 @@
 """Provider-neutral request types and shared provider behavior."""
 
 import logging
-import os
 import time
 from abc import ABC, abstractmethod
 from typing import Optional
@@ -18,18 +17,15 @@ class DirectorProvider(ABC):
 
     name = "provider"
     default_model = ""
-    api_key_env = ""
     attempts = 2
     timeout_seconds = 120.0
 
     def __init__(
         self,
-        api_key: Optional[str] = None,
         model: Optional[str] = None,
         attempts: Optional[int] = None,
         timeout_seconds: Optional[float] = None,
     ):
-        self.api_key = api_key or os.environ.get(self.api_key_env)
         self.model = model or self.default_model
         self.attempts = max(1, attempts if attempts is not None else type(self).attempts)
         self.timeout_seconds = timeout_seconds or type(self).timeout_seconds
