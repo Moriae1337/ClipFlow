@@ -7,11 +7,9 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $extension = Join-Path $root "extensions\clipflow-cep"
-$worker = Join-Path $extension "worker\ClipFlow.exe"
 $output = Join-Path $root "dist"
 $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("clipflow-zxp-" + [guid]::NewGuid())
 
-if (-not (Test-Path $worker)) { throw "Build the worker first: scripts\build-worker.ps1" }
 New-Item -ItemType Directory -Force -Path $output, $stage | Out-Null
 [xml]$manifest = Get-Content -LiteralPath (Join-Path $extension "CSXS\manifest.xml") -Raw
 $version = [string]$manifest.ExtensionManifest.ExtensionBundleVersion
@@ -20,7 +18,9 @@ $package = Join-Path $output ("ClipFlow-" + $version + ".zxp")
 $pendingPackage = Join-Path $output ("ClipFlow-" + $version + "-" + [guid]::NewGuid() + ".zxp")
 
 try {
-    Copy-Item -Path (Join-Path $extension "*") -Destination $stage -Recurse
+    foreach ($entry in "CSXS", "css", "js", "jsx", "index.html") {
+        Copy-Item -LiteralPath (Join-Path $extension $entry) -Destination $stage -Recurse
+    }
     if ($Certificate) {
         # ZXPSignCmd can report success without replacing an existing output.
         # Always sign a fresh path and publish only after verification.

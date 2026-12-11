@@ -16,7 +16,7 @@ if ($LASTEXITCODE -ne 0) { throw "Prepare the local semantic model first; see RE
     --add-binary "$ffmpeg;." --add-binary "$ffprobe;." `
     --collect-submodules clipflow `
     --collect-all librosa --collect-all cv2 --collect-all PIL --collect-all faster_whisper `
-    --collect-all ctranslate2 --collect-all demucs --collect-all torch --collect-all google.genai `
+    --collect-all ctranslate2 --collect-all demucs --collect-all torch `
     --collect-all sentence_transformers --collect-all transformers --collect-all tokenizers --collect-all safetensors `
     --add-data "$semanticModel;semantic-model" `
     --hidden-import scenedetect --hidden-import soundfile `
