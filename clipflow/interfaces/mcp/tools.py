@@ -140,9 +140,11 @@ def create_server(jobs):
         Answer every request until the job completes; outputs.preview is the final video.
         A chapter that ends as a draft is kept; outputs.draft_review lists its shots to check.
         Pass model only when the connected agent's actual identity is known; the same model
-        lets a repeated run reuse earlier answers. vision_provider ("gemini", "openai",
-        "anthropic" or "local") answers shot descriptions, search checks and block summaries through
-        that model, in parallel; the remaining requests still come to you. model_scope="all" sends
+        lets a repeated run reuse earlier answers.
+        Omit vision_provider to let the connected agent answer requests.
+        Set vision_provider="local" to use a local inference server.
+        By default it answers shot descriptions, search checks and block summaries in parallel;
+        the remaining requests still come to you. model_scope="all" sends
         every request to that model instead, and you only wait for the job to complete.
         "local" is any OpenAI-compatible server (LM Studio, Ollama, llama.cpp); it is found on the
         usual local ports with its only loaded model, or local_url and local_model name them.

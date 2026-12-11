@@ -338,8 +338,8 @@ class EditJobs:
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
             raise ValueError("Catalog path must identify a SQLite file")
         source, music = self.workspace.video(video), self.workspace.audio(audio)
-        if vision_provider not in (None, "gemini", "openai", "anthropic", "local"):
-            raise ValueError("vision_provider must be gemini, openai, anthropic or local")
+        if vision_provider not in (None, "local"):
+            raise ValueError('vision_provider must be "local" or omitted')
         if model_scope not in ("images", "all") or (model_scope == "all" and not vision_provider):
             raise ValueError('model_scope is "images" or "all", and "all" needs vision_provider')
         if (local_url or local_model) and vision_provider != "local":

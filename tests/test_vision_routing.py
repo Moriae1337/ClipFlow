@@ -49,25 +49,20 @@ def test_the_song_request_keeps_the_vision_provider_and_rejects_unknown_ones(tmp
     try:
         with pytest.raises(ValueError, match="vision_provider"):
             jobs.start_song_edit("v.mp4", "a.mp3", "Brief", vision_provider="mistral")
-        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", vision_provider="gemini")["job_id"]
+        job_id = jobs.start_song_edit("v.mp4", "a.mp3", "Brief", vision_provider="local")["job_id"]
         deadline = time.monotonic() + 10
         while jobs.status(job_id)["state"] == "running" and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert seen["vision"] == "gemini"
+        assert seen["vision"] == "local"
         saved = json.loads((tmp_path / "output" / "mcp" / job_id / "song.request.json").read_text(encoding="utf-8"))
-        assert saved["vision_provider"] == "gemini"
+        assert saved["vision_provider"] == "local"
     finally:
         jobs.close()
 
 
-def test_api_keys_are_read_from_the_workspace_env_without_overriding(tmp_path, monkeypatch):
+@pytest.mark.parametrize("provider", ["openai", "gemini", "anthropic"])
+def test_cloud_vision_providers_are_rejected(tmp_path, provider):
     from clipflow import bootstrap
 
-    (tmp_path / ".env").write_text("# keys\nGEMINI_API_KEY=from-file\nOPENAI_API_KEY=file\n", encoding="utf-8")
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setenv("OPENAI_API_KEY", "already")
-    provider = bootstrap.create_vision_provider("gemini", tmp_path)
-    import os
-
-    assert provider.name == "gemini" and provider.api_key == "from-file"
-    assert os.environ["OPENAI_API_KEY"] == "already"
+    with pytest.raises(ValueError, match="local"):
+        bootstrap.create_vision_provider(provider, tmp_path)
