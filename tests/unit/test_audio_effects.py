@@ -13,6 +13,7 @@ from clipflow.contracts.audio_effects import (
     LowPass,
     ParametricEQ,
     Reverb,
+    ReverseReverb,
     Stutter,
     TapeStop,
 )
@@ -65,6 +66,16 @@ def test_delay_rounds_each_repeat_from_the_source():
     np.testing.assert_array_equal(np.flatnonzero(wet[:, 0]), expected)
     np.testing.assert_allclose(wet[expected, 0], [1, .5, .25, .125])
     assert not wet[:, 1].any()
+
+
+def test_reverse_reverb_only_adds_audio_before_the_anchor():
+    audio = np.full((9600, 2), .01, dtype=np.float32)
+    audio[7200] = 1
+    effect = ReverseReverb(id="rise", kind="reverse_reverb", at_s=.15, lead_s=.1, source_s=.05)
+    wet = apply_effects(audio, [effect])
+    np.testing.assert_array_equal(wet[:2400], audio[:2400])
+    assert np.max(abs(wet[2400:7200] - audio[2400:7200])) > .01
+    np.testing.assert_array_equal(wet[7200:], audio[7200:])
 
 
 def test_reverb_delays_and_decays_on_the_track_clock():

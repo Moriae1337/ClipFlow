@@ -15,6 +15,7 @@ from clipflow.contracts.audio_effects import (
     Drive,
     ParametricEQ,
     Reverb,
+    ReverseReverb,
     Stutter,
     TapeStop,
 )
@@ -178,6 +179,27 @@ def reverb(audio: np.ndarray, effect: Reverb) -> np.ndarray:
     return output
 
 
+def reverse_reverb(audio: np.ndarray, effect: ReverseReverb) -> np.ndarray:
+    """Add only the leading reflections, leaving the anchor and later audio intact."""
+    anchor = round(effect.at_s * RATE)
+    lead = round(effect.lead_s * RATE)
+    end = round((effect.at_s + effect.source_s) * RATE)
+    if not 0 <= anchor - lead < anchor < end <= len(audio):
+        raise ValueError("Reverse reverb needs its complete lead and source on the track.")
+    fragment = np.zeros((lead + end - anchor, audio.shape[1]), dtype=audio.dtype)
+    fragment[lead:] = audio[anchor:end]
+    room = Reverb(id=effect.id, kind="reverb", decay_s=effect.lead_s,
+                  pre_delay_ms=0, damping_hz=effect.damping_hz)
+    wet = reverb(fragment[::-1], room)[::-1][:lead]
+    fade = round(.005 * RATE)
+    ramp = np.linspace(0, 1, fade)[:, None]
+    wet[:fade] *= ramp
+    wet[-fade:] *= ramp[::-1]
+    output = audio.copy()
+    output[anchor - lead:anchor] += effect.mix * wet
+    return output
+
+
 def delay_offsets(effect: Delay) -> list[int]:
     """Round each audible repeat from the origin to avoid cumulative timing drift."""
     seconds = effect.delay_ms / 1000 if effect.delay_ms is not None else 60 * effect.beats / effect.bpm
@@ -309,6 +331,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
             continue
         if isinstance(effect, Drive):
             audio = drive(audio, effect)
+            continue
+        if isinstance(effect, ReverseReverb):
+            audio = reverse_reverb(audio, effect)
             continue
         if isinstance(effect, Stutter):
             processed = stutter(audio, effect)
