@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.application.editing.preflight import MOSTLY_SPEECH
+from clipflow.contracts.retiming import preview_frame
 from clipflow.dialogue.story.source_speech import source_speech_fraction
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.sequence_timing import cut_min_hold
@@ -1581,7 +1582,7 @@ def _cut_attempt(
             if target is None:
                 continue
             at = clips[i]["timeline_end"]
-            frame = round((at - origin) * fps)
+            frame = preview_frame(at, origin, fps)
             preview = origin + frame / fps
             cuts.append(dict(after_clip=i, requested_song_time=target, timeline_time=at,
                              preview_frame=frame, fps=fps, preview_song_time=round(preview, 6),

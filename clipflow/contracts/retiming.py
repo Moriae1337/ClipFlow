@@ -8,6 +8,11 @@ from pydantic import BaseModel, ConfigDict, Field
 DEFAULT_PLANNING_FPS = 30
 
 
+def preview_frame(song_time: float, origin: float, fps: int) -> int:
+    """Return the zero-based preview frame for a song time and origin in seconds."""
+    return round((song_time - origin) * fps)
+
+
 def playback_duration(
     source_duration: float,
     speed: float = 1.0,
