@@ -945,4 +945,7 @@ def create_server(jobs):
 
         return await anyio.to_thread.run_sync(typography, jobs.workspace, video, plan, True)
 
+    from clipflow.interfaces.mcp.animation import register_animation
+
+    register_animation(server, jobs, read, write)
     return server
