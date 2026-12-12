@@ -56,6 +56,23 @@ def test_duck_and_blend_ablation():
     assert not both[:12000, 0].any() and not both[36000:, 0].any()
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_sidechain_uses_post_gain_voice_and_recovers_in_silence():
+    music = track("music", "music", at=0, duration=1)
+    voice = track("voice", "original", at=.25, duration=.5)
+    voice.gain_db = -6
+    dry = mix(music, voice)
+    linked = AudioTrack(**{**music.model_dump(), "effects": [
+        dict(kind="compressor", id="duck", sidechain_track="voice", threshold_db=-24, ratio=4)
+    ]})
+    wet = mix(linked, voice)
+    np.testing.assert_array_equal(wet[:, 0], dry[:, 0])
+    assert 20 * np.log10(wet[24000, 1] / dry[24000, 1]) == pytest.approx(-8.985, abs=.01)
+    assert wet[0, 1] == wet[-1, 1] == .25
+    voice.muted = True
+    np.testing.assert_array_equal(mix(linked, voice), mix(music))
+
+
 def test_automation_and_overlaps():
     bus = track(
         "music",

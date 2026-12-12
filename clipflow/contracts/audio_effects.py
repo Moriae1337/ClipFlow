@@ -1,6 +1,6 @@
 """Ordered audio processing controls shared by mix plans and editors."""
 
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
@@ -84,6 +84,9 @@ class Compressor(BaseModel):
     attack_ms: float = Field(default=2, ge=.01, le=2000)
     release_ms: float = Field(default=120, ge=.01, le=9000)
     makeup_db: float = Field(default=0, ge=0, le=36)
+    sidechain_track: Optional[str] = Field(
+        default=None, min_length=1, description="Track name controlling compression after its effects and gain."
+    )
     mix: float = Field(default=1, ge=0, le=1)
 
 

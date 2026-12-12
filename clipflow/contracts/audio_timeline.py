@@ -1,10 +1,11 @@
 """Editor-independent stereo audio events and automation."""
 
+from graphlib import CycleError, TopologicalSorter
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from clipflow.contracts.audio_effects import AudioEffect
+from clipflow.contracts.audio_effects import AudioEffect, Compressor
 
 
 class _AudioModel(BaseModel):
@@ -73,6 +74,11 @@ class AudioTrack(GainStage):
     events: list[AudioEvent] = Field(min_length=1)
     effects: list[AudioEffect] = Field(default_factory=list)
 
+    def sidechains(self) -> set[str]:
+        """Return the distinct control tracks required by active compressors."""
+        return {e.sidechain_track for e in self.effects if isinstance(e, Compressor)
+                and e.sidechain_track is not None and e.enabled and e.mix > 0}
+
     @field_validator("effects")
     @classmethod
     def unique_effect_ids(cls, effects: list[AudioEffect]) -> list[AudioEffect]:
@@ -92,4 +98,21 @@ class AudioTimeline(GainStage):
     def distinct_tracks(self):
         if len({track.name for track in self.tracks}) != len(self.tracks):
             raise ValueError("Use distinct audio track names.")
+        self.render_order()
         return self
+
+    def render_order(self) -> list[AudioTrack]:
+        """Resolve sidechain sources before consumers without changing the saved order."""
+        tracks = {track.name: track for track in self.tracks}
+        dependencies = {name: sorted(track.sidechains()) for name, track in tracks.items()}
+        for name, sources in dependencies.items():
+            for source in sources:
+                if source not in tracks:
+                    raise ValueError(f"Unknown sidechain track {source!r} on {name!r}.")
+        if not any(dependencies.values()):
+            return self.tracks
+        try:
+            order = tuple(TopologicalSorter(dependencies).static_order())
+        except CycleError as exc:
+            raise ValueError("Sidechain cycle: " + " -> ".join(exc.args[1])) from exc
+        return [tracks[name] for name in order]
