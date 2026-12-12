@@ -10,7 +10,7 @@ from clipflow.contracts.scalar_curve import ScalarCurve
 
 Target = Literal["preview", "after_effects", "fusion", "capcut", "otio"]
 AE_APPROX = {
-    "grade": "Lumetri exposure, contrast and saturation use host transfer functions.",
+    "grade": "Native Exposure and expression-linked channel mixers may clip at different stages.",
     "hue": "Color Balance rotates HLS instead of the preview HSV wheel.",
     "blur": "Native Gaussian Blurriness is estimated as twice the pixel sigma.",
     "sharpen": "Unsharp Mask uses the native kernel and threshold.",
@@ -21,7 +21,8 @@ AE_APPROX = {
     "directional_blur": "Native directional kernel and edge handling.",
     "zoom_blur": "CC Radial Fast Blur uses its own radial sampling.",
     "look": "Tint or Tritone interpolates native luma stops.",
-    "vignette": "Lumetri uses a centered native falloff.",
+    "vignette": "An inverted elliptical mask uses native feather falloff.",
+    "rgb_split": "Additive color channels use transparent borders instead of reflected edges.",
 }
 TARGETS = ("preview", "after_effects", "fusion", "capcut", "otio")
 SUPPORT = {
@@ -73,7 +74,8 @@ def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
         return "No editable mapping for this operation."
     if target in ("preview", "otio"):
         return ""
-    if e.mask:
+    if e.mask and (target != "after_effects" or e.kind in ("opacity", "transform", "vignette")
+                   or e.mask.shape == "linear"):
         return "Local mask cannot be transferred by this writer."
     if e.kind == "transform":
         p = values(e)
@@ -88,17 +90,18 @@ def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
             return "Native noise cannot preserve custom size or seed."
         if e.kind == "bloom" and (e.tint not in (None, "#FFFFFF") or p["softness"] != .18):
             return "Glow has no direct custom tint or highlight softness mapping."
-        if e.kind in ("vignette", "zoom_blur") and (p["center_x"] != .5 or p["center_y"] != .5):
+        if e.kind == "zoom_blur" and (p["center_x"] != .5 or p["center_y"] != .5):
             return "Only the native centered variant is mapped."
         if e.kind == "pixelate" and isinstance(p["size"], ScalarCurve):
             return "Changing pixel size requires nonlinear conversion to Mosaic block counts."
-        if e.kind in ("posterize", "grade", "vignette", "sharpen"):
-            bounds = {"posterize": {"levels": 255}, "grade": {"saturation": 2},
-                      "vignette": {"radius": 1, "feather": 1}, "sharpen": {"amount": 4}}
+        if e.kind in ("posterize", "grade"):
+            bounds = {"posterize": {"levels": 255}, "grade": {"saturation": 2}}
             for name, limit in bounds[e.kind].items():
                 v = p[name]
                 if any(x > limit for x in ([k.value for k in v.keys] if isinstance(v, ScalarCurve) else [v])):
                     return f"{name} exceeds this native mapping's range of {limit}."
+        if e.mask:
+            curves.extend(v for v in vars(e.mask).values() if isinstance(v, ScalarCurve))
         if any(h and h.influence < .1 for c in curves for k in c.keys for h in (k.incoming, k.outgoing)):
             return "Temporal influence below the AE 0.1 percent minimum."
         if e.kind == "opacity" and e.mix != 1:
@@ -168,6 +171,8 @@ def preflight(plan: Animation, target: Target) -> dict:
             row.update(mode="approximate", reason="Native borders and resampling differ from reflected preview.")
         else:
             row.update(mode="editable")
+        if e.mask and not reason and target == "after_effects":
+            row.update(mode="approximate", reason=(row.get("reason", "") + " Native mask feather and edges.").strip())
     return {"target": target, "supported": not issues and all(r["mode"] != "unsupported" for r in rows),
             "base": "Rendered cut, source edits remain in the referenced EditPlan" if plan.cut else "Video trim",
             "effects": rows, "issues": issues, "notes": NOTES[target], "host_verified": False}

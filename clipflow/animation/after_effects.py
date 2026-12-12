@@ -44,8 +44,13 @@ def payload(plan: Animation, source: Path) -> dict:
         tracks = {k: _track(v, start, end - start) for k, v in values(e).items()}
         tint = [v / 255 for v in bytes.fromhex((e.tint or "#FFFFFF")[1:])]
         stops = [[v / 255 for v in bytes.fromhex(c[1:])] + [1] for c in (e.gradient or DEFAULT_GRADIENT)]
+        mask = None
+        if e.mask:
+            mask = {"shape": e.mask.shape, "invert": e.mask.invert}
+            for key in ("center_x", "center_y", "width", "height", "angle_deg", "feather"):
+                mask[key] = _track(getattr(e.mask, key), start, end - start)
         layers.append({"id": e.id, "kind": e.kind, "start": start, "end": end, "tracks": tracks,
-                       "mix": _track(e.mix, start, end - start), "color": tint, "stops": stops})
+                       "mix": _track(e.mix, start, end - start), "color": tint, "stops": stops, "mask": mask})
     return {"file": str(source), "fps": fps, "duration": plan.frames / fps,
             "trim": plan.source_start, "layers": layers}
 
@@ -92,6 +97,77 @@ _SCRIPT = r"""(function (p) {
     function makeComp(name) {
         return app.project.items.addComp(name, w, h, 1, p.duration, p.fps);
     }
+    function slider(layer, name, track, scale) {
+        var s = layer.property("ADBE Effect Parade").addProperty("ADBE Slider Control");
+        s.name = "CF " + name;
+        apply(s.property(1), track, scale, 0);
+    }
+    function link(property, formula) {
+        property.expression = formula;
+        if (property.expressionError) { throw Error(property.expressionError); }
+    }
+    function localMask(layer, m) {
+        slider(layer, "Mask X", m.center_x, w);
+        slider(layer, "Mask Y", m.center_y, h);
+        slider(layer, "Width", m.width, w);
+        slider(layer, "Height", m.height, h);
+        slider(layer, "Rotation", m.angle_deg, 1);
+        slider(layer, "Edge", m.feather, Math.min(w,h));
+        var mask = layer.property("ADBE Mask Parade").addProperty("ADBE Mask Atom");
+        mask.inverted = m.invert;
+        var formula =
+             'var a=effect("CF Width")(1)/2,b=effect("CF Height")(1)/2;'+
+             'var x=effect("CF Mask X")(1),y=effect("CF Mask Y")(1);'+
+             'var r=degreesToRadians(effect("CF Rotation")(1)),c=Math.cos(r),s=Math.sin(r);'+
+             'function v(i,j){return [c*i-s*j,s*i+c*j];}'+
+             'function pt(i,j){var q=v(i,j);return [x+q[0],y+q[1]];}';
+        if (m.shape === "ellipse") {
+            formula += 'var u=a*.55228475,z=b*.55228475;'+
+                'createPath([pt(a,0),pt(0,b),pt(-a,0),pt(0,-b)],'+
+                '[v(0,-z),v(u,0),v(0,z),v(-u,0)],[v(0,z),v(-u,0),v(0,-z),v(u,0)],true)';
+        } else {
+            formula += 'createPath([pt(-a,-b),pt(a,-b),pt(a,b),pt(-a,b)],[],[],true)';
+        }
+        link(mask.property("ADBE Mask Shape"), formula);
+        link(mask.property("ADBE Mask Feather"), 'var f=effect("CF Edge")(1);[f,f]');
+    }
+    function splitChannels(prev, a) {
+        var separated = makeComp("RGB " + a.id);
+        for (var n=0;n<3;n++) {
+            var part = separated.layers.add(prev);
+            if (part.hasAudio) { part.audioEnabled = false; }
+            part.name = ["Red","Green","Blue"][n];
+            var fx = part.property("ADBE Effect Parade").addProperty("ADBE CHANNEL MIXER");
+            for (var j=0;j<3;j++) { if (n!==j) fx.property(5*j+1).setValue(0); }
+            part.blendingMode = BlendingMode.ADD;
+            if (n!==1) {
+                var pos = part.property("ADBE Transform Group").property("ADBE Position");
+                pos.dimensionsSeparated = true;
+                apply(pos.getSeparationFollower(0), a.tracks.offset_x, (1-n)*w, w/2);
+                apply(pos.getSeparationFollower(1), a.tracks.offset_y, (1-n)*h, h/2);
+            }
+        }
+        return separated;
+    }
+    function vignette(layer, t) {
+        slider(layer, "Intensity", t.intensity, 100);
+        slider(layer, "Radius", t.radius, 100);
+        slider(layer, "Feather", t.feather, 100);
+        slider(layer, "Center X", t.center_x, w);
+        slider(layer, "Center Y", t.center_y, h);
+        link(layer.property("ADBE Transform Group").property("ADBE Opacity"),
+             'value*effect("CF Intensity")(1)/100');
+        var mask = layer.property("ADBE Mask Parade").addProperty("ADBE Mask Atom");
+        mask.inverted = true;
+        link(mask.property("ADBE Mask Shape"),
+             'var r=(effect("CF Radius")(1)+effect("CF Feather")(1)/2)/200;'+
+             'var a=width*r,b=height*r,x=effect("CF Center X")(1),y=effect("CF Center Y")(1);'+
+             'var u=a*.55228475,v=b*.55228475;'+
+             'createPath([[x+a,y],[x,y+b],[x-a,y],[x,y-b]],'+
+             '[[0,-v],[u,0],[0,v],[-u,0]],[[0,v],[-u,0],[0,-v],[u,0]],true)');
+        link(mask.property("ADBE Mask Feather"),
+             'var f=effect("CF Feather")(1)/200; [width*f,height*f]');
+    }
     function controls(top, a) {
         var t = a.tracks, side = Math.min(w, h), fx, palette = a.stops;
         function add(match) {
@@ -104,13 +180,28 @@ _SCRIPT = r"""(function (p) {
             return control;
         }
         switch (a.kind) {
-        case "opacity": case "flash": case "transform": return;
+        case "opacity": case "flash": case "transform": case "rgb_split": return;
         case "invert": add("ADBE Invert"); return;
         case "grade":
-            add("ADBE Lumetri");
-            apply(prop("0011"), t.exposure, 1, 0);
-            apply(prop("0012"), t.contrast, 100, -100);
-            apply(prop("0020"), t.saturation, 100, 0);
+            slider(top, "Contrast", t.contrast, 100);
+            slider(top, "Saturation", t.saturation, 100);
+            add("ADBE Exposure2");
+            apply(prop("0003"), t.exposure, 1, 0);
+            add("ADBE CHANNEL MIXER");
+            fx.name = "Contrast around mid-gray";
+            var row, col, weights = [0.2126, 0.7152, 0.0722];
+            for (row=0; row<3; row++) {
+                link(fx.property(5*row+1), 'effect("CF Contrast")(1)');
+                link(fx.property(4*row+4), '(100-effect("CF Contrast")(1))/2');
+            }
+            add("ADBE CHANNEL MIXER");
+            fx.name = "BT.709 Saturation";
+            for (row=0; row<3; row++) {
+                for (col=0; col<3; col++) {
+                    link(fx.property(4*row+col+1),
+                         'var s=effect("CF Saturation")(1);(100-s)*'+weights[col]+(row===col?'+s':''));
+                }
+            }
             return;
         case "hue":
             add("ADBE Color Balance (HLS)");
@@ -167,10 +258,7 @@ _SCRIPT = r"""(function (p) {
             }
             return;
         case "vignette":
-            add("ADBE Lumetri");
-            apply(prop("0051"), t.intensity, -3, 0);
-            apply(prop("0052"), t.radius, 100, 0);
-            apply(prop("0054"), t.feather, 100, 0);
+            vignette(top, t);
             return;
         default: throw Error("No control mapping " + a.kind);
         }
@@ -191,14 +279,14 @@ _SCRIPT = r"""(function (p) {
             var a = p.layers[i], prev = comp, t = a.tracks, top;
             comp = makeComp("ClipFlow " + a.id);
             comp.layers.add(prev);
-            if (a.kind === "flash") {
-                top = comp.layers.addSolid(a.color, a.id, w, h, 1, p.duration);
+            if (a.kind === "flash" || a.kind === "vignette") {
+                top = comp.layers.addSolid(a.kind === "flash" ? a.color : [0,0,0], a.id, w, h, 1, p.duration);
             } else {
                 if (a.kind === "opacity") {
                     var matte = comp.layers.addSolid([0,0,0], "Black", w, h, 1, p.duration);
                     matte.inPoint = a.start; matte.outPoint = a.end;
                 }
-                top = comp.layers.add(prev);
+                top = comp.layers.add(a.kind === "rgb_split" ? splitChannels(prev, a) : prev);
                 if (top.hasAudio) { top.audioEnabled = false; }
             }
             top.name = a.id;
@@ -210,6 +298,7 @@ _SCRIPT = r"""(function (p) {
                 apply(tr.property("ADBE Opacity"), a.mix, 100, 0);
             }
             controls(top, a);
+            if (a.mask) { localMask(top, a.mask); }
             if (a.kind === "transform") {
                 if (t.anchor_x.constant !== 0.5 || t.anchor_y.constant !== 0.5) {
                     throw Error("Only the center anchor is supported");

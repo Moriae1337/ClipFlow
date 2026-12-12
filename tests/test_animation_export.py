@@ -143,3 +143,16 @@ def test_host_block_and_success(tmp_path, monkeypatch):
 def test_approximation_report(kind, params):
     plan = make_plan({"id": "test", "kind": kind, "params": params})
     assert preflight(plan, "after_effects")["effects"][-1]["mode"] == "approximate"
+
+
+def test_native_mask_and_rgb_split_mapping():
+    plan = make_plan({"id": "mask", "kind": "invert", "mask": {"shape": "ellipse", "angle_deg": 45}},
+                     {"id": "rgb", "kind": "rgb_split"})
+    report = preflight(plan, "after_effects")
+    assert report["supported"]
+    assert [row["mode"] for row in report["effects"]] == ["editable", "approximate", "approximate"]
+    assert payload(plan, Path("clip.mp4"))["layers"][1]["mask"]["angle_deg"] == {"constant": 45}
+    linear = make_plan({"id": "mask", "kind": "invert", "mask": {"shape": "linear"}})
+    assert not preflight(linear, "after_effects")["supported"]
+    assert not preflight(make_plan({"id": "a", "kind": "look", "curves": {"red": [[0, 0], [1, 1]]}}),
+                         "after_effects")["supported"]
