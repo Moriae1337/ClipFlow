@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from clipflow.animation.edit import Change, revise, revision
+from clipflow.animation.interchange import TARGETS, Target, capcut_layout, check_samples, preflight
 from clipflow.animation.model import Animation
 from clipflow.application.mcp.workspace import Workspace
 
@@ -64,3 +65,48 @@ def preview_animation(workspace: Workspace, path: str) -> dict:
     run = workspace.create_run("animation_preview_" + uuid4().hex)
     result = render_video(source, run / "preview.mp4", plan)
     return {**result, **snapshot(run, plan)}
+
+
+def check_animation(workspace: Workspace, path: str) -> dict:
+    """Check frame samples and every registered export before saving anything."""
+    plan = load_animation(workspace, path)
+    check_samples(plan)
+    return {"revision": revision(plan), "targets": [preflight(plan, name) for name in TARGETS]}
+
+
+def export_animation(workspace: Workspace, path: str, target: Target, allow_approximation: bool) -> dict:
+    """Write a new editor artifact only after checking its complete operation stack."""
+    import json
+
+    from clipflow.animation.after_effects import jsx
+    from clipflow.animation.fusion import lua
+
+    plan = load_animation(workspace, path)
+    check_samples(plan)
+    report = preflight(plan, target)
+    result = {"report": report, "revision": revision(plan)}
+    if not report["supported"]:
+        return {**result, "status": "unsupported"}
+    if not allow_approximation and any(row["mode"] == "approximate" for row in report["effects"]):
+        return {**result, "status": "approximation_required"}
+    if target == "preview":
+        return {**result, "status": "use_preview_animation"}
+    if target == "after_effects":
+        filename = "import.jsx"
+        content = jsx(plan, workspace.video(plan.video, allow_generated=True))
+    elif target == "fusion":
+        filename = "animation.lua"
+        content = lua(plan)
+    else:
+        layout = {}
+        for effect in plan.effects:
+            if effect.enabled:
+                layout.update(capcut_layout(plan, effect)[0])
+        filename = "placement.json"
+        content = json.dumps({"layout": layout, "duration_ms": round(1000 * plan.frames / plan.rate.fps),
+                              "source_start_ms": round(1000 * plan.source_start)}, indent=2)
+    run = workspace.create_run("animation_export_" + uuid4().hex)
+    artifact = run / filename
+    artifact.write_text(content, encoding="utf-8")
+    (run / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    return {**result, **snapshot(run, plan), "status": "written", "artifact": str(artifact)}

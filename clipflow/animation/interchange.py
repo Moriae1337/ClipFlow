@@ -1,0 +1,134 @@
+"""Preflight portable animation against the actual writers available here."""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from clipflow.animation.curves import linearize
+from clipflow.animation.model import CONTROLS, Animation, Effect
+from clipflow.contracts.scalar_curve import ScalarCurve
+
+Target = Literal["preview", "after_effects", "fusion", "capcut"]
+TARGETS = ("preview", "after_effects", "fusion", "capcut")
+SUPPORT = {
+    "preview": set(CONTROLS),
+    "after_effects": {"opacity", "transform", "invert", "flash"},
+    "fusion": {"opacity", "transform"},
+    "capcut": {"opacity", "transform"},
+}
+NOTES = {
+    "preview": "SDR 8-bit MP4, CPU processing and FFmpeg. Editable JSON retained separately.",
+    "after_effects": "JSX creates a new composition. Source must be online. Transform edges use native transparency.",
+    "fusion": "Lua attaches new nodes to the selected input in a prepared composition. Match source trim and rate.",
+    "capcut": "Layout patch for one prepared segment. Match trim, duration and aspect. Linear decoding is assumed.",
+}
+
+
+def values(effect: Effect) -> dict:
+    return {k: effect.params.get(k, spec.default) for k, spec in CONTROLS[effect.kind].items()}
+
+
+def capcut_layout(plan: Animation, effect: Effect) -> tuple[dict, dict]:
+    """Map normalized canvas coordinates to centered CapCut layout coordinates."""
+    p = values(effect)
+    if effect.kind == "opacity":
+        mapping = {"alpha": (p["value"], 1)}
+    else:
+        mapping = {"scale_x": (p["scale"], 1), "scale_y": (p["scale"], 1),
+                   "rotation": (p["rotation_deg"], 1), "position_x": (p["offset_x"], 2),
+                   "position_y": (p["offset_y"], -2)}
+    layout = {}
+    metrics = {}
+    for field, (value, factor) in mapping.items():
+        if not isinstance(value, ScalarCurve):
+            layout[field] = value * factor
+            continue
+        track = linearize(value, plan.frames, plan.rate.fps, tolerance=.01 / abs(factor))
+        if track.issue:
+            raise ValueError(f"{field}: {track.issue} at frame {track.worst_frame}.")
+        layout[field + ".keyframes"] = [{"time.ms": t, "value": y * factor} for t, y in track.points]
+        metrics[field] = {"keys": len(track.points), "max_linear_error": abs(factor) * track.max_error,
+                          "worst_frame": track.worst_frame}
+    return layout, metrics
+
+
+def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
+    if e.kind not in SUPPORT[target]:
+        return "No editable mapping for this operation."
+    if target == "preview":
+        return ""
+    if e.mask:
+        return "Local mask cannot be transferred by this writer."
+    if e.kind == "transform":
+        p = values(e)
+        if p["anchor_x"] != .5 or p["anchor_y"] != .5:
+            return "Only a centered anchor is supported."
+    curves = [v for v in [e.mix, *e.params.values()] if isinstance(v, ScalarCurve)]
+    if target == "after_effects":
+        if any(h and h.influence < .1 for c in curves for k in c.keys for h in (k.incoming, k.outgoing)):
+            return "Temporal influence below the AE 0.1 percent minimum."
+        if e.kind == "opacity" and e.mix != 1:
+            return "Use opacity.value alone to avoid multiplying two curves."
+        return ""
+    if e.start or (e.end or plan.frames) != plan.frames:
+        return "This writer needs a full-segment interval."
+    if e.mix != 1:
+        return "Only full mix is supported on this host."
+    if any(k.hold for c in curves for k in c.keys):
+        return "No verified hold interpolation on this writer."
+    if target == "capcut" and e.kind in seen:
+        return "Stack would overwrite an existing layout property."
+    if target == "fusion" and e.kind == "transform":
+        if any(e.params.get(name, 0) != 0 for name in ("offset_x", "offset_y")):
+            return "Fusion point animation is not implemented."
+    return ""
+
+
+def check_samples(plan: Animation) -> None:
+    """Check all active output samples before publishing a portable artifact."""
+    for e in plan.effects:
+        if not e.enabled:
+            continue
+        end = e.end or plan.frames
+        for frame in range(e.start, end):
+            try:
+                row = e.sample(frame, plan.frames)
+                if e.mask:
+                    e.mask.sample(row["progress"], width=1, height=1)
+            except ValueError as exc:
+                raise ValueError(f"{e.id} at frame {frame}: {exc}") from exc
+
+
+def preflight(plan: Animation, target: Target) -> dict:
+    """Classify every enabled operation and refuse partially editable exports."""
+    if target not in SUPPORT:
+        raise ValueError("Unknown animation target.")
+    rows = []
+    seen = set()
+    issues = []
+    if target == "after_effects" and not 1 <= plan.rate.fps <= 99:
+        issues.append("AE composition rate must be within 1–99 fps.")
+    for e in plan.effects:
+        row = {"id": e.id, "kind": e.kind, "mode": "disabled"}
+        rows.append(row)
+        if not e.enabled:
+            continue
+        reason = _problem(plan, e, target, seen)
+        seen.add(e.kind)
+        if target == "capcut" and not reason:
+            try:
+                _, row["metrics"] = capcut_layout(plan, e)
+            except ValueError as exc:
+                reason = str(exc)
+        if reason:
+            row.update(mode="unsupported", reason=reason)
+        elif target == "preview":
+            row.update(mode="pixels")
+        elif target == "capcut" and row["metrics"]:
+            row.update(mode="approximate")
+        elif e.kind == "transform":
+            row.update(mode="approximate", reason="Native borders and resampling differ from reflected preview.")
+        else:
+            row.update(mode="editable")
+    return {"target": target, "supported": not issues and all(r["mode"] != "unsupported" for r in rows),
+            "effects": rows, "issues": issues, "notes": NOTES[target], "host_verified": False}

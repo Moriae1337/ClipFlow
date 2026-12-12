@@ -72,6 +72,8 @@ def test_mcp_sdk_contract_matches_original():
                 "render_time_map",
                 "preview_grade",
                 "animation_catalog",
+                "check_animation",
+                "export_animation",
                 "create_animation",
                 "inspect_animation",
                 "revise_animation",
