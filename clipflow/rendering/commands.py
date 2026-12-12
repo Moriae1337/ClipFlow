@@ -61,12 +61,21 @@ def _build_source_and_audio_inputs(
     return cmd, music_idx, dialogue_input_start
 
 
+def _playback_filter(speed: float) -> str:
+    """Build the timestamp filter for constant-speed playback."""
+    if speed == 1.0:
+        return "setpts=PTS-STARTPTS"
+
+    return f"settb=AVTB,setpts=(PTS-STARTPTS)/{speed}"
+
+
 def _build_video_filtergraph(
     video_parts: list[_VideoPart],
     scale_width: int,
     scale_height: int,
     fps: int,
     total_frames: int,
+    speeds: list[float],
 ) -> list[str]:
     """Construct video filters for black gaps, source transforms, and concatenation."""
     filter_parts: list[str] = []
@@ -85,8 +94,10 @@ def _build_video_filtergraph(
         # Pad short decodes with the last source frame, then use the exact
         # frame budget from the planned timeline rather than input PTS.
         pad_duration = (part.frame_count + 1) / fps
+        playback = _playback_filter(speeds[part.input_index])
+
         filter_parts.append(
-            f"[{part.input_index}:v]setpts=PTS-STARTPTS,"
+            f"[{part.input_index}:v]{playback},"
             f"scale={scale_width}:{scale_height}:force_original_aspect_ratio=decrease,"
             f"pad={scale_width}:{scale_height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
             f"fps={fps}:start_time=0,"
@@ -220,7 +231,14 @@ def _assemble_preview_command(
 ) -> list[str]:
     """Assemble inputs and filters from a validated timeline and source seeks."""
     cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, seek_timestamps)
-    video_filters = _build_video_filtergraph(video_parts, scale_width, scale_height, fps, total_frames)
+    video_filters = _build_video_filtergraph(
+        video_parts,
+        scale_width,
+        scale_height,
+        fps,
+        total_frames,
+        speeds=[clip.speed for clip in edit_plan.clips],
+    )
     audio_filters = _build_audio_filtergraph(edit_plan, music_idx, dialogue_start)
     filtergraph = "".join(video_filters + audio_filters)
 
