@@ -51,6 +51,7 @@ EXPECTED_TOOLS = {
     "inspect_edit",
     "inspect_frames",
     "render_time_map",
+    "align_dialogue",
     "list_batch_jobs",
     "list_fonts",
     "list_sfx_providers",

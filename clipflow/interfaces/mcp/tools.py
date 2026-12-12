@@ -28,6 +28,7 @@ def create_server(jobs):
     from pydantic import BaseModel
     from mcp.types import ImageContent, TextContent, ToolAnnotations
 
+    from clipflow.application.editing.dialogue_sync import DialogueBinding
     from clipflow.contracts.plan import EditPlan
     from clipflow.contracts.typography import TypographyPlan
     from clipflow.rendering.composition import CompositeLayer
@@ -482,6 +483,19 @@ def create_server(jobs):
         Endpoint counts alone cannot establish clipping. Use inspect_frames for visual review.
         """
         return await anyio.to_thread.run_sync(jobs.analyze_color, video, timestamps, colors)
+
+    @server.tool(annotations=read)
+    async def align_dialogue(plan: EditPlan, bindings: list[DialogueBinding], fps: int,
+                             apply: bool = False) -> dict:
+        """Check explicit sync anchors and optionally return a revised plan without writing files.
+
+        Each binding has zero-based clip and overlay, stem_origin (video seconds at stem zero),
+        optional earliest/latest permitted video seconds and words [[start,end],...] in stem seconds.
+        Use ordinary 1x clips only. Review changed shot handles. This cannot infer speaker or mouth motion.
+        """
+        from clipflow.application.editing.dialogue_sync import align_dialogue as align
+
+        return await anyio.to_thread.run_sync(align, jobs.workspace, plan, bindings, fps, apply)
 
     @server.tool(annotations=write)
     async def render_time_map(plan: EditPlan, width: int = 1280, height: int = 720, fps: int = 30) -> dict:

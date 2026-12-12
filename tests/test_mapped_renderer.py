@@ -120,6 +120,51 @@ def test_mapped_mp4(media, tmp_path, duration, mode):
     assert_video(output, expected_frames(shot))
 
 
+@pytest.mark.parametrize(
+    "source_start, expected_first",
+    [(1.0, 20), (1.002, 20), (1.048, 21)],
+)
+def test_fractional_trim(media, tmp_path, source_start, expected_first):
+    from pathlib import Path
+
+    from clipflow.application.editing.dialogue_sync import DialogueBinding, align_dialogue
+    from clipflow.application.mcp.workspace import Workspace
+
+    video, music, voice = media
+
+    ordinary = clip(video, 1, 0.5, "ordinary")
+    ordinary = ordinary.model_copy(
+        update={
+            "source_start": source_start,
+            "source_end": source_start + 0.5,
+        }
+    )
+
+    slow = clip(video, 1.5, 2, "slow")
+    plan = EditPlan(
+        music_path=music,
+        music_start=1,
+        music_end=3.5,
+        clips=[ordinary, slow],
+        dialogue_overlays=[line(voice, 1)],
+    )
+
+    output = tmp_path / "fractional.mp4"
+    render_preview(plan, str(output), 160, 90, 20)
+
+    legacy = 20 if source_start == 1 else 21
+    assert_video(output, list(range(legacy, legacy + 10)) + expected_frames(slow))
+    binding = DialogueBinding(clip=0, overlay=0, stem_origin=expected_first / 20)
+    result = align_dialogue(Workspace(Path(video).parent), plan, [binding], 20, apply=True)
+    assert result["applied"]
+    adjusted = EditPlan.model_validate(result["plan"])
+    assert plan.clips[0].source_start == source_start
+    assert adjusted.dialogue_overlays[0].timeline_start == pytest.approx(1)
+    render_preview(adjusted, str(output), 160, 90, 20)
+    expected = list(range(expected_first, expected_first + 10))
+    assert_video(output, expected + expected_frames(slow))
+
+
 def test_ordinary_lead_and_gap_do_not_consume_pipe_frames(media, tmp_path):
     video, music, _ = media
     slow = clip(video, 2, 2, "slow")
