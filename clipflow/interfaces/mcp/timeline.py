@@ -30,11 +30,17 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth)
 
     @server.tool(annotations=read)
-    async def rank_sfx(query: str, folders: Optional[list[str]] = None, limit: int = 5) -> dict:
-        """Rank local effects by small synonym groups and low/bright spectrum, e.g. deep hit."""
+    async def rank_sfx(
+        query: str, folders: Optional[list[str]] = None, limit: int = 5, method: str = "auto"
+    ) -> dict:
+        """Rank local sounds. Auto prioritizes full filename token matches before local CLAP.
+
+        Supply an English description of the sound, translating the user's intent if needed.
+        Use semantic for audio alone. Auto uses legacy filename search without a local model.
+        """
         from clipflow.application.editing.cues import rank_sfx as rank
 
-        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit)
+        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, True, method)
 
     @server.tool(annotations=write)
     async def render_project(
@@ -53,7 +59,9 @@ def register_timeline(server, jobs, read, write):
         """
         from clipflow.application.editing.project import render_project as make
 
-        return await anyio.to_thread.run_sync(make, jobs.workspace, plan, render, start, end, reuse, qa_policy)
+        return await anyio.to_thread.run_sync(
+            make, jobs.workspace, plan, render, start, end, reuse, qa_policy
+        )
 
     @server.tool(annotations=write)
     async def review_reel(

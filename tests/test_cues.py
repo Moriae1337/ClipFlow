@@ -51,6 +51,37 @@ def test_synonyms(tmp_path, monkeypatch):
     print(plain, ranked)
     assert plain["matched"] == 2 and plain["results"][0]["title"] == "a_hit"
     assert ranked["results"][0]["title"] == "b_impact"
+    (folder / "c_hit.wav").write_bytes(b"not audio")
+    assert rank_sfx(ws, q, ["sounds"], method="legacy")["skipped"][0]["path"] == "sounds/c_hit.wav"
+
+
+def test_sound_backend_and_cache(tmp_path, monkeypatch):
+    from clipflow.application.editing import sound_search
+
+    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
+    ws = Workspace(tmp_path)
+    source = tmp_path / "123.wav"
+    source.write_bytes(b"a")
+    with pytest.raises(ValueError, match="CLAP|clap"):
+        rank_sfx(ws, "wind", ["."], method="semantic")
+    with pytest.raises(ValueError, match="auto"):
+        rank_sfx(ws, "wind", ["."], method="bogus")
+    sound_search.model_directory(ws).mkdir(parents=True)
+    monkeypatch.setattr(sound_search, "semantic_search", lambda ws, q, rows, more, n: rows)
+    assert rank_sfx(ws, "wind", ["."])[0]["path"] == "123.wav"
+
+    def embed(revision="r1"):
+        return sound_search._embedding(ws, source, revision, 2, lambda _: [3, 4])
+
+    vector, hit = embed()
+    assert not hit
+    np.testing.assert_allclose(vector, [0.6, 0.8])
+    assert embed()[1]
+    next((tmp_path / ".clipflow-cache" / "clap").glob("*.json")).write_text("invalid")
+    assert not embed()[1]
+    source.write_bytes(b"b")
+    assert not embed()[1]
+    assert not embed("r2")[1]
 
 
 def test_motion():
