@@ -22,14 +22,33 @@ def _bands(x):
     return float(power[freq < 180].sum() / total), float(power[freq >= 3000].sum() / total)
 
 
-def _events(pcm, start, persistence=True):
+def _music_thresholds(energy, rises):
+    """Estimate the local noise floor and typical level on a two-second support."""
+    from scipy.ndimage import percentile_filter
+
+    typical = percentile_filter(energy, 80, size=101, mode="reflect")
+    variation = percentile_filter(abs(rises), 50, size=101, mode="reflect")
+    # Ignore fluctuations smaller than a signed 16-bit PCM step.
+    floor = 1 / 32768
+    gate = np.maximum.reduce([4 * variation, 0.04 * typical, np.full_like(typical, floor)])
+    quiet = max(floor, float(np.quantile(energy, 0.85)) * 0.04)
+    return gate, quiet, typical
+
+
+def _events(pcm, start, persistence=True, adaptive=False, *, gate_only=False):
     hop = RATE // 50
     frames = pcm[: len(pcm) // hop * hop].reshape(-1, hop, 2)
     if len(frames) < 45:
         raise ValueError("Use at least 0.9 s of decoded music.")
     energy = np.sqrt(np.mean(frames**2, axis=(1, 2)))
     rises = np.diff(energy, prepend=energy[0])
-    peaks, _ = find_peaks(rises, distance=5, prominence=max(0.0001, 0.04 * energy.max()))
+    gate = quiet_level = max(0.0001, 0.04 * energy.max())
+    typical = np.full_like(energy, energy.max())
+    if adaptive:
+        gate, quiet_local, levels = _music_thresholds(energy, rises)
+        if not gate_only:
+            quiet_level, typical = quiet_local, levels
+    peaks, _ = find_peaks(rises, distance=5, prominence=gate)
     drops, attacks, pauses = [], [], []
     for i in peaks:
         low, high = _bands(frames[i : i + 3].reshape(-1, 2))
@@ -54,10 +73,10 @@ def _events(pcm, start, persistence=True):
                         score=score,
                         sustained_change=after - before,
                         buildup_change=ramp,
-                        buildup=ramp > 0.05 * energy.max().item(),
+                        buildup=ramp > 0.05 * typical[i].item(),
                     )
                 )
-    quiet = energy <= max(0.0001, energy.max() * 0.04)
+    quiet = energy <= quiet_level
     for silent, indices in groupby(range(len(quiet)), key=quiet.__getitem__):
         ids = list(indices)
         if silent and len(ids) >= 10:
@@ -74,11 +93,11 @@ def _events(pcm, start, persistence=True):
     )
 
 
-def music_cues(ws, audio, start, end):
+def music_cues(ws, audio, start, end, adaptive=False):
     """Return candidate changes on the song clock."""
     if not 0 <= start < end or end - start > 120:
         raise ValueError("Use a range of at most 120 seconds.")
-    return _events(_decode(ws.audio(audio), start, end - start), start)
+    return _events(_decode(ws.audio(audio), start, end - start), start, adaptive=adaptive)
 
 
 _GROUPS = [

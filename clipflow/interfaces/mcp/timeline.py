@@ -13,11 +13,11 @@ def register_timeline(server, jobs, read, write):
     from clipflow.contracts.review_policy import ReviewPolicy
 
     @server.tool(annotations=read)
-    async def music_cues(audio: str, start: float, end: float) -> dict:
-        """Inspect up to 120 song seconds for possible drops, buildup, pauses and attacks."""
+    async def music_cues(audio: str, start: float, end: float, adaptive: bool = False) -> dict:
+        """Inspect up to 120 song seconds. Set adaptive for local attack and buildup thresholds."""
         from clipflow.application.editing.cues import music_cues as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end)
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive)
 
     @server.tool(annotations=read)
     async def shot_cues(video: str, start: float, end: float, mouth: Optional[list[float]] = None) -> dict:
