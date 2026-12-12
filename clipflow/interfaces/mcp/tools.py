@@ -255,6 +255,26 @@ def create_server(jobs):
         return with_sheets(result, "look")
 
     @server.tool(annotations=read)
+    async def search_sfx(
+        query: str = "", folders: Optional[list[str]] = None, page: int = 1, limit: int = 10,
+    ) -> dict:
+        """Search local sound paths by words in any order. Default folder is sfxs.
+
+        Choose workspace folders, leave query empty to browse, keep limit 1-10
+        across pages. Local ownership and licenses are unknown.
+        """
+        return await anyio.to_thread.run_sync(jobs.search_sfx, query, folders, page, limit)
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    async def search_openverse_sfx(query: str, page: int = 1, limit: int = 10) -> dict:
+        """Send a sound description to Openverse only when online search is requested.
+
+        Never include private paths or project details. Keep limit 1-10 across pages.
+        Verify reported CC0 rights at the source before use. No audio is downloaded.
+        """
+        return await anyio.to_thread.run_sync(jobs.search_openverse_sfx, query, page, limit)
+
+    @server.tool(annotations=read)
     async def list_fonts(query: str = "", offset: int = 0, limit: int = 40) -> dict:
         """Find candidate ASS names in standard font directories on the rendering host.
 

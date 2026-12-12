@@ -654,6 +654,21 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def search_sfx(self, query: str, folders: Optional[list[str]], page: int, limit: int) -> dict:
+        """Search local folders without contacting external providers."""
+        from clipflow.application.mcp.local_sfx import LocalSFX
+        from clipflow.effects.library import search_sfx
+
+        provider = LocalSFX(self.workspace, ["sfxs"] if folders is None else folders)
+        return search_sfx(provider, query, page, limit)
+
+    def search_openverse_sfx(self, query: str, page: int, limit: int) -> dict:
+        """Search public CC0 listings only on explicit online requests."""
+        from clipflow.effects.adapters.openverse import OpenverseSFX
+        from clipflow.effects.library import search_sfx
+
+        return search_sfx(OpenverseSFX(), query, page, limit)
+
     def list_fonts(self, query: str = "", offset: int = 0, limit: int = 40) -> dict:
         """Find candidate ASS font names on the rendering host."""
         from clipflow.rendering.fonts import list_fonts
