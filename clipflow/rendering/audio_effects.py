@@ -2,6 +2,7 @@
 
 import math
 import subprocess
+from fractions import Fraction
 from typing import Optional, Union
 
 import numpy as np
@@ -14,6 +15,7 @@ from clipflow.contracts.audio_effects import (
     Drive,
     ParametricEQ,
     Reverb,
+    Stutter,
     TapeStop,
 )
 from clipflow.contracts.scalar_curve import ScalarCurve
@@ -263,6 +265,42 @@ def tape_stop(audio: np.ndarray, effect: TapeStop) -> np.ndarray:
     return output
 
 
+def stutter(audio: np.ndarray, effect: Stutter) -> np.ndarray:
+    """Restart the same stereo source on each beat boundary and rejoin the original clock."""
+    beats = np.cumsum([0, *effect.pattern_beats])
+    edges = np.rint((effect.start_s + beats * 60 / effect.bpm) * RATE).astype(int)
+    start, end = edges[0], edges[-1]
+    if not 0 <= start < end <= len(audio):
+        raise ValueError("Stutter lies outside the track.")
+    output = audio.copy()
+    output[start:end] = 0
+    fade = round(.004 * RATE)
+    for i, (left, right) in enumerate(zip(edges, edges[1:])):
+        count = round((right - left) * effect.gate)
+        pitch = effect.semitones[i] if effect.semitones is not None else 0
+        if pitch:
+            rate = Fraction(2 ** (-pitch / 12)).limit_denominator(96)
+            # Read only the required prefix plus filter padding, never the next downbeat.
+            needed = math.ceil(count / rate) + 32
+            source = audio[start:min(start + needed, end)]
+            hit = signal.resample_poly(source, rate.numerator, rate.denominator, axis=0)[:count]
+        else:
+            hit = audio[start:start + count]
+        slot = output[left:left + len(hit)]
+        slot[:] = hit
+        ramp = np.linspace(0, 1, min(fade, len(hit) // 2))[:, None]
+        if i:
+            slot[:len(ramp)] *= ramp
+        elif pitch:
+            slot[:len(ramp)] = slot[:len(ramp)] * ramp + audio[start:start + len(ramp)] * (1 - ramp)
+        slot[-len(ramp):] *= 1 - ramp
+    if end < len(audio):
+        n = min(fade, (end - edges[-2]) // 2)
+        ramp = np.linspace(0, 1, n)[:, None]
+        output[end - n:end] = output[end - n:end] * (1 - ramp) + audio[end - n:end] * ramp
+    return output
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
                   sidechains: Optional[dict[str, Optional[np.ndarray]]] = None) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
@@ -272,7 +310,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
         if isinstance(effect, Drive):
             audio = drive(audio, effect)
             continue
-        if isinstance(effect, TapeStop):
+        if isinstance(effect, Stutter):
+            processed = stutter(audio, effect)
+        elif isinstance(effect, TapeStop):
             processed = tape_stop(audio, effect)
         elif isinstance(effect, Delay):
             processed = delay(audio, effect)

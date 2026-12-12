@@ -13,11 +13,23 @@ from clipflow.contracts.audio_effects import (
     LowPass,
     ParametricEQ,
     Reverb,
+    Stutter,
     TapeStop,
 )
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_stutter_restarts_source_at_each_pitch_and_keeps_the_next_beat():
+    audio = np.zeros((12200, 2), dtype=np.float32)
+    audio[960, 0] = 1
+    audio[12000] = .5
+    effect = Stutter(id="rush", kind="stutter", start_s=0, bpm=120,
+                     pattern_beats=[.25, .125, .125], semitones=[0, 0, 12])
+    wet = apply_effects(audio, [effect])
+    np.testing.assert_array_equal(np.flatnonzero(wet[:, 0] > .4), [960, 6960, 9480, 12000])
+    np.testing.assert_array_equal(wet[12000:], audio[12000:])
 
 
 def test_drive_shapes_peaks_only_during_the_wet_interval():
