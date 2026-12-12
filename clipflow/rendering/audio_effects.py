@@ -1,9 +1,12 @@
 """Process a stereo track in playback order before track gain."""
 
+import math
+
 import numpy as np
 from scipy import signal
 
 from clipflow.contracts.audio_effects import LowPass
+from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
 
@@ -13,12 +16,50 @@ def lowpass(audio: np.ndarray, cutoff_hz: float) -> np.ndarray:
     return signal.sosfilt(sections, audio, axis=0).astype(np.float32)
 
 
+def animated_lowpass(audio: np.ndarray, curve: ScalarCurve) -> np.ndarray:
+    """Update a stereo Butterworth cutoff every millisecond on the full track clock."""
+    first = curve.keys[0].value
+    if all(point.value == first for key in curve.keys for point in (key, key.incoming, key.outgoing)
+           if point is not None):
+        return lowpass(audio, first)
+
+    # Interpolate in octaves, including the Bézier handles. Keep the saved recipe in Hz.
+    keys = []
+    for key in curve.keys:
+        updates = {"value": math.log2(key.value)}
+        for name in ("incoming", "outgoing"):
+            handle = getattr(key, name)
+            if handle:
+                updates[name] = handle.model_copy(update={"value": math.log2(handle.value)})
+        keys.append(key.model_copy(update=updates))
+    octaves = curve.model_copy(update={"keys": tuple(keys)})
+
+    # One complex pole represents the conjugate Butterworth pair. Keep the trapezoidal
+    # integrator state across cutoff changes rather than reusing frequency-dependent zi.
+    pole = complex(-1, 1) / math.sqrt(2)
+    state = np.zeros((1, audio.shape[1]), dtype=np.complex128)
+    output = np.empty_like(audio)
+    step = RATE // 1000
+    for start in range(0, len(audio), step):
+        hz = 2 ** octaves.value_at(start / len(audio))
+        p = pole * math.tan(math.pi * hz / RATE)
+        b = -p / (1 - p)
+        block = audio[start:start + step]
+        y, final = signal.lfilter([b, b], [1, -(1 + p) / (1 - p)], block, axis=0, zi=state / (1 - p))
+        state = final * (1 - p)
+        output[start:start + step] = y.real + y.imag
+    return output
+
+
 def apply_effects(audio: np.ndarray, effects: list[LowPass]) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        processed = lowpass(audio, effect.cutoff_hz)
+        if isinstance(effect.cutoff_hz, ScalarCurve):
+            processed = animated_lowpass(audio, effect.cutoff_hz)
+        else:
+            processed = lowpass(audio, effect.cutoff_hz)
         if effect.mix < 1:
             processed -= audio
             processed *= effect.mix
