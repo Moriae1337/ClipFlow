@@ -654,6 +654,20 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def sfx_registry(self):
+        """Read sound providers for one request without affecting other editing tools."""
+        from clipflow.application.mcp.sfx_registry import SFXRegistry
+
+        return SFXRegistry(self.workspace)
+
+    def search_sfx(self, query: str, folders: Optional[list[str]], page: int, limit: int) -> dict:
+        """Search local folders without contacting external providers."""
+        return self.sfx_registry().search("local", query, page, limit, folders=folders)
+
+    def search_openverse_sfx(self, query: str, page: int, limit: int) -> dict:
+        """Search public CC0 listings only on explicit online requests."""
+        return self.sfx_registry().search("openverse", query, page, limit)
+
     def list_fonts(self, query: str = "", offset: int = 0, limit: int = 40) -> dict:
         """Find candidate ASS font names on the rendering host."""
         from clipflow.rendering.fonts import list_fonts
@@ -746,13 +760,13 @@ class EditJobs:
 
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
                   end: Optional[float] = None, frames: int = 8, size: str = "large", crop: Optional[list] = None,
-                  catalog_path: Optional[str] = None) -> dict:
+                  catalog_path: Optional[str] = None, inspect_repeats: bool = False) -> dict:
         """Show one workspace shot or short range up close; see ``agent_cut.look_shot``."""
         from clipflow.application.editing.agent_cut import look_shot
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
-                           frames=frames, size=size, crop=crop)
+                           frames=frames, size=size, crop=crop, **({"inspect_repeats": True} if inspect_repeats else {}))
         self._remember_looked(self.workspace.video(video), result["shot"], None if shot else result["range"])
         self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
                       crop=crop, cuts=result["cuts"], sheets=len(result["sheets"]))

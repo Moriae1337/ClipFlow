@@ -43,6 +43,62 @@ if discovery is ambiguous. The default `model_scope="images"` keeps editorial
 requests with the agent. Use `model_scope="all"` to run all song model requests
 on that server.
 
+### Sound libraries
+
+Use `list_sfx_providers()` to inspect enabled sources. By default `search_sfx("deep whoosh")`
+searches the workspace folder `sfxs`. Request online metadata explicitly with
+`search_openverse_sfx("whoosh")`. Verify rights at the original listing.
+
+For custom sources set the MCP server environment variable `CLIPFLOW_SFX_CONFIG`
+to the absolute path of a trusted TOML file. The server reads it on each sound request.
+Keep it outside shared projects. Omitted built-ins retain their defaults.
+
+```toml
+[sfx.local]
+folders = ["sfxs", "my-sounds"]
+
+[sfx.openverse]
+enabled = false
+
+[sfx.studio]
+enabled = true
+plugin = "studio_sounds"
+api_key_env = "STUDIO_SOUNDS_KEY"
+require_confirmation = true
+```
+
+Install only trusted packages in the MCP Python environment. Plugins run in the
+server process with its permissions. The example above requires a separate package
+with the following registration in its own `pyproject.toml`.
+
+```toml
+[project.entry-points."clipflow.sfx"]
+studio_sounds = "studio_sounds:Library"
+```
+
+```python
+# studio_sounds.py
+class Library:
+    def __init__(self, api_key):
+        self.api_key = api_key
+
+    def search(self, query, page, limit):
+        rows = [{"title": "Air whoosh", "duration_ms": 320}]
+        matches = [row for row in rows if query.casefold() in row["title"].casefold()]
+        start = (page - 1) * limit
+        return matches[start:start + limit], start + limit < len(matches)
+```
+
+Omit `api_key_env` for factories that take no arguments. Keep credentials in
+the server environment. Return a list of JSON objects with a string title and
+a boolean indicating more pages. Never return credentials. Use
+`search_provider_sfx(provider="studio", query="whoosh")` for one source.
+Plugins default to disabled. Enabled plugins request MCP client confirmation
+for each search by default. Unsupported clients cancel the request. Set
+`require_confirmation = false` only for trusted searches you allow unattended.
+Client approval may be automated. Use only search plugins that do not incur
+charges or acquire media. Billing and paid generation are outside this interface.
+
 ### Comparing title fonts
 
 Use `list_fonts(query="montserrat")` to find candidate names in the rendering

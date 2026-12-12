@@ -263,13 +263,14 @@ def shot_frame_times(start: float, end: float, frames: int, edge: float = 0.05) 
 
 def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None, start: Optional[float] = None,
               end: Optional[float] = None, frames: int = 8, size: str = "large",
-              crop: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+              crop: Optional[Sequence[float]] = None, inspect_repeats: bool = False) -> Dict[str, Any]:
     """Show frames of one shot or source range with their exact times, optionally larger or cropped.
 
     Live 2026-12-09: trims were guessed from START/MIDDLE/END frames without times, and a character
     flashing 0.3 s before a shot's end never showed.
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
+    :param inspect_repeats: Compare consecutive full frames over up to 30 source seconds.
     :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
         where the picture changes at once inside the range, a hint for trims), ``speech`` (share of the range
         where someone talks), ``lines`` spoken in it (find_lines indexes), ``ask`` and ``sheets``.
@@ -310,6 +311,11 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
         if not 0 <= start < end or end - start > LOOK_SHOT_SECONDS:
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SHOT_SECONDS:g} s")
     times = shot_frame_times(start, end, frames)
+    extra = {}
+    if inspect_repeats:
+        from clipflow.scenes import inspect_repeated_frames
+
+        extra["repeated_frames"] = inspect_repeated_frames(path, start, end)
     sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None, **LOOK_SHOT_SIZES[size])
     # Live 2026-12-09: on a fast AMV one detected shot held three pictures; the agent trimmed by guess.
     cuts = find_inner_cuts(path, start, end)
@@ -324,7 +330,7 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
                 speech=round(source_speech_fraction(start, end, speech), 2) if speech and silent < MUTED_SHARE
                 else None, lines=spoken,
                 ask=f"no sound here ({muted_text(start, end, muted)}): {MUTED_PICK}" if silent >= MUTED_SHARE
-                else LOOK_SHOT_ASK, sheets=sheets)
+                else LOOK_SHOT_ASK, sheets=sheets, **extra)
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
