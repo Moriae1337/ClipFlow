@@ -4,6 +4,8 @@ import base64
 import json
 from typing import List, Optional, Union
 
+from pydantic import StrictFloat
+
 from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
 from clipflow.planning.defaults import DEFAULT_TARGET_THEME
 
@@ -287,6 +289,17 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(jobs.measure_text, text, font, font_size, spacing, outline)
 
+    @server.tool(annotations=read)
+    async def measure_overlay(overlay: str, timestamps: list[float], width: int, height: int) -> dict:
+        """Measure all active layers of a workspace ASS at 1–16 script times in seconds.
+
+        Use the video dimensions before preview resizing. Times round to milliseconds.
+        visible_bounds covers nonzero alpha in frame, with exclusive right and bottom.
+        A second pass probes half a frame beyond each edge. Check status before using
+        bounds or overflow. Null means unknown. Samples do not verify motion between times.
+        """
+        return await anyio.to_thread.run_sync(jobs.measure_overlay, overlay, timestamps, width, height)
+
     @server.tool(annotations=write)
     async def preview_overlay(
         video: str,
@@ -418,6 +431,8 @@ def create_server(jobs):
         previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
         holds: Optional[list[Optional[float]]] = None,
         own_lines: bool = True,
+        events: Optional[list[dict]] = None,
+        speeds: Optional[list[Optional[StrictFloat]]] = None,
     ):
         """Lay a planned chapter's moments on the beats of its music, without a model.
 
@@ -427,7 +442,7 @@ def create_server(jobs):
         gets a note. needs gives, for each shot, the index of the chapter moment it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
         for six shots; every need gets at least one shot. trims keeps only part of a shot, one item per shot:
         null for the whole shot or [in, out] in source seconds, e.g. trims=[null, [410.9, 415.1]] to leave out
-        a caption at the start and another character at the end; a kept part needs at least 0.5 s. A shot may
+        a caption at the start and another character at the end; allow at least 0.5 s of playback. A shot may
         appear twice when each use has its own trim and the trims do not overlap, e.g. a long shot's look and
         its strike. lines are
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
@@ -443,13 +458,21 @@ def create_server(jobs):
         problem (a note says so), otherwise it is a problem to fix.
         own_lines: set to false to skip automatic line additions. Explicit lines,
         lines inherited from planned moments and silent speech checks still apply.
+        events: slide source trims without moving cuts, at most one per zero-based clip, e.g.
+        [{"clip": 0, "source_event": 12.5, "target_beat": 5.25}]. Use original video and song seconds.
+        Choose a time inside the clip. Each clip's event reports the predicted chapter preview frame
+        and offset_ms (positive is late). Check the rendered video to confirm the visible action.
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
         to let a face linger; cuts still land on beats, so a hold moves to the nearest fitting beat; at least
         0.5 s. Each clip shows its wanted hold next to its real one in at.
+        speeds: optional positive playback multipliers in shot or planned moment order, e.g. [null, 0.5, 1.5].
+        Null keeps 1x. Trims use source seconds and holds use playback seconds. A shot containing its assigned
+        dialogue returns to 1x before timing. Check requested_speed, speed and notes when speeds are supplied.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
-                                 trims, holds, own_lines=own_lines))
+                                 trims, holds, own_lines=own_lines, events=events,
+                                 **({"speeds": speeds} if speeds is not None else {})))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)

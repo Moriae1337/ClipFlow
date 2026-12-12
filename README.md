@@ -66,6 +66,25 @@ to y. Right and bottom are exclusive. To place the first visible pixel column
 at 84 and the first visible row at 608, use `x = 84 - bounds.left` and
 `y = 608 - bounds.top`. Measure before scaling, animation, shadow or blur.
 
+For an animated composition, use `measure_overlay(overlay="titles.ass",
+timestamps=[0.05, 0.1, 0.5], width=1920, height=1080)`. Supply the video
+size before preview scaling. The tool samples 1–16 ASS times in seconds,
+rounded to milliseconds, without a video input. Each `visible_bounds`
+encloses all nonzero alpha pixels across layers, including faint shadows.
+Right and bottom are exclusive. Review `font_diagnostics` for substitutions.
+
+The second pass adds half a frame on each side. It checks that the alpha
+mask inside the frame matches the original before reporting overflow.
+
+| Sample status | Interpretation |
+| --- | --- |
+| `measured` | `bounds` and pixel overflows describe the content detected within the expanded canvas. |
+| `empty` | Neither pass found any pixels. Content entirely beyond the probe can go undetected. |
+| `padding_limit` | The drawing reaches the outer probe edge. Clipping is confirmed, but its extent is unknown. |
+| `visible_only` | Only the native pass is available, e.g. for vector clips, odd dimensions or missing PlayRes. |
+| `layout_mismatch` | Expanding the script changed the in-frame mask. Use only `visible_bounds`. |
+
+Unknown values are null. Sampling cannot rule out clipping between times.
 Use `preview_overlay` to check the actual ASS styling over the footage, then
 call `render_overlay` with the original video and ASS paths for a fresh MP4.
 

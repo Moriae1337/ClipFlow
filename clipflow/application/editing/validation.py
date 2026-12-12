@@ -173,7 +173,14 @@ def timed_assembly_options(report: dict[str, Any], known_ids: set[str], duration
         or abs(math.fsum(budgets) - duration) > 1e-6
     ):
         raise ValueError("Selected chapter budgets must be positive and cover the target duration")
+    speeds = report.get("speeds")
+    if speeds is not None and (
+        not isinstance(speeds, list) or len(speeds) != len(canonical_parts)
+        or any(type(s) not in (int, float) or not math.isfinite(s) or s <= 0 for s in speeds)
+    ):
+        raise ValueError("Playback speeds must give one finite positive multiplier per shot")
     return dict(
+        **({"speeds": speeds} if speeds is not None else {}),
         chapter_indices=[p["chapter_index"] for p in canonical_parts],
         chapter_durations=budgets,
         min_hold=report["min_hold"],

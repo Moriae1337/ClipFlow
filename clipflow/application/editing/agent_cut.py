@@ -469,8 +469,10 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
                             f"{under[0]['line']}; pick a quiet shot")
             continue
         # Talk the edit plays no voice over: a line heard over part of the clip covers only that part.
-        heard = [(max(v["at"], clip["timeline_start"]) - clip["timeline_start"] + clip["source_start"],
-                  min(v["at"] + v["duration"], clip["timeline_end"]) - clip["timeline_start"] + clip["source_start"])
+        rate = clip.get("speed", 1.0)
+        heard = [((max(v["at"], clip["timeline_start"]) - clip["timeline_start"]) * rate + clip["source_start"],
+                  (min(v["at"] + v["duration"], clip["timeline_end"]) - clip["timeline_start"]) * rate
+                  + clip["source_start"])
                  for v in under]
         silent = source_speech_fraction(clip["source_start"], clip["source_end"], speech or [], exempt=exempt + heard)
         if silent >= SILENT_MOUTH_SHARE and silent * length >= SILENT_MOUTH_SECONDS:
@@ -1214,6 +1216,8 @@ def try_cut(
     holds: Optional[List[Optional[float]]] = None,
     looked: Optional[dict] = None,
     own_lines: bool = True,
+    events: Optional[List[dict]] = None,
+    speeds: Optional[List[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -1233,6 +1237,9 @@ def try_cut(
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
         not add up, and each clip shows the ``wanted`` hold next to its real one.
+    :param speeds: Per-shot playback multipliers. Assigned source dialogue restores normal speed.
+    :param events: One optional source event per clip, targeted in original song seconds.
+        Each aligned clip reports its predicted chapter preview frame and signed offset in milliseconds.
     :param own_lines: Give a clip that talks with no voice its own whole line when that adds no problem; the
         cut is then written as a ``-voiced`` sibling of ``output``.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
@@ -1240,7 +1247,8 @@ def try_cut(
         ``source_used`` and ``sheets``.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
-    from clipflow.application.steps import free_edit
+    from clipflow.application.editing.retiming import protect_dialogue_speeds, resolve_speeds
+    from clipflow.application.steps import free_edit, resolve_shot_ids, trim_range
     from clipflow.catalog import SourceCatalog, fingerprint_source
 
     brief, story = (chapter or {}).get("brief"), (chapter or {}).get("story")
@@ -1273,32 +1281,55 @@ def try_cut(
     problem = holds_problem(holds, duration)
     if problem:
         return failed(problem)
+
+    def cut_evidence():
+        """Resolve dialogue and kept source ranges together for timing and review."""
+        source_id = fingerprint_source(video)
+        with SourceCatalog(Path(catalog)) as database:
+            speech = source_speech(database, source_id)
+            analysis = load_transcript(database, source_id)
+            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        if lines and analysis is None:
+            raise ValueError(f"{Path(video).name} has no transcript, so it has no lines; call prepare_source first")
+        spans = line_spans(analysis, lines) if lines else []
+        picked = resolve_shot_ids(snapshot, shots, allow_repeats=True) if snapshot else []
+        if trims is not None and len(trims) != len(shots):
+            raise ValueError(f"give trims: one [in, out] or null per shot; got {len(trims)} for {len(shots)} shots")
+        kept = [trim_range(s, trims[i] if trims else None) for i, s in enumerate(picked)]
+        return speech, analysis, snapshot, spans, picked, kept
+
+    # Only a retimed line needs source evidence before the original timing checks.
+    evidence = None
+    locks = []
+    try:
+        requested = resolve_speeds(speeds, len(shots))
+        rates = requested
+        if lines and any(rate != 1.0 for rate in requested):
+            evidence = cut_evidence()
+            _, _, snapshot, spans, _, kept = evidence
+            if snapshot is None:
+                return failed(f"Index {Path(video).name} first")
+            rates, locks = protect_dialogue_speeds(requested, kept, spans)
+    except ValueError as error:
+        return failed(str(error))
+    corrections = [f"clip {i} restored from {requested[i]:g}x to 1.0x to preserve dialogue lip sync" for i in locks]
     try:
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
                            purposes=[planned_needs[n] for n in needs],
-                           final_hold=FINAL_HOLD_SECONDS if final else None, trims=trims, holds=holds)
+                           final_hold=FINAL_HOLD_SECONDS if final else None, trims=trims, holds=holds,
+                           **({"speeds": rates} if speeds is not None else {}))
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
-        return failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
-    source_id = fingerprint_source(video)
-    with SourceCatalog(Path(catalog)) as database:
-        speech = source_speech(database, source_id)
-        analysis = load_transcript(database, source_id)
-        snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
-    if lines and analysis is None:
-        return failed(f"{Path(video).name} has no transcript, so it has no lines; call prepare_source first")
+        failure = failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
+        failure["notes"] = corrections
+        return failure
     try:
-        spans = line_spans(analysis, lines) if lines else []
+        speech, analysis, snapshot, spans, picked, kept = evidence or cut_evidence()
     except ValueError as error:
         return failed(str(error))
     plan_path = Path(result["plan"])
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
-    from clipflow.application.steps import resolve_shot_ids, trim_range
-
-    picked = resolve_shot_ids(snapshot, shots, allow_repeats=True) if snapshot else []
-    # A trimmed shot's dirty edges stay out: syncing and quiet moves work inside the part the agent kept.
-    kept = [trim_range(s, trims[i] if trims else None) for i, s in enumerate(picked)]
     shots_by_range = [(s["candidate"]["source_start"], s["candidate"]["source_end"], s["shot_id"])
                       for s in (snapshot or {}).get("shots", [])]
 
@@ -1313,13 +1344,25 @@ def try_cut(
         return None
 
     owners = [owner(c) for c in plan["clips"]]
-    clips, voices, problems = place_lines(plan["clips"], spans, [o[:2] if o else None for o in owners])
+    timed, aligned = plan["clips"], {}
+    if events:
+        from clipflow.application.editing.event_alignment import align_events
+
+        timing = json.loads(Path(result["timing"]).read_text(encoding="utf-8"))
+        try:
+            timed, aligned = align_events(timed, events, timing, plan["music_start"])
+        except ValueError as error:
+            return failed(str(error))
+    clips, voices, problems = place_lines(timed, spans, [o[:2] if o else None for o in owners])
+    for i in aligned:
+        if abs(clips[i]["source_start"] - timed[i]["source_start"]) > 1e-9:
+            return failed(f"clip {i}: dialogue sync conflicts with the event, change its target or line")
     # Live f565: "pick a quieter shot" made the agent swap action for still scenery; a quiet part of
     # the same shot keeps the action.
     fixed = []
     for i, (clip, found) in enumerate(zip(clips, owners)):
         exempt = [(v["source_start"], v["source_end"]) for v in voices if in_sync(clip, v)]
-        if (speech and found and not exempt and source_speech_fraction(
+        if (i not in aligned and speech and found and not exempt and source_speech_fraction(
                 clip["source_start"], clip["source_end"], speech) >= MOSTLY_SPEECH):
             moved = quiet_shift(clip, found[:2], speech)
             if moved is not None:
@@ -1327,7 +1370,8 @@ def try_cut(
                 fixed.append(f"clip {i} moved to a quiet part of its shot")
     edge_notes = []
     for i, (clip, found) in enumerate(zip(clips, owners)):
-        slid, note = clear_edges(clip, found[:2] if found else None, i, [v for v in voices if in_sync(clip, v)])
+        room = found[:2] if found and i not in aligned else None
+        slid, note = clear_edges(clip, room, i, [v for v in voices if in_sync(clip, v)])
         if slid is not clip:
             clips[i] = slid
             fixed.append(note)
@@ -1351,7 +1395,7 @@ def try_cut(
         mouth_notes += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy,
                                         voices)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
-    notes = (mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners])
+    notes = (corrections + mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners])
              + scene_notes(voices, [o[:2] if o else None for o in owners]) + order_notes(clips))
     if looked is not None:
         by_id = {s["shot_id"]: s for s in (snapshot or {}).get("shots", [])}
@@ -1375,8 +1419,8 @@ def try_cut(
     clip_needs = [needs[o[3]] if o and o[3] is not None else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
-    if voices or fixed:
-        # Synced and quieted clips moved inside their shots; the plan keeps their new source ranges.
+    if voices or fixed or aligned:
+        # Keep the final source ranges after event placement and dialogue checks.
         write_json_atomic(plan_path, dict(plan, clips=clips), ensure_ascii=False)
     if voices:
         write_json_atomic(Path(output).with_suffix(".voices.json"), dict(voices=voices), ensure_ascii=False,
@@ -1389,12 +1433,14 @@ def try_cut(
                       ensure_ascii=False, overwrite=False)
     starts = {v["at_clip"]: v["line"] for v in voices}
     listed = [dict(scene=i, shot=o[2][:SHOT_ID_CHARS] if o else None,
+                   **({"requested_speed": requested[i], "speed": c.get("speed", 1.0)} if speeds is not None else {}),
                    at=[round(c["timeline_start"], 2), round(c["timeline_end"], 2)],
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
                    need=planned_needs[n] if n is not None else None,
                    **({"saw": moments[n]["saw"]} if n is not None and n < len(moments) else {}),
                    **({"wanted": ideals[o[3]]} if ideals and o and o[3] is not None else {}),
+                   **({"event": aligned[i]} if i in aligned else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     talking = silent_lines(problems)
@@ -1405,7 +1451,7 @@ def try_cut(
             return try_cut(video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
                            music_start=music_start, duration=duration, catalog=catalog, music=music,
                            lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
-                           trims=trims, holds=holds, looked=looked, own_lines=False)
+                           trims=trims, holds=holds, looked=looked, own_lines=False, speeds=speeds, events=events)
 
         tries = [list(talking.values())] + ([[line] for line in talking.values()] if len(talking) > 1 else [])
         chosen = []

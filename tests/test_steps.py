@@ -304,6 +304,29 @@ def test_free_assembly_keeps_order_and_passes_the_timing_check():
     assert options["chapter_durations"] == [4.0, 4.0]
 
 
+def test_free_assembly_passes_playback_capacity_to_music_timing():
+    from clipflow.application.editing.validation import timed_assembly_options
+
+    snapshot = free_snapshot([0.4, 1.2, 2.2])
+    shots = snapshot["shots"]
+    ids = {s["shot_id"] for s in shots}
+    assembly = steps.free_assembly(snapshot, shots, ["x"] * 3, 3, 0.5,
+                                   holds=[1, 1, 1], speeds=[0.25, None, 2])
+    assert timed_assembly_options(assembly, ids, 3)["speeds"] == [0.25, 1.0, 2.0]
+    assert assembly["shots"][0]["source_end"] == 0.4
+    for invalid in ([1], [1, None, 2], [1, False, 1], [1, 0, 1]):
+        with pytest.raises(ValueError, match="Playback speeds"):
+            timed_assembly_options(dict(assembly, speeds=invalid), ids, 3)
+
+
+def test_free_assembly_normal_speeds_preserve_output_and_fast_shots_reduce_capacity():
+    snapshot = free_snapshot([1.2] * 3)
+    args = (snapshot, snapshot["shots"], ["x"] * 3, 3, 0.5)
+    assert steps.free_assembly(*args, speeds=[1, None, 1]) == steps.free_assembly(*args)
+    with pytest.raises(ValueError, match="Shots cover"):
+        steps.free_assembly(*args, speeds=[2, 2, 2])
+
+
 def test_free_assembly_keeps_the_brief_as_its_theme():
     snapshot = free_snapshot([1.5] * 4)
     briefed = steps.free_assembly(snapshot, snapshot["shots"], ["x"] * 4, 4.0, 0.5, brief=" Hero, dark ")

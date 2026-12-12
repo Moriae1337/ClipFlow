@@ -674,6 +674,12 @@ class EditJobs:
 
         return measure_text(text, font, font_size, spacing, outline)
 
+    def measure_overlay(self, overlay: str, timestamps: list[float], width: int, height: int) -> dict:
+        """Measure sampled ASS layers in output pixels without rendering a video."""
+        from clipflow.rendering.measure_overlay import measure_overlay
+
+        return measure_overlay(self.workspace.overlay(overlay), timestamps, width, height)
+
     def preview_overlay(
         self,
         video: str,
@@ -882,6 +888,8 @@ class EditJobs:
         self, video: str, shots: Optional[list], needs: Optional[list], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
         trims: Optional[list] = None, holds: Optional[list] = None, own_lines: bool = True,
+        events: Optional[list[dict]] = None,
+        speeds: Optional[list] = None,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
@@ -898,10 +906,12 @@ class EditJobs:
                          previous=earlier or None, needs=list(needs) if needs is not None else None,
                          trims=list(trims) if trims else None, holds=list(holds) if holds else None,
                          chapter=self._planned_chapter(song, source, float(music_start), float(duration)),
-                         looked=self._looked(source), own_lines=own_lines)
+                         looked=self._looked(source), own_lines=own_lines, events=events,
+                         **({"speeds": list(speeds)} if speeds is not None else {}))
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
                       trims=list(trims or []),
+                      **({"speeds": list(speeds)} if speeds is not None else {}),
                       holds=list(holds or []), lines=len(lines or []), status=result["status"], problems=result["problems"],
                       notes=result.get("notes", []),
                       fixed=result.get("fixed", []))
