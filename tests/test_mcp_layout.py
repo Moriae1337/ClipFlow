@@ -71,6 +71,7 @@ def test_mcp_sdk_contract_matches_original():
                 "inspect_frames",
                 "list_fonts",
                 "preview_fonts",
+                "measure_text",
                 "preview_overlay",
                 "render_overlay",
                 "look_song",

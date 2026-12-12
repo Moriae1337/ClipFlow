@@ -666,6 +666,14 @@ class EditJobs:
 
         return preview_fonts(text, fonts)
 
+    def measure_text(
+        self, text: str, font: str, font_size: float, spacing: float = 0, outline: float = 0,
+    ) -> dict:
+        """Measure a static title using the host's ASS renderer."""
+        from clipflow.rendering.fonts import measure_text
+
+        return measure_text(text, font, font_size, spacing, outline)
+
     def preview_overlay(
         self,
         video: str,

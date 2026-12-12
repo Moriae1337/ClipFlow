@@ -55,6 +55,17 @@ Check `selected_faces` against each requested name. FFmpeg can substitute a
 whole font even when `glyph_fallback_reported` is false. An empty face list
 means the renderer supplied no usable names.
 
+Use `measure_text(text="HOLLOW PURPLE", font="Anton", font_size=160, spacing=4, outline=3)`
+to measure one plain line (1–64 characters) before placing it. The renderer
+measures visible pixels including the outline at 1:1 ASS script resolution.
+Use an inline `\fsp` tag for negative spacing. Check `font_diagnostics` for
+fallbacks. Large temporary masks may exceed the measurement budget.
+
+For `\an5\pos(x,y)`, add the horizontal bounds to x and the vertical bounds
+to y. Right and bottom are exclusive. To place the first visible pixel column
+at 84 and the first visible row at 608, use `x = 84 - bounds.left` and
+`y = 608 - bounds.top`. Measure before scaling, animation, shadow or blur.
+
 Use `preview_overlay` to check the actual ASS styling over the footage, then
 call `render_overlay` with the original video and ASS paths for a fresh MP4.
 

@@ -273,6 +273,20 @@ def create_server(jobs):
         result = await anyio.to_thread.run_sync(jobs.preview_fonts, text, fonts)
         return with_sheets(result, "fonts", "rows follow the requested font order")
 
+    @server.tool(annotations=read)
+    async def measure_text(
+        text: str, font: str, font_size: float, spacing: float = 0, outline: float = 0,
+    ) -> dict:
+        """Measure one static ASS title, including outline, at 1:1 script resolution.
+
+        Use 1–64 printable characters without braces or backslashes and a name
+        from list_fonts. Font size 1–512, inline ASS spacing (fsp) -128–128,
+        outline 0–64. Use an inline fsp tag for negative spacing in the overlay.
+        Add bounds to the alignment 5 position (x right, y down). Right and
+        bottom are exclusive. Check font_diagnostics for substitutions.
+        """
+        return await anyio.to_thread.run_sync(jobs.measure_text, text, font, font_size, spacing, outline)
+
     @server.tool(annotations=write)
     async def preview_overlay(
         video: str,
