@@ -2,10 +2,21 @@
 
 import numpy as np
 
-from clipflow.contracts.audio_effects import HighPass, LowPass
+from clipflow.contracts.audio_effects import HighPass, LowPass, ParametricEQ
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_parametric_eq_center_gain_and_width():
+    t = np.arange(4800)[:, None] / 48000
+    audio = np.sin(2 * np.pi * t * [1000, 2000]).astype(np.float32)
+    for gain in (6, -6):
+        band = ParametricEQ(id="mid", kind="parametric_eq", frequency_hz=1000, gain_db=gain, q=4)
+        wet = apply_effects(audio, [band])
+        db = 20 * np.log10(np.linalg.norm(wet[2400:], axis=0) / np.linalg.norm(audio[2400:], axis=0))
+        assert abs(db[0] - gain) < .1
+        assert abs(db[1]) < .3
 
 
 def test_track_lowpass_blend_and_bypass():

@@ -42,4 +42,18 @@ class HighPass(PassFilter):
     kind: Literal["highpass"] = "highpass"
 
 
-AudioEffect = Union[LowPass, HighPass]
+class ParametricEQ(BaseModel):
+    """Boost or cut one band around a center frequency in Hz. Higher Q narrows the band."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["parametric_eq"]
+    enabled: bool = True
+    frequency_hz: Frequency
+    gain_db: float = Field(ge=-24, le=24)
+    q: float = Field(default=1, ge=0.1, le=30)
+    mix: float = Field(default=1, ge=0, le=1)
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ]
