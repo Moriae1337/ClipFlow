@@ -68,11 +68,15 @@ class InterpolationSession:
         self.counts = _report.get()
         self.review = _review.get()
         self.clip = None
+        self.pair = None
+        self.midpoints = {}
         self.rife_available = _weights("rife").is_file()
         self.unavailable = None if self.rife_available or _weights("film").is_file() else "missing_weights"
 
     def begin_clip(self, index: int, first: int) -> None:
         """Reset local diagnostics on the exact output frame grid."""
+        self.pair = None
+        self.midpoints.clear()
         if self.review is not None:
             self.clip = self.review.setdefault(index, {})
             self.clip.update(first=first, frames=0, duplicates=0, decisions=Counter(), issues=Counter(), samples=[])
@@ -152,15 +156,23 @@ class InterpolationSession:
                 self.unavailable = "missing_dependency"
                 self.record(self.unavailable)
                 return left
-        image = self.models[backend].interpolate(a, b, alpha)
+        model = self.models[backend]
+        calls = 1
+        if backend == "film" and hasattr(model, "interpolate_pair"):
+            if self.pair is None or self.pair[0] is not left or self.pair[1] is not right:
+                self.pair = left, right
+                self.midpoints.clear()
+            before = len(self.midpoints)
+            image = model.interpolate_pair(a, b, alpha, self.midpoints)
+            # Odd eighths are leaves and are never cached.
+            calls = len(self.midpoints) - before + round(alpha * 8) % 2
+        else:
+            image = model.interpolate(a, b, alpha)
         if image.shape != a.shape or image.dtype != a.dtype:
             raise ValueError("Invalid interpolated image layout.")
         import av
 
-        self.record(
-            "inference_calls",
-            1 if backend == "rife" else (round(alpha * 8) / 8).as_integer_ratio()[1].bit_length() - 1,
-        )
+        self.record("inference_calls", calls)
         issue = candidate_issue(x, y, cv2.resize(image, SIZE, interpolation=cv2.INTER_AREA), alpha)
         if issue:
             replace = mode == "auto" and issue == "warp"

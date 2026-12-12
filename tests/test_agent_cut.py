@@ -77,6 +77,7 @@ def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
     ({}, False), ({"own_lines": False}, False), ({"own_lines": True}, True),
     ({"auto_shift": True}, False),
     ({"speeds": [0.5]}, False),
+    ({"retiming": [{"clip": 0, "speed": 0.75}]}, False),
     ({"ramps": [{"clip": 0, "entry": 1.5, "exit": 0.5}]}, False),
     ({"events": [{"clip": 0, "source_event": 12, "target_beat": 6.5}]}, False),
 ])
@@ -96,7 +97,8 @@ def test_mcp_tools_return_json_and_sheets(options, expected):
             calls.append(("look_source", args))
             return dict(shots=[dict(scene=0)], sheets=[b"\xff\xd8look"])
 
-        def try_cut(self, *args, own_lines, auto_shift, events, speeds=None, ramps=None):
+        def try_cut(self, *args, own_lines, auto_shift, events, speeds=None, ramps=None, retiming=None):
+            assert retiming == options.get("retiming")
             assert ramps == options.get("ramps")
             assert auto_shift is options.get("auto_shift", False)
             assert speeds == options.get("speeds")
@@ -1002,7 +1004,11 @@ def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tm
 
 
 @pytest.mark.parametrize("muted", [[], [(10, 14)], [(1, 2)]])
-def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path, muted):
+@pytest.mark.parametrize("timing", [
+    dict(speeds=[0.25, 0.5], ramps=[dict(clip=0, entry=1.5, exit=0.5)]),
+    dict(retiming=[dict(clip=0, speed=0.25, entry=1.5, exit=0.5), dict(clip=1, speed=0.5)]),
+])
+def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path, muted, timing):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -1035,8 +1041,7 @@ def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path
     ])
     result = agent_cut.try_cut("v.mp4", None, "m.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter,
-                               speeds=[0.25, 0.5], own_lines=False,
-                               ramps=[dict(clip=0, entry=1.5, exit=0.5)])
+                               own_lines=False, **timing)
     if muted == [(1, 2)]:
         assert result["plan"] is None and "line 0 has no source audio" in result["problems"][0]
         return
@@ -1690,9 +1695,14 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
     assert [c["saw"] for c in result["clips"]] == ["close: Gin smiles", "wide: a roof"]
     assert "clip 1: you did not look_shot this shot; look at it before you keep it" in result["notes"]
     moments[1]["speed"] = 0.5
-    for tag, rates, expected in [("inherit", None, [1.0, 0.5]), ("override", [None, 1.0], [1.0, 1.0])]:
+    for tag, options, expected in [
+        ("inherit", {}, [1.0, 0.5]),
+        ("override", dict(speeds=[None, 1.0]), [1.0, 1.0]),
+        ("clear", dict(retiming=[]), [1.0, 1.0]),
+        ("replace", dict(retiming=[dict(clip=0, speed=0.8)]), [0.8, 1.0]),
+    ]:
         agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / f"{tag}.mp4", music_start=0, duration=5,
-                          catalog=tmp_path / "c.sqlite3", chapter=chapter, speeds=rates)
+                          catalog=tmp_path / "c.sqlite3", chapter=chapter, **options)
         assert made["speeds"] == expected
     draft = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "d.mp4", music_start=0, duration=5,
                               catalog=tmp_path / "c.sqlite3", chapter=dict(chapter, plan_status="draft"))
@@ -2062,3 +2072,12 @@ def test_plan_song_notes_moments_from_a_part_with_no_sound(monkeypatch):
     silent = [note for note in result["notes"] if "no sound" in note]
     assert [p.split(":")[0] for p in silent] == [f"chapter 1 moment {i}" for i in range(3)]
     assert "shot00003" in silent[0] and "30.0-60.0 s" in silent[0]
+
+
+@pytest.mark.parametrize("legacy", [dict(speeds=[1]), dict(ramps=[])])
+def test_sparse_and_legacy_are_mutually_exclusive(tmp_path, legacy):
+    result = agent_cut.try_cut("v.mp4", ["aaaaaaaa"], "m.mp3", tmp_path / "cut.mp4",
+                               catalog=tmp_path / "c", music_start=0, duration=2,
+                               chapter=dict(needs=["beat"], source=[0, 4]), needs=[0], retiming=[], **legacy)
+    assert result["plan"] is None
+    assert "Use retiming alone" in result["problems"][0]

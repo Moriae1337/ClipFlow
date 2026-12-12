@@ -82,3 +82,27 @@ def test_auto_without_weights(monkeypatch, tmp_path):
         session = interpolation.InterpolationSession()
         assert session.select("auto", left, right, 0.5, 0, 2) is left
     assert counts == {"missing_weights": 1}
+
+
+@pytest.mark.parametrize("issue", ["local_warp", "ghost"])
+def test_local_warnings_retain_auto_frame(issue):
+    pytest.importorskip("av")
+    a, b = pair()
+    image = a.copy()
+    if issue == "local_warp":
+        image[20:60, 200:240] = 230
+    else:
+        image[60:92, 24:56] = 100
+    left, right = [DecodedFrame(i, SimpleNamespace(to_ndarray=lambda format, f=f: f))
+                   for i, f in enumerate((a, b))]
+    plan = SimpleNamespace(music_start=0, clips=[SimpleNamespace(time_map=True, timeline_start=0)])
+    with motion_review(plan) as report:
+        session = interpolation.InterpolationSession()
+        session.rife_available = True
+        session.models["rife"] = SimpleNamespace(interpolate=lambda a, b, alpha: image)
+        session.begin_clip(0, 0)
+        result = session.observe(session.select("auto", left, right, 0.5, 0, 2))
+    assert result.timestamp == 0.5
+    row = report["motion_review"][0]
+    assert row["issues"] == {issue: 1}
+    assert not row["samples"][0]["replaced"]

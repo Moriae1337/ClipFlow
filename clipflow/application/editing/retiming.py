@@ -153,3 +153,26 @@ def draft_plan(plan):
     if not any(getattr(c, "interpolation", "off") != "off" for c in plan.clips):
         return plan
     return plan.model_copy(update={"clips": [c.model_copy(update={"interpolation": "off"}) for c in plan.clips]})
+
+
+def expand_retiming(retiming: list[dict], count: int) -> Tuple[List[float], List[dict]]:
+    """Expand sparse timing overrides in shot order with a single owner per clip."""
+    from clipflow.contracts.retiming import ClipSpeed, IndexedRamp
+
+    rates = [1.0] * count
+    curves = []
+    seen = set()
+    for row in retiming:
+        if not isinstance(row, dict):
+            raise ValueError("Each retiming entry needs a clip and speed or curve")
+        if "entry" in row or "exit" in row:
+            change = IndexedRamp.model_validate(row)
+            curves.append(change.model_dump())
+        else:
+            change = ClipSpeed.model_validate(row)
+        i = change.clip
+        if i >= count or i in seen:
+            raise ValueError(f"Unknown or duplicate retiming clip {i}")
+        rates[i] = change.speed if change.speed is not None else 1.0
+        seen.add(i)
+    return rates, curves

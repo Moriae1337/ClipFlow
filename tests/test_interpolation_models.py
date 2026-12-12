@@ -104,5 +104,38 @@ def test_installed_model_on_cpu(name):
         assert out.shape == a.shape and out.dtype == a.dtype
         assert np.any(a != out) and np.any(b != out)
         assert out[:, :, 2].mean() > out[:, :, 0].mean()
+        if name == "rife":
+            grid = net._grid
+            assert np.array_equal(out, net.interpolate(a, b, 0.5))
+            assert net._grid is grid
+            assert net.interpolate(a[:64], b[:64], 0.5).shape == a[:64].shape
+            assert net._grid is not grid
+            assert np.array_equal(out, net.interpolate(a, b, 0.5))
     finally:
         torch.set_num_threads(previous)
+
+
+def test_film_session_reuses_only_internal_nodes_of_current_pair():
+    pytest.importorskip("av")
+    pytest.importorskip("torch")
+    from clipflow.rendering.interpolation_models import Film
+
+    model = Film.__new__(Film)
+    calls = []
+    model.predict = lambda a, b: calls.append(1) or (a + b) // 2
+    left, right = sample(0, 0), sample(1, 32)
+    with interpolation_report() as report:
+        session = InterpolationSession()
+        session.models["film"] = model
+        for i in range(1, 8):
+            result = session.select("film", left, right, i / 8, 0, 2)
+            assert np.all(result.frame.to_ndarray(format="bgr24") == i * 4)
+        assert len(session.midpoints) == 3
+        assert len(calls) == report["inference_calls"] == 7
+        other = sample(1, 24)
+        result = session.select("film", left, other, 0.5, 0, 2)
+        assert result.frame.to_ndarray(format="bgr24").mean() == 12
+        session.begin_clip(1, 30)
+        assert not session.midpoints
+        session.select("film", left, other, 0.5, 0, 2)
+        assert len(calls) == report["inference_calls"] == 9

@@ -613,6 +613,7 @@ def create_server(jobs):
         holds: Optional[list[Optional[float]]] = None,
         own_lines: bool = False,
         events: Optional[list[dict]] = None,
+        retiming: Optional[list[dict]] = None,
         ramps: Optional[list[dict]] = None,
         speeds: Optional[list[Optional[StrictFloat]]] = None,
         include_words: bool = False,
@@ -658,8 +659,11 @@ def create_server(jobs):
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
         to let a face linger. Respect the chapter's min_hold. Timing can move cuts to fitting music events.
         Each clip shows its wanted hold next to its real one in at.
-        ramps: optional curves such as [{"clip": 0, "speed": 0.65, "entry": 1.5, "exit": 0.5}].
-        Zero-based clip. Entry and exit multiply mean speed. Omit speed to use speeds or 1x.
+        retiming: list only changed clips, e.g. [{"clip": 1, "speed": 0.75},
+        {"clip": 2, "speed": 0.5, "entry": 1.5, "exit": 0.5}]. Use each index once.
+        Omitted clips play at 1x even with planned rates. Omit the field to inherit planned rates.
+        Use retiming alone. Legacy callers can instead supply speeds and/or ramps.
+        Zero-based clip. Entry and exit multiply mean speed. Curves default to 1x or the legacy speeds value.
         Optional interpolation auto (default), off, rife or film. Use events to land motion peaks.
         speeds: optional positive playback multipliers in shot or planned moment order, e.g. [null, 0.5, 1.5].
         Omit speeds to inherit planned rates when using moments. A null entry means 1x.
@@ -674,7 +678,8 @@ def create_server(jobs):
                                  trims, holds, own_lines=own_lines, auto_shift=auto_shift, events=events,
                                  **({"cut_times": cut_times} if cut_times is not None else {}),
                                  **({"include_words": True} if include_words else {}),
-                                 **({"ramps": ramps} if ramps else {}),
+                                 **({"retiming": retiming} if retiming is not None else {}),
+                                 **({"ramps": ramps} if ramps is not None else {}),
                                  **({"speeds": speeds} if speeds is not None else {})))
         return with_sheets(result, "cut")
 

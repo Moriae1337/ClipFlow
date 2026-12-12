@@ -71,3 +71,11 @@ class IndexedRamp(Ramp):
 
     speed: Optional[float] = Field(default=None, gt=0)
     clip: int = Field(ge=0)
+
+
+class ClipSpeed(BaseModel):
+    """Constant speed for one zero-based clip."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    clip: int = Field(ge=0)
+    speed: float = Field(gt=0)

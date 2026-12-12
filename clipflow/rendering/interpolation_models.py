@@ -22,6 +22,7 @@ class Rife:
         ):
             raise ValueError("Expected the 20221029 NCNN RIFE 4.6 flownet.bin")
         self.device = device
+        self._grid = None
         self.blocks = []
         with Path(path).open("rb") as src:
 
@@ -55,11 +56,12 @@ class Rife:
 
         left, right = encode(a), encode(b)
         H, W = left.shape[-2:]
-        y, x = torch.meshgrid(
-            torch.arange(H, device=self.device), torch.arange(W, device=self.device), indexing="ij"
-        )
-        grid = torch.stack([x, y], -1).float()
-        factor = left.new_tensor([2 / (W - 1), 2 / (H - 1)])
+        if self._grid is None or self._grid[0].shape[:2] != (H, W):
+            y, x = torch.meshgrid(
+                torch.arange(H, device=self.device), torch.arange(W, device=self.device), indexing="ij"
+            )
+            self._grid = torch.stack([x, y], -1).float(), left.new_tensor([2 / (W - 1), 2 / (H - 1)])
+        grid, factor = self._grid
 
         def warp(frame, d):
             return F.grid_sample(
@@ -203,11 +205,20 @@ class Film:
 
     def interpolate(self, left, right, alpha: float):
         """Round to eighths, requiring at most three midpoint predictions."""
+        return Film.interpolate_pair(self, left, right, alpha, {})
+
+    def interpolate_pair(self, left, right, alpha: float, midpoints: dict):
+        """Reuse the three internal nodes of one source pair's subdivision tree."""
         index = round(alpha * 8)
         lo, hi = 0, 8
         while lo < index < hi:
             mid = (lo + hi) // 2
-            image = self.predict(left, right)
+            if mid in midpoints:
+                image = midpoints[mid]
+            else:
+                image = self.predict(left, right)
+                if mid % 2 == 0:
+                    midpoints[mid] = image
             if index == mid:
                 return image
             if index < mid:
