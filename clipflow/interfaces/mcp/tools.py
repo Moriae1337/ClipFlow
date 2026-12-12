@@ -284,6 +284,8 @@ def create_server(jobs):
         Start and end use original video seconds.
         Set height to null to preserve source resolution.
         The returned preview can be passed to inspect_frames.
+        ASS font_diagnostics reports selections and warnings observed in this
+        excerpt only. Empty selections mean no font evidence was reported.
         """
         return await anyio.to_thread.run_sync(
             jobs.preview_overlay, video, overlay, start, end, height,
@@ -296,6 +298,8 @@ def create_server(jobs):
         Use the original video and overlay paths, even after preview_overlay.
         Returns a new full-resolution MP4 path in output and measured media metadata.
         Pass output to inspect_frames to review the export.
+        Review ASS font_diagnostics for fallback, missing glyphs and possible
+        name mismatches. Warnings do not block export or change the styling.
         """
         return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay)
 

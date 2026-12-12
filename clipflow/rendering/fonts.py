@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import io
 import os
-import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+
+from clipflow.rendering.font_diagnostics import font_diagnostics
 
 
 def _font_dirs() -> list[Path]:
@@ -63,11 +64,11 @@ def list_fonts(query: str = "", offset: int = 0, limit: int = 40) -> dict:
 
 def _selection(log: str) -> dict:
     """Report selected faces and glyph fallbacks separately from the requested name."""
-    # The first field after the arrow can contain a local path. Return only the face name.
-    faces = re.findall(r"fontselect: .*? -> .*?, \d+, ([^/\\\r\n]+)$", log.replace("\r", ""), re.M)
+    selections = font_diagnostics(log.splitlines())["selections"]
+    faces = [face for row in selections for face in row["selected_faces"]]
     return {
         "selected_faces": list(dict.fromkeys(faces)),
-        "glyph_fallback_reported": "not found, selecting one more font" in log,
+        "glyph_fallback_reported": any(row["fallback_codepoints"] for row in selections),
     }
 
 
