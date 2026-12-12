@@ -247,7 +247,29 @@ interpreter (it installs nothing):
 .\.venv\Scripts\python.exe scripts/check_python_support.py --python C:\path\to\py39\python.exe
 ```
 
-Run the offline suite (excludes real FFmpeg rendering):
+For everyday changes, run the core checks. Use the complete suite before release.
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q --capture=sys -m core
+.\.venv\Scripts\python.exe -m pytest -q --capture=sys
+```
+
+Every test has one primary level. Use `-m unit` for focused logic and math,
+`-m contract` for interfaces and schemas, `-m integration` for component interactions,
+and `-m e2e` for complete workflows, process handoffs and reference renders.
+`core` combines unit and contract tests with selected integration checks for
+Agent Cut, speech sync, batching, storage and workspace boundaries. Run
+`-m "not core"` for the remainder on the same revision. For rendering changes,
+include the relevant renderer tests even if core passes. These groups describe
+scope, not dependency isolation. Pytest imports modules before marker selection.
+
+[Test levels](tests/conftest.py) follow each module's main purpose. A new module
+defaults to integration. Use `pytestmark = pytest.mark.unit` for a unit module
+or decorate an individual test with one level in a mixed, unmarked module.
+Add `@pytest.mark.core` to include an additional critical case in daily checks.
+Explicit file and node selections work as usual.
+
+To omit the dedicated FFmpeg renderer module, run
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q --capture=sys --ignore=tests/test_ffmpeg_renderer.py --basetemp=.pytest_cache/offline-suite
