@@ -402,6 +402,7 @@ def create_server(jobs):
     async def look_shot(
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
         frames: int = 8, size: str = "large", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
+        inspect_repeats: bool = False,
     ):
         """Look at one shot or a short source range up close: 4-16 frames, each with its exact source time.
 
@@ -417,9 +418,13 @@ def create_server(jobs):
         belong together can stay in one longer clip.
         motion_samples lists [source second, intensity 0–1] in time order for the
         full frame, even with crop. Empty means no measurements in this range.
+        inspect_repeats: optionally compare consecutive full frames for up to 30 seconds. repeated_frames
+        lists up to 20 longest similar runs in time order, first and last inclusive in source seconds.
+        Repeats may be intentional. Review before trimming. This never changes playback or removes frames.
         """
         result = await anyio.to_thread.run_sync(
-            lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path))
+            lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path,
+                                   **({"inspect_repeats": True} if inspect_repeats else {})))
         return with_sheets(result, "shot")
 
     @server.tool(annotations=read, structured_output=False)

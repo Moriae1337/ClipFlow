@@ -760,13 +760,13 @@ class EditJobs:
 
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
                   end: Optional[float] = None, frames: int = 8, size: str = "large", crop: Optional[list] = None,
-                  catalog_path: Optional[str] = None) -> dict:
+                  catalog_path: Optional[str] = None, inspect_repeats: bool = False) -> dict:
         """Show one workspace shot or short range up close; see ``agent_cut.look_shot``."""
         from clipflow.application.editing.agent_cut import look_shot
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
-                           frames=frames, size=size, crop=crop)
+                           frames=frames, size=size, crop=crop, **({"inspect_repeats": True} if inspect_repeats else {}))
         self._remember_looked(self.workspace.video(video), result["shot"], None if shot else result["range"])
         self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
                       crop=crop, cuts=result["cuts"], sheets=len(result["sheets"]))
