@@ -10,6 +10,7 @@ from clipflow.application.editing.job import _digest
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.contracts.media import CandidateSegment
+from clipflow.contracts.retiming import available_playback_duration
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import CUT_MIN_HOLD_SECONDS, prepare_assembly_proposals, prepare_timed_assembly_proposals
 from clipflow.scenes import inspect_visual_sources
@@ -54,7 +55,10 @@ def _capacity_preflight(
         if ids
         else {}
     )
-    capacities = {sid: max((b - a - 1 / 30 for a, b in safe[str(i)]), default=0) for i, sid in enumerate(ids)}
+    capacities = {
+        sid: max((available_playback_duration(a, b) for a, b in safe[str(i)]), default=0)
+        for i, sid in enumerate(ids)
+    }
     options = [
         [dict(shot_id=h["shot_id"], capacity=capacities[h["shot_id"]]) for h in p["candidates"]]
         for p in report["parts"]

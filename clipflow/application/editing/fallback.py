@@ -3,6 +3,7 @@
 from typing import Any, Dict, Iterable, Tuple
 
 from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
+from clipflow.contracts.retiming import available_playback_duration
 
 # Hold aimed for between beats; shorter shots take the nearest beat they can fill.
 FALLBACK_HOLD_SECONDS = 2.0
@@ -47,7 +48,7 @@ def fallback_chapter_plan(
     while order:
         placed = len(clips)
         for a, b in order:
-            capacity = b - a - 1 / 30
+            capacity = available_playback_duration(a, b)
             if capacity < min_hold:
                 continue
             hold = min(FALLBACK_HOLD_SECONDS, capacity)

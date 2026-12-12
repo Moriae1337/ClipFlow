@@ -23,6 +23,7 @@ from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock, read_evidence_image
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment, SceneCard
+from clipflow.contracts.retiming import available_playback_duration
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import (
     music_cut_points,
@@ -400,7 +401,8 @@ def assemble_outline(
             else {}
         )
         capacity = {
-            sid: max((b - a - 1 / fps for a, b in safe[str(i)]), default=0) for i, sid in enumerate(ids)
+            sid: max((available_playback_duration(a, b, fps=fps) for a, b in safe[str(i)]), default=0)
+            for i, sid in enumerate(ids)
         }
         chapter_indices = [p["chapter_index"] for p in parts]
         weights = [c.duration_budget_seconds for c in outline.chapters]

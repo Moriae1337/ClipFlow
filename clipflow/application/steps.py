@@ -9,6 +9,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.catalog import fingerprint_source
 from clipflow.contracts.music import MusicAnalysis
+from clipflow.contracts.retiming import available_playback_duration
 from clipflow.infrastructure.json_io import write_json_atomic
 
 MUSIC_FORMAT = 1
@@ -178,7 +179,7 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     if repeated:
         raise ValueError(repeated)
     # Timing re-checks with safe spans; this rough check gives a clear message first.
-    lengths = [b - a - 1 / 30 for a, b in kept]
+    lengths = [available_playback_duration(a, b) for a, b in kept]
     short = [s["shot_id"][:8] for s, length in zip(shots, lengths) if length < min_hold]
     if short:
         raise ValueError(f"Shots shorter than {min_hold} s: {', '.join(short)}")

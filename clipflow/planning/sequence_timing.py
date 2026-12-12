@@ -5,6 +5,8 @@ import statistics
 from bisect import bisect_right
 from functools import lru_cache
 
+from clipflow.contracts.retiming import available_playback_duration
+
 
 def music_cut_points(music, start, end, extra=()):
     """Return sorted music-clock cut points: ``start``, beats and onsets strictly inside, ``end``.
@@ -174,16 +176,22 @@ def time_ordered_sequence(
     def cut_cost(time):
         return sum(p for a, b, p in avoid_spans if a < time < b) - preferred.get(time, 0.0)
 
+    capacities = []
     for choices in safe_spans:
         if any(
             len(s) != 2 or any(not math.isfinite(v) for v in s) or s[0] < 0 or s[1] <= s[0] for s in choices
         ):
             raise ValueError("Invalid safe source span")
         span = max(choices, key=lambda s: (s[1] - s[0], -s[0]), default=None)
-        if span is None or span[1] - span[0] - 1 / fps < min_hold:
+        capacity = (
+            available_playback_duration(*span, fps=fps)
+            if span is not None else 0.0
+        )
+
+        if span is None or capacity < min_hold:
             raise ValueError("Source capacity is shorter than the required hold")
         spans.append(span)
-    capacities = [b - a - 1 / fps for a, b in spans]
+        capacities.append(capacity)
     floors = [min_hold] * len(spans)
     if final_hold is not None:
         if type(final_hold) not in (int, float) or not math.isfinite(final_hold) or final_hold <= 0:
