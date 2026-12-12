@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from clipflow.contracts.scalar_curve import ScalarCurve
 
@@ -50,10 +50,25 @@ class ParametricEQ(BaseModel):
     id: str = Field(min_length=1)
     kind: Literal["parametric_eq"]
     enabled: bool = True
-    frequency_hz: Frequency
-    gain_db: float = Field(ge=-24, le=24)
-    q: float = Field(default=1, ge=0.1, le=30)
+    frequency_hz: Union[Frequency, ScalarCurve]
+    gain_db: Union[Annotated[float, Field(ge=-24, le=24)], ScalarCurve]
+    q: Union[Annotated[float, Field(ge=0.1, le=30)], ScalarCurve] = 1
     mix: float = Field(default=1, ge=0, le=1)
+
+    @field_validator("frequency_hz", "gain_db", "q")
+    @classmethod
+    def valid_curve(cls, value: Union[float, ScalarCurve], info: ValidationInfo) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is None:
+                        continue
+                    v = point.value
+                    if ((info.field_name == "frequency_hz" and not 0 < v < 24000)
+                            or (info.field_name == "gain_db" and not -24 <= v <= 24)
+                            or (info.field_name == "q" and not .1 <= v <= 30)):
+                        raise ValueError(f"EQ {info.field_name} key or handle outside the allowed range.")
+        return value
 
 
 AudioEffect = Union[LowPass, HighPass, ParametricEQ]
