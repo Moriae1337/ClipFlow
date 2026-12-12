@@ -11,7 +11,6 @@ from tests.test_semantic_catalog_search import Encoder
 from tests.test_source_descriptions import setup as setup
 
 from clipflow.application import generate
-from clipflow.application.generate import DESCRIPTION_BATCH_SIZE
 from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
 from clipflow.catalog import SourceCatalog
 from clipflow.contracts.inference import ModelRequest
@@ -184,8 +183,7 @@ def test_real_mcp_preparation_publishes_two_description_batches_before_any_answe
     with SourceCatalog(database) as catalog:
         candidates = [
             CandidateSegment(asset_id="source", file_path=str(source), source_start=i * 2, source_end=i * 2 + 2)
-            # More shots than one description batch, so preparation must publish two.
-            for i in range(DESCRIPTION_BATCH_SIZE + 2)
+            for i in range(17)
         ]
         catalog.import_source(source, candidates, analysis_version=module.SOURCE_ANALYSIS_VERSION)
     monkeypatch.setattr(generate, "LocalTextEncoder", Encoder)
@@ -204,6 +202,7 @@ def test_real_mcp_preparation_publishes_two_description_batches_before_any_answe
         status = until(jobs, job_id, lambda s: len(s["pending_request_ids"]) == 2)
         requests = [jobs.request(job_id, key) for key in status["pending_request_ids"]]
         assert all(r["response_schema"]["title"] == "SceneDescriptionBatch" for r in requests)
+        assert sorted(len(r["scene_cards"]) for r in requests) == [2, 15]
         images = [jobs.card(job_id, r["request_id"], 0).image_bytes for r in requests]
         assert len(set(images)) == 2
         jobs.cancel(job_id)

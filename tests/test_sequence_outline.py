@@ -200,9 +200,9 @@ def test_context_needs_stay_few_and_no_focus_checks_nothing():
 
 def test_outline_and_verification_prompts_carry_the_sieve():
     from clipflow.application.editing.dialogue_timing import VOICE_OUTLINE_PROMPT
-    from clipflow.application.editing.prompts import OUTLINE_PROMPT
     from clipflow.scenes.vlm import SEARCH_VERIFICATION_PROMPT
-    assert "Name in focus" in OUTLINE_PROMPT and "Name in focus" in VOICE_OUTLINE_PROMPT
+    assert "Name in focus" in VOICE_OUTLINE_PROMPT
+    assert "trust the cards over them" in VOICE_OUTLINE_PROMPT
     assert "main subject must itself be clearly visible" in SEARCH_VERIFICATION_PROMPT
 
 
@@ -247,9 +247,3 @@ def test_scene_cards_come_from_the_video_and_an_unreadable_one_gives_none(tmp_pa
     cards=outline_scene_cards(snapshot,["y","x"],video)
     assert [c.candidate_index for c in cards]==[0,1] and all(c.image_bytes for c in cards)
     assert outline_scene_cards(snapshot,["x"],tmp_path/"missing.mp4")==[]
-
-
-def test_outline_prompts_ask_to_choose_by_the_cards():
-    from clipflow.application.editing.dialogue_timing import VOICE_OUTLINE_PROMPT
-    from clipflow.application.editing.prompts import OUTLINE_PROMPT
-    assert "trust the cards over them" in OUTLINE_PROMPT and "trust the cards over them" in VOICE_OUTLINE_PROMPT
