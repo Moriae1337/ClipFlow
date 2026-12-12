@@ -268,6 +268,16 @@ def create_server(jobs):
             jobs.preview_overlay, video, overlay, start, end, height,
         )
 
+    @server.tool(annotations=write)
+    async def render_overlay(video: str, overlay: str) -> dict:
+        """Export the complete workspace video with ASS titles or a centered PNG.
+
+        Use the original video and overlay paths, even after preview_overlay.
+        Returns a new full-resolution MP4 path in output and measured media metadata.
+        Pass output to inspect_frames to review the export.
+        """
+        return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay)
+
     @server.tool(annotations=read, structured_output=False)
     async def inspect_frames(video: str, timestamps: list[float]):
         """Inspect 1–16 frames at video-relative times in seconds.
