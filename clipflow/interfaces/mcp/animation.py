@@ -79,7 +79,7 @@ def register_animation(server, jobs, read, write):
 
     @server.tool(annotations=write)
     async def export_animation(path: str, target: Target, allow_approximation: bool = False) -> dict[str, Any]:
-        """Write editable JSX, Fusion Lua or CapCut STDraft layout patch plus source plan.
+        """Write editable JSX, Fusion Lua, CapCut layout patch or OpenTimelineIO metadata plus plan.
 
         Does not execute scripts or bake pixels. Check status before using artifact.
         Run JSX with the source online. For Fusion select a prepared trimmed input.
@@ -87,3 +87,11 @@ def register_animation(server, jobs, read, write):
         Explicitly allow approximations only after reviewing check_animation.
         """
         return await anyio.to_thread.run_sync(api.export_animation, jobs.workspace, path, target, allow_approximation)
+
+    @server.tool(annotations=write)
+    async def import_animation(path: str) -> dict[str, Any]:
+        """Recover a ClipFlow .otio stack as a fresh editable plan with workspace-local media.
+
+        Supports effect parameter, enable and order edits. Rejects missing metadata and changed cuts.
+        """
+        return await anyio.to_thread.run_sync(api.import_animation, jobs.workspace, path)

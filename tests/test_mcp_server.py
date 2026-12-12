@@ -19,6 +19,7 @@ EXPECTED_TOOLS = {
     "animate_cut",
     "check_animation",
     "export_animation",
+    "import_animation",
     "create_animation",
     "inspect_animation",
     "revise_animation",
