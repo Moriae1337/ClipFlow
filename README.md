@@ -263,16 +263,27 @@ Agent Cut, speech sync, batching, storage and workspace boundaries. Run
 include the relevant renderer tests even if core passes. These groups describe
 scope, not dependency isolation. Pytest imports modules before marker selection.
 
-[Test levels](tests/conftest.py) follow each module's main purpose. A new module
-defaults to integration. Use `pytestmark = pytest.mark.unit` for a unit module
-or decorate an individual test with one level in a mixed, unmarked module.
-Add `@pytest.mark.core` to include an additional critical case in daily checks.
-Explicit file and node selections work as usual.
+[Test levels](tests/conftest.py) come from the directory. Use a directory
+argument to collect only that part of the suite. For example:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests/unit
+.\.venv\Scripts\python.exe -m pytest tests/contracts
+.\.venv\Scripts\python.exe -m pytest tests/integration/dialogue
+.\.venv\Scripts\python.exe -m pytest tests/e2e
+```
+
+Put unit and integration modules under a feature subdirectory. Keep data in
+`tests/fixtures` and shared Python support in `tests/helpers`. Modules outside
+the four level directories default to integration. An explicit level marker
+overrides the directory. Add `pytestmark = pytest.mark.core` to a critical
+integration module or `@pytest.mark.core` to one test. A marker selector
+filters after collection, so use paths for the narrowest local run.
 
 To omit the dedicated FFmpeg renderer module, run
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -q --capture=sys --ignore=tests/test_ffmpeg_renderer.py --basetemp=.pytest_cache/offline-suite
+.\.venv\Scripts\python.exe -m pytest -q --capture=sys --ignore=tests/e2e/test_ffmpeg_renderer.py --basetemp=.pytest_cache/offline-suite
 ```
 
 New code imports canonical feature modules (`clipflow.planning`, `scenes`, `music`,

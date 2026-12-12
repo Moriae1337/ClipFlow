@@ -8,10 +8,10 @@ import sys
 
 
 TESTS = (
-    "tests/test_lightweight_contracts.py",
-    "tests/test_feature_architecture.py",
-    "tests/test_schemas.py",
-    "tests/test_catalog_only.py",
+    "tests/contracts/test_lightweight_contracts.py",
+    "tests/contracts/test_feature_architecture.py",
+    "tests/contracts/test_schemas.py",
+    "tests/integration/catalog/test_catalog_only.py",
 )
 
 
