@@ -1,6 +1,7 @@
 """Render independent audio buses in stereo at 48 kHz."""
 
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -80,8 +81,13 @@ def mix_timeline(plan: AudioTimeline, read):
     result = np.zeros_like(music)
     duck = np.ones(size, dtype=np.float32)
     reports = []
-    for track in plan.tracks:
+    order = plan.render_order()
+    uses = Counter(name for track in order if not track.muted for name in track.sidechains())
+    controls = {}
+    for track in order:
         if track.muted:
+            if uses[track.name]:
+                controls[track.name] = None
             continue
         bus = np.zeros_like(music)
         for i, event in enumerate(track.events):
@@ -114,12 +120,21 @@ def mix_timeline(plan: AudioTimeline, read):
                     source_short=len(x) * event.rate < event.duration * RATE - 48,
                 )
             )
-        bus = apply_effects(bus, track.effects)
+        bus = apply_effects(bus, track.effects, sidechains=controls)
+        for name in track.sidechains():
+            uses[name] -= 1
+            if not uses[name]:
+                del controls[name]
         _gain(bus, track)
+        if uses[track.name]:
+            controls[track.name] = bus
         if track.role == "music":
             music += bus
         else:
             result += bus
+    if order is not plan.tracks:
+        positions = {track.name: i for i, track in enumerate(plan.tracks)}
+        reports.sort(key=lambda row: positions[row["track"]])
     result += music * duck[:, None]
     _gain(result, plan)
     if not np.isfinite(result).all():
@@ -167,8 +182,14 @@ def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path)
         capture_output=True,
         timeout=300,
     )
+    audible = {track.name for track in plan.tracks if not track.muted}
+    double_duck = any(track.role == "music" and not track.muted and track.sidechains() & audible
+                      for track in plan.tracks) and any(
+        event.duck_db for track in plan.tracks if not track.muted for event in track.events
+    )
     return dict(
         events=events,
+        **({"warnings": ["Music uses both sidechain compression and timed duck_db."]} if double_duck else {}),
         samples=len(pcm),
         sample_rate=RATE,
         **_excess(pcm),

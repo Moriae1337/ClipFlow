@@ -1,11 +1,13 @@
 """Process a stereo track in playback order before track gain."""
 
 import math
+import subprocess
+from typing import Optional
 
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, ParametricEQ
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, ParametricEQ
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -110,12 +112,56 @@ def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     return signal.lfilter(b, a, audio, axis=0).astype(np.float32)
 
 
-def apply_effects(audio: np.ndarray, effects: list[AudioEffect]) -> np.ndarray:
+def compress(audio: np.ndarray, effect: Compressor, *, control: Optional[np.ndarray] = None) -> np.ndarray:
+    """Apply linked peak compression over one continuous 48 kHz stereo track."""
+    threshold = 10 ** (effect.threshold_db / 20)
+    makeup = 10 ** (effect.makeup_db / 20)
+    options = (
+        f"threshold={threshold}:ratio={effect.ratio}:attack={effect.attack_ms}"
+        f":release={effect.release_ms}:makeup={makeup}:knee=1:link=maximum:detection=peak"
+    )
+    if control is None:
+        source = audio
+        layout = ["-ac", "2"]
+        graph = ["-af", "acompressor=" + options]
+    else:
+        if control.shape != audio.shape:
+            raise ValueError("Sidechain and target must share a stereo timeline.")
+        # Interleave both tracks on one pipe so the control cannot drift or leak into the mix.
+        source = np.column_stack((audio, control))
+        layout = ["-ac", "4", "-channel_layout", "quad"]
+        graph = ["-filter_complex", "[0:a]asplit=2[m][v];[m]pan=stereo|c0=c0|c1=c1[a];"
+                 "[v]pan=stereo|c0=c2|c1=c3[b];[a][b]sidechaincompress=" + options]
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(RATE), *layout,
+         "-i", "pipe:0", *graph, "-f", "f32le", "pipe:1"],
+        input=source.astype("<f4", copy=False).tobytes(), capture_output=True, check=True, timeout=300,
+    )
+    samples = np.frombuffer(result.stdout, dtype="<f4")
+    if samples.size != audio.size:
+        raise ValueError("Compressor changed the track length.")
+    # Downstream mixing and track gain operate in place.
+    return samples.reshape(audio.shape).copy()
+
+
+def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
+                  sidechains: Optional[dict[str, Optional[np.ndarray]]] = None) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        if isinstance(effect, ParametricEQ):
+        if isinstance(effect, Compressor):
+            if effect.ratio == 1 and effect.makeup_db == 0:
+                continue
+            control = None
+            if effect.sidechain_track is not None:
+                if sidechains is None or effect.sidechain_track not in sidechains:
+                    raise ValueError(f"Missing sidechain signal: {effect.sidechain_track}")
+                control = sidechains[effect.sidechain_track]
+                if control is None:
+                    continue
+            processed = compress(audio, effect, control=control)
+        elif isinstance(effect, ParametricEQ):
             if effect.gain_db == 0:
                 continue
             processed = parametric_eq(audio, effect)
