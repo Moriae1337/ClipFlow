@@ -135,6 +135,50 @@ def voice(line, at, s0, s1):
     return dict(line=line, at=at, duration=s1 - s0, source_start=s0, source_end=s1)
 
 
+@pytest.mark.parametrize("speed", [0.5, 2.0])
+def test_own_dialogue_requires_normal_speed(speed):
+    clip = dict(timed(0, 2 / speed, 10, 12), speed=speed)
+    line = voice(0, 0, 10, 11)
+
+    problems = agent_cut.cut_problems(
+        [clip], [(10, 11)], [line]
+    )
+
+    assert any("use 1.0x to preserve lip sync" in p
+               for p in problems)
+
+
+def test_normal_speed_preserves_own_dialogue():
+    clip = dict(timed(0, 2, 10, 12), speed=1.0)
+    line = voice(0, 0, 10, 12)
+
+    assert agent_cut.cut_problems(
+        [clip], [(10, 12)], [line]
+    ) == []
+
+
+def test_slow_motion_allows_voiceover():
+    clip = dict(timed(0, 4, 10, 12), speed=0.5)
+    line = voice(0, 0, 50, 52)
+
+    assert agent_cut.cut_problems(
+        [clip], [], [line]
+    ) == []
+
+
+def test_slow_motion_allows_silent_action():
+    clip = dict(timed(0, 4, 10, 12), speed=0.5)
+
+    assert agent_cut.cut_problems([clip], []) == []
+
+
+def test_voice_outside_clip_does_not_lock_speed():
+    clip = dict(timed(0, 4, 10, 12), speed=0.5)
+    line = voice(0, 4, 10, 12)
+
+    assert not agent_cut.requires_normal_speed(clip, line)
+
+
 def test_sync_clip_moves_inside_its_shot_and_reports_the_miss():
     clip = timed(0, 2, 100.0, 102.0)
     moved, miss = agent_cut.sync_clip(clip, dict(source_start=101.0), (99.0, 110.0))
