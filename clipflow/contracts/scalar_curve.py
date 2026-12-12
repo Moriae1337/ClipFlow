@@ -2,7 +2,7 @@
 
 from typing import Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from clipflow.contracts.bezier import cubic_bezier, solve_normalized
 
@@ -29,6 +29,7 @@ class ScalarKey(BaseModel):
     value: float = Field(strict=True)
     incoming: Optional[ScalarHandle] = None
     outgoing: Optional[ScalarHandle] = None
+    hold: StrictBool = Field(default=False, description="Keep this value up to the next key, then switch.")
 
 
 class ScalarCurve(BaseModel):
@@ -47,6 +48,11 @@ class ScalarCurve(BaseModel):
             raise ValueError("Key positions must increase strictly.")
         if self.keys[0].incoming is not None or self.keys[-1].outgoing is not None:
             raise ValueError("Handles must point into the effect.")
+        if self.keys[-1].hold:
+            raise ValueError("A hold needs a following key.")
+        for left, right in zip(self.keys, self.keys[1:]):
+            if left.hold and (left.outgoing or right.incoming):
+                raise ValueError("A hold cannot also have Bézier handles on the same segment.")
         return self
 
     def value_at(self, progress: float) -> float:
@@ -61,6 +67,8 @@ class ScalarCurve(BaseModel):
             if progress == left.at:
                 return left.value
             if progress < right.at:
+                if left.hold:
+                    return left.value
                 t = (progress - left.at) / (right.at - left.at)
                 a, b = left.outgoing, right.incoming
                 start, end = left.value, right.value
