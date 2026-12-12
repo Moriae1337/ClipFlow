@@ -579,6 +579,53 @@ def song_hits(music, start: float, end: float) -> Dict[str, Any]:
     return dict(range=[start, end], bpm=round(music.bpm, 1), beats=beats, hits=hits)
 
 
+def _activity_data(activity, audio_sha256: str) -> dict:
+    """Preserve full measurement bounds and flag unavailable bass before caching."""
+    bass = "bass_unavailable" not in activity.reason.split(",")
+    return dict(audio_sha256=audio_sha256, reason=activity.reason, gaps=activity.unreliable_ranges,
+                samples=[[s.start, s.end, s.energy_db, s.bass_db if bass else None, s.onset_count]
+                         for s in activity.samples])
+
+
+def activity_window(data: dict, start: float, end: float) -> dict:
+    """Return whole original-grid intervals overlapping the requested song range.
+
+    :returns: Energy changes relative to the preceding interval, even outside the range.
+    """
+    rows = []
+    previous = None
+    for a, b, energy, bass, count in data["samples"]:
+        if a >= end:
+            break
+        if b > start:
+            delta = None if previous is None else round(energy - previous, 2)
+            rows.append([round(a, 5), round(b, 5), round(energy, 2), delta,
+                         None if bass is None else round(bass, 2), count, round(count / (b - a), 2)])
+        previous = energy
+    return dict(track_reason=data["reason"],
+                beat_gaps=[[a, b] for a, b in data["gaps"] if a < end and b > start],
+                columns=["start", "end", "energy_db", "delta_db", "bass_db", "onset_count", "onsets_per_s"],
+                intervals=rows)
+
+
+def _song_activity(audio: PathLike, directory: Path, start: float, end: float) -> dict:
+    """Reuse measured activity or fill a missing or outdated cache on the first range request."""
+    from clipflow.application.editing.timing import analyze_music_with_activity
+    from clipflow.catalog import fingerprint_source
+
+    path = directory / "activity-v1.json"
+    digest = fingerprint_source(audio)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data["audio_sha256"] == digest:
+            return activity_window(data, start, end)
+    except (FileNotFoundError, ValueError, TypeError, KeyError, ZeroDivisionError):
+        pass
+    data = _activity_data(analyze_music_with_activity(str(audio), target_window=15).activity, digest)
+    write_json_atomic(path, data)
+    return activity_window(data, start, end)
+
+
 def song_events(music, start: float, end: float) -> Dict[str, Any]:
     """Select all events in the half-open song interval before rounding for display."""
 
@@ -596,7 +643,7 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
     """Describe a song for planning chapters: length, tempo, 5 s energy levels and beat-snapped chapter edges.
 
     The first call writes ``music.json`` and ``song.json`` into ``directory``; later calls and try_cut reuse them.
-    With both bounds it returns compact beat and onset rows in original song seconds.
+    With both bounds it returns beat and onset rows plus overlapping activity intervals in song seconds.
 
     :returns: For a whole song, ``duration``, ``bpm``, ``energy`` (``level`` 0-9 per window), ``chapters`` (``music_start`` and
         ``duration`` that meet end to end) and the ``music`` path.
@@ -617,7 +664,7 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SONG_ZOOM_SECONDS:g} s "
                              f"inside the {whole['duration']:g} s song")
         music = load_music(whole["music"], audio)
-        return song_events(music, start, end)
+        return dict(song_events(music, start, end), activity=_song_activity(audio, directory, start, end))
     summary = directory / "song.json"
     if summary.is_file():
         return json.loads(summary.read_text(encoding="utf-8"))
@@ -625,8 +672,10 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
     analysis = analyze_music_with_activity(str(audio), target_window=15)
     music = analysis.music
     music_path = directory / "music.json"
-    write_json_atomic(music_path, dict(format=MUSIC_FORMAT, kind="music", audio_sha256=fingerprint_source(audio),
+    digest = fingerprint_source(audio)
+    write_json_atomic(music_path, dict(format=MUSIC_FORMAT, kind="music", audio_sha256=digest,
                                        music=music.model_dump(mode="json")))
+    write_json_atomic(directory / "activity-v1.json", _activity_data(analysis.activity, digest))
     count = chapter_count(music.duration)
     beats = [b.time for b in music.beats]
     song_end = math.floor(music.duration * 1000) / 1000

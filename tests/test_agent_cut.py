@@ -352,7 +352,7 @@ def test_look_song_gives_chapters_that_meet_on_beats(monkeypatch, tmp_path):
 
     def analyze(path, target_window):
         calls.append(path)
-        return SimpleNamespace(music=music, activity=SimpleNamespace(reason="silent"))
+        return SimpleNamespace(music=music, activity=SimpleNamespace(reason="silent", samples=[], unreliable_ranges=[]))
 
     monkeypatch.setattr("clipflow.application.editing.timing.analyze_music_with_activity", analyze)
     monkeypatch.setattr("clipflow.catalog.fingerprint_source", lambda path: "a" * 64)
@@ -904,6 +904,52 @@ def test_song_hits_rank_beats_and_list_only_strong_off_beat_hits():
     assert hits["hits"] == [dict(time=2.25, strength=9)] and hits["bpm"] == 120.0
 
 
+def test_activity_window_preserves_bounds_and_previous_energy():
+    from types import SimpleNamespace
+
+    samples = [SimpleNamespace(start=i, end=i+1, energy_db=-15+i, bass_db=3, onset_count=2)
+               for i in range(3)]
+    activity = SimpleNamespace(reason="beat_gap,bass_unavailable", samples=samples,
+                               unreliable_ranges=[(0, 1), (2, 3)])
+    data = agent_cut._activity_data(activity, "a")
+    result = agent_cut.activity_window(data, 1, 2.5)
+    assert result["track_reason"] == activity.reason
+    assert result["beat_gaps"] == [[2, 3]]
+    assert result["intervals"] == [[1, 2, -14, 1, None, 2, 2], [2, 3, -13, 1, None, 2, 2]]
+    assert agent_cut.activity_window(data, 0, 1)["intervals"] == [[0, 1, -15, None, None, 2, 2]]
+
+
+def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    audio = tmp_path / "track.wav"
+    audio.write_bytes(b"fixture")
+    sample = SimpleNamespace(start=0, end=2, energy_db=-10, bass_db=4, onset_count=3)
+    activity = SimpleNamespace(reason="ok", samples=[sample], unreliable_ranges=[])
+    calls = []
+
+    def analyze(path, target_window):
+        calls.append(path)
+        return SimpleNamespace(music=_hits_music(), activity=activity)
+
+    monkeypatch.setattr("clipflow.application.editing.timing.analyze_music_with_activity", analyze)
+    folder = tmp_path / "cache"
+    summary = agent_cut.look_song(audio, folder)
+    assert "activity" not in summary
+    first = agent_cut.look_song(audio, folder, 0, 1)
+    assert first["activity"]["intervals"] == [[0, 2, -10, None, 4, 3, 1.5]]
+    assert len(calls) == 1
+    cache = folder / "activity-v1.json"
+    for count, content in enumerate([None, "{", '{"audio_sha256":"wrong"}'], 2):
+        if content is None:
+            cache.unlink()
+        else:
+            cache.write_text(content)
+        assert agent_cut.look_song(audio, folder, 0, 1) == first
+        assert agent_cut.look_song(audio, folder, 0, 1) == first
+        assert len(calls) == count
+
+
 def test_song_range_keeps_weak_and_coincident_onsets(monkeypatch, tmp_path):
     import clipflow.application.steps as steps
 
@@ -912,10 +958,11 @@ def test_song_range_keeps_weak_and_coincident_onsets(monkeypatch, tmp_path):
     music.onsets[5].time = 2.731234
     (tmp_path / "song.json").write_text(json.dumps(dict(duration=20.0, music="music.json")))
     monkeypatch.setattr(steps, "load_music", lambda path, audio: music)
+    monkeypatch.setattr(agent_cut, "_song_activity", lambda *args: {})
     music.bpm = 83.354334
     music.onsets[5].strength = 0.127848
     assert agent_cut.look_song("a.mp3", tmp_path, 2, 3) == dict(
-        range=[2.0, 3.0], bpm=83.354, columns=["time", "onset_strength", "accent_score"],
+        range=[2.0, 3.0], activity={}, bpm=83.354, columns=["time", "onset_strength", "accent_score"],
         beats=[[2.0, 1.0, 0.14], [2.5, 1.0, 0.15]],
         onsets=[[2.0, 1.0, 0.9], [2.73123, 0.128, 0.05]],
     )
@@ -928,6 +975,7 @@ def test_look_song_zooms_into_a_short_range_only(monkeypatch, tmp_path):
 
     (tmp_path / "song.json").write_text(json.dumps(dict(duration=20.0, music=str(tmp_path / "music.json"))))
     monkeypatch.setattr(steps, "load_music", lambda path, audio: _hits_music())
+    monkeypatch.setattr(agent_cut, "_song_activity", lambda *args: {})
     assert agent_cut.look_song("a.mp3", tmp_path, 2, 4)["range"] == [2.0, 4.0]
     for start, end in [(0, 31), (5, 5), (15, 21)]:
         with pytest.raises(ValueError, match="at most 30 s"):

@@ -1,8 +1,12 @@
-"""Build FFmpeg filter graphs for visual overlays."""
+"""Build and render FFmpeg visual overlays."""
 
 from __future__ import annotations
 
 import math
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 
 
 def build_overlay_filter(
@@ -25,8 +29,7 @@ def build_overlay_filter(
 
     if kind == "ass":
         graph = (
-            "[0:v:0]settb=AVTB,"
-            f"setpts=PTS+{start:.9f}/TB,"
+            f"[0:v:0]setpts=PTS+{start:.9f}/TB,"
             "ass=overlay.ass,"
             f"setpts=PTS-{start:.9f}/TB"
         )
@@ -44,3 +47,86 @@ def build_overlay_filter(
         graph += f",scale=-2:{height}"
 
     return graph + "[outv]"
+
+
+def render_overlay(
+    video: Path,
+    overlay: Path,
+    output: Path,
+    *,
+    start: float = 0.0,
+    end: float | None = None,
+    height: int | None = None,
+) -> Path:
+    """Render a visual overlay over a video-relative time range.
+
+    :param start: Seconds from the start of the video, also used for the ASS clock.
+    :param end: Exclusive end in video seconds, or the end of the file when omitted.
+    :returns: Absolute path to the new MP4.
+    :raises FileExistsError: The destination already exists.
+    """
+    video = video.resolve(strict=True)
+    overlay = overlay.resolve(strict=True)
+    output = output.resolve()
+
+    if output.exists():
+        raise FileExistsError(output)
+
+    if output.suffix.lower() != ".mp4":
+        raise ValueError("Expected an MP4 output")
+
+    if end is not None and (not math.isfinite(end) or end <= start):
+        raise ValueError("Invalid preview end")
+
+    kind = overlay.suffix.lower().lstrip(".")
+    graph = build_overlay_filter(kind, start, height)
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        work = Path(directory)
+        temporary = work / "render.mp4"
+
+        command = [
+            "ffmpeg", "-v", "error", "-nostdin", "-n",
+            "-ss", str(start),
+        ]
+        if end is not None:
+            command.extend(["-t", str(end - start)])
+
+        command.extend(["-i", str(video)])
+        if kind == "ass":
+            shutil.copyfile(overlay, work / "overlay.ass")
+        else:
+            command.extend(["-i", str(overlay)])
+
+        command.extend([
+            "-filter_complex", graph,
+            "-map", "[outv]",
+            "-map", "0:a:0?",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "16",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(temporary),
+        ])
+
+        result = subprocess.run(
+            command,
+            cwd=work,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode:
+            raise RuntimeError(result.stderr.strip())
+        if not temporary.is_file() or temporary.stat().st_size == 0:
+            raise RuntimeError("FFmpeg produced no video")
+
+        with temporary.open("rb") as source, output.open("xb") as target:
+            shutil.copyfileobj(source, target)
+
+    return output
