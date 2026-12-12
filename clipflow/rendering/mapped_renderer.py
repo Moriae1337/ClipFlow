@@ -28,10 +28,10 @@ def _unit_speed(clip: TimelineClip) -> bool:
     return True
 
 
-def _validate_dialogue(plan: EditPlan) -> None:
+def _validate_dialogue(plan: EditPlan, reviewed_clips=()) -> None:
     """Protect overlapping dialogue while the plan lacks speaker ownership."""
-    for clip in plan.clips:
-        if _unit_speed(clip):
+    for index, clip in enumerate(plan.clips):
+        if index in reviewed_clips or _unit_speed(clip):
             continue
         for line in plan.dialogue_overlays:
             start = max(plan.music_start, line.timeline_start)

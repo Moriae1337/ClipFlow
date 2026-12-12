@@ -32,8 +32,8 @@ def clip(start, end):
 def test_a_talking_clip_with_no_voice_is_a_problem_and_back_jumps_are_only_notes():
     clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
     problems, offers = agent_cut.cut_findings(clips, [(2.0, 4.0)])
-    assert problems == ["clip 1 talks in the source (100%) and is silent here: pick another shot; if no mouth is "
-                        "seen on its frames, keep this problem in apply_cut with why"] and offers == []
+    assert problems == ["clip 1 talks in the source (100%) and is silent here: pick another shot; "
+                        "verify visible speech in motion with check_cut"] and offers == []
     assert agent_cut.order_notes(clips) == [
         "clip 1 goes back 8.0 s in the source; make sure it does not contradict what the viewer already saw"]
     assert agent_cut.order_notes([clip(0, 2), clip(3, 5)]) == []
@@ -311,6 +311,15 @@ def test_line_spans_resolve_segments_and_reject_bad_lines():
         agent_cut.line_spans(analysis, [dict(segments="0", at_clip=0)])
 
 
+def reviewed(plan, problems=()):
+    from clipflow.application.editing import speech_review
+
+    clips = json.loads(plan.read_bytes())["clips"]
+    data = dict(problems=list(problems), speech_revision=speech_review.revision(plan, clips),
+                seen=[dict(clip=i, speech="none") for i in range(len(clips))])
+    agent_cut.cut_artifact(plan, ".seen.json").write_text(json.dumps(data))
+
+
 def apply_fixture(monkeypatch, tmp_path, effects):
     import contextlib
     import json
@@ -338,6 +347,7 @@ def apply_fixture(monkeypatch, tmp_path, effects):
     monkeypatch.setattr(agent_cut, "load_transcript", lambda database, source_id: None)
     monkeypatch.setattr("clipflow.bootstrap.create_effects_separator", lambda: None)
     monkeypatch.setattr("clipflow.application.editing.effects.add_source_effects", effects)
+    reviewed(plan)
     return plan, rendered
 
 
@@ -347,7 +357,7 @@ def test_apply_cut_places_voices_and_keeps_open_problems(monkeypatch, tmp_path):
     overlay = rendered[0].dialogue_overlays[0]
     assert (overlay.timeline_start, overlay.asset_path) == (40.5, "stem.wav")
     assert result["source_effects"] is True and result["voices"] == ["hi"]
-    assert result["open_problems"] == ["clip 0 goes back", "not checked: call check_cut and answer it clip by clip"]
+    assert result["open_problems"] == ["clip 0 goes back"]
     assert result["preview"].endswith("cut.final.mp4")
 
 
@@ -356,7 +366,7 @@ def test_dotted_cut_uses_its_own_dialogue_and_review(monkeypatch, tmp_path):
     dotted = plan.rename(tmp_path / "cut.v2.edit_plan.json")
     (tmp_path / "cut.voices.json").rename(tmp_path / "cut.v2.voices.json")
     (tmp_path / "cut.v2.check.json").write_text(json.dumps(dict(problems=["v2 only"])))
-    (tmp_path / "cut.v2.seen.json").write_text(json.dumps(dict(problems=["review v2"])))
+    reviewed(dotted, ["review v2"])
     result = agent_cut.apply_cut(dotted, catalog=tmp_path / "c.sqlite3")
     assert result["voices"] == ["hi"] and rendered[0].dialogue_overlays
     assert result["open_problems"] == ["v2 only", "review v2"]
@@ -615,13 +625,12 @@ def test_apply_cut_joins_chapters_with_their_voices(monkeypatch, tmp_path):
     second = second_dir / "cut.edit_plan.json"
     second.write_text(json.dumps(dict(music_path="song.mp3", music_start=44.0, music_end=48.0, clips=[
         dict(asset_path="v.mp4", source_start=20.0, source_end=24.0, timeline_start=44.0, timeline_end=48.0)])))
-    (second_dir / "cut.seen.json").write_text(json.dumps(dict(status="problems", problems=["clip 0: only a hand"])))
+    reviewed(second, ["clip 0: only a hand"])
     result = agent_cut.apply_cut([first, second], catalog=tmp_path / "c.sqlite3", output_dir=tmp_path / "song")
     joined = rendered[0]
     assert (joined.music_start, joined.music_end, len(joined.clips)) == (40.0, 48.0, 2)
     assert [o.timeline_start for o in joined.dialogue_overlays] == [40.5]
     assert result["open_problems"] == ["chapter 0: clip 0 goes back",
-                                       "chapter 0: not checked: call check_cut and answer it clip by clip",
                                        "chapter 1: clip 0: only a hand"]
     assert result["preview"].endswith("song.final.mp4") and result["plan"].endswith("song.final.edit_plan.json")
 
@@ -872,8 +881,8 @@ def test_a_silent_talking_clip_is_offered_its_line_its_quiet_part_or_another_sho
     clips = [timed(0, 4, 10, 14)]
     problems, _ = agent_cut.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
     assert problems == ['clip 0 talks in the source (50%) and is silent here: give it its line ({"segments": [7, 8], '
-                        '"at_clip": 0}), trim it to its quiet part (12.00-14.00 s), or pick another shot; if no mouth '
-                        "is seen on its frames, keep this problem in apply_cut with why"]
+                        '"at_clip": 0}), trim it to its quiet part (12.00-14.00 s), or pick another shot; '
+                        "verify visible speech in motion with check_cut"]
     # A breath or a short word is not a sentence: no problem.
     assert agent_cut.cut_findings([timed(0, 1, 10, 11)], [(10.0, 10.45)])[0] == []
     assert agent_cut.cut_findings([timed(0, 4, 10, 14)], [(10.0, 11.0)])[0] == []  # 25% of the clip
@@ -1112,7 +1121,9 @@ def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, t
         assert [[round(c[key], 2) for key in ("source_start", "source_end")] for c in saved_clips] == expected
         assert len(trial["fixed"]) == (2 if name == "on" else 0)
         assert any("flicker" in note for note in trial["notes"]) == (name != "on")
-        assert any("talks in the source" in issue for issue in trial["problems"]) == (name != "on")
+        warnings = trial.get("dialogue_diagnostics", [])
+        assert any("talks in the source" in issue["message"] for issue in warnings) == (name != "on")
+        assert not any("talks in the source" in issue for issue in trial["problems"])
 
     outside = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "outside.mp4",
                                 music_start=0, duration=4, catalog=tmp_path / "c.sqlite3",
@@ -1470,6 +1481,7 @@ def test_holds_problem_names_a_budget_the_chapter_cannot_meet(holds, duration, e
 
 
 def test_saved_check_without_indices_retains_the_range_rule(tmp_path):
+    (tmp_path / "cut.edit_plan.json").write_text("{}")
     outside = "clip 7 (source 364.8) is outside this chapter's planned range 108-362; follow the plan"
     (tmp_path / "cut.check.json").write_text(json.dumps(dict(problems=[outside, "clip 2 is dark"])))
     (tmp_path / "cut.seen.json").write_text(json.dumps(dict(problems=[])))
@@ -1482,6 +1494,7 @@ def test_range_rule_does_not_depend_on_message_wording(tmp_path):
     outside = "clip 2 requires a wider source"
     note = "review quotes: outside this chapter's planned range"
     plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text("{}")
     check = dict(problems=[note, outside], range_indices=[1])
     (tmp_path / "cut.check.json").write_text(json.dumps(check))
     (tmp_path / "cut.seen.json").write_text(json.dumps(dict(problems=[note])))
@@ -1779,12 +1792,12 @@ def test_check_cut_shows_one_clip_at_a_time_and_takes_answers_in_turn(monkeypatc
     no_bad = agent_cut.check_cut(plan, dict(first="close: Gin smiles", last="close: Gin smiles", fits="yes"))
     assert no_bad["clip"] == 0 and no_bad["problems"][0].startswith("clip 0: write bad:")
     second = agent_cut.check_cut(plan, dict(first="close: Gin smiles", last="close: Gin smiles", fits="yes",
-                                            bad="none"))
+                                            speech="none", bad="none"))
     assert second["clip"] == 1 and second["line"] == 3 and "Line 3 plays over it" in second["ask"]
-    no_fit = agent_cut.check_cut(plan, dict(first="a ceiling", last="a tiny figure", bad="none"))
+    no_fit = agent_cut.check_cut(plan, dict(first="a ceiling", last="a tiny figure", speech="none", bad="none"))
     assert no_fit["clip"] == 1 and no_fit["problems"][0].startswith('clip 1: say whether it shows its need "he leaves"')
     done = agent_cut.check_cut(plan, dict(first="a ceiling and sky", last="a tiny figure far below", fits="no",
-                                          bad="none"))
+                                          speech="none", bad="none"))
     assert done["status"] == "problems" and done["problems"] == [
         'clip 1 should show "he leaves" but shows a ceiling and sky ... a tiny figure far below; pick a shot that '
         "does, or change the plan with plan_song"]
@@ -1797,9 +1810,9 @@ def test_check_cut_names_a_wrong_ending(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_cut, "clip_sheet", lambda clip, k: [])
     plan = _check_plan(tmp_path, final=True)
     agent_cut.check_cut(plan)
-    agent_cut.check_cut(plan, dict(first="a smile", last="a smile", fits="yes", bad="None."))
+    agent_cut.check_cut(plan, dict(first="a smile", last="a smile", fits="yes", speech="none", bad="None."))
     done = agent_cut.check_cut(plan, dict(first="a white flash", last="a white flash", fits="partly",
-                                          bad="the whole clip is a white flash"))
+                                          speech="none", bad="the whole clip is a white flash"))
     assert done["problems"][0].startswith('clip 1 ends the edit and should show "he leaves"')
     assert done["problems"][1:] == ["clip 1 has a bad frame: the whole clip is a white flash; trim it off or pick "
                                     "another shot"] and "next" not in done
@@ -1809,8 +1822,8 @@ def test_check_cut_ok_says_to_render_and_look_final(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_cut, "clip_sheet", lambda clip, k: [])
     plan = _check_plan(tmp_path)
     agent_cut.check_cut(plan)
-    agent_cut.check_cut(plan, dict(first="a smile", last="a smile", fits="yes", bad="none"))
-    done = agent_cut.check_cut(plan, dict(first="he walks off", last="he walks off", fits="yes", bad="none"))
+    agent_cut.check_cut(plan, dict(first="a smile", last="a smile", fits="yes", speech="none", bad="none"))
+    done = agent_cut.check_cut(plan, dict(first="he walks off", last="he walks off", fits="yes", speech="none", bad="none"))
     assert done["status"] == "ok" and done["next"].startswith("apply_cut this plan") and "look_final" in done["next"]
 
 
@@ -1848,7 +1861,7 @@ def test_look_final_shows_cuts_and_line_starts_and_records_the_answer(monkeypatc
     assert look["status"] == "look" and look["sheets"] == [b"s"]
     assert shown["labels"] == ["line 0 starts", "cut 0|1 before", "cut 0|1 after", "cut 1|2 before", "cut 1|2 after"]
     assert [round(t, 2) for t in shown["times"]] == [1.54, 1.94, 2.54, 4.94, 5.54]
-    kept = agent_cut.look_final(final, tmp_path / "cut.final.mp4", dict(lines="Gin smiles", worst="cut 1|2", redo=False))
+    kept = agent_cut.look_final(final, tmp_path / "cut.final.mp4", dict(lines="Gin smiles", worst="cut 1|2", redo=False, speech=["none"] * 3))
     assert kept["status"] == "answer" and kept["problems"] == [
         "you named cut 1|2 as the worst: fix it (redo: true), or say in keep why it stays"]
     done = agent_cut.look_final(final, tmp_path / "cut.final.mp4", dict(lines="Gin smiles", worst="cut 1|2", redo=True))

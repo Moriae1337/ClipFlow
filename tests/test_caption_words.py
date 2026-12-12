@@ -52,7 +52,7 @@ def test_report_missing_unreliable_clipped_and_overlapping_without_inventing_len
 
 
 @pytest.fixture
-def setup_cut(tmp_path, monkeypatch):
+def timed_cut(tmp_path, monkeypatch):
     import clipflow.catalog as catalog
     from clipflow.application import steps
     from clipflow.dialogue import store
@@ -64,9 +64,6 @@ def setup_cut(tmp_path, monkeypatch):
     revisions = {"v1": speech(segment(("hello", 10.2, 10.5)))}
     monkeypatch.setattr(store, "latest_transcript_id", lambda *_: next(reversed(revisions)))
     monkeypatch.setattr(store, "get_transcript", lambda _, revision: revisions[revision])
-    monkeypatch.setattr(agent_cut, "line_spans", lambda analysis, lines: [
-        dict(line=0, at_clip=lines[0]["at_clip"], text="hello", source_start=10, source_end=11, duration=1)
-    ])
     monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
     monkeypatch.setattr(agent_cut, "clear_edges", lambda clip, *args: (clip, None))
     monkeypatch.setattr(agent_cut, "muted_spans", lambda video: [])
@@ -87,6 +84,128 @@ def setup_cut(tmp_path, monkeypatch):
         return agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / (name + ".mp4"), music_start=3,
                                  duration=2, catalog=tmp_path / "db", chapter=chapter, **options)
     return run, revisions, chapter
+
+
+@pytest.fixture
+def setup_cut(timed_cut, monkeypatch):
+    monkeypatch.setattr(agent_cut, "line_spans", lambda analysis, lines: [
+        dict(line=0, at_clip=lines[0]["at_clip"], text="hello", source_start=10, source_end=11, duration=1)
+    ])
+    return timed_cut
+
+
+def test_music_anchor_preserves_picture_and_word_clock(timed_cut, tmp_path):
+    run, revisions, _ = timed_cut
+    revisions["v1"] = speech(segment(("hello", .4, .7)))
+    silent = run("silent", lines=[], speeds=[.5], include_words=True)
+    bound = run("bound", lines=[dict(segments=[0], at_clip=0)], speeds=[.5], include_words=True)
+    free = run("free", lines=[dict(segments=[0], at_music=3.257)], speeds=[.5], include_words=True)
+
+    def picture(result):
+        return json.loads(Path(result["plan"]).read_text())["clips"][0]
+
+    assert picture(bound)["speed"] == 1 and picture(bound)["source_start"] == pytest.approx(.28)
+    assert picture(free) == picture(silent)
+    assert picture(free)["speed"] == .5 and picture(free)["source_start"] == 0
+    assert free["status"] == "ok"
+    assert any("lip sync" in issue["message"] for issue in free["dialogue_diagnostics"])
+    assert free["dialogue_intervals"][0]["source_offset_ms"] == pytest.approx(-151.5)
+    voice, = free["voices"]
+    assert voice["at"] == 3.257 and voice["at_clip"] == 0
+    assert voice["words"][0]["preview_start"] == pytest.approx(.377)
+    saved, = json.loads((tmp_path / "free.voices.json").read_text())["voices"]
+    assert saved["at"] == saved["at_music"] == 3.257
+    assert saved["source_start"] == pytest.approx(.28)
+
+
+@pytest.mark.parametrize("anchor", [
+    {"at_music": 3, "at_clip": 0}, {"at_music": True}, {"at_music": "3"}, {"at_music": None},
+    {"at_music": float("nan")}, {"at_music": float("inf")}, {"at_music": -1}, {"at_music": 2.9}, {"at_music": 5},
+])
+def test_invalid_music_anchor_reports_problem(timed_cut, anchor):
+    run, _, _ = timed_cut
+    result = run("invalid", lines=[dict(segments=[0], **anchor)], include_words=True)
+    assert result["plan"] is None and "at_music" in result["problems"][0]
+
+
+def test_music_anchor_boundary_and_gap():
+    clips = [dict(timeline_start=3, timeline_end=4), dict(timeline_start=4, timeline_end=5)]
+    line = dict(line=0, at_music=4)
+    _, voices, _ = agent_cut.place_lines(clips, [line], [None, None])
+    assert voices == [dict(line, at=4, at_clip=1)]
+    clips[1]["timeline_start"] = 4.1
+    with pytest.raises(ValueError, match="at_music"):
+        agent_cut.place_lines(clips, [line], [None, None])
+
+
+def test_manual_audio_without_transcript(timed_cut, monkeypatch):
+    from clipflow.application.sources import inventory
+
+    run, revisions, _ = timed_cut
+    revisions["v1"] = None
+    monkeypatch.setattr(inventory, "probe_video", lambda *_: dict(duration_seconds=12))
+    result = run("manual", include_words=True, lines=[dict(source=[2, 3], at_music=3.25, gain=.8, duck_db=0)])
+    voice, = result["voices"]
+    assert voice["word_warnings"] == ["manual_source"] and voice["words"] == []
+    assert voice["gain"] == .8 and voice["duck_db"] == 0 and voice["song_start"] == 3.25
+
+
+def test_word_selection_and_zero_offset_keep_picture(timed_cut):
+    run, revisions, _ = timed_cut
+    revisions["v1"] = speech(segment(("a", .2, .3), ("b", .5, .8)))
+    line = dict(segments=[0], at_clip=0, offset=0, word_range=[1, 2], padding=[.03, .1])
+    result = run("oneword", include_words=True, lines=[line], speeds=[.5])
+    voice, = result["voices"]
+    assert voice["text"] == "b" and voice["source_start"] == pytest.approx(.47)
+    assert [w["index"] for w in voice["words"]] == [1]
+    assert voice["words"][0]["preview_start"] == pytest.approx(.03)
+    assert result["clips"][0]["speed"] == .5
+
+
+@pytest.mark.parametrize("words", [False, True])
+def test_transcript_revision_is_checked_before_placement(timed_cut, words):
+    run, revisions, _ = timed_cut
+    line = dict(segments=[0], at_music=3, transcript_id="v1")
+    assert run("fresh", lines=[line], include_words=words)["voices"][0]["text"] == "hello"
+    revisions["v2"] = speech(segment(("different", .4, .7)))
+    rejected = run("stale", lines=[line], include_words=words)
+    assert rejected["plan"] is None and "transcript_id" in rejected["problems"][0]
+
+
+def test_mcp_music_anchor_with_manual_and_word_selections(timed_cut, tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import anyio
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.mcp.tools import create_server
+
+    _, revisions, chapter = timed_cut
+    revisions["v1"] = speech(segment(("hello", .4, .7)))
+    for file in ("v.mp4", "a.mp3"):
+        (tmp_path / file).touch()
+    jobs = EditJobs(Workspace(tmp_path))
+    monkeypatch.setattr(jobs, "_planned_chapter", lambda *_: chapter)
+    monkeypatch.setattr(jobs, "_looked", lambda *_: None)
+
+    async def check():
+        server = create_server(jobs)
+        result = await server.call_tool("try_cut", dict(
+            video="v.mp4", audio="a.mp3", music_start=3, duration=2, include_words=True,
+            lines=[dict(segments=[0], at_music=3.257, transcript_id="v1"),
+                   dict(source=[2, 2.25], at_clip=0, offset=1.5, audio="original", gain=.8, duck_db=0)],
+            speeds=[.5]))
+        blocks = result[0] if isinstance(result, tuple) else result
+        obj = json.loads(blocks[0].text)
+        first, second = obj["voices"]
+        assert first["words"][0]["preview_start"] == pytest.approx(.377)
+        assert second["audio"] == "original" and second["song_start"] == 4.5
+        assert obj["clips"][0]["speed"] == .5
+        assert json.loads(Path(obj["words_path"]).read_bytes())["voices"] == obj["voices"]
+    try:
+        anyio.run(check)
+    finally:
+        jobs.close()
 
 
 def test_omitted_false_and_inherited_voice_over_slow_picture(setup_cut, tmp_path):
@@ -120,7 +239,7 @@ def test_automatic_lines_require_consent(setup_cut, monkeypatch, options, voiced
     monkeypatch.setattr(agent_cut, "cut_findings", findings)
     result = run("choice", lines=[], include_words=True, **options)
     assert bool(result["voices"]) is voiced
-    assert ("Missing voice" in result["problems"]) is not voiced
+    assert ("Missing voice" in [w["message"] for w in result.get("dialogue_diagnostics", [])]) is not voiced
 
 
 @pytest.mark.parametrize("accept", [True, False])

@@ -102,6 +102,7 @@ def test_import_agent_cut_to_ae(panel, tmp_path, monkeypatch, count):
             await anyio.sleep(0.02)
         assert done["state"] == "done" and done["look_final_args"] == inputs
         args = dict(final_plan=done["plan"], **done["look_final_args"])
+        jobs.look_final(**inputs, answer=dict(speech=["none"] * count, redo=False))
 
         async def send():
             result = await server.call_tool("import_cut_to_ae", args)

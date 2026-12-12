@@ -946,13 +946,13 @@ class EditJobs:
                 write_json_atomic(path, seen)
 
     def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None,
-                   include_details: bool = False) -> dict:
+                   include_details: bool = False, selections: Optional[list] = None) -> dict:
         """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
         from clipflow.application.editing.agent_cut import find_lines
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         result = find_lines(self.workspace.video(video), float(start), float(end), catalog=catalog,
-                            include_details=include_details)
+                            include_details=include_details, selections=selections)
         self._journal("find_lines", start=start, end=end, lines=len(result["lines"]))
         return result
 
@@ -1137,8 +1137,12 @@ class EditJobs:
 
         found = self._review_inputs(plan, plans)
         rendered = self._finished_cut(found)
+        from clipflow.application.editing import speech_review
+
+        expected = ["none" if speech == "none" else "synced" for speech in speech_review.observations(found)]
         result = look_final(Path(rendered["plan"]), Path(rendered["preview"]),
-                            dict(answer) if answer is not None else None)
+                            dict(answer) if answer is not None else None,
+                            **({"expected_speech": expected} if expected else {}))
         self._journal("look_final", plans=[p.parent.name for p in found], status=result["status"], answer=answer,
                       marks=len(result.get("marks", [])))
         return result
@@ -1158,6 +1162,7 @@ class EditJobs:
         :returns: ``state`` "open" with ``open_problems``, "rendering", "done" with ``agent_cut.apply_cut``'s
             result, or "failed" with ``error``.
         """
+        from clipflow.application.editing import speech_review
         from clipflow.application.editing.agent_cut import unresolved
         from clipflow.rendering.voice_levels import DEFAULT_DUCK_DB, duck_gain
 
@@ -1171,7 +1176,14 @@ class EditJobs:
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         key = tuple(found)
         revision = _cut_revision(self.workspace, found)
-        request = dict(revision=revision, catalog=str(catalog), source_effects=bool(source_effects), duck_db=duck_db)
+        blocked = [f"chapter {i}: {issue}" for i, path in enumerate(found)
+                   for issue in speech_review.blockers(path)]
+        if blocked:
+            if any(speech_review.read(path, ".seen.json").get("status") == "rejected" for path in found):
+                return dict(state="rejected", open_problems=blocked, next="revise picture or dialogue with try_cut")
+            return dict(state="open", open_problems=blocked, next="check_cut requires visible speech review")
+        request = dict(revision=revision, catalog=str(catalog), source_effects=bool(source_effects),
+                       duck_db=duck_db, dialogue_version=2)
         with self._condition:
             if key in self._cuts:
                 active, task = self._cuts[key]
@@ -1183,6 +1195,9 @@ class EditJobs:
             saved = self._saved_cut(found, revision, request)
             if saved is not None:
                 review = dict(plan=str(found[0])) if len(found) == 1 else dict(plans=[str(p) for p in found])
+                verdict = speech_review.read(Path(saved["plan"]), ".look.json")
+                if verdict.get("status") == "rejected":
+                    return dict(state="rejected", open_problems=verdict["problems"], next="revise with try_cut")
                 return _with_next(dict(saved, look_final_args=review))
             left = unresolved(found, keep or ())
             if left:
@@ -1214,6 +1229,8 @@ class EditJobs:
             return None
         record = json.loads(path.read_text(encoding="utf-8"))
         saved = record.get("request", {})
+        if saved.get("dialogue_version") != 2:
+            return None
         if saved.get("revision") != revision or (request is not None and saved != request):
             return None
         identity = record.get("output_identity")
@@ -1712,6 +1729,10 @@ class EditJobs:
             rendered = self._finished_cut(found)
             if final != self.workspace.contained(Path(rendered["plan"])):
                 raise ValueError("The current render differs from final_plan. Review the latest apply_cut result.")
+            from clipflow.application.editing import speech_review
+
+            if not speech_review.read(final, ".look.json").get("accepted"):
+                return dict(state="needs_review", warnings=["Complete look_final with speech review before import"])
             warnings = check_cut_import(self.workspace, final, rendered.get("source_effects", False))
             if warnings and not allow_audio_differences:
                 return dict(state="needs_review", warnings=warnings)
