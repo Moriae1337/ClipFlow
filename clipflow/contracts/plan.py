@@ -6,6 +6,8 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
+from clipflow.contracts.retiming import playback_duration
+
 
 class TimelineClip(BaseModel):
     """
@@ -27,6 +29,12 @@ class TimelineClip(BaseModel):
     timeline_end: float = Field(
         ..., gt=0.0, description="Placement end in seconds on the original music file's time axis"
     )
+    speed: float = Field(
+        default=1.0,
+        gt=0.0,
+        allow_inf_nan=False,
+        description="Constant playback speed multiplier",
+    )
 
     @property
     def clip_duration(self) -> float:
@@ -35,7 +43,7 @@ class TimelineClip(BaseModel):
 
     @model_validator(mode="after")
     def validate_clip_timestamps(self) -> "TimelineClip":
-        """Require increasing source/timeline intervals with matching durations.
+        """Require increasing intervals with speed-adjusted playback duration.
 
         :raises ValueError: For reversed ranges or a duration mismatch over 1 ms.
         """
@@ -50,9 +58,18 @@ class TimelineClip(BaseModel):
 
         source_dur = self.source_end - self.source_start
         timeline_dur = self.timeline_end - self.timeline_start
-        if abs(source_dur - timeline_dur) > 1e-3:
+        expected_dur = playback_duration(source_dur, self.speed)
+
+        if abs(expected_dur - timeline_dur) > 1e-3:
+            if self.speed == 1.0:
+                raise ValueError(
+                    f"Source duration ({source_dur:.3f}s) does not match "
+                    f"timeline duration ({timeline_dur:.3f}s)"
+                )
+
             raise ValueError(
-                f"Source duration ({source_dur:.3f}s) does not match timeline duration ({timeline_dur:.3f}s)"
+                f"Playback duration ({expected_dur:.3f}s at {self.speed:g}x) "
+                f"does not match timeline duration ({timeline_dur:.3f}s)"
             )
         return self
 
