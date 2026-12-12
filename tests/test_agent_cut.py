@@ -72,7 +72,8 @@ def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
         "the plan still has problems; fix them with plan_song until its status is ok, then cut"]
 
 
-def test_mcp_tools_return_json_and_sheets():
+@pytest.mark.parametrize("options, expected", [({}, True), ({"own_lines": False}, False)])
+def test_mcp_tools_return_json_and_sheets(options, expected):
     import pytest
 
     pytest.importorskip("mcp")
@@ -87,7 +88,8 @@ def test_mcp_tools_return_json_and_sheets():
             calls.append(("look_source", args))
             return dict(shots=[dict(scene=0)], sheets=[b"\xff\xd8look"])
 
-        def try_cut(self, *args):
+        def try_cut(self, *args, own_lines):
+            assert own_lines is expected
             calls.append(("try_cut", args))
             return dict(status="ok", problems=[], sheets=[b"\xff\xd8cut", b"\xff\xd8two"])
 
@@ -96,7 +98,7 @@ def test_mcp_tools_return_json_and_sheets():
         look = await server.call_tool("look_source", {"video": "v.mp4", "start": 5, "end": 9})
         cut = await server.call_tool("try_cut", {"video": "v.mp4", "shots": ["abcdefgh"], "audio": "a.mp3",
                                                  "needs": [0], "music_start": 3,
-                                                 "duration": 20})
+                                                 "duration": 20, **options})
         return list(look[0] if isinstance(look, tuple) else look), list(cut[0] if isinstance(cut, tuple) else cut)
 
     look, cut = anyio.run(check)
@@ -562,7 +564,9 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     assert seen["chapter"] == dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"],
                                    brief="Rival", plan_status="ok")
     assert seen["needs"] == [0]
-    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0)
+    assert seen["own_lines"] is True
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0, own_lines=False)
+    assert seen["own_lines"] is False
     assert seen["chapter"] is None
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 15.0)
     assert seen["chapter"] is None
