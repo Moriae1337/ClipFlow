@@ -1,6 +1,6 @@
 """Expose editable animation without requiring a GUI or a media-capable client."""
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from clipflow.animation.edit import Change
 from clipflow.animation.interchange import Target
@@ -71,6 +71,15 @@ def register_animation(server, jobs, read, write):
         key. Use mix or mask.center_x as parameter too. Unkey deletes an interior key.
         """
         return await anyio.to_thread.run_sync(api.update_animation, jobs.workspace, path, changes, revision)
+
+    @server.tool(annotations=write)
+    async def render_animation(path: str, profile: Literal["prores", "ffv1"]) -> dict[str, Any]:
+        """Bake a high-bit-depth SDR output plus a separate editable recipe in a new directory.
+
+        ProRes 422 HQ MOV uses 10-bit YUV. FFV1 MKV uses lossless 16-bit RGB after processing.
+        Both convert the first audio track to PCM. Use preview_animation for a smaller MP4.
+        """
+        return await anyio.to_thread.run_sync(api.preview_animation, jobs.workspace, path, profile)
 
     @server.tool(annotations=write)
     async def preview_animation(path: str) -> dict[str, Any]:

@@ -84,6 +84,7 @@ def test_mcp_sdk_contract_matches_original():
                 "inspect_animation",
                 "revise_animation",
                 "preview_animation",
+                "render_animation",
                 "analyze_color",
                 "mix_sfx",
                 "list_sfx_providers",

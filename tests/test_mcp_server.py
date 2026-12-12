@@ -28,6 +28,7 @@ EXPECTED_TOOLS = {
     "inspect_animation",
     "revise_animation",
     "preview_animation",
+    "render_animation",
     "analyze_color",
     "apply_cut",
     "cancel_batch",

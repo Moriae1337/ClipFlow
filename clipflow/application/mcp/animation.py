@@ -82,13 +82,15 @@ def inspect_animation(workspace: Workspace, path: str, frames: list[int]) -> dic
                         for i in frames]}
 
 
-def preview_animation(workspace: Workspace, path: str) -> dict:
-    from clipflow.rendering.animation_video import render_video
+def preview_animation(workspace: Workspace, path: str, profile: str = "preview") -> dict:
+    from clipflow.rendering.animation_video import PROFILES, render_video
 
     plan = load_animation(workspace, path)
     source = workspace.video(plan.video, allow_generated=True)
-    run = workspace.create_run("animation_preview_" + uuid4().hex)
-    result = render_video(source, run / "preview.mp4", plan)
+    if profile not in PROFILES:
+        raise ValueError("Unknown render profile.")
+    run = workspace.create_run("animation_" + profile + "_" + uuid4().hex)
+    result = render_video(source, run / (profile + PROFILES[profile][0]), plan, profile)
     return {**result, **snapshot(run, plan)}
 
 
