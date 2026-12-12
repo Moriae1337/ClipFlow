@@ -3,7 +3,7 @@
 from typing import Any, Literal, Optional
 
 from clipflow.animation.edit import Change
-from clipflow.animation.interchange import Target
+from clipflow.animation.interchange import Editor, Target
 from clipflow.animation.model import Animation, catalog
 from clipflow.animation.recipes import PRESETS
 from clipflow.application.mcp.animation_cut import Placement
@@ -104,9 +104,21 @@ def register_animation(server, jobs, read, write):
     async def check_animation(path: str) -> dict[str, Any]:
         """Check frame values and per-effect support for preview, After Effects, Fusion and CapCut.
 
-        Review issues, approximations and host assumptions before export. No editor is launched.
+        Review issues and prefix_options before export. No editor is launched or media baked.
         """
         return await anyio.to_thread.run_sync(api.check_animation, jobs.workspace, path)
+
+    @server.tool(annotations=write)
+    async def bake_animation_prefix(path: str, revision: str, target: Editor, through_id: str,
+                                    allow_approximation: bool = False) -> dict[str, Any]:
+        """Render the requested leading effects over black to a new ProRes file without alpha.
+
+        Copy a prefix option from check_animation. Use only when partial baking is intended.
+        Export the returned path for the remaining editable effects. Recover all controls from
+        original.path. For Fusion or CapCut use the new base in a matching segment from time zero.
+        """
+        return await anyio.to_thread.run_sync(api.bake_prefix, jobs.workspace, path, revision, target,
+                                              through_id, allow_approximation)
 
     @server.tool(annotations=write)
     async def export_animation(path: str, target: Target, allow_approximation: bool = False) -> dict[str, Any]:

@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from clipflow.animation.edit import Change, revise, revision
-from clipflow.animation.interchange import TARGETS, Target, capcut_layout, check_samples, preflight
+from clipflow.animation.interchange import TARGETS, Editor, Target, capcut_layout, check_samples, prefix_option, preflight
 from clipflow.animation.model import Animation
 from clipflow.application.mcp.animation_cut import Placement, bind_cut, verify_cut
 from clipflow.application.mcp.workspace import Workspace
@@ -106,7 +106,42 @@ def check_animation(workspace: Workspace, path: str) -> dict:
     """Check frame samples and every registered export before saving anything."""
     plan = load_animation(workspace, path)
     check_samples(plan)
-    return {"revision": revision(plan), "targets": [preflight(plan, name) for name in TARGETS]}
+    options = []
+    for target in ("after_effects", "fusion", "capcut"):
+        previous = None
+        for allow in (False, True):
+            option = prefix_option(plan, target, allow)
+            if option and option["through_id"] != previous:
+                options.append({"target": target, **option})
+                previous = option["through_id"]
+    return {"revision": revision(plan), "targets": [preflight(plan, name) for name in TARGETS],
+            "prefix_options": options}
+
+
+def bake_prefix(workspace: Workspace, path: str, expected: str, target: Editor,
+                through_id: str, allow_approximation: bool) -> dict:
+    """Bake only the reviewed prefix and retain both recipes with the new base."""
+    from clipflow.rendering.animation_video import render_video
+
+    plan = load_animation(workspace, path)
+    if revision(plan) != expected:
+        raise ValueError("Revision mismatch. Check the animation again.")
+    check_samples(plan)
+    option = prefix_option(plan, target, allow_approximation)
+    if not option or option["through_id"] != through_id:
+        raise ValueError("No matching prefix option. Run check_animation first.")
+    count = next(i + 1 for i, e in enumerate(plan.effects) if e.id == through_id)
+    run = workspace.create_run("animation_prefix_" + uuid4().hex)
+    base = run / "base.mov"
+    suffix = plan.model_copy(update={"video": base.relative_to(workspace.root).as_posix(),
+                                     "source_start": 0, "cut": None, "effects": plan.effects[count:]})
+    saved = run / "original"
+    saved.mkdir()
+    original = snapshot(saved, plan)
+    result = render_video(workspace.video(plan.video, allow_generated=True), base,
+                          plan.model_copy(update={"effects": plan.effects[:count]}), "prores")
+    return {**result, **snapshot(run, suffix), "original": original, "option": option,
+            "report": preflight(suffix, target)}
 
 
 def export_animation(workspace: Workspace, path: str, target: Target, allow_approximation: bool) -> dict:

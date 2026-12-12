@@ -9,6 +9,7 @@ from clipflow.animation.model import CONTROLS, Animation, Effect
 from clipflow.contracts.scalar_curve import ScalarCurve
 
 Target = Literal["preview", "after_effects", "fusion", "capcut", "otio"]
+Editor = Literal["after_effects", "fusion", "capcut"]
 AE_APPROX = {
     "grade": "Native Exposure and expression-linked channel mixers may clip at different stages.",
     "hue": "Color Balance rotates HLS instead of the preview HSV wheel.",
@@ -173,3 +174,30 @@ def preflight(plan: Animation, target: Target) -> dict:
     return {"target": target, "supported": not issues and all(r["mode"] != "unsupported" for r in rows),
             "base": "Rendered cut, source edits remain in the referenced EditPlan" if plan.cut else "Video trim",
             "effects": rows, "issues": issues, "notes": NOTES[target], "host_verified": False}
+
+
+def prefix_option(plan: Animation, target: Editor, allow_approximation: bool) -> dict | None:
+    """Find the shortest rendered prefix that leaves a usable native suffix."""
+    if target not in ("after_effects", "fusion", "capcut"):
+        raise ValueError("Expected an editable host.")
+    remaining = []
+    occupied = set()
+    for i in reversed(range(len(plan.effects))):
+        effect = plan.effects[i]
+        if not effect.enabled:
+            continue
+        # CapCut has one layout per segment. Give the last occurrence priority.
+        conflict = target == "capcut" and effect.kind in occupied
+        report = preflight(plan.model_copy(update={"effects": (effect,)}), target)
+        if report["issues"]:
+            return None
+        approximate = any(row["mode"] == "approximate" for row in report["effects"])
+        if conflict or not report["supported"] or (approximate and not allow_approximation):
+            if not remaining:
+                return None
+            return {"through_id": effect.id, "rendered": [e.id for e in plan.effects[:i + 1] if e.enabled],
+                    "editable": remaining[::-1], "allow_approximation": allow_approximation,
+                    "warning": "New SDR ProRes base over black, no alpha. Relink the prepared segment to this file."}
+        remaining.append(effect.id)
+        occupied.add(effect.kind)
+    return None
