@@ -59,6 +59,13 @@ class BanditEffectsSeparator:
 
         :raises RuntimeError: Missing weights or torch; inference errors propagate.
         """
+        return self._separate(audio, ["effects"])["effects"]
+
+    def stems(self, audio: np.ndarray) -> dict[str, np.ndarray]:
+        """Separate stereo 44.1 kHz input into co-timed speech, music and effects."""
+        return self._separate(audio, MODEL_CONFIG["stems"])
+
+    def _separate(self, audio: np.ndarray, names: list[str]) -> dict[str, np.ndarray]:
         import torch
         from torch.nn import functional as F
 
@@ -71,13 +78,13 @@ class BanditEffectsSeparator:
         border = CHUNK - step
         # Pad so every real sample is covered by full-weight chunk middles.
         padded = F.pad(mix, (border, border + CHUNK))
-        effects = MODEL_CONFIG["stems"].index("effects")
-        total = torch.zeros(2, padded.shape[-1])
+        indices = [MODEL_CONFIG["stems"].index(name) for name in names]
+        total = torch.zeros(len(indices), 2, padded.shape[-1])
         weight = torch.zeros(padded.shape[-1])
         with torch.no_grad():
             for start in range(0, padded.shape[-1] - CHUNK + 1, step):
                 part = padded[:, start : start + CHUNK].unsqueeze(0).to(self._device)
-                total[:, start : start + CHUNK] += model(part)[0, effects].float().cpu() * window
+                total[:, :, start : start + CHUNK] += model(part)[0, indices].float().cpu() * window
                 weight[start : start + CHUNK] += window
-        out = (total / weight.clamp_min(1e-6))[:, border : border + mix.shape[-1]]
-        return out.T.numpy()
+        out = (total / weight.clamp_min(1e-6))[:, :, border : border + mix.shape[-1]]
+        return {name: data.T.numpy() for name, data in zip(names, out)}
