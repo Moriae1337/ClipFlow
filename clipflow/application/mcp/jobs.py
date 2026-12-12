@@ -666,30 +666,43 @@ class EditJobs:
 
         :returns: Workspace-relative preview path, requested bounds and measured output metadata.
         """
+        return self._overlay(video, overlay, start=start, end=end, height=height)
+
+    def render_overlay(self, video: str, overlay: str) -> dict:
+        """Export the full input at its original resolution to a fresh workspace MP4."""
+        return self._overlay(video, overlay, start=0.0, end=None, height=None)
+
+    def _overlay(
+        self, video: str, overlay: str, *, start: float, end: Optional[float], height: Optional[int],
+    ) -> dict:
+        """Render an excerpt or, with no end bound, the entire video through EOF."""
         from clipflow.application.sources.inventory import probe_video
         from clipflow.rendering.overlay import render_overlay
 
         source = self.workspace.video(video, allow_generated=True)
         asset = self.workspace.overlay(overlay)
-        metadata = probe_video(source)
+        duration = probe_video(source)["duration_seconds"]
+        source_end = duration if end is None else end
 
-        if not 0 <= start < end <= metadata["duration_seconds"]:
+        if not 0 <= start < source_end <= duration:
             raise ValueError("Preview range outside video duration")
 
         directory = self.workspace.create_run("overlay-" + uuid4().hex)
-        preview = render_overlay(
+        filename = "final.mp4" if end is None else "preview.mp4"
+        rendered = render_overlay(
             video=source,
             overlay=asset,
-            output=directory / "preview.mp4",
+            output=directory / filename,
             start=start,
             end=end,
             height=height,
         )
-        result = probe_video(preview)
+        result = probe_video(rendered)
+        path_key = "output" if end is None else "preview"
         return {
-            "preview": str(preview.relative_to(self.workspace.root)),
+            path_key: str(rendered.relative_to(self.workspace.root)),
             "source_start": start,
-            "source_end": end,
+            "source_end": source_end,
             "duration": result["duration_seconds"],
             "width": result["width"],
             "height": result["height"],

@@ -1,4 +1,4 @@
-"""Check workspace overlay previews and frame inspection through MCP."""
+"""Check workspace overlay previews, final exports and frame inspection through MCP."""
 
 import json
 import subprocess
@@ -58,6 +58,13 @@ def test_overlay_paths_are_scoped(jobs, workspace):
         jobs.preview_overlay("silent.mp4", "silent.mp4", 0, 1)
     with pytest.raises(FileNotFoundError):
         jobs.preview_overlay("silent.mp4", "missing.ass", 0, 1)
+    with pytest.raises(ValueError, match="inside the configured workspace"):
+        jobs.render_overlay("silent.mp4", "../outside.png")
+    with pytest.raises(ValueError, match="inside the configured workspace"):
+        jobs.render_overlay("../outside.mp4", "title.ass")
+    with pytest.raises(ValueError, match="supported media"):
+        jobs.render_overlay("silent.mp4", "silent.mp4")
+    assert not list(workspace.root.glob("output/mcp/overlay-*"))
 
 
 def test_repeated_ass_previews_preserve_previous_render(jobs, workspace):
@@ -73,7 +80,28 @@ def test_repeated_ass_previews_preserve_previous_render(jobs, workspace):
     assert not (workspace.root / ".clipflow-library").exists()
 
 
-def test_stdio_png_preview_feeds_frame_inspection(workspace):
+def test_full_ass_export_keeps_input_and_previous_versions(jobs, workspace):
+    root = workspace.root
+    source = (root / "silent.mp4").read_bytes()
+    preview = jobs.preview_overlay("silent.mp4", "title.ass", 0.3, 0.8, height=54)
+    preview_path = root / preview["preview"]
+    preview_bytes = preview_path.read_bytes()
+    first = jobs.render_overlay("silent.mp4", "title.ass")
+    path = root / first["output"]
+    assert path.parent.parent == root / "output" / "mcp"
+    assert path.name == "final.mp4"
+    assert first["source_start"] == 0 and first["source_end"] == first["duration"] == 1
+    assert (first["width"], first["height"]) == (160, 90)
+    assert not first["has_audio"]
+    original = path.read_bytes()
+    second = jobs.render_overlay("silent.mp4", "title.ass")
+    assert first["output"] != second["output"]
+    assert original and path.read_bytes() == original
+    assert preview_path.read_bytes() == preview_bytes
+    assert (root / "silent.mp4").read_bytes() == source
+
+
+def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
     pytest.importorskip("mcp")
     import anyio
     from mcp import ClientSession, StdioServerParameters
@@ -107,5 +135,20 @@ def test_stdio_png_preview_feeds_frame_inspection(workspace):
             assert not frames.isError, frames.content
             assert json.loads(frames.content[0].text)["frame_indices"] == [0, 5]
             assert frames.content[2].mimeType == "image/jpeg"
+            final = await session.call_tool("render_overlay", {"video": "silent.mp4", "overlay": "mark.png"})
+            assert not final.isError, final.content
+            export = json.loads(final.content[0].text)
+            exported_path = Path(export.pop("output"))
+            assert not exported_path.is_absolute() and (workspace.root / exported_path).is_file()
+            assert export == {
+                "source_start": 0.0, "source_end": 1, "duration": 1,
+                "width": 160, "height": 90, "fps": "10/1", "has_audio": False,
+            }
+            review = await session.call_tool("inspect_frames", {
+                "video": str(exported_path), "timestamps": [0, 0.9],
+            })
+            assert not review.isError, review.content
+            assert json.loads(review.content[0].text)["frame_indices"] == [0, 9]
+            assert review.content[2].mimeType == "image/jpeg"
 
     anyio.run(check)
