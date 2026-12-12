@@ -65,7 +65,12 @@ def test_preview(tmp_path, rate, audio):
                 "effects": [{"id": "pulse", "kind": "invert", "start": 5, "end": 6}]}
         _, saved = await server.call_tool("create_animation", {"plan": data})
         _, checks = await server.call_tool("check_animation", {"path": saved["path"]})
-        assert {r["target"] for r in checks["targets"] if r["supported"]} == {"preview", "after_effects", "otio"}
+        assert {r["target"] for r in checks["targets"] if r["supported"]} == {
+            "preview", "after_effects", "otio", "fusion"}
+        _, bundle = await server.call_tool("package_animation", {
+            "path": saved["path"], "revision": saved["revision"], "target": "fusion", "allow_approximation": True})
+        group = (Path(bundle["directory"]) / "animation.setting").read_text()
+        assert "[5] = {1, Flags" in group and "[6] = {0, Flags" in group
         _, export = await server.call_tool("export_animation", {"path": saved["path"], "target": "otio"})
         _, imported = await server.call_tool("import_animation", {"path": export["artifact"]})
         assert imported["revision"] == saved["revision"]

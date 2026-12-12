@@ -3,7 +3,7 @@
 from typing import Any, Literal, Optional
 
 from clipflow.animation.edit import Change
-from clipflow.animation.interchange import Editor, Target
+from clipflow.animation.interchange import Editor, Target, compatibility
 from clipflow.animation.model import Animation, catalog
 from clipflow.animation.recipes import PRESETS
 from clipflow.application.mcp.animation_cut import Placement
@@ -17,7 +17,8 @@ def register_animation(server, jobs, read, write):
     @server.tool(annotations=read)
     async def animation_catalog() -> dict[str, Any]:
         """List animation operations, defaults, units and accepted ranges before editing a video."""
-        return {"effects": catalog(), "presets": list(PRESETS),
+        return {"effects": catalog(), "presets": list(PRESETS), "compatibility": compatibility(),
+                "scope": "Default full-clip writer mappings. Check the actual plan and host before claiming fidelity.",
                 "time": "Output frames [start,end). Curve at = (frame-start)/(end-start).",
                 "parameters": "Pass numbers or {keys:[{at:0,value:0},{at:1,value:1}]}. Hold on left key or use "
                               "incoming/outgoing {value,influence} for Bezier. Influence is percent.",
@@ -130,6 +131,23 @@ def register_animation(server, jobs, read, write):
         Explicitly allow approximations only after reviewing check_animation.
         """
         return await anyio.to_thread.run_sync(api.export_animation, jobs.workspace, path, target, allow_approximation)
+
+    @server.tool(annotations=write)
+    async def package_animation(path: str, revision: str, target: Editor, allow_approximation: bool = False,
+                                include_video: bool = False, include_source: bool = False,
+                                include_layers: bool = False) -> dict[str, Any]:
+        """Bundle a reviewed plan, compatibility report and eligible editor files in a new local ZIP.
+
+        Use check_animation first. A static pointwise look can also include a combined SDR .cube
+        when approximations are allowed. Set include_video only for a flattened MP4 with audio.
+        Set include_source only to copy the ENTIRE input video and any linked EditPlan into the ZIP.
+        Set include_layers to render two MP4s with editable last-effect opacity. Earlier stages are baked.
+        No upload or editor launch. Inspect delivery and native_status before using the result.
+        """
+        from clipflow.application.mcp.animation_package import package
+
+        return await anyio.to_thread.run_sync(package, jobs.workspace, path, revision, target,
+                                              allow_approximation, include_video, include_source, include_layers)
 
     @server.tool(annotations=write)
     async def build_capcut_draft(path: str, draft_path: str, segment_id: str,

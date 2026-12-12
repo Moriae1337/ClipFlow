@@ -71,10 +71,15 @@ def build_draft(workspace: Workspace, path: str, draft_path: str, segment_id: st
     if not isinstance(draft, dict) or not isinstance(draft.get("segments"), list):
         raise ValueError("Expected a complete CapCut draft.")
     expected = deepcopy(draft)
+    if not all(isinstance(s, dict) for s in expected["segments"]):
+        raise ValueError("Malformed STDraft segment.")
     targets = [s for s in expected["segments"] if s.get("id") == segment_id]
     if len(targets) != 1 or targets[0]["type"] not in ("VIDEO", "TEXT"):
         raise ValueError("Select one existing VIDEO or TEXT segment by id.")
     target = targets[0]
+    roots = [s.get("id") for s in expected["segments"] if s.get("type") == "DRAFT"]
+    if roots and (len(roots) != 1 or target.get("parent_id") != roots[0]):
+        raise ValueError("Select a root-level VIDEO or TEXT segment.")
     attrs, span = target["attributes"], target["timeline"]
     duration = span.get("duration.ms")
     if duration is None:

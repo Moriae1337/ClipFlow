@@ -93,6 +93,7 @@ def test_mcp_sdk_contract_matches_original():
                 "revise_animation",
                 "preview_animation",
                 "render_animation",
+                "package_animation",
                 "bake_animation_prefix",
                 "analyze_color",
                 "mix_sfx",

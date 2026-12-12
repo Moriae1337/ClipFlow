@@ -12,6 +12,7 @@ from clipflow.animation.interchange import (
     Target,
     capcut_layout,
     check_samples,
+    lut_option,
     prefix_option,
     preflight,
 )
@@ -123,7 +124,7 @@ def check_animation(workspace: Workspace, path: str) -> dict:
                 options.append({"target": target, **option})
                 previous = option["through_id"]
     return {"revision": revision(plan), "targets": [preflight(plan, name) for name in TARGETS],
-            "prefix_options": options}
+            "prefix_options": options, "lut": lut_option(plan)}
 
 
 def bake_prefix(workspace: Workspace, path: str, expected: str, target: Editor,
@@ -154,13 +155,17 @@ def bake_prefix(workspace: Workspace, path: str, expected: str, target: Editor,
 
 def export_animation(workspace: Workspace, path: str, target: Target, allow_approximation: bool) -> dict:
     """Write a new editor artifact only after checking its complete operation stack."""
+    plan = load_animation(workspace, path)
+    check_samples(plan)
+    return _export(workspace, plan, target, allow_approximation)
+
+
+def _export(workspace: Workspace, plan: Animation, target: Target, allow_approximation: bool) -> dict:
     import json
 
     from clipflow.animation.after_effects import jsx
-    from clipflow.animation.fusion import lua, setting
+    from clipflow.animation.fusion import attach_script, lua, setting
 
-    plan = load_animation(workspace, path)
-    check_samples(plan)
     report = preflight(plan, target)
     result = {"report": report, "revision": revision(plan)}
     if not report["supported"]:
@@ -197,6 +202,10 @@ def export_animation(workspace: Workspace, path: str, target: Target, allow_appr
         group = run / "animation.setting"
         group.write_text(setting(plan), encoding="utf-8")
         result["zero_origin_setting"] = str(group)
+        if any(e.enabled for e in plan.effects):
+            attach = run / "attach.lua"
+            attach.write_text(attach_script(plan), encoding="utf-8")
+            result["attach_script"] = str(attach)
     (run / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return {**result, **snapshot(run, plan), "status": "written", "artifact": str(artifact)}
 

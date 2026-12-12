@@ -4,11 +4,37 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
-from math import isfinite
+from math import ceil, isfinite
 
 import numpy as np
 
 from clipflow.contracts.scalar_curve import ScalarCurve
+
+
+def sample_track(samples: list[float], fps: Fraction, tolerance: float) -> LinearTrack:
+    """Fit visible samples on a millisecond clock, bracketing fractional frame times."""
+    if not samples or not 1 <= fps <= 240 or not isfinite(tolerance) or tolerance < 0:
+        raise ValueError("Invalid frame samples, rate or tolerance.")
+    times = np.arange(len(samples)) * float(1000 / fps)
+    reference = np.asarray(samples, dtype=float)
+    if not np.isfinite(reference).all():
+        raise ValueError("Expected finite samples.")
+    points = {0: samples[0], round(len(samples) * 1000 / fps): samples[-1]}
+    while True:
+        ordered = tuple(sorted(points.items()))
+        errors = np.abs(np.interp(times, *zip(*ordered)) - reference)
+        worst = int(errors.argmax())
+        error = float(errors[worst])
+        if error <= tolerance:
+            return LinearTrack(ordered, error, worst)
+        t = worst * 1000 / fps
+        # Flat across the two nearest ticks, even for a one-frame flash at 29.97 fps.
+        add = {int(t): samples[worst], ceil(t): samples[worst]}
+        if add.keys() <= points.keys():
+            return LinearTrack(ordered, error, worst, "time_resolution")
+        if len(points.keys() | add.keys()) > 128:
+            return LinearTrack(ordered, error, worst, "key_budget")
+        points.update(add)
 
 
 @dataclass(frozen=True)
