@@ -167,6 +167,22 @@ def skipped_gaps(found: List[dict], shown: List[dict]) -> List[dict]:
     return gaps
 
 
+def _motion_samples(shot: dict) -> list:
+    """Return stored motion samples without filling gaps."""
+    return (shot.get("motion_profile") or {}).get("samples", [])
+
+
+def _motion_rows(shots: Sequence[dict], start: float, end: float) -> list:
+    """Return [source second, motion score] rows in [start, end)."""
+    return sorted(
+        [round(s["time"], 6), round(s["score"], 4)]
+        for shot in shots
+        if shot["candidate"]["source_start"] < end and shot["candidate"]["source_end"] > start
+        for s in _motion_samples(shot)
+        if start <= s["time"] < end
+    )
+
+
 def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
                 page: Optional[int] = None) -> Dict[str, Any]:
     """List shots of a source range with time, speech share and motion, plus sheets of their frames.
@@ -178,6 +194,8 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
         thinned look left out), ``page``, ``pages``, ``speech_known``, ``muted`` (source spans with no
         sound at all; their shots carry ``no_sound`` and are kept out of plans), ``frames`` (each shot's middle
         frame when thinned, else its start, middle and end) and ``sheets`` as JPEG bytes.
+        Each shot's ``peak_motion_time`` is a source-second hint that may be a fallback
+        when ``motion_sample_count`` is zero.
     :raises ValueError: The video is not indexed, the range is empty or the page is outside it.
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -212,6 +230,8 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
             speech=source_speech_fraction(c["source_start"], c["source_end"], speech)
             if speech and silent < MUTED_SHARE else None,
             motion=round(c.get("motion_score", 0.5), 2),
+            peak_motion_time=c.get("peak_motion_time"),
+            motion_sample_count=len(_motion_samples(shot)),
             **({"no_sound": round(silent, 2)} if silent >= MUTED_SHARE else {}),
         ))
     spans = [(s["candidate"]["file_path"], s["candidate"]["source_start"], s["candidate"]["source_end"])
@@ -253,6 +273,8 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
         where the picture changes at once inside the range, a hint for trims), ``speech`` (share of the range
         where someone talks), ``lines`` spoken in it (find_lines indexes), ``ask`` and ``sheets``.
+        ``motion_samples`` gives full-frame [source second, intensity 0–1] rows in time order,
+        or an empty list when no measurements fall in the range.
     :raises ValueError: Neither or both of shot and range, an unknown shot, a range over 30 s, or bad
         frames, size or crop.
     """
@@ -298,6 +320,7 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     silent = muted_share(start, end, muted)
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
                 frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts,
+                motion_samples=_motion_rows([found] if shot is not None else snapshot["shots"], start, end),
                 speech=round(source_speech_fraction(start, end, speech), 2) if speech and silent < MUTED_SHARE
                 else None, lines=spoken,
                 ask=f"no sound here ({muted_text(start, end, muted)}): {MUTED_PICK}" if silent >= MUTED_SHARE

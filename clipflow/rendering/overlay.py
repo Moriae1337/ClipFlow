@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from clipflow.rendering.font_diagnostics import font_diagnostics
+
 
 def build_overlay_filter(
     kind: str,
@@ -65,6 +67,20 @@ def render_overlay(
     :returns: Absolute path to the new MP4.
     :raises FileExistsError: The destination already exists.
     """
+    path, _ = render_overlay_with_diagnostics(video, overlay, output, start=start, end=end, height=height)
+    return path
+
+
+def render_overlay_with_diagnostics(
+    video: Path,
+    overlay: Path,
+    output: Path,
+    *,
+    start: float = 0.0,
+    end: float | None = None,
+    height: int | None = None,
+) -> tuple[Path, dict | None]:
+    """Render once and return the MP4 path and observed ASS font choices, or None for PNG."""
     video = video.resolve(strict=True)
     overlay = overlay.resolve(strict=True)
     output = output.resolve()
@@ -88,7 +104,7 @@ def render_overlay(
         temporary = work / "render.mp4"
 
         command = [
-            "ffmpeg", "-v", "error", "-nostdin", "-n",
+            "ffmpeg", "-hide_banner", "-nostats", "-v", "info" if kind == "ass" else "error", "-nostdin", "-n",
             "-ss", str(start),
         ]
         if end is not None:
@@ -114,19 +130,24 @@ def render_overlay(
             str(temporary),
         ])
 
-        result = subprocess.run(
-            command,
-            cwd=work,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip())
+        # A missing glyph can be logged for every frame. Keep stderr off the Python heap.
+        diagnostics = None
+        with tempfile.TemporaryFile(dir=work) as log:
+            result = subprocess.run(
+                command, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+            )
+            if result.returncode:
+                log.seek(max(0, log.tell() - 4096))
+                raise RuntimeError(log.read().decode("utf-8", errors="replace").strip())
+            if kind == "ass":
+                log.seek(0)
+                diagnostics = font_diagnostics(
+                    line.decode("utf-8", errors="replace") for line in log if line.startswith(b"[Parsed_ass_")
+                )
         if not temporary.is_file() or temporary.stat().st_size == 0:
             raise RuntimeError("FFmpeg produced no video")
 
         with temporary.open("rb") as source, output.open("xb") as target:
             shutil.copyfileobj(source, target)
 
-    return output
+    return output, diagnostics

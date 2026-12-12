@@ -689,7 +689,7 @@ class EditJobs:
     ) -> dict:
         """Render an excerpt or, with no end bound, the entire video through EOF."""
         from clipflow.application.sources.inventory import probe_video
-        from clipflow.rendering.overlay import render_overlay
+        from clipflow.rendering.overlay import render_overlay_with_diagnostics
 
         source = self.workspace.video(video, allow_generated=True)
         asset = self.workspace.overlay(overlay)
@@ -701,7 +701,7 @@ class EditJobs:
 
         directory = self.workspace.create_run("overlay-" + uuid4().hex)
         filename = "final.mp4" if end is None else "preview.mp4"
-        rendered = render_overlay(
+        rendered, diagnostics = render_overlay_with_diagnostics(
             video=source,
             overlay=asset,
             output=directory / filename,
@@ -713,6 +713,7 @@ class EditJobs:
         path_key = "output" if end is None else "preview"
         return {
             path_key: str(rendered.relative_to(self.workspace.root)),
+            **({"font_diagnostics": diagnostics} if diagnostics is not None else {}),
             "source_start": start,
             "source_end": source_end,
             "duration": result["duration_seconds"],

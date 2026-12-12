@@ -58,6 +58,16 @@ means the renderer supplied no usable names.
 Use `preview_overlay` to check the actual ASS styling over the footage, then
 call `render_overlay` with the original video and ASS paths for a fresh MP4.
 
+For ASS, both replies include `font_diagnostics.selections` from the actual
+render. Each row groups a requested font, weight and slant with selected
+faces and warnings. Review `possible_font_substitution` when the first face
+name differs from the requested name after normalization. This is a hint
+because internal font names can differ. `glyph_fallback_requested` reports
+a lookup for another font. `missing_glyph` reports that the lookup failed.
+The logged codepoints may cover only the first character that triggered a
+lookup. Empty selections mean no evidence. Check `truncated` for omitted
+entries. Warnings never change the styling or block export.
+
 ### Offline CLI
 
 Run `clipflow --help` to list commands. `describe-scenes` and `describe-source`

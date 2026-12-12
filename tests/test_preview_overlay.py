@@ -101,6 +101,24 @@ def test_full_ass_export_keeps_input_and_previous_versions(jobs, workspace):
     assert (root / "silent.mp4").read_bytes() == source
 
 
+def test_ass_diagnostics_only_report_rendered_text(jobs, workspace):
+    asset = workspace.root / "title.ass"
+    asset.write_text(
+        asset.read_text(encoding="utf-8").replace(",,Title", r",,{\fnClipFlowAbsentFontXYZ}Title"),
+        encoding="utf-8",
+    )
+    before = jobs.preview_overlay("silent.mp4", "title.ass", 0, 0.3)
+    assert before["font_diagnostics"]["selections"] == []
+    excerpt = jobs.preview_overlay("silent.mp4", "title.ass", 0.6, 0.9)
+    final = jobs.render_overlay("silent.mp4", "title.ass")
+    for result in (excerpt, final):
+        rows = result["font_diagnostics"]["selections"]
+        row = next(r for r in rows if r["font"] == "ClipFlowAbsentFontXYZ")
+        assert row["selected_faces"]
+        assert "possible_font_substitution" in row["warnings"]
+    assert (workspace.root / final["output"]).is_file()
+
+
 def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
     pytest.importorskip("mcp")
     import anyio

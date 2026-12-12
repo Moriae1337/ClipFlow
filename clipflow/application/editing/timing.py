@@ -15,6 +15,7 @@ from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.contracts.media import CandidateSegment
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.plan import EditPlan, TimelineClip
+from clipflow.contracts.retiming import available_playback_duration
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import music_cut_points, offbeat_cut_options, plan_music_pacing, time_ordered_sequence
 from clipflow.planning.sequence_timing import place_where_visible
@@ -216,7 +217,8 @@ def time_sequence(
     if assembled:
         minimum = chapter_options["min_hold"]
         capacities = [
-            max((b - a - 1 / 30 for a, b in safe[str(i)]), default=0) for i in range(len(candidates))
+            max((available_playback_duration(a, b) for a, b in safe[str(i)]), default=0)
+            for i in range(len(candidates))
         ]
         if (
             type(minimum) not in (int, float)
@@ -266,7 +268,9 @@ def time_sequence(
         if interpretation_path is None:
             raise ValueError("Adaptive timing requires a cached music interpretation")
 
-        max_hold = max((b - a - 1 / 30 for choices in safe.values() for a, b in choices), default=0)
+        max_hold = max(
+            (available_playback_duration(a, b) for choices in safe.values() for a, b in choices), default=0
+        )
         brief = (
             report["theme"]
             + "\nOrdered visual needs and safe capacities:\n"
@@ -274,7 +278,7 @@ def time_sequence(
                 [
                     dict(
                         purpose=p["purpose"],
-                        max_hold=max((b - a - 1 / 30 for a, b in safe[str(i)]), default=0),
+                        max_hold=max((available_playback_duration(a, b) for a, b in safe[str(i)]), default=0),
                     )
                     for i, p in enumerate(report["parts"])
                 ]
