@@ -9,11 +9,25 @@ from clipflow.animation.model import CONTROLS, Animation, Effect
 from clipflow.contracts.scalar_curve import ScalarCurve
 
 Target = Literal["preview", "after_effects", "fusion", "capcut", "otio"]
+AE_APPROX = {
+    "grade": "Lumetri exposure, contrast and saturation use host transfer functions.",
+    "hue": "Color Balance rotates HLS instead of the preview HSV wheel.",
+    "blur": "Native Gaussian Blurriness is estimated as twice the pixel sigma.",
+    "sharpen": "Unsharp Mask uses the native kernel and threshold.",
+    "bloom": "Glow uses native highlight extraction and falloff. Softness has no separate control.",
+    "grain": "Monochrome Noise has a different distribution and seed.",
+    "posterize": "Native Posterize uses its own level rounding.",
+    "pixelate": "Mosaic uses rounded block counts.",
+    "directional_blur": "Native directional kernel and edge handling.",
+    "zoom_blur": "CC Radial Fast Blur uses its own radial sampling.",
+    "look": "Tint or Tritone interpolates native luma stops.",
+    "vignette": "Lumetri uses a centered native falloff.",
+}
 TARGETS = ("preview", "after_effects", "fusion", "capcut", "otio")
 SUPPORT = {
     "preview": set(CONTROLS),
     "otio": set(CONTROLS),
-    "after_effects": {"opacity", "transform", "invert", "flash"},
+    "after_effects": {"opacity", "transform", "invert", "flash", *AE_APPROX},
     "fusion": {"opacity", "transform"},
     "capcut": {"opacity", "transform"},
 }
@@ -67,6 +81,24 @@ def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
             return "Only a centered anchor is supported."
     curves = [v for v in [e.mix, *e.params.values()] if isinstance(v, ScalarCurve)]
     if target == "after_effects":
+        p = values(e)
+        if e.kind == "look" and (e.curves or (e.gradient and len(e.gradient) > 3)):
+            return "Tint and Tritone require two or three stops and no custom RGB curve."
+        if e.kind == "grain" and (p["size"] != 1 or e.seed is not None):
+            return "Native noise cannot preserve custom size or seed."
+        if e.kind == "bloom" and (e.tint not in (None, "#FFFFFF") or p["softness"] != .18):
+            return "Glow has no direct custom tint or highlight softness mapping."
+        if e.kind in ("vignette", "zoom_blur") and (p["center_x"] != .5 or p["center_y"] != .5):
+            return "Only the native centered variant is mapped."
+        if e.kind == "pixelate" and isinstance(p["size"], ScalarCurve):
+            return "Changing pixel size requires nonlinear conversion to Mosaic block counts."
+        if e.kind in ("posterize", "grade", "vignette", "sharpen"):
+            bounds = {"posterize": {"levels": 255}, "grade": {"saturation": 2},
+                      "vignette": {"radius": 1, "feather": 1}, "sharpen": {"amount": 4}}
+            for name, limit in bounds[e.kind].items():
+                v = p[name]
+                if any(x > limit for x in ([k.value for k in v.keys] if isinstance(v, ScalarCurve) else [v])):
+                    return f"{name} exceeds this native mapping's range of {limit}."
         if any(h and h.influence < .1 for c in curves for k in c.keys for h in (k.incoming, k.outgoing)):
             return "Temporal influence below the AE 0.1 percent minimum."
         if e.kind == "opacity" and e.mix != 1:
@@ -130,6 +162,8 @@ def preflight(plan: Animation, target: Target) -> dict:
             row.update(mode="pixels")
         elif target == "capcut" and row["metrics"]:
             row.update(mode="approximate")
+        elif target == "after_effects" and e.kind in AE_APPROX:
+            row.update(mode="approximate", reason=AE_APPROX[e.kind])
         elif e.kind == "transform":
             row.update(mode="approximate", reason="Native borders and resampling differ from reflected preview.")
         else:

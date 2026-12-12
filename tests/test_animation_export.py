@@ -54,7 +54,7 @@ def test_native_tracks(tmp_path):
 @pytest.mark.parametrize("target", ["fusion", "capcut", "after_effects"])
 def test_blocked_stack_has_no_partial_export(tmp_path, target):
     plan = make_plan({"id": "mask", "kind": "opacity", "mask": {"shape": "ellipse"}},
-                     {"id": "light", "kind": "bloom"})
+                     {"id": "light", "kind": "glow"})
     ws, path = save(tmp_path, plan)
     before = set(tmp_path.rglob("*"))
     result = export_animation(ws, path, target, True)
@@ -98,7 +98,7 @@ def test_jsx_runs_against_property_double(tmp_path):
       return {canVaryOverTime:true,property:prop, getSeparationFollower:prop,
         setValuesAtTimes:function(t,v){recordings.push([name,t,v]);this.numKeys=t.length;},
         setTemporalEaseAtKey:function(i,x,y){recordings.push([i,x,y]);},
-        setInterpolationTypeAtKey:function(){}, setValue:function(){}, addProperty:function(){}};
+        setInterpolationTypeAtKey:function(){}, setValue:function(){}, addProperty:prop};
     }
     var app={project:{importFile:function(){return {width:640,height:360,pixelAspect:1,duration:5};},
         items:{addComp:function(){return {layers:{add:prop,addSolid:prop},openInViewer:function(){}};}}},
@@ -109,3 +109,37 @@ def test_jsx_runs_against_property_double(tmp_path):
     rows = json.loads(data)
     assert rows[0] == ["ADBE Opacity", [0, .5, 1], [0, 100, 0]]
     assert rows[1][2][0] == {"speed": 200, "influence": 25}
+
+
+def test_host_block_and_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from clipflow.application.mcp import animation_ae
+
+    plan = make_plan({"id": "blur", "kind": "blur"})
+    ws, path = save(tmp_path, plan)
+    assert animation_ae.build_project(ws, path, False)["status"] == "approximation_required"
+    monkeypatch.setattr(animation_ae, "installed_host", lambda: tmp_path / "AfterFX.com")
+
+    def fake_build(command, **kwargs):
+        script = Path(command[-1])
+        assert command[1:-1] == ["-m", "-noui", "-r"]
+        assert script.parent != Path(path).parent
+        assert "app.project.numItems" in script.read_text()
+        (script.parent / "animation.aep").write_bytes(b"fixture")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(animation_ae.subprocess, "run", fake_build)
+    result = animation_ae.build_project(ws, path, True)
+    assert result["status"] == "written"
+    assert Path(result["project"]).read_bytes() == b"fixture"
+
+
+@pytest.mark.parametrize("kind,params", [
+    ("grade", {"saturation": 1.5}), ("directional_blur", {}), ("hue", {}), ("look", {}),
+    ("zoom_blur", {}), ("grain", {}), ("bloom", {}), ("sharpen", {}), ("blur", {}),
+    ("pixelate", {}), ("vignette", {}), ("posterize", {}),
+])
+def test_approximation_report(kind, params):
+    plan = make_plan({"id": "test", "kind": kind, "params": params})
+    assert preflight(plan, "after_effects")["effects"][-1]["mode"] == "approximate"
