@@ -1,11 +1,12 @@
 """Editor-independent stereo audio events and automation."""
 
 from graphlib import CycleError, TopologicalSorter
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from clipflow.contracts.audio_effects import AudioEffect, Compressor, ReverseReverb, Stutter, TapeStop
+from clipflow.contracts.scalar_curve import ScalarCurve
 
 
 class _AudioModel(BaseModel):
@@ -44,7 +45,7 @@ class AudioEvent(GainStage):
     stem_offset: Optional[float] = Field(default=None, ge=0)
     blend: float = Field(default=0, ge=0, le=1)
     rate: float = Field(default=1, ge=0.125, le=8)
-    pitch_semitones: float = Field(default=0, ge=-12, le=12)
+    pitch_semitones: Union[Annotated[float, Field(ge=-12, le=12)], ScalarCurve] = 0
     tempo: float = Field(default=1, ge=0.5, le=2)
     preserve_formants: bool = False
     reverse: bool = False
@@ -58,6 +59,16 @@ class AudioEvent(GainStage):
     level_db: float = Field(default=-18, ge=-100, le=0)
     highpass: Optional[float] = Field(default=None, gt=0, lt=24000)
     lowpass: Optional[float] = Field(default=None, gt=0, lt=24000)
+
+    @field_validator("pitch_semitones")
+    @classmethod
+    def valid_pitch(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not -12 <= point.value <= 12:
+                        raise ValueError("Pitch keys and handles must be within ±12 semitones.")
+        return value
 
     @model_validator(mode="after")
     def valid_event(self):

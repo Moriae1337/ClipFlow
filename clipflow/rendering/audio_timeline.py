@@ -43,8 +43,7 @@ def _event(event: AudioEvent, read):
 
         rate = Fraction(event.rate).limit_denominator(10000)
         x = signal.resample_poly(x, rate.denominator, rate.numerator, axis=0)
-    if event.pitch_semitones != 0 or event.tempo != 1:
-        x = pitch_tempo(x, event.pitch_semitones, event.tempo, event.preserve_formants)
+    x = pitch_tempo(x, event.pitch_semitones, event.tempo, event.preserve_formants)
     if event.highpass:
         filt = signal.butter(2, event.highpass, "high", fs=RATE, output="sos")
         x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
