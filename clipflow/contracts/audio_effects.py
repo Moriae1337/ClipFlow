@@ -182,4 +182,26 @@ class TapeStop(BaseModel):
         return self
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, TapeStop]
+class Stutter(BaseModel):
+    """Replay one track fragment in beat slots, optionally changing playback pitch per hit."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["stutter"]
+    enabled: bool = True
+    start_s: float = Field(ge=0)
+    bpm: float = Field(ge=1, le=400)
+    pattern_beats: list[Annotated[float, Field(ge=1 / 32, le=16)]] = Field(min_length=1, max_length=128)
+    semitones: Optional[list[Annotated[float, Field(ge=-12, le=12)]]] = None
+    gate: float = Field(default=.78, ge=.05, le=1)
+    mix: float = Field(default=1, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def matching_notes(self):
+        if self.semitones is not None and len(self.semitones) != len(self.pattern_beats):
+            raise ValueError("Provide one semitone offset per stutter hit.")
+        return self
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, TapeStop, Stutter]

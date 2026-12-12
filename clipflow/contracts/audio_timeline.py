@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor, TapeStop
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, Stutter, TapeStop
 
 
 class _AudioModel(BaseModel):
@@ -102,6 +102,10 @@ class AudioTimeline(GainStage):
             for effect in track.effects:
                 if isinstance(effect, TapeStop) and effect.resume_s > self.duration:
                     raise ValueError(f"Tape stop {effect.id} resumes beyond the timeline.")
+                if isinstance(effect, Stutter):
+                    end = effect.start_s + sum(effect.pattern_beats) * 60 / effect.bpm
+                    if end > self.duration + 1e-9:
+                        raise ValueError(f"Stutter {effect.id} ends beyond the timeline.")
         self.render_order()
         return self
 
