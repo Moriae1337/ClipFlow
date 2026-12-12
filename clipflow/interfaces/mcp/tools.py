@@ -283,18 +283,16 @@ def create_server(jobs):
         return with_sheets(result, "shot")
 
     @server.tool(annotations=read, structured_output=False)
-    async def look_song(audio: str, start: Optional[float] = None, end: Optional[float] = None,
-                        detailed: bool = False) -> dict:
+    async def look_song(audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
         """See a song before cutting it in chapters: length, tempo, energy per 5 s (level 0-9) and chapter edges.
 
-        Keep adjacent chapters touching. With start and end in song seconds (at most 30 s apart),
-        the default lists beats and strong off-beat hits ranked 0-9 within the song.
-        Set detailed=true with both bounds for all detected beats and onsets in [start, end),
-        including weak and coincident events. Time is unrounded. onset_strength and accent_score
-        are normalized 0-1. Beat accents combine onset and bass when available. A tracked beat
-        may have no audible attack. Cuts can use either list and holds are preferences.
+        With start and end in song seconds (at most 30 s apart), get every beat and onset
+        in [start, end), including weak and coincident events. Both lists follow columns:
+        [time in song seconds, onset_strength 0-1, accent_score 0-1]. Times are rounded to
+        five decimals and scores to three. Beat accents combine onset and bass when available.
+        A tracked beat may have no audible attack. Cuts can use either list and holds are preferences.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end, detailed=detailed))
+        return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end))
 
     @server.tool(annotations=write, structured_output=False)
     async def plan_song(

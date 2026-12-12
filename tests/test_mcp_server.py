@@ -29,7 +29,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
                                   "prepare_cut_audit", "get_cut_audit_request", "get_cut_audit_card", "submit_cut_audit_response", "start_batch", "list_batch_jobs", "get_batch_status", "resume_batch", "cancel_batch", "get_batch_model_request", "get_batch_scene_card", "submit_batch_model_response"}
             assert tools["get_scene_card"].annotations.readOnlyHint is True
             assert tools["inspect_frames"].annotations.readOnlyHint is True
-            assert tools["look_song"].inputSchema["properties"]["detailed"]["default"] is False
+            assert set(tools["look_song"].inputSchema["properties"]) == {"audio", "start", "end"}
             assert tools["get_model_requests"].annotations.readOnlyHint is True
             assert tools["submit_model_responses"].annotations.readOnlyHint is False
             assert tools["start_edit"].annotations.readOnlyHint is False

@@ -736,13 +736,12 @@ class EditJobs:
 
         return self.workspace.contained(self.workspace.root / "output" / "mcp" / ("song-" + fingerprint_source(audio)[:12]))
 
-    def look_song(self, audio: str, start: Optional[float] = None, end: Optional[float] = None,
-                  *, detailed: bool = False) -> dict:
+    def look_song(self, audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
         """Describe a workspace song for chapter planning, or zoom into a range; see ``agent_cut.look_song``."""
         from clipflow.application.editing.agent_cut import look_song
 
         song = self.workspace.audio(audio)
-        return look_song(song, self._song_dir(song), start, end, detailed=detailed)
+        return look_song(song, self._song_dir(song), start, end)
 
     def plan_song(self, video: str, audio: str, brief: str, chapters: list, why: str = "",
                   catalog_path: Optional[str] = None) -> dict:

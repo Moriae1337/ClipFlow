@@ -62,6 +62,72 @@ def test_timeline_clip_matching_duration():
         )
 
 
+@pytest.mark.parametrize(
+    ("speed", "duration"),
+    [
+        (0.25, 8.0),
+        (0.5, 4.0),
+        (1.0, 2.0),
+        (2.0, 1.0),
+    ],
+)
+def test_timeline_clip_playback_speed(speed, duration):
+    clip = TimelineClip(
+        asset_path="movie.mp4",
+        source_start=100.0,
+        source_end=102.0,
+        timeline_start=5.0,
+        timeline_end=5.0 + duration,
+        speed=speed,
+    )
+
+    assert clip.clip_duration == pytest.approx(duration)
+    assert clip.speed == speed
+    assert TimelineClip.model_validate_json(
+        clip.model_dump_json()
+    ) == clip
+
+
+def test_timeline_clip_default_speed():
+    clip = TimelineClip(
+        asset_path="movie.mp4",
+        source_start=100.0,
+        source_end=102.0,
+        timeline_start=5.0,
+        timeline_end=7.0,
+    )
+
+    assert clip.speed == 1.0
+
+
+def test_timeline_clip_speed_duration_mismatch():
+    with pytest.raises(ValidationError, match="Playback duration"):
+        TimelineClip(
+            asset_path="movie.mp4",
+            source_start=100.0,
+            source_end=102.0,
+            timeline_start=5.0,
+            timeline_end=8.0,
+            speed=0.5,
+        )
+
+
+@pytest.mark.parametrize(
+    "speed",
+    [0.0, -1.0, float("nan"), float("inf")],
+)
+def test_timeline_clip_invalid_speed(speed):
+    with pytest.raises(ValidationError):
+        TimelineClip(
+            asset_path="movie.mp4",
+            source_start=100.0,
+            source_end=102.0,
+            timeline_start=5.0,
+            timeline_end=7.0,
+            speed=speed,
+        )
+
+
 def test_edit_plan_json_serialization():
     clip1 = TimelineClip(
         asset_path="/videos/raw_01.mp4",
