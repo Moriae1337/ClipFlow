@@ -654,6 +654,49 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def preview_overlay(
+        self,
+        video: str,
+        overlay: str,
+        start: float,
+        end: float,
+        height: Optional[int] = 540,
+    ) -> dict:
+        """Render a workspace overlay over a video-relative interval.
+
+        :returns: Workspace-relative preview path, requested bounds and measured output metadata.
+        """
+        from clipflow.application.sources.inventory import probe_video
+        from clipflow.rendering.overlay import render_overlay
+
+        source = self.workspace.video(video, allow_generated=True)
+        asset = self.workspace.overlay(overlay)
+        metadata = probe_video(source)
+
+        if not 0 <= start < end <= metadata["duration_seconds"]:
+            raise ValueError("Preview range outside video duration")
+
+        directory = self.workspace.create_run("overlay-" + uuid4().hex)
+        preview = render_overlay(
+            video=source,
+            overlay=asset,
+            output=directory / "preview.mp4",
+            start=start,
+            end=end,
+            height=height,
+        )
+        result = probe_video(preview)
+        return {
+            "preview": str(preview.relative_to(self.workspace.root)),
+            "source_start": start,
+            "source_end": end,
+            "duration": result["duration_seconds"],
+            "width": result["width"],
+            "height": result["height"],
+            "fps": result["fps"],
+            "has_audio": result["has_audio"],
+        }
+
     def inspect_frames(self, video: str, timestamps: list[float]) -> dict:
         """Inspect workspace footage or an existing render."""
         from clipflow.application.editing.inspection import inspect_frames

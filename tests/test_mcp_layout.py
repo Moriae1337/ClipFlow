@@ -69,6 +69,7 @@ def test_mcp_sdk_contract_matches_original():
                 "look_source",
                 "look_shot",
                 "inspect_frames",
+                "preview_overlay",
                 "look_song",
                 "plan_song",
                 "find_lines",

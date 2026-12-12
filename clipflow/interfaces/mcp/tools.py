@@ -250,6 +250,24 @@ def create_server(jobs):
         result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path, page))
         return with_sheets(result, "look")
 
+    @server.tool(annotations=write)
+    async def preview_overlay(
+        video: str,
+        overlay: str,
+        start: float,
+        end: float,
+        height: Optional[int] = 540,
+    ) -> dict:
+        """Preview an ASS or PNG overlay on a workspace video.
+
+        Start and end use original video seconds.
+        Set height to null to preserve source resolution.
+        The returned preview can be passed to inspect_frames.
+        """
+        return await anyio.to_thread.run_sync(
+            jobs.preview_overlay, video, overlay, start, end, height,
+        )
+
     @server.tool(annotations=read, structured_output=False)
     async def inspect_frames(video: str, timestamps: list[float]):
         """Inspect 1–16 frames at video-relative times in seconds.

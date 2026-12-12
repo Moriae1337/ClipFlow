@@ -38,6 +38,11 @@ def _probe_video(path):
         raise ValueError("Missing or invalid video duration, FPS or dimensions") from error
 
 
+def probe_video(path: Path) -> dict:
+    """Return video duration, dimensions, frame rate and audio presence."""
+    return _probe_video(path)
+
+
 def import_videos(folder: Path, catalog_path: Path):
     """Commit each successful file independently and retry failed files on rerun.
 
