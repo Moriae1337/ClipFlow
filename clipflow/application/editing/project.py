@@ -17,6 +17,7 @@ from clipflow.infrastructure.source_identity import source_signature
 from clipflow.rendering.commands import _build_audio_filtergraph
 from clipflow.rendering.mapped_renderer import _validate_dialogue
 from clipflow.rendering.project_qa import inspect_output
+from clipflow.rendering.project_trace import trace_block
 from clipflow.rendering.renderer import render_preview
 from clipflow.rendering.timeline import _timeline_video_parts
 
@@ -77,6 +78,13 @@ def _piece(ws, folder, p, edit, index, length, linked, reuse):
         for clip in cut.clips:
             clip.timeline_start, clip.timeline_end = 0, cut.music_end
     sources = {c.asset_path: source_signature(Path(c.asset_path)) for c in cut.clips}
+    ordinary = bool(
+        not linked
+        and cut.clips
+        and cut.clips[0].speed == 1
+        and cut.clips[0].time_map is None
+        and not getattr(cut.clips[0], "effect_stack", None)
+    )
     key = digest_json([1, cut.model_dump(mode="json"), sources, p.width, p.height, p.fps])
     cache = ws.contained(ws.root / ".clipflow-cache" / "picture" / (key + ".json"))
     if reuse and cache.is_file():
@@ -84,13 +92,18 @@ def _piece(ws, folder, p, edit, index, length, linked, reuse):
             saved = json.loads(cache.read_bytes())
             picture = ws.video(saved["path"], allow_generated=True)
             if saved["key"] == key and source_signature(picture) == saved["signature"]:
-                return picture, True
+                if not ordinary or saved.get("trace"):
+                    return picture, True, saved.get("trace")
         except (OSError, KeyError, ValueError, TypeError):
             pass
     picture = folder / (uuid4().hex + ".mp4")
+    trace = None
     if cut.clips:
         cut.music_path = str(folder / "silence.wav")
-        render_preview(cut, str(picture), p.width, p.height, p.fps)
+        if ordinary:
+            trace = trace_block(cut, picture, p.width, p.height, p.fps)
+        else:
+            render_preview(cut, str(picture), p.width, p.height, p.fps)
     else:
         _run(
             folder,
@@ -110,10 +123,15 @@ def _piece(ws, folder, p, edit, index, length, linked, reuse):
         cache.parent.mkdir(parents=True, exist_ok=True)
         write_json_atomic(
             cache,
-            dict(key=key, path=picture.relative_to(ws.root).as_posix(), signature=source_signature(picture)),
+            dict(
+                key=key,
+                path=picture.relative_to(ws.root).as_posix(),
+                signature=source_signature(picture),
+                trace=trace,
+            ),
             overwrite=True,
         )
-    return picture, False
+    return picture, False, trace
 
 
 def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
@@ -316,9 +334,9 @@ def render_project(ws: Workspace, plan: Union[ProjectPlan, str], render=False, s
         blocks = [(0, None, total)]
     pieces, hits = [], []
     for offset, index, length in blocks:
-        path, hit = _piece(ws, folder, p, edit, index, length, linked, reuse)
+        path, hit, trace = _piece(ws, folder, p, edit, index, length, linked, reuse)
         pieces.append(path)
-        hits.append(dict(frame=offset, clip=index, cached=hit))
+        hits.append(dict(frame=offset, clip=index, cached=hit, first_input=trace))
     if p.animation:
         animated, report["animation"] = _animate(ws, folder, pieces, animation)
         pieces = [animated]
