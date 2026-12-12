@@ -50,6 +50,49 @@ def test_music_file_rejects_another_song_or_another_kind(audio, tmp_path):
         steps.load_music(block_map, path)
 
 
+def test_mcp_reports_locked_cuts_on_the_chapter_clock(cut_window, tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import anyio
+    from clipflow.application.editing import agent_cut
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.mcp.tools import create_server
+
+    video, audio, snapshot, _ = cut_window
+    jobs = EditJobs(Workspace(tmp_path))
+    chapter = dict(needs=["one", "two", "three"], source=[0, 25], story="colors")
+    monkeypatch.setattr(jobs, "_planned_chapter", lambda *_: chapter)
+    monkeypatch.setattr(jobs, "_looked", lambda *_: None)
+    monkeypatch.setattr(agent_cut, "source_speech", lambda *_: [])
+    monkeypatch.setattr(agent_cut, "load_transcript", lambda *_: None)
+    monkeypatch.setattr(agent_cut, "muted_spans", lambda *_: [])
+    monkeypatch.setattr(agent_cut, "cut_sheets", lambda *_: [])
+    monkeypatch.setattr(agent_cut, "picked_sheets", lambda *_: [])
+    monkeypatch.setattr(agent_cut, "clear_edges", lambda clip, *_: (clip, None))
+
+    async def check():
+        server = create_server(jobs)
+        args = dict(video=video.name, audio=audio.name, music_start=5, duration=4,
+                    shots=[s["shot_id"] for s in snapshot["shots"]], needs=[0, 1, 2])
+
+        async def run(**options):
+            reply = await server.call_tool("try_cut", dict(args, **options))
+            blocks = reply[0] if isinstance(reply, tuple) else reply
+            return json.loads(blocks[0].text)
+
+        assert "cut_report" not in await run()
+        locked = await run(cut_times=[6.237, None])
+        assert locked["cut_report"] == [dict(after_clip=0, requested_song_time=6.237, timeline_time=6.237,
+                                             preview_frame=37, fps=30, preview_song_time=6.233333, offset_ms=-3.667)]
+        invalid = await run(cut_times=[])
+        assert invalid["plan"] is None and "cut_times" in invalid["problems"][0]
+
+    try:
+        anyio.run(check)
+    finally:
+        jobs.close()
+
+
 def test_time_to_music_uses_the_music_file_and_pins_the_window(audio, tmp_path, monkeypatch):
     path, calls = audio
     music = steps.analyze_music_file(path, tmp_path / "music.json")

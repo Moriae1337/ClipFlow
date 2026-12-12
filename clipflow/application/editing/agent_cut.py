@@ -1255,6 +1255,7 @@ def try_cut(
     ramps: Optional[List[dict]] = None,
     include_words: bool = False,
     auto_shift: bool = False,
+    cut_times: Optional[List[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -1278,6 +1279,7 @@ def try_cut(
     :param speeds: Override planned multipliers in shot order. Assigned source dialogue restores normal speed.
     :param events: One optional source event per clip, targeted in original song seconds.
         Each aligned clip reports its predicted chapter preview frame and signed offset in milliseconds.
+    :param cut_times: Fixed song seconds between consecutive shots, with None for free cuts.
     :param auto_shift: Allow shifts within the trim to avoid unvoiced speech and edge cuts.
     :param own_lines: Opt into adding whole lines for unvoiced speech when no new problems arise.
         The voiced attempt is written as a ``-voiced`` sibling of ``output``.
@@ -1289,7 +1291,7 @@ def try_cut(
         video, shots, audio, output, music_start=music_start, duration=duration, catalog=catalog,
         music=music, lines=lines, previous=previous, chapter=chapter, needs=needs, trims=trims,
         holds=holds, looked=looked, own_lines=own_lines, events=events, speeds=speeds, ramps=ramps,
-        auto_shift=auto_shift, word_snapshot={} if include_words else None,
+        auto_shift=auto_shift, cut_times=cut_times, word_snapshot={} if include_words else None,
     )
     if include_words and result["plan"]:
         plan = Path(result["plan"])
@@ -1302,7 +1304,7 @@ def try_cut(
 
 def _cut_attempt(
     video, shots, audio, output, *, music_start, duration, catalog, music, lines, previous, chapter,
-    needs, trims, holds, looked, own_lines, events, speeds, ramps, auto_shift, word_snapshot,
+    needs, trims, holds, looked, own_lines, events, speeds, ramps, auto_shift, cut_times, word_snapshot,
 ) -> Dict[str, Any]:
     """Resolve one candidate, sharing the first requested transcript revision across retries."""
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -1399,6 +1401,7 @@ def _cut_attempt(
                            catalog=catalog, music=music, brief=brief or "",
                            purposes=[planned_needs[n] for n in needs],
                            trims=trims, holds=holds,
+                           **({"cut_times": cut_times} if cut_times is not None else {}),
                            **({"min_hold": chapter["min_hold"]} if "min_hold" in chapter else {}),
                            **({"speeds": rates} if speeds is not None or curves else {}))
     except ValueError as error:
@@ -1427,10 +1430,11 @@ def _cut_attempt(
 
     owners = [owner(c) for c in plan["clips"]]
     timed, aligned = plan["clips"], {}
+    if events or cut_times is not None:
+        timing = json.loads(Path(result["timing"]).read_text(encoding="utf-8"))
     if events:
         from clipflow.application.editing.event_alignment import align_events
 
-        timing = json.loads(Path(result["timing"]).read_text(encoding="utf-8"))
         try:
             timed, aligned = align_events(timed, events, timing, plan["music_start"], curves)
         except ValueError as error:
@@ -1548,7 +1552,7 @@ def _cut_attempt(
                 music_start=music_start, duration=duration, catalog=catalog, music=music,
                 lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
                 trims=trims, holds=holds, looked=looked, own_lines=False, speeds=speeds, events=events, ramps=ramps,
-                auto_shift=auto_shift, word_snapshot=word_snapshot,
+                auto_shift=auto_shift, cut_times=cut_times, word_snapshot=word_snapshot,
             )
 
         tries = [offers] + ([[line] for line in offers] if len(offers) > 1 else [])
@@ -1570,10 +1574,23 @@ def _cut_attempt(
     listed_voices = [dict(line=v["line"], text=v["text"], at=round(v["at"], 2),
                           duration=round(v["duration"], 2), at_clip=v["at_clip"]) for v in voices]
     extra = {}
+    if cut_times is not None:
+        fps, origin = timing["timing"]["fps"], plan["music_start"]
+        cuts = []
+        for i, target in enumerate(cut_times):
+            if target is None:
+                continue
+            at = clips[i]["timeline_end"]
+            frame = round((at - origin) * fps)
+            preview = origin + frame / fps
+            cuts.append(dict(after_clip=i, requested_song_time=target, timeline_time=at,
+                             preview_frame=frame, fps=fps, preview_song_time=round(preview, 6),
+                             offset_ms=round((preview - target) * 1000, 3)))
+        extra["cut_report"] = cuts
     if word_snapshot is not None:
         from clipflow.application.editing.caption_words import caption_words
 
-        extra = dict(word_time_basis="preview_seconds", transcript_id=word_snapshot["revision"])
+        extra.update(word_time_basis="preview_seconds", transcript_id=word_snapshot["revision"])
         if voices:
             origin = plan.get("music_start", music_start)
             stop = plan.get("music_end", origin + duration)
