@@ -78,6 +78,7 @@ def test_mcp_sdk_contract_matches_original():
                 "export_animation",
                 "import_animation",
                 "build_ae_project",
+                "build_capcut_draft",
                 "create_animation",
                 "inspect_animation",
                 "revise_animation",

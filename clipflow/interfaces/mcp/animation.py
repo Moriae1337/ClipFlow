@@ -99,6 +99,19 @@ def register_animation(server, jobs, read, write):
         return await anyio.to_thread.run_sync(api.export_animation, jobs.workspace, path, target, allow_approximation)
 
     @server.tool(annotations=write)
+    async def build_capcut_draft(path: str, draft_path: str, segment_id: str,
+                                 allow_approximation: bool = False) -> dict[str, Any]:
+        """Apply placement to a fresh local copy of an existing CapCut STDraft JSON.
+
+        Choose a root VIDEO or TEXT segment with matching duration, trim and neutral controls.
+        Requires the installed CapCut STDraft builder. No upload or publication.
+        """
+        from clipflow.application.mcp.animation_capcut import build_draft
+
+        return await anyio.to_thread.run_sync(build_draft, jobs.workspace, path, draft_path, segment_id,
+                                              allow_approximation)
+
+    @server.tool(annotations=write)
     async def build_ae_project(path: str, allow_approximation: bool = False) -> dict[str, Any]:
         """Launch installed After Effects on Windows to save a new editable .aep from animation JSON.
 
