@@ -18,6 +18,7 @@ EXPECTED_TOOLS = {
     "animation_catalog",
     "animate_cut",
     "check_animation",
+    "review_animation",
     "export_animation",
     "import_animation",
     "create_animation",

@@ -76,6 +76,14 @@ def preview_animation(workspace: Workspace, path: str) -> dict:
     return {**result, **snapshot(run, plan)}
 
 
+def review_animation(workspace: Workspace, path: str, frames: list[int], omit: list[str]) -> dict:
+    from clipflow.rendering.animation_review import review
+
+    plan = load_animation(workspace, path)
+    source = workspace.video(plan.video, allow_generated=True)
+    return {**review(source, plan, frames, omit), "revision": revision(plan)}
+
+
 def check_animation(workspace: Workspace, path: str) -> dict:
     """Check frame samples and every registered export before saving anything."""
     plan = load_animation(workspace, path)
