@@ -817,6 +817,8 @@ def test_look_source_shows_shot_edges_when_zoomed_in(monkeypatch, tmp_path):
     import clipflow.catalog as catalog
 
     many = dict(shots=[shot(f"s{i:011d}", float(i), i + 1.0) for i in range(60)])
+    many["shots"][10]["candidate"]["peak_motion_time"] = 10.4
+    many["shots"][10]["motion_profile"] = {"samples": [{"time": 10.4, "score": 0.8}]}
 
     class Catalog:
         def __init__(self, path):
@@ -839,6 +841,10 @@ def test_look_source_shows_shot_edges_when_zoomed_in(monkeypatch, tmp_path):
     whole = agent_cut.look_source("v.mp4", 0, 60, catalog=tmp_path / "c.sqlite3")
     assert whole["thinned"] and whole["frames"] == "middle" and set(whole["sheets"]) == {b"middle"}
     zoomed = agent_cut.look_source("v.mp4", 10, 15, catalog=tmp_path / "c.sqlite3")
+    assert zoomed["shots"][0]["peak_motion_time"] == 10.4
+    assert zoomed["shots"][0]["motion_sample_count"] == 1
+    assert zoomed["shots"][1]["peak_motion_time"] is None
+    assert zoomed["shots"][1]["motion_sample_count"] == 0
     assert not zoomed["thinned"] and zoomed["frames"] == "start, middle, end"
     assert zoomed["sheets"] == [b"edges"] * 5
 
@@ -863,7 +869,11 @@ def _one_shot_catalog(monkeypatch):
             return False
 
         def get_source_analysis(self, source_id, version):
-            return dict(shots=[shot("abcdef0123456789", 4.0, 6.05)])
+            item = shot("abcdef0123456789", 4.0, 6.05)
+            item["motion_profile"] = {"samples": [
+                {"time": 4.5, "score": 0.12567}, {"time": 5.0, "score": 0.8},
+            ]}
+            return dict(shots=[item])
 
     monkeypatch.setattr(catalog, "SourceCatalog", Catalog)
     monkeypatch.setattr(catalog, "fingerprint_source", lambda video: "src")
@@ -889,8 +899,12 @@ def test_look_shot_times_a_shot_and_passes_size_and_crop(monkeypatch, tmp_path):
     assert [f["time"] for f in result["frames"]] == [4.0, 4.5, 5.0, 5.5, 6.0]
     assert seen["path"] == "v.mp4" and seen["crop"] == [0, 0.7, 1, 1] and seen["per_sheet"] == 4
     assert result["cuts"] == [5.0]
+    assert result["motion_samples"] == [[4.5, 0.1257], [5.0, 0.8]]
     ranged = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", start=1, end=2.05, frames=4)
     assert ranged["shot"] is None and ranged["range"] == [1.0, 2.05] and seen["crop"] is None
+    assert ranged["motion_samples"] == []
+    window = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", start=4.5, end=5.0)
+    assert window["motion_samples"] == [[4.5, 0.1257]]
 
 
 @pytest.mark.parametrize("kwargs, message", [

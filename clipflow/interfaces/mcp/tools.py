@@ -246,6 +246,8 @@ def create_server(jobs):
         left out with try_cut trims. speech is the share of the shot where someone talks; no_sound marks a shot
         from a part of the video with no sound at all, whose talk cannot be heard, so plans refuse it. A thinned look lists
         skipped runs ({start, end, shots}); page=k shows the k-th 48 shots of the range in full, of pages.
+        peak_motion_time is a source-second hint. With zero motion_sample_count it
+        may be a fallback. Verify the action on frames.
         """
         result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path, page))
         return with_sheets(result, "look")
@@ -330,6 +332,8 @@ def create_server(jobs):
         inside the range where the picture changes at once (a cut the shot detection missed, or a flash);
         check them on the frames and trim at one only to drop a picture you do not want: pictures that
         belong together can stay in one longer clip.
+        motion_samples lists [source second, intensity 0–1] in time order for the
+        full frame, even with crop. Empty means no measurements in this range.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path))
