@@ -75,7 +75,7 @@ def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_proto
 
 
 
-def test_mcp_publishes_a_review_draft_that_after_effects_can_import(setup, monkeypatch, tmp_path):
+def test_mcp_publishes_a_review_draft_with_clips(setup, monkeypatch, tmp_path):
     from clipflow.application.editing import retrieval as retrieve_outline
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
@@ -100,9 +100,6 @@ def test_mcp_publishes_a_review_draft_that_after_effects_can_import(setup, monke
         report = json.loads(Path(state['outputs']['draft_review']).read_text())
         assert report['status'] == 'draft_needs_review' and report['review'] == []
         assert json.loads(Path(state['outputs']['plan']).read_text())['clips']
-        bridge = SimpleNamespace(import_plan=lambda plan, request_id: dict(plan=str(plan), request=request_id))
-        jobs._ae_bridge = bridge
-        assert jobs.import_to_ae(job_id)['plan'] == state['outputs']['plan']
     finally:
         jobs.close()
 

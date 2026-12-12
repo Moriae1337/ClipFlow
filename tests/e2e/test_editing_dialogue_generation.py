@@ -454,7 +454,7 @@ def test_ordinary_dialogue_forwards_chapters_for_longer_edits(generation, monkey
     assert seen[0]["chapter_count"] == 2
 
 
-def test_connected_generation_can_render_and_export_voice_layers(generation, monkeypatch, tmp_path):
+def test_connected_generation_can_render_and_save_voice_layers(generation, monkeypatch, tmp_path):
     from clipflow.application import generate
     from clipflow.application.mcp import operations
     from clipflow.application.mcp.jobs import EditJobs
@@ -470,10 +470,6 @@ def test_connected_generation_can_render_and_export_voice_layers(generation, mon
 
     monkeypatch.setattr(operations, "render_preview", render)
     jobs, provider = EditJobs(Workspace(tmp_path)), Provider()
-    exported = []
-    jobs._ae_bridge = SimpleNamespace(
-        import_plan=lambda plan, key: exported.append(json.loads(plan.read_text())) or dict(state="completed")
-    )
     try:
         job_id = jobs.start_edit(
             [str(args["video_path"])],
@@ -502,8 +498,7 @@ def test_connected_generation_can_render_and_export_voice_layers(generation, mon
                 break
         assert status["state"] == "completed", status
         assert "dialogue_report" in status["outputs"]
-        assert jobs.import_to_ae(job_id)["state"] == "completed"
-        overlay = exported[0]["dialogue_overlays"][0]
+        overlay = json.loads(Path(status["outputs"]["plan"]).read_text(encoding="utf-8"))["dialogue_overlays"][0]
         assert overlay["timeline_start"] >= 10 and overlay["gain"] == 0.75
         jobs.render(job_id)
         for _ in range(150):

@@ -509,8 +509,6 @@ def test_changed_render_cannot_be_reviewed_or_sent_to_ae(monkeypatch, tmp_path, 
         return
     with pytest.raises(ValueError, match="has not finished"):
         jobs.look_final(**first["look_final_args"])
-    with pytest.raises(ValueError, match="has not finished"):
-        jobs.import_cut_to_ae(first["plan"], **first["look_final_args"])
     second = _wait_for_cut(jobs, plan)
     assert second["state"] == "done" and second["plan"] != first["plan"]
     assert Path(first["plan"]).is_file() and Path(first["preview"]).is_file()

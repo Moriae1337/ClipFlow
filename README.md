@@ -63,7 +63,6 @@ to assess movement and sound. Verify indexed shots with the frame tools.
 | Whole song or music longer than 40 seconds | `start_song_edit(video="source.mp4", audio="song.mp3", brief="Portrait")` |
 | `generate-library --ai-fusion` | `start_batch` for a folder, or offline `generate-library --prepare-fusion` followed by `--fusion-response` |
 | `audit-library-cut --ai-audit` | `prepare_cut_audit`, `get_cut_audit_request`, `get_cut_audit_card`, `submit_cut_audit_response` |
-| Panel generation | Start an MCP edit, then use `import_edit_to_ae` or import a saved plan in the panel |
 
 Poll `get_edit_status`. For each pending request use `get_model_request`, inspect
 the evidence, then call `submit_model_response`. Use `max_model_requests` to

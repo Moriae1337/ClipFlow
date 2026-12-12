@@ -48,8 +48,6 @@ EXPECTED_TOOLS = {
     "get_model_request",
     "get_model_requests",
     "get_scene_card",
-    "import_cut_to_ae",
-    "import_edit_to_ae",
     "inspect_edit",
     "inspect_frames",
     "render_time_map",

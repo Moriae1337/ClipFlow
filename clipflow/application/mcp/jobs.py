@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Condition, Lock, Thread
-from typing import TYPE_CHECKING, Any, Optional
+from typing import Any, Optional
 from uuid import uuid4
 
 from clipflow.application.editing.song import DEFAULT_QUALITY, song_settings
@@ -42,9 +42,6 @@ PACE_NOTES = {
     "faster": "Faster cutting: more and shorter shots, a cut on about every beat.",
     "slower": "Slower cutting: fewer and longer shots, a cut every two to four beats.",
 }
-
-if TYPE_CHECKING:
-    from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
 
 SHORT_EDIT_SECONDS = 40.0
 
@@ -149,7 +146,6 @@ class EditJobs:
         self._revision = 0
         # Set by the server entry point when another server already holds this workspace.
         self.warning: Optional[str] = None
-        self._ae_bridge: Optional[AfterEffectsBridge] = None
         from clipflow.application.batch.jobs import BatchJobs
 
         self.batches = BatchJobs(workspace, condition=self._condition, require_idle=self._require_idle)
@@ -1534,7 +1530,7 @@ class EditJobs:
                     job.outputs.update(self.operations.publish(job, result))
                     job.result = result
                 elif job.operation == "song":
-                    # The song is joined and rendered; render_edit, inspect_edit and AE import reuse its plan.
+                    # The song is joined and rendered; render_edit and inspect_edit reuse its plan.
                     job.result, outputs = result
                     job.outputs.update(outputs)
                 elif job.operation == "render":
@@ -1717,51 +1713,6 @@ class EditJobs:
     def inspect(self, job_id: str) -> dict:
         """Start selected-cut evidence export while preserving the completed plan."""
         return self._followup(job_id, "inspect")
-
-    def import_to_ae(self, job_id: str) -> dict:
-        """Import a completed plan once per job, or read its pending AE receipt."""
-        with self._condition:
-            if self._closed:
-                raise RuntimeError("Edit server is closed")
-            job = self._job(job_id)
-            if job.result is None or self._active == job_id:
-                raise ValueError("A completed, idle edit plan is required")
-            plan = self.workspace.contained(Path(job.outputs["plan"]))
-            if not plan.is_file():
-                raise FileNotFoundError("Completed edit plan no longer exists")
-            return self._send_to_ae(plan, job_id)
-
-    def import_cut_to_ae(self, final_plan: str, plan: Optional[str] = None, plans: Optional[list] = None,
-                         allow_audio_differences: bool = False) -> dict:
-        """Import the selected finished Agent Cut revision using the existing panel receipt protocol."""
-        from clipflow.application.mcp.ae_bridge import check_cut_import
-
-        found = self._review_inputs(plan, plans)
-        final = self._cut_file("final_plan", final_plan)
-        with self._condition:
-            if self._closed:
-                raise RuntimeError("Edit server is closed")
-            rendered = self._finished_cut(found)
-            if final != self.workspace.contained(Path(rendered["plan"])):
-                raise ValueError("The current render differs from final_plan. Review the latest apply_cut result.")
-            from clipflow.application.editing import speech_review
-
-            if not speech_review.read(final, ".look.json").get("accepted"):
-                return dict(state="needs_review", warnings=["Complete look_final with speech review before import"])
-            warnings = check_cut_import(self.workspace, final, rendered.get("source_effects", False))
-            if warnings and not allow_audio_differences:
-                return dict(state="needs_review", warnings=warnings)
-            request_id = "cut-" + digest_json(str(final))
-            receipt = self._send_to_ae(final, request_id)
-            return dict(receipt, warnings=warnings)
-
-    def _send_to_ae(self, plan: Path, request_id: str) -> dict:
-        """Submit or poll while the caller holds the job lock."""
-        if self._ae_bridge is None:
-            from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
-
-            self._ae_bridge = AfterEffectsBridge()
-        return self._ae_bridge.import_plan(plan, request_id)
 
     def close(self) -> None:
         """Cancel outstanding work; native operations observe cancellation when able."""

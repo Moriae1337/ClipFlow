@@ -5,7 +5,7 @@
     {
       "name": "start_edit",
       "title": null,
-      "description": "Start a catalog edit from one workspace video and music track.\n\n        Source indexing and bounded descriptions are prepared automatically.\n        The connected agent supplies all visual and editorial answers within\n        max_model_requests, including preparation and repairs. Musical timing\n        adapts to measured events and optional existing audio interpretation.\n        Set model only when the connected agent's actual identity is known.\n        No new external audio request is started.\n        dialogue=True builds a whole original-voice trial and isolates selected cues.\n        Optional transcript_path supplies source SpeechAnalysis JSON instead of local ASR.\n        Unknown delivery remains needs_audition in the dialogue report. Inspect all\n        scene cards, including final trims; render_edit/import_edit_to_ae remain available.\n        ",
+      "description": "Start a catalog edit from one workspace video and music track.\n\n        Source indexing and bounded descriptions are prepared automatically.\n        The connected agent supplies all visual and editorial answers within\n        max_model_requests, including preparation and repairs. Musical timing\n        adapts to measured events and optional existing audio interpretation.\n        Set model only when the connected agent's actual identity is known.\n        No new external audio request is started.\n        dialogue=True builds a whole original-voice trial and isolates selected cues.\n        Optional transcript_path supplies source SpeechAnalysis JSON instead of local ASR.\n        Unknown delivery remains needs_audition in the dialogue report. Inspect all\n        scene cards, including final trims; render_edit remains available.\n        ",
       "inputSchema": {
         "properties": {
           "videos": {
@@ -328,35 +328,6 @@
           "job_id"
         ],
         "title": "inspect_editArguments",
-        "type": "object"
-      },
-      "outputSchema": null,
-      "icons": null,
-      "annotations": {
-        "title": null,
-        "readOnlyHint": false,
-        "destructiveHint": false,
-        "idempotentHint": null,
-        "openWorldHint": false
-      },
-      "_meta": null,
-      "execution": null
-    },
-    {
-      "name": "import_edit_to_ae",
-      "title": null,
-      "description": "Import a completed edit into the open ClipFlow CEP panel in After Effects.\n\n        Repeat this tool with the same job_id while state is pending; it reads\n        the receipt without creating another composition. Completed means AE\n        confirmed the composition. Failed imports may leave partial AE items;\n        inspect AE before manual recovery. Panel restarts invalidate receipts.\n        ",
-      "inputSchema": {
-        "properties": {
-          "job_id": {
-            "title": "Job Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "job_id"
-        ],
-        "title": "import_edit_to_aeArguments",
         "type": "object"
       },
       "outputSchema": null,

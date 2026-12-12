@@ -6,7 +6,6 @@ import time
 
 import pytest
 from pydantic import BaseModel
-from tests.integration.mcp.test_ae_bridge import panel as panel  # Expose the shared fixture to pytest.
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import SceneCard
@@ -135,27 +134,6 @@ def test_edit_answer_render_and_inspection_cycle(tmp_path):
         jobs.inspect(completed["job_id"])
         inspected = until(jobs, completed["job_id"], lambda status: status["operation_state"] == "completed")
         assert Path(inspected["outputs"]["review"]).read_text() == "review"
-    finally:
-        jobs.close()
-
-
-def test_ae_import_requires_completed_plan_and_reuses_receipt(panel, tmp_path):
-    from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
-
-    jobs = manager(tmp_path)
-    jobs._ae_bridge = AfterEffectsBridge(panel[0])
-    try:
-        started = jobs.start_edit(["source.mp4"], "music.wav")
-        with pytest.raises(ValueError, match="completed"):
-            jobs.import_to_ae(started["job_id"])
-        jobs.cancel(started["job_id"])
-        until(jobs, started["job_id"], lambda status: not status["active"])
-        completed = complete(jobs)
-        job_id = completed["job_id"]
-        assert jobs.import_to_ae(job_id)["state"] == "pending"
-        time.sleep(0.25)
-        assert jobs.import_to_ae(job_id)["state"] == "completed"
-        assert len(panel[1].read_text().splitlines()) == 1
     finally:
         jobs.close()
 
