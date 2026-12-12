@@ -44,6 +44,9 @@ class AudioEvent(GainStage):
     stem_offset: Optional[float] = Field(default=None, ge=0)
     blend: float = Field(default=0, ge=0, le=1)
     rate: float = Field(default=1, ge=0.125, le=8)
+    pitch_semitones: float = Field(default=0, ge=-12, le=12)
+    tempo: float = Field(default=1, ge=0.5, le=2)
+    preserve_formants: bool = False
     reverse: bool = False
     anchor: Literal["start", "peak", "energy"] = "start"
     fade_in: float = Field(default=0, ge=0)

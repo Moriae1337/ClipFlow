@@ -9,7 +9,7 @@ from scipy import signal
 
 from clipflow.contracts.audio_effects import Delay, Reverb
 from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
-from clipflow.rendering.audio_effects import apply_effects, delay_offsets, lowpass
+from clipflow.rendering.audio_effects import apply_effects, delay_offsets, lowpass, pitch_tempo
 from clipflow.rendering.sfx import RATE, _decode
 
 
@@ -43,6 +43,8 @@ def _event(event: AudioEvent, read):
 
         rate = Fraction(event.rate).limit_denominator(10000)
         x = signal.resample_poly(x, rate.denominator, rate.numerator, axis=0)
+    if event.pitch_semitones != 0 or event.tempo != 1:
+        x = pitch_tempo(x, event.pitch_semitones, event.tempo, event.preserve_formants)
     if event.highpass:
         filt = signal.butter(2, event.highpass, "high", fs=RATE, output="sos")
         x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
@@ -118,7 +120,7 @@ def mix_timeline(plan: AudioTimeline, read):
                     anchor_sample=anchor,
                     timeline_anchor=start + anchor,
                     trimmed=right - left < len(x),
-                    source_short=len(x) * event.rate < event.duration * RATE - 48,
+                    source_short=len(x) * event.rate * event.tempo < event.duration * RATE - 48,
                 )
             )
         bus = apply_effects(bus, track.effects, sidechains=controls)

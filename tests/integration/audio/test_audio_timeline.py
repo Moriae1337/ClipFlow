@@ -36,6 +36,20 @@ def mix(*tracks):
     return mix_timeline(AudioTimeline(duration=1, tracks=list(tracks)), read)[0]
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_event_pitch_and_tempo_are_independent():
+    if b"rubberband" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"]):
+        pytest.skip("Needs FFmpeg rubberband")
+    tone = 0.2 * np.sin(2 * np.pi * 440 * np.arange(RATE) / RATE)
+    stereo = np.column_stack((tone, tone)).astype(np.float32)
+    voice = track("voice", "tone", at=0, duration=1, pitch_semitones=12, tempo=1.25)
+    audio, reports = mix_timeline(AudioTimeline(duration=1, tracks=[voice]), lambda *_: stereo)
+    assert reports[0]["end_exclusive"] == 38400
+    assert not reports[0]["source_short"] and not reports[0]["trimmed"]
+    spectrum = np.abs(np.fft.rfft(audio[9600:33600, 0]))
+    assert np.argmax(spectrum) * 2 == pytest.approx(880, abs=2)
+
+
 def test_peak_ablation():
     for anchor, expected in [("start", 36000), ("peak", 24000)]:
         bus = track("sfx", "impulse", at=0.5, duration=0.5, anchor=anchor)
