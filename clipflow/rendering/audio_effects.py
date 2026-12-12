@@ -7,7 +7,15 @@ from typing import Optional, Union
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor, Delay, Drive, ParametricEQ, Reverb
+from clipflow.contracts.audio_effects import (
+    AudioEffect,
+    Compressor,
+    Delay,
+    Drive,
+    ParametricEQ,
+    Reverb,
+    TapeStop,
+)
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -185,7 +193,7 @@ def delay(audio: np.ndarray, effect: Delay) -> np.ndarray:
     return wet
 
 
-def _drive_control(value: Union[float, ScalarCurve], start: int, end: int, size: int, factor: int = 1):
+def _control_samples(value: Union[float, ScalarCurve], start: int, end: int, size: int, factor: int = 1):
     """Interpolate millisecond control points and preserve exact key and hold boundaries."""
     if not isinstance(value, ScalarCurve):
         return value
@@ -211,15 +219,47 @@ def drive(audio: np.ndarray, effect: Drive) -> np.ndarray:
         # Pad by one millisecond on both sides for the two polyphase filter kernels.
         lo, hi = max(0, start - RATE // 1000), min(size, end + RATE // 1000)
         high = signal.resample_poly(audio[lo:hi], 4, 1, axis=0)
-        high *= 10 ** (_drive_control(effect.drive_db, lo, hi, size, 4) / 20)
+        high *= 10 ** (_control_samples(effect.drive_db, lo, hi, size, 4) / 20)
         if effect.kind == "saturation":
             np.tanh(high, out=high)
         else:
             np.clip(high, -1, 1, out=high)
         wet = signal.resample_poly(high, 1, 4, axis=0)[start - lo:end - lo]
-        wet *= 10 ** (_drive_control(effect.output_db, start, end, size) / 20)
-        mix = _drive_control(effect.mix, start, end, size)
+        wet *= 10 ** (_control_samples(effect.output_db, start, end, size) / 20)
+        mix = _control_samples(effect.mix, start, end, size)
         output[start:end] = audio[start:end] * (1 - mix) + wet * mix
+    return output
+
+
+def tape_stop(audio: np.ndarray, effect: TapeStop) -> np.ndarray:
+    """Integrate local speed into stereo source positions without shifting later audio."""
+    start = round(effect.start_s * RATE)
+    stop = round((effect.start_s + effect.duration_s) * RATE)
+    resume = round(effect.resume_s * RATE)
+    if not 0 <= start < stop <= resume <= len(audio):
+        raise ValueError("Tape stop lies outside the track.")
+    n = stop - start
+    frames = np.arange(n, dtype=np.float64)
+    if effect.speed is None:
+        positions = frames - frames * frames / (2 * n)
+    else:
+        speed = _control_samples(effect.speed, 0, n, n)[:, 0]
+        positions = np.empty(n)
+        positions[0] = 0
+        np.cumsum((speed[:-1] + speed[1:]) * .5, out=positions[1:])
+
+    output = audio.copy()
+    for channel in range(audio.shape[1]):
+        output[start:stop, channel] = np.interp(positions, frames, audio[start:stop, channel])
+    fade = min(n // 4, round(.16 * RATE))
+    output[stop - fade:stop] *= np.linspace(1, 0, fade)[:, None]
+    output[stop:resume] = 0
+    if resume < len(audio):
+        # Finish the crossfade before the transient, even with no silent gap.
+        count = min(fade, round(.005 * RATE))
+        ramp = np.linspace(0, 1, count)[:, None]
+        span = slice(resume - count, resume)
+        output[span] = output[span] * (1 - ramp) + audio[span] * ramp
     return output
 
 
@@ -232,7 +272,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
         if isinstance(effect, Drive):
             audio = drive(audio, effect)
             continue
-        if isinstance(effect, Delay):
+        if isinstance(effect, TapeStop):
+            processed = tape_stop(audio, effect)
+        elif isinstance(effect, Delay):
             processed = delay(audio, effect)
         elif isinstance(effect, Reverb):
             processed = reverb(audio, effect)

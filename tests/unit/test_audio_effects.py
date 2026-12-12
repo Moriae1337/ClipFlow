@@ -5,7 +5,16 @@ import shutil
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import Compressor, Delay, Drive, HighPass, LowPass, ParametricEQ, Reverb
+from clipflow.contracts.audio_effects import (
+    Compressor,
+    Delay,
+    Drive,
+    HighPass,
+    LowPass,
+    ParametricEQ,
+    Reverb,
+    TapeStop,
+)
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
@@ -21,6 +30,18 @@ def test_drive_shapes_peaks_only_during_the_wet_interval():
         np.testing.assert_array_equal(wet[:1200], audio[:1200])
         np.testing.assert_array_equal(wet[3600:], audio[3600:])
         np.testing.assert_allclose(wet[2400], [expected, -expected], atol=.002)
+
+
+def test_tape_stop_slows_both_channels_and_resumes_on_the_original_beat():
+    ramp = np.arange(4800, dtype=np.float32) / 4800
+    audio = np.column_stack((ramp, -ramp))
+    audio[3840] = 1
+    stop = TapeStop(id="brake", kind="tape_stop", start_s=.01, duration_s=.04, resume_s=.08)
+    wet = apply_effects(audio, [stop])
+    np.testing.assert_array_equal(wet[:480], audio[:480])
+    np.testing.assert_allclose(wet[1440], audio[1200])
+    assert not wet[2400:3600].any()
+    np.testing.assert_array_equal(wet[3840:], audio[3840:])
 
 
 def test_delay_rounds_each_repeat_from_the_source():
