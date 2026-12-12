@@ -2,6 +2,7 @@
 
 from contextlib import closing
 
+from clipflow.contracts.review_policy import ReviewPolicy
 from clipflow.rendering.audio_timeline import measure_mix
 from clipflow.rendering.frame_decoder import decode_frames
 from clipflow.rendering.source_clock import SourceVideoClock
@@ -11,7 +12,7 @@ def _small(frame):
     return frame.reformat(width=96, height=54, format="gray").to_ndarray().astype("float32")
 
 
-def _match(image, clip, clocks):
+def _match(image, clip, clocks, policy=ReviewPolicy()):
     name = clip.asset_path
     if name not in clocks:
         clocks[name] = SourceVideoClock.from_source(name)
@@ -24,7 +25,7 @@ def _match(image, clip, clocks):
     if len(candidates) < 2:
         return {"status": "insufficient"}
     (error, pts), (second, _) = candidates[:2]
-    distinct = error <= 6 and second - error > 1
+    distinct = error <= policy.match_mae and second - error > policy.match_margin
     return dict(
         status="estimated" if distinct else "ambiguous",
         source_pts=pts if distinct else None,
@@ -34,22 +35,23 @@ def _match(image, clip, clocks):
     )
 
 
-def inspect_output(path, start, end, fps, anchors):
+def inspect_output(path, start, end, fps, anchors, policy=ReviewPolicy()):
     """Return advisory black and still intervals and conservative first-frame matches."""
     import av
 
     intervals, matches, clocks = [], [], {}
     active = {}
+    minimum = {"black": policy.black_frames, "still": max(2, round(fps * policy.still_seconds))}
     previous = None
     count = 0
     max_clock_error = 0.0
 
-    def track(kind, present, first, stop, minimum):
+    def track(kind, present, first, stop):
         if present:
             active.setdefault(kind, first)
         elif kind in active:
             left = active.pop(kind)
-            if stop - left >= minimum:
+            if stop - left >= minimum[kind]:
                 intervals.append(dict(kind=kind, start=left, end=stop))
 
     with av.open(str(path)) as container:
@@ -59,21 +61,20 @@ def inspect_output(path, start, end, fps, anchors):
             max_clock_error = max(max_clock_error, abs(frame.time - count / fps))
             i = start + count
             image = _small(frame)
-            track("black", image.mean() < 4, i, i, 2)
+            track("black", image.mean() < policy.black_luma, i, i)
             track(
                 "still",
-                previous is not None and abs(image - previous).mean() < 0.3,
+                previous is not None and abs(image - previous).mean() < policy.still_mae,
                 i - 1,
                 i,
-                max(2, round(fps / 2)),
             )
             if i in anchors:
                 index, clip = anchors[i]
-                matches.append(dict(frame=i, clip=index, **_match(image, clip, clocks)))
+                matches.append(dict(frame=i, clip=index, **_match(image, clip, clocks, policy)))
             previous = image
             count += 1
     for kind in list(active):
-        track(kind, False, 0, start + count, 2 if kind == "black" else max(2, round(fps / 2)))
+        track(kind, False, 0, start + count)
     levels = measure_mix(path)
     return dict(
         frames=count,

@@ -10,6 +10,7 @@ def register_timeline(server, jobs, read, write):
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.contracts.audio_timeline import AudioTimeline
     from clipflow.contracts.project import ProjectPlan
+    from clipflow.contracts.review_policy import ReviewPolicy
 
     @server.tool(annotations=read)
     async def music_cues(audio: str, start: float, end: float) -> dict:
@@ -42,16 +43,17 @@ def register_timeline(server, jobs, read, write):
         start: int = 0,
         end: Optional[int] = None,
         reuse: bool = True,
+        qa_policy: Optional[ReviewPolicy] = None,
     ) -> dict:
         """Preflight an editable project. Inspect compatibility before setting render=true.
 
         Pass an object or workspace JSON path. Start and end are output frames, end exclusive.
-        Audio replaces legacy audio.
+        Audio replaces legacy audio. Optional qa_policy changes advisory image thresholds only.
         Order: edit, animation effects, LUT, adjustments, ASS, typography. Reuse independent picture segments.
         """
         from clipflow.application.editing.project import render_project as make
 
-        return await anyio.to_thread.run_sync(make, jobs.workspace, plan, render, start, end, reuse)
+        return await anyio.to_thread.run_sync(make, jobs.workspace, plan, render, start, end, reuse, qa_policy)
 
     @server.tool(annotations=write)
     async def review_reel(

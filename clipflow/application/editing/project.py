@@ -5,13 +5,14 @@ import shutil
 import subprocess
 import wave
 from pathlib import Path
-from typing import Union
+from typing import Optional, Union
 from uuid import uuid4
 
 from clipflow.application.editing.audio_timeline import _media, mix_audio
 from clipflow.application.mcp.typography import _font, typography
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.project import ProjectPlan
+from clipflow.contracts.review_policy import ReviewPolicy
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.infrastructure.source_identity import source_signature
 from clipflow.rendering.commands import _build_audio_filtergraph
@@ -264,7 +265,10 @@ def _animate(ws, folder, pieces, animation):
     return output, details
 
 
-def render_project(ws: Workspace, plan: Union[ProjectPlan, str], render=False, start=0, end=None, reuse=True):
+def render_project(
+    ws: Workspace, plan: Union[ProjectPlan, str], render=False, start=0, end=None, reuse=True,
+    qa_policy: Optional[ReviewPolicy] = None,
+):
     """Validate first. Explicit rendering publishes a snapshot and a frame-range preview."""
     if isinstance(plan, str):
         source = ws.contained(ws.root / plan)
@@ -296,6 +300,8 @@ def render_project(ws: Workspace, plan: Union[ProjectPlan, str], render=False, s
             "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
         ],
     )
+    if qa_policy is not None:
+        report["qa_policy"] = qa_policy.model_dump(mode="json")
     if p.animation:
         from clipflow.animation.interchange import TARGETS, preflight
         from clipflow.animation.model import Animation, Rate
@@ -342,7 +348,7 @@ def render_project(ws: Workspace, plan: Union[ProjectPlan, str], render=False, s
         pieces = [animated]
     mix, titles = _finish(ws, folder, p, edit, files, pieces, blocks[0][0], start, end, total)
     output = folder / "preview.mp4"
-    qa = inspect_output(output, start, end, p.fps, anchors)
+    qa = inspect_output(output, start, end, p.fps, anchors, qa_policy or ReviewPolicy())
     report.update(
         output=output.relative_to(ws.root).as_posix(),
         blocks=hits,
