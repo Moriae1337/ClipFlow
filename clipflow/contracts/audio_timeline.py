@@ -4,6 +4,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from clipflow.contracts.audio_effects import LowPass
+
 
 class _AudioModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -69,6 +71,14 @@ class AudioTrack(GainStage):
     role: Literal["music", "voice", "scene", "sfx", "ambience"]
     muted: bool = False
     events: list[AudioEvent] = Field(min_length=1)
+    effects: list[LowPass] = Field(default_factory=list)
+
+    @field_validator("effects")
+    @classmethod
+    def unique_effect_ids(cls, effects: list[LowPass]) -> list[LowPass]:
+        if len({effect.id for effect in effects}) != len(effects):
+            raise ValueError("Use distinct effect IDs within each track.")
+        return effects
 
 
 class AudioTimeline(GainStage):
