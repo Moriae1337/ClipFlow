@@ -336,17 +336,21 @@ def create_timed_frame_sheets(
     crop: Optional[Sequence[float]] = None,
     jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
     labels: Optional[Sequence[str]] = None,
+    sample_stats: Optional[list[dict]] = None,
 ) -> list[bytes]:
     """Return JPEG sheets of frames at ``times`` (source seconds), each headed by its number and time.
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge; the whole frame when None.
     :param labels: One header per frame in place of its number and time.
+    :param sample_stats: Append mean luma and mean absolute BGR change from the previous sample
+        in request order, both on a 0–255 scale. The first change is None.
     :raises ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
     """
     capture = cv2.VideoCapture(file_path)
     if not capture.isOpened():
         raise ValueError(f"Could not open video '{file_path}'.")
     tiles = []
+    previous = None
     try:
         fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
         for number, timestamp in enumerate(times):
@@ -354,6 +358,16 @@ def create_timed_frame_sheets(
             if crop:
                 h, w = frame.shape[:2]
                 frame = frame[round(crop[1] * h):round(crop[3] * h), round(crop[0] * w):round(crop[2] * w)]
+            if sample_stats is not None:
+                small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                sample_stats.append({
+                    "mean_luma_255": round(float(gray.mean()), 2),
+                    "change_from_previous_sample_255": (
+                        None if previous is None else round(float(cv2.absdiff(small, previous).mean()), 2)
+                    ),
+                })
+                previous = small
             height = max(1, round(frame.shape[0] * column_width / frame.shape[1]))
             image = cv2.resize(frame, (column_width, height), interpolation=cv2.INTER_AREA)
             band = np.full((SHEET_HEADER_HEIGHT, column_width, 3), 255, np.uint8)

@@ -76,7 +76,12 @@ def test_mcp_returns_ordered_jpeg_without_indexing(video, tmp_path, generated):
         jobs.close()
     assert not (tmp_path / ".clipflow-library").exists()
     assert [part.type for part in parts] == ["text", "text", "image"]
-    assert json.loads(parts[0].text) == {
+    payload = json.loads(parts[0].text)
+    visual = payload.pop("visual")
+    assert [v["mean_luma_255"] for v in visual] == pytest.approx([225, 0, 100, 100], abs=2)
+    assert [v["change_from_previous_sample_255"] for v in visual] == [None, 225, 100, 0]
+    assert [v["sample_offset_ms"] for v in visual] == [-99, 0, 40, 40]
+    assert payload == {
         "fps": 10,
         "requested_times": times,
         "frame_indices": [9, 0, 4, 4],

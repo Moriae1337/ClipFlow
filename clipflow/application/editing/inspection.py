@@ -7,7 +7,9 @@ from pathlib import Path
 def inspect_frames(video: Path, timestamps: list[float]) -> dict:
     """Return labelled frame sheets at requested video-relative seconds.
 
-    :returns: Requested times, nominal frame indices and times, and JPEG sheets in request order.
+    :returns: Times, nominal frame indices, visual measurements and JPEG sheets in request order.
+        Each visual row gives mean luma and change from the previous sample (0–255),
+        plus nominal sample time minus requested time in milliseconds.
     """
     from clipflow.scenes import create_timed_frame_sheets, extract_video_metadata
 
@@ -21,18 +23,23 @@ def inspect_frames(video: Path, timestamps: list[float]) -> dict:
     frame_count = round(metadata.duration * metadata.fps)
     frames = [min(round(t * metadata.fps), frame_count - 1) for t in timestamps]
     times = [frame / metadata.fps for frame in frames]
+    stats = []
     sheets = create_timed_frame_sheets(
         str(video),
         times,
+        sample_stats=stats,
         column_width=640,
         columns=2,
         per_sheet=4,
         labels=[f"#{frame}  {time:.4f} s" for frame, time in zip(frames, times)],
     )
+    for row, actual, requested in zip(stats, times, timestamps):
+        row["sample_offset_ms"] = round((actual - requested) * 1000, 3)
     return {
         "fps": metadata.fps,
         "requested_times": timestamps,
         "frame_indices": frames,
         "sampled_times": times,
+        "visual": stats,
         "sheets": sheets,
     }
