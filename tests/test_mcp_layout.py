@@ -71,6 +71,7 @@ def test_mcp_sdk_contract_matches_original():
                 "inspect_frames",
                 "render_time_map",
                 "align_dialogue",
+                "render_project",
                 "review_reel",
                 "separate_audio",
                 "mix_audio",

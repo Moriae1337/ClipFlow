@@ -44,7 +44,7 @@ def align_dialogue(
     :param apply: Return corrections only when every requested binding is safe.
     :returns: Signed timing errors in milliseconds and the replayable plan.
     """
-    if not bindings or fps <= 0 or (plan.transition_fps and plan.transition_fps != fps):
+    if not bindings or fps <= 0 or (getattr(plan, "transition_fps", None) and plan.transition_fps != fps):
         raise ValueError("Provide bindings and a positive matching frame rate.")
     corrected = plan.model_copy(deep=True)
     rows = []
