@@ -7,7 +7,22 @@ def register_timeline(server, jobs, read, write):
 
     import anyio
 
+    from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.contracts.audio_timeline import AudioTimeline
+
+    @server.tool(annotations=write)
+    async def review_reel(
+        ranges: list[ReviewRange], height: int = 360, fps: int = 24, reuse: bool = True
+    ) -> dict:
+        """Create a cached MP4 of ordered video ranges with original audio when present.
+
+        Give video, start, end in source seconds and optional label per range. Use one range for
+        a proxy or cut context, several for candidate or version review. Convert reel time t to
+        approximate source time start + t - preview_start. Check has_audio before judging sound.
+        """
+        from clipflow.application.editing.review_reel import review_reel as make
+
+        return await anyio.to_thread.run_sync(make, jobs.workspace, ranges, height, fps, reuse)
 
     @server.tool(annotations=write)
     async def separate_audio(path: str, start: float, end: float) -> dict:
