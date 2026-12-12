@@ -43,6 +43,21 @@ if discovery is ambiguous. The default `model_scope="images"` keeps editorial
 requests with the agent. Use `model_scope="all"` to run all song model requests
 on that server.
 
+### Comparing title fonts
+
+Use `list_fonts(query="montserrat")` to find candidate names in the rendering
+host's standard font directories. An empty query lists all names in pages.
+Pass `next_offset` as `offset` for the next page.
+
+Call `preview_fonts(text="TOJI / ТОДЖІ", fonts=["Impact", "Montserrat ExtraBold"])`
+with 1–8 names from that host. The JPEG compares the same plain title in order.
+Check `selected_faces` against each requested name. FFmpeg can substitute a
+whole font even when `glyph_fallback_reported` is false. An empty face list
+means the renderer supplied no usable names.
+
+Use `preview_overlay` to check the actual ASS styling over the footage, then
+call `render_overlay` with the original video and ASS paths for a fresh MP4.
+
 ### Offline CLI
 
 Run `clipflow --help` to list commands. `describe-scenes` and `describe-source`

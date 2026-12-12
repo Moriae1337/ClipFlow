@@ -654,6 +654,18 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def list_fonts(self, query: str = "", offset: int = 0, limit: int = 40) -> dict:
+        """Find candidate ASS font names on the rendering host."""
+        from clipflow.rendering.fonts import list_fonts
+
+        return list_fonts(query, offset, limit)
+
+    def preview_fonts(self, text: str, fonts: list[str]) -> dict:
+        """Compare a plain title and return renderer diagnostics with a sample sheet."""
+        from clipflow.rendering.fonts import preview_fonts
+
+        return preview_fonts(text, fonts)
+
     def preview_overlay(
         self,
         video: str,

@@ -250,6 +250,27 @@ def create_server(jobs):
         result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path, page))
         return with_sheets(result, "look")
 
+    @server.tool(annotations=read)
+    async def list_fonts(query: str = "", offset: int = 0, limit: int = 40) -> dict:
+        """Find candidate ASS names in standard font directories on the rendering host.
+
+        Match a case-insensitive substring, or leave query empty. Use next_offset
+        to page through matches (limit 1–100). Verify names with preview_fonts.
+        """
+        return await anyio.to_thread.run_sync(jobs.list_fonts, query, offset, limit)
+
+    @server.tool(annotations=read, structured_output=False)
+    async def preview_fonts(text: str, fonts: list[str]):
+        """Compare a plain title in 1–8 names from list_fonts using FFmpeg/libass.
+
+        Use up to 64 printable characters without braces or backslashes.
+        Returns a labelled JPEG and available face names from renderer logs.
+        Compare selected_faces with the request even if glyph_fallback_reported
+        is false. A renderer may substitute the entire font without warning.
+        """
+        result = await anyio.to_thread.run_sync(jobs.preview_fonts, text, fonts)
+        return with_sheets(result, "fonts", "rows follow the requested font order")
+
     @server.tool(annotations=write)
     async def preview_overlay(
         video: str,
