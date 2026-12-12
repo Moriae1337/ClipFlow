@@ -72,6 +72,7 @@ def test_mcp_sdk_contract_matches_original():
                 "render_time_map",
                 "preview_grade",
                 "animation_catalog",
+                "animation_recipe",
                 "animate_cut",
                 "check_animation",
                 "review_animation",

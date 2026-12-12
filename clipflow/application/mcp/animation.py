@@ -47,6 +47,22 @@ def animate_cut(workspace: Workspace, video: str, edit_plan: str, placements: li
             "base": "Existing rendered cut. Verify the preview matches the edit content."}
 
 
+def recipe(workspace: Workspace, frames: int, preset: str, path: str, start: int, prefix: str) -> dict:
+    from clipflow.animation.recipes import expand, transfer
+
+    if bool(preset) == bool(path):
+        raise ValueError("Supply one preset name or one animation path.")
+    if path:
+        source = load_animation(workspace, path)
+        effects = transfer(source.effects, source.frames, start, frames, prefix)
+    else:
+        effects = expand(preset, start, frames, prefix)
+    rows = [e.model_dump(mode="json", exclude_none=True, exclude_defaults=True) for e in effects]
+    return {"effects": rows, "changes": [
+        {"op": "add", "id": row["id"], "fields": {k: v for k, v in row.items() if k != "id"}} for row in rows
+    ], "start": start, "end": start + frames}
+
+
 def update_animation(workspace: Workspace, path: str, changes: list[Change], expected: str) -> dict:
     plan = load_animation(workspace, path)
     if revision(plan) != expected:

@@ -5,6 +5,7 @@ from typing import Any, Optional
 from clipflow.animation.edit import Change
 from clipflow.animation.interchange import Target
 from clipflow.animation.model import Animation, catalog
+from clipflow.animation.recipes import PRESETS
 from clipflow.application.mcp.animation_cut import Placement
 
 
@@ -16,12 +17,23 @@ def register_animation(server, jobs, read, write):
     @server.tool(annotations=read)
     async def animation_catalog() -> dict[str, Any]:
         """List animation operations, defaults, units and accepted ranges before editing a video."""
-        return {"effects": catalog(), "time": "Output frames [start,end). Curve at = (frame-start)/(end-start).",
+        return {"effects": catalog(), "presets": list(PRESETS),
+                "time": "Output frames [start,end). Curve at = (frame-start)/(end-start).",
                 "parameters": "Pass numbers or {keys:[{at:0,value:0},{at:1,value:1}]}. Hold on left key or use "
                               "incoming/outgoing {value,influence} for Bezier. Influence is percent.",
                 "mix": "0 bypasses, 1 applies fully. Optional ellipse, rectangle or linear mask.",
                 "example": {"video": "clip.mp4", "frames": 30, "effects": [
                     {"id": "hit", "kind": "invert", "start": 15, "end": 16}]}}
+
+    @server.tool(annotations=read)
+    async def animation_recipe(frames: int, preset: str = "", path: str = "", start: int = 0,
+                               prefix: str = "") -> dict[str, Any]:
+        """Fit one catalog preset or saved animation to [start,start+frames) without rendering.
+
+        Use effects in create_animation or animate_cut, or changes in revise_animation. Prefix IDs
+        when stacking repeats. Whole single-frame events remain one frame. Curves retain normalized time.
+        """
+        return await anyio.to_thread.run_sync(api.recipe, jobs.workspace, frames, preset, path, start, prefix)
 
     @server.tool(annotations=write)
     async def create_animation(plan: Animation) -> dict[str, Any]:
