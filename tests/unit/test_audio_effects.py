@@ -5,10 +5,20 @@ import shutil
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import Compressor, HighPass, LowPass, ParametricEQ
+from clipflow.contracts.audio_effects import Compressor, HighPass, LowPass, ParametricEQ, Reverb
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_reverb_delays_and_decays_on_the_track_clock():
+    audio = np.zeros((7200, 2), dtype=np.float32)
+    audio[0] = 1
+    room = Reverb(id="room", kind="reverb", decay_s=.1, pre_delay_ms=10, mix=1)
+    wet = apply_effects(audio, [room])
+    assert wet.shape == audio.shape and not wet[:480].any()
+    assert np.all(wet[480] > 0)
+    assert 0 < np.linalg.norm(wet[4320:4800]) < .1 * np.linalg.norm(wet[960:1440])
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")

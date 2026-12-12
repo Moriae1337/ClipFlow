@@ -90,4 +90,18 @@ class Compressor(BaseModel):
     mix: float = Field(default=1, ge=0, le=1)
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor]
+class Reverb(BaseModel):
+    """Blend synthetic stereo reflections into a track within the timeline duration."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["reverb"]
+    enabled: bool = True
+    decay_s: float = Field(default=1.5, ge=0.1, le=12)
+    pre_delay_ms: float = Field(default=20, ge=0, le=500)
+    damping_hz: Frequency = 6000
+    mix: float = Field(default=0.25, ge=0, le=1)
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb]

@@ -7,7 +7,7 @@ from typing import Optional
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor, ParametricEQ
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, ParametricEQ, Reverb
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -144,13 +144,39 @@ def compress(audio: np.ndarray, effect: Compressor, *, control: Optional[np.ndar
     return samples.reshape(audio.shape).copy()
 
 
+def reverb(audio: np.ndarray, effect: Reverb) -> np.ndarray:
+    """Return wet stereo reflections trimmed to the original playback clock."""
+    delay = round(effect.pre_delay_ms * RATE / 1000)
+    output = np.zeros_like(audio)
+    length = len(audio) - delay
+    if length <= 0:
+        return output
+
+    # Fixed noise makes repeat renders comparable. Normalize the diffuse field
+    # before adding early reflections so longer decays do not simply get louder.
+    size = round(effect.decay_s * RATE)
+    t = np.arange(size) / RATE
+    impulse = np.random.default_rng(13).standard_normal((size, 2))
+    impulse *= ((1 - np.exp(-t / .006)) * 10 ** (-3 * t / effect.decay_s))[:, None]
+    impulse /= np.linalg.norm(impulse, axis=0)
+    impulse[0] = .5
+    for i, ms in enumerate((7, 13, 23, 31)):
+        impulse[round(ms * RATE / 1000), i % 2] += .32 * (-.8) ** i
+    sections = signal.butter(2, effect.damping_hz, fs=RATE, output="sos")
+    impulse = signal.sosfilt(sections, impulse[:length], axis=0)
+    output[delay:] = signal.oaconvolve(audio[:length], impulse, axes=0)[:length]
+    return output
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
                   sidechains: Optional[dict[str, Optional[np.ndarray]]] = None) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        if isinstance(effect, Compressor):
+        if isinstance(effect, Reverb):
+            processed = reverb(audio, effect)
+        elif isinstance(effect, Compressor):
             if effect.ratio == 1 and effect.makeup_db == 0:
                 continue
             control = None
