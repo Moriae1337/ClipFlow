@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from clipflow.contracts.scalar_curve import ScalarCurve
 
@@ -90,4 +90,67 @@ class Compressor(BaseModel):
     mix: float = Field(default=1, ge=0, le=1)
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor]
+class Reverb(BaseModel):
+    """Blend synthetic stereo reflections into a track within the timeline duration."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["reverb"]
+    enabled: bool = True
+    decay_s: float = Field(default=1.5, ge=0.1, le=12)
+    pre_delay_ms: float = Field(default=20, ge=0, le=500)
+    damping_hz: Frequency = 6000
+    mix: float = Field(default=0.25, ge=0, le=1)
+
+
+class Delay(BaseModel):
+    """Repeat a track at a fixed delay_ms or every beats at a constant bpm."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["delay"]
+    enabled: bool = True
+    delay_ms: Optional[float] = Field(default=None, ge=1, le=60000)
+    bpm: Optional[float] = Field(default=None, ge=1, le=1000)
+    beats: Optional[float] = Field(default=None, ge=1 / 32, le=16)
+    repeats: int = Field(default=4, ge=1, le=32, strict=True)
+    feedback: float = Field(default=0.58, ge=0, le=1)
+    mix: float = Field(default=0.35, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def timing(self):
+        if self.delay_ms is None:
+            if self.bpm is None or self.beats is None:
+                raise ValueError("Provide delay_ms or both bpm and beats.")
+        elif self.bpm is not None or self.beats is not None:
+            raise ValueError("Use either delay_ms or beat timing, never both.")
+        return self
+
+
+class Drive(BaseModel):
+    """Shape peaks with soft saturation or hard distortion, then trim the wet signal."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["saturation", "distortion"]
+    enabled: bool = True
+    drive_db: Union[Annotated[float, Field(ge=0, le=48)], ScalarCurve] = 12
+    output_db: Union[Annotated[float, Field(ge=-60, le=12)], ScalarCurve] = -12
+    mix: Union[Annotated[float, Field(ge=0, le=1)], ScalarCurve] = 1
+
+    @field_validator("drive_db", "output_db", "mix")
+    @classmethod
+    def valid_curve(cls, value: Union[float, ScalarCurve], info: ValidationInfo) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            low, high = {"drive_db": (0, 48), "output_db": (-60, 12), "mix": (0, 1)}[info.field_name]
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not low <= point.value <= high:
+                        raise ValueError(f"{info.field_name} keys and handles must be within [{low}, {high}].")
+        return value
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive]

@@ -5,10 +5,43 @@ import shutil
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import Compressor, HighPass, LowPass, ParametricEQ
+from clipflow.contracts.audio_effects import Compressor, Delay, Drive, HighPass, LowPass, ParametricEQ, Reverb
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_drive_shapes_peaks_only_during_the_wet_interval():
+    audio = np.full((4800, 2), [.5, -.5], dtype=np.float32)
+    mix = {"keys": [dict(at=0, value=0, hold=True), dict(at=.25, value=1, hold=True),
+                    dict(at=.75, value=0), dict(at=1, value=0)]}
+    for kind, expected in [("saturation", np.tanh(1)), ("distortion", 1)]:
+        effect = Drive(id="rise", kind=kind, drive_db=20 * np.log10(2), output_db=0, mix=mix)
+        wet = apply_effects(audio, [effect])
+        np.testing.assert_array_equal(wet[:1200], audio[:1200])
+        np.testing.assert_array_equal(wet[3600:], audio[3600:])
+        np.testing.assert_allclose(wet[2400], [expected, -expected], atol=.002)
+
+
+def test_delay_rounds_each_repeat_from_the_source():
+    audio = np.zeros((6000, 2), dtype=np.float32)
+    audio[10, 0] = 1
+    echo = Delay(id="echo", kind="delay", bpm=137, beats=.0625, mix=1, feedback=.5)
+    wet = apply_effects(audio, [echo])
+    expected = 10 + np.rint(np.arange(1, 5) * 48000 * 60 / (16 * 137)).astype(int)
+    np.testing.assert_array_equal(np.flatnonzero(wet[:, 0]), expected)
+    np.testing.assert_allclose(wet[expected, 0], [1, .5, .25, .125])
+    assert not wet[:, 1].any()
+
+
+def test_reverb_delays_and_decays_on_the_track_clock():
+    audio = np.zeros((7200, 2), dtype=np.float32)
+    audio[0] = 1
+    room = Reverb(id="room", kind="reverb", decay_s=.1, pre_delay_ms=10, mix=1)
+    wet = apply_effects(audio, [room])
+    assert wet.shape == audio.shape and not wet[:480].any()
+    assert np.all(wet[480] > 0)
+    assert 0 < np.linalg.norm(wet[4320:4800]) < .1 * np.linalg.norm(wet[960:1440])
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")

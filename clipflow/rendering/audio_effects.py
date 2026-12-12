@@ -2,12 +2,12 @@
 
 import math
 import subprocess
-from typing import Optional
+from typing import Optional, Union
 
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor, ParametricEQ
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, Delay, Drive, ParametricEQ, Reverb
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -144,13 +144,99 @@ def compress(audio: np.ndarray, effect: Compressor, *, control: Optional[np.ndar
     return samples.reshape(audio.shape).copy()
 
 
+def reverb(audio: np.ndarray, effect: Reverb) -> np.ndarray:
+    """Return wet stereo reflections trimmed to the original playback clock."""
+    delay = round(effect.pre_delay_ms * RATE / 1000)
+    output = np.zeros_like(audio)
+    length = len(audio) - delay
+    if length <= 0:
+        return output
+
+    # Fixed noise makes repeat renders comparable. Normalize the diffuse field
+    # before adding early reflections so longer decays do not simply get louder.
+    size = round(effect.decay_s * RATE)
+    t = np.arange(size) / RATE
+    impulse = np.random.default_rng(13).standard_normal((size, 2))
+    impulse *= ((1 - np.exp(-t / .006)) * 10 ** (-3 * t / effect.decay_s))[:, None]
+    impulse /= np.linalg.norm(impulse, axis=0)
+    impulse[0] = .5
+    for i, ms in enumerate((7, 13, 23, 31)):
+        impulse[round(ms * RATE / 1000), i % 2] += .32 * (-.8) ** i
+    sections = signal.butter(2, effect.damping_hz, fs=RATE, output="sos")
+    impulse = signal.sosfilt(sections, impulse[:length], axis=0)
+    output[delay:] = signal.oaconvolve(audio[:length], impulse, axes=0)[:length]
+    return output
+
+
+def delay_offsets(effect: Delay) -> list[int]:
+    """Round each audible repeat from the origin to avoid cumulative timing drift."""
+    seconds = effect.delay_ms / 1000 if effect.delay_ms is not None else 60 * effect.beats / effect.bpm
+    count = effect.repeats if effect.feedback else 1
+    return [round(i * seconds * RATE) for i in range(1, count + 1)]
+
+
+def delay(audio: np.ndarray, effect: Delay) -> np.ndarray:
+    """Render wet repeats without extending the stereo timeline."""
+    wet = np.zeros_like(audio)
+    for i, offset in enumerate(delay_offsets(effect)):
+        if offset >= len(audio):
+            break
+        wet[offset:] += effect.feedback ** i * audio[:-offset]
+    return wet
+
+
+def _drive_control(value: Union[float, ScalarCurve], start: int, end: int, size: int, factor: int = 1):
+    """Interpolate millisecond control points and preserve exact key and hold boundaries."""
+    if not isinstance(value, ScalarCurve):
+        return value
+    step = RATE // 1000
+    times = list(range(start, end, step)) + [end]
+    points = {i * factor: value.value_at(i / size) for i in times}
+    for left, right in zip(value.keys, value.keys[1:]):
+        if start <= right.at * size <= end:
+            pos = right.at * size * factor
+            if left.hold:
+                points[math.nextafter(pos, 0)] = left.value
+            points[pos] = right.value
+    xp = sorted(points)
+    return np.interp(np.arange(start * factor, end * factor), xp, [points[i] for i in xp])[:, None]
+
+
+def drive(audio: np.ndarray, effect: Drive) -> np.ndarray:
+    """Shape stereo peaks at four times the sample rate, bounding temporary buffer size."""
+    output = np.empty_like(audio)
+    size = len(audio)
+    for start in range(0, size, RATE):
+        end = min(start + RATE, size)
+        # Pad by one millisecond on both sides for the two polyphase filter kernels.
+        lo, hi = max(0, start - RATE // 1000), min(size, end + RATE // 1000)
+        high = signal.resample_poly(audio[lo:hi], 4, 1, axis=0)
+        high *= 10 ** (_drive_control(effect.drive_db, lo, hi, size, 4) / 20)
+        if effect.kind == "saturation":
+            np.tanh(high, out=high)
+        else:
+            np.clip(high, -1, 1, out=high)
+        wet = signal.resample_poly(high, 1, 4, axis=0)[start - lo:end - lo]
+        wet *= 10 ** (_drive_control(effect.output_db, start, end, size) / 20)
+        mix = _drive_control(effect.mix, start, end, size)
+        output[start:end] = audio[start:end] * (1 - mix) + wet * mix
+    return output
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
                   sidechains: Optional[dict[str, Optional[np.ndarray]]] = None) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        if isinstance(effect, Compressor):
+        if isinstance(effect, Drive):
+            audio = drive(audio, effect)
+            continue
+        if isinstance(effect, Delay):
+            processed = delay(audio, effect)
+        elif isinstance(effect, Reverb):
+            processed = reverb(audio, effect)
+        elif isinstance(effect, Compressor):
             if effect.ratio == 1 and effect.makeup_db == 0:
                 continue
             control = None

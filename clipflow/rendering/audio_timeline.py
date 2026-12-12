@@ -7,8 +7,9 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
+from clipflow.contracts.audio_effects import Delay, Reverb
 from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
-from clipflow.rendering.audio_effects import apply_effects, lowpass
+from clipflow.rendering.audio_effects import apply_effects, delay_offsets, lowpass
 from clipflow.rendering.sfx import RATE, _decode
 
 
@@ -187,9 +188,32 @@ def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path)
                       for track in plan.tracks) and any(
         event.duck_db for track in plan.tracks if not track.muted for event in track.events
     )
+    warnings = ["Music uses both sidechain compression and timed duck_db."] if double_duck else []
+    # Serial effects extend the preceding tail, even when both fit individually.
+    ends = {}
+    for event in events:
+        name = event["track"]
+        ends[name] = max(ends.get(name, 0), event["end_exclusive"])
+    for track in plan.tracks:
+        if track.muted:
+            continue
+        tail = 0
+        kinds = set()
+        for effect in track.effects:
+            if not effect.enabled or not effect.mix:
+                continue
+            if isinstance(effect, Reverb):
+                tail += round(effect.pre_delay_ms * RATE / 1000) + round(effect.decay_s * RATE) - 1
+                kinds.add("Reverb")
+            elif isinstance(effect, Delay):
+                tail += delay_offsets(effect)[-1]
+                kinds.add("Delay")
+        if tail and ends[track.name] + tail > len(pcm):
+            label = " + ".join(sorted(kinds))
+            warnings.append(f"{label} tail on {track.name} may be cut off at the timeline end.")
     return dict(
         events=events,
-        **({"warnings": ["Music uses both sidechain compression and timed duck_db."]} if double_duck else {}),
+        **({"warnings": warnings} if warnings else {}),
         samples=len(pcm),
         sample_rate=RATE,
         **_excess(pcm),
