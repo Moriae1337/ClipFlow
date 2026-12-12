@@ -40,7 +40,8 @@ def test_native_tracks(tmp_path):
     result = export_animation(ws, path, "fusion", False)
     script = Path(result["artifact"]).read_text()
     group = Path(result["zero_origin_setting"]).read_text()
-    assert "CF1_fade_Blend = BezierSpline" in group
+    assert "CF1_fade_NumberIn1 = BezierSpline" in group
+    assert "Background {" not in group and "r1*n1" in group
     assert "[15.0] = {1.0, LH = {7.5, 0.5}" in group
     assert "[first + 15.0] = {1.0, LH = {first + 7.5, 0.5}" in script
     assert "RH = {first + 3.75, 0.25}" in script

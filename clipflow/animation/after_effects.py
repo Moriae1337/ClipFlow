@@ -55,10 +55,15 @@ def payload(plan: Animation, source: Path) -> dict:
             "trim": plan.source_start, "layers": layers}
 
 
-def jsx(plan: Animation, source: Path) -> str:
+def jsx(plan: Animation, source: Path, *, relative: bool = False) -> str:
     """Create a new comp per operation to preserve stack order and original footage."""
     data = json.dumps(payload(plan, source), ensure_ascii=True, allow_nan=False)
-    return _SCRIPT.replace("/*DATA*/", data)
+    script = _SCRIPT
+    if relative:
+        if source.is_absolute() or source.name != str(source):
+            raise ValueError("A packaged source must be next to the script.")
+        script = script.replace("new File(p.file)", 'new File(new File($.fileName).parent.fsName + "/" + p.file)')
+    return script.replace("/*DATA*/", data)
 
 
 _SCRIPT = r"""(function (p) {

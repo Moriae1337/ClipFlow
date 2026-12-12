@@ -106,7 +106,8 @@ def frame_count(path: Path) -> int:
     ).strip())
 
 
-def render_video(source: Path, destination: Path, plan: Animation, profile: str = "preview") -> dict:
+def render_video(source: Path, destination: Path, plan: Animation, profile: str = "preview",
+                 *, include_audio: bool = True) -> dict:
     """Render full-size square-pixel SDR, keeping the first audio track when present."""
     if profile not in PROFILES or destination.suffix.lower() != PROFILES[profile][0]:
         raise ValueError("Container does not match the requested animation profile.")
@@ -123,8 +124,9 @@ def render_video(source: Path, destination: Path, plan: Animation, profile: str 
     decode = decode_command(source, plan, pixel_format=pixel)
     with TemporaryDirectory(dir=destination.parent) as directory, TemporaryFile() as log:
         temp = Path(directory) / ("animation" + destination.suffix)
+        streams = [*trim, "-map", "0:v:0", "-map", "1:a:0?"] if include_audio else ["-map", "0:v:0", "-an"]
         encode = [*base, "-f", "rawvideo", "-pix_fmt", pixel, "-s", f"{width}x{height}",
-                  "-framerate", str(fps), "-i", "pipe:0", *trim, "-map", "0:v:0", "-map", "1:a:0?",
+                  "-framerate", str(fps), "-i", "pipe:0", *streams,
                   "-t", f"{duration:.12f}", *_codec(profile), str(temp)]
         reader = subprocess.Popen(decode, stdout=subprocess.PIPE, stderr=log)
         try:

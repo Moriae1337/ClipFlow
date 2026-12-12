@@ -66,3 +66,16 @@ print(json.dumps([video["added_segment_ids"][0],title["draft"]]))
     assert [k["value"] for k in keys] == [.2, 1, .2]
     assert [k["time.ms"] for k in keys] == [0, 500, 1000]
     assert output == data
+
+    pulse = Animation(video="clip.mp4", source_start=3, frames=30, effects=[
+        {"id": "dip", "kind": "opacity", "start": 8, "end": 9, "params": {"value": .25}},
+        {"id": "pan", "kind": "transform", "start": 4, "end": 16, "params": {"offset_y": .125}},
+    ])
+    changed = build_draft(ws, save_animation(ws, pulse)["path"], "edit.json", segment_id, True)
+    assert draft.read_bytes() == old
+    amended = json.loads(Path(changed["draft"]).read_bytes())
+    target = next(s for s in amended["segments"] if s["id"] == segment_id)
+    assert any(k["value"] == .25 for k in target["layout"]["alpha.keyframes"])
+    assert any(k["value"] == -.25 for k in target["layout"]["position_y.keyframes"])
+    assert target["attributes"] == video["attributes"]
+    assert target["timeline"] == video["timeline"]
