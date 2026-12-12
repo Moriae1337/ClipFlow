@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from clipflow.animation.curves import linearize
 from clipflow.animation.model import CONTROLS, Animation, Effect
@@ -176,7 +176,7 @@ def preflight(plan: Animation, target: Target) -> dict:
             "effects": rows, "issues": issues, "notes": NOTES[target], "host_verified": False}
 
 
-def prefix_option(plan: Animation, target: Editor, allow_approximation: bool) -> dict | None:
+def prefix_option(plan: Animation, target: Editor, allow_approximation: bool) -> Optional[dict]:
     """Find the shortest rendered prefix that leaves a usable native suffix."""
     if target not in ("after_effects", "fusion", "capcut"):
         raise ValueError("Expected an editable host.")

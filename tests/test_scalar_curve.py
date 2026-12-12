@@ -4,6 +4,18 @@ from pydantic import ValidationError
 from clipflow.contracts.scalar_curve import ScalarCurve, ScalarHandle, ScalarKey
 
 
+@pytest.mark.parametrize("segments", [1, 7, 128, 1023])
+def test_dense_mixed_curve_boundaries(segments):
+    curve = ScalarCurve(keys=tuple(
+        ScalarKey(at=i / segments, value=i, hold=i < segments and i % 2 == 0)
+        for i in range(segments + 1)
+    ))
+    for i in range(segments):
+        assert curve.value_at(i / segments) == i
+        assert curve.value_at((i + .5) / segments) == pytest.approx(i + (.5 if i % 2 else 0))
+    assert curve.value_at(1) == segments
+
+
 @pytest.mark.parametrize("duration", [12, 24])
 @pytest.mark.parametrize("cubic", [False, True])
 def test_zoom_round_trip(duration, cubic):
