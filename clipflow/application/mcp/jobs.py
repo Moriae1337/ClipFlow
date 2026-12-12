@@ -860,7 +860,7 @@ class EditJobs:
     def try_cut(
         self, video: str, shots: Optional[list], needs: Optional[list], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
-        trims: Optional[list] = None, holds: Optional[list] = None,
+        trims: Optional[list] = None, holds: Optional[list] = None, own_lines: bool = True,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
@@ -877,7 +877,7 @@ class EditJobs:
                          previous=earlier or None, needs=list(needs) if needs is not None else None,
                          trims=list(trims) if trims else None, holds=list(holds) if holds else None,
                          chapter=self._planned_chapter(song, source, float(music_start), float(duration)),
-                         looked=self._looked(source))
+                         looked=self._looked(source), own_lines=own_lines)
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
                       trims=list(trims or []),

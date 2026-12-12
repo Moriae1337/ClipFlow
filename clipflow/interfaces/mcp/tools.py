@@ -374,6 +374,7 @@ def create_server(jobs):
         needs: Optional[list[int]] = None, catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
         holds: Optional[list[Optional[float]]] = None,
+        own_lines: bool = True,
     ):
         """Lay a planned chapter's moments on the beats of its music, without a model.
 
@@ -397,13 +398,15 @@ def create_server(jobs):
         check them on the sheets and change what you see is wrong. Prefer shots where no one talks, or trim to
         a shot's quiet part: a clip whose mouth talks with no voice gets its own whole line when that adds no
         problem (a note says so), otherwise it is a problem to fix.
+        own_lines: set to false to skip automatic line additions. Explicit lines,
+        lines inherited from planned moments and silent speech checks still apply.
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
         to let a face linger; cuts still land on beats, so a hold moves to the nearest fitting beat; at least
         0.5 s. Each clip shows its wanted hold next to its real one in at.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
-                                 trims, holds))
+                                 trims, holds, own_lines=own_lines))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
