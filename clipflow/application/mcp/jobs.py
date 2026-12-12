@@ -674,6 +674,12 @@ class EditJobs:
 
         return measure_text(text, font, font_size, spacing, outline)
 
+    def measure_overlay(self, overlay: str, timestamps: list[float], width: int, height: int) -> dict:
+        """Measure sampled ASS layers in output pixels without rendering a video."""
+        from clipflow.rendering.measure_overlay import measure_overlay
+
+        return measure_overlay(self.workspace.overlay(overlay), timestamps, width, height)
+
     def preview_overlay(
         self,
         video: str,

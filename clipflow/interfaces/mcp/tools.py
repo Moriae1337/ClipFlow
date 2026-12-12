@@ -289,6 +289,17 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(jobs.measure_text, text, font, font_size, spacing, outline)
 
+    @server.tool(annotations=read)
+    async def measure_overlay(overlay: str, timestamps: list[float], width: int, height: int) -> dict:
+        """Measure all active layers of a workspace ASS at 1–16 script times in seconds.
+
+        Use the video dimensions before preview resizing. Times round to milliseconds.
+        visible_bounds covers nonzero alpha in frame, with exclusive right and bottom.
+        A second pass probes half a frame beyond each edge. Check status before using
+        bounds or overflow. Null means unknown. Samples do not verify motion between times.
+        """
+        return await anyio.to_thread.run_sync(jobs.measure_overlay, overlay, timestamps, width, height)
+
     @server.tool(annotations=write)
     async def preview_overlay(
         video: str,
