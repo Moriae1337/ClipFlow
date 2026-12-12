@@ -811,6 +811,7 @@ dialogue = [
 ]
 mcp = [
     { name = "mcp", marker = "python_full_version >= '3.10'" },
+    { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
 semantic = [
     { name = "sentence-transformers" },
@@ -840,6 +841,7 @@ requires-dist = [
     { name = "sentence-transformers", marker = "extra == 'semantic'", specifier = ">=3.4,<4" },
     { name = "sherpa-onnx", marker = "extra == 'speakers'", specifier = "==1.13.8" },
     { name = "sherpa-onnx-core", marker = "extra == 'speakers'", specifier = "==1.13.8" },
+    { name = "tomli", marker = "python_full_version < '3.11' and extra == 'mcp'", specifier = ">=2" },
     { name = "torch", marker = "python_full_version >= '3.10' and sys_platform == 'win32' and extra == 'cuda'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "clipflow", extra = "cuda" } },
 ]
 provides-extras = ["mcp", "dev", "semantic", "dialogue", "speakers", "cuda"]

@@ -654,20 +654,19 @@ class EditJobs:
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
 
+    def sfx_registry(self):
+        """Read sound providers for one request without affecting other editing tools."""
+        from clipflow.application.mcp.sfx_registry import SFXRegistry
+
+        return SFXRegistry(self.workspace)
+
     def search_sfx(self, query: str, folders: Optional[list[str]], page: int, limit: int) -> dict:
         """Search local folders without contacting external providers."""
-        from clipflow.application.mcp.local_sfx import LocalSFX
-        from clipflow.effects.library import search_sfx
-
-        provider = LocalSFX(self.workspace, ["sfxs"] if folders is None else folders)
-        return search_sfx(provider, query, page, limit)
+        return self.sfx_registry().search("local", query, page, limit, folders=folders)
 
     def search_openverse_sfx(self, query: str, page: int, limit: int) -> dict:
         """Search public CC0 listings only on explicit online requests."""
-        from clipflow.effects.adapters.openverse import OpenverseSFX
-        from clipflow.effects.library import search_sfx
-
-        return search_sfx(OpenverseSFX(), query, page, limit)
+        return self.sfx_registry().search("openverse", query, page, limit)
 
     def list_fonts(self, query: str = "", offset: int = 0, limit: int = 40) -> dict:
         """Find candidate ASS font names on the rendering host."""

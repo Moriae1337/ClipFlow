@@ -69,6 +69,8 @@ def test_mcp_sdk_contract_matches_original():
                 "look_source",
                 "look_shot",
                 "inspect_frames",
+                "list_sfx_providers",
+                "search_provider_sfx",
                 "search_sfx",
                 "search_openverse_sfx",
                 "list_fonts",
