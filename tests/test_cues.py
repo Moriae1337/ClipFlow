@@ -51,6 +51,37 @@ def test_synonyms(tmp_path, monkeypatch):
     print(plain, ranked)
     assert plain["matched"] == 2 and plain["results"][0]["title"] == "a_hit"
     assert ranked["results"][0]["title"] == "b_impact"
+    (folder / "c_hit.wav").write_bytes(b"not audio")
+    assert rank_sfx(ws, q, ["sounds"], method="legacy")["skipped"][0]["path"] == "sounds/c_hit.wav"
+
+
+def test_sound_backend_and_cache(tmp_path, monkeypatch):
+    from clipflow.application.editing import sound_search
+
+    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
+    ws = Workspace(tmp_path)
+    source = tmp_path / "123.wav"
+    source.write_bytes(b"a")
+    with pytest.raises(ValueError, match="CLAP|clap"):
+        rank_sfx(ws, "wind", ["."], method="semantic")
+    with pytest.raises(ValueError, match="auto"):
+        rank_sfx(ws, "wind", ["."], method="bogus")
+    sound_search.model_directory(ws).mkdir(parents=True)
+    monkeypatch.setattr(sound_search, "semantic_search", lambda ws, q, rows, more, n: rows)
+    assert rank_sfx(ws, "wind", ["."])[0]["path"] == "123.wav"
+
+    def embed(revision="r1"):
+        return sound_search._embedding(ws, source, revision, 2, lambda _: [3, 4])
+
+    vector, hit = embed()
+    assert not hit
+    np.testing.assert_allclose(vector, [0.6, 0.8])
+    assert embed()[1]
+    next((tmp_path / ".clipflow-cache" / "clap").glob("*.json")).write_text("invalid")
+    assert not embed()[1]
+    source.write_bytes(b"b")
+    assert not embed()[1]
+    assert not embed("r2")[1]
 
 
 def test_motion():
@@ -71,3 +102,41 @@ def test_motion():
     )
     assert rows[10]["mouth_activity"] and rows[-1]["interpolation_review"]
     assert abs(result["contact_review_at"] * 24 - 9) <= 1
+
+
+def test_context_ignores_flicker_but_retains_local_changes():
+    pytest.importorskip("cv2")
+    scene = np.random.default_rng(1).uniform(10, 210, (100, 160)).astype("float32")
+    pulse = scene.copy()
+    pulse[25:75, 40:120] += 20
+    spot = pulse.copy()
+    spot[40:60, 64:96] = 255
+    frames = list(enumerate([scene, pulse, spot, pulse, scene]))
+    box = [0.4, 0.4, 0.6, 0.6]
+    rows = _motion(frames, box, True)["frames"]
+    assert [r["mouth_activity"] for r in rows] == [False, True, True, False]
+    assert _motion(frames, [0, 0, 1, 1], True)["frames"][0]["mouth_activity"] is None
+    assert "activity_threshold" not in _motion(frames, box)["frames"][0]
+
+
+def test_adaptive_registration_flags_motion_and_abstains():
+    from clipflow.application.editing.shot_activity import review_registration
+
+    rows = [
+        dict(
+            registered=True,
+            translation_response=1.0,
+            speed_px_s=24.0,
+            step_s=1 / 24,
+            mouth_activity=True,
+            acceleration_px_s2=20,
+            interpolation_review=False,
+        )
+        for _ in range(8)
+    ]
+    rows[2]["speed_px_s"] = 100
+    rows[5]["translation_response"] = 0.2
+    review_registration(rows)
+    assert [r["interpolation_review"] for r in rows] == [i in (2, 5) for i in range(8)]
+    assert rows[5]["mouth_activity"] is None
+    assert rows[5]["acceleration_px_s2"] is rows[6]["acceleration_px_s2"] is None

@@ -20,21 +20,30 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive)
 
     @server.tool(annotations=read)
-    async def shot_cues(video: str, start: float, end: float, mouth: Optional[list[float]] = None) -> dict:
+    async def shot_cues(
+        video: str, start: float, end: float, mouth: Optional[list[float]] = None, adaptive: bool = False
+    ) -> dict:
         """Inspect up to 10 source seconds for motion, possible impacts and interpolation risk.
 
         Optional fixed mouth rectangle [left,top,right,bottom] in 0–1. Activity cannot identify speech.
+        Adaptive mode checks shot motion and compares the rectangle with its surroundings.
         """
         from clipflow.application.editing.cues import shot_cues as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth)
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
 
     @server.tool(annotations=read)
-    async def rank_sfx(query: str, folders: Optional[list[str]] = None, limit: int = 5) -> dict:
-        """Rank local effects by small synonym groups and low/bright spectrum, e.g. deep hit."""
+    async def rank_sfx(
+        query: str, folders: Optional[list[str]] = None, limit: int = 5, method: str = "auto"
+    ) -> dict:
+        """Rank local sounds. Auto prioritizes full filename token matches before local CLAP.
+
+        Supply an English description of the sound, translating the user's intent if needed.
+        Use semantic for audio alone. Auto uses legacy filename search without a local model.
+        """
         from clipflow.application.editing.cues import rank_sfx as rank
 
-        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit)
+        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, True, method)
 
     @server.tool(annotations=write)
     async def render_project(
@@ -53,7 +62,9 @@ def register_timeline(server, jobs, read, write):
         """
         from clipflow.application.editing.project import render_project as make
 
-        return await anyio.to_thread.run_sync(make, jobs.workspace, plan, render, start, end, reuse, qa_policy)
+        return await anyio.to_thread.run_sync(
+            make, jobs.workspace, plan, render, start, end, reuse, qa_policy
+        )
 
     @server.tool(annotations=write)
     async def review_reel(

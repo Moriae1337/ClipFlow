@@ -2,11 +2,13 @@
 
 import math
 import re
+import subprocess
 from itertools import groupby
 
 import numpy as np
 from scipy.signal import find_peaks
 
+from clipflow.application.editing.shot_activity import review_activity, review_registration, surrounding_error
 from clipflow.application.mcp.local_sfx import LocalSFX
 from clipflow.application.mcp.sfx_registry import SFXRegistry
 from clipflow.rendering.frame_decoder import decode_frames
@@ -112,39 +114,55 @@ _LOW = {"низький", "бас", "deep", "low", "bass", "heavy"}
 _HIGH = {"високий", "bright", "sharp", "high"}
 
 
-def rank_sfx(ws, query, folders, limit=5, spectral=True):
-    """Rerank up to 24 lexical candidates by the first two seconds of stereo energy."""
+def rank_sfx(ws, query, folders, limit=5, spectral=True, method="auto"):
+    """Prefer audio embeddings when installed, keeping offline lexical compatibility."""
+    from clipflow.application.editing.sound_search import model_directory, semantic_search
+
     cfg = SFXRegistry(ws).select("local")
     local = LocalSFX(ws, (cfg.folders or ["sfxs"]) if folders is None else folders)
     tokens = set(re.findall(r"[^\W_]+", query.casefold()))
     if not tokens or not 1 <= limit <= 10:
         raise ValueError("Use a query and a limit of 1–10.")
+    if method not in {"auto", "legacy", "semantic"}:
+        raise ValueError("Use auto, legacy or semantic.")
+    rows, more = local.search("", 1, 10000)
+    if method == "semantic" or (method == "auto" and model_directory(ws).is_dir()):
+        if method == "auto":
+            for row in rows:
+                row["filename_match"] = tokens.issubset(re.findall(r"[^\W_]+", row["title"].casefold()))
+        return semantic_search(ws, query, rows, more, limit)
     terms = sorted(tokens - _LOW - _HIGH)
     groups = [next((g for g in _GROUPS if term in g), (term,)) for term in terms]
-    rows, more = local.search("", 1, 10000)
     candidates = []
     for row in rows:
         words = set(re.findall(r"[^\W_]+", row["path"].casefold()))
         if all(words.intersection(group) for group in groups):
             candidates.append(dict(**row, score=len(words.intersection(terms))))
     candidates.sort(key=lambda r: -r["score"])
-    pool = candidates[:24]
-    for row in pool:
+    pool, skipped = [], []
+    for row in candidates[:24]:
         if spectral:
-            x = _decode(ws.audio(row["path"]), 0, 2)
+            path = ws.audio(row["path"])
+            try:
+                x = _decode(path, 0, 2)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
+                skipped.append(dict(path=row["path"], reason=type(exc).__name__))
+                continue
             low, high = _bands(x)
             row.update(bass=low, treble=high, peak_s=int(abs(x).max(axis=1).argmax()) / RATE)
             row["score"] += (low if tokens & _LOW else 0) + (high if tokens & _HIGH else 0)
+        pool.append(row)
     pool.sort(key=lambda r: -r["score"])
     return dict(
         results=pool[:limit],
+        **({"skipped": skipped} if skipped else {}),
         matched=len(candidates),
         truncated=more or len(candidates) > 24,
         method="Local synonym groups and optional stereo band fractions, first two seconds.",
     )
 
 
-def _motion(samples, mouth):
+def _motion(samples, mouth, adaptive=False):
     import cv2
 
     rows = []
@@ -180,6 +198,8 @@ def _motion(samples, mouth):
                 acceleration_px_s2=accel,
                 interpolation_review=bool(uncertain or math.hypot(dx, dy) > w / 10),
             )
+            if adaptive:
+                row.update(registered=not uncertain, speed_px_s=float(np.linalg.norm(v)), step_s=dt)
             if mouth:
                 x, y, r, b = mouth
                 area = np.s_[int(y * h) : int(b * h), int(x * w) : int(r * w)]
@@ -187,6 +207,8 @@ def _motion(samples, mouth):
                     raise ValueError("Mouth box too small.")
                 raw = float(abs(image - previous)[area].mean())
                 local = float(residual[area].mean())
+                if adaptive:
+                    row["surround_mae"] = surrounding_error(residual, area)
                 row.update(
                     raw_mouth_mae=raw,
                     mouth_mae=local,
@@ -197,6 +219,9 @@ def _motion(samples, mouth):
         previous, prior = image, at
     if not rows:
         raise ValueError("Expected at least two frames.")
+    if adaptive:
+        review_registration(rows)
+        review_activity(rows)
     peak = max(
         (r for r in rows if r["acceleration_px_s2"]), key=lambda r: r["acceleration_px_s2"], default=None
     )
@@ -207,7 +232,7 @@ def _motion(samples, mouth):
     )
 
 
-def shot_cues(ws, video, start, end, mouth=None):
+def shot_cues(ws, video, start, end, mouth=None, adaptive=False):
     """Estimate scene translation and residual motion in an optional normalized mouth rectangle."""
     if not 0 <= start < end or end - start > 10:
         raise ValueError("Use a range of at most 10 seconds.")
@@ -230,4 +255,4 @@ def shot_cues(ws, video, start, end, mouth=None):
                     .astype("float32"),
                 )
 
-    return _motion(samples(), mouth)
+    return _motion(samples(), mouth, adaptive)
