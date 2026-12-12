@@ -8,6 +8,7 @@ from itertools import groupby
 import numpy as np
 from scipy.signal import find_peaks
 
+from clipflow.application.editing.motion_review import review_activity, review_registration, surrounding_error
 from clipflow.application.mcp.local_sfx import LocalSFX
 from clipflow.application.mcp.sfx_registry import SFXRegistry
 from clipflow.rendering.frame_decoder import decode_frames
@@ -161,7 +162,7 @@ def rank_sfx(ws, query, folders, limit=5, spectral=True, method="auto"):
     )
 
 
-def _motion(samples, mouth):
+def _motion(samples, mouth, adaptive=False):
     import cv2
 
     rows = []
@@ -197,6 +198,8 @@ def _motion(samples, mouth):
                 acceleration_px_s2=accel,
                 interpolation_review=bool(uncertain or math.hypot(dx, dy) > w / 10),
             )
+            if adaptive:
+                row.update(registered=not uncertain, speed_px_s=float(np.linalg.norm(v)), step_s=dt)
             if mouth:
                 x, y, r, b = mouth
                 area = np.s_[int(y * h) : int(b * h), int(x * w) : int(r * w)]
@@ -204,6 +207,8 @@ def _motion(samples, mouth):
                     raise ValueError("Mouth box too small.")
                 raw = float(abs(image - previous)[area].mean())
                 local = float(residual[area].mean())
+                if adaptive:
+                    row["surround_mae"] = surrounding_error(residual, area)
                 row.update(
                     raw_mouth_mae=raw,
                     mouth_mae=local,
@@ -214,6 +219,9 @@ def _motion(samples, mouth):
         previous, prior = image, at
     if not rows:
         raise ValueError("Expected at least two frames.")
+    if adaptive:
+        review_registration(rows)
+        review_activity(rows)
     peak = max(
         (r for r in rows if r["acceleration_px_s2"]), key=lambda r: r["acceleration_px_s2"], default=None
     )
@@ -224,7 +232,7 @@ def _motion(samples, mouth):
     )
 
 
-def shot_cues(ws, video, start, end, mouth=None):
+def shot_cues(ws, video, start, end, mouth=None, adaptive=False):
     """Estimate scene translation and residual motion in an optional normalized mouth rectangle."""
     if not 0 <= start < end or end - start > 10:
         raise ValueError("Use a range of at most 10 seconds.")
@@ -247,4 +255,4 @@ def shot_cues(ws, video, start, end, mouth=None):
                     .astype("float32"),
                 )
 
-    return _motion(samples(), mouth)
+    return _motion(samples(), mouth, adaptive)

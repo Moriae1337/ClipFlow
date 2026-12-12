@@ -20,14 +20,17 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive)
 
     @server.tool(annotations=read)
-    async def shot_cues(video: str, start: float, end: float, mouth: Optional[list[float]] = None) -> dict:
+    async def shot_cues(
+        video: str, start: float, end: float, mouth: Optional[list[float]] = None, adaptive: bool = False
+    ) -> dict:
         """Inspect up to 10 source seconds for motion, possible impacts and interpolation risk.
 
         Optional fixed mouth rectangle [left,top,right,bottom] in 0–1. Activity cannot identify speech.
+        Adaptive mode checks shot motion and compares the rectangle with its surroundings.
         """
         from clipflow.application.editing.cues import shot_cues as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth)
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
 
     @server.tool(annotations=read)
     async def rank_sfx(

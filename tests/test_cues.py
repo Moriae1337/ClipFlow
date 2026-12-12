@@ -102,3 +102,41 @@ def test_motion():
     )
     assert rows[10]["mouth_activity"] and rows[-1]["interpolation_review"]
     assert abs(result["contact_review_at"] * 24 - 9) <= 1
+
+
+def test_context_ignores_flicker_but_retains_local_changes():
+    pytest.importorskip("cv2")
+    scene = np.random.default_rng(1).uniform(10, 210, (100, 160)).astype("float32")
+    pulse = scene.copy()
+    pulse[25:75, 40:120] += 20
+    spot = pulse.copy()
+    spot[40:60, 64:96] = 255
+    frames = list(enumerate([scene, pulse, spot, pulse, scene]))
+    box = [0.4, 0.4, 0.6, 0.6]
+    rows = _motion(frames, box, True)["frames"]
+    assert [r["mouth_activity"] for r in rows] == [False, True, True, False]
+    assert _motion(frames, [0, 0, 1, 1], True)["frames"][0]["mouth_activity"] is None
+    assert "activity_threshold" not in _motion(frames, box)["frames"][0]
+
+
+def test_adaptive_registration_flags_motion_and_abstains():
+    from clipflow.application.editing.motion_review import review_registration
+
+    rows = [
+        dict(
+            registered=True,
+            translation_response=1.0,
+            speed_px_s=24.0,
+            step_s=1 / 24,
+            mouth_activity=True,
+            acceleration_px_s2=20,
+            interpolation_review=False,
+        )
+        for _ in range(8)
+    ]
+    rows[2]["speed_px_s"] = 100
+    rows[5]["translation_response"] = 0.2
+    review_registration(rows)
+    assert [r["interpolation_review"] for r in rows] == [i in (2, 5) for i in range(8)]
+    assert rows[5]["mouth_activity"] is None
+    assert rows[5]["acceleration_px_s2"] is rows[6]["acceleration_px_s2"] is None
