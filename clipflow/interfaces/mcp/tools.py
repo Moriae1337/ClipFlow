@@ -617,6 +617,7 @@ def create_server(jobs):
         speeds: Optional[list[Optional[StrictFloat]]] = None,
         include_words: bool = False,
         auto_shift: bool = False,
+        cut_times: Optional[list[Optional[StrictFloat]]] = None,
     ):
         """Lay a planned chapter's moments on the beats of its music, without a model.
 
@@ -639,6 +640,10 @@ def create_server(jobs):
         The result gives the plan's brief, the chapter's story and each clip's need. notes are not problems:
         clips that go back in the source, a still shot under loud music, a line heard over the next clip;
         check them on the sheets and change what you see is wrong.
+        cut_times: one original song second per gap, or null to let timing choose that cut.
+        For three shots starting at song second 5, [6.237, null] fixes only the first cut.
+        Unlike holds, these times are required. cut_report gives the planned time and predicted
+        chapter preview frame with its offset_ms from the requested time. Check the render.
         auto_shift: default false. Report silent speech and cuts near clip edges without shifting
         the picture for them. Set true to allow shifts within the trim. Event and dialogue alignment
         still apply in either mode.
@@ -667,6 +672,7 @@ def create_server(jobs):
         result = await anyio.to_thread.run_sync(
             lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
                                  trims, holds, own_lines=own_lines, auto_shift=auto_shift, events=events,
+                                 **({"cut_times": cut_times} if cut_times is not None else {}),
                                  **({"include_words": True} if include_words else {}),
                                  **({"ramps": ramps} if ramps else {}),
                                  **({"speeds": speeds} if speeds is not None else {})))

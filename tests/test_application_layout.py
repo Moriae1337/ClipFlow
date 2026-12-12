@@ -12,13 +12,18 @@ from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import SceneCard
 
 
-def test_application_catalog_schemas_prompts_and_version_are_unchanged():
+def test_application_catalog_schemas_only_add_optional_ramp_and_keep_prompts_and_version():
     models = importlib.import_module("clipflow.application.editing.models")
     prompts = importlib.import_module("clipflow.application.editing.prompts")
     constants = importlib.import_module("clipflow.application.sources.constants")
     expected = json.loads(
         (Path(__file__).parent / "fixtures/application_refactor_contract.json").read_text(encoding="utf-8")
     )
+    for name in ("SequenceNeed", "SequenceNeeds", "SequenceChapter", "SequenceOutline"):
+        schema = expected["schemas"][name]
+        schema.setdefault("$defs", {})["Ramp"] = expected["ramp_schema"]
+        need = schema if name == "SequenceNeed" else schema["$defs"]["SequenceNeed"]
+        need["properties"]["ramp"] = {"anyOf": [{"$ref": "#/$defs/Ramp"}, {"type": "null"}], "default": None}
     assert {name: getattr(models, name).model_json_schema() for name in expected["schemas"]} == expected[
         "schemas"
     ]
@@ -120,14 +125,20 @@ def test_application_operation_signatures_are_preserved():
         assert str(actual) == signature
 
 
-def test_application_cache_key_matches_the_original_owner(tmp_path):
+def test_application_cache_keeps_original_and_ramp_requests_separate(tmp_path):
     from clipflow.application.editing.cache import cached_catalog_request
     from clipflow.application.editing.models import SequenceOutline
     from clipflow.application.editing.prompts import OUTLINE_PROMPT
 
-    expected = json.loads(
+    fixture = json.loads(
         (Path(__file__).parent / "fixtures/application_refactor_contract.json").read_text(encoding="utf-8")
-    )["cache_fixture"]
+    )
+    expected = fixture["cache_fixture"]
+
+    class OriginalOutline:
+        @staticmethod
+        def model_json_schema():
+            return fixture["schemas"]["SequenceOutline"]
 
     class Provider:
         name, model = expected["provider"], expected["model"]
@@ -138,17 +149,18 @@ def test_application_cache_key_matches_the_original_owner(tmp_path):
             return "{}"
 
     provider = Provider()
-    request = ModelRequest(
-        OUTLINE_PROMPT,
-        expected["storyboard"],
-        [SceneCard(0, bytes.fromhex(expected["image_bytes_hex"]), "image/jpeg")],
-        SequenceOutline,
-    )
-    _, first = cached_catalog_request(tmp_path, request, provider, expected["namespace"])
-    _, second = cached_catalog_request(tmp_path, request, provider, expected["namespace"])
-    assert first["cache_key"] == second["cache_key"] == expected["cache_key"]
-    assert first["model_dispatches"] == 1 and second["model_dispatches"] == 0
-    assert provider.calls == 1
+    for schema, key in ((OriginalOutline, "cache_key"), (SequenceOutline, "cache_key_with_ramp")):
+        request = ModelRequest(
+            OUTLINE_PROMPT,
+            expected["storyboard"],
+            [SceneCard(0, bytes.fromhex(expected["image_bytes_hex"]), "image/jpeg")],
+            schema,
+        )
+        _, first = cached_catalog_request(tmp_path, request, provider, expected["namespace"])
+        _, second = cached_catalog_request(tmp_path, request, provider, expected["namespace"])
+        assert first["cache_key"] == second["cache_key"] == expected[key]
+        assert first["model_dispatches"] == 1 and second["model_dispatches"] == 0
+    assert provider.calls == 2
 
 
 def test_top_level_package_facade_and_lightweight_imports():
