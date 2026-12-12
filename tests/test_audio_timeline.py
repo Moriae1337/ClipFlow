@@ -1,0 +1,133 @@
+"""Matched checks for editable audio and stream-copy publication."""
+
+import json
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from clipflow.application.editing.audio_timeline import mix_audio
+from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, AudioTrack
+from clipflow.rendering.audio_timeline import mix_timeline
+
+RATE = 48000
+
+
+def track(role, path, **params):
+    return AudioTrack(name=role, role=role, events=[AudioEvent(path=path, **params)])
+
+
+def mix(*tracks):
+    def read(path, offset, duration):
+        size = round(duration * RATE)
+        data = np.zeros((size, 2), np.float32)
+        if path == "impulse":
+            data[RATE // 4] = 1
+        elif path == "original":
+            data[:, 0] = 0.5
+        elif path == "music":
+            data[:, 1] = 0.25
+        return data
+
+    return mix_timeline(AudioTimeline(duration=1, tracks=list(tracks)), read)[0]
+
+
+def test_peak_ablation():
+    for anchor, expected in [("start", 36000), ("peak", 24000)]:
+        bus = track("sfx", "impulse", at=0.5, duration=0.5, anchor=anchor)
+        assert np.argmax(mix(bus)[:, 0]) == expected
+
+
+def test_duck_and_blend_ablation():
+    music = track("music", "music", at=0, duration=1)
+    voice = track("voice", "original", at=0.25, duration=0.5, duck_db=-9, stem="stem", blend=0.5)
+    both = mix(music, voice)
+    voice.events[0].duck_db = 0
+    dry = mix(music, voice)
+    voice.events[0].blend = 0
+    original = mix(music, voice)
+    assert both[24000, 0] / original[24000, 0] == pytest.approx(0.5)
+    assert 20 * np.log10(both[24000, 1] / dry[24000, 1]) == pytest.approx(-9, abs=0.05)
+    assert both[0, 1] == both[-1, 1] == 0.25
+    assert not both[:12000, 0].any() and not both[36000:, 0].any()
+
+
+def test_automation_and_overlaps():
+    bus = track(
+        "music",
+        "music",
+        at=0,
+        duration=1,
+        fade_in=0.01,
+        fade_out=0.01,
+        envelope=[dict(at=0, db=0), dict(at=1, db=-12)],
+    )
+    bus.events *= 26
+    out = mix(bus)
+    assert out[0, 1] == out[-1, 1] == 0
+    assert out[24000, 1] == pytest.approx(26 * 0.25 * 10 ** (-6 / 20))
+    bus.muted = True
+    assert not mix(bus).any()
+    with pytest.raises(ValueError, match="increasing"):
+        track("sfx", "x", at=0, duration=1, envelope=[dict(at=0.2, db=0), dict(at=0.1, db=1)])
+
+
+def test_audio_containment(tmp_path):
+    with pytest.raises(ValueError, match="inside"):
+        mix_audio(
+            Workspace(tmp_path),
+            AudioTimeline(duration=1, tracks=[track("music", "../unsafe.wav", at=0, duration=1)]),
+        )
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Needs FFmpeg")
+def test_mcp_remix(tmp_path):
+    pytest.importorskip("mcp")
+    import anyio
+
+    from clipflow.interfaces.mcp.tools import create_server
+
+    sf.write(tmp_path / "tone.wav", np.sin(np.arange(RATE) * 2 * np.pi * 400 / RATE) * 0.25, RATE)
+    original = tmp_path / "video.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=24:duration=1",
+            "-c:v",
+            "libx264",
+            str(original),
+        ],
+        check=True,
+        timeout=20,
+    )
+    plan = AudioTimeline(duration=1, tracks=[track("voice", "tone.wav", at=-0.1, duration=1)])
+
+    def packets(path):
+        return subprocess.check_output(
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-c", "copy", "-f", "hash", "-"],
+            timeout=30,
+        )
+
+    async def run():
+        server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+        result = await server.call_tool(
+            "mix_audio", dict(plan=plan.model_dump(mode="json"), video=original.name)
+        )
+        report = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+        assert report["events"][0]["trimmed"]
+        assert sf.info(tmp_path / report["master"]).frames == RATE
+        assert packets(original) == packets(tmp_path / report["output"])
+        assert report["encoded"]["peak_dbtp"] < 0
+        assert report["encoded"]["lufs"] is not None
+        assert AudioTimeline.model_validate_json((tmp_path / report["plan"]).read_bytes()) == plan
+
+    anyio.run(run)

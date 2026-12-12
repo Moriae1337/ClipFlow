@@ -1,0 +1,229 @@
+"""Render independent audio buses in stereo at 48 kHz."""
+
+import subprocess
+from pathlib import Path
+
+import numpy as np
+from scipy import signal
+
+from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
+from clipflow.rendering.sfx import RATE, _decode
+
+
+def _gain(x, stage: GainStage):
+    """Apply local gain automation in place."""
+    if not stage.envelope:
+        x *= 10 ** (stage.gain_db / 20)
+        return
+    times = [p.at * RATE for p in stage.envelope]
+    values = [p.db for p in stage.envelope]
+    for i in range(0, len(x), RATE):
+        part = x[i : i + RATE]
+        gains = np.interp(np.arange(i, i + len(part)), times, values)
+        part *= 10 ** ((stage.gain_db + gains[:, None]) / 20)
+
+
+def _event(event: AudioEvent, read):
+    """Process a source excerpt and locate its anchor in output samples."""
+    x = read(event.path, event.offset, event.duration).copy()
+    if event.blend:
+        offset = event.stem_offset if event.stem_offset is not None else event.offset
+        stem = read(event.stem, offset, event.duration)
+        if abs(len(stem) - len(x)) > 48:
+            raise ValueError("Stem duration differs from the source excerpt by over 1 ms.")
+        n = min(len(stem), len(x))
+        x = x[:n] * (1 - event.blend) + stem[:n] * event.blend
+    if event.reverse:
+        x = x[::-1]
+    if event.rate != 1:
+        from fractions import Fraction
+
+        rate = Fraction(event.rate).limit_denominator(10000)
+        x = signal.resample_poly(x, rate.denominator, rate.numerator, axis=0)
+    for freq, kind in [(event.highpass, "high"), (event.lowpass, "low")]:
+        if freq:
+            filt = signal.butter(2, freq, kind, fs=RATE, output="sos")
+            x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
+    x *= np.sqrt([1 - event.pan, 1 + event.pan])
+    if event.normalize:
+        norm = np.max(np.abs(x)) if event.normalize == "peak" else np.sqrt(np.mean(x * x))
+        if norm <= 1e-7:
+            raise ValueError("Cannot normalize silence.")
+        x *= 10 ** (event.level_db / 20) / norm
+    _gain(x, event)
+    for seconds, block in [(event.fade_in, x), (event.fade_out, x[::-1])]:
+        count = round(seconds * RATE)
+        if count:
+            n = min(count, len(x))
+            block[:n] *= (np.arange(n) / count)[:, None]
+    anchor = 0
+    if event.anchor != "start":
+        if np.max(abs(x)) < 1e-7:
+            raise ValueError("Cannot anchor silence.")
+        if event.anchor == "peak":
+            anchor = int(np.argmax(abs(x))) // 2
+        else:
+            energy = np.cumsum(np.r_[0, np.sum(x * x, axis=1)], dtype=np.float64)
+            width = min(len(x), RATE // 100)
+            anchor = int(np.argmax(energy[width:] - energy[:-width])) + width // 2
+    return x, anchor
+
+
+def mix_timeline(plan: AudioTimeline, read):
+    """Return stereo premaster PCM and placement diagnostics for every audible event."""
+    size = round(plan.duration * RATE)
+    if size < 1:
+        raise ValueError("Audio duration must cover at least one sample.")
+    music = np.zeros((size, 2), dtype=np.float32)
+    result = np.zeros_like(music)
+    duck = np.ones(size, dtype=np.float32)
+    reports = []
+    for track in plan.tracks:
+        if track.muted:
+            continue
+        bus = np.zeros_like(music)
+        for i, event in enumerate(track.events):
+            x, anchor = _event(event, read)
+            start = round(event.at * RATE) - anchor
+            left, right = max(0, start), min(size, start + len(x))
+            if right <= left or (event.anchor != "start" and not 0 <= start + anchor < size):
+                raise ValueError(f"Event outside timeline on {track.name} at index {i}.")
+            bus[left:right] += x[left - start : right - start]
+            if event.duck_db:
+                if track.role == "music":
+                    raise ValueError("Music cannot duck itself.")
+                ramp = round(event.duck_ramp * RATE)
+                lo, hi = max(0, left - ramp), min(size, right + ramp)
+                gain = np.full(hi - lo, 10 ** (event.duck_db / 20))
+                if ramp:
+                    gain = np.interp(
+                        np.arange(lo, hi), [left - ramp, left, right, right + ramp], [1, gain[0], gain[0], 1]
+                    )
+                np.minimum(duck[lo:hi], gain, out=duck[lo:hi])
+            reports.append(
+                dict(
+                    track=track.name,
+                    event=i,
+                    first_sample=left,
+                    end_exclusive=right,
+                    anchor_sample=anchor,
+                    timeline_anchor=start + anchor,
+                    trimmed=right - left < len(x),
+                    source_short=len(x) * event.rate < event.duration * RATE - 48,
+                )
+            )
+        _gain(bus, track)
+        if track.role == "music":
+            music += bus
+        else:
+            result += bus
+    result += music * duck[:, None]
+    _gain(result, plan)
+    if not np.isfinite(result).all():
+        raise ValueError("Invalid mixed samples.")
+    return result, reports
+
+
+def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path):
+    """Write a sample-limited 24-bit master and measure the resulting waveform."""
+    pcm, events = mix_timeline(plan, lambda path, start, length: _decode(sources[path], start, length))
+    ceiling = 10 ** (plan.ceiling_db / 20)
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-n",
+            "-f",
+            "f32le",
+            "-ar",
+            str(RATE),
+            "-ac",
+            "2",
+            "-i",
+            "pipe:0",
+            "-af",
+            f"alimiter=limit={ceiling}:level=0:latency=1",
+            "-c:a",
+            "pcm_s24le",
+            str(destination),
+        ],
+        input=pcm.astype("<f4", copy=False).tobytes(),
+        check=True,
+        capture_output=True,
+        timeout=300,
+    )
+    return dict(
+        events=events,
+        samples=len(pcm),
+        sample_rate=RATE,
+        premaster_over_fs=int((np.max(abs(pcm), axis=1) > 1).sum()),
+        **measure_mix(destination),
+    )
+
+
+def measure_mix(path: Path):
+    """Measure integrated loudness and oversampled true peak in a full audio decode."""
+    import json
+    import math
+
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-nostats",
+            "-nostdin",
+            "-i",
+            str(path),
+            "-map",
+            "0:a:0",
+            "-af",
+            "loudnorm=print_format=json",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+        timeout=300,
+    )
+    # FFmpeg may append its mux summary after the loudness object.
+    data, _ = json.JSONDecoder().raw_decode(result.stderr[result.stderr.rindex(b"{") :].decode(errors="replace"))
+    values = dict(
+        lufs=float(data["input_i"]), peak_dbtp=float(data["input_tp"]), range_lu=float(data["input_lra"])
+    )
+    return {key: value if math.isfinite(value) else None for key, value in values.items()}
+
+
+def replace_sound(video: Path, master: Path, destination: Path):
+    """Remux the original encoded picture with a new AAC stereo track."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-n",
+            "-i",
+            str(video),
+            "-i",
+            str(master),
+            "-map",
+            "0:V:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "320k",
+            "-movflags",
+            "+faststart",
+            str(destination),
+        ],
+        capture_output=True,
+        check=True,
+        timeout=300,
+    )
+    return measure_mix(destination)
