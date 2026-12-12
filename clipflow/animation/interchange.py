@@ -131,4 +131,5 @@ def preflight(plan: Animation, target: Target) -> dict:
         else:
             row.update(mode="editable")
     return {"target": target, "supported": not issues and all(r["mode"] != "unsupported" for r in rows),
+            "base": "Rendered cut, source edits remain in the referenced EditPlan" if plan.cut else "Video trim",
             "effects": rows, "issues": issues, "notes": NOTES[target], "host_verified": False}

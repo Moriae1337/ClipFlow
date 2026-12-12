@@ -135,6 +135,23 @@ class Effect(Record):
                 "mix": check(f"{self.id}.mix", scalar(self.mix, u), strength), "params": values}
 
 
+class Shot(Record):
+    """Link a clip index to the half-open output interval after retiming."""
+
+    index: StrictInt = Field(ge=0)
+    start: StrictInt = Field(ge=0)
+    end: StrictInt = Field(gt=0)
+
+
+class CutReference(Record):
+    """Keep the original montage accessible while editing a rendered base."""
+
+    plan: str
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+    music_start: StrictFloat = Field(ge=0)
+    shots: tuple[Shot, ...]
+
+
 class Animation(Record):
     """Versioned editable recipe for a constant-rate presentation of a video trim."""
 
@@ -144,11 +161,14 @@ class Animation(Record):
     frames: StrictInt = Field(gt=0, le=108000)
     rate: Rate = Rate()
     effects: tuple[Effect, ...] = Field(default=(), max_length=64)
+    cut: Optional[CutReference] = None
 
     @model_validator(mode="after")
     def check_timing(self) -> Animation:
         if not 1 <= self.rate.fps <= 240:
             raise ValueError("Frame rate must be between 1 and 240.")
+        if self.cut and (self.source_start or self.rate.denominator != 1):
+            raise ValueError("Bound cuts use the full prepared video at its integer preview rate.")
         if len({e.id for e in self.effects}) != len(self.effects):
             raise ValueError("Effect IDs must be unique.")
         for effect in self.effects:
