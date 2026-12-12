@@ -84,5 +84,20 @@ def test_preview(tmp_path, rate, audio):
         print(fps, values.tolist())
         assert np.flatnonzero(values > 128).tolist() == [5]
         assert max(abs(values - np.array([221 if i == 5 else 34 for i in range(12)]))) <= 4
+        _, updated = await server.call_tool("revise_animation", {
+            "path": saved["path"], "revision": saved["revision"],
+            "changes": [{"op": "add", "id": "white", "fields": {"kind": "flash", "start": 5, "end": 6}}]})
+        review = {"path": updated["path"], "frames": [4, 5, 6], "omit": ["white"]}
+        _, metrics = await server.call_tool("review_animation", review)
+        assert [row["ablations"][0]["white_delta_pp"] for row in metrics["frames"]] == [0, 100, 0]
+        _, fixed = await server.call_tool("revise_animation", {
+            "path": updated["path"], "revision": metrics["revision"], "changes": metrics["suggested_bypass"]})
+        _, after = await server.call_tool("review_animation", {"path": fixed["path"], "frames": [5]})
+        assert after["frames"][0]["processed"] == metrics["frames"][1]["ablations"][0]["metrics"]
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        for bad in ({"omit": ["unknown"]}, {"frames": [4, 4]}):
+            with pytest.raises(ToolError):
+                await server.call_tool("review_animation", {**review, **bad})
 
     anyio.run(run)

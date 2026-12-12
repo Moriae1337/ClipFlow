@@ -590,10 +590,12 @@ def create_server(jobs):
 
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
-                         include_details: bool = False) -> dict:
+                         include_details: bool = False, selections: Optional[list[dict]] = None) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
-        Set include_details=true for transcript_id, timing_basis, unreliable_reason and single_line
+        Optional selections measure exact source spans before timing a cut. Use [{"segments":[0,2]}]
+        or a single segment with word_range=[first,stop) and optional padding=[before,after] in seconds.
+        Set include_details=true for word timestamps, transcript_id, timing_basis, unreliable_reason and single_line
         (padded source_start, source_end and duration in seconds for that segment alone in try_cut).
         Never add durations for a merged range. Compare transcript_id with try_cut(include_words=true).
         Use line indexes in try_cut lines; reliable=false lines have doubtful timing. A line's own shot may
@@ -602,7 +604,7 @@ def create_server(jobs):
         talking there.
         """
         return await anyio.to_thread.run_sync(
-            lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details)
+            lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details, selections=selections)
         )
 
     @server.tool(annotations=write, structured_output=False)
@@ -635,7 +637,20 @@ def create_server(jobs):
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
         is the line's own shot, the voice starts where the mouth moves in it. Another shot of the speaker
         works too, best from the same scene, and the voice then starts with that clip: check on its frames
-        that no other character talks there and no mouth moves to other words. Read problems and the
+        that no other character talks there and no mouth moves to other words.
+        Alternatively use {"segments": [412], "at_music": 22.88} without at_clip. This places the
+        padded audio start in original song seconds, preserving picture position and constant speed.
+        The returned at is the song time and at_clip identifies the covering clip for review.
+        With at_clip, an explicit offset in seconds (including zero) also keeps the picture independent.
+        Negative offsets lead the shot. Ramps can carry offscreen voices after check_cut.
+        Select a single segment with word_range=[first,stop) or set padding=[before,after] in seconds.
+        Alternatively source=[start,end] in original video seconds selects exact audio without a transcript.
+        audio="isolated" separates dialogue by default. Use audio="original" to retain the source mix
+        for that interval. Account for embedded effects before enabling additional source effects.
+        Optional gain is linear (0,4], and duck_db from -12 to 0 overrides the global dip for this line.
+        Pass transcript_id from find_lines on a selection to reject a stale transcript revision.
+        Inspect dialogue_diagnostics and review actual visible speech in motion.
+        Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes are not problems:
@@ -667,8 +682,8 @@ def create_server(jobs):
         Optional interpolation auto (default), off, rife or film. Use events to land motion peaks.
         speeds: optional positive playback multipliers in shot or planned moment order, e.g. [null, 0.5, 1.5].
         Omit speeds to inherit planned rates when using moments. A null entry means 1x.
-        Trims use source seconds and holds use playback seconds. A shot containing its assigned
-        dialogue returns to 1x before timing. Check requested_speed, speed and notes when speeds are supplied.
+        Trims use source seconds and holds use playback seconds. A shot containing its own
+        at_clip dialogue returns to 1x before timing. Check requested_speed, speed and notes.
         include_words: add words per placed voice. Source times are original video seconds. Preview
         times are seconds into this chapter. Check word_warnings and each word's warnings before
         styling. Null preview times have no usable interval. words_path identifies the saved result.
@@ -684,11 +699,26 @@ def create_server(jobs):
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
+    async def revise_dialogue(plan: str, lines: list[dict], catalog_path: Optional[str] = None,
+                              include_words: bool = False):
+        """Replace all voices in a new copy of a single-source try_cut chapter with picture timing locked.
+
+        Use try_cut line fields. at_music is absolute song time. Here at_clip defaults to offset=0
+        and never moves picture or voice for lip sync. Use [] for silence. Example:
+        [{"segments":[0],"at_clip":1,"offset":-0.21,"gain":1.2,"duck_db":-8}].
+        Returns the new plan, exact placements and review diagnostics. Run check_cut again.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.revise_dialogue(plan, lines, catalog_path, include_words))
+
+    @server.tool(annotations=write, structured_output=False)
     async def check_cut(plan: str, answer: Optional[dict] = None):
         """Look at a tried cut clip by clip before you apply it: each call shows one clip large.
 
         Call it with only plan: it shows clip 0 (its start, middle and end frame) and what you planned it as.
-        Answer that clip from its frames with answer={"first": "...", "last": "...", "fits": "yes",
+        Inspect the moving picture and sound for the full interval. Require speech="none" for no visible
+        speech, otherwise speech=[{"start":1.2,"end":1.6,"line":0}] for each matching utterance in song
+        seconds. Report "silent", "wrong_speaker", "desync" or "unknown" if needed. keep cannot override these.
+        Include speech in the answer alongside the remaining keys in answer={"first": "...", "last": "...", "fits": "yes",
         "bad": "none"}: what its first and its last frame show (who is in frame, close/medium/wide, a face or
         a back, and who is seen while a line plays), fits, whether it shows its need: yes, partly or no, and
         bad, a washed-out, flash or black frame or an object instead of a person, or "none". Each answer shows
@@ -706,7 +736,9 @@ def create_server(jobs):
                          answer: Optional[dict] = None):
         """Look at the rendered edit after apply_cut is done: frames around every cut and at every line's start.
 
-        For one clip without dialogue, review its start, middle and end.
+        Inspect the entire rendered video with sound. Include speech as a list in clip order.
+        Use "none" (no visible speech), "synced", "silent", "wrong_speaker", "desync" or "unknown".
+        Missing, uncertain or mismatched speech prevents acceptance even with keep.
         Give the same plan or plans as apply_cut. Frames are labelled "cut 2|3 before", "cut 2|3 after" and
         "line 0 starts" (0.3 s in). Then answer={"lines": "what the viewer sees as each line starts",
         "worst": "the worst cut and why", "redo": true} to fix it: change the moments with plan_song or the
@@ -722,6 +754,8 @@ def create_server(jobs):
     ) -> dict:
         """Render a try_cut result with its voice lines and the source's sound effects; returns the preview.
 
+        Visible speech requires check_cut review and cannot be waived with keep. A render is a preview
+        until look_final confirms speech against the actual sound.
         plan is the "plan" path try_cut returned. While try_cut or check_cut problems are open it returns
         state "open" with them: fix them, or keep one on purpose with keep=[{"chapter": n, "problem":
         "<exact text>", "why": "<reason>"}]. A clip outside its chapter's planned source cannot be kept:

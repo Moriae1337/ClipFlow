@@ -91,6 +91,12 @@ def test_mcp_details_are_optional(tmp_path, source):
                 assert result.get("transcript_id") == (revision if extra else None)
                 assert [r["line"] for r in result["lines"]] == [0]
                 assert ("single_line" in result["lines"][0]) == bool(extra)
+            selection = dict(segments=[0], word_range=[1, 2], padding=[.1, .15])
+            reply = await server.call_tool("find_lines", dict(args, selections=[selection]))
+            content = reply[0] if isinstance(reply, tuple) else reply
+            selected, = json.loads(content[0].text)["selections"]
+            assert selected["source_start"] == pytest.approx(1.4) and selected["source_end"] == pytest.approx(1.9)
+            assert selected["text"] == "confidence"
         finally:
             jobs.close()
 

@@ -57,10 +57,24 @@ def render_preview(
     :raises ValueError: If dimensions, timeline, timestamps, or output/input paths are invalid.
     :raises RuntimeError: If timestamp probing or rendering fails.
     """
+    return _render(edit_plan, output_path, scale_width, scale_height, fps, ())
+
+
+@traced("render.ffmpeg_preview")
+def render_reviewed_preview(edit_plan: EditPlan, output_path: str, observations: list) -> str:
+    """Render a mapped cut after the application verifies every visible speech interval."""
+    if len(observations) != len(edit_plan.clips):
+        raise ValueError("Missing speech review for mapped preview")
+    offscreen = {i for i, speech in enumerate(observations) if speech == "none"}
+    return _render(edit_plan, output_path, 1280, 720, 30, offscreen)
+
+
+def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips):
+    """Use the same preview and audio pipeline for both review modes."""
     mapped = any(clip.time_map is not None for clip in edit_plan.clips)
     video_parts, total_frames = _preview_video_parts(edit_plan, scale_width, scale_height, fps)
     if mapped:
-        _validate_dialogue(edit_plan)
+        _validate_dialogue(edit_plan, reviewed_clips)
     destination = os.path.abspath(output_path)
     inputs = (
         [clip.asset_path for clip in edit_plan.clips]

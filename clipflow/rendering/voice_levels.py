@@ -170,12 +170,13 @@ def _with_mix(plan: EditPlan, gains, ducks) -> EditPlan:
         o.model_copy(update={"gain": g, "music_duck": d}) for o, g, d in zip(plan.dialogue_overlays, gains, ducks)]})
 
 
-def fit_voice_mix(plan: EditPlan, duck_db: Optional[float] = None) -> Optional[dict]:
-    """Lift quiet lines over a music dip that stays as set; the music is never ducked deeper.
+def fit_voice_mix(plan: EditPlan, duck_db: Optional[float] = None, *, fixed_gains=()) -> Optional[dict]:
+    """Fit unlocked gains and preserve every explicitly requested music dip.
 
     The limiter squeezes a lifted voice, so levels are measured again after the change rather
     than predicted from gain ratios.
     :param duck_db: Music dip under every line (0 to -12 dB); ``None`` keeps each overlay's own.
+    :param fixed_gains: Overlay indexes whose linear gains were explicitly selected.
     :returns: ``dict(gains, ducks, levels, notes)`` per overlay with the final measured levels, or
         ``None`` when FFmpeg cannot mix.
     :raises ValueError: ``duck_db`` is out of range.
@@ -186,18 +187,22 @@ def fit_voice_mix(plan: EditPlan, duck_db: Optional[float] = None) -> Optional[d
     if levels is None:
         return None
     gains = fitted_gains([o.gain for o in plan.dialogue_overlays], levels)
+    for i in fixed_gains:
+        gains[i] = plan.dialogue_overlays[i].gain
     levels = measure_voice_levels(_with_mix(plan, gains, ducks))
     if levels is None:
         return None
     notes = []
-    deeper = buried_ducks(ducks, levels, duck_gain(DEFAULT_DUCK_DB if duck_db is None else duck_db))
-    if deeper != ducks:
-        notes = [f"line {k} sat {b['voice_band_db'] - b['music_band_db']:.1f} dB over the music; the music dips to "
-                 f"{20 * np.log10(d):.0f} dB under it alone"
-                 for k, (b, d, o) in enumerate(zip(levels, deeper, ducks)) if d != o]
-        ducks = deeper
-        levels = measure_voice_levels(_with_mix(plan, gains, ducks))
-        if levels is None:
-            return None
+    if any(d is None for d in ducks):
+        suggested = buried_ducks(ducks, levels, duck_gain(DEFAULT_DUCK_DB))
+        deeper = [d if d is not None else s for d, s in zip(ducks, suggested)]
+        if deeper != ducks:
+            notes = [f"line {k} sat {b['voice_band_db'] - b['music_band_db']:.1f} dB over the music; the music dips to "
+                     f"{20 * np.log10(d):.0f} dB under it alone"
+                     for k, (b, d, o) in enumerate(zip(levels, deeper, ducks)) if d != o]
+            ducks = deeper
+            levels = measure_voice_levels(_with_mix(plan, gains, ducks))
+            if levels is None:
+                return None
     return dict(gains=gains, ducks=ducks, levels=levels,
                 notes=notes + quiet_notes(levels, DEFAULT_DUCK_DB if duck_db is None else duck_db))

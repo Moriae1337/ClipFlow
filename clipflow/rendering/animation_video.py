@@ -40,8 +40,8 @@ def _stop(proc: subprocess.Popen) -> None:
     proc.wait()
 
 
-def render_video(source: Path, destination: Path, plan: Animation) -> dict:
-    """Render full-size square-pixel SDR MP4, keeping the first audio track when present."""
+def preview_stream(source: Path) -> dict:
+    """Require an upright square-pixel SDR source for rendering and analysis."""
     stream = probe_video(source)
     width, height = stream["width"], stream["height"]
     if width % 2 or height % 2 or not 0 < width * height <= 4096 * 2160:
@@ -53,15 +53,32 @@ def render_video(source: Path, destination: Path, plan: Animation) -> dict:
     if any(stream.get(name, "unknown") not in ("bt709", "unknown", "unspecified")
            for name in ("color_space", "color_transfer", "color_primaries")):
         raise ValueError("Convert source to SDR BT.709 before rendering this preview.")
+    return stream
+
+
+def decode_command(source: Path, plan: Animation, frames: list[int] | None = None) -> list[str]:
+    """Use one presentation clock for full previews and sparse review."""
+    filters = [f"fps={plan.rate.fps}:start_time=0"]
+    if frames:
+        filters.append("select='" + "+".join(f"eq(n,{i})" for i in frames) + "'")
+    filters.extend(["scale=in_color_matrix=bt709:out_range=full", "format=rgb24"])
+    return ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n",
+            "-ss", str(plan.source_start), "-i", str(source), "-map", "0:V:0", "-vf", ",".join(filters),
+            "-fps_mode", "passthrough", "-frames:v", str(len(frames) if frames else plan.frames),
+            "-f", "rawvideo", "pipe:1"]
+
+
+def render_video(source: Path, destination: Path, plan: Animation) -> dict:
+    """Render full-size square-pixel SDR MP4, keeping the first audio track when present."""
+    stream = preview_stream(source)
+    width, height = stream["width"], stream["height"]
     if destination.exists():
         raise FileExistsError(destination)
     fps = plan.rate.fps
     duration = float(plan.frames / fps)
     base = ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n"]
     trim = ["-ss", str(plan.source_start), "-i", str(source)]
-    decode = [*base, *trim, "-map", "0:V:0", "-vf",
-              f"fps={fps}:start_time=0,scale=in_color_matrix=bt709:out_range=full,format=rgb24",
-              "-frames:v", str(plan.frames), "-f", "rawvideo", "pipe:1"]
+    decode = decode_command(source, plan)
     with TemporaryDirectory(dir=destination.parent) as directory, TemporaryFile() as log:
         temp = Path(directory) / "animation.mp4"
         encode = [*base, "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",

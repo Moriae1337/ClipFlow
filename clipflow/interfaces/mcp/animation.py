@@ -70,6 +70,16 @@ def register_animation(server, jobs, read, write):
         return await anyio.to_thread.run_sync(api.preview_animation, jobs.workspace, path)
 
     @server.tool(annotations=read)
+    async def review_animation(path: str, frames: list[int], omit: Optional[list[str]] = None) -> dict[str, Any]:
+        """Compare source and processed frames before encoding. No plan changes or output file.
+
+        Choose 1–12 distinct zero-based output frames and up to four enabled effect IDs in omit.
+        Each omission is evaluated independently. Positive white_delta_pp means more white pixels
+        with that operation, in percentage points. Inspect visual intent before revising.
+        """
+        return await anyio.to_thread.run_sync(api.review_animation, jobs.workspace, path, frames, omit or [])
+
+    @server.tool(annotations=read)
     async def check_animation(path: str) -> dict[str, Any]:
         """Check frame values and per-effect support for preview, After Effects, Fusion and CapCut.
 

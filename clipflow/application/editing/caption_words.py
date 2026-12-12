@@ -27,13 +27,17 @@ def caption_words(analysis: SpeechAnalysis, lines: list[dict], voices: list[dict
     for i, voice in enumerate(voices):
         start, stop = windows[i]
         limit = min(stop, music_end - music_start)
-        selection = lines[voice["line"]]["segments"]
+        request = lines[voice["line"]]
         words, notes = [], []
         if any(j != i and max(start, a) < min(limit, b) - 1e-9
                for j, (a, b) in enumerate(windows)):
             notes.append("overlapping_voices")
         if limit < stop - 1e-9:
             notes.append("truncated_voice")
+        if "source" in request:
+            result.append(dict(words=[], word_warnings=notes + ["manual_source"]))
+            continue
+        selection = request["segments"]
         for segment in range(selection[0], selection[-1] + 1):
             tokens = analysis.segments[segment].words
             if not tokens:
@@ -42,6 +46,8 @@ def caption_words(analysis: SpeechAnalysis, lines: list[dict], voices: list[dict
             if reason:
                 notes.append(f"unreliable_segment:{segment}:{reason}")
             for index, token in enumerate(tokens):
+                if "word_range" in request and not request["word_range"][0] <= index < request["word_range"][1]:
+                    continue
                 flags = []
                 if reason:
                     flags.append("unreliable_segment")
