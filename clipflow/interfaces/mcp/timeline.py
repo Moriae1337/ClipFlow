@@ -3,12 +3,13 @@
 
 def register_timeline(server, jobs, read, write):
     """Register workspace-scoped timeline operations."""
-    from typing import Optional
+    from typing import Optional, Union
 
     import anyio
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.contracts.audio_timeline import AudioTimeline
+    from clipflow.contracts.project import ProjectPlan
 
     @server.tool(annotations=read)
     async def music_cues(audio: str, start: float, end: float) -> dict:
@@ -34,16 +35,19 @@ def register_timeline(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit)
 
-    from clipflow.contracts.project import ProjectPlan
-
     @server.tool(annotations=write)
     async def render_project(
-        plan: ProjectPlan, render: bool = False, start: int = 0, end: Optional[int] = None, reuse: bool = True
+        plan: Union[ProjectPlan, str],
+        render: bool = False,
+        start: int = 0,
+        end: Optional[int] = None,
+        reuse: bool = True,
     ) -> dict:
         """Preflight an editable project. Inspect compatibility before setting render=true.
 
-        Start and end are zero-based output frames, end exclusive. Audio replaces legacy audio.
-        Order: edit, LUT, adjustments, ASS, typography. Reuse independent picture segments.
+        Pass an object or workspace JSON path. Start and end are output frames, end exclusive.
+        Audio replaces legacy audio.
+        Order: edit, animation effects, LUT, adjustments, ASS, typography. Reuse independent picture segments.
         """
         from clipflow.application.editing.project import render_project as make
 

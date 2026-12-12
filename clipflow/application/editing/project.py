@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import wave
 from pathlib import Path
+from typing import Union
 from uuid import uuid4
 
 from clipflow.application.editing.audio_timeline import _media, mix_audio
@@ -208,9 +209,56 @@ def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
     return mix, titles
 
 
-def render_project(ws: Workspace, plan: ProjectPlan, render=False, start=0, end=None, reuse=True):
+def _animate(ws, folder, pieces, animation):
+    """Keep a clean silent base for native animation interchange."""
+    from clipflow.application.mcp.animation import snapshot
+    from clipflow.rendering.animation_video import render_video
+
+    base = folder / "picture.mp4"
+    output = folder / "animation.mp4"
+    args = []
+    for path in pieces:
+        args.extend(["-i", str(path)])
+    graph = "".join(f"[{i}:v]" for i in range(len(pieces)))
+    fps = animation.rate.numerator
+    graph += f"concat=n={len(pieces)}:v=1:a=0,settb=1/{fps},setpts=N[v]"
+    _run(
+        folder,
+        args
+        + [
+            "-filter_complex",
+            graph,
+            "-map",
+            "[v]",
+            "-an",
+            "-r",
+            str(fps),
+            "-c:v",
+            "libx264",
+            "-crf",
+            "0",
+            str(base),
+        ],
+    )
+    bound = animation.model_copy(update={"video": base.relative_to(ws.root).as_posix()})
+    details = snapshot(folder, bound)
+    render_video(base, output, bound, include_audio=False)
+    return output, details
+
+
+def render_project(ws: Workspace, plan: Union[ProjectPlan, str], render=False, start=0, end=None, reuse=True):
     """Validate first. Explicit rendering publishes a snapshot and a frame-range preview."""
-    p = plan
+    if isinstance(plan, str):
+        source = ws.contained(ws.root / plan)
+        if (
+            source.suffix.lower() != ".json"
+            or not source.is_file()
+            or source.stat().st_size > 16 * 1024 * 1024
+        ):
+            raise ValueError("Expected a workspace project JSON up to 16 MiB.")
+        p = ProjectPlan.model_validate_json(source.read_bytes())
+    else:
+        p = plan
     parts, total = _timeline_video_parts(p.edit, p.fps)
     end = total if end is None else end
     if not p.edit.clips or not 0 <= start < end <= total:
@@ -225,11 +273,22 @@ def render_project(ws: Workspace, plan: ProjectPlan, render=False, start=0, end=
         sound="AudioTimeline replaces legacy music and overlays" if p.audio else "legacy",
         compatibility=[
             "H.264 preview includes lossy preview intermediates and flattened layers.",
-            "Project JSON retains edits. AE, Fusion and CapCut native project export unavailable.",
+            "Native interchange covers animation on the silent base only. Keep project JSON for edits and finishing.",
             "Full mix and title clocks retained even for ranges. Check speech across retimes manually.",
             "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
         ],
     )
+    if p.animation:
+        from clipflow.animation.interchange import TARGETS, preflight
+        from clipflow.animation.model import Animation, Rate
+
+        animation = Animation(
+            video="picture.mp4", frames=total, rate=Rate(numerator=p.fps), effects=tuple(p.animation)
+        )
+        report["animation_targets"] = {k: preflight(animation, k) for k in TARGETS}
+        report["compatibility"].append("Animation renders the full picture clock even for a range.")
+        if render and not report["animation_targets"]["preview"]["supported"]:
+            raise ValueError("Unsupported animation. Inspect preflight before rendering.")
     if not render:
         return report
     folder = ws.create_run("project-" + uuid4().hex)
@@ -250,7 +309,7 @@ def render_project(ws: Workspace, plan: ProjectPlan, render=False, start=0, end=
                 and not linked
             ):
                 anchors[cursor] = (index, clip)
-        if (cursor < end and cursor + part.frame_count > start) or p.typography:
+        if (cursor < end and cursor + part.frame_count > start) or p.typography or p.animation:
             blocks.append((cursor, index, part.frame_count))
         cursor += part.frame_count
     if linked:
@@ -260,6 +319,9 @@ def render_project(ws: Workspace, plan: ProjectPlan, render=False, start=0, end=
         path, hit = _piece(ws, folder, p, edit, index, length, linked, reuse)
         pieces.append(path)
         hits.append(dict(frame=offset, clip=index, cached=hit))
+    if p.animation:
+        animated, report["animation"] = _animate(ws, folder, pieces, animation)
+        pieces = [animated]
     mix, titles = _finish(ws, folder, p, edit, files, pieces, blocks[0][0], start, end, total)
     output = folder / "preview.mp4"
     qa = inspect_output(output, start, end, p.fps, anchors)
