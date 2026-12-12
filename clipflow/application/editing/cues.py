@@ -8,7 +8,7 @@ from itertools import groupby
 import numpy as np
 from scipy.signal import find_peaks
 
-from clipflow.application.editing.motion_review import review_activity, review_registration, surrounding_error
+from clipflow.application.editing.shot_activity import review_activity, review_registration, surrounding_error
 from clipflow.application.mcp.local_sfx import LocalSFX
 from clipflow.application.mcp.sfx_registry import SFXRegistry
 from clipflow.rendering.frame_decoder import decode_frames

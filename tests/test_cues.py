@@ -120,7 +120,7 @@ def test_context_ignores_flicker_but_retains_local_changes():
 
 
 def test_adaptive_registration_flags_motion_and_abstains():
-    from clipflow.application.editing.motion_review import review_registration
+    from clipflow.application.editing.shot_activity import review_registration
 
     rows = [
         dict(

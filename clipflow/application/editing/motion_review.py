@@ -1,53 +1,50 @@
-"""Derive advisory registration and local activity evidence within one shot."""
+"""Report mapped render decisions with preview-relative review times."""
 
-import numpy as np
-
-
-def surrounding_error(residual, area):
-    """Measure the ring extending half a box size beyond the fixed rectangle."""
-    y, x = area
-    dy, dx = max(1, (y.stop - y.start) // 2), max(1, (x.stop - x.start) // 2)
-    outer = residual[max(0, y.start - dy) : y.stop + dy, max(0, x.start - dx) : x.stop + dx]
-    inner = residual[area]
-    count = outer.size - inner.size
-    if not count:
-        return None
-    return float((outer.sum(dtype=np.float64) - inner.sum(dtype=np.float64)) / count)
+from contextlib import contextmanager
 
 
-def _spread(values):
-    center = float(np.median(values))
-    return center, float(np.median(abs(np.asarray(values) - center)))
-
-
-def review_registration(rows):
-    """Flag speed outliers and withhold evidence on weak registration pairs in place."""
-    reliable = [r for r in rows if r["registered"]]
-    if len(reliable) < 5:
+@contextmanager
+def motion_review(plan, fps: int = 30, *, targets=None):
+    """Collect diagnostics only for renders that use time maps."""
+    if not any(getattr(c, "time_map", None) is not None for c in plan.clips):
+        yield {}
         return
-    speed, spread = _spread([r["speed_px_s"] for r in reliable])
-    response, _ = _spread([r["translation_response"] for r in reliable])
-    # Keep a one-pixel jitter allowance even when the shot is perfectly stationary.
-    limit = speed + max(6 * spread, float(np.median([1 / r["step_s"] for r in reliable])))
-    for i, r in enumerate(rows):
-        if r["speed_px_s"] > limit:
-            r["interpolation_review"] = True
-        if r["translation_response"] < response / 3:
-            r.update(registered=False, interpolation_review=True, acceleration_px_s2=None)
-            if "mouth_activity" in r:
-                r["mouth_activity"] = None
-            if i + 1 < len(rows):
-                rows[i + 1]["acceleration_px_s2"] = None
+    from clipflow.rendering.interpolation import interpolation_report
 
-
-def review_activity(rows):
-    """Reject motion shared with the surrounding area while preserving unknowns."""
-    for row in rows:
-        if "mouth_activity" not in row:
-            continue
-        ring = row["surround_mae"]
-        if ring is None:
-            row["mouth_activity"] = None
-        elif row["mouth_activity"] is not None:
-            threshold = max(10.0, 2 * row["mae"], 1.5 * ring)
-            row.update(activity_threshold=threshold, mouth_activity=row["mouth_mae"] > threshold)
+    rows, report = {}, {}
+    for i, event in (targets or {}).items():
+        if plan.clips[i].time_map is not None:
+            rows[i] = dict(target=event)
+    with interpolation_report(rows) as counts:
+        yield report
+    report["mapped_decisions"] = dict(counts)
+    clips = []
+    for i, row in rows.items():
+        clip = plan.clips[i]
+        notes = []
+        if "target" in row:
+            event = row.pop("target")
+            frame = row.pop("closest_frame", None)
+            if frame is not None:
+                delta = (frame / fps + plan.music_start - event["target_beat"]) * 1000
+                row["event"] = dict(preview_frame=frame, target_beat=event["target_beat"],
+                                    offset_ms=round(delta, 3), source_error_ms=round(row.pop("distance") * 1000, 3))
+                if abs(delta) > 1000 / fps + 1e-6:
+                    notes.append("Nearest emitted source timestamp misses the beat by over one frame. Review the trim.")
+        if row["duplicates"] * 2 > row["frames"]:
+            notes.append("Check for stutter. Try a faster curve or a more active source interval.")
+        elif row["decisions"]["repeat"] * 2 > row["frames"]:
+            notes.append("Many source pairs look alike. Check motion before slowing further.")
+        if row["issues"]["local_warp"]:
+            notes.append("Local edge distortion suspected. Frames with this warning were retained.")
+        if row["issues"]:
+            notes.append("Inspect flagged frames. Try off or shorten the ramp if edges double or bend.")
+        if row["decisions"]["missing_weights"]:
+            notes.append("No local interpolation weights. Original frames held.")
+        if row["decisions"]["missing_dependency"]:
+            notes.append("Install clipflow[interpolation] for local inference. Original frames held.")
+        for sample in row["samples"]:
+            sample["preview_seconds"] = round(sample["frame"] / fps, 6)
+        clips.append(dict(clip=i, **row, notes=notes,
+                          grid_offset_ms=round((row["first"] / fps + plan.music_start - clip.timeline_start) * 1000, 3)))
+    report["motion_review"] = clips
