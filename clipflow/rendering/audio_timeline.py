@@ -7,9 +7,9 @@ from pathlib import Path
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import Reverb
+from clipflow.contracts.audio_effects import Delay, Reverb
 from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
-from clipflow.rendering.audio_effects import apply_effects, lowpass
+from clipflow.rendering.audio_effects import apply_effects, delay_offsets, lowpass
 from clipflow.rendering.sfx import RATE, _decode
 
 
@@ -189,7 +189,7 @@ def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path)
         event.duck_db for track in plan.tracks if not track.muted for event in track.events
     )
     warnings = ["Music uses both sidechain compression and timed duck_db."] if double_duck else []
-    # Each convolution extends the preceding signal by its impulse length minus one.
+    # Serial effects extend the preceding tail, even when both fit individually.
     ends = {}
     for event in events:
         name = event["track"]
@@ -197,10 +197,20 @@ def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path)
     for track in plan.tracks:
         if track.muted:
             continue
-        tail = sum(round(e.pre_delay_ms * RATE / 1000) + round(e.decay_s * RATE) - 1
-                   for e in track.effects if isinstance(e, Reverb) and e.enabled and e.mix > 0)
+        tail = 0
+        kinds = set()
+        for effect in track.effects:
+            if not effect.enabled or not effect.mix:
+                continue
+            if isinstance(effect, Reverb):
+                tail += round(effect.pre_delay_ms * RATE / 1000) + round(effect.decay_s * RATE) - 1
+                kinds.add("Reverb")
+            elif isinstance(effect, Delay):
+                tail += delay_offsets(effect)[-1]
+                kinds.add("Delay")
         if tail and ends[track.name] + tail > len(pcm):
-            warnings.append(f"Reverb tail on {track.name} may be cut off at the timeline end.")
+            label = " + ".join(sorted(kinds))
+            warnings.append(f"{label} tail on {track.name} may be cut off at the timeline end.")
     return dict(
         events=events,
         **({"warnings": warnings} if warnings else {}),

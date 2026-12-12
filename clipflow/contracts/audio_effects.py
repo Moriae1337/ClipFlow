@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from clipflow.contracts.scalar_curve import ScalarCurve
 
@@ -104,4 +104,29 @@ class Reverb(BaseModel):
     mix: float = Field(default=0.25, ge=0, le=1)
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb]
+class Delay(BaseModel):
+    """Repeat a track at a fixed delay_ms or every beats at a constant bpm."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["delay"]
+    enabled: bool = True
+    delay_ms: Optional[float] = Field(default=None, ge=1, le=60000)
+    bpm: Optional[float] = Field(default=None, ge=1, le=1000)
+    beats: Optional[float] = Field(default=None, ge=1 / 32, le=16)
+    repeats: int = Field(default=4, ge=1, le=32, strict=True)
+    feedback: float = Field(default=0.58, ge=0, le=1)
+    mix: float = Field(default=0.35, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def timing(self):
+        if self.delay_ms is None:
+            if self.bpm is None or self.beats is None:
+                raise ValueError("Provide delay_ms or both bpm and beats.")
+        elif self.bpm is not None or self.beats is not None:
+            raise ValueError("Use either delay_ms or beat timing, never both.")
+        return self
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay]

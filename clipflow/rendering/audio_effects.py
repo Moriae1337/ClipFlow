@@ -7,7 +7,7 @@ from typing import Optional
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor, ParametricEQ, Reverb
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, Delay, ParametricEQ, Reverb
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -168,13 +168,32 @@ def reverb(audio: np.ndarray, effect: Reverb) -> np.ndarray:
     return output
 
 
+def delay_offsets(effect: Delay) -> list[int]:
+    """Round each audible repeat from the origin to avoid cumulative timing drift."""
+    seconds = effect.delay_ms / 1000 if effect.delay_ms is not None else 60 * effect.beats / effect.bpm
+    count = effect.repeats if effect.feedback else 1
+    return [round(i * seconds * RATE) for i in range(1, count + 1)]
+
+
+def delay(audio: np.ndarray, effect: Delay) -> np.ndarray:
+    """Render wet repeats without extending the stereo timeline."""
+    wet = np.zeros_like(audio)
+    for i, offset in enumerate(delay_offsets(effect)):
+        if offset >= len(audio):
+            break
+        wet[offset:] += effect.feedback ** i * audio[:-offset]
+    return wet
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
                   sidechains: Optional[dict[str, Optional[np.ndarray]]] = None) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        if isinstance(effect, Reverb):
+        if isinstance(effect, Delay):
+            processed = delay(audio, effect)
+        elif isinstance(effect, Reverb):
             processed = reverb(audio, effect)
         elif isinstance(effect, Compressor):
             if effect.ratio == 1 and effect.makeup_db == 0:

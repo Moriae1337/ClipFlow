@@ -5,10 +5,21 @@ import shutil
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import Compressor, HighPass, LowPass, ParametricEQ, Reverb
+from clipflow.contracts.audio_effects import Compressor, Delay, HighPass, LowPass, ParametricEQ, Reverb
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_delay_rounds_each_repeat_from_the_source():
+    audio = np.zeros((6000, 2), dtype=np.float32)
+    audio[10, 0] = 1
+    echo = Delay(id="echo", kind="delay", bpm=137, beats=.0625, mix=1, feedback=.5)
+    wet = apply_effects(audio, [echo])
+    expected = 10 + np.rint(np.arange(1, 5) * 48000 * 60 / (16 * 137)).astype(int)
+    np.testing.assert_array_equal(np.flatnonzero(wet[:, 0]), expected)
+    np.testing.assert_allclose(wet[expected, 0], [1, .5, .25, .125])
+    assert not wet[:, 1].any()
 
 
 def test_reverb_delays_and_decays_on_the_track_clock():
