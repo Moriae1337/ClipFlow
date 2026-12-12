@@ -117,8 +117,9 @@ def time_ordered_sequence(
     locked_spans=None,
     final_hold=None,
     holds=None,
+    speeds=None,
 ):
-    """Choose musical cuts without reordering shots, crossing source cuts or stretching.
+    """Choose musical cuts within safe source spans at the requested speeds.
 
     :param safe_spans: Per-position contiguous ranges in original source seconds.
     :param pacing_spans: Optional beat-stride intentions covering the music window.
@@ -132,6 +133,7 @@ def time_ordered_sequence(
         land; ignored when the last shot cannot hold that long.
     :param holds: Optional per-shot desired hold in seconds, each slot's ideal instead of an even share;
         soft: floors, capacities and beats still decide.
+    :param speeds: Resolved playback multipliers in shot order.
     :returns: Placements and boundaries on the original music clock.
     :raises ValueError: Invalid input or no complete feasible timing assignment.
     """
@@ -171,20 +173,31 @@ def time_ordered_sequence(
     if holds is not None and (len(holds) != len(safe_spans) or any(
             type(h) not in (int, float) or not math.isfinite(h) or h <= 0 for h in holds)):
         raise ValueError("Desired holds must give one positive time per shot")
+    if speeds is None:
+        speeds = [1.0] * len(safe_spans)
+    elif len(speeds) != len(safe_spans) or any(
+        type(speed) not in (int, float)
+        or not math.isfinite(speed)
+        or speed <= 0
+        for speed in speeds
+    ):
+        raise ValueError(
+            "Playback speeds must give one finite positive multiplier per shot"
+        )
 
     @lru_cache(maxsize=None)
     def cut_cost(time):
         return sum(p for a, b, p in avoid_spans if a < time < b) - preferred.get(time, 0.0)
 
     capacities = []
-    for choices in safe_spans:
+    for choices, speed in zip(safe_spans, speeds):
         if any(
             len(s) != 2 or any(not math.isfinite(v) for v in s) or s[0] < 0 or s[1] <= s[0] for s in choices
         ):
             raise ValueError("Invalid safe source span")
         span = max(choices, key=lambda s: (s[1] - s[0], -s[0]), default=None)
         capacity = (
-            available_playback_duration(*span, fps=fps)
+            available_playback_duration(*span, speed=speed, fps=fps)
             if span is not None else 0.0
         )
 
@@ -331,8 +344,20 @@ def time_ordered_sequence(
         raise TimingInfeasible(message, infeasible_diagnosis(last_points, capacities, min_hold))
     boundaries = best[1]
     placements = [
-        dict(source_start=span[0], source_end=span[0] + b - a, timeline_start=a, timeline_end=b)
-        for span, a, b in zip(spans, boundaries, boundaries[1:])
+        dict(
+            source_start=span[0],
+            source_end=(
+                span[0] + b - a
+                if speed == 1.0
+                else span[0] + (b - a) * speed
+            ),
+            timeline_start=a,
+            timeline_end=b,
+            **({"speed": speed} if speed != 1.0 else {}),
+        )
+        for span, a, b, speed in zip(
+            spans, boundaries, boundaries[1:], speeds
+        )
     ]
     chapter_report = []
     if has_chapters:
