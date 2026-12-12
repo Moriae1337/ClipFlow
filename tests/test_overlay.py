@@ -6,6 +6,7 @@ from clipflow.rendering.overlay import build_overlay_filter
 def test_ass_preserves_original_timeline():
     graph = build_overlay_filter("ass", start=14)
 
+    assert "settb=" not in graph
     assert "PTS+14.000000000/TB" in graph
     assert "ass=overlay.ass" in graph
     assert "PTS-14.000000000/TB" in graph

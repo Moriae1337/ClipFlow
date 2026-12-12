@@ -25,8 +25,7 @@ def build_overlay_filter(
 
     if kind == "ass":
         graph = (
-            "[0:v:0]settb=AVTB,"
-            f"setpts=PTS+{start:.9f}/TB,"
+            f"[0:v:0]setpts=PTS+{start:.9f}/TB,"
             "ass=overlay.ass,"
             f"setpts=PTS-{start:.9f}/TB"
         )
