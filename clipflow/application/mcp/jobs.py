@@ -1102,6 +1102,21 @@ class EditJobs:
                       fixed=result.get("fixed", []))
         return result
 
+    def revise_dialogue(self, plan: str, lines: list, catalog_path: Optional[str] = None,
+                        include_words: bool = False) -> dict:
+        """Write a new voice revision without rerunning shot selection or timing."""
+        from clipflow.application.editing.dialogue_revision import revise_dialogue
+
+        parent = self._cut_file("plan", plan)
+        revision = _cut_revision(self.workspace, [parent])
+        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        directory = self.workspace.create_run("cut-" + uuid4().hex)
+        result = revise_dialogue(parent, directory / "cut.edit_plan.json", lines, catalog, include_words)
+        if revision != _cut_revision(self.workspace, [parent]):
+            raise ValueError("Chapter changed during dialogue revision. Review the current plan.")
+        self._journal("revise_dialogue", parent=parent.parent.name, run=directory.name, lines=len(lines))
+        return result
+
     def check_cut(self, plan: str, answer: Optional[dict] = None) -> dict:
         """Show a tried cut one clip at a time and record each answer; see ``agent_cut.check_cut``."""
         from clipflow.application.editing.agent_cut import check_cut

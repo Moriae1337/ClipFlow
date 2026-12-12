@@ -1,6 +1,7 @@
 """Agent Cut speech evidence, independent placement, explicit mix and final review."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -121,9 +122,31 @@ def test_rejection_precedes_saved_render(chapter, monkeypatch):
     jobs = EditJobs(Workspace(chapter.parent), operations=object())
     try:
         monkeypatch.setattr(jobs, "_saved_cut", lambda *_: pytest.fail("must check speech before cache"))
-        verdict(chapter, "wrong_speaker")
+        cut.check_cut(chapter)
+        assert cut.check_cut(chapter, dict(speech="wrong_speaker"))["status"] == "rejected"
         result = jobs.apply_cut(plan=chapter.name, keep=[dict(problem="wrong_speaker", why="keep")])
         assert result["state"] == "rejected" and "wrong_speaker" in result["open_problems"][0]
+    finally:
+        jobs.close()
+
+
+def test_final_rejection_stops_cache_and_ae_even_with_overrides(chapter, monkeypatch):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    jobs = EditJobs(Workspace(chapter.parent), operations=object())
+    try:
+        assert verdict(chapter, [dict(start=1.3, end=2, line=0)])["status"] == "ok"
+        final = chapter.with_name("final.edit_plan.json")
+        final.write_bytes(chapter.read_bytes())
+        saved = dict(state="done", plan=str(final), preview="preview.mp4")
+        monkeypatch.setattr(jobs, "_saved_cut", lambda *_: saved)
+        answer = dict(speech=["wrong_speaker"], keep="intentional", redo=False)
+        assert jobs.look_final(plan=chapter.name, answer=answer)["status"] == "rejected"
+        result = jobs.apply_cut(plan=chapter.name, keep=[dict(problem="wrong_speaker", why="keep")])
+        assert result["state"] == "rejected"
+        imported = jobs.import_cut_to_ae(final.name, plan=chapter.name, allow_audio_differences=True)
+        assert imported["state"] == "needs_review"
     finally:
         jobs.close()
 
@@ -164,3 +187,51 @@ def test_original_and_isolated_excerpts_can_share_an_interval(tmp_path, monkeypa
     assets = voice_assets.prepare_assets(options, [dict(audio="original"), {}] * 2, tmp_path)
     assert len(original) == len(isolated) == 1
     assert assets["a"]["source_end"] == .5 and assets["b"]["asset_path"] == "voice.wav"
+
+
+def test_mcp_dialogue_revision_is_immutable_and_needs_fresh_review(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    import anyio
+
+    from clipflow.application import steps
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.application.sources import inventory
+    from clipflow.interfaces.mcp.tools import create_server
+
+    parent = tmp_path / "original.edit_plan.json"
+    video = tmp_path / "v.mp4"
+    video.touch()
+    clip = dict(asset_path=str(video), source_start=1, source_end=2, speed=.5, timeline_start=3, timeline_end=5)
+    raw = json.dumps(dict(clips=[clip], music_start=3, music_end=5, music_path="m.mp3"), indent=2).encode()
+    parent.write_bytes(raw)
+    seen = cut.cut_artifact(parent, ".seen.json")
+    seen.write_bytes(b'{"problems":[]}')
+    cut.cut_artifact(parent, ".check.json").write_text(json.dumps(dict(problems=["range"], range_indices=[0])))
+    monkeypatch.setattr(inventory, "probe_video", lambda *_: dict(duration_seconds=10))
+    monkeypatch.setattr(cut, "muted_spans", lambda *_: [])
+    monkeypatch.setattr(steps, "free_edit", lambda *_a, **_kw: pytest.fail("picture solver called"))
+    jobs = EditJobs(Workspace(tmp_path))
+    monkeypatch.setattr(jobs, "_planned_chapter", lambda *_: pytest.fail("song planning called"))
+
+    async def check():
+        server = create_server(jobs)
+        paths = set()
+        for lines in ([], [dict(source=[.5, 1], at_clip=0, audio="original")]):
+            reply = await server.call_tool("revise_dialogue", dict(plan=parent.name, lines=lines, include_words=True))
+            blocks = reply[0] if isinstance(reply, tuple) else reply
+            result = json.loads(blocks[0].text)
+            path = Path(result["plan"])
+            assert path != parent and path.read_bytes() == raw
+            assert not cut.cut_artifact(path, ".seen.json").exists()
+            assert result["problems"] == ["range"] and speech_review.blockers(path)
+            assert speech_review.read(path, ".check.json")["range_indices"] == [0]
+            assert len(result["voices"]) == len(lines)
+            if lines:
+                assert result["voices"][0]["at"] == 3
+            paths.add(path)
+        assert len(paths) == 2 and parent.read_bytes() == raw and seen.read_bytes() == b'{"problems":[]}'
+    try:
+        anyio.run(check)
+    finally:
+        jobs.close()

@@ -68,6 +68,7 @@ EXPECTED_TOOLS = {
     "render_typography",
     "resume_batch",
     "revise_chapter",
+    "revise_dialogue",
     "run_step",
     "search_openverse_sfx",
     "search_provider_sfx",

@@ -699,6 +699,18 @@ def create_server(jobs):
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
+    async def revise_dialogue(plan: str, lines: list[dict], catalog_path: Optional[str] = None,
+                              include_words: bool = False):
+        """Replace all voices in a new copy of a single-source try_cut chapter with picture timing locked.
+
+        Use try_cut line fields. at_music is absolute song time. Here at_clip defaults to offset=0
+        and never moves picture or voice for lip sync. Use [] for silence. Example:
+        [{"segments":[0],"at_clip":1,"offset":-0.21,"gain":1.2,"duck_db":-8}].
+        Returns the new plan, exact placements and review diagnostics. Run check_cut again.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.revise_dialogue(plan, lines, catalog_path, include_words))
+
+    @server.tool(annotations=write, structured_output=False)
     async def check_cut(plan: str, answer: Optional[dict] = None):
         """Look at a tried cut clip by clip before you apply it: each call shows one clip large.
 

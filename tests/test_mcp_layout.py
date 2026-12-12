@@ -100,6 +100,7 @@ def test_mcp_sdk_contract_matches_original():
                 "plan_song",
                 "find_lines",
                 "try_cut",
+                "revise_dialogue",
                 "check_cut",
                 "look_final",
                 "import_cut_to_ae",
