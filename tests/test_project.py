@@ -11,6 +11,7 @@ import pytest
 from clipflow.application.editing.project import render_project
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.project import Adjustment, ProjectPlan
+from clipflow.contracts.review_policy import ReviewPolicy
 
 
 def _luma(path):
@@ -72,6 +73,18 @@ def test_project(tmp_path):
 
     result, reference = run()
     print(result["qa"])
+    assert "qa_policy" not in result
+    policy = ReviewPolicy(still_seconds=0.75)
+    revised, pixels = run(qa_policy=policy)
+    assert revised["qa_policy"] == policy.model_dump()
+    assert revised["qa"]["intervals"] == [dict(kind="black", start=12, end=24)]
+    assert all(block["cached"] for block in revised["blocks"])
+    np.testing.assert_array_equal(reference, pixels)
+    with pytest.raises(ValueError):
+        ReviewPolicy(still_seconds=-1)
+    with pytest.raises(ValueError):
+        ReviewPolicy.model_validate({"still_second": 1})
+
     assert ProjectPlan.model_validate_json((tmp_path / result["plan"]).read_bytes()) == plan
     assert render_project(ws, result["plan"]) == render_project(ws, plan)
     with pytest.raises(ValueError, match="inside"):

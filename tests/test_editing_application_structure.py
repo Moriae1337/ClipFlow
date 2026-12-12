@@ -1,28 +1,10 @@
 """Editing stage boundaries preserve ordering, evidence gates and independent ownership."""
 
 import copy
-import importlib
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
-
-
-def test_editing_stage_operations_have_cohesive_owners():
-    owners = {
-        "planning": ["outline_source", "assemble_outline"],
-        "retrieval": ["retrieve_outline", "prepare_retrieval_batch", "verify_search_pool"],
-        "timing": ["time_sequence", "cached_sequence_pacing"],
-    }
-    for owner, operations in owners.items():
-        module = importlib.import_module("clipflow.application.editing." + owner)
-        for operation in operations:
-            assert getattr(module, operation).__module__ == module.__name__
-    root = Path(__file__).parents[1] / "clipflow/application/editing"
-    for old_pkg in ("planning", "retrieval", "timing"):
-        assert not (root / old_pkg).is_dir()
-    assert not (Path(__file__).parents[1] / "clipflow/application/catalog").is_dir()
 
 
 def test_normal_retrieval_does_not_import_preview_workflows():

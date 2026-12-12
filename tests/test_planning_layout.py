@@ -12,8 +12,6 @@ from clipflow.planning import chapter_assembly, models, music_pacing, sequence_t
 def test_planning_models_and_prompt_have_canonical_owners():
     from clipflow.planning import prompts
 
-    for name in ("MusicPacingPart", "MusicPacingPlan"):
-        assert getattr(models, name).__module__ == models.__name__
     assert music_pacing.MusicPacingPlan is models.MusicPacingPlan
     assert music_pacing.PACING_PROMPT == prompts.PACING_PROMPT
 

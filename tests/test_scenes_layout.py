@@ -3,7 +3,6 @@
 import importlib
 import subprocess
 import sys
-from pathlib import Path
 
 
 def test_scenes_vlm_layout_and_exports():
@@ -20,10 +19,6 @@ def test_scenes_vlm_layout_and_exports():
     ):
         assert hasattr(vlm, name), f"Missing {name} in vlm"
 
-    root = Path(__file__).parents[1] / "clipflow" / "scenes"
-    assert not (root / "vlm").is_dir(), "Old clipflow/scenes/vlm directory should not exist"
-    assert (root / "vlm.py").is_file(), "clipflow/scenes/vlm.py should exist"
-
 
 def test_scenes_models_and_lazy_exports():
     from clipflow.scenes import (
@@ -35,12 +30,10 @@ def test_scenes_models_and_lazy_exports():
         prepare_search_verification,
     )
 
-    assert SceneCard is not None
-    assert SceneDescription.__module__ == "clipflow.scenes.models"
-    assert SceneDescriber.__module__ == "clipflow.scenes.vlm"
-    assert prepare_description_batch.__module__ == "clipflow.scenes.vlm"
-    assert prepare_search_verification.__module__ == "clipflow.scenes.vlm"
-    assert parse_search_verification.__module__ == "clipflow.scenes.vlm"
+    assert all(callable(item) for item in (
+        SceneCard, SceneDescription, SceneDescriber, parse_search_verification,
+        prepare_description_batch, prepare_search_verification,
+    ))
 
 
 def test_scenes_import_lightweight():

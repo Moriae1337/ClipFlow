@@ -10,6 +10,17 @@ from clipflow.application.mcp.local_sfx import LocalSFX
 from clipflow.application.mcp.workspace import Workspace
 
 
+def test_local_music_gate():
+    pcm = np.zeros((8 * 48000, 2), dtype=np.float32)
+    for second in range(1, 8):
+        pcm[second * 48000 : second * 48000 + 960] = 0.01 if second < 7 else 1
+    assert len(_events(pcm, 0)["attacks"]) == 1
+    assert [a["at"] for a in _events(pcm, 2, adaptive=True)["attacks"]] == list(range(3, 10))
+    assert not _events(pcm * 0, 0, adaptive=True)["attacks"]
+    noise = np.random.default_rng(13).normal(0, 0.000002, pcm.shape)
+    assert not _events(noise, 0, adaptive=True)["attacks"]
+
+
 def test_persistence():
     t = np.arange(5 * 48000) / 48000
     wave = np.sin(t * 2 * np.pi * 80)
