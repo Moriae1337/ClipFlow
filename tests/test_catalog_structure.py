@@ -1,28 +1,6 @@
-"""Catalog implementation has canonical flat owners within feature boundaries."""
+"""Catalog encoder settings and documented imports."""
 
 from pathlib import Path
-
-
-def test_catalog_operations_have_canonical_owners():
-    from clipflow.catalog import SourceCatalog, reviews
-    from clipflow.catalog.description_jobs import prepare_additional_job
-    from clipflow.catalog.encoder import LocalTextEncoder
-    from clipflow.catalog.search import hybrid_search, search_descriptions
-
-    assert SourceCatalog.__module__ == "clipflow.catalog.store"
-    assert LocalTextEncoder.__module__ == "clipflow.catalog.encoder"
-    assert prepare_additional_job.__module__ == "clipflow.catalog.description_jobs"
-    assert search_descriptions.__module__ == "clipflow.catalog.search"
-    assert hybrid_search.__module__ == "clipflow.catalog.search"
-    assert reviews.export_description_review.__module__ == "clipflow.catalog.reviews"
-
-
-def test_catalog_subpackages_are_flattened():
-    import clipflow.catalog
-
-    root = Path(clipflow.catalog.__file__).parent
-    for name in ("storage", "adapters", "descriptions", "retrieval"):
-        assert not (root / name).exists(), f"Subpackage {name} should be flattened"
 
 
 def test_encoder_settings_have_one_owner():

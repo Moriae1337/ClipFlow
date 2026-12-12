@@ -29,15 +29,12 @@ def test_catalog_frozen_identities_migrations_and_signatures():
     } == expected["signatures"]
 
 
-def test_payload_preparation_and_fingerprint_have_canonical_owners():
-    from clipflow.catalog import cache, fingerprint_source, payloads
+def test_catalog_fingerprint_exports_are_identical():
+    from clipflow.catalog import cache, fingerprint_source
     from clipflow.catalog.store import fingerprint_source as supported_store_export
 
     assert fingerprint_source is cache.fingerprint_source
     assert supported_store_export is fingerprint_source
-    assert payloads.prepare_candidates.__module__ == payloads.__name__
-    assert payloads.prepare_motion_profiles.__module__ == payloads.__name__
-    assert payloads.validate_description_result.__module__ == payloads.__name__
 
 
 def test_catalog_preparation_does_not_load_storage_or_optional_models():

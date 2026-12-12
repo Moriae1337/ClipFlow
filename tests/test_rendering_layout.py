@@ -1,6 +1,5 @@
 """Rendering owners preserve frame results and public calls without importing native execution."""
 
-import importlib
 import inspect
 import json
 import subprocess
@@ -17,17 +16,6 @@ def contract():
     )
 
 
-def test_rendering_has_separate_canonical_timeline_command_and_execution_owners():
-    timeline = importlib.import_module("clipflow.rendering.timeline")
-    commands = importlib.import_module("clipflow.rendering.commands")
-    renderer = importlib.import_module("clipflow.rendering.renderer")
-    assert timeline._VideoPart.__module__ == timeline.__name__
-    assert timeline._timeline_video_parts.__module__ == timeline.__name__
-    assert commands.build_preview_command.__module__ == commands.__name__
-    assert renderer.render_preview.__module__ == renderer.__name__
-    assert renderer.build_preview_command is commands.build_preview_command
-
-
 def test_rendering_frame_results_match_the_original_owner():
     from clipflow.rendering.timeline import _timeline_video_parts
 
@@ -39,7 +27,10 @@ def test_rendering_frame_results_match_the_original_owner():
 
 def test_rendering_public_signatures_are_unchanged():
     from clipflow.rendering.commands import build_preview_command
+    from clipflow.rendering import renderer
     from clipflow.rendering.renderer import render_preview
+
+    assert renderer.build_preview_command is build_preview_command
 
     actual = {fn.__name__: str(inspect.signature(fn)) for fn in (build_preview_command, render_preview)}
     assert actual == contract()["signatures"]

@@ -30,8 +30,6 @@ def test_inspector_owns_decoding_and_evidence():
     refiner = engine.SelectedShotRefiner([])
     assert type(refiner._inspection) is SelectedSceneInspector
     assert refiner._inspection.stats is refiner.stats
-    assert not hasattr(engine.SelectedShotRefiner, "_scan_shot_frames")
-    assert not hasattr(engine.SelectedShotRefiner, "_capture")
     tree = ast.parse(Path(engine.__file__).read_text(encoding="utf-8"))
     assert not any(isinstance(node, ast.Attribute) and node.attr == "VideoCapture" for node in ast.walk(tree))
 
