@@ -9,6 +9,31 @@ def register_timeline(server, jobs, read, write):
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.contracts.audio_timeline import AudioTimeline
+
+    @server.tool(annotations=read)
+    async def music_cues(audio: str, start: float, end: float) -> dict:
+        """Inspect up to 120 song seconds for possible drops, buildup, pauses and attacks."""
+        from clipflow.application.editing.cues import music_cues as inspect
+
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end)
+
+    @server.tool(annotations=read)
+    async def shot_cues(video: str, start: float, end: float, mouth: Optional[list[float]] = None) -> dict:
+        """Inspect up to 10 source seconds for motion, possible impacts and interpolation risk.
+
+        Optional fixed mouth rectangle [left,top,right,bottom] in 0–1. Activity cannot identify speech.
+        """
+        from clipflow.application.editing.cues import shot_cues as inspect
+
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth)
+
+    @server.tool(annotations=read)
+    async def rank_sfx(query: str, folders: Optional[list[str]] = None, limit: int = 5) -> dict:
+        """Rank local effects by small synonym groups and low/bright spectrum, e.g. deep hit."""
+        from clipflow.application.editing.cues import rank_sfx as rank
+
+        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit)
+
     from clipflow.contracts.project import ProjectPlan
 
     @server.tool(annotations=write)
