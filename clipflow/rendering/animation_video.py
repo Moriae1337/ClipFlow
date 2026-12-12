@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+from typing import Optional
 
 import numpy as np
 
@@ -64,7 +65,7 @@ def preview_stream(source: Path) -> dict:
     return stream
 
 
-def decode_command(source: Path, plan: Animation, frames: list[int] | None = None,
+def decode_command(source: Path, plan: Animation, frames: Optional[list[int]] = None,
                    pixel_format: str = "rgb24") -> list[str]:
     """Use one presentation clock for full previews and sparse review."""
     filters = [f"fps={plan.rate.fps}:start_time=0"]

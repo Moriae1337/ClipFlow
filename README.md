@@ -17,6 +17,10 @@ Keep media and outputs inside the workspace. ClipFlow sends model requests to
 the connected agent. It needs no provider API keys or `.env` file. The agent
 receives the requested context and scene cards.
 
+For keyframes, masks, color and motion, see [editable animation through MCP](docs/animation-engine.md).
+Start with `animation_catalog` and `animation_recipe`. Check host support with
+`check_animation` before choosing an editable export or rendering a master.
+
 Agent Cut is the default for both short edits and whole songs. The agent
 chooses the shots and reviews the result. Use native playback when available
 to assess movement and sound. Verify indexed shots with the frame tools.

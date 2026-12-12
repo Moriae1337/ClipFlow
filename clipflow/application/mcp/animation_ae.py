@@ -18,6 +18,14 @@ from clipflow.application.mcp.workspace import Workspace
 _BUILD = Lock()
 
 
+def _host_environment() -> dict[str, str]:
+    """Restore the shared Adobe plug-in location omitted by minimal stdio clients."""
+    env = os.environ.copy()
+    common = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Common Files"
+    env.setdefault("COMMONPROGRAMFILES", str(common))
+    return env
+
+
 def installed_host() -> Path:
     """Find the Windows console executable in a standard installation directory."""
     if os.name != "nt":
@@ -72,7 +80,8 @@ def build_project(workspace: Workspace, path: str, allow_approximation: bool) ->
         result.update(snapshot(directory, plan))
         with (directory / "host.log").open("xb") as log:
             proc = subprocess.run([str(host), "-m", "-noui", "-r", str(script)], cwd=host.parent,
-                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=300,
+                                  env=_host_environment(), stdin=subprocess.DEVNULL, stdout=log,
+                                  stderr=subprocess.STDOUT, timeout=300,
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         error = project.with_suffix(".error.txt")
         if error.exists() or proc.returncode or not project.is_file() or project.stat().st_size == 0:

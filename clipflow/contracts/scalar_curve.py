@@ -63,19 +63,26 @@ class ScalarCurve(BaseModel):
         if type(progress) not in (int, float) or not 0 <= progress <= 1:
             raise ValueError("Progress must be a finite number from 0 to 1.")
 
-        for left, right in zip(self.keys, self.keys[1:]):
-            if progress == left.at:
-                return left.value
-            if progress < right.at:
-                if left.hold:
-                    return left.value
-                t = (progress - left.at) / (right.at - left.at)
-                a, b = left.outgoing, right.incoming
-                start, end = left.value, right.value
-                if a is None and b is None:
-                    return (1 - t) * start + t * end
-                u = solve_normalized(a.influence / 100 if a else 1 / 3, b.influence / 100 if b else 1 / 3, t)
-                p1 = a.value if a else (2 / 3) * start + end / 3
-                p2 = b.value if b else start / 3 + (2 / 3) * end
-                return cubic_bezier(start, p1, p2, end, u)
-        return self.keys[-1].value
+        keys = self.keys
+        if progress == 1:
+            return keys[-1].value
+        # Find the half-open segment without allocating a time array on every frame.
+        lo, hi = 0, len(keys) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if progress < keys[mid].at:
+                hi = mid
+            else:
+                lo = mid
+        left, right = keys[lo], keys[hi]
+        if progress == left.at or left.hold:
+            return left.value
+        t = (progress - left.at) / (right.at - left.at)
+        a, b = left.outgoing, right.incoming
+        start, end = left.value, right.value
+        if a is None and b is None:
+            return (1 - t) * start + t * end
+        u = solve_normalized(a.influence / 100 if a else 1 / 3, b.influence / 100 if b else 1 / 3, t)
+        p1 = a.value if a else (2 / 3) * start + end / 3
+        p2 = b.value if b else start / 3 + (2 / 3) * end
+        return cubic_bezier(start, p1, p2, end, u)

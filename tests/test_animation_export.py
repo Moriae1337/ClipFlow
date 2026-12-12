@@ -118,6 +118,16 @@ def test_jsx_runs_against_property_double(tmp_path):
     assert rows[1][2][0] == {"speed": 200, "influence": 25}
 
 
+def test_after_effects_stdio_environment(monkeypatch, tmp_path):
+    from clipflow.application.mcp.animation_ae import _host_environment
+
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.delenv("COMMONPROGRAMFILES", raising=False)
+    assert _host_environment()["COMMONPROGRAMFILES"] == str(tmp_path / "Common Files")
+    monkeypatch.setenv("COMMONPROGRAMFILES", str(tmp_path / "existing"))
+    assert _host_environment()["COMMONPROGRAMFILES"] == str(tmp_path / "existing")
+
+
 def test_host_block_and_success(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -129,6 +139,7 @@ def test_host_block_and_success(tmp_path, monkeypatch):
     monkeypatch.setattr(animation_ae, "installed_host", lambda: tmp_path / "AfterFX.com")
 
     def fake_build(command, **kwargs):
+        assert kwargs["env"]["COMMONPROGRAMFILES"]
         script = Path(command[-1])
         assert command[1:-1] == ["-m", "-noui", "-r"]
         assert script.parent != Path(path).parent

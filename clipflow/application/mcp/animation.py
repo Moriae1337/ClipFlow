@@ -6,7 +6,15 @@ from pathlib import Path
 from uuid import uuid4
 
 from clipflow.animation.edit import Change, revise, revision
-from clipflow.animation.interchange import TARGETS, Editor, Target, capcut_layout, check_samples, prefix_option, preflight
+from clipflow.animation.interchange import (
+    TARGETS,
+    Editor,
+    Target,
+    capcut_layout,
+    check_samples,
+    prefix_option,
+    preflight,
+)
 from clipflow.animation.model import Animation
 from clipflow.application.mcp.animation_cut import Placement, bind_cut, verify_cut
 from clipflow.application.mcp.workspace import Workspace
