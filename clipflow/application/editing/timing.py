@@ -214,12 +214,14 @@ def time_sequence(
     safe = cached_safe_spans(candidates, report["source_id"], database.parent, scene_workers=1,
                              inspect=inspect_visual_sources)
     safe = trim_safe_spans(safe, report["shots"])
+    speeds = chapter_options.get("speeds", [1.0] * len(candidates))
+
+    def capacity(i):
+        return max((available_playback_duration(a, b, speeds[i]) for a, b in safe[str(i)]), default=0)
+
     if assembled:
         minimum = chapter_options["min_hold"]
-        capacities = [
-            max((available_playback_duration(a, b) for a, b in safe[str(i)]), default=0)
-            for i in range(len(candidates))
-        ]
+        capacities = [capacity(i) for i in range(len(candidates))]
         if (
             type(minimum) not in (int, float)
             or not math.isfinite(minimum)
@@ -268,9 +270,7 @@ def time_sequence(
         if interpretation_path is None:
             raise ValueError("Adaptive timing requires a cached music interpretation")
 
-        max_hold = max(
-            (available_playback_duration(a, b) for choices in safe.values() for a, b in choices), default=0
-        )
+        max_hold = max(capacity(i) for i in range(len(candidates)))
         brief = (
             report["theme"]
             + "\nOrdered visual needs and safe capacities:\n"
@@ -278,7 +278,7 @@ def time_sequence(
                 [
                     dict(
                         purpose=p["purpose"],
-                        max_hold=max((available_playback_duration(a, b) for a, b in safe[str(i)]), default=0),
+                        max_hold=capacity(i),
                     )
                     for i, p in enumerate(report["parts"])
                 ]

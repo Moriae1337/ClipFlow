@@ -158,7 +158,8 @@ def desired_holds(holds: Sequence[Optional[float]], lengths: Sequence[float], du
 def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duration: float, min_hold: float,
                   brief: str = "", purposes: Optional[List[str]] = None, final_hold: Optional[float] = None,
                   trims: Optional[List[Optional[Sequence[float]]]] = None,
-                  holds: Optional[List[Optional[float]]] = None) -> dict:
+                  holds: Optional[List[Optional[float]]] = None,
+                  speeds: Optional[List[Optional[float]]] = None) -> dict:
     """Build a timing-ready assembly that keeps the given shots in order, one need per shot.
 
     :param queries: One searchable text per shot, e.g. its description.
@@ -167,9 +168,11 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     :param final_hold: Shortest hold of the last shot in seconds; timing ignores it for a shorter last shot.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep; timing never leaves that part.
     :param holds: Per shot ``None`` or desired seconds on screen; kept as ``holds``, scaled to ``duration``.
+    :param speeds: Effective playback multipliers in shot order, after dialogue protection.
     :raises ValueError: A trim outside its shot, a hold outside ``min_hold`` and its kept length, shots too short for ``min_hold`` or that cannot fill
         ``duration`` seconds.
     """
+    from clipflow.application.editing.retiming import resolve_speeds
     from clipflow.application.editing.validation import validate_sequence_outline
 
     if trims is not None and len(trims) != len(shots):
@@ -179,13 +182,14 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     if repeated:
         raise ValueError(repeated)
     # Timing re-checks with safe spans; this rough check gives a clear message first.
-    lengths = [available_playback_duration(a, b) for a, b in kept]
+    rates = resolve_speeds(speeds, len(kept))
+    lengths = [available_playback_duration(a, b, rate) for (a, b), rate in zip(kept, rates)]
     short = [s["shot_id"][:8] for s, length in zip(shots, lengths) if length < min_hold]
     if short:
         raise ValueError(f"Shots shorter than {min_hold} s: {', '.join(short)}")
     if sum(lengths) < duration:
         # Live 2026-12-10: "add shots" alone grew a cut from 5 to 22 tight trims; name the footage the trims leave.
-        spare = [(i, s["candidate"]["source_end"] - s["candidate"]["source_start"] - (b - a))
+        spare = [(i, (s["candidate"]["source_end"] - s["candidate"]["source_start"] - (b - a)) / rates[i])
                  for i, (s, (a, b)) in enumerate(zip(shots, kept))]
         spare = sorted(((i, left) for i, left in spare if left >= 0.3), key=lambda item: -item[1])[:5]
         hint = ("; your trims leave out " + ", ".join(f"{left:.1f} s of clip {i}" for i, left in spare) +
@@ -224,6 +228,7 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
         theme=brief.strip() or summary, summary=summary, target_duration=duration, chapter_durations=budgets, min_hold=min_hold,
         **({"final_hold": final_hold} if final_hold is not None else {}),
         **({"holds": ideals} if ideals is not None else {}),
+        **({"speeds": rates} if any(rate != 1.0 for rate in rates) else {}),
         chapters=chapters, parts=parts,
         shots=[dict(shot_id=s["shot_id"], part_index=i, chapter_index=p["chapter_index"],
                     source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"],
@@ -247,6 +252,7 @@ def free_edit(
     final_hold: Optional[float] = None,
     trims: Optional[List[Optional[Sequence[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,
+    speeds: Optional[List[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's own ordered shots on a song window, without a model.
 
@@ -256,6 +262,7 @@ def free_edit(
     :param final_hold: Shortest hold of the last shot in seconds when this window ends the edit.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep, e.g. without a caption at its start.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, cuts still land on music events.
+    :param speeds: Effective playback multipliers in shot order.
     :param output: New ``.mp4`` path; ``.assembly.json``, the plan and timing are written next to it.
     :raises ValueError: The video is not indexed, a shot is unknown or repeated, or the shots cannot
         fill the window.
@@ -278,7 +285,7 @@ def free_edit(
             queries.append(" ".join(words) or f"shot at {shot['candidate']['source_start']:g} s")
     assembly = Path(output).with_suffix(".assembly.json")
     write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS, brief,
-                                                purposes, final_hold, trims, holds),
+                                                purposes, final_hold, trims, holds, speeds),
                       ensure_ascii=False, overwrite=False)
     result = time_to_music(assembly, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music)

@@ -883,6 +883,7 @@ class EditJobs:
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
         trims: Optional[list] = None, holds: Optional[list] = None, own_lines: bool = True,
         events: Optional[list[dict]] = None,
+        speeds: Optional[list] = None,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
@@ -899,10 +900,12 @@ class EditJobs:
                          previous=earlier or None, needs=list(needs) if needs is not None else None,
                          trims=list(trims) if trims else None, holds=list(holds) if holds else None,
                          chapter=self._planned_chapter(song, source, float(music_start), float(duration)),
-                         looked=self._looked(source), own_lines=own_lines, events=events)
+                         looked=self._looked(source), own_lines=own_lines, events=events,
+                         **({"speeds": list(speeds)} if speeds is not None else {}))
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
                       trims=list(trims or []),
+                      **({"speeds": list(speeds)} if speeds is not None else {}),
                       holds=list(holds or []), lines=len(lines or []), status=result["status"], problems=result["problems"],
                       notes=result.get("notes", []),
                       fixed=result.get("fixed", []))
