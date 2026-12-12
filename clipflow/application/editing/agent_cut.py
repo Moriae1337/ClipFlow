@@ -371,6 +371,16 @@ def sync_clip(clip: dict, line: dict, shot: Tuple[float, float]) -> Tuple[dict, 
     return dict(clip, source_start=start, source_end=start + length), abs(start - line["source_start"])
 
 
+def requires_normal_speed(clip: dict, voice: dict) -> bool:
+    """Return whether a placed voice overlaps its own source footage."""
+    source_overlap = (
+        clip["source_end"] > voice["source_start"]
+        and clip["source_start"] < voice["source_end"]
+    )
+
+    return source_overlap and voice_overlap(clip, voice) > 0.0
+
+
 def in_sync(clip: dict, voice: dict) -> bool:
     """Tell whether a clip shows the voice's own source moment at the time the voice plays it."""
     overlaps = clip["source_end"] > voice["source_start"] and clip["source_start"] < voice["source_end"]
@@ -403,6 +413,22 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
             problems.append(f"line {b['line']} starts {a['at'] + a['duration'] - b['at']:.1f} s before line "
                             f"{a['line']} ends; move one of them")
     for i, clip in enumerate(clips):
+        if clip.get("speed", 1.0) != 1.0:
+            locked = next(
+                (
+                    v for v in voices
+                    if requires_normal_speed(clip, v)
+                ),
+                None,
+            )
+
+            if locked is not None:
+                problems.append(
+                    f"clip {i} plays its own line {locked['line']} "
+                    f"at {clip['speed']:g}x; use 1.0x to preserve lip sync"
+                )
+                continue
+
         synced = [v for v in voices if in_sync(clip, v)]
         exempt = [(v["source_start"], v["source_end"]) for v in synced]
         share = source_speech_fraction(clip["source_start"], clip["source_end"], speech or [], exempt=exempt)
