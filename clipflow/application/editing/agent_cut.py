@@ -1214,6 +1214,7 @@ def try_cut(
     holds: Optional[List[Optional[float]]] = None,
     looked: Optional[dict] = None,
     own_lines: bool = True,
+    events: Optional[List[dict]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -1233,6 +1234,8 @@ def try_cut(
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
         not add up, and each clip shows the ``wanted`` hold next to its real one.
+    :param events: One optional source event per clip, targeted in original song seconds.
+        Each aligned clip reports its predicted chapter preview frame and signed offset in milliseconds.
     :param own_lines: Give a clip that talks with no voice its own whole line when that adds no problem; the
         cut is then written as a ``-voiced`` sibling of ``output``.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
@@ -1313,13 +1316,25 @@ def try_cut(
         return None
 
     owners = [owner(c) for c in plan["clips"]]
-    clips, voices, problems = place_lines(plan["clips"], spans, [o[:2] if o else None for o in owners])
+    timed, aligned = plan["clips"], {}
+    if events:
+        from clipflow.application.editing.event_alignment import align_events
+
+        timing = json.loads(Path(result["timing"]).read_text(encoding="utf-8"))
+        try:
+            timed, aligned = align_events(timed, events, timing, plan["music_start"])
+        except ValueError as error:
+            return failed(str(error))
+    clips, voices, problems = place_lines(timed, spans, [o[:2] if o else None for o in owners])
+    for i in aligned:
+        if abs(clips[i]["source_start"] - timed[i]["source_start"]) > 1e-9:
+            return failed(f"clip {i}: dialogue sync conflicts with the event, change its target or line")
     # Live f565: "pick a quieter shot" made the agent swap action for still scenery; a quiet part of
     # the same shot keeps the action.
     fixed = []
     for i, (clip, found) in enumerate(zip(clips, owners)):
         exempt = [(v["source_start"], v["source_end"]) for v in voices if in_sync(clip, v)]
-        if (speech and found and not exempt and source_speech_fraction(
+        if (i not in aligned and speech and found and not exempt and source_speech_fraction(
                 clip["source_start"], clip["source_end"], speech) >= MOSTLY_SPEECH):
             moved = quiet_shift(clip, found[:2], speech)
             if moved is not None:
@@ -1327,7 +1342,8 @@ def try_cut(
                 fixed.append(f"clip {i} moved to a quiet part of its shot")
     edge_notes = []
     for i, (clip, found) in enumerate(zip(clips, owners)):
-        slid, note = clear_edges(clip, found[:2] if found else None, i, [v for v in voices if in_sync(clip, v)])
+        room = found[:2] if found and i not in aligned else None
+        slid, note = clear_edges(clip, room, i, [v for v in voices if in_sync(clip, v)])
         if slid is not clip:
             clips[i] = slid
             fixed.append(note)
@@ -1375,8 +1391,8 @@ def try_cut(
     clip_needs = [needs[o[3]] if o and o[3] is not None else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
-    if voices or fixed:
-        # Synced and quieted clips moved inside their shots; the plan keeps their new source ranges.
+    if voices or fixed or aligned:
+        # Keep the final source ranges after event placement and dialogue checks.
         write_json_atomic(plan_path, dict(plan, clips=clips), ensure_ascii=False)
     if voices:
         write_json_atomic(Path(output).with_suffix(".voices.json"), dict(voices=voices), ensure_ascii=False,
@@ -1395,6 +1411,7 @@ def try_cut(
                    need=planned_needs[n] if n is not None else None,
                    **({"saw": moments[n]["saw"]} if n is not None and n < len(moments) else {}),
                    **({"wanted": ideals[o[3]]} if ideals and o and o[3] is not None else {}),
+                   **({"event": aligned[i]} if i in aligned else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
     talking = silent_lines(problems)
@@ -1405,7 +1422,7 @@ def try_cut(
             return try_cut(video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
                            music_start=music_start, duration=duration, catalog=catalog, music=music,
                            lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
-                           trims=trims, holds=holds, looked=looked, own_lines=False)
+                           trims=trims, holds=holds, looked=looked, own_lines=False, events=events)
 
         tries = [list(talking.values())] + ([[line] for line in talking.values()] if len(talking) > 1 else [])
         chosen = []

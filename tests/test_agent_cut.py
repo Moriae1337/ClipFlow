@@ -72,7 +72,10 @@ def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
         "the plan still has problems; fix them with plan_song until its status is ok, then cut"]
 
 
-@pytest.mark.parametrize("options, expected", [({}, True), ({"own_lines": False}, False)])
+@pytest.mark.parametrize("options, expected", [
+    ({}, True), ({"own_lines": False}, False),
+    ({"events": [{"clip": 0, "source_event": 12, "target_beat": 6.5}]}, True),
+])
 def test_mcp_tools_return_json_and_sheets(options, expected):
     import pytest
 
@@ -88,7 +91,8 @@ def test_mcp_tools_return_json_and_sheets(options, expected):
             calls.append(("look_source", args))
             return dict(shots=[dict(scene=0)], sheets=[b"\xff\xd8look"])
 
-        def try_cut(self, *args, own_lines):
+        def try_cut(self, *args, own_lines, events):
+            assert events == options.get("events")
             assert own_lines is expected
             calls.append(("try_cut", args))
             return dict(status="ok", problems=[], sheets=[b"\xff\xd8cut", b"\xff\xd8two"])
@@ -564,8 +568,10 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     assert seen["chapter"] == dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"],
                                    brief="Rival", plan_status="ok")
     assert seen["needs"] == [0]
-    assert seen["own_lines"] is True
-    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0, own_lines=False)
+    assert seen["own_lines"] is True and seen["events"] is None
+    events = [dict(clip=0, source_event=12, target_beat=20.5)]
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0, own_lines=False, events=events)
+    assert seen["events"] == events
     assert seen["own_lines"] is False
     assert seen["chapter"] is None
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 15.0)
@@ -1253,7 +1259,8 @@ def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blin
     assert done["chapters"][0]["moments"][1]["line"] == [7, 7]
 
 
-def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, tmp_path):
+@pytest.mark.parametrize("with_event", [False, True])
+def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, tmp_path, with_event):
     import clipflow.catalog as catalog
 
     snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
@@ -1264,8 +1271,10 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
     def free_edit(video, shots, audio, output, **kwargs):
         made.update(kwargs, shots=shots)
         plan = output.with_suffix(".edit_plan.json")
-        plan.write_text(json.dumps(dict(clips=clips)))
-        return dict(plan=str(plan))
+        plan.write_text(json.dumps(dict(clips=clips, music_start=0)))
+        timing = output.with_suffix(".timing.json")
+        timing.write_text(json.dumps(dict(timing=dict(fps=30), safe_spans={"0": [[0, 4]]})))
+        return dict(plan=str(plan), timing=str(timing))
 
     class Catalog:
         def __init__(self, path):
@@ -1290,7 +1299,15 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
                dict(shot="bbbbbbbb", saw="wide: a roof", role="the roof", trim=[4.5, 6.5])]
     chapter = dict(brief="Gin", story="a smile", needs=["a smile", "the roof"], moments=moments, source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "cut.mp4", music_start=0, duration=5,
-                               catalog=tmp_path / "c.sqlite3", chapter=chapter, looked=dict(shots=["aaaaaaaa1"]))
+                               catalog=tmp_path / "c.sqlite3", chapter=chapter, looked=dict(shots=["aaaaaaaa1"]),
+                               events=[dict(clip=0, source_event=1.75, target_beat=1)] if with_event else None)
+    first = result["clips"][0]
+    if with_event:
+        assert first["event"]["preview_frame"] == 30
+        assert first["source"] == [0.75, 3.75]
+        assert json.loads((tmp_path / "cut.edit_plan.json").read_text())["clips"][0]["source_start"] == 0.75
+    else:
+        assert "event" not in first and first["source"] == [0.5, 3.5]
     assert made["shots"] == ["aaaaaaaa", "bbbbbbbb"] and made["trims"] == [None, [4.5, 6.5]]
     assert [c["saw"] for c in result["clips"]] == ["close: Gin smiles", "wide: a roof"]
     assert "clip 1: you did not look_shot this shot; look at it before you keep it" in result["notes"]

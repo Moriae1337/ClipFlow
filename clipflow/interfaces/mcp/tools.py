@@ -418,6 +418,7 @@ def create_server(jobs):
         previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
         holds: Optional[list[Optional[float]]] = None,
         own_lines: bool = True,
+        events: Optional[list[dict]] = None,
     ):
         """Lay a planned chapter's moments on the beats of its music, without a model.
 
@@ -443,13 +444,17 @@ def create_server(jobs):
         problem (a note says so), otherwise it is a problem to fix.
         own_lines: set to false to skip automatic line additions. Explicit lines,
         lines inherited from planned moments and silent speech checks still apply.
+        events: slide source trims without moving cuts, at most one per zero-based clip, e.g.
+        [{"clip": 0, "source_event": 12.5, "target_beat": 5.25}]. Use original video and song seconds.
+        Choose a time inside the clip. Each clip's event reports the predicted chapter preview frame
+        and offset_ms (positive is late). Check the rendered video to confirm the visible action.
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
         to let a face linger; cuts still land on beats, so a hold moves to the nearest fitting beat; at least
         0.5 s. Each clip shows its wanted hold next to its real one in at.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
-                                 trims, holds, own_lines=own_lines))
+                                 trims, holds, own_lines=own_lines, events=events))
         return with_sheets(result, "cut")
 
     @server.tool(annotations=write, structured_output=False)
