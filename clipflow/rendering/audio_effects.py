@@ -23,6 +23,35 @@ from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
 
+def pitch_tempo(audio: np.ndarray, semitones: float, tempo: float, preserve_formants: bool) -> np.ndarray:
+    """Shift stereo pitch independently of playback speed at 48 kHz."""
+    target = max(1, round(len(audio) / tempo))
+    formant = "preserved" if preserve_formants else "shifted"
+    # Protect the first attack and flush the analysis window even for short inputs.
+    guard = 4096
+    start = round(guard / tempo)
+    graph = (
+        f"adelay={guard}S:all=1,apad=pad_len={RATE // 4},"
+        f"rubberband=tempo={tempo}:pitch={2 ** (semitones / 12)}:"
+        f"formant={formant}:channels=together:pitchq=quality:transients=smooth,"
+        f"atrim=start_sample={start}:end_sample={start + target}"
+    )
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "2",
+         "-i", "pipe:0", "-af", graph, "-f", "f32le", "pipe:1"],
+        input=audio.astype("<f4", copy=False).tobytes(), capture_output=True, timeout=300,
+    )
+    if result.returncode:
+        error = result.stderr.decode(errors="replace").strip()
+        if "no such filter" in error.lower() and "rubberband" in error.lower():
+            raise ValueError("Pitch and tempo require FFmpeg with the rubberband filter.")
+        raise ValueError(f"FFmpeg pitch and tempo processing failed: {error}")
+    samples = np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2)
+    if len(samples) != target:
+        raise ValueError(f"Expected {target} frames from Rubber Band, received {len(samples)}.")
+    return samples.copy()
+
+
 def lowpass(audio: np.ndarray, cutoff_hz: float) -> np.ndarray:
     """Filter a continuous stereo buffer without resetting at event boundaries."""
     return _fixed_filter(audio, cutoff_hz, highpass=False)
