@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import os
 import subprocess
 import sys
@@ -72,20 +73,25 @@ def _selection(log: str) -> dict:
     }
 
 
-def _sample(work: Path, name: str, text: str) -> tuple[Image.Image, dict]:
-    """Render one title in isolation so font selection messages belong to one request."""
-    width, height = 8192, 160
+def _render_title(
+    work: Path, name: str, text: str, *, width: int, height: int, font_size: float,
+    spacing: float = 0, outline: float = 0,
+) -> tuple[Image.Image, tuple[int, int, int, int], str]:
+    """Render a centered mask with white fill and outline so both contribute to the bounds."""
+    # libass clamps negative style spacing to zero but honors signed inline spacing.
+    spacing_tag = rf"{{\fsp{spacing}}}" if spacing else ""
     script = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
 PlayResY: {height}
 WrapStyle: 2
+ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Title,{name},76,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: Title,{name},{font_size},&H00FFFFFF,&H00FFFFFF,&H00FFFFFF,&H00000000,0,0,0,0,100,100,0,0,1,{outline},0,5,0,0,0,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:00:01.00,Title,,0,0,0,,{text}
+Dialogue: 0,0:00:00.00,0:00:01.00,Title,,0,0,0,,{spacing_tag}{text}
 """
     (work / "sample.ass").write_text(script, encoding="utf-8")
     result = subprocess.run(
@@ -103,7 +109,13 @@ Dialogue: 0,0:00:00.00,0:00:01.00,Title,,0,0,0,,{text}
     bounds = sample.getbbox()
     if not bounds or 0 in bounds[:2] or bounds[2] == width or bounds[3] == height:
         raise ValueError(f"Empty or clipped sample for {name}. Try a shorter visible title.")
-    return sample.crop(bounds), {"font": name, **_selection(log)}
+    return sample.crop(bounds), bounds, log
+
+
+def _sample(work: Path, name: str, text: str) -> tuple[Image.Image, dict]:
+    """Render one title in isolation so font selection messages belong to one request."""
+    sample, _, log = _render_title(work, name, text, width=8192, height=160, font_size=76)
+    return sample, {"font": name, **_selection(log)}
 
 
 def _sheet(rows: list[tuple[Image.Image, dict]]) -> bytes:
@@ -137,10 +149,8 @@ def _sheet(rows: list[tuple[Image.Image, dict]]) -> bytes:
     return buffer.getvalue()
 
 
-def preview_fonts(text: str, fonts: list[str]) -> dict:
-    """Compare one plain title across installed names in input order."""
-    if not 1 <= len(fonts) <= 8:
-        raise ValueError("Expected 1 to 8 fonts")
+def _title_fonts(text: str, fonts: list[str]) -> list[str]:
+    """Validate literal single-line text and resolve installed ASS candidates."""
     if not text.strip() or len(text) > 64 or not text.isprintable() or any(c in text for c in "{}\\"):
         raise ValueError("Expected 1 to 64 printable characters without ASS braces or backslashes")
     catalog = _installed_names()
@@ -150,6 +160,47 @@ def preview_fonts(text: str, fonts: list[str]) -> dict:
         if not name:
             raise ValueError(f"Unknown font {font!r}. Choose a name from list_fonts.")
         names.append(name)
+    return names
+
+
+def preview_fonts(text: str, fonts: list[str]) -> dict:
+    """Compare one plain title across installed names in input order."""
+    if not 1 <= len(fonts) <= 8:
+        raise ValueError("Expected 1 to 8 fonts")
+    names = _title_fonts(text, fonts)
     with tempfile.TemporaryDirectory() as directory:
         rows = [_sample(Path(directory), name, text) for name in names]
     return {"text": text, "samples": [info for _, info in rows], "sheets": [_sheet(rows)]}
+
+
+def measure_text(text: str, font: str, font_size: float, spacing: float = 0, outline: float = 0) -> dict:
+    """Measure visible ASS pixels including the outline at 1:1 script resolution.
+
+    :returns: Bounds relative to the alignment 5 anchor, with exclusive right and bottom edges.
+    """
+    if not 1 <= font_size <= 512 or not -128 <= spacing <= 128 or not 0 <= outline <= 64:
+        raise ValueError("Expected font_size 1–512, spacing -128–128 and outline 0–64")
+    name = _title_fonts(text, [font])[0]
+    # Leave room for wide glyphs and bearings. Reject oversized masks before allocating them.
+    width = 2 * math.ceil((len(text) + 2) * (font_size + abs(spacing) / 2) + outline + 16)
+    height = 2 * math.ceil(1.5 * font_size + outline + 16)
+    if width > 32768 or width * height > 32 * 1024 * 1024:
+        raise ValueError("Measurement canvas too large. Shorten the text or reduce the font size or spacing.")
+    with tempfile.TemporaryDirectory() as directory:
+        mask, bounds, log = _render_title(
+            Path(directory), name, text, width=width, height=height,
+            font_size=font_size, spacing=spacing, outline=outline,
+        )
+    left, top, right, bottom = bounds
+    return {
+        "width": mask.width,
+        "height": mask.height,
+        "alignment": 5,
+        "bounds": {
+            "left": left - width // 2,
+            "top": top - height // 2,
+            "right": right - width // 2,
+            "bottom": bottom - height // 2,
+        },
+        "font_diagnostics": font_diagnostics(log.splitlines()),
+    }

@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -39,6 +40,8 @@ def test_bad_page(offset, limit):
 def test_plain_text_only(text):
     with pytest.raises(ValueError, match="printable"):
         fonts.preview_fonts(text, ["Example"])
+    with pytest.raises(ValueError, match="printable"):
+        fonts.measure_text(text, "Example", 64)
 
 
 @pytest.mark.parametrize("names", [[], ["X"] * 9])
@@ -52,6 +55,54 @@ def test_reject_unknown_before_any_render(monkeypatch):
     monkeypatch.setattr(fonts, "_sample", lambda *args: pytest.fail("unexpected render"))
     with pytest.raises(ValueError, match="list_fonts"):
         fonts.preview_fonts("Title", ["example", "../outside.ttf"])
+    with pytest.raises(ValueError, match="list_fonts"):
+        fonts.measure_text("Title", "../outside.ttf", 64)
+
+
+@pytest.mark.parametrize("size,spacing,outline", [
+    (0, 0, 0), (513, 0, 0), (float("nan"), 0, 0), (60, float("inf"), 0),
+    (60, -129, 0), (60, 0, -1), (60, 0, 65), (60, 0, float("nan")),
+])
+def test_measure_rejects_invalid_dimensions(size, spacing, outline):
+    with pytest.raises(ValueError, match="font_size"):
+        fonts.measure_text("Title", "Example", size, spacing, outline)
+
+
+def test_measure_rejects_oversized_canvas_before_render(monkeypatch):
+    monkeypatch.setattr(fonts, "_installed_names", lambda: {"example": "Example"})
+    monkeypatch.setattr(fonts, "_render_title", lambda *a, **kw: pytest.fail("unexpected render"))
+    with pytest.raises(ValueError, match="canvas"):
+        fonts.measure_text("W" * 64, "Example", 512)
+
+
+@pytest.mark.parametrize("spacing,outline", [(2.5, 4), (-1, 0)])
+def test_measure_matches_independent_positioned_ass_frame(tmp_path, monkeypatch, spacing, outline):
+    monkeypatch.setattr(fonts, "_installed_names", lambda: {"arial": "Arial"})
+    result = fonts.measure_text("Gojo / ҐЇ", "arial", 76, spacing, outline)
+    # Use override tags and a different canvas and position from the measuring mask.
+    script = r"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 1280
+PlayResY: 720
+ScaledBorderAndShadow: yes
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.00,Default,,0,0,0,,{\an5\pos(473,329)\fnArial\fs76\fspSPACE\bordBORDER\shad0\1c&HFFFFFF&\3c&HFFFFFF&}Gojo / ҐЇ
+"""
+    (tmp_path / "actual.ass").write_text(
+        script.replace("SPACE", str(spacing)).replace("BORDER", str(outline)), encoding="utf-8",
+    )
+    raw = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=1280x720",
+        "-vf", "ass=actual.ass", "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "-",
+    ], cwd=tmp_path)
+    frame = Image.frombytes("L", (1280, 720), raw)
+    b = result["bounds"]
+    assert result["alignment"] == 5
+    assert frame.getbbox() == (473 + b["left"], 329 + b["top"], 473 + b["right"], 329 + b["bottom"])
+    assert result["width"] == b["right"] - b["left"]
+    assert result["height"] == b["bottom"] - b["top"]
+    assert result["font_diagnostics"]["selections"][0]["font"] == "Arial"
 
 
 def test_report_actual_faces_without_local_paths():
@@ -116,6 +167,11 @@ def test_mcp_compares_plain_text_without_workspace_artifacts(tmp_path, monkeypat
             server = create_server(jobs)
             page = await server.call_tool("list_fonts", {"query": "ria"})
             assert json.loads(page[0].text)["fonts"] == ["Arial"]
+            args = {"text": "Title", "font": "Arial", "font_size": 80, "spacing": 2}
+            plain = await server.call_tool("measure_text", args)
+            outlined = await server.call_tool("measure_text", {**args, "outline": 5})
+            for axis in ("width", "height"):
+                assert json.loads(outlined[0].text)[axis] > json.loads(plain[0].text)[axis] > 0
             result = await server.call_tool("preview_fonts", {"text": "GOJO / ҐЇ", "fonts": ["impact", "Arial"]})
             metadata = json.loads(result[0].text)
             assert metadata["text"] == "GOJO / ҐЇ"
