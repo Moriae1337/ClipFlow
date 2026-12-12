@@ -204,4 +204,19 @@ class Stutter(BaseModel):
         return self
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, TapeStop, Stutter]
+class ReverseReverb(BaseModel):
+    """Add a reversed reflection before at_s using source_s seconds from that track time."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["reverse_reverb"]
+    enabled: bool = True
+    at_s: float = Field(ge=0)
+    lead_s: float = Field(default=1.5, ge=.1, le=12)
+    source_s: float = Field(default=.32, ge=.001, le=12)
+    damping_hz: Frequency = 4800
+    mix: float = Field(default=.9, ge=0, le=1)
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, TapeStop, Stutter, ReverseReverb]
