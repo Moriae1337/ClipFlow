@@ -18,6 +18,19 @@ def test_parametric_eq_center_gain_and_width():
         assert abs(db[0] - gain) < .1
         assert abs(db[1]) < .3
 
+    def steps(values):
+        return {"keys": [dict(at=i / 3, value=v, hold=i < 3) for i, v in enumerate(values)]}
+
+    sweep = ParametricEQ(id="move", kind="parametric_eq", frequency_hz=steps([1000, 2000, 2000, 2000]),
+                         gain_db=steps([-6, -6, 0, 0]), q=steps([1, 4, 4, 4]))
+    wet = apply_effects(audio, [sweep])
+    for start, channel in [(960, 0), (2640, 1)]:
+        window = slice(start, start + 480)
+        db = 20 * np.log10(np.linalg.norm(wet[window], axis=0) / np.linalg.norm(audio[window], axis=0))
+        assert abs(db[channel] + 6) < .1
+        assert abs(db[1 - channel]) < (2 if channel == 0 else .3)
+    np.testing.assert_array_equal(wet[3216:], audio[3216:])
+
 
 def test_track_lowpass_blend_and_bypass():
     def read(path, offset, duration):

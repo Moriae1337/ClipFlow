@@ -20,14 +20,8 @@ def _fixed_filter(audio: np.ndarray, cutoff_hz: float, highpass: bool) -> np.nda
     return signal.sosfilt(sections, audio, axis=0).astype(np.float32)
 
 
-def _animated_filter(audio: np.ndarray, curve: ScalarCurve, highpass: bool) -> np.ndarray:
-    """Update a stereo Butterworth cutoff every millisecond on the full track clock."""
-    first = curve.keys[0].value
-    if all(point.value == first for key in curve.keys for point in (key, key.incoming, key.outgoing)
-           if point is not None):
-        return _fixed_filter(audio, first, highpass)
-
-    # Interpolate in octaves, including the Bézier handles. Keep the saved recipe in Hz.
+def _octave_curve(curve: ScalarCurve) -> ScalarCurve:
+    """Interpolate frequency in octaves while keeping the saved recipe in Hz."""
     keys = []
     for key in curve.keys:
         updates = {"value": math.log2(key.value)}
@@ -36,7 +30,16 @@ def _animated_filter(audio: np.ndarray, curve: ScalarCurve, highpass: bool) -> n
             if handle:
                 updates[name] = handle.model_copy(update={"value": math.log2(handle.value)})
         keys.append(key.model_copy(update=updates))
-    octaves = curve.model_copy(update={"keys": tuple(keys)})
+    return curve.model_copy(update={"keys": tuple(keys)})
+
+
+def _animated_filter(audio: np.ndarray, curve: ScalarCurve, highpass: bool) -> np.ndarray:
+    """Update a stereo Butterworth cutoff every millisecond on the full track clock."""
+    first = curve.keys[0].value
+    if all(point.value == first for key in curve.keys for point in (key, key.incoming, key.outgoing)
+           if point is not None):
+        return _fixed_filter(audio, first, highpass)
+    octaves = _octave_curve(curve)
 
     # One complex pole represents the conjugate Butterworth pair. Keep the trapezoidal
     # integrator state across cutoff changes rather than reusing frequency-dependent zi.
@@ -62,8 +65,41 @@ def animated_lowpass(audio: np.ndarray, curve: ScalarCurve) -> np.ndarray:
     return _animated_filter(audio, curve, highpass=False)
 
 
+def _animated_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
+    """Update one peaking band every millisecond on the full track clock."""
+    frequency, gain, width = effect.frequency_hz, effect.gain_db, effect.q
+    octaves = _octave_curve(frequency) if isinstance(frequency, ScalarCurve) else None
+    step = RATE // 1000
+    output = np.empty_like(audio)
+    state = np.zeros((2, audio.shape[1]), dtype=np.float64)
+    for start in range(0, len(audio), step):
+        t = start / len(audio)
+        hz = 2 ** octaves.value_at(t) if octaves is not None else frequency
+        db = gain.value_at(t) if isinstance(gain, ScalarCurve) else gain
+        q = width.value_at(t) if isinstance(width, ScalarCurve) else width
+        amplitude = 10 ** (db / 40)
+        g = math.tan(math.pi * hz / RATE)
+        k = 1 / (q * amplitude)
+        a = 1 / (1 + g * (g + k))
+        # Carry the two integrator states, converting to and from SciPy's delay
+        # coordinates for each band-pass block, including when the gain is zero.
+        zi = a * np.stack((state[0] - g * state[1], -state[0] - g * state[1]))
+        block = audio[start:start + step]
+        band, final = signal.lfilter(
+            [g * a, 0, -g * a], [1, 2 * (g * g - 1) * a, (1 + g * (g - k)) * a],
+            block, axis=0, zi=zi,
+        )
+        state[0] = (final[0] - final[1]) / (2 * a)
+        state[1] = -(final[0] + final[1]) / (2 * a * g)
+        output[start:start + step] = block + k * (amplitude ** 2 - 1) * band
+    return output
+
+
 def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     """Apply one peaking biquad independently to each channel."""
+    controls = (effect.frequency_hz, effect.gain_db, effect.q)
+    if any(isinstance(v, ScalarCurve) for v in controls):
+        return _animated_eq(audio, effect)
     omega = math.tau * effect.frequency_hz / RATE
     alpha = math.sin(omega) / (2 * effect.q)
     # Split gain between numerator and denominator so opposite gains are reciprocal.
