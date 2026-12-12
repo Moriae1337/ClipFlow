@@ -36,7 +36,6 @@ output/
 *.aac
 *.zip
 *.zxp
-extensions/clipflow-cep/worker/ClipFlow.exe
 
 # Images (contact sheets, frame dumps)
 *.jpg

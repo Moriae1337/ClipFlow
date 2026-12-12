@@ -95,7 +95,7 @@ def create_server(jobs):
         Use pending_request_ids from status and fetch each request by its request_id.
         Dependent editorial stages remain ordered; 1 keeps description calls sequential.
         Unknown delivery remains needs_audition in the dialogue report. Inspect all
-        scene cards, including final trims; render_edit/import_edit_to_ae remain available.
+        scene cards, including final trims; render_edit remains available.
         block_selection: a ready chapter block selection; only its blocks' shots
         are described and cut. Not available with dialogue=True yet.
         music_start: song second where this edit's music begins (e.g. a chapter's
@@ -778,8 +778,7 @@ def create_server(jobs):
         plans: every chapter's plan in song order; they are joined into one video. duck_db is how far the
         music dips under each line, 0 to -12 dB (default -4, 0 keeps it as is): use what the user asked for.
         Repeat the same render options when polling. A changed plan or mix creates a new preview.
-        Use look_final_args for review. When requested, import_cut_to_ae accepts these same
-        arguments plus final_plan set to the returned plan.
+        Use look_final_args for review.
         A done result's notes name lines close to the music, with a deeper duck_db to try.
         """
         return await anyio.to_thread.run_sync(
@@ -937,32 +936,6 @@ def create_server(jobs):
     def inspect_edit(job_id: str) -> dict:
         """Export exact selected-cut image evidence and an HTML review for a completed edit."""
         return jobs.inspect(job_id)
-
-    @server.tool(annotations=write, structured_output=False)
-    async def import_cut_to_ae(
-        final_plan: str, plan: Optional[str] = None, plans: Optional[list[str]] = None,
-        allow_audio_differences: bool = False,
-    ) -> dict:
-        """Import a completed Agent Cut into the open ClipFlow panel when requested.
-
-        Pass final_plan from the done result's plan and the original plan or ordered plans
-        from its look_final_args. Repeat identical arguments while pending. If needs_review
-        lists audio differences, set allow_audio_differences only if those are acceptable.
-        Speed changes and time maps are unsupported. Inspect AE after failure or a panel restart.
-        """
-        return await anyio.to_thread.run_sync(
-            lambda: jobs.import_cut_to_ae(final_plan, plan, plans, allow_audio_differences))
-
-    @server.tool(annotations=write, structured_output=False)
-    async def import_edit_to_ae(job_id: str) -> dict:
-        """Import a completed edit into the open ClipFlow CEP panel in After Effects.
-
-        Repeat this tool with the same job_id while state is pending; it reads
-        the receipt without creating another composition. Completed means AE
-        confirmed the composition. Failed imports may leave partial AE items;
-        inspect AE before manual recovery. Panel restarts invalidate receipts.
-        """
-        return await anyio.to_thread.run_sync(lambda: jobs.import_to_ae(job_id))
 
     from clipflow.interfaces.mcp.cut_audit import register_cut_audit_tools
 

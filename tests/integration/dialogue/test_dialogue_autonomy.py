@@ -132,7 +132,7 @@ def test_rejection_precedes_saved_render(chapter, monkeypatch):
         jobs.close()
 
 
-def test_final_rejection_stops_cache_and_ae_even_with_overrides(chapter, monkeypatch):
+def test_final_rejection_stops_cache_even_with_overrides(chapter, monkeypatch):
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
 
@@ -147,8 +147,6 @@ def test_final_rejection_stops_cache_and_ae_even_with_overrides(chapter, monkeyp
         assert jobs.look_final(plan=chapter.name, answer=answer)["status"] == "rejected"
         result = jobs.apply_cut(plan=chapter.name, keep=[dict(problem="wrong_speaker", why="keep")])
         assert result["state"] == "rejected"
-        imported = jobs.import_cut_to_ae(final.name, plan=chapter.name, allow_audio_differences=True)
-        assert imported["state"] == "needs_review"
     finally:
         jobs.close()
 

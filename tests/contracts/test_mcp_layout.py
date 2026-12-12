@@ -118,7 +118,6 @@ def test_mcp_sdk_contract_matches_original():
                 "revise_dialogue",
                 "check_cut",
                 "look_final",
-                "import_cut_to_ae",
                 "apply_cut",
                 "start_block_map",
                 "prepare_cut_audit",
@@ -245,7 +244,7 @@ def test_all_registered_tools_forward_to_the_same_job_operations():
         await server.call_tool(
             "submit_model_response", {"job_id": "job", "request_id": "request", "response": "{}"}
         )
-        for tool in ("cancel_edit", "render_edit", "inspect_edit", "import_edit_to_ae"):
+        for tool in ("cancel_edit", "render_edit", "inspect_edit"):
             await server.call_tool(tool, {"job_id": "job"})
 
     anyio.run(check)
@@ -273,7 +272,6 @@ def test_all_registered_tools_forward_to_the_same_job_operations():
         ("cancel", ("job",), {}),
         ("render", ("job",), {}),
         ("inspect", ("job",), {}),
-        ("import_to_ae", ("job",), {}),
     ]
 
 

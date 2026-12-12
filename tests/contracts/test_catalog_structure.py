@@ -30,7 +30,6 @@ def test_packaging_and_documented_scripts_resolve_catalog_imports():
     root = PROJECT_ROOT
     snippets = []
     for relative in (
-        "scripts/build-worker.ps1",
         "README.md",
     ):
         target = root / relative
