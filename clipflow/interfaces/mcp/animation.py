@@ -99,6 +99,17 @@ def register_animation(server, jobs, read, write):
         return await anyio.to_thread.run_sync(api.export_animation, jobs.workspace, path, target, allow_approximation)
 
     @server.tool(annotations=write)
+    async def build_ae_project(path: str, allow_approximation: bool = False) -> dict[str, Any]:
+        """Launch installed After Effects on Windows to save a new editable .aep from animation JSON.
+
+        Uses a separate headless process and only a blank project. No existing project is opened.
+        Review check_animation first. For script-only output use export_animation.
+        """
+        from clipflow.application.mcp.animation_ae import build_project
+
+        return await anyio.to_thread.run_sync(build_project, jobs.workspace, path, allow_approximation)
+
+    @server.tool(annotations=write)
     async def import_animation(path: str) -> dict[str, Any]:
         """Recover a ClipFlow .otio stack as a fresh editable plan with workspace-local media.
 

@@ -21,6 +21,7 @@ EXPECTED_TOOLS = {
     "review_animation",
     "export_animation",
     "import_animation",
+    "build_ae_project",
     "create_animation",
     "inspect_animation",
     "revise_animation",

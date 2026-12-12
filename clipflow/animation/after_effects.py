@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from clipflow.animation.interchange import values
-from clipflow.animation.model import Animation
+from clipflow.animation.model import DEFAULT_GRADIENT, Animation
 from clipflow.contracts.scalar_curve import ScalarCurve
 
 
@@ -43,8 +43,9 @@ def payload(plan: Animation, source: Path) -> dict:
         end = (e.end or plan.frames) / fps
         tracks = {k: _track(v, start, end - start) for k, v in values(e).items()}
         tint = [v / 255 for v in bytes.fromhex((e.tint or "#FFFFFF")[1:])]
+        stops = [[v / 255 for v in bytes.fromhex(c[1:])] + [1] for c in (e.gradient or DEFAULT_GRADIENT)]
         layers.append({"id": e.id, "kind": e.kind, "start": start, "end": end, "tracks": tracks,
-                       "mix": _track(e.mix, start, end - start), "color": tint})
+                       "mix": _track(e.mix, start, end - start), "color": tint, "stops": stops})
     return {"file": str(source), "fps": fps, "duration": plan.frames / fps,
             "trim": plan.source_start, "layers": layers}
 
@@ -91,6 +92,89 @@ _SCRIPT = r"""(function (p) {
     function makeComp(name) {
         return app.project.items.addComp(name, w, h, 1, p.duration, p.fps);
     }
+    function controls(top, a) {
+        var t = a.tracks, side = Math.min(w, h), fx, palette = a.stops;
+        function add(match) {
+            fx = top.property("ADBE Effect Parade").addProperty(match);
+            if (!fx) { throw Error("Unavailable effect " + match); }
+        }
+        function prop(id) {
+            var control = fx.property(fx.matchName + "-" + id);
+            if (!control) { throw Error("Missing native control " + fx.matchName + " " + id); }
+            return control;
+        }
+        switch (a.kind) {
+        case "opacity": case "flash": case "transform": return;
+        case "invert": add("ADBE Invert"); return;
+        case "grade":
+            add("ADBE Lumetri");
+            apply(prop("0011"), t.exposure, 1, 0);
+            apply(prop("0012"), t.contrast, 100, -100);
+            apply(prop("0020"), t.saturation, 100, 0);
+            return;
+        case "hue":
+            add("ADBE Color Balance (HLS)");
+            apply(prop("0001"), t.degrees, 1, 0);
+            return;
+        case "blur":
+            add("ADBE Gaussian Blur 2");
+            apply(prop("0001"), t.sigma, side * 2, 0);
+            return;
+        case "sharpen":
+            add("ADBE Unsharp Mask2");
+            apply(prop("0001"), t.amount, 100, 0);
+            apply(prop("0002"), t.radius, side, 0);
+            return;
+        case "bloom":
+            add("ADBE Glo2");
+            apply(prop("0002"), t.threshold, 255, 0);
+            apply(prop("0003"), t.radius, side, 0);
+            apply(prop("0004"), t.intensity, 1, 0);
+            return;
+        case "grain":
+            add("ADBE Noise2");
+            apply(prop("0001"), t.amount, 100, 0);
+            prop("0002").setValue(0);
+            return;
+        case "posterize":
+            add("ADBE Posterize");
+            apply(prop("0001"), t.levels, 1, 0);
+            return;
+        case "pixelate":
+            add("ADBE Mosaic");
+            prop("0001").setValue(Math.max(1, Math.round(w/t.size.constant)));
+            prop("0002").setValue(Math.max(1, Math.round(h/t.size.constant)));
+            return;
+        case "directional_blur":
+            add("ADBE Motion Blur");
+            apply(prop("0001"), t.angle_deg, 1, 90);
+            apply(prop("0002"), t.length, side, 0);
+            return;
+        case "zoom_blur":
+            add("CC Radial Fast Blur");
+            apply(prop("0002"), t.amount, 100, 0);
+            return;
+        case "look":
+            if (palette.length === 2) {
+                add("ADBE Tint");
+                prop("0001").setValue(palette[0]); prop("0002").setValue(palette[1]);
+                apply(prop("0003"), t.gradient_mix, 100, 0);
+            } else {
+                add("ADBE Tritone");
+                prop("0001").setValue(palette[2]); prop("0002").setValue(palette[1]);
+                prop("0003").setValue(palette[0]);
+                apply(prop("0004"), t.gradient_mix, -100, 100);
+            }
+            return;
+        case "vignette":
+            add("ADBE Lumetri");
+            apply(prop("0051"), t.intensity, -3, 0);
+            apply(prop("0052"), t.radius, 100, 0);
+            apply(prop("0054"), t.feather, 100, 0);
+            return;
+        default: throw Error("No control mapping " + a.kind);
+        }
+    }
     var file = new File(p.file);
     if (!file.exists) { throw Error("ClipFlow source is offline"); }
     if (!app.project) { app.newProject(); }
@@ -125,9 +209,7 @@ _SCRIPT = r"""(function (p) {
             } else {
                 apply(tr.property("ADBE Opacity"), a.mix, 100, 0);
             }
-            if (a.kind === "invert") {
-                top.property("ADBE Effect Parade").addProperty("ADBE Invert");
-            }
+            controls(top, a);
             if (a.kind === "transform") {
                 if (t.anchor_x.constant !== 0.5 || t.anchor_y.constant !== 0.5) {
                     throw Error("Only the center anchor is supported");
