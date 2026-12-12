@@ -86,6 +86,17 @@ def _cube(
     axis = np.linspace(0, 1, 33)
     b, g, r = np.meshgrid(axis, axis, axis, indexing="ij")
     rgb = np.column_stack((r.ravel(), g.ravel(), b.ravel()))
+    return map_rgb(rgb, gradient, mix, curves, primary, selective, luma_mask, color_mask)
+
+
+def map_rgb(
+    rgb: np.ndarray, gradient: Optional[list[str]], mix: float, curves: Optional[Curves] = None,
+    primary: PrimaryGrade = NEUTRAL, selective: Selections = None, luma_mask: Optional[LumaMask] = None,
+    color_mask: Optional[ColorMask] = None,
+) -> np.ndarray:
+    """Apply the grade to normalized RGB rows without changing the input array."""
+    if curves and primary == NEUTRAL and not (gradient and mix):
+        rgb = rgb.copy()
     # Per-channel curves can overwrite the original RGB samples in place.
     source = rgb.copy() if selective or luma_mask or color_mask else rgb
     if primary != NEUTRAL:

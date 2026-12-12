@@ -15,7 +15,8 @@ def chart():
 @pytest.mark.parametrize("kind", catalog())
 def test_operation(kind):
     params = {"opacity": {"value": .5}, "transform": {"rotation_deg": 10}, "grade": {"exposure": -1},
-              "hue": {"degrees": 90}, "rgb_split": {"offset_x": .03}, "sharpen": {"radius": .03}}
+              "hue": {"degrees": 90}, "rgb_split": {"offset_x": .03}, "sharpen": {"radius": .03},
+              "selective": {"hue_shift": 120}}
     e = Effect(id="hit", kind=kind, params=params.get(kind, {}))
     plan = Animation(video="source.mp4", frames=6, effects=(e,))
     bypass = revise(plan, [Change(op="update", id="hit", fields={"enabled": False})])
@@ -72,3 +73,41 @@ def test_revision_order_curve_and_reset():
 def test_invalid_parameters(fields):
     with pytest.raises(ValueError):
         Animation(video="v.mp4", frames=30, effects=[{"id": "a", **fields}])
+
+@pytest.mark.parametrize("rate,divisor", [(24, 1), (30, 1), (60, 1), (30000, 1001)])
+def test_frame_keys(rate, divisor):
+    plan = Animation(video="v.mp4", frames=40, rate={"numerator": rate, "denominator": divisor},
+                     effects=[{"id": "z", "kind": "transform", "start": 5, "end": 35,
+                               "mask": {"shape": "ellipse"}, "params": {"rotation_deg": 7}}])
+
+    def key(frame, op="key", parameter="scale", **kwargs):
+        return Change(op=op, id="z", key={"parameter": parameter, "frame": frame, **kwargs})
+
+    result = revise(plan, [key(15, value=2, ease="smooth"), key(0, ease="smooth"),
+                           key(10, parameter="mask.center_x", value=.4)])
+    for i in range(30):
+        t = 1 - abs(2 * i / 30 - 1)
+        row = result.sample(5+i)[0]
+        assert row["params"]["scale"] == pytest.approx(1 + t*t*(3 - 2*t), abs=1e-9)
+        assert row["params"]["rotation_deg"] == 7
+    assert result.effects[0].mask.center_x.value_at(1/3) == .4
+    assert len(revise(result, [key(15, "unkey")]).effects[0].params["scale"].keys) == 2
+    with pytest.raises(ValueError):
+        revise(result, [key(0, "unkey")])
+    with pytest.raises(ValueError):
+        revise(result, [key(31, value=1)])
+
+
+def test_grade_knots():
+    from clipflow.rendering.grade import _cube
+
+    colors = ["#000033", "#888888", "#FFEEFF"]
+    curves = {"red": [[0, 0], [.5, .7], [1, 1]]}
+    for palette in (colors, None):
+        plan = Animation(video="v.mp4", frames=1, effects=[{"id": "a", "kind": "look", "gradient": palette,
+                                                          "curves": curves}])
+        chart = _cube(None, 0).reshape(33, 33*33, 3).astype(np.float32)
+        original = chart.copy()
+        mapped = apply_animation(chart, plan, 0)
+        np.testing.assert_allclose(mapped.reshape(-1, 3), _cube(palette, .65, curves), atol=2e-7)
+        np.testing.assert_array_equal(chart, original)

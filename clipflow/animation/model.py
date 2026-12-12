@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 from typing import Literal, Optional, Union
@@ -51,14 +52,25 @@ CONTROLS = {
     "sharpen": {"radius": Control(.002, .0001, .05, "fraction of short side"),
                 "amount": Control(.5, 0, 4, "ratio")},
     "pixelate": {"size": Control(12, 1, 1024, "output pixels")},
+    "look": {"gradient_mix": Control(.65, 0, 1)},
+    "selective": {"hue": Control(0, 0, 360, "degrees"), "radius": Control(8, 0, 180, "degrees"),
+                  "feather": Control(8, .01, 180, "degrees"), "min_chroma": Control(.08, 0, .999),
+                  "hue_shift": Control(0, -180, 180, "degrees"), "saturation": Control(1, 0, 2, "ratio"),
+                  "lightness": Control(0, -1, 1, "HSL lightness offset")},
+    "halation": {**light, "threshold": Control(.6, 0, .999), "softness": Control(.2, .001, 1)},
+    "directional_blur": {"length": Control(.04, 0, .5, "fraction of short side"), "angle_deg": angle},
+    "zoom_blur": {"amount": Control(.08, 0, .75, "radial scale change"), "center_x": center, "center_y": center},
+    "posterize": {"levels": Control(6, 2, 256, "rounded levels per channel")},
 }
-TINTED = {"bloom", "glow", "flash"}
+TINTED = {"bloom", "glow", "flash", "halation"}
+DEFAULT_GRADIENT = ("#081223", "#437C96", "#DBF8FF")
 
 
 def catalog() -> dict:
     """Return machine-readable controls without exposing renderer types."""
     return {kind: {"params": {k: asdict(v) for k, v in fields.items()},
-                   "options": ({"tint": "#FFFFFF"} if kind in TINTED else
+                   "options": ({"gradient": list(DEFAULT_GRADIENT), "curves": {}} if kind == "look" else
+                               {"tint": "#FF541F" if kind == "halation" else "#FFFFFF"} if kind in TINTED else
                                {"seed": 43} if kind == "grain" else {})}
             for kind, fields in CONTROLS.items()}
 
@@ -101,6 +113,8 @@ class Effect(Record):
     mask: Optional[Mask] = None
     tint: Optional[str] = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     seed: Optional[StrictInt] = Field(default=None, ge=0, le=2147483647)
+    gradient: Optional[tuple[str, ...]] = Field(default=None, min_length=2, max_length=8)
+    curves: Optional[dict[str, tuple[tuple[StrictFloat, StrictFloat], ...]]] = None
 
     @model_validator(mode="after")
     def validate_operation(self) -> Effect:
@@ -112,6 +126,17 @@ class Effect(Record):
             raise ValueError("Tint is available for bloom, glow and flash.")
         if self.seed is not None and self.kind != "grain":
             raise ValueError("Seed is only available for grain.")
+        if self.kind != "look" and (self.gradient is not None or self.curves is not None):
+            raise ValueError("Only look supports a gradient or RGB curves.")
+        if self.gradient and any(not re.fullmatch(r"#[0-9A-Fa-f]{6}", c) for c in self.gradient):
+            raise ValueError("Expected #RRGGBB stops.")
+        for channel, points in (self.curves or {}).items():
+            if channel not in ("master", "red", "green", "blue") or not 2 <= len(points) <= 33:
+                raise ValueError("Expected a supported curve channel and 2–33 points.")
+            if points[0][0] != 0 or points[-1][0] != 1 or any(a[0] >= b[0] for a, b in zip(points, points[1:])):
+                raise ValueError("Curve inputs must increase from 0 to 1.")
+            if any(not 0 <= y <= 1 for _, y in points):
+                raise ValueError("Curve outputs must be in [0,1].")
         specs = CONTROLS[self.kind]
         unknown = set(self.params) - set(specs)
         if unknown:
