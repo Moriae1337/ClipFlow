@@ -177,7 +177,8 @@ def test_cli_prepare_never_creates_provider(cut, monkeypatch, capsys):
     def forbidden(*args, **kwargs):
         raise AssertionError("Offline operation attempted inference")
 
-    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
+    monkeypatch.setattr("http.client.HTTPConnection.connect", forbidden)
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", forbidden)
     from clipflow.interfaces.cli import main
     assert (
         main(["audit-library-cut", "--cut-dir", str(cut[1]), "--output-dir", str(cut[0] / "cli-audit")]) == 0

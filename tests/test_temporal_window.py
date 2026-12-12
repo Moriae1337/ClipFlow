@@ -3,13 +3,14 @@
 import numpy as np
 import pytest
 
-from clipflow.scenes.refinement.motion_window import MotionProfile, TemporalWindowSelector
+from clipflow.scenes import WindowMotionProfile
+from clipflow.scenes.refinement.motion_window import TemporalWindowSelector
 from clipflow.scenes.adapters.motion import MotionProfileBuilder
 
 
 def profile(activity=0.0):
     times = np.arange(.1, 4, .1)
-    return MotionProfile(times, np.zeros((len(times), 12)),
+    return WindowMotionProfile(times, np.zeros((len(times), 12)),
                          np.full(len(times), activity), np.ones(len(times)))
 
 

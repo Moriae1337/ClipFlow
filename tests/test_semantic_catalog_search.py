@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from tests.test_catalog_search import caption, library
+from tests.test_catalog_search import caption, library as library
 
 from clipflow.interfaces.commands import search as search_commands
 

@@ -13,7 +13,7 @@ from clipflow.scenes.adapters.cards import (
     sample_trim_times,
 )
 from clipflow.scenes.refinement import engine as refine
-from clipflow.scenes.refinement.motion_window import MotionProfile
+from clipflow.scenes import WindowMotionProfile
 
 
 def candidate(start=1, end=2, peak=None):
@@ -45,7 +45,7 @@ def fake_refiner(monkeypatch, frames, fps=30, frame_count=70):
             self.times.append(timestamp)
 
         def build(self):
-            return MotionProfile(
+            return WindowMotionProfile(
                 np.array(self.times),
                 np.zeros((len(self.times), 12)),
                 np.zeros(len(self.times)),
@@ -101,7 +101,7 @@ def test_accepted_edges_and_final_endpoint_reservation(monkeypatch):
     result = refine.SelectedShotRefiner([candidate(end=4)])
     monkeypatch.setattr(result._inspection, "stable_spans", lambda index: [(1, 4)])
     result._inspection.edges[0] = (1.2, 3.8)
-    result._inspection.profiles[0] = MotionProfile(
+    result._inspection.profiles[0] = WindowMotionProfile(
         np.array([]), np.zeros((0, 12)), np.array([]), np.array([])
     )
     assert result._best_range(0, 1, 1) == (1.2, 2.2)

@@ -1,7 +1,8 @@
 """Generation rejects previews and refuses to overwrite source footage."""
 
 import pytest
-from tests.test_catalog_edit import library, setup, Provider
+from tests.catalog_fixtures import library as library
+from tests.test_catalog_edit import Provider, setup as setup
 
 
 def test_generated_preview_and_source_output_are_rejected_before_inference(setup):

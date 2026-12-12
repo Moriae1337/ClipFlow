@@ -35,13 +35,11 @@ def test_fingerprint_public_entry_keeps_cache_bytes(tmp_path):
     assert source_signature(source) == legacy(source)
 
 
-def test_transient_failure_is_a_shared_contract_and_same_legacy_class():
+def test_transient_failure_is_a_shared_contract():
     from clipflow.contracts.inference import TransientDirectorProviderError
-    from clipflow.planning.adapters.base import TransientDirectorProviderError as adapter_error
-    from clipflow.planning.adapters.base import TransientDirectorProviderError as legacy_error
     from clipflow.planning.ports import TransientDirectorProviderError as port_error
 
-    assert TransientDirectorProviderError is port_error is adapter_error is legacy_error
+    assert TransientDirectorProviderError is port_error
     cause = TimeoutError("offline")
     error = TransientDirectorProviderError("fake", cause)
     assert error.provider == "fake" and error.cause is cause

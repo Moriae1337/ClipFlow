@@ -14,6 +14,67 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 
+EXPECTED_TOOLS = {
+    "analyze_color",
+    "apply_cut",
+    "cancel_batch",
+    "cancel_edit",
+    "check_cut",
+    "composite_layers",
+    "find_lines",
+    "get_batch_model_request",
+    "get_batch_scene_card",
+    "get_batch_status",
+    "get_cut_audit_card",
+    "get_cut_audit_request",
+    "get_edit_status",
+    "get_model_request",
+    "get_model_requests",
+    "get_scene_card",
+    "import_cut_to_ae",
+    "import_edit_to_ae",
+    "inspect_edit",
+    "inspect_frames",
+    "render_time_map",
+    "list_batch_jobs",
+    "list_fonts",
+    "list_sfx_providers",
+    "list_steps",
+    "look_final",
+    "look_shot",
+    "look_song",
+    "look_source",
+    "measure_overlay",
+    "measure_text",
+    "mix_sfx",
+    "plan_song",
+    "prepare_cut_audit",
+    "prepare_source",
+    "preview_fonts",
+    "preview_grade",
+    "preview_overlay",
+    "render_edit",
+    "render_overlay",
+    "render_typography",
+    "resume_batch",
+    "revise_chapter",
+    "run_step",
+    "search_openverse_sfx",
+    "search_provider_sfx",
+    "search_sfx",
+    "start_batch",
+    "start_block_map",
+    "start_edit",
+    "start_song_edit",
+    "submit_batch_model_response",
+    "submit_cut_audit_response",
+    "submit_model_response",
+    "submit_model_responses",
+    "text_preflight",
+    "try_cut",
+}
+
+
 def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
@@ -24,11 +85,24 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
         try:
             server = create_server(jobs)
             tools = {tool.name: tool for tool in await server.list_tools()}
-            assert set(tools) == {"start_edit", "start_song_edit", "revise_chapter", "list_steps", "run_step", "prepare_source", "look_source", "look_shot", "look_song", "plan_song", "find_lines", "try_cut", "check_cut", "look_final", "apply_cut", "start_block_map", "get_edit_status", "get_model_request", "get_model_requests",
-                                  "list_sfx_providers", "search_provider_sfx", "search_sfx", "search_openverse_sfx", "list_fonts", "preview_fonts", "measure_text", "measure_overlay", "preview_overlay", "render_overlay", "inspect_frames", "get_scene_card", "submit_model_response", "submit_model_responses", "cancel_edit", "render_edit", "inspect_edit", "import_edit_to_ae",
-                                  "prepare_cut_audit", "get_cut_audit_request", "get_cut_audit_card", "submit_cut_audit_response", "start_batch", "list_batch_jobs", "get_batch_status", "resume_batch", "cancel_batch", "get_batch_model_request", "get_batch_scene_card", "submit_batch_model_response"}
+            assert set(tools) == EXPECTED_TOOLS
+            song_fields = tools["start_song_edit"].inputSchema["properties"]
+            assert {"model", "video", "audio", "brief"} <= song_fields.keys()
+            assert {"vision_provider", "model_scope", "local_url", "local_model"}.isdisjoint(song_fields)
             assert tools["get_scene_card"].annotations.readOnlyHint is True
             assert tools["inspect_frames"].annotations.readOnlyHint is True
+            assert tools["preview_grade"].annotations.readOnlyHint is False
+            grade = tools["preview_grade"].inputSchema
+            assert set(grade["required"]) == {"video", "start", "end"}
+            assert {"gradient", "mix", "curves"} <= grade["properties"].keys()
+            assert {"selective", "luma_mask", "color_mask", "bloom", "glow", "grain", "vignette"} <= grade["properties"].keys()
+            for name, default in (("exposure", 0.0), ("contrast", 1.0), ("saturation", 1.0)):
+                assert grade["properties"][name]["default"] == default
+            assert tools["analyze_color"].annotations.readOnlyHint is True
+            assert set(tools["analyze_color"].inputSchema["required"]) == {"video", "timestamps"}
+            assert tools["analyze_color"].inputSchema["properties"]["colors"]["default"] == 5
+            assert tools["mix_sfx"].annotations.readOnlyHint is False
+            assert set(tools["mix_sfx"].inputSchema["required"]) == {"video", "cues"}
             assert tools["list_sfx_providers"].annotations.openWorldHint is False
             search = tools["search_provider_sfx"]
             assert search.annotations.openWorldHint is True
@@ -48,6 +122,10 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert set(animated.inputSchema["required"]) == {"overlay", "timestamps", "width", "height"}
             assert tools["preview_overlay"].annotations.readOnlyHint is False
             assert tools["preview_overlay"].inputSchema["properties"]["height"]["default"] == 540
+            composite = tools["composite_layers"]
+            assert composite.annotations.readOnlyHint is False
+            assert composite.annotations.destructiveHint is False
+            assert set(composite.inputSchema["required"]) == {"video", "layers"}
             assert tools["render_overlay"].annotations.readOnlyHint is False
             assert tools["render_overlay"].annotations.destructiveHint is False
             assert set(tools["render_overlay"].inputSchema["required"]) == {"video", "overlay"}
@@ -87,7 +165,8 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
             async with stdio_client(parameters, errlog=errlog) as (read, write):
                 async with ClientSession(read, write) as session:
                     await session.initialize()
-                    assert len((await session.list_tools()).tools) == 49
+                    names = [tool.name for tool in (await session.list_tools()).tools]
+                    assert sorted(names) == sorted(EXPECTED_TOOLS)
                     started = payload(await session.call_tool("start_edit", {"videos": ["source.mp4"], "audio": "music.wav"}))
                     job_id = started["job_id"]
                     for _ in range(100):

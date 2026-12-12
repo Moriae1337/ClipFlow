@@ -13,7 +13,7 @@ from clipflow.application.editing.map_outline import (
 )
 from tests.test_block_map import indexed  # noqa: F401
 from tests.test_episode_outline import BLOCK_MAP, BUSY, EPISODES, WIDE, selection
-from tests.test_map_outline import Provider, answer, chapter, mapped  # noqa: F401
+from tests.test_map_outline import Provider, answer, chapter, mapped as mapped
 
 
 def line(cue, block, start=0.0, seconds=3.0):

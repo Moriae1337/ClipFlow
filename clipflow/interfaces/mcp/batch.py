@@ -3,16 +3,7 @@
 import base64
 from typing import Optional
 
-BATCH_TOOL_NAMES = {
-    "start_batch",
-    "list_batch_jobs",
-    "get_batch_status",
-    "resume_batch",
-    "cancel_batch",
-    "get_batch_model_request",
-    "get_batch_scene_card",
-    "submit_batch_model_response",
-}
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 
 
 def register_batch_tools(server, jobs):
@@ -34,7 +25,7 @@ def register_batch_tools(server, jobs):
         audio: str,
         queries: list[str],
         brief: str = "",
-        duration: float = 40,
+        duration: float = DEFAULT_EDIT_SECONDS,
         workers: int = 4,
         window_seconds: float = 60,
         decoder_threads: int = 0,

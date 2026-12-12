@@ -1,8 +1,9 @@
 """Build preview FFmpeg arguments and filters from prepared source clocks."""
 
-from typing import Mapping
+from typing import Mapping, Optional
 
 from clipflow.contracts.plan import EditPlan
+from clipflow.rendering.frame_pipe import raw_video_input
 from clipflow.rendering.source_clock import SourceVideoClock
 from clipflow.rendering.timeline import _preview_video_parts, _VideoPart
 
@@ -21,6 +22,8 @@ def build_preview_command(
     :raises ValueError: If preview bounds or source timestamps are invalid.
     :raises KeyError: If a source asset has no supplied clock.
     """
+    if any(clip.time_map is not None for clip in edit_plan.clips):
+        raise ValueError("Time maps require render_preview to supply the frame pipe.")
     video_parts, total_frames = _preview_video_parts(edit_plan, scale_width, scale_height, fps)
     seek_timestamps = [
         source_clocks[clip.asset_path].seek_timestamp(clip.source_start) for clip in edit_plan.clips
@@ -33,13 +36,21 @@ def build_preview_command(
 def _build_source_and_audio_inputs(
     edit_plan: EditPlan,
     seek_timestamps: list[str],
+    pipe_input: Optional[list[str]] = None,
 ) -> tuple[list[str], int, int]:
     """Assemble FFmpeg input flags for video sources, music, and dialogue.
 
     :returns: Input arguments, music input index, dialogue start index.
     """
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostats", "-y"]
+    music_idx = 0
+    if pipe_input:
+        cmd.extend(["-nostdin", *pipe_input])
+        music_idx += 1
     for clip, seek_timestamp in zip(edit_plan.clips, seek_timestamps):
+        if clip.time_map is not None:
+            continue
+        music_idx += 1
         cmd.extend(
             [
                 "-seek_timestamp",
@@ -53,7 +64,6 @@ def _build_source_and_audio_inputs(
             ]
         )
 
-    music_idx = len(edit_plan.clips)
     cmd.extend(["-i", edit_plan.music_path])
     dialogue_input_start = music_idx + 1
     for overlay in edit_plan.dialogue_overlays:
@@ -69,6 +79,32 @@ def _playback_filter(speed: float) -> str:
     return f"settb=AVTB,setpts=(PTS-STARTPTS)/{speed}"
 
 
+def _mapped_inputs(edit_plan: EditPlan, parts: list[_VideoPart]) -> tuple[list[str], dict[int, str]]:
+    """Split pipe input zero in timeline order while retaining original clip indices."""
+    labels = {}
+    ordinary = 1
+    for index, clip in enumerate(edit_plan.clips):
+        if clip.time_map is None:
+            labels[index] = f"[{ordinary}:v]"
+            ordinary += 1
+    mapped = [p for p in parts if p.input_index is not None and p.input_index not in labels]
+    filters = []
+    if len(mapped) > 1:
+        outputs = "".join(f"[pipe{i}]" for i in range(len(mapped)))
+        filters.append(f"[0:v]split={len(mapped)}{outputs};")
+    offset = 0
+    for i, part in enumerate(mapped):
+        source = f"[pipe{i}]" if len(mapped) > 1 else "[0:v]"
+        label = f"[mapped{i}]"
+        filters.append(
+            f"{source}trim=start_frame={offset}:end_frame={offset + part.frame_count},"
+            f"setpts=PTS-STARTPTS{label};"
+        )
+        labels[part.input_index] = label
+        offset += part.frame_count
+    return filters, labels
+
+
 def _build_video_filtergraph(
     video_parts: list[_VideoPart],
     scale_width: int,
@@ -76,6 +112,7 @@ def _build_video_filtergraph(
     fps: int,
     total_frames: int,
     speeds: list[float],
+    inputs: Optional[dict[int, str]] = None,
 ) -> list[str]:
     """Construct video filters for black gaps, source transforms, and concatenation."""
     filter_parts: list[str] = []
@@ -96,8 +133,9 @@ def _build_video_filtergraph(
         pad_duration = (part.frame_count + 1) / fps
         playback = _playback_filter(speeds[part.input_index])
 
+        source = inputs[part.input_index] if inputs else f"[{part.input_index}:v]"
         filter_parts.append(
-            f"[{part.input_index}:v]{playback},"
+            f"{source}{playback},"
             f"scale={scale_width}:{scale_height}:force_original_aspect_ratio=decrease,"
             f"pad={scale_width}:{scale_height}:(ow-iw)/2:(oh-ih)/2,setsar=1,"
             f"fps={fps}:start_time=0,"
@@ -228,9 +266,12 @@ def _assemble_preview_command(
     video_parts: list[_VideoPart],
     total_frames: int,
     seek_timestamps: list[str],
+    pipe_size: Optional[tuple[int, int]] = None,
 ) -> list[str]:
     """Assemble inputs and filters from a validated timeline and source seeks."""
-    cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, seek_timestamps)
+    pipe_input = raw_video_input(*pipe_size, fps) if pipe_size else None
+    cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, seek_timestamps, pipe_input)
+    prefix, inputs = _mapped_inputs(edit_plan, video_parts) if pipe_size else ([], None)
     video_filters = _build_video_filtergraph(
         video_parts,
         scale_width,
@@ -238,9 +279,10 @@ def _assemble_preview_command(
         fps,
         total_frames,
         speeds=[clip.speed for clip in edit_plan.clips],
+        inputs=inputs,
     )
     audio_filters = _build_audio_filtergraph(edit_plan, music_idx, dialogue_start)
-    filtergraph = "".join(video_filters + audio_filters)
+    filtergraph = "".join(prefix + video_filters + audio_filters)
 
     cmd.extend(
         [

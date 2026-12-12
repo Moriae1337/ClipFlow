@@ -5,6 +5,8 @@ from typing import List, Tuple
 
 from clipflow.contracts.media import CandidateSegment
 
+WINDOW_ANALYSIS_ALGORITHM = "source-window-v1"
+
 
 @dataclass(frozen=True)
 class MotionSample:
@@ -26,10 +28,6 @@ class SourceMotionProfile:
     method: str = "farneback-160x120-step4-v1"
 
 
-# Backward compatibility alias
-MotionProfile = SourceMotionProfile
-
-
 @dataclass(frozen=True)
 class SourceAnalysis:
     """Candidates and aligned motion profiles on the original source-video clock."""
@@ -42,6 +40,5 @@ class SourceAnalysis:
 __all__ = [
     "MotionSample",
     "SourceMotionProfile",
-    "MotionProfile",
     "SourceAnalysis",
 ]

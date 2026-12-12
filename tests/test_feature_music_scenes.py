@@ -1,18 +1,11 @@
 """Feature ownership checks with fake sources and providers only."""
 
 import hashlib
-import importlib
 import json
 import subprocess
 import sys
 
 import pytest
-
-
-ALIASES = {
-    "clipflow.scenes.reviews": "clipflow.scenes.reviews",
-    "clipflow.scenes.reviews": "clipflow.scenes.reviews",
-}
 
 
 def test_values_and_policies_import_without_media_or_provider_adapters():
@@ -26,18 +19,15 @@ sys.meta_path.insert(0, BlockMedia())
 from clipflow.music import CutGrid
 from clipflow.scenes import SceneCard, SceneDescription, SceneDescriptionBatch
 from clipflow.scenes.refinement.edge_cleanup import SceneEdgeRefiner
-from clipflow.scenes.refinement.motion_window import MotionProfile, TemporalWindowSelector
+from clipflow.scenes import WindowMotionProfile
+assert WindowMotionProfile.__name__ == "WindowMotionProfile"
+from clipflow.scenes.refinement.motion_window import TemporalWindowSelector
 from clipflow.scenes.refinement.shot_bounds import calculate_color_similarity
 from clipflow.scenes.vlm import SceneDescriber
 assert SceneDescriptionBatch.model_json_schema()['additionalProperties'] is False
 '''
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize("old,new", ALIASES.items())
-def test_legacy_modules_are_the_canonical_module_objects(old, new):
-    assert importlib.import_module(old) is importlib.import_module(new)
 
 
 def test_description_schema_matches_original_classes():

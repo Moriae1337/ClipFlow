@@ -16,6 +16,11 @@ from clipflow.scenes.adapters.cards import (
     create_scene_cards,
     sample_trim_times,
 )
+from clipflow.scenes.settings import (
+    DESCRIPTION_FRAME_LIMIT,
+    FRAME_LIMIT_ERROR,
+    valid_frame_limit,
+)
 from clipflow.scenes.vlm import DESCRIPTION_PROMPT, SceneDescriber
 
 
@@ -150,7 +155,7 @@ def export_scene_description_review(
     provider: Optional[StructuredModel] = None,
     limit: int = 6,
     sampling: str = "2fps",
-    max_frames: int = 12,
+    max_frames: int = DESCRIPTION_FRAME_LIMIT,
     refresh_descriptions: bool = False,
 ) -> Path:
     """Sample candidates over the source; optionally describe them via the API.
@@ -171,8 +176,8 @@ def export_scene_description_review(
         raise ValueError("Scene limit must be between 1 and 30.")
     if sampling not in {"three", "2fps"}:
         raise ValueError("Sampling must be 'three' or '2fps'.")
-    if not 3 <= max_frames <= 24:
-        raise ValueError("Frame limit must be between 3 and 24.")
+    if not valid_frame_limit(max_frames):
+        raise ValueError(FRAME_LIMIT_ERROR + ".")
     source = video_path.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"Source video not found: {source}")

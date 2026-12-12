@@ -6,7 +6,7 @@ import time
 
 import pytest
 from pydantic import BaseModel
-from test_ae_bridge import panel
+from test_ae_bridge import panel as panel  # Expose the shared fixture to pytest.
 
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import SceneCard
@@ -106,6 +106,22 @@ def complete(jobs):
         jobs.submit(job_id, pending["request_id"], '{"scene":2}')
     assert len(set(ids)) == 2
     return until(jobs, job_id, lambda status: status["state"] == "completed")
+
+
+def test_list_jobs_reuses_status_for_pending_and_completed_jobs(tmp_path):
+    jobs = manager(tmp_path)
+    try:
+        assert jobs.list_jobs() == []
+        first = complete(jobs)
+        second = jobs.start_edit(["source.mp4"], "music.wav")["job_id"]
+        until(jobs, second, lambda status: status["state"] == "awaiting_model")
+        pending, previous = jobs.list_jobs()
+        assert pending["job_id"] == second
+        assert pending["state"] == "awaiting_model" and pending["active"]
+        assert pending["pending_request_id"] == jobs.status(second)["pending_request_id"]
+        assert previous == first
+    finally:
+        jobs.close()
 
 
 def test_edit_answer_render_and_inspection_cycle(tmp_path):

@@ -1240,6 +1240,14 @@ def build_dialogue_timing_review(
                         clips=all_clips,
                         dialogue_overlays=overlays,
                     )
+                    if any(part.get("ramp") for part in outlined["parts"]):
+                        from clipflow.application.editing.retiming import apply_ramps
+                        from clipflow.contracts.retiming import Ramp
+
+                        parts_iter = iter(outlined["parts"])
+                        requests = [next(parts_iter).get("ramp") if slot["kind"] == "part" else None
+                                    for slot in timing["slots"]]
+                        plan = apply_ramps(plan, [Ramp.model_validate(r) if r else None for r in requests])
                     candidate = dict(
                         plan=plan.model_dump(),
                         timing=timing,

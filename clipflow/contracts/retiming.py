@@ -1,6 +1,11 @@
 """Playback timing calculations shared by editing and rendering."""
 
 from math import isfinite
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+DEFAULT_PLANNING_FPS = 30
 
 
 def playback_duration(
@@ -24,7 +29,7 @@ def available_playback_duration(
     source_start: float,
     source_end: float,
     speed: float = 1.0,
-    fps: int = 30,
+    fps: int = DEFAULT_PLANNING_FPS,
 ) -> float:
     """Return usable playback seconds after reserving one source-time frame.
 
@@ -44,3 +49,20 @@ def available_playback_duration(
         return 0.0
 
     return playback_duration(usable, speed)
+
+
+class Ramp(BaseModel):
+    """Optional motion accent for visible action. Entry and exit multiply mean speed."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    entry: float = Field(gt=0)
+    exit: float = Field(gt=0)
+    speed: Optional[float] = Field(default=None, gt=0, le=1)
+    interpolation: Literal["auto", "off", "rife", "film"] = "auto"
+
+
+class IndexedRamp(Ramp):
+    """A curve for a zero-based clip in the requested sequence."""
+
+    speed: Optional[float] = Field(default=None, gt=0)
+    clip: int = Field(ge=0)

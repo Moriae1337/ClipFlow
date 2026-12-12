@@ -1,7 +1,7 @@
 {
   "parser": {
     "prog": "clipflow",
-    "description": "ClipFlow: AI-assisted first-cut generator for video editors.",
+    "description": "ClipFlow: Video editing tools for agents.",
     "allow_abbrev": true,
     "actions": [
       {

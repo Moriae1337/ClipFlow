@@ -52,10 +52,6 @@ class WindowMotionProfile:
     sharpness: np.ndarray
 
 
-# Compatibility alias for local window motion
-MotionProfile = WindowMotionProfile
-
-
 class SceneDescription(BaseModel):
     """Observations about sampled frames, rather than an inferred full story."""
 

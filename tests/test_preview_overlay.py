@@ -111,7 +111,9 @@ def test_ass_diagnostics_only_report_rendered_text(jobs, workspace):
     assert before["font_diagnostics"]["selections"] == []
     excerpt = jobs.preview_overlay("silent.mp4", "title.ass", 0.6, 0.9)
     final = jobs.render_overlay("silent.mp4", "title.ass")
-    for result in (excerpt, final):
+    layer = jobs.render_overlay("silent.mp4", "title.ass", transparent=True)
+    assert layer["alpha_mode"] == "straight" and layer["output"].endswith("layer.mov")
+    for result in (excerpt, final, layer):
         rows = result["font_diagnostics"]["selections"]
         row = next(r for r in rows if r["font"] == "ClipFlowAbsentFontXYZ")
         assert row["selected_faces"]
@@ -136,7 +138,7 @@ def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
             args=["-m", "clipflow.interfaces.mcp_server", "--workspace", str(workspace.root)],
             cwd=str(Path(__file__).resolve().parents[1]),
         )
-        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
             result = await session.call_tool("preview_overlay", {
                 "video": "silent.mp4", "overlay": "mark.png", "start": 0.4, "end": 1, "height": None,
@@ -169,4 +171,27 @@ def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
             assert json.loads(review.content[0].text)["frame_indices"] == [0, 9]
             assert review.content[2].mimeType == "image/jpeg"
 
-    anyio.run(check)
+            request = {"video": "silent.mp4", "overlay": "mark.png"}
+            plain = await session.call_tool("render_overlay", dict(request, transparent=False))
+            assert not plain.isError
+            previous = json.loads(plain.content[0].text)
+            assert previous.pop("output") != str(exported_path)
+            assert previous == export
+
+            layer = await session.call_tool("render_overlay", dict(request, transparent=True))
+            assert not layer.isError, layer.content
+            info = json.loads(layer.content[0].text)
+            mov = workspace.root / info.pop("output")
+            assert mov.name == "layer.mov"
+            assert info == dict(export, alpha_mode="straight", codec="qtrle")
+            rgba = subprocess.check_output([
+                "ffmpeg", "-nostdin", "-v", "error", "-i", str(mov), "-pix_fmt", "rgba", "-f", "rawvideo", "-",
+            ])
+            assert len(rgba) == 10 * 160 * 90 * 4
+            assert rgba[:4] == bytes(4)
+            center = (45 * 160 + 80) * 4
+            assert rgba[center:center + 4] == bytes([255, 0, 0, 127])
+            assert rgba[-160 * 90 * 4 + center + 3] == 127
+
+    with (workspace.root / "server-stderr.log").open("w", encoding="utf-8") as errlog:
+        anyio.run(check)

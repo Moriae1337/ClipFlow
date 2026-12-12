@@ -22,6 +22,8 @@ def source_spans(plan: EditPlan, context: float = CONTEXT_SECONDS) -> List[Tuple
     """Merge the clips' source ranges, widened by ``context``, into spans to separate once each."""
     spans: Dict[str, List[List[float]]] = {}
     for clip in plan.clips:
+        if getattr(clip, "time_map", None) is not None:
+            continue
         start, end = max(0.0, clip.source_start - context), clip.source_end + context
         merged = spans.setdefault(clip.asset_path, [])
         merged.append([start, end])
@@ -66,6 +68,8 @@ def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
 
     sr = separator.sample_rate
     spans = [(path, start, _read_audio(path, sr, start, end - start)) for path, start, end in source_spans(plan)]
+    if not spans:
+        return None
     # Live 000d: 53 spans separated one by one took 345 s, mostly chunk padding; one joined pass
     # costs about the audio itself. Silence between spans keeps one span's sound out of the next.
     gap = np.zeros((sr // 2, 2), dtype=np.float32)
@@ -80,7 +84,7 @@ def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
         span = next(((s, fx) for p, s, fx in separated if p == clip.asset_path and s <= clip.source_start
                      and s + len(fx) / sr >= clip.source_start), None)
         piece = None
-        if span is not None:
+        if span is not None and getattr(clip, "time_map", None) is None:
             offset = int(round((clip.source_start - span[0]) * sr))
             # The timeline length wins: a clip never plays sound past its own picture.
             length = int(round(min(clip.source_end - clip.source_start, clip.timeline_end - clip.timeline_start) * sr))

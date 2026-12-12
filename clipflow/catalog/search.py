@@ -3,9 +3,9 @@
 import hashlib
 import json
 import math
-import re
 from typing import Any, Optional, Sequence
 
+from clipflow.contracts.search import checked_terms
 from clipflow.infrastructure.sqlite import atomic_write
 
 _SQLITE_IN_CHUNK = 900
@@ -41,12 +41,7 @@ def _normalize_shot_scope(shot_ids: Optional[Sequence[str]]) -> Optional[tuple]:
 
 def query_terms(query):
     """Compile bounded plain text to terms rather than accepting FTS operators."""
-    if not isinstance(query, str) or not query.strip() or len(query) > 512:
-        raise ValueError("Search query must contain 1–512 characters")
-    terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query)))
-    if len(terms) > 16 or any(len(t) > 64 for t in terms):
-        raise ValueError("Search supports at most 16 terms of at most 64 characters")
-    return terms
+    return checked_terms(query, allow_empty_terms=True)
 
 
 def _index_values(row):

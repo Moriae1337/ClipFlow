@@ -3,16 +3,32 @@
 import json
 
 from clipflow.catalog.search import query_terms
+from clipflow.contracts.source_analysis import WINDOW_ANALYSIS_ALGORITHM
 
-# Keep the same snapshot policy as SourceCatalog.get_source_analysis.
+# One published analysis per source. A direct import has no queue manifest.
 _SCOPE = """WITH scope AS (
- SELECT a.analysis_id,a.source_id,a.version,p.path FROM analyses a
- JOIN sources p USING(source_id)
- WHERE a.version=? OR (NOT EXISTS(SELECT 1 FROM analyses old
- WHERE old.source_id=a.source_id AND old.version=?) AND a.version=(
- SELECT j.analysis_version FROM indexing_jobs j JOIN window_manifests USING(job_id)
- WHERE j.source_id=a.source_id AND j.status='succeeded' ORDER BY j.job_id LIMIT 1))
+ SELECT a.analysis_id,a.source_id,a.version,p.path FROM sources p
+ JOIN analyses a ON a.source_id=p.source_id AND a.version=COALESCE(
+   (SELECT v.version FROM analyses v WHERE v.source_id=p.source_id AND v.version=?),
+   (SELECT j.analysis_version FROM indexing_jobs j JOIN window_manifests USING(job_id)
+    WHERE j.source_id=p.source_id AND j.status='succeeded' ORDER BY j.job_id LIMIT 1),
+   (SELECT w.version FROM analyses w WHERE w.source_id=p.source_id AND w.version LIKE ?
+    ORDER BY w.rowid LIMIT 1)
+ )
 )"""
+
+
+def _scope_params(preferred_version):
+    return preferred_version, WINDOW_ANALYSIS_ALGORITHM + "-%"
+
+
+def preferred_analysis_version(connection, source_id, preferred_version):
+    """Select the same published version used for coverage and library search."""
+    row = connection.execute(
+        _SCOPE + " SELECT version FROM scope WHERE source_id=?",
+        (*_scope_params(preferred_version), source_id),
+    ).fetchone()
+    return row[0] if row else None
 
 
 def library_coverage(connection, legacy_version):
@@ -23,7 +39,7 @@ def library_coverage(connection, legacy_version):
         COALESCE(SUM(EXISTS(SELECT 1 FROM shot_descriptions d
         WHERE d.shot_id=s.shot_id AND d.status='ready')),0)
         FROM scope LEFT JOIN shots s USING(analysis_id)""",
-        (legacy_version, legacy_version),
+        _scope_params(legacy_version),
     ).fetchone()
     return dict(zip(("indexed_sources", "total_shots", "ready_shots"), row))
 
@@ -54,7 +70,7 @@ def search_library_descriptions(connection, query, legacy_version, *, limit=32):
         FROM matches)
         SELECT source_id,path,analysis_id,version,shot_id,candidate_json,recipe_id,evidence_id,
         description_json,evidence_json,score FROM balanced ORDER BY n,score,source_id,shot_id LIMIT ?""",
-        (legacy_version, legacy_version, " AND ".join('"' + t + '"' for t in terms), limit),
+        (*_scope_params(legacy_version), " AND ".join('"' + t + '"' for t in terms), limit),
     ).fetchall()
     return [
         dict(

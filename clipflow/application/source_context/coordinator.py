@@ -46,11 +46,10 @@ from clipflow.application.source_context.selection import (
     select_brief_blocks,
 )
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
-from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS, DEFAULT_MIN_HOLD_SECONDS, DEFAULT_TARGET_THEME
 
 HIERARCHICAL_CONTEXT_POLICY = "hierarchical-context-v1"
 MAX_PLANNING_REVISIONS = 2
-DEFAULT_MIN_HOLD_SECONDS = 0.8
 
 _TERMINAL_DOWNSTREAM_REASONS = frozenset(
     {
@@ -1268,7 +1267,7 @@ def run_hierarchical_edit(
     provider: Any,
     catalog_path: Union[Path, str],
     theme: str = DEFAULT_TARGET_THEME,
-    duration: float = 40,
+    duration: float = DEFAULT_EDIT_SECONDS,
     max_model_dispatches: int = 0,
     interpretation_path: Optional[Union[Path, str]] = None,
     render: bool = False,

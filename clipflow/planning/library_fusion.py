@@ -3,11 +3,12 @@
 import json
 import math
 from collections import Counter
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from clipflow.catalog.payloads import encode_json, payload_identity
+from clipflow.contracts.retiming import Ramp
 from clipflow.planning.library_cut import _build_library_timeline, library_candidate_capacity
 
 FUSION_PROMPT = """You are a global rough-cut editor. Propose ONE ordered edit across the supplied sources.
@@ -26,6 +27,7 @@ Your reasons are editorial proposals, not verified factual claims. Return only t
 class LibraryEditorialClip(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
     shot_id: str = Field(min_length=1, max_length=128)
+    ramp: Optional[Ramp] = None
     duration_seconds: float = Field(gt=0, strict=True)
     purpose: str = Field(min_length=1, max_length=600)
     transition_reason: str = Field(min_length=1, max_length=600)

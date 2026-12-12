@@ -17,7 +17,7 @@ from scenedetect import AdaptiveDetector, FrameTimecode
 from clipflow.catalog.cache import source_signature
 from clipflow.catalog.payloads import payload_identity
 from clipflow.contracts.media import CandidateSegment
-from clipflow.contracts.source_analysis import MotionSample, SourceAnalysis, SourceMotionProfile
+from clipflow.contracts.source_analysis import WINDOW_ANALYSIS_ALGORITHM, MotionSample, SourceAnalysis, SourceMotionProfile
 from clipflow.scenes.adapters.analysis import (
     calculate_frame_motion,
     calculate_frame_sharpness,
@@ -34,14 +34,14 @@ class VariableFrameRateError(ValueError):
 
 
 def window_recipe():
-    return {"algorithm": "source-window-v1", "stride": 4, "context_frames_min": 8,
+    return {"algorithm": WINDOW_ANALYSIS_ALGORITHM, "stride": 4, "context_frames_min": 8,
             "context_seconds": 1, "detector_size": [320, 180], "motion_size": [160, 120],
             "threshold": DEFAULT_ADAPTIVE_THRESHOLD, "opencv": cv2.__version__,
             "numpy": np.__version__, "scenedetect": scenedetect.__version__}
 
 
 def window_version():
-    return "source-window-v1-" + payload_identity(window_recipe())[:16]
+    return WINDOW_ANALYSIS_ALGORITHM + "-" + payload_identity(window_recipe())[:16]
 
 
 def _open_window_capture(path, decoder_threads=0):

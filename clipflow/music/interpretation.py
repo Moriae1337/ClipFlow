@@ -9,9 +9,9 @@ import subprocess
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Callable, Optional, Union
 
-from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.music.constants import PREPROCESSING, PROMPT_VERSION
 from clipflow.music.models import (
     AudioInterpretationRequest,
@@ -48,31 +48,13 @@ def unknown_music_interpretation(
     )
 
 
-def _digest(value: Any) -> str:
-    """Hash a stable JSON identity."""
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
-    ).hexdigest()
-
-
-def interpret_music(
-    audio_path: Union[str, Path],
-    start: float,
-    end: float,
-    *,
-    model: str,
-    cache_dir: Optional[Union[str, Path]] = None,
-    recording_dir: Optional[Union[str, Path]] = None,
-    dispatch: Callable[[AudioInterpretationRequest], AudioInterpretationResponse],
-) -> MusicInterpretation:
-    """Interpret one source excerpt with up to five seconds of context per side.
-
-    No request runs on a valid cache hit; provider failures remain explicit unknowns.
-    The caller owns authorization, budget reservation and any deliberate retry.
-    """
+def _manifest(audio_path, start, end, model, provider) -> dict:
+    """Rebuild the recording identity from the source and the requested music window."""
     _validate_window(start, end)
     if not model or not model.strip():
         raise ValueError("An explicit audio model is required")
+    if not isinstance(provider, str) or not provider.strip():
+        raise ValueError("Music provider must be a nonempty identifier")
     path = Path(audio_path)
     fingerprint = hashlib.sha256()
     with path.open("rb") as source:
@@ -99,10 +81,9 @@ def interpret_music(
     if not math.isfinite(duration) or end > duration + 1e-3 or start >= duration:
         raise ValueError("Requested music window exceeds readable audio duration")
     excerpt_start, excerpt_end = max(0.0, start - 5), min(duration, end + 5)
-    # The v1 provider tag is part of the digest of existing offline recordings.
-    manifest = {
+    return {
         "format": "music-audio-recording-v1",
-        "provider": "gemini",
+        "provider": provider,
         "model": model,
         "content_sha256": fingerprint.hexdigest(),
         "requested_start": start,
@@ -114,28 +95,72 @@ def interpret_music(
         "system_prompt": SYSTEM_PROMPT,
         "schema": MusicDescription.model_json_schema(),
     }
-    key = _digest(manifest)
+
+
+def _verified_observation(saved: dict, manifest: dict) -> Optional[MusicInterpretation]:
+    """Return only a matching observation with no new latency or model usage."""
+    try:
+        result = MusicInterpretation.model_validate(saved["interpretation"])
+        if (saved["identity"] != manifest or result.status != "observed"
+                or result.provenance.identity != digest_json(manifest)
+                or result.provenance.provider != manifest["provider"]
+                or result.provenance.model != manifest["model"]
+                or saved["response_sha256"] != digest_json(result.model_dump(mode="json"))):
+            return None
+    except (ValueError, KeyError, TypeError):
+        return None
+    result.provenance.cache_hit = True
+    result.provenance.usage = {}
+    result.provenance.latency_seconds = 0
+    return result
+
+
+def load_music_observation(audio_path: Union[str, Path], saved: dict) -> Optional[MusicInterpretation]:
+    """Validate the given recording without encoding audio or dispatching a request."""
+    try:
+        identity = saved["identity"]
+        manifest = _manifest(audio_path, identity["requested_start"], identity["requested_end"],
+                             identity["model"], identity["provider"])
+    except (KeyError, TypeError, AttributeError):
+        return None
+    return _verified_observation(saved, manifest)
+
+
+def interpret_music(
+    audio_path: Union[str, Path],
+    start: float,
+    end: float,
+    *,
+    model: str,
+    provider: str = "unspecified",
+    cache_dir: Optional[Union[str, Path]] = None,
+    recording_dir: Optional[Union[str, Path]] = None,
+    dispatch: Callable[[AudioInterpretationRequest], AudioInterpretationResponse],
+) -> MusicInterpretation:
+    """Interpret one source excerpt with up to five seconds of context per side.
+
+    No request runs on a valid cache hit; provider failures remain explicit unknowns.
+    The caller owns authorization, budget reservation and any deliberate retry.
+
+    :param provider: Identity of the supplied dispatcher for cache separation and provenance.
+    """
+    manifest = _manifest(audio_path, start, end, model, provider)
+    path = Path(audio_path)
+    excerpt_start, excerpt_end = manifest["excerpt_start"], manifest["excerpt_end"]
+    key = digest_json(manifest)
     cache_path = Path(cache_dir) / (key + ".json") if cache_dir is not None else None
     if cache_path is not None and cache_path.exists():
         try:
             saved = json.loads(cache_path.read_text(encoding="utf-8"))
-            result = MusicInterpretation.model_validate(saved["interpretation"])
-            if (
-                saved["identity"] == manifest
-                and result.provenance.identity == key
-                and result.status == "observed"
-                and saved["response_sha256"] == _digest(result.model_dump(mode="json"))
-            ):
-                result.provenance.cache_hit = True
-                result.provenance.usage = {}
-                result.provenance.latency_seconds = 0
-                return result
-        except (ValueError, KeyError, TypeError):
-            pass
+        except ValueError:
+            saved = {}
+        cached = _verified_observation(saved, manifest)
+        if cached is not None:
+            return cached
     provenance = MusicInterpretationProvenance(
         provider=manifest["provider"],
         model=model,
-        content_sha256=fingerprint.hexdigest(),
+        content_sha256=manifest["content_sha256"],
         identity=key,
         requested_start=start,
         requested_end=end,
@@ -227,6 +252,6 @@ def interpret_music(
     if cache_path is not None and result.status == "observed":
         value = result.model_dump(mode="json")
         write_json_atomic(
-            cache_path, {"identity": manifest, "interpretation": value, "response_sha256": _digest(value)}
+            cache_path, {"identity": manifest, "interpretation": value, "response_sha256": digest_json(value)}
         )
     return result

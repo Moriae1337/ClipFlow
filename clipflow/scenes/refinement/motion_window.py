@@ -8,7 +8,6 @@ from typing import Optional
 
 import numpy as np
 
-from clipflow.scenes.models import MotionProfile as MotionProfile
 from clipflow.scenes.models import WindowMotionProfile
 
 

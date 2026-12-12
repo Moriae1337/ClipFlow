@@ -16,7 +16,7 @@ from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.catalog.encoder import LocalTextEncoder
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS, DEFAULT_TARGET_THEME
 from clipflow.planning.sequence_timing import CUT_MIN_HOLD_SECONDS
 
 # Shots shorter than the shortest on-screen cut can never be used; every longer one is described and searched
@@ -53,7 +53,7 @@ def generate_edit(
     provider: Any,
     catalog_path: Union[Path, str],
     theme: str = DEFAULT_TARGET_THEME,
-    duration: float = 40,
+    duration: float = DEFAULT_EDIT_SECONDS,
     max_model_dispatches: int = 0,
     interpretation_path: Optional[Union[Path, str]] = None,
     render: bool = False,

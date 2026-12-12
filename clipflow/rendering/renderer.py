@@ -4,10 +4,12 @@ import logging
 import os
 import subprocess
 import tempfile
+from typing import Optional
 
 from clipflow.contracts.plan import EditPlan
 from clipflow.rendering.commands import _assemble_preview_command
 from clipflow.rendering.commands import build_preview_command as build_preview_command
+from clipflow.rendering.mapped_renderer import _mapped_size, _render_mapped_preview, _validate_dialogue
 from clipflow.rendering.source_clock import SourceVideoClock
 from clipflow.rendering.timeline import _preview_video_parts
 from clipflow.tracing import annotate_trace, traced
@@ -15,9 +17,12 @@ from clipflow.tracing import annotate_trace, traced
 logger = logging.getLogger(__name__)
 
 
-def _resolve_seek_timestamps(edit_plan: EditPlan) -> list[str]:
+def _resolve_seek_timestamps(
+    edit_plan: EditPlan, source_clocks: Optional[dict[str, SourceVideoClock]] = None
+) -> list[str]:
     """Probe unique source clocks and compute seek timestamps in clip order."""
-    source_clocks: dict[str, SourceVideoClock] = {}
+    if source_clocks is None:
+        source_clocks = {}
     seek_timestamps: list[str] = []
     for clip in edit_plan.clips:
         if clip.asset_path not in source_clocks:
@@ -52,7 +57,10 @@ def render_preview(
     :raises ValueError: If dimensions, timeline, timestamps, or output/input paths are invalid.
     :raises RuntimeError: If timestamp probing or rendering fails.
     """
+    mapped = any(clip.time_map is not None for clip in edit_plan.clips)
     video_parts, total_frames = _preview_video_parts(edit_plan, scale_width, scale_height, fps)
+    if mapped:
+        _validate_dialogue(edit_plan)
     destination = os.path.abspath(output_path)
     inputs = (
         [clip.asset_path for clip in edit_plan.clips]
@@ -77,7 +85,9 @@ def render_preview(
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
-    seek_timestamps = _resolve_seek_timestamps(edit_plan)
+    clocks: dict[str, SourceVideoClock] = {}
+    seek_timestamps = _resolve_seek_timestamps(edit_plan, clocks)
+    pipe_size = _mapped_size(edit_plan) if mapped else None
     descriptor, temporary = tempfile.mkstemp(
         prefix=".clipflow-preview-", suffix=os.path.splitext(destination)[1] or ".mp4", dir=out_dir
     )
@@ -85,7 +95,8 @@ def render_preview(
     script = temporary + ".filtergraph.txt"
     try:
         cmd = _assemble_preview_command(
-            edit_plan, temporary, scale_width, scale_height, fps, video_parts, total_frames, seek_timestamps
+            edit_plan, temporary, scale_width, scale_height, fps, video_parts, total_frames, seek_timestamps,
+            pipe_size=pipe_size,
         )
         # Windows caps a command line at ~32k characters; a 173-clip song needs a 40k-character graph.
         graph = cmd.index("-filter_complex")
@@ -93,7 +104,10 @@ def render_preview(
             handle.write(cmd[graph + 1])
         cmd[graph : graph + 2] = ["-/filter_complex", script]
         # Inside the stdio MCP server stdin is the protocol pipe; FFmpeg must not read it.
-        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if pipe_size:
+            result = _render_mapped_preview(cmd, edit_plan, video_parts, clocks, pipe_size)
+        else:
+            result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         diagnostic_lines = [line for line in result.stderr.splitlines() if line.strip()]
         annotate_trace(returncode=result.returncode, diagnostic_lines=len(diagnostic_lines))
         if result.returncode != 0:

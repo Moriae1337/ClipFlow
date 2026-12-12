@@ -94,7 +94,7 @@ def test_application_operation_signatures_are_preserved():
             "validation"
             if name in ("validate_sequence_outline", "can_fill_distinct_parts")
             else "retrieval"
-            if name in ("_observations", "prepare_retrieval_batch")
+            if name == "prepare_retrieval_batch"
             else modules[owner]
         )
         module = importlib.import_module("clipflow.application.editing." + suffix)
@@ -165,7 +165,7 @@ assert clipflow.__version__ == "0.0.1"
 assert clipflow.EditPlan.__name__ == "EditPlan"
 assert clipflow.CandidateSegment.__name__ == "CandidateSegment"
 assert callable(clipflow.generate_edit)
-assert callable(clipflow.create_edit)
+assert not hasattr(clipflow, "create_edit")
 assert callable(clipflow.catalog_edit)
 try:
     _ = clipflow.non_existent_attribute

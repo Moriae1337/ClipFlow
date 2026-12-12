@@ -3,7 +3,7 @@
 import math
 
 
-def align_events(clips: list[dict], events: list[dict], timing: dict, origin: float) -> tuple[list[dict], dict]:
+def align_events(clips: list[dict], events: list[dict], timing: dict, origin: float, ramps=None) -> tuple[list[dict], dict]:
     """Slide source trims to align requested events without moving cuts.
 
     :param timing: Safe source spans and planning frame rate from the timed assembly.
@@ -33,7 +33,13 @@ def align_events(clips: list[dict], events: list[dict], timing: dict, origin: fl
         if not first <= frame < stop:
             raise ValueError(f"clip {i}: target rounds outside the clip, choose an earlier beat")
         speed = clip.get("speed", 1.0)
-        start = source - (frame - first) * speed / fps
+        offset = (frame - first) * speed / fps
+        if ramps and i in ramps:
+            from clipflow.application.editing.retiming import ramp_map
+
+            curve = ramp_map(clip, ramps[i])
+            offset = curve.sample_frames(stop - first)[frame - first] - clip["source_start"]
+        start = source - offset
         end = start + (clip["source_end"] - clip["source_start"])
         spans = timing["safe_spans"][str(i)]
         if not (start <= source < end and any(

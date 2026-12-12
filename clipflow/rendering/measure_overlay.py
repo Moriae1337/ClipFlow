@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from clipflow.rendering.font_diagnostics import font_diagnostics
 
@@ -19,12 +19,12 @@ _BOX = re.compile(r" x1:(\d+) x2:(\d+) y1:(\d+) y2:(\d+)")
 class _Probe(NamedTuple):
     """Alpha bounds and crop hashes keyed by ASS milliseconds."""
 
-    boxes: dict[int, dict | None]
+    boxes: dict[int, Optional[dict]]
     hashes: dict[int, bytes]
     diagnostics: dict
 
 
-def _expanded(script: str) -> str | None:
+def _expanded(script: str) -> Optional[str]:
     """Add half a script canvas per side, preserving coordinates and wrap margins."""
     axes = {axis.upper(): int(n) for axis, n in _RESOLUTION.findall(script) if len(n) <= 6}
     if len(axes) != 2 or any(n <= 0 or n % 2 for n in axes.values()):
@@ -120,7 +120,7 @@ def _probe(work: Path, name: str, times: list[int], width: int, height: int, pad
     if result.returncode:
         raise RuntimeError(f"ASS measurement failed: {log[-1000:]}")
     hashes = [s.rsplit(b",", 1)[-1].strip() for s in result.stdout.splitlines() if s.startswith(b"0,")]
-    boxes: dict[int, dict | None] = {}
+    boxes: dict[int, Optional[dict]] = {}
     for line in log.splitlines():
         if not line.startswith("[Parsed_bbox_"):
             continue
@@ -139,7 +139,7 @@ def _probe(work: Path, name: str, times: list[int], width: int, height: int, pad
     return _Probe(boxes, dict(zip(times, hashes)), font_diagnostics(log.splitlines()))
 
 
-def _sample(ms: int, native: _Probe, expanded: _Probe | None, width: int, height: int) -> dict:
+def _sample(ms: int, native: _Probe, expanded: Optional[_Probe], width: int, height: int) -> dict:
     """Only infer overflow when the expanded mask agrees with the entire native crop."""
     visible = native.boxes[ms]
     row = dict(

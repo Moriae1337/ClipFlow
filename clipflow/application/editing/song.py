@@ -354,7 +354,9 @@ def make_song_edit(
             return result, None
         try:
             plan = EditPlan.model_validate_json(Path(result["plan"]).read_text(encoding="utf-8"))
-            preview = render_preview(plan, str(output / f"{name}.preview.mp4"))
+            from clipflow.application.editing.retiming import draft_plan
+
+            preview = render_preview(draft_plan(plan), str(output / f"{name}.preview.mp4"))
         except (OSError, ValueError, RuntimeError) as error:
             # A preview lets the user follow the song; it never stops it.
             logger.warning("Chapter %d/%d preview failed: %s", i + 1, count, error)
@@ -490,7 +492,10 @@ def make_song_edit(
     plan_path = output / "song.edit_plan.json"
     write_json_atomic(plan_path, joined.model_dump(mode="json"), ensure_ascii=False)
     progress(95, "Rendering the whole song")
-    preview = Path(render_preview(joined, str(output / "song.mp4")))
+    from clipflow.application.editing.motion_review import motion_review
+
+    with motion_review(joined) as review_data:
+        preview = Path(render_preview(joined, str(output / "song.mp4")))
     effects = None
     if source_effects:
         progress(97, "Adding source sound effects")
@@ -506,6 +511,7 @@ def make_song_edit(
         status="draft_needs_review" if review else "completed",
         plan=str(plan_path),
         preview=str(preview),
+        **review_data,
         map_outline=planned["output"],
         block_map=str(block_map),
         episode_map=str(episodes) if episodes else None,

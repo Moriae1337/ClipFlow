@@ -6,8 +6,6 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from clipflow.interfaces.commands import cache as cache_commands
 from clipflow.interfaces.commands import reviews as review_commands
 

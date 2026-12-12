@@ -13,17 +13,58 @@ from clipflow.catalog.cache import source_signature as _signature
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 
 
-def _probe_video(path):
+def _probe_json(path: Path, entries: str) -> str:
+    """Read selected FFprobe fields without changing the caller's parsing errors."""
     result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries",
-         "stream=codec_type,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration",
-         "-of", "json", str(path)],
+        ["ffprobe", "-v", "error", "-show_entries", entries, "-of", "json", str(path)],
         capture_output=True, text=True, check=True, timeout=30,
     )
+    return result.stdout
+
+
+def _first_video_stream(data: dict) -> dict:
+    """Select the first video stream that is not an attached cover."""
+    return next(s for s in data["streams"] if s["codec_type"] == "video"
+                and not s.get("disposition", {}).get("attached_pic", 0))
+
+
+def probe_color_metadata(path: Path) -> dict:
+    """Return reported stream color tags and raw sample depth, leaving unknowns as None."""
+    raw = _probe_json(
+        path,
+        "stream=codec_type,index,pix_fmt,bits_per_raw_sample,color_space,color_primaries,"
+        "color_transfer,color_range:stream_disposition=attached_pic",
+    )
     try:
-        data = json.loads(result.stdout)
-        video = next(s for s in data["streams"] if s["codec_type"] == "video"
-                     and not s.get("disposition", {}).get("attached_pic", 0))
+        video = _first_video_stream(json.loads(raw))
+        index = video["index"]
+    except (KeyError, TypeError, ValueError, StopIteration) as error:
+        raise ValueError("Missing or invalid video stream") from error
+
+    def tag(key):
+        value = video.get(key)
+        return None if value in (None, "", "unknown", "unspecified", "N/A") else value
+
+    depth = str(video.get("bits_per_raw_sample", ""))
+    return {
+        "stream_index": index,
+        "pixel_format": tag("pix_fmt"),
+        "bit_depth": int(depth) if depth.isdecimal() and int(depth) > 0 else None,
+        "color_space": tag("color_space"),
+        "color_primaries": tag("color_primaries"),
+        "color_transfer": tag("color_transfer"),
+        "color_range": tag("color_range"),
+    }
+
+
+def _probe_video(path):
+    raw = _probe_json(
+        path,
+        "stream=codec_type,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration",
+    )
+    try:
+        data = json.loads(raw)
+        video = _first_video_stream(data)
         duration = video.get("duration")
         if duration in (None, "N/A"):
             duration = data.get("format", {}).get("duration")

@@ -1,8 +1,7 @@
 import pytest
 from pydantic import ValidationError
 from clipflow.contracts.media import MediaAsset, CandidateSegment
-from clipflow.contracts.music import BeatPoint, MusicAnalysis
-from clipflow.contracts.plan import TimelineClip, EditConstraints, EditPlan
+from clipflow.contracts.plan import TimelineClip, EditPlan
 
 
 def test_media_asset_creation():

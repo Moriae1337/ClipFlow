@@ -4,9 +4,10 @@ Edit plan schemas.
 
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, model_serializer, model_validator
 
 from clipflow.contracts.retiming import playback_duration
+from clipflow.contracts.time_map import TimeMap
 
 
 class TimelineClip(BaseModel):
@@ -35,6 +36,21 @@ class TimelineClip(BaseModel):
         allow_inf_nan=False,
         description="Constant playback speed multiplier",
     )
+    time_map: Optional[TimeMap] = Field(
+        default=None,
+        description="Optional clip-local playback time mapping",
+    )
+    interpolation: Literal["off", "rife", "film", "auto"] = "off"
+
+    @model_serializer(mode="wrap")
+    def serialize_clip(self, handler):
+        """Preserve the serialized shape of constant-speed clips."""
+        data = handler(self)
+        if self.time_map is None:
+            data.pop("time_map", None)
+        if self.interpolation == "off":
+            data.pop("interpolation", None)
+        return data
 
     @property
     def clip_duration(self) -> float:
@@ -56,6 +72,23 @@ class TimelineClip(BaseModel):
                 f"timeline_end ({self.timeline_end}s) must be greater than timeline_start ({self.timeline_start}s)"
             )
 
+        if self.time_map is not None:
+            if self.speed != 1.0:
+                raise ValueError("Cannot combine time_map with constant speed.")
+
+            first = self.time_map.keyframes[0]
+            last = self.time_map.keyframes[-1]
+            if (
+                abs(first.at) > 1e-3
+                or abs(last.at - self.clip_duration) > 1e-3
+                or abs(first.source - self.source_start) > 1e-3
+                or abs(last.source - self.source_end) > 1e-3
+            ):
+                raise ValueError("Time map must match clip boundaries.")
+            return self
+
+        if self.interpolation != "off":
+            raise ValueError("Interpolation requires a time_map.")
         source_dur = self.source_end - self.source_start
         timeline_dur = self.timeline_end - self.timeline_start
         expected_dur = playback_duration(source_dur, self.speed)
@@ -72,25 +105,6 @@ class TimelineClip(BaseModel):
                 f"does not match timeline duration ({timeline_dur:.3f}s)"
             )
         return self
-
-
-class EditConstraints(BaseModel):
-    """
-    User edit constraints.
-
-    :ivar target_duration: Total edit length in seconds.
-    :ivar pacing: Pacing strategy ("calm", "balanced", "aggressive").
-    :ivar excluded_clip_paths: Excluded video paths.
-    """
-
-    target_duration: float = Field(default=20.0, gt=0.0, description="Desired total edit length in seconds")
-    pacing: Literal["calm", "balanced", "aggressive"] = Field(
-        default="balanced",
-        description="Edit pacing strategy (calm=longer cuts, aggressive=fast cuts on every beat)",
-    )
-    excluded_clip_paths: List[str] = Field(
-        default_factory=list, description="List of clip file paths to ignore during generation"
-    )
 
 
 class DialogueOverlay(BaseModel):

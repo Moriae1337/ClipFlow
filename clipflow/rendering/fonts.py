@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -25,6 +26,17 @@ def _font_dirs() -> list[Path]:
     data = os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share"
     home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
     return [Path.home() / ".fonts", home / "fonts", *(Path(p) / "fonts" for p in data.split(":") if p)]
+
+
+def installed_font_file(name: str) -> Optional[Path]:
+    """Resolve an exact filename under a standard font directory."""
+    if Path(name).name != name or Path(name).suffix.lower() not in {".ttf", ".otf"}:
+        return None
+    for root in _font_dirs():
+        for path in root.rglob("*"):
+            if path.name == name and path.is_file() and path.resolve().is_relative_to(root.resolve()):
+                return path.resolve()
+    return None
 
 
 def _installed_names() -> dict[str, str]:

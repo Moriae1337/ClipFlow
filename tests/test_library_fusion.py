@@ -235,7 +235,8 @@ def test_cli_prepare_never_constructs_a_provider(library, monkeypatch, capsys):
     def forbidden(*args, **kwargs):
         raise AssertionError("Offline operation attempted inference")
 
-    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
+    monkeypatch.setattr("http.client.HTTPConnection.connect", forbidden)
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", forbidden)
     from clipflow.interfaces.cli import main
 
     root, db, audio = seed(library)

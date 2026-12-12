@@ -21,6 +21,7 @@ from clipflow.application.editing.validation import (
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock, read_evidence_image
+from clipflow.contracts.sequence import MAX_SEQUENCE_CHAPTERS
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.contracts.retiming import available_playback_duration
@@ -32,6 +33,7 @@ from clipflow.planning import (
     prepare_timed_assembly_proposals,
     time_ordered_sequence,
 )
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS, DEFAULT_MIN_HOLD_SECONDS
 from clipflow.planning.near_copies import near_copy, swap_near_copies
 from clipflow.scenes import SceneDescription, inspect_visual_sources, prepare_description_batch
 from clipflow.scenes.adapters.thumbnails import shot_thumbnails
@@ -107,7 +109,7 @@ def outline_source(
     *,
     theme,
     output_path,
-    duration=40,
+    duration=DEFAULT_EDIT_SECONDS,
     chapter_count=4,
     provider=None,
     prepare_only=False,
@@ -124,11 +126,11 @@ def outline_source(
         or not math.isfinite(duration)
         or duration <= 0
         or type(chapter_count) is not int
-        or not 1 <= chapter_count <= 8
+        or not 1 <= chapter_count <= MAX_SEQUENCE_CHAPTERS
         or not isinstance(theme, str)
         or not theme.strip()
     ):
-        raise ValueError("Use positive finite duration, 1–8 chapters and a nonempty theme")
+        raise ValueError(f"Use positive finite duration, 1–{MAX_SEQUENCE_CHAPTERS} chapters and a nonempty theme")
     if not prepare_only and provider is None:
         raise ValueError("Outline generation requires an explicitly configured provider")
     source, database, output = (Path(p).resolve() for p in (video_path, catalog_path, output_path))
@@ -291,7 +293,7 @@ def assemble_outline(
     output_path,
     provider=None,
     max_model_dispatches=0,
-    min_hold=0.8,
+    min_hold=DEFAULT_MIN_HOLD_SECONDS,
     fps=30,
     max_nodes=20000,
     scene_workers=1,
@@ -626,6 +628,7 @@ def assemble_outline(
                 dict(
                     metadata[sid],
                     **reason.model_dump(),
+                    **({"ramp": parts[i]["ramp"]} if parts[i].get("ramp") else {}),
                     chapter_index=parts[i]["chapter_index"],
                     safe_capacity=capacity[sid],
                     visible=seen_at.get((i, sid), "throughout"),

@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from tests.catalog_fixtures import library as library
 from tests.test_assemble_outline import candidates as candidates
 
 from clipflow.contracts.music import BeatPoint, MusicAnalysis
@@ -203,6 +204,45 @@ def test_locked_shot_keeps_its_exact_off_beat_cuts_and_others_time_around_it():
     assert 13.25 not in free["boundaries"] and 15.1 not in free["boundaries"]
 
 
+@pytest.mark.parametrize("locks", [[(None, 13.25), None, None], [None, (13.25, None), None]])
+def test_one_locked_boundary_leaves_other_cuts_on_the_music_grid(locks):
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    result = time_ordered_sequence(music(), [[(0, 10)], [(10, 20)], [(20, 30)]],
+                                   duration=10, fixed_start=10, locked_spans=locks)
+    assert result["boundaries"][1] == 13.25
+    assert result["boundaries"][2] in {b.time for b in music().beats}
+
+
+@pytest.mark.parametrize("event_count", [0, 1001])
+def test_fixed_boundaries_use_song_time_without_searching_the_grid(event_count):
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    track = music().model_copy(update=dict(best_start=1.02, best_end=21.02,
+                                          beats=[BeatPoint(time=2 + i / 100) for i in range(event_count)]))
+    spans = [[(0, 20)], [(30, 33)]]
+    result = time_ordered_sequence(track, spans, duration=20, fixed_start=1.02,
+                                   locked_spans=[(None, 19.76308), None])
+    assert result["boundaries"] == [1.02, 19.76308, 21.02]
+    with pytest.raises(ValueError, match="No music-event assignment"):
+        time_ordered_sequence(track, spans, duration=20, fixed_start=1.02,
+                              locked_spans=[(None, 16.0), None])
+    with pytest.raises(ValueError, match="music"):
+        time_ordered_sequence(track, spans, duration=20, fixed_start=1.02)
+    with pytest.raises(ValueError, match="No music-event assignment"):
+        time_ordered_sequence(track, spans, duration=20, fixed_start=1.02,
+                              locked_spans=[(None, 19.76308), (19.9, None)])
+
+
+@pytest.mark.parametrize("lock", [(None, None), (12,), (None, float("nan")), (False, 12), "12"])
+def test_invalid_cut_locks_fail_before_search(lock):
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    with pytest.raises(ValueError, match="Locked spans"):
+        time_ordered_sequence(music(), [[(0, 10)], [(10, 20)]], duration=10,
+                              fixed_start=10, locked_spans=[lock, None])
+
+
 def test_invalid_or_unfittable_locks_fail_explicitly():
     from clipflow.planning.sequence_timing import time_ordered_sequence
     spans=[[(0,10)],[(100,103)],[(200,210)]]
@@ -272,7 +312,7 @@ def test_cached_pacing_reuses_existing_planner_and_raw_response(tmp_path,monkeyp
         status="observed"
         provenance=SimpleNamespace(cache_hit=True)
         def model_dump(self,**kwargs): return {"character":"ambient","status":"observed"}
-    monkeypatch.setattr(module,"interpret_music",lambda *a,**k:Interpretation())
+    monkeypatch.setattr(module,"load_music_observation",lambda *a,**k:Interpretation())
     class Provider:
         name,model="fake","pacing"
         calls=0
@@ -286,7 +326,7 @@ def test_cached_pacing_reuses_existing_planner_and_raw_response(tmp_path,monkeyp
         assert grid.pacing_spans[0].beat_stride==4
         assert audit["model_dispatches"]==(1 if i==0 else 0)
     assert provider.calls==1
-    monkeypatch.setattr(module,"interpret_music",lambda *a,**k:SimpleNamespace(status="unknown"))
+    monkeypatch.setattr(module,"load_music_observation",lambda *a,**k:None)
     with pytest.raises(ValueError,match="valid cached"):
         module.cached_sequence_pacing(tmp_path,provider,music(),p,"Portrait",max_shot_duration=3,scene_count=6)
 
@@ -299,7 +339,7 @@ def test_cached_pacing_repair_has_a_separate_reusable_identity(tmp_path,monkeypa
     p.write_text(json.dumps(dict(identity=dict(requested_start=10,requested_end=20,model="cached"))))
     interpretation=SimpleNamespace(status="observed",provenance=SimpleNamespace(cache_hit=True),
                                   model_dump=lambda **k:{"character":"ambient"})
-    monkeypatch.setattr(module,"interpret_music",lambda *a,**k:interpretation)
+    monkeypatch.setattr(module,"load_music_observation",lambda *a,**k:interpretation)
     class Provider:
         name,model="fake","repair"
         calls=0
@@ -314,9 +354,6 @@ def test_cached_pacing_repair_has_a_separate_reusable_identity(tmp_path,monkeypa
         assert audit["model_dispatches"]==expected_calls
         assert len(audit["requests"])==2
     assert provider.calls==2
-
-
-from tests.catalog_fixtures import library
 
 
 def test_cut_preferences_move_a_cut_from_a_word_to_a_nearby_boundary():

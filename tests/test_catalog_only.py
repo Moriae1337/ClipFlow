@@ -1,8 +1,9 @@
 
 import inspect
-from pathlib import Path
 
 import pytest
+from tests.catalog_fixtures import library as library
+from tests.test_catalog_edit import Provider, setup as setup
 
 from clipflow.interfaces.parser import build_parser
 
@@ -17,9 +18,6 @@ def test_mcp_has_no_parallel_editing_modes():
     parameters = inspect.signature(EditJobs.start_edit).parameters
     assert parameters['dialogue'].default is False
     assert not {'pacing', 'scene_descriptions', 'visual_planner', 'refine_visuals', 'catalog_chapters', 'catalog_description_limit'} & parameters.keys()
-
-
-from tests.test_catalog_edit import Provider, library, setup
 
 
 def test_catalog_generation_reuses_ready_evidence_and_completed_stages(setup):

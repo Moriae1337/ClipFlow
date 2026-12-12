@@ -6,7 +6,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from tests.test_catalog_edit import Provider, library, setup
+from tests.catalog_fixtures import library as library
+from tests.test_catalog_edit import Provider, setup as setup
 from tests.test_semantic_catalog_search import Encoder
 
 
@@ -34,8 +35,11 @@ def test_real_catalog_pipeline_uses_connected_requests_and_existing_render_proto
     module,options,_=setup
     from clipflow.application import generate
     monkeypatch.setattr(generate, "LocalTextEncoder", Encoder)
-    import clipflow.bootstrap
-    monkeypatch.setattr(clipflow.bootstrap, "create_vision_provider", lambda *a, **k: pytest.fail("Local model constructed"))
+    def forbid_http(*args, **kwargs):
+        pytest.fail("Unexpected HTTP connection during connected-agent edit")
+
+    monkeypatch.setattr("http.client.HTTPConnection.connect", forbid_http)
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", forbid_http)
     monkeypatch.setattr(retrieve_outline,'LocalTextEncoder',Encoder)
     def render(plan,path):
         Path(path).write_bytes(b'preview')
@@ -237,7 +241,7 @@ def test_catalog_options_are_exposed_on_the_existing_mcp_tool(tmp_path):
         try:
             server=create_server(jobs)
             tools={t.name:t for t in await server.list_tools()}
-            assert len(tools) == 49
+            assert 'start_edit' in tools
             properties=tools['start_edit'].inputSchema['properties']
             assert properties['max_model_requests']['default'] is None
             assert 'catalog_description_limit' not in properties

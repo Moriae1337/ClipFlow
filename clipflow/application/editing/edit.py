@@ -26,12 +26,14 @@ from clipflow.application.editing.retrieval import (
 )
 from clipflow.application.editing.timing import best_music_window, fixed_music_window, time_sequence
 from clipflow.application.editing.validation import validate_sequence_outline
+from clipflow.contracts.sequence import MAX_SEQUENCE_CHAPTERS
 from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
 from clipflow.catalog import SourceCatalog, fingerprint_source
 from clipflow.catalog.cache import description_lock
 from clipflow.contracts.plan import EditPlan
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import CUT_MIN_HOLD_SECONDS, beat_grid, music_cut_points, offbeat_cut_options
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 from clipflow.rendering import render_preview
 
 
@@ -43,7 +45,7 @@ def catalog_edit(
     catalog_path: Union[Path, str],
     theme: str,
     provider: Any,
-    duration: float = 40,
+    duration: float = DEFAULT_EDIT_SECONDS,
     chapter_count: int = 4,
     max_model_dispatches: int = 0,
     max_outline_repairs: int = 1,
@@ -74,7 +76,7 @@ def catalog_edit(
         or not math.isfinite(duration)
         or duration <= 0
         or type(chapter_count) is not int
-        or not 1 <= chapter_count <= 8
+        or not 1 <= chapter_count <= MAX_SEQUENCE_CHAPTERS
         or type(max_model_dispatches) is not int
         or max_model_dispatches < 0
         or type(max_outline_repairs) is not int
@@ -82,7 +84,7 @@ def catalog_edit(
         or not isinstance(theme, str)
         or not theme.strip()
     ):
-        raise ValueError("Use positive duration, 1–8 chapters, 0–2 repairs and a nonnegative dispatch budget")
+        raise ValueError(f"Use positive duration, 1–{MAX_SEQUENCE_CHAPTERS} chapters, 0–2 repairs and a nonnegative dispatch budget")
     if Path(output_path).is_symlink():
         raise ValueError("Output must not be a symlink")
     if shot_scope is not None and prepared_outline_path is not None:
@@ -493,5 +495,4 @@ def catalog_edit(
         )
 
 
-create_edit = catalog_edit
-__all__ = ["catalog_edit", "create_edit"]
+__all__ = ["catalog_edit"]

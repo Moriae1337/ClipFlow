@@ -7,6 +7,9 @@ from typing import Any, Optional, cast
 import numpy as np
 from scipy.optimize import linear_sum_assignment  # SciPy already comes with librosa
 
+from clipflow.contracts.sequence import MAX_SEQUENCE_PARTS
+from clipflow.planning.defaults import DEFAULT_MIN_HOLD_SECONDS
+
 
 def allocate_chapter_durations(weights, minimums, maximums, duration):
     """Fit relative chapter budgets inside measured capacity bounds, retaining all chapters."""
@@ -40,7 +43,7 @@ def _eligible_options(options, chapter_indices, chapter_weights, duration, min_h
     """Validate assembly inputs and return per-need distinct options of at least ``min_hold`` seconds."""
     if (
         not options
-        or len(options) > 64
+        or len(options) > MAX_SEQUENCE_PARTS
         or len(options) != len(chapter_indices)
         or not chapter_weights
         or any(type(i) is not int or not 0 <= i < len(chapter_weights) for i in chapter_indices)
@@ -124,7 +127,8 @@ def _short_of_footage(best_distinct, min_hold):
 
 
 def prepare_assembly_proposals(
-    options, chapter_indices, chapter_weights, *, duration, min_hold=0.8, max_nodes=20000, max_proposals=3
+    options, chapter_indices, chapter_weights, *, duration, min_hold=DEFAULT_MIN_HOLD_SECONDS,
+    max_nodes=20000, max_proposals=3
 ):
     """Enumerate a bounded set of complete distinct assignments with safe duration capacity.
 
@@ -197,7 +201,8 @@ def prepare_assembly_proposals(
 
 
 def prepare_timed_assembly_proposals(
-    options, chapter_indices, chapter_weights, *, points, duration, min_hold=0.8, max_nodes=20000, max_proposals=3
+    options, chapter_indices, chapter_weights, *, points, duration, min_hold=DEFAULT_MIN_HOLD_SECONDS,
+    max_nodes=20000, max_proposals=3
 ):
     """Enumerate distinct assignments whose every cut can land on a point of one fixed music window.
 

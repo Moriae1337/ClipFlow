@@ -147,3 +147,48 @@ def test_ffmpeg_failure_cleans_work_directory(tmp_path):
     with pytest.raises(RuntimeError):
         render_overlay(video, overlay, output)
     assert not list(output.parent.iterdir())
+
+def test_straight_alpha_retains_black_color_and_timing(tmp_path):
+    video = _video(tmp_path / "source.mp4", audio=True)
+    script = tmp_path / "agent's [layer].ass"
+    script.write_text(
+        r"""[Script Info]
+ScriptType: v4.00+
+PlayResX: 160
+PlayResY: 90
+YCbCr Matrix: TV.709
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.20,0:00:00.60,Default,,0,0,0,,{\an7\pos(10,15)\bord0\shad0\1c&H0000FF&\1a&H80&\p1}m 0 0 l 40 0 40 20 0 20
+Dialogue: 0,0:00:00.20,0:00:00.60,Default,,0,0,0,,{\an7\pos(65,15)\bord0\shad0\1c&H000000&\p1}m 0 0 l 40 0 40 20 0 20
+""", encoding="utf-8-sig",
+    )
+    original = script.read_bytes()
+    layer = render_overlay(video, script, tmp_path / "layer.mov", transparent=True)
+    streams, _ = _inspect(layer)
+    assert len(streams) == 1 and streams[0]["codec_name"] == "qtrle"
+    assert streams[0]["pix_fmt"] == "argb"
+    pixels = subprocess.check_output([
+        "ffmpeg", "-nostdin", "-v", "error", "-i", str(layer), "-f", "rawvideo", "-pix_fmt", "rgba", "-",
+    ])
+    frames = np.frombuffer(pixels, np.uint8).reshape(-1, 90, 160, 4)
+    assert len(frames) == 180
+    assert np.flatnonzero(frames[:, :, :, 3].max(axis=(1, 2))).tolist() == [2, 3, 4, 5]
+    np.testing.assert_allclose(frames[3, 22, 20], [255, 0, 0, 127], atol=2)
+    np.testing.assert_array_equal(frames[3, 22, 80], [0, 0, 0, 255])
+    assert frames[3, 0, 0, 3] == 0
+    assert script.read_bytes() == original
+    with pytest.raises(FileExistsError):
+        render_overlay(video, script, layer, transparent=True)
+
+
+def test_layer_requires_mov_and_full_size(tmp_path):
+    source = tmp_path / "v.mp4"
+    asset = tmp_path / "title.ass"
+    source.touch()
+    asset.touch()
+    with pytest.raises(ValueError, match="MOV"):
+        render_overlay(source, asset, tmp_path / "new.mp4", transparent=True)
+    with pytest.raises(ValueError, match="full video"):
+        render_overlay(source, asset, tmp_path / "layer.mov", height=540, transparent=True)

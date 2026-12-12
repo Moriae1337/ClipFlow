@@ -23,7 +23,12 @@ from clipflow.scenes.models import (
     SearchDecision,
     SearchVerification,
 )
-from clipflow.scenes.settings import SCENE_CARD_JPEG_QUALITY
+from clipflow.scenes.settings import (
+    DESCRIPTION_FRAME_LIMIT,
+    FRAME_LIMIT_ERROR,
+    valid_frame_limit,
+    SCENE_CARD_JPEG_QUALITY,
+)
 from clipflow.tracing import annotate_trace, span, submit_with_trace
 
 logger = logging.getLogger(__name__)
@@ -341,7 +346,7 @@ def parse_description_batch(raw: str, expected_ids: set[int]) -> list[SceneDescr
 
 def source_description_recipe(
     provider: StructuredModel,
-    max_frames: int = 12,
+    max_frames: int = DESCRIPTION_FRAME_LIMIT,
 ) -> dict[str, Any]:
     """Identify provider, prompt, schema and sampling independently of batch-local IDs.
 
@@ -350,8 +355,8 @@ def source_description_recipe(
     :returns: Recipe dictionary identifying visual description settings.
     :raises ValueError: If max_frames is outside 3 to 24.
     """
-    if type(max_frames) is not int or not 3 <= max_frames <= 24:
-        raise ValueError("Frame limit must be between 3 and 24")
+    if type(max_frames) is not int or not valid_frame_limit(max_frames):
+        raise ValueError(FRAME_LIMIT_ERROR)
     return {
         "version": "catalog-descriptions-v1",
         "provider": provider.name,

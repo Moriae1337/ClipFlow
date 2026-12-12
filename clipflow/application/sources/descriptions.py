@@ -18,6 +18,7 @@ from clipflow.scenes import (
     prepare_description_batch,
     source_description_recipe,
 )
+from clipflow.scenes.settings import DESCRIPTION_FRAME_LIMIT
 from clipflow.tracing import annotate_trace, span, submit_with_trace
 
 logger = logging.getLogger(__name__)
@@ -86,7 +87,7 @@ def describe_source(
     *,
     limit=5,
     batch_size=5,
-    max_frames=12,
+    max_frames=DESCRIPTION_FRAME_LIMIT,
     prepare_only=False,
     review_path=None,
     additional=None,

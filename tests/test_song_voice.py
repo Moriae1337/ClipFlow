@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_block_map import indexed  # noqa: F401
-from tests.test_song_edit import run, song  # noqa: F401  (fixture)
+from tests.test_song_edit import run, song as song
 
 BLOCKS = dict(source_id="src", analysis_id="an", block_seconds=30.0,
               blocks=[dict(index=i, start=i * 30.0, end=i * 30.0 + 30, summary="s") for i in range(10)])

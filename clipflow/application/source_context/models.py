@@ -7,6 +7,8 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from clipflow.contracts.search import MAX_QUERY_CHARS
+
 
 @dataclass(frozen=True)
 class BlockRecipe:
@@ -252,7 +254,7 @@ class ChapterDetailNeed(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     purpose: str = Field(min_length=1, max_length=600)
-    visual_query: str = Field(min_length=1, max_length=512)
+    visual_query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
     supporting_shot_ids: List[str] = Field(min_length=1, max_length=8)
     motion: Literal["action", "calm", "any"] = "any"
     anchored_cue_ids: List[str] = Field(default_factory=list, max_length=96)

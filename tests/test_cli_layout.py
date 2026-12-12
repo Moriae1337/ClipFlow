@@ -71,7 +71,7 @@ import sys
 from clipflow.interfaces.cli import main
 assert main([]) == 0
 assert not any(name in sys.modules for name in (
-    'cv2', 'librosa', 'clipflow.application.generate', 'clipflow.planning.adapters.local',
+    'cv2', 'librosa', 'clipflow.application.generate', 'clipflow.application.mcp.bridge',
 ))
 """,
         ],

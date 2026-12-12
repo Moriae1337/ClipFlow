@@ -5,6 +5,7 @@ from typing import Any
 
 _EXPORTS = {
     "interpret_music": "clipflow.music.interpretation",
+    "load_music_observation": "clipflow.music.interpretation",
     "unknown_music_interpretation": "clipflow.music.interpretation",
     "analyze_music_with_activity": "clipflow.music.analysis",
     "CutGrid": "clipflow.music.models",

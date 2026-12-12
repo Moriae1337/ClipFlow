@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from clipflow.catalog.cache import fingerprint_source as fingerprint_source
+from clipflow.catalog.library_search import preferred_analysis_version
 from clipflow.catalog.payloads import (
     encode_json,
     payload_identity,
@@ -184,25 +185,9 @@ class SourceCatalog:
         return check_description_index(self.connection)
 
     def get_source_analysis(self, source_id: str, legacy_version: str):
-        """Prefer an existing legacy snapshot, otherwise the first completed window analysis.
-
-        Exact-version get_analysis remains unchanged; partial window evidence stays private.
-        Selecting the first completed window recipe keeps existing consumers stable on reruns.
-        """
-        existing = self.get_analysis(source_id, legacy_version)
-        if existing is not None:
-            return existing
-        row = self.connection.execute(
-            """SELECT j.analysis_version FROM indexing_jobs j JOIN window_manifests USING(job_id)
-            WHERE j.source_id=? AND j.status='succeeded' ORDER BY j.job_id LIMIT 1""", (source_id,)
-        ).fetchone()
-        if row is None:
-            # Direct single-source indexing publishes windowed analyses without a queue job.
-            row = self.connection.execute(
-                """SELECT version FROM analyses WHERE source_id=? AND version LIKE 'source-window-v1-%'
-                ORDER BY rowid LIMIT 1""", (source_id,)
-            ).fetchone()
-        return self.get_analysis(source_id, row[0]) if row else None
+        """Read the preferred published snapshot using the library's selection order."""
+        version = preferred_analysis_version(self.connection, source_id, legacy_version)
+        return self.get_analysis(source_id, version) if version is not None else None
 
     def get_analysis(self, source_id: str, analysis_version: str):
         """Read a complete published snapshot in chronological source order."""

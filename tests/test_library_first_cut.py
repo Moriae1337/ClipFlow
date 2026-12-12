@@ -128,6 +128,34 @@ def test_cli_renders_two_sources_and_records_exact_clip_provenance(library, caps
     assert "red" in (output / "review.html").read_text(encoding="utf-8")
 
 
+def test_direct_window_import_uses_one_snapshot_across_catalog_and_search(library):
+    from clipflow.catalog.library_search import library_coverage, search_library_descriptions
+    from clipflow.scenes.adapters.windows import window_version
+
+    _, db, _, add = library
+    path, first = add("solo.mp4", (0, 0, 240), ["sunrise"], version=window_version())
+    with SourceCatalog(db) as catalog:
+        def assert_selected(snapshot, term):
+            selected = catalog.get_source_analysis(first["source_id"], SOURCE_ANALYSIS_VERSION)
+            hits = search_library_descriptions(catalog.connection, term, SOURCE_ANALYSIS_VERSION)
+            assert [hit["analysis_id"] for hit in hits] == [selected["analysis_id"]] == [snapshot["analysis_id"]]
+            assert library_coverage(catalog.connection, SOURCE_ANALYSIS_VERSION) == dict(
+                indexed_sources=1, total_shots=1, ready_shots=1)
+
+        assert_selected(first, "sunrise")
+        candidate = CandidateSegment(asset_id="s", file_path=str(path), source_start=0, source_end=2)
+        for version, term in [(window_version() + "-later", "sunset"), (SOURCE_ANALYSIS_VERSION, "midday")]:
+            snapshot = catalog.import_source(path, [candidate], analysis_version=version)
+            row = catalog.prepare_description(snapshot["shots"][0]["shot_id"], {"model": "test"}, {"image": term})
+            catalog.finish_description(row["key"], description={"subject": term, "action": "", "final_visible_state": ""})
+            if version == SOURCE_ANALYSIS_VERSION:
+                assert_selected(snapshot, term)
+                assert not search_library_descriptions(catalog.connection, "sunrise", SOURCE_ANALYSIS_VERSION)
+            else:
+                assert_selected(first, "sunrise")
+                assert not search_library_descriptions(catalog.connection, term, SOURCE_ANALYSIS_VERSION)
+
+
 def test_global_retrieval_balances_sources_and_excludes_old_analysis(library):
     from clipflow.catalog.library_search import search_library_descriptions
 

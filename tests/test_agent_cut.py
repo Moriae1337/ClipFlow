@@ -1,5 +1,4 @@
 import json
-import math
 
 import pytest
 
@@ -12,14 +11,16 @@ def shot(sid, start, end):
 
 def test_shots_in_range_keeps_overlap_in_source_order():
     snapshot = dict(shots=[shot("b", 10, 12), shot("a", 0, 5), shot("c", 20, 30)])
-    found, thinned = agent_cut.shots_in_range(snapshot, 4, 11)
+    found = agent_cut.shots_in_range(snapshot, 4, 11)
     assert [s["shot_id"] for s in found] == ["a", "b"]
-    assert not thinned
+    assert agent_cut.overview_shots(found) == (found, False)
 
 
-def test_shots_in_range_thins_evenly():
+def test_overview_shots_thins_evenly():
     snapshot = dict(shots=[shot(str(i), i, i + 1) for i in range(100)])
-    found, thinned = agent_cut.shots_in_range(snapshot, 0, 100, limit=10)
+    all_shots = agent_cut.shots_in_range(snapshot, 0, 100)
+    assert len(all_shots) == 100
+    found, thinned = agent_cut.overview_shots(all_shots, limit=10)
     assert thinned
     assert [s["shot_id"] for s in found] == [str(i) for i in range(0, 100, 10)]
 
@@ -30,9 +31,9 @@ def clip(start, end):
 
 def test_a_talking_clip_with_no_voice_is_a_problem_and_back_jumps_are_only_notes():
     clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
-    problems, notes = agent_cut.cut_findings(clips, [(2.0, 4.0)])
+    problems, offers = agent_cut.cut_findings(clips, [(2.0, 4.0)])
     assert problems == ["clip 1 talks in the source (100%) and is silent here: pick another shot; if no mouth is "
-                        "seen on its frames, keep this problem in apply_cut with why"] and notes == []
+                        "seen on its frames, keep this problem in apply_cut with why"] and offers == []
     assert agent_cut.order_notes(clips) == [
         "clip 1 goes back 8.0 s in the source; make sure it does not contradict what the viewer already saw"]
     assert agent_cut.order_notes([clip(0, 2), clip(3, 5)]) == []
@@ -73,9 +74,11 @@ def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
 
 
 @pytest.mark.parametrize("options, expected", [
-    ({}, True), ({"own_lines": False}, False),
-    ({"speeds": [0.5]}, True),
-    ({"events": [{"clip": 0, "source_event": 12, "target_beat": 6.5}]}, True),
+    ({}, False), ({"own_lines": False}, False), ({"own_lines": True}, True),
+    ({"auto_shift": True}, False),
+    ({"speeds": [0.5]}, False),
+    ({"ramps": [{"clip": 0, "entry": 1.5, "exit": 0.5}]}, False),
+    ({"events": [{"clip": 0, "source_event": 12, "target_beat": 6.5}]}, False),
 ])
 def test_mcp_tools_return_json_and_sheets(options, expected):
     import pytest
@@ -88,11 +91,14 @@ def test_mcp_tools_return_json_and_sheets(options, expected):
     calls = []
 
     class Jobs:
-        def look_source(self, *args):
+        def look_source(self, *args, include_frames=True):
+            assert include_frames is True
             calls.append(("look_source", args))
             return dict(shots=[dict(scene=0)], sheets=[b"\xff\xd8look"])
 
-        def try_cut(self, *args, own_lines, events, speeds=None):
+        def try_cut(self, *args, own_lines, auto_shift, events, speeds=None, ramps=None):
+            assert ramps == options.get("ramps")
+            assert auto_shift is options.get("auto_shift", False)
             assert speeds == options.get("speeds")
             assert events == options.get("events")
             assert own_lines is expected
@@ -113,6 +119,59 @@ def test_mcp_tools_return_json_and_sheets(options, expected):
     assert [p.type for p in look] == ["text", "text", "image"]
     assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
     assert [p.type for p in cut] == ["text", "text", "image", "text", "image"]
+
+
+@pytest.mark.parametrize("page", [None, 1])
+def test_look_source_optional_frames_through_mcp(tmp_path, monkeypatch, page):
+    """Keep paged and thinned metadata identical without building image sheets."""
+    pytest.importorskip("mcp")
+    import anyio
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+    from clipflow.catalog import SourceCatalog
+    from clipflow.contracts.media import CandidateSegment
+    from clipflow.interfaces.mcp.tools import create_server
+
+    video = tmp_path / "source.mp4"
+    video.write_bytes(b"fixture")
+    candidates = [CandidateSegment(asset_id="source", file_path=str(video), source_start=i, source_end=i + 1)
+                  for i in range(60)]
+    with SourceCatalog(tmp_path / ".clipflow-library/catalog.sqlite3") as catalog:
+        catalog.import_source(video, candidates, analysis_version=SOURCE_ANALYSIS_VERSION)
+    monkeypatch.setattr(agent_cut, "muted_spans", lambda video: [(0, 2)])
+    monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: [(2, 5)])
+    calls = []
+
+    def sheets(spans):
+        calls.append(len(spans))
+        return [b"fixture"]
+
+    monkeypatch.setattr(agent_cut, "frame_sheets", sheets)
+    monkeypatch.setattr(agent_cut, "cut_sheets", sheets)
+    jobs = EditJobs(Workspace(tmp_path))
+
+    async def compare():
+        server = create_server(jobs)
+
+        async def read(**extra):
+            result = await server.call_tool("look_source", dict(video=video.name, page=page, **extra))
+            blocks = result[0] if isinstance(result, tuple) else result
+            return json.loads(blocks[0].text), [b.type for b in blocks]
+
+        default, types = await read()
+        assert types == ["text", "text", "image"]
+        assert default["frames"] == ("middle" if page is None else "start, middle, end")
+        assert await read(include_frames=True) == (default, types)
+        calls.clear()
+        assert await read(include_frames=False) == (dict(default, frames=None), ["text"])
+        assert calls == []
+        assert not (tmp_path / "output/mcp/looks").exists()
+
+    try:
+        anyio.run(compare)
+    finally:
+        jobs.close()
 
 
 def test_source_speech_uses_word_times_not_stretched_segments(monkeypatch):
@@ -290,6 +349,18 @@ def test_apply_cut_places_voices_and_keeps_open_problems(monkeypatch, tmp_path):
     assert result["preview"].endswith("cut.final.mp4")
 
 
+def test_dotted_cut_uses_its_own_dialogue_and_review(monkeypatch, tmp_path):
+    plan, rendered = apply_fixture(monkeypatch, tmp_path, lambda *args: tmp_path / "bed.wav")
+    dotted = plan.rename(tmp_path / "cut.v2.edit_plan.json")
+    (tmp_path / "cut.voices.json").rename(tmp_path / "cut.v2.voices.json")
+    (tmp_path / "cut.v2.check.json").write_text(json.dumps(dict(problems=["v2 only"])))
+    (tmp_path / "cut.v2.seen.json").write_text(json.dumps(dict(problems=["review v2"])))
+    result = agent_cut.apply_cut(dotted, catalog=tmp_path / "c.sqlite3")
+    assert result["voices"] == ["hi"] and rendered[0].dialogue_overlays
+    assert result["open_problems"] == ["v2 only", "review v2"]
+    assert result["preview"].endswith("cut.v2.final.mp4")
+
+
 def test_apply_cut_keeps_the_video_when_effects_fail(monkeypatch, tmp_path):
     def broken(*args):
         raise RuntimeError("separator failed")
@@ -319,6 +390,117 @@ def test_mcp_apply_cut_forwards_to_jobs():
     assert '"output/mcp/cut-1/cut.edit_plan.json"' in text and "true" in text
 
 
+def _render_fixture(output_dir):
+    preview, final = output_dir / "cut.final.mp4", output_dir / "cut.final.edit_plan.json"
+    preview.write_bytes(b"preview")
+    final.write_text("{}")
+    return dict(preview=str(preview), plan=str(final), open_problems=[])
+
+
+def _wait_for_cut(jobs, plan, **options):
+    import time
+
+    for _ in range(200):
+        state = jobs.apply_cut(str(plan), **options)
+        if state["state"] != "rendering":
+            return state
+        time.sleep(0.02)
+    pytest.fail("apply_cut did not publish its result")
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_cut_reuse_checks_inputs_options_and_outputs(monkeypatch, tmp_path, restart):
+    from pathlib import Path
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text("{}")
+    seen = tmp_path / "cut.seen.json"
+    seen.write_text('{"problems":[]}')
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    monkeypatch.setattr(agent_cut, "apply_cut", lambda path, **kw: _render_fixture(kw["output_dir"]))
+    first = _wait_for_cut(jobs, plan)
+    assert first["state"] == "done"
+    if restart:
+        jobs = EditJobs(Workspace(tmp_path), operations=object())
+    assert _wait_for_cut(jobs, plan, duck_db=-4) == first
+    previous = first
+    for opts in (dict(duck_db=-8), dict(duck_db=-8, source_effects=False)):
+        current = _wait_for_cut(jobs, plan, **opts)
+        assert current["state"] == "done" and current["preview"] != previous["preview"]
+        previous = current
+    assert Path(first["preview"]).is_file()
+    media = tmp_path / "music.wav"
+    media.write_bytes(b"original")
+    plan.write_text('{"music_path":"music.wav"}')
+    with pytest.raises(ValueError, match="apply_cut has not finished"):
+        jobs.look_final(plan.name)
+    revised = _wait_for_cut(jobs, plan, **opts)
+    assert revised["preview"] != previous["preview"]
+    media.write_bytes(b"replaced")
+    remixed = _wait_for_cut(jobs, plan, **opts)
+    assert remixed["preview"] != revised["preview"]
+    Path(remixed["preview"]).unlink()
+    assert _wait_for_cut(jobs, plan, **opts)["preview"] != remixed["preview"]
+    seen.write_text('{"problems":["recheck"]}')
+    assert jobs.apply_cut(plan.name, **opts)["state"] == "open"
+
+
+def test_render_receipt_error_ends_polling(monkeypatch, tmp_path):
+    from clipflow.application.mcp import jobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text("{}")
+    (tmp_path / "cut.seen.json").write_text('{"problems":[]}')
+
+    def broken(*args, **kwargs):
+        raise OSError("receipt unavailable")
+
+    monkeypatch.setattr(agent_cut, "apply_cut", lambda path, **kw: _render_fixture(kw["output_dir"]))
+    monkeypatch.setattr(jobs, "write_json_atomic", broken)
+    state = _wait_for_cut(jobs.EditJobs(Workspace(tmp_path), operations=object()), plan)
+    assert state["state"] == "failed" and "receipt unavailable" in state["error"]
+
+
+@pytest.mark.parametrize("change", ["none", "plan", "preview", "missing_identity"])
+def test_changed_render_cannot_be_reviewed_or_sent_to_ae(monkeypatch, tmp_path, change):
+    from pathlib import Path
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text("{}")
+    (tmp_path / "cut.seen.json").write_text('{"problems":[]}')
+    monkeypatch.setattr(agent_cut, "apply_cut", lambda path, **kw: _render_fixture(kw["output_dir"]))
+    monkeypatch.setattr(agent_cut, "look_final", lambda *args: dict(status="look"))
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    first = _wait_for_cut(jobs, plan)
+    assert first["state"] == "done"
+    if change == "missing_identity":
+        receipt = jobs._cut_result_file([plan])
+        record = json.loads(receipt.read_text(encoding="utf8"))
+        record.pop("output_identity", None)
+        receipt.write_text(json.dumps(record), encoding="utf8")
+    elif change != "none":
+        Path(first[change]).write_bytes(b"changed")
+    jobs.close()
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    if change == "none":
+        assert _wait_for_cut(jobs, plan) == first
+        return
+    with pytest.raises(ValueError, match="has not finished"):
+        jobs.look_final(**first["look_final_args"])
+    with pytest.raises(ValueError, match="has not finished"):
+        jobs.import_cut_to_ae(first["plan"], **first["look_final_args"])
+    second = _wait_for_cut(jobs, plan)
+    assert second["state"] == "done" and second["plan"] != first["plan"]
+    assert Path(first["plan"]).is_file() and Path(first["preview"]).is_file()
+
+
 def test_jobs_apply_cut_renders_in_background_and_reports_state(monkeypatch, tmp_path):
     import threading
 
@@ -334,13 +516,14 @@ def test_jobs_apply_cut_renders_in_background_and_reports_state(monkeypatch, tmp
 
     def slow(path, catalog, source_effects, output_dir, duck_db=None):
         release.wait(5)
-        return dict(preview=str(path.with_name("cut.final.mp4")), plan=str(path.with_name("cut.final.edit_plan.json")),
-                    open_problems=[])
+        return _render_fixture(output_dir)
 
     monkeypatch.setattr(agent_cut, "apply_cut", slow)
     jobs = EditJobs(Workspace(tmp_path), operations=object())
     assert jobs.apply_cut(str(plan))["state"] == "rendering"
     assert jobs.apply_cut(str(plan))["state"] == "rendering"
+    with pytest.raises(ValueError, match="Another version"):
+        jobs.apply_cut(str(plan), duck_db=-8)
     release.set()
     for _ in range(100):
         state = jobs.apply_cut(str(plan))
@@ -544,6 +727,41 @@ def test_off_plan_names_clips_outside_the_range():
         "clip 1 (source 5.0) is outside this chapter's planned range 9-20; follow the plan or change it with plan_song"]
 
 
+@pytest.mark.parametrize("case", ["retain_a", "retain_b", "replace_b", "during_plan"])
+def test_song_plan_scope(case, monkeypatch, tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    def plan(video, chapters, *, brief, **kwargs):
+        if case == "during_plan" and video == b:
+            b.write_bytes(b"changed")
+        return dict(status="ok", problems=[], why="", brief=brief, chapters=chapters)
+
+    song, a, b = (tmp_path / name for name in ("s.mp3", "a.mp4", "b.mp4"))
+    for path in (song, a, b):
+        path.write_bytes(path.stem.encode())
+    monkeypatch.setattr(agent_cut, "look_song", lambda *args: {})
+    monkeypatch.setattr(agent_cut, "plan_song", plan)
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    directory = jobs._song_dir(song)
+    directory.mkdir(parents=True)
+    (directory / "song.json").write_text("{}")
+    chapters = [dict(music_start=0, duration=20, source=[30, 60])]
+    jobs.plan_song(a.name, song.name, "A", chapters)
+    if case == "during_plan":
+        with pytest.raises(ValueError, match="changed"):
+            jobs.plan_song(b.name, song.name, "B", chapters)
+        return
+    jobs.plan_song(b.name, song.name, "B", chapters)
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    if case == "replace_b":
+        b.write_bytes(b"changed")
+        assert jobs._planned_chapter(song, b, 0, 20) is None
+    else:
+        source = a if case == "retain_a" else b
+        assert jobs._planned_chapter(song, source, 0, 20)["brief"] == source.stem.upper()
+
+
 def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
@@ -570,14 +788,16 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     assert seen["chapter"] == dict(music_start=0.0, duration=20.0, source=[30.0, 60.0], needs=["a", "b", "c"],
                                    brief="Rival", plan_status="ok")
     assert seen["needs"] == [0]
-    assert seen["own_lines"] is True and seen["events"] is None
+    assert seen["own_lines"] is False and seen["events"] is None
+    assert seen["auto_shift"] is False
     assert "speeds" not in seen
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 20.0, speeds=[0.5])
     assert seen["speeds"] == [0.5]
     events = [dict(clip=0, source_event=12, target_beat=20.5)]
-    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0, own_lines=False, events=events)
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0, own_lines=True, auto_shift=True, events=events)
+    assert seen["auto_shift"] is True
     assert seen["events"] == events
-    assert seen["own_lines"] is False
+    assert seen["own_lines"] is True
     assert seen["chapter"] is None
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 15.0)
     assert seen["chapter"] is None
@@ -672,7 +892,7 @@ def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeyp
     (runs[0] / "cut.check.json").write_text(json.dumps(dict(problems=["line 1 ends 0.1 s after the edit"])))
     (runs[0] / "cut.seen.json").write_text(json.dumps(dict(problems=[])))
     plans = [str(r / "cut.edit_plan.json") for r in runs]
-    monkeypatch.setattr(agent_cut, "apply_cut", lambda *a, **k: dict(open_problems=[]))
+    monkeypatch.setattr(agent_cut, "apply_cut", lambda *a, **k: _render_fixture(k["output_dir"]))
     jobs = EditJobs(Workspace(tmp_path), operations=object())
 
     state = jobs.apply_cut(plans=plans)
@@ -684,6 +904,8 @@ def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeyp
     assert jobs.apply_cut(plans=plans, keep=unexplained)["state"] == "open"
     kept = [dict(chapter=0, problem="line 1 ends 0.1 s after the edit", why="the song fades there")]
     assert jobs.apply_cut(plans=plans, keep=kept)["state"] in ("rendering", "done")
+    with jobs._condition:
+        assert jobs._condition.wait_for(lambda: not jobs._cuts, timeout=5)
 
 
 def test_plan_song_marks_the_last_chapter_as_the_ending(monkeypatch):
@@ -720,17 +942,14 @@ def test_plan_song_marks_the_last_chapter_as_the_ending(monkeypatch):
     assert result["chapters"][1]["needs"] == ["the run", "the fall", "he walks away"]
 
 
-def test_ending_problems_want_the_last_need_held_long_enough():
+def test_ending_problems_check_only_the_planned_ending():
     needs = ["Rival close-up", "the knife", "he walks away"]
-    held = [timed(0, 3, 0, 3), timed(3, 5, 10, 12)]
-    assert agent_cut.ending_problems(held, [0, 2], needs) == []
-    assert agent_cut.ending_problems(held, [2, 1], needs) == [
+    assert agent_cut.ending_problems([0, 2], needs) == []
+    assert agent_cut.ending_problems([2, 1], needs) == [
         'the edit ends with this chapter: its last shot must show the ending, need 2 ("he walks away")']
-    assert agent_cut.ending_problems([timed(0, 4, 0, 4), timed(4, 4.5, 10, 10.5)], [0, 2], needs) == [
-        "the last clip holds 0.5 s; the ending needs a shot of at least 1.5 s"]
 
 
-def test_try_cut_holds_the_ending_of_the_last_chapter(monkeypatch, tmp_path):
+def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tmp_path):
     import clipflow.catalog as catalog
 
     snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
@@ -742,7 +961,9 @@ def test_try_cut_holds_the_ending_of_the_last_chapter(monkeypatch, tmp_path):
         made.update(kwargs)
         plan = output.with_suffix(".edit_plan.json")
         plan.write_text(json.dumps(dict(clips=clips)))
-        return dict(plan=str(plan))
+        assembly = output.with_suffix(".assembly.json")
+        assembly.write_text(json.dumps(dict(holds=kwargs.get("holds"))))
+        return dict(plan=str(plan), assembly=str(assembly))
 
     class Catalog:
         def __init__(self, path):
@@ -766,18 +987,22 @@ def test_try_cut_holds_the_ending_of_the_last_chapter(monkeypatch, tmp_path):
     chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "he walks away"], source=[0.0, 60.0])
     middle = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "middle.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1])
-    assert made["final_hold"] is None and middle["problems"] == []
+    assert "final_hold" not in made and middle["problems"] == []
+    short = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "short.mp4", music_start=0,
+                              duration=4, catalog=tmp_path / "c.sqlite3", chapter=dict(chapter, final=True),
+                              needs=[0, 1], holds=[3.0, 1.0])
+    assert "final_hold" not in made and made["holds"] == [3.0, 1.0]
+    assert short["problems"] == []
     last = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "last.mp4", music_start=0,
                              duration=4, catalog=tmp_path / "c.sqlite3", chapter=dict(chapter, final=True),
                              needs=[1, 0])
-    assert made["final_hold"] == agent_cut.FINAL_HOLD_SECONDS
     assert last["problems"] == [
-        'the edit ends with this chapter: its last shot must show the ending, need 1 ("he walks away")',
-        "the last clip holds 1.0 s; the ending needs a shot of at least 1.5 s"]
+        'the edit ends with this chapter: its last shot must show the ending, need 1 ("he walks away")']
     assert json.loads((tmp_path / "last.chapter.json").read_text(encoding="utf-8"))["final"] is True
 
 
-def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path):
+@pytest.mark.parametrize("muted", [[], [(10, 14)], [(1, 2)]])
+def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path, muted):
     from contextlib import nullcontext
     from types import SimpleNamespace
 
@@ -794,7 +1019,7 @@ def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path
     ])
     monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
     monkeypatch.setattr(agent_cut, "clear_edges", lambda clip, *args: (clip, None))
-    monkeypatch.setattr(agent_cut, "muted_spans", lambda video: [])
+    monkeypatch.setattr(agent_cut, "muted_spans", lambda video: muted)
 
     def free_edit(video, shots, audio, output, **kwargs):
         assert kwargs["speeds"] == [1.0, 0.5]
@@ -810,8 +1035,14 @@ def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path
     ])
     result = agent_cut.try_cut("v.mp4", None, "m.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter,
-                               speeds=[0.25, 0.5], own_lines=False)
+                               speeds=[0.25, 0.5], own_lines=False,
+                               ramps=[dict(clip=0, entry=1.5, exit=0.5)])
+    if muted == [(1, 2)]:
+        assert result["plan"] is None and "line 0 has no source audio" in result["problems"][0]
+        return
     assert result["status"] == "ok"
+    assert any("clip 1 overlaps a part with no sound" in note for note in result["notes"]) == bool(muted)
+    assert "ramp" not in result["clips"][0]
     assert [(c["requested_speed"], c["speed"]) for c in result["clips"]] == [(0.25, 1.0), (0.5, 0.5)]
     assert any("restored from 0.25x to 1.0x" in note for note in result["notes"])
 
@@ -820,7 +1051,7 @@ def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, t
     import clipflow.catalog as catalog
 
     snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 10.0), shot("bbbbbbbb2", 20.0, 30.0)])
-    # Clip 0 starts at the trim's in point, where someone talks until 6 s.
+    # Clip 1 starts at the trim's in point, where someone talks until 6 s.
     clips = [dict(asset_path="v.mp4", source_start=22.0, source_end=24.0, timeline_start=0.0, timeline_end=2.0),
              dict(asset_path="v.mp4", source_start=2.5, source_end=4.5, timeline_start=2.0, timeline_end=4.0)]
     made = {}
@@ -853,14 +1084,37 @@ def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, t
     chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "the knife"], source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
-                               trims=[None, [2.5, 8.1]])
+                               trims=[None, [2.5, 8.1]], auto_shift=True)
     assert made["trims"] == [None, [2.5, 8.1]]
     # The quiet piece 0-2.5 s lies outside the trim (say a caption); the clip moves to 6-8 s instead.
     assert result["clips"][1]["source"] == [6.0, 8.0] and result["fixed"] == ["clip 1 moved to a quiet part of its shot"]
     assert result["problems"] == [] and result["status"] == "ok"
     assert result["notes"] == [
         "clip 1 goes back 16.0 s in the source; make sure it does not contradict what the viewer already saw"]
-    assert json.loads((tmp_path / "cut.check.json").read_text(encoding="utf-8"))["problems"] == []
+    check = json.loads((tmp_path / "cut.check.json").read_text(encoding="utf-8"))
+    assert check["problems"] == [] and check["range_indices"] == []
+    def inner_cuts(path, start, end, edge):
+        return [23.9] if start < 23.9 < end else []
+
+    monkeypatch.setattr("clipflow.scenes.find_inner_cuts", inner_cuts)
+    for name, options in (("default", {}), ("off", {"auto_shift": False}), ("on", {"auto_shift": True})):
+        trial = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / f"{name}.mp4",
+                                  music_start=0, duration=4, catalog=tmp_path / "c.sqlite3",
+                                  chapter=chapter, needs=[0, 1], trims=[None, [2.5, 8.1]], **options)
+        expected = [[21.8, 23.8], [6.0, 8.0]] if name == "on" else [[22.0, 24.0], [2.5, 4.5]]
+        assert [c["source"] for c in trial["clips"]] == expected
+        saved_clips = json.loads((tmp_path / f"{name}.edit_plan.json").read_text(encoding="utf8"))["clips"]
+        assert [[round(c[key], 2) for key in ("source_start", "source_end")] for c in saved_clips] == expected
+        assert len(trial["fixed"]) == (2 if name == "on" else 0)
+        assert any("flicker" in note for note in trial["notes"]) == (name != "on")
+        assert any("talks in the source" in issue for issue in trial["problems"]) == (name != "on")
+
+    outside = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "outside.mp4",
+                                music_start=0, duration=4, catalog=tmp_path / "c.sqlite3",
+                                chapter=dict(chapter, source=[10.0, 60.0]), needs=[0, 1],
+                                trims=[None, [2.5, 8.1]], auto_shift=True)
+    saved = json.loads((tmp_path / "outside.check.json").read_text(encoding="utf-8"))
+    assert saved["range_indices"] == [0] and saved["problems"] == outside["problems"]
 
 
 def test_look_source_shows_shot_edges_when_zoomed_in(monkeypatch, tmp_path):
@@ -1210,11 +1464,25 @@ def test_holds_problem_names_a_budget_the_chapter_cannot_meet(holds, duration, e
     assert problem == expected if expected is None else problem.startswith(expected)
 
 
-def test_a_clip_outside_the_plan_cannot_be_kept(monkeypatch, tmp_path):
+def test_saved_check_without_indices_retains_the_range_rule(tmp_path):
     outside = "clip 7 (source 364.8) is outside this chapter's planned range 108-362; follow the plan"
-    monkeypatch.setattr(agent_cut, "open_cut_problems", lambda plan: [outside, "clip 2 is dark"])
+    (tmp_path / "cut.check.json").write_text(json.dumps(dict(problems=[outside, "clip 2 is dark"])))
+    (tmp_path / "cut.seen.json").write_text(json.dumps(dict(problems=[])))
     keep = [dict(chapter=0, problem=outside, why="needed"), dict(chapter=0, problem="clip 2 is dark", why="mood")]
     assert agent_cut.unresolved([tmp_path / "cut.edit_plan.json"], keep) == [
+        f"chapter 0: {outside} (cannot be kept: widen the chapter's source with plan_song)"]
+
+
+def test_range_rule_does_not_depend_on_message_wording(tmp_path):
+    outside = "clip 2 requires a wider source"
+    note = "review quotes: outside this chapter's planned range"
+    plan = tmp_path / "cut.edit_plan.json"
+    check = dict(problems=[note, outside], range_indices=[1])
+    (tmp_path / "cut.check.json").write_text(json.dumps(check))
+    (tmp_path / "cut.seen.json").write_text(json.dumps(dict(problems=[note])))
+    keep = [dict(problem=p, why="intentional") for p in (outside, note)]
+    assert agent_cut.open_cut_problems(plan) == [note, outside, note]
+    assert agent_cut.unresolved([plan], keep) == [
         f"chapter 0: {outside} (cannot be kept: widen the chapter's source with plan_song)"]
 
 
@@ -1245,11 +1513,66 @@ def test_moment_findings_take_only_shots_the_agent_looked_at():
         "chapter 0 moment 1: look_shot shot00002 first, then write what you saw in it",
         "chapter 0 moment 1: write saw: who is in frame, close/medium/wide, a face or a back, in its first and "
         "last frame",
-        "chapter 0 moment 1: write role: what this moment does in the story"]
-    assert todo == ["chapter 0: 2 moments; look_shot shots of 0-30 s and add at least 3, each a shot you looked at"]
+        "chapter 0 moment 1: write role: what this moment does in the story",
+        "chapter 0: write its story from your moments: what happens in this part of the edit"]
+    assert todo == []
     assert notes == [
         "chapter 0 moment 1: compare shot00002 with one more shot of the same idea and add it to over",
         "chapter 0: strong hits with no moment: 12.00 (8); give a moment hit=<time> where a shot should land on one"]
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 16, 17, 64, 65])
+def test_moment_count_uses_the_timeline_capacity(count):
+    from clipflow.application.steps import MAX_FREE_SHOTS
+
+    ids = [f"shot{i:08d}" for i in range(count)]
+    snapshot = dict(shots=[shot(s, 2 * i, 2 * i + 2) for i, s in enumerate(ids)])
+    chapter = dict(music_start=0, duration=max(1, count), source=[0, 140], story="Colors",
+                   moments=[dict(shot=s, saw="wide field", role="show color", over=[]) for s in ids])
+    problems, todo, _ = agent_cut.moment_findings(0, chapter, snapshot, dict(shots=ids), [])
+    if count > MAX_FREE_SHOTS:
+        assert problems == [f"chapter 0: {count} moments; keep at most {MAX_FREE_SHOTS}"]
+    else:
+        assert problems == []
+    assert bool(todo) == (count == 0)
+
+
+@pytest.mark.parametrize("speed", [True, 0, -1, float("inf"), "2"])
+def test_invalid_moment_speed_is_rejected(speed):
+    with pytest.raises(ValueError, match="speed"):
+        agent_cut.normalize_moment(dict(speed=speed))
+
+
+@pytest.mark.parametrize("minimum", [True, 0, -1, 0.01, float("inf"), float("nan"), "0.2"])
+def test_chapter_minimum_rejects_invalid_or_subframe_values(minimum):
+    from clipflow.planning.sequence_timing import cut_min_hold
+
+    with pytest.raises(ValueError, match="min_hold"):
+        cut_min_hold(minimum)
+
+
+def test_chapter_minimum_applies_to_trim_capacity_and_unspecified_holds():
+    moment = agent_cut.normalize_moment(dict(shot="shot00000", saw="wide sky", role="flash", trim=[0, 0.3]))
+    chapter = dict(music_start=0, duration=0.2, source=[0, 1], story="flash", moments=[moment])
+    errors, _, _ = agent_cut.moment_findings(0, chapter, _moment_snapshot(), None, [])
+    assert errors and "0.5 s" in errors[0]
+    for minimum, fits in [(0.2, True), (0.29, False)]:
+        plan = dict(chapter, min_hold=minimum)
+        issues, todo, _ = agent_cut.moment_findings(0, plan, _moment_snapshot(), None, [])
+        assert (not issues and not todo) is fits
+    assert agent_cut.holds_problem([0.3, None], 0.5)
+    assert agent_cut.holds_problem([0.3, None], 0.5, 0.2) is None
+
+
+def test_plan_measures_retimed_moments_in_playback_seconds():
+    shot = dict(shot="shot00000", saw="wide sky", role="opening", trim=[0, 2.5])
+    chapter = dict(music_start=0, duration=4, source=[0, 2.5], story="opening")
+    for rate, short in [(0.5, False), (2, True)]:
+        moment = agent_cut.normalize_moment(dict(shot, speed=rate))
+        plan = dict(chapter, moments=[moment])
+        assert agent_cut.plan_problems([plan], 4, _moment_snapshot()) == []
+        issues, todo, _ = agent_cut.moment_findings(0, plan, _moment_snapshot(), None, [])
+        assert not issues and bool(todo) == short
 
 
 def test_moment_findings_keep_a_short_plan_a_draft_and_then_ask_its_story():
@@ -1293,7 +1616,7 @@ def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blin
     assert blind["status"] == "problems" and blind["problems"][0].startswith(
         "chapter 0: needs written before looking are not taken")
     one = dict(shot="shot00000", saw="close: a face", role="a look", line=[3, 4])
-    draft = agent_cut.plan_song("v.mp4", [dict(frame, moments=[one])], catalog="c", song=song, brief="Rival", why="x")
+    draft = agent_cut.plan_song("v.mp4", [dict(frame, moments=[one], min_hold=0.2)], catalog="c", song=song, brief="Rival", why="x")
     assert draft["status"] == "draft" and draft["chapters"][0]["moments"][0]["line"] == [3, 4]
     more = [dict(one, shot="shot00001", line=7), dict(one, shot="shot00002")]
     done = agent_cut.plan_song("v.mp4", [dict(frame, add=more, story="a look, then a fall")], catalog="c", song=song,
@@ -1301,6 +1624,16 @@ def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blin
     assert done["status"] == "ok" and [m["shot"] for m in done["chapters"][0]["moments"]] == [
         "shot00000", "shot00001", "shot00002"]
     assert done["chapters"][0]["moments"][1]["line"] == [7, 7]
+    assert done["chapters"][0]["min_hold"] == 0.2
+    for update in (dict(min_hold=None), dict(moments=more)):
+        reset = agent_cut.plan_song("v.mp4", [dict(frame, **update)], catalog="c", song=song,
+                                    brief="Rival", saved=done["chapters"])
+        assert "min_hold" not in reset["chapters"][0]
+    wide = dict(frame, source=[0, 60], moments=[one, *more], story="a look, then a fall")
+    for moments in (wide["moments"], wide["moments"][::-1]):
+        result = agent_cut.plan_song("v.mp4", [dict(wide, moments=moments)], catalog="c",
+                                     song=song, brief="Rival", looked=dict(shots=["shot0000"]))
+        assert result["status"] == "ok" and result["todo"] == []
 
 
 @pytest.mark.parametrize("with_event", [False, True])
@@ -1341,7 +1674,7 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
     monkeypatch.setattr(agent_cut, "cut_sheets", lambda spans: [])
     moments = [dict(shot="aaaaaaaa", saw="close: Gin smiles", role="a smile"),
                dict(shot="bbbbbbbb", saw="wide: a roof", role="the roof", trim=[4.5, 6.5])]
-    chapter = dict(brief="Gin", story="a smile", needs=["a smile", "the roof"], moments=moments, source=[0.0, 60.0])
+    chapter = dict(brief="Gin", story="a smile", min_hold=0.2, needs=["a smile", "the roof"], moments=moments, source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "cut.mp4", music_start=0, duration=5,
                                catalog=tmp_path / "c.sqlite3", chapter=chapter, looked=dict(shots=["aaaaaaaa1"]),
                                events=[dict(clip=0, source_event=1.75, target_beat=1)] if with_event else None)
@@ -1352,9 +1685,15 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
         assert json.loads((tmp_path / "cut.edit_plan.json").read_text())["clips"][0]["source_start"] == 0.75
     else:
         assert "event" not in first and first["source"] == [0.5, 3.5]
+    assert made["min_hold"] == 0.2
     assert made["shots"] == ["aaaaaaaa", "bbbbbbbb"] and made["trims"] == [None, [4.5, 6.5]]
     assert [c["saw"] for c in result["clips"]] == ["close: Gin smiles", "wide: a roof"]
     assert "clip 1: you did not look_shot this shot; look at it before you keep it" in result["notes"]
+    moments[1]["speed"] = 0.5
+    for tag, rates, expected in [("inherit", None, [1.0, 0.5]), ("override", [None, 1.0], [1.0, 1.0])]:
+        agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / f"{tag}.mp4", music_start=0, duration=5,
+                          catalog=tmp_path / "c.sqlite3", chapter=chapter, speeds=rates)
+        assert made["speeds"] == expected
     draft = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "d.mp4", music_start=0, duration=5,
                               catalog=tmp_path / "c.sqlite3", chapter=dict(chapter, plan_status="draft"))
     assert draft["problems"][0].startswith("the plan is a draft")
@@ -1366,12 +1705,40 @@ def test_jobs_look_shot_remembers_what_the_agent_saw(monkeypatch, tmp_path):
 
     (tmp_path / "v.mp4").write_bytes(b"v")
     monkeypatch.setattr(agent_cut, "look_shot", lambda video, **k: dict(
-        shot=k["shot"], range=[1.0, 2.0] if k["shot"] else [k["start"], k["end"]], cuts=[], sheets=[]))
+        shot=k["shot"], range=[1.0, 2.0] if k["shot"] else [k["start"], k["end"]], cuts=[], sheets=[b"sheet"]))
     jobs = EditJobs(Workspace(tmp_path), operations=object())
     jobs.look_shot("v.mp4", shot="abcdefgh1234")
     jobs.look_shot("v.mp4", start=5.0, end=9.0)
     jobs.look_shot("v.mp4", shot="abcdefgh1234")
+    jobs.look_shot("v.mp4", start=5.0, end=9.0)
     assert jobs._looked(tmp_path / "v.mp4") == dict(shots=["abcdefgh1234"], ranges=[[5.0, 9.0]])
+
+
+def test_review_history_is_tied_to_the_video_revision(monkeypatch, tmp_path):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    source = tmp_path / "v.mp4"
+    source.write_bytes(b"old")
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    result = dict(shot=None, range=[0, 1], cuts=[], sheets=[b"sheet"])
+    monkeypatch.setattr(agent_cut, "look_shot", lambda *args, **kwargs: result)
+    jobs.look_shot("v.mp4", start=0, end=1)
+    assert EditJobs(Workspace(tmp_path), operations=object())._looked(source)["ranges"] == [[0, 1]]
+    source.write_bytes(b"new")
+    assert jobs._looked(source) == dict(shots=[], ranges=[])
+    result["sheets"] = []
+    jobs.look_shot("v.mp4", start=0, end=1)
+    assert jobs._looked(source)["ranges"] == []
+
+    def replace(video, **kwargs):
+        video.write_bytes(b"changed during sampling")
+        return dict(result, sheets=[b"sheet"])
+
+    monkeypatch.setattr(agent_cut, "look_shot", replace)
+    with pytest.raises(ValueError, match="Source changed"):
+        jobs.look_shot("v.mp4", start=0, end=1)
+    assert jobs._looked(source)["ranges"] == []
 
 
 def _check_plan(tmp_path, final=False):
@@ -1449,6 +1816,13 @@ def test_clip_sheet_shows_one_labelled_row(monkeypatch):
     assert kw["labels"] == ["clip 4 START", "clip 4 MIDDLE", "clip 4 END"]
 
 
+def test_single_shot_review_samples_preview_when_there_are_no_cuts_or_lines():
+    plan = dict(clips=[dict(timeline_start=42.0, timeline_end=44.0)])
+    assert agent_cut.final_marks(plan) == [(0.0, "start"), (0.975, "middle"), (1.95, "end")]
+    plan["dialogue_overlays"] = [dict(timeline_start=42.0)]
+    assert agent_cut.final_marks(plan) == [(agent_cut.FINAL_LOOK_SECONDS, "line 0 starts")]
+
+
 def test_look_final_shows_cuts_and_line_starts_and_records_the_answer(monkeypatch, tmp_path):
     import clipflow.scenes as scenes
 
@@ -1487,6 +1861,11 @@ def test_jobs_look_final_waits_for_the_render(monkeypatch, tmp_path):
     saved.parent.mkdir(parents=True)
     saved.write_text(json.dumps(dict(state="done", plan=str(run / "cut.final.edit_plan.json"),
                                      preview=str(run / "cut.final.mp4"))))
+    with pytest.raises(ValueError, match="apply_cut has not finished"):
+        jobs.look_final(plan=str(plan))
+    (run / "cut.seen.json").write_text('{"problems":[]}')
+    monkeypatch.setattr(agent_cut, "apply_cut", lambda path, **kw: _render_fixture(kw["output_dir"]))
+    assert _wait_for_cut(jobs, plan)["state"] == "done"
     monkeypatch.setattr(agent_cut, "look_final", lambda final, video, answer: dict(status="look", final=str(final),
                                                                                    video=str(video), sheets=[]))
     result = jobs.look_final(plan=str(plan))
@@ -1501,26 +1880,23 @@ def test_scene_notes_name_a_line_over_a_shot_from_another_scene():
         "check on the sheet that no other character talks there and no mouth moves to other words"]
 
 
-def test_story_notes_show_order_width_one_framing_and_silent_talk():
+def test_story_notes_are_advisory_and_respect_intentional_jumps():
     snap = _moment_snapshot()
     m = lambda sid, saw, **kw: dict(shot=sid, saw=saw, role="r", **kw)
     chapter = dict(source=[0.0, 60.0], moments=[m("shot00002", "close: a smile"), m("shot00000", "close: eyes"),
                                                 m("shot00003", "close: a grin", line=[1, 1]),
                                                 m("shot00004", "Close: him again")])
-    todo, notes = agent_cut.story_notes(0, chapter, snap, [(20.0, 30.0)], 60.0)
-    assert todo == [
-        "chapter 0: moments go 20 -> 0 -> 30 -> 40 s in the source; moment 1 goes back to 0 s: put the moments in "
-        "story order, or say in that moment's jump why the story goes back",
-        "chapter 0: source 0-60 is most of the video; narrow it to the scene you tell, or say in the chapter's jump "
-        "why the edit spans scenes"]
+    notes = agent_cut.story_notes(0, chapter, snap, [(20.0, 30.0)])
     assert notes == [
         "chapter 0 moment 0: someone talks in this shot (100%) and it has no line; give it its line, or check on its "
         "frames that no mouth moves",
+        "chapter 0 moment 1: source order goes back from 20 to 0 s",
         "chapter 0: 4 of 4 moments are close; a wide or an action shot would give them room"]
+    assert agent_cut.story_notes(0, dict(chapter, flashback=True), snap, None) == notes[-1:]
     chapter["moments"][1]["jump"] = "he remembers"
-    assert agent_cut.story_notes(0, dict(chapter, jump="two scenes on purpose"), snap, None, 60.0)[0] == []
+    assert agent_cut.story_notes(0, chapter, snap, None) == notes[-1:]
     calm = dict(source=[0.0, 20.0], moments=[m("shot00000", "wide: a roof"), m("shot00001", "close: a face")])
-    assert agent_cut.story_notes(0, calm, snap, None, 60.0) == ([], [])
+    assert agent_cut.story_notes(0, calm, snap, None) == []
 
 
 def test_look_shot_shows_speech_and_the_lines_spoken_in_the_shot(monkeypatch, tmp_path):
@@ -1565,12 +1941,22 @@ def test_jobs_apply_cut_says_what_follows_a_render_state():
     assert "next" not in _with_next(dict(state="failed"))
 
 
-def test_silent_lines_read_the_line_each_talking_clip_was_offered():
-    problems = ['clip 4 talks in the source (100%) and is silent here: give it its line ({"segments": [12, 12], '
-                '"at_clip": 4}), or pick another shot; if no mouth is seen on its frames, keep this problem in '
-                "apply_cut with why", "clip 2 talks in the source (60%) and is silent here: pick another shot",
-                "line 3 starts 0.4 s before line 2 ends; move one of them"]
-    assert agent_cut.silent_lines(problems) == {4: {"segments": [12, 12], "at_clip": 4}}
+def test_line_offers_follow_clip_order_and_skip_untranscribed_speech():
+    clips = [timed(0, 2, 20, 22), timed(2, 4, 0, 2), timed(4, 6, 10, 12)]
+    problems, offers = agent_cut.cut_findings(
+        clips, [(0, 2), (10, 12), (20, 22)], spoken=[(4, 10, 12), (7, 20, 21), (8, 21, 22)])
+    assert len(problems) == 3
+    assert offers == [dict(segments=[7, 8], at_clip=0), dict(segments=[4, 4], at_clip=2)]
+
+
+@pytest.mark.parametrize("rate", [0.5, 1.0, 2.0])
+def test_voice_overlap_uses_source_speed_and_reports_timeline_seconds(rate):
+    clip = dict(timed(42, 46, 10, 10 + 4 * rate), speed=rate)
+    over = dict(at=43, duration=0.5, line=1, source_start=80, source_end=80.5, at_clip=1)
+    issues, _ = agent_cut.cut_findings([clip], [(10 + rate, 10 + 1.5 * rate)], [over])
+    assert len(issues) == 1 and "while line 1 plays over it (43.0-43.5 s)" in issues[0]
+    if rate != 1:
+        assert agent_cut.cut_problems([clip], [(11, 11 + 0.5 * rate)], [over]) == []
 
 
 def test_a_voice_over_part_of_a_clip_leaves_only_its_unvoiced_talk_silent():
@@ -1603,11 +1989,6 @@ def test_clear_edges_slides_a_clip_off_another_shots_frames(monkeypatch):
 
 
 def test_a_line_rings_on_after_its_last_word_but_stops_before_the_next():
-    import types
-
-    word = lambda w, a, b: types.SimpleNamespace(word=w, start=a, end=b, probability=0.9)
-    seg = lambda text, words: types.SimpleNamespace(text=text, start=words[0].start, end=words[-1].end, words=words,
-                                                     no_speech_prob=0.0, avg_logprob=-0.1, id=0)
     from clipflow.contracts.speech import SpeechAnalysis
 
     analysis = SpeechAnalysis.model_validate(dict(file_path="s.mp4", duration=100, segments=[
@@ -1637,10 +2018,18 @@ def test_muted_share_and_text_name_the_silent_part():
     assert agent_cut.muted_share(110.0, 120.0, muted) == 0.5
     assert agent_cut.muted_share(10.0, 20.0, muted) == 0.0
     assert agent_cut.muted_text(134.7, 143.5, muted) == "115.0-219.3 s"
-    assert agent_cut.muted_text(1.0, 2.0, [(0.0, math.inf)]) == "the whole video"
 
 
-def test_plan_song_refuses_moments_from_a_part_with_no_sound(monkeypatch):
+def test_video_without_audio_has_a_finite_silent_interval(tmp_path):
+    import subprocess
+
+    video = tmp_path / "silent.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=1", "-an", str(video)],
+                   check=True)
+    assert agent_cut.muted_spans(video) == [(0.0, 1.0)]
+
+
+def test_plan_song_notes_moments_from_a_part_with_no_sound(monkeypatch):
     import clipflow.catalog as catalog
 
     class Catalog:
@@ -1669,8 +2058,7 @@ def test_plan_song_refuses_moments_from_a_part_with_no_sound(monkeypatch):
                                            dict(story="the escape", moments=second, music_start=20.0, duration=20.0,
                                                 source=[30.0, 60.0])],
                                  catalog="c.sqlite3", song=song, brief="Rival")
-    assert result["status"] == "problems"
-    assert [p.split(":")[0] for p in result["problems"]] == ["chapter 1 moment 0", "chapter 1 moment 1",
-                                                             "chapter 1 moment 2"]
-    assert result["problems"][0].startswith(
-        "chapter 1 moment 0: shot shot00003 is from a part of the source with no sound (30.0-60.0 s); a mouth")
+    assert result["status"] == "ok" and not result["problems"]
+    silent = [note for note in result["notes"] if "no sound" in note]
+    assert [p.split(":")[0] for p in silent] == [f"chapter 1 moment {i}" for i in range(3)]
+    assert "shot00003" in silent[0] and "30.0-60.0 s" in silent[0]

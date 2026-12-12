@@ -59,6 +59,100 @@ vm.runInNewContext(fs.readFileSync(path.join(path.dirname(process.argv[1]), 'pan
         process.communicate(timeout=5)
 
 
+@pytest.mark.parametrize("count", [1, 2])
+def test_import_agent_cut_to_ae(panel, tmp_path, monkeypatch, count):
+    pytest.importorskip("mcp")
+    import anyio
+    from clipflow.application.editing import agent_cut
+    from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.mcp.tools import create_server
+
+    video, music = tmp_path / "v.mp4", tmp_path / "s.wav"
+    video.touch()
+    music.touch()
+    plans = []
+    for index in range(count):
+        item = tmp_path / f"{index}.edit_plan.json"
+        item.write_text("{}")
+        plans.append(str(item))
+    inputs = dict(plan=plans[0]) if count == 1 else dict(plans=plans)
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    jobs._ae_bridge = AfterEffectsBridge(panel[0])
+    monkeypatch.setattr(agent_cut, "unresolved", lambda *_: [])
+
+    def render(path, *, output_dir, **kwargs):
+        final = output_dir / "cut.final.edit_plan.json"
+        preview = output_dir / "cut.final.mp4"
+        preview.touch()
+        clips = [dict(asset_path=str(video), source_start=i, source_end=i + 1,
+                      timeline_start=i, timeline_end=i + 1) for i in range(count)]
+        final.write_text(json.dumps(dict(music_path=str(music), music_end=count, clips=clips)))
+        return dict(plan=str(final), preview=str(preview), source_effects=bool(count == 2))
+
+    monkeypatch.setattr(agent_cut, "apply_cut", render)
+
+    async def check():
+        server = create_server(jobs)
+        for _ in range(200):
+            done = jobs.apply_cut(**inputs)
+            if done["state"] != "rendering":
+                break
+            await anyio.sleep(0.02)
+        assert done["state"] == "done" and done["look_final_args"] == inputs
+        args = dict(final_plan=done["plan"], **done["look_final_args"])
+
+        async def send():
+            result = await server.call_tool("import_cut_to_ae", args)
+            return json.loads((result[0] if isinstance(result, tuple) else result)[0].text)
+
+        with pytest.raises(ValueError, match="differs"):
+            jobs.import_cut_to_ae(plans[0], **inputs)
+        if count == 2:
+            assert (await send())["state"] == "needs_review"
+            args["allow_audio_differences"] = True
+        assert not panel[1].exists()
+        pending = await send()
+        assert pending["state"] == "pending"
+        await anyio.sleep(0.3)
+        receipt = await send()
+        assert receipt["state"] == "completed" and receipt["request_id"] == pending["request_id"]
+        assert [json.loads(line) for line in panel[1].read_text(encoding="utf8").splitlines()] == [done["plan"]]
+        Path(plans[0]).write_text('{"changed":true}')
+        with pytest.raises(ValueError, match="has not finished"):
+            jobs.import_cut_to_ae(**args)
+
+    try:
+        anyio.run(check)
+    finally:
+        jobs.close()
+
+
+def test_ae_cut_import_checks_media_timing_and_ducking(tmp_path):
+    from clipflow.application.mcp.ae_bridge import check_cut_import
+    from clipflow.application.mcp.workspace import Workspace
+
+    workspace = Workspace(tmp_path)
+    final = tmp_path / "final.edit_plan.json"
+    video, audio = tmp_path / "v.mp4", tmp_path / "s.wav"
+    video.touch()
+    audio.touch()
+    clip = dict(asset_path=str(video), source_start=0, source_end=1, timeline_start=0, timeline_end=1)
+    voice = dict(asset_path=str(audio), source_start=0, source_end=1, timeline_start=0, music_duck=0.7)
+    edit = dict(music_path=str(audio), music_end=1, clips=[clip], dialogue_overlays=[voice])
+    final.write_text(json.dumps(edit))
+    assert "duck" in check_cut_import(workspace, final, False)[0]
+    clip.update(speed=2, source_end=2)
+    final.write_text(json.dumps(edit))
+    with pytest.raises(ValueError, match="speed"):
+        check_cut_import(workspace, final, False)
+    clip.update(speed=1, source_end=1, asset_path=str(tmp_path.parent / "outside.mp4"))
+    final.write_text(json.dumps(edit))
+    with pytest.raises(ValueError, match="workspace"):
+        check_cut_import(workspace, final, False)
+
+
 def test_import_acknowledgement_deduplicates_and_reports_host_errors(panel, tmp_path):
     from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
 

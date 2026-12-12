@@ -2,7 +2,6 @@
 
 import json
 import math
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -10,6 +9,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 from clipflow.catalog import fingerprint_source
 from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.retiming import available_playback_duration
+from clipflow.contracts.search import description_query
+from clipflow.contracts.sequence import (
+    MAX_NEED_PURPOSE_CHARS,
+    MAX_NEEDS_PER_CHAPTER,
+    MAX_SEQUENCE_PARTS,
+)
 from clipflow.infrastructure.json_io import write_json_atomic
 
 MUSIC_FORMAT = 1
@@ -76,14 +81,14 @@ def time_to_music(
     return time_sequence(assembly, audio, output, catalog_path=catalog, duration=duration, music_window=window)
 
 
-MAX_FREE_SHOTS = 64
+MAX_FREE_SHOTS = MAX_SEQUENCE_PARTS
 
 
 def resolve_shot_ids(snapshot: dict, shots: List[str], allow_repeats: bool = False) -> List[dict]:
     """Return the snapshot shots named by full ids or unique prefixes of 8+ characters, in order.
 
     :param allow_repeats: Keep a repeated id; the caller checks that its uses keep different parts.
-    :raises ValueError: An unknown, ambiguous or too short id, a repeated one unless allowed, or more than 64 shots.
+    :raises ValueError: An unknown, ambiguous or too short id, a repeated one unless allowed, or too many shots for the sequence format.
     """
     if len(shots) > MAX_FREE_SHOTS:
         raise ValueError(f"At most {MAX_FREE_SHOTS} shots; got {len(shots)}")
@@ -195,14 +200,13 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
         hint = ("; your trims leave out " + ", ".join(f"{left:.1f} s of clip {i}" for i, left in spare) +
                 ": widen them" if spare else "")
         raise ValueError(f"Shots cover {sum(lengths):.1f} of {duration:g} s; add shots or shorten{hint}")
-    # A last shot too short for the ending times without its hold; try_cut names the short ending instead.
     ending = final_hold if final_hold is not None and lengths[-1] >= final_hold else min_hold
     floor = (len(shots) - 1) * min_hold + max(min_hold, ending)
     if floor > duration + 1e-8:
         raise ValueError(f"{len(shots)} shots need at least {floor:g} s; remove shots")
     ideals = desired_holds(holds, lengths, duration, min_hold) if holds is not None else None
-    # Timing reads chapters of at most 8 needs; spread the shots evenly over them.
-    count = math.ceil(len(shots) / 8)
+    # Spread the selected shots evenly across the fewest chapters the sequence format allows.
+    count = math.ceil(len(shots) / MAX_NEEDS_PER_CHAPTER)
     sizes = [len(shots) // count + (i < len(shots) % count) for i in range(count)]
     if ideals is None:
         budgets = [duration * size / len(shots) for size in sizes]
@@ -213,7 +217,7 @@ def free_assembly(snapshot: dict, shots: List[dict], queries: List[str], duratio
     budgets[-1] = duration - math.fsum(budgets[:-1])
     chapters, start = [], 0
     for i, size in enumerate(sizes):
-        needs = [dict(purpose=(purposes[j][:600] if purposes else "") or f"Shot {j + 1} chosen by the agent",
+        needs = [dict(purpose=(purposes[j][:MAX_NEED_PURPOSE_CHARS] if purposes else "") or f"Shot {j + 1} chosen by the agent",
                       visual_query=queries[j],
                       supporting_shot_ids=[shots[j]["shot_id"]]) for j in range(start, start + size)]
         chapters.append(dict(purpose=f"Part {i + 1} of a free edit", duration_budget_seconds=budgets[i], needs=needs))
@@ -253,6 +257,8 @@ def free_edit(
     trims: Optional[List[Optional[Sequence[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,
     speeds: Optional[List[Optional[float]]] = None,
+    min_hold: Optional[float] = None,
+    cut_times: Optional[List[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's own ordered shots on a song window, without a model.
 
@@ -262,6 +268,8 @@ def free_edit(
     :param final_hold: Shortest hold of the last shot in seconds when this window ends the edit.
     :param trims: Per shot ``None`` or ``[in, out]`` source seconds to keep, e.g. without a caption at its start.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, cuts still land on music events.
+    :param cut_times: One original song second or None per gap between consecutive shots.
+    :param min_hold: Shortest playback time per shot in seconds, at least one planning frame.
     :param speeds: Effective playback multipliers in shot order.
     :param output: New ``.mp4`` path; ``.assembly.json``, the plan and timing are written next to it.
     :raises ValueError: The video is not indexed, a shot is unknown or repeated, or the shots cannot
@@ -269,7 +277,7 @@ def free_edit(
     """
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
     from clipflow.catalog import SourceCatalog
-    from clipflow.planning import CUT_MIN_HOLD_SECONDS
+    from clipflow.planning.sequence_timing import cut_min_hold
 
     with SourceCatalog(Path(catalog)) as database:
         snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
@@ -280,13 +288,13 @@ def free_edit(
         for shot in picked:
             ready = [r["description"] for r in database.descriptions_for(shot["shot_id"]) if r["status"] == "ready"]
             text = " ".join(str(ready[0].get(k) or "") for k in ("subject", "action")).strip() if ready else ""
-            # A need's query must stay searchable: at most 16 distinct words of at most 64 characters.
-            words = list(dict.fromkeys(w for w in re.findall(r"[^\W_]+", text) if len(w) <= 64))[:16]
-            queries.append(" ".join(words) or f"shot at {shot['candidate']['source_start']:g} s")
+            queries.append(description_query(text) or f"shot at {shot['candidate']['source_start']:g} s")
     assembly = Path(output).with_suffix(".assembly.json")
-    write_json_atomic(assembly, free_assembly(snapshot, picked, queries, duration, CUT_MIN_HOLD_SECONDS, brief,
-                                                purposes, final_hold, trims, holds, speeds),
-                      ensure_ascii=False, overwrite=False)
+    report = free_assembly(snapshot, picked, queries, duration, cut_min_hold(min_hold), brief,
+                           purposes, final_hold, trims, holds, speeds)
+    if cut_times is not None:
+        report["cut_times"] = cut_times
+    write_json_atomic(assembly, report, ensure_ascii=False, overwrite=False)
     result = time_to_music(assembly, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music)
     return dict(result, assembly=str(assembly))

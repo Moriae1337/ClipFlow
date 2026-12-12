@@ -7,7 +7,7 @@ from typing import List, Optional, Union
 from pydantic import StrictFloat
 
 from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
-from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS, DEFAULT_TARGET_THEME
 
 # Inline image budget per get_model_requests call; remaining cards are fetched individually.
 MAX_INLINE_CARD_BYTES = 8 * 1024 * 1024
@@ -28,15 +28,25 @@ def create_server(jobs):
     from pydantic import BaseModel
     from mcp.types import ImageContent, TextContent, ToolAnnotations
 
+    from clipflow.contracts.plan import EditPlan
+    from clipflow.contracts.typography import TypographyPlan
+    from clipflow.rendering.composition import CompositeLayer
+    from clipflow.rendering.bloom import Bloom
+    from clipflow.rendering.glow import Glow
+    from clipflow.rendering.grain import FilmGrain
+    from clipflow.rendering.luma import LumaMask
+    from clipflow.rendering.selective import ColorMask, SelectiveColor
+    from clipflow.rendering.vignette import Vignette
+    from clipflow.rendering.sfx import SoundCue
+
     server = FastMCP("ClipFlow", instructions=SERVER_INSTRUCTIONS)
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
-    def card_sheets(job_id, request_id, request) -> list:
+    def card_sheets(request_id, cards) -> list:
         """Label and tile a request's scene cards into sheets of up to SHEET_CARDS each."""
         from clipflow.scenes.adapters.cards import compose_batch_sheet
 
-        cards = [jobs.card(job_id, request_id, c["scene_id"]) for c in request["scene_cards"]]
         parts: list = []
         for start in range(0, len(cards), SHEET_CARDS):
             parts.append(TextContent(type="text", text=(
@@ -50,7 +60,7 @@ def create_server(jobs):
         videos: list[str],
         audio: str,
         brief: str = DEFAULT_TARGET_THEME,
-        duration: float = 40,
+        duration: float = DEFAULT_EDIT_SECONDS,
         model: Optional[str] = None,
         catalog_path: Optional[str] = None,
         music_interpretation_path: Optional[str] = None,
@@ -67,7 +77,7 @@ def create_server(jobs):
     ) -> dict:
         """Start a short catalog edit (at most 40 s) from one workspace video and music track.
 
-        For a whole song or any longer music use start_song_edit instead.
+        For an automated catalog job covering a whole song or longer music, use start_song_edit.
 
         Source indexing and bounded descriptions are prepared automatically.
         The connected agent supplies all visual and editorial answers within
@@ -126,10 +136,6 @@ def create_server(jobs):
         max_model_requests: int = 300,
         scene_workers: int = 4,
         description_workers: int = 4,
-        vision_provider: Optional[str] = None,
-        model_scope: str = "images",
-        local_url: Optional[str] = None,
-        local_model: Optional[str] = None,
         dialogue: bool = False,
         voice_budget_seconds: Optional[float] = None,
         quality: str = "normal",
@@ -138,19 +144,12 @@ def create_server(jobs):
         duration: Optional[float] = None,
         music_start: Optional[float] = None,
     ) -> dict:
-        """Make one edit for the whole song: source map, chapters, join and render in one job.
+        """Run an automated catalog job for a whole song with chapters, joining and rendering.
 
         Answer every request until the job completes; outputs.preview is the final video.
         A chapter that ends as a draft is kept; outputs.draft_review lists its shots to check.
         Pass model only when the connected agent's actual identity is known; the same model
         lets a repeated run reuse earlier answers.
-        Omit vision_provider to let the connected agent answer requests.
-        Set vision_provider="local" to use a local inference server.
-        By default it answers shot descriptions, search checks and block summaries in parallel;
-        the remaining requests still come to you. model_scope="all" sends
-        every request to that model instead, and you only wait for the job to complete.
-        "local" is any OpenAI-compatible server (LM Studio, Ollama, llama.cpp); it is found on the
-        usual local ports with its only loaded model, or local_url and local_model name them.
         dialogue=True first chooses one story of the characters' own lines for the whole song
         (outputs voice_story); voice_budget_seconds caps their total length, the whole song by default.
         quality "fast" gives a quick first cut: one plan per chapter, whose shots chosen from the image
@@ -168,10 +167,6 @@ def create_server(jobs):
             max_model_requests=max_model_requests,
             scene_workers=scene_workers,
             description_workers=description_workers,
-            vision_provider=vision_provider,
-            model_scope=model_scope,
-            local_url=local_url,
-            local_model=local_model,
             dialogue=dialogue,
             voice_budget_seconds=voice_budget_seconds,
             quality=quality,
@@ -213,8 +208,8 @@ def create_server(jobs):
 
         inputs maps the step's input names from list_steps to paths, numbers or text. A step with
         needs_model starts a job: answer its requests as for start_block_map, then read outputs from
-        get_edit_status. model reuses the answers of an earlier job of that model name. Use
-        start_song_edit for a whole edit; use this only when the user asks for one part.
+        get_edit_status. model reuses the answers of an earlier job of that model name.
+        Use this tool for an individual operation. Agent Cut is the default for a whole edit.
         """
         return await anyio.to_thread.run_sync(
             lambda: jobs.run_step(step, inputs, model=model, max_model_requests=max_model_requests)
@@ -240,19 +235,21 @@ def create_server(jobs):
 
     @server.tool(annotations=read, structured_output=False)
     async def look_source(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
-                          page: Optional[int] = None):
+                          page: Optional[int] = None, include_frames: bool = True):
         """See shots of an indexed source range: ids, source times, speech share, motion and frame sheets.
 
+        Set include_frames=false for metadata only, with frames=null and no images.
         Look at the whole source first, then zoom into the ranges you want; thinned=true means
         some shots were left out of this look and each shot shows its middle frame. Zoomed in (thinned=false)
         each shot shows its START, MIDDLE and END frames: a caption or another character at an edge can be
         left out with try_cut trims. speech is the share of the shot where someone talks; no_sound marks a shot
-        from a part of the video with no sound at all, whose talk cannot be heard, so plans refuse it. A thinned look lists
+        with silent footage. Check for visible speech before using it with music. A thinned look lists
         skipped runs ({start, end, shots}); page=k shows the k-th 48 shots of the range in full, of pages.
         peak_motion_time is a source-second hint. With zero motion_sample_count it
         may be a fallback. Verify the action on frames.
         """
-        result = await anyio.to_thread.run_sync(lambda: jobs.look_source(video, start, end, catalog_path, page))
+        result = await anyio.to_thread.run_sync(
+            lambda: jobs.look_source(video, start, end, catalog_path, page, include_frames=include_frames))
         return with_sheets(result, "look")
 
     class SearchApproval(BaseModel):
@@ -377,16 +374,128 @@ def create_server(jobs):
         )
 
     @server.tool(annotations=write)
-    async def render_overlay(video: str, overlay: str) -> dict:
+    async def mix_sfx(video: str, cues: list[SoundCue], dry_run: bool = False) -> dict:
+        """Layer 1-16 local sounds on a finished video with audio up to 180 seconds.
+
+        Use paths from search_sfx. Offset and duration select source seconds.
+        After optional reversal the loudest 10 ms land at video second at.
+        Peak_db sets the cue sample peak in dBFS. Pan attenuates one side
+        (-1 left, 1 right). Duck_db lowers the original mix during this cue.
+        Dry_run reports timing without export. Otherwise return a new stereo
+        MP4 with copied video. Cue tails outside the video are trimmed.
+        """
+        return await anyio.to_thread.run_sync(jobs.mix_sfx, video, cues, dry_run)
+
+    @server.tool(annotations=write)
+    async def composite_layers(video: str, layers: list[CompositeLayer]) -> dict:
+        """Composite one or more synchronized transparent MOV layers onto a finished SDR video.
+
+        Supply workspace paths in bottom-to-top order. Each layer must be silent QTRLE/ARGB
+        with straight alpha and match the full video size and frame clock. Opacity scales
+        alpha from 0 to 1. Returns a new MP4 with copied base audio and measured metadata.
+        Use inspect_frames on output to review the result.
+        """
+        return await anyio.to_thread.run_sync(jobs.composite_layers, video, layers)
+
+    @server.tool(annotations=write)
+    async def render_overlay(video: str, overlay: str, transparent: bool = False) -> dict:
         """Export the complete workspace video with ASS titles or a centered PNG.
 
         Use the original video and overlay paths, even after preview_overlay.
-        Returns a new full-resolution MP4 path in output and measured media metadata.
+        Returns a new full-resolution MP4 path in output and measured media metadata by default.
+        Set transparent=true for a silent QuickTime Animation MOV with straight alpha.
+        Only the overlay is visible. Place it at time zero over the original video.
         Pass output to inspect_frames to review the export.
         Review ASS font_diagnostics for fallback, missing glyphs and possible
         name mismatches. Warnings do not block export or change the styling.
         """
+        if transparent:
+            return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay, True)
         return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay)
+
+    @server.tool(annotations=write)
+    async def preview_grade(
+        video: str, start: float, end: float, gradient: Optional[list[str]] = None, mix: float = 0.65,
+        curves: Optional[dict[str, list[list[float]]]] = None,
+        exposure: float = 0.0, contrast: float = 1.0, saturation: float = 1.0,
+        selective: Optional[list[SelectiveColor]] = None, luma_mask: Optional[LumaMask] = None,
+        color_mask: Optional[ColorMask] = None, bloom: Optional[Bloom] = None,
+        glow: Optional[Glow] = None, grain: Optional[FilmGrain] = None,
+        vignette: Optional[Vignette] = None,
+    ) -> dict:
+        """Preview color corrections on tagged SDR BT.709 video from start to end in seconds.
+
+        Apply exposure (-3 to 3 stops), contrast (0–2 around 0.5) and saturation (0–2)
+        before the gradient and curves. Defaults 0, 1, 1 preserve the original input.
+        Supply a non-neutral adjustment, gradient, curve, selective color rule, bloom, glow, grain or vignette.
+        The optional gradient uses 2–8 #RRGGBB stops from shadows to highlights.
+        Mix controls only the gradient, from 0 (bypass) to 1 (full). Curves apply next,
+        master first, then red, green and blue. Each uses 2–33 linear [input, output]
+        points in [0,1] with inputs increasing from 0 to 1. Returns a fresh 8-bit MP4.
+        Up to 8 selective rules run last in order. Select original hue (red 0, green 120,
+        blue 240) with radius and additional feather in degrees. Skip source RGB spans
+        below min_chroma. Restore 0–1 blends back original RGB before hue_shift (degrees),
+        saturation (multiplier) and lightness (additive HSL offset). Rules affect all
+        matching pixels, regardless of object.
+        Optional luma_mask limits the entire grade by original BT.709 luma in [0,1].
+        Use full strength from low to high and fade out over feather on either side.
+        Optional color_mask uses the same source hue, radius, feather and min_chroma
+        as selective rules. Apply the entire grade only inside that range.
+        Luma and color weights multiply. Masks alone are not corrections.
+        To protect a hue instead, use a selective rule with restore=1 and no color_mask.
+        Optional bloom runs alone or after the masked grade, across the whole image.
+        Graded BT.709 luma above threshold fades in over softness, capped at white.
+        Radius is Gaussian sigma in output pixels. Tint multiplies RGB by #RRGGBB.
+        Blend mode is screen or add. Intensity controls opacity from 0 (off) to 1.
+        Optional glow selects original hue with hue_radius and feather in degrees
+        and the same min_chroma behavior as color_mask. Tint sets the emitted #RRGGBB
+        color. Radius is Gaussian sigma in output pixels. Blend mode and intensity
+        work as for bloom. Glow runs alone or over the grade and bloom, outside masks.
+        Optional vignette darkens edges after glow and before grain. Center_x and
+        center_y run from 0 to 1 from the top left. Radius keeps the center clear,
+        then feather fades to intensity (0 off, 1 black). Ellipse uses half the
+        width and height as units. Circle uses half the shorter pixel dimension.
+        Optional grain adds moving texture last, after vignette. Intensity 0–1 (0 off),
+        size 1 fine, 2 medium or 3 coarse. Shadows and highlights scale luma noise
+        from 0 to 1 at black and white with a linear transition. Monochrome defaults
+        to true. Set false for additional chroma noise. Seed fixes the sequence for
+        a given preview start, frame size and local FFmpeg setup.
+        Use the original source for revisions and inspect_frames on the preview to compare.
+        """
+        return await anyio.to_thread.run_sync(
+            jobs.preview_grade, video, start, end, gradient, mix, curves, exposure, contrast, saturation,
+            selective, luma_mask.model_dump() if luma_mask is not None else None,
+            color_mask.model_dump() if color_mask is not None else None,
+            bloom.model_dump() if bloom is not None else None,
+            glow.model_dump() if glow is not None else None,
+            grain.model_dump() if grain is not None else None,
+            vignette.model_dump() if vignette is not None else None,
+        )
+
+    @server.tool(annotations=read)
+    async def analyze_color(video: str, timestamps: list[float], colors: int = 5) -> dict:
+        """Measure 1–16 workspace video frames in order without indexing or rendering.
+
+        Supply seconds from video start. Samples the first frame at or after each rounded
+        stream tick. Returns actual times, tags, luma and chroma for yuv420p or yuv420p10le.
+        Tagged SDR BT.709 with known range also gives RGB endpoints and 1–8 palette colors.
+        Endpoint counts alone cannot establish clipping. Use inspect_frames for visual review.
+        """
+        return await anyio.to_thread.run_sync(jobs.analyze_color, video, timestamps, colors)
+
+    @server.tool(annotations=write)
+    async def render_time_map(plan: EditPlan, width: int = 1280, height: int = 720, fps: int = 30) -> dict:
+        """Render a forward time map with optional local interpolation into a new MP4.
+
+        Use look_song and inspect_frames first. Set clip time_map.keyframes with clip-local
+        at and video-relative source seconds. Place clips on the original music clock.
+        Split shots at hard cuts. Keep dialogue at 1x. Per mapped clip choose interpolation
+        off (default), rife (continuous), film (nearest eighth), or auto (prefer RIFE).
+        Use matching SDR YUV420P source sizes. Inspect output and mapped_decisions.
+        """
+        from clipflow.application.editing.time_map_render import render_time_map as render
+
+        return await anyio.to_thread.run_sync(render, jobs.workspace, plan, width, height, fps)
 
     @server.tool(annotations=read, structured_output=False)
     async def inspect_frames(video: str, timestamps: list[float]):
@@ -402,7 +511,7 @@ def create_server(jobs):
     async def look_shot(
         video: str, shot: Optional[str] = None, start: Optional[float] = None, end: Optional[float] = None,
         frames: int = 8, size: str = "large", crop: Optional[list[float]] = None, catalog_path: Optional[str] = None,
-        inspect_repeats: bool = False,
+        inspect_repeats: bool = False, inspect_motion: bool = False,
     ):
         """Look at one shot or a short source range up close: 4-16 frames, each with its exact source time.
 
@@ -418,12 +527,14 @@ def create_server(jobs):
         belong together can stay in one longer clip.
         motion_samples lists [source second, intensity 0–1] in time order for the
         full frame, even with crop. Empty means no measurements in this range.
+        inspect_motion: return estimated distinct fps, repeat count and visual change peaks in source seconds.
         inspect_repeats: optionally compare consecutive full frames for up to 30 seconds. repeated_frames
         lists up to 20 longest similar runs in time order, first and last inclusive in source seconds.
         Repeats may be intentional. Review before trimming. This never changes playback or removes frames.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.look_shot(video, shot, start, end, frames, size, crop, catalog_path,
+                                   **({"inspect_motion": True} if inspect_motion else {}),
                                    **({"inspect_repeats": True} if inspect_repeats else {})))
         return with_sheets(result, "shot")
 
@@ -459,15 +570,18 @@ def create_server(jobs):
         with close, medium or wide (who, a face or a back), role what happens in it, e.g. "he draws his
         sword", not a mood; line (a find_lines index or
         [first, last]) plays that line over it, hit is a song time it should land on, trim [in, out] keeps a
-        part of it, over lists shots you compared it with. Moments are in edit order; the last chapter's last
-        moment is the ending, a shot that can hold 1.5 s. Build it step by step: look_shot a shot, then call
+        part of it, over lists shots you compared it with. Optional speed sets playback rate, e.g. 0.5
+        for half speed. Timing checks dialogue again in try_cut. Moments are in edit order; the last chapter's last
+        moment is the ending. Optional chapter min_hold sets the minimum playback seconds per shot
+        (default 0.5, at least one planning frame). For rapid cuts use e.g. "min_hold": 0.2.
+        Adding moments keeps this setting. Replacing moments or setting null resets it unless specified.
+        Set holds in try_cut if needed. Build it step by step: look_shot a shot, then call
         again with "add": [new moments] for that chapter (or "moments" to replace them); status is "draft"
         while todo asks for more moments, and story comes from your moments once they fill the chapter.
         Use look_song's chapters for a whole song; a short edit is one chapter, with why saying why that
         window, e.g. "the chorus, the loudest part". Add "flashback": true only when the brief wants that
-        chapter to go back. Keep moments in story order and the source to the scene you tell: a moment that
-        goes back in the source, or a source spanning most of the video, stays todo until you fix it or say
-        why in "jump" (on that moment, or on the chapter for a wide source), e.g. "jump": "he remembers her".
+        chapter to go back. The source may cover the whole video. A backward moment gives a note
+        unless marked with "jump" (e.g. "he remembers her") or part of a flashback chapter.
         notes are hints (shots to compare, strong hits with no moment); they do not block.
         Fix the problems until status is "ok"; change the plan whenever you see a better shot.
         """
@@ -475,15 +589,21 @@ def create_server(jobs):
             lambda: jobs.plan_song(video, audio, brief, chapters, why, catalog_path))
 
     @server.tool(annotations=read, structured_output=False)
-    async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None) -> dict:
+    async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
+                         include_details: bool = False) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
+        Set include_details=true for transcript_id, timing_basis, unreliable_reason and single_line
+        (padded source_start, source_end and duration in seconds for that segment alone in try_cut).
+        Never add durations for a merged range. Compare transcript_id with try_cut(include_words=true).
         Use line indexes in try_cut lines; reliable=false lines have doubtful timing. A line's own shot may
         show the speaker's back or a wide view: look_shot it before using it, and lay the line over another
         shot of the speaker when that shows them better, best from the same scene and with no one else
         talking there.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.find_lines(video, start, end, catalog_path))
+        return await anyio.to_thread.run_sync(
+            lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details)
+        )
 
     @server.tool(annotations=write, structured_output=False)
     async def try_cut(
@@ -491,9 +611,12 @@ def create_server(jobs):
         needs: Optional[list[int]] = None, catalog_path: Optional[str] = None, lines: Optional[list[dict]] = None,
         previous: Optional[list[str]] = None, trims: Optional[list[Optional[list[float]]]] = None,
         holds: Optional[list[Optional[float]]] = None,
-        own_lines: bool = True,
+        own_lines: bool = False,
         events: Optional[list[dict]] = None,
+        ramps: Optional[list[dict]] = None,
         speeds: Optional[list[Optional[StrictFloat]]] = None,
+        include_words: bool = False,
+        auto_shift: bool = False,
     ):
         """Lay a planned chapter's moments on the beats of its music, without a model.
 
@@ -503,7 +626,8 @@ def create_server(jobs):
         gets a note. needs gives, for each shot, the index of the chapter moment it shows, e.g. needs=[0, 0, 1, 2, 3, 3]
         for six shots; every need gets at least one shot. trims keeps only part of a shot, one item per shot:
         null for the whole shot or [in, out] in source seconds, e.g. trims=[null, [410.9, 415.1]] to leave out
-        a caption at the start and another character at the end; allow at least 0.5 s of playback. A shot may
+        a caption at the start and another character at the end. Allow the chapter's min_hold plus a
+        source frame for the boundary margin. A shot may
         appear twice when each use has its own trim and the trims do not overlap, e.g. a long shot's look and
         its strike. lines are
         the source's own voice lines, e.g. [{"segments": [412, 413], "at_clip": 3}]: lines 412-413 from find_lines start with clip 3; when clip 3
@@ -514,25 +638,37 @@ def create_server(jobs):
         previous: plan paths of the song's earlier chapters, in order, to catch repeated footage and the join.
         The result gives the plan's brief, the chapter's story and each clip's need. notes are not problems:
         clips that go back in the source, a still shot under loud music, a line heard over the next clip;
-        check them on the sheets and change what you see is wrong. Prefer shots where no one talks, or trim to
-        a shot's quiet part: a clip whose mouth talks with no voice gets its own whole line when that adds no
-        problem (a note says so), otherwise it is a problem to fix.
-        own_lines: set to false to skip automatic line additions. Explicit lines,
-        lines inherited from planned moments and silent speech checks still apply.
+        check them on the sheets and change what you see is wrong.
+        auto_shift: default false. Report silent speech and cuts near clip edges without shifting
+        the picture for them. Set true to allow shifts within the trim. Event and dialogue alignment
+        still apply in either mode.
+        own_lines: default false. Unvoiced speech is reported for review. Set true to try adding
+        whole lines automatically when they cause no new problems. When using planned moments,
+        omit lines or pass null to inherit their lines. Set lines=[] to skip inherited lines.
+        Leave own_lines false as well to prevent automatic additions.
         events: slide source trims without moving cuts, at most one per zero-based clip, e.g.
         [{"clip": 0, "source_event": 12.5, "target_beat": 5.25}]. Use original video and song seconds.
         Choose a time inside the clip. Each clip's event reports the predicted chapter preview frame
         and offset_ms (positive is late). Check the rendered video to confirm the visible action.
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]
-        to let a face linger; cuts still land on beats, so a hold moves to the nearest fitting beat; at least
-        0.5 s. Each clip shows its wanted hold next to its real one in at.
+        to let a face linger. Respect the chapter's min_hold. Timing can move cuts to fitting music events.
+        Each clip shows its wanted hold next to its real one in at.
+        ramps: optional curves such as [{"clip": 0, "speed": 0.65, "entry": 1.5, "exit": 0.5}].
+        Zero-based clip. Entry and exit multiply mean speed. Omit speed to use speeds or 1x.
+        Optional interpolation auto (default), off, rife or film. Use events to land motion peaks.
         speeds: optional positive playback multipliers in shot or planned moment order, e.g. [null, 0.5, 1.5].
-        Null keeps 1x. Trims use source seconds and holds use playback seconds. A shot containing its assigned
+        Omit speeds to inherit planned rates when using moments. A null entry means 1x.
+        Trims use source seconds and holds use playback seconds. A shot containing its assigned
         dialogue returns to 1x before timing. Check requested_speed, speed and notes when speeds are supplied.
+        include_words: add words per placed voice. Source times are original video seconds. Preview
+        times are seconds into this chapter. Check word_warnings and each word's warnings before
+        styling. Null preview times have no usable interval. words_path identifies the saved result.
         """
         result = await anyio.to_thread.run_sync(
             lambda: jobs.try_cut(video, shots, needs, audio, music_start, duration, catalog_path, lines, previous,
-                                 trims, holds, own_lines=own_lines, events=events,
+                                 trims, holds, own_lines=own_lines, auto_shift=auto_shift, events=events,
+                                 **({"include_words": True} if include_words else {}),
+                                 **({"ramps": ramps} if ramps else {}),
                                  **({"speeds": speeds} if speeds is not None else {})))
         return with_sheets(result, "cut")
 
@@ -559,6 +695,7 @@ def create_server(jobs):
                          answer: Optional[dict] = None):
         """Look at the rendered edit after apply_cut is done: frames around every cut and at every line's start.
 
+        For one clip without dialogue, review its start, middle and end.
         Give the same plan or plans as apply_cut. Frames are labelled "cut 2|3 before", "cut 2|3 after" and
         "line 0 starts" (0.3 s in). Then answer={"lines": "what the viewer sees as each line starts",
         "worst": "the worst cut and why", "redo": true} to fix it: change the moments with plan_song or the
@@ -581,6 +718,9 @@ def create_server(jobs):
         plan every ~20 s until state is "done" (with preview) or "failed". For a song cut in chapters pass
         plans: every chapter's plan in song order; they are joined into one video. duck_db is how far the
         music dips under each line, 0 to -12 dB (default -4, 0 keeps it as is): use what the user asked for.
+        Repeat the same render options when polling. A changed plan or mix creates a new preview.
+        Use look_final_args for review. When requested, import_cut_to_ae accepts these same
+        arguments plus final_plan set to the returned plan.
         A done result's notes name lines close to the music, with a deeper duck_db to try.
         """
         return await anyio.to_thread.run_sync(
@@ -622,9 +762,13 @@ def create_server(jobs):
     def get_model_request(job_id: str, request_id: Optional[str] = None):
         """Read a pending request with its scene cards; omitted request_id selects the oldest unanswered one."""
         request = jobs.request(job_id, request_id) if request_id is not None else jobs.request(job_id)
-        return [TextContent(type="text", text=json.dumps(request, indent=0))] + card_sheets(
-            job_id, request["request_id"], request
-        )
+        parts: list = [TextContent(type="text", text=json.dumps(request, indent=0))]
+        if request["scene_cards"]:
+            key = request["request_id"]
+            cards = jobs.response_cards(job_id, key)
+            parts.extend(card_sheets(key, cards))
+            jobs.record_included(job_id, {key: [card.candidate_index for card in cards]})
+        return parts
 
     @server.tool(annotations=read, structured_output=False)
     def get_model_requests(
@@ -642,6 +786,7 @@ def create_server(jobs):
         if layout not in ("sheet", "cards"):
             raise ValueError('layout must be "sheet" or "cards"')
         content: List[Union[TextContent, ImageContent]] = []
+        included: dict[str, list[int]] = {}
         inline = text_size = image_size = 0
         pending = jobs.pending_ids(job_id)[:max_requests]
         for count, request_id in enumerate(pending):
@@ -650,19 +795,23 @@ def create_server(jobs):
                 request = {**request, "response_schema": {"title": request["response_schema"].get("title")}}
             # One value per line: agents that spill large results to a file read it in line chunks.
             parts: List[Union[TextContent, ImageContent]] = [TextContent(type="text", text=json.dumps(request, indent=0))]
-            if layout == "sheet" and request["scene_cards"]:
-                parts += card_sheets(job_id, request_id, request)
+            cards = jobs.response_cards(job_id, request_id) if request["scene_cards"] else []
+            ids = []
+            if layout == "sheet" and cards:
+                parts += card_sheets(request_id, cards)
+                ids = [card.candidate_index for card in cards]
             else:
-                for card in request["scene_cards"]:
-                    image = jobs.card(job_id, request_id, card["scene_id"])
+                for image in cards:
+                    scene_id = image.candidate_index
                     if inline + len(image.image_bytes) > MAX_INLINE_CARD_BYTES:
                         parts.append(TextContent(type="text", text=json.dumps(
-                            {"request_id": request_id, "scene_id": card["scene_id"], "inline": False,
+                            {"request_id": request_id, "scene_id": scene_id, "inline": False,
                              "fetch_with": "get_scene_card"})))
                         continue
+                    ids.append(scene_id)
                     inline += len(image.image_bytes)
                     parts.append(TextContent(
-                        type="text", text=f"request_id={request_id} scene_id={card['scene_id']}"))
+                        type="text", text=f"request_id={request_id} scene_id={scene_id}"))
                     parts.append(ImageContent(type="image", mimeType=image.mime_type,
                                               data=base64.b64encode(image.image_bytes).decode("ascii")))
             text = sum(len(p.text) for p in parts if isinstance(p, TextContent))
@@ -675,6 +824,10 @@ def create_server(jobs):
             text_size += text
             image_size += image
             content.extend(parts)
+            if ids:
+                included[request_id] = ids
+        if included:
+            jobs.record_included(job_id, included)
         return content
 
     @server.tool(annotations=read, structured_output=False)
@@ -727,6 +880,21 @@ def create_server(jobs):
         return jobs.inspect(job_id)
 
     @server.tool(annotations=write, structured_output=False)
+    async def import_cut_to_ae(
+        final_plan: str, plan: Optional[str] = None, plans: Optional[list[str]] = None,
+        allow_audio_differences: bool = False,
+    ) -> dict:
+        """Import a completed Agent Cut into the open ClipFlow panel when requested.
+
+        Pass final_plan from the done result's plan and the original plan or ordered plans
+        from its look_final_args. Repeat identical arguments while pending. If needs_review
+        lists audio differences, set allow_audio_differences only if those are acceptable.
+        Speed changes and time maps are unsupported. Inspect AE after failure or a panel restart.
+        """
+        return await anyio.to_thread.run_sync(
+            lambda: jobs.import_cut_to_ae(final_plan, plan, plans, allow_audio_differences))
+
+    @server.tool(annotations=write, structured_output=False)
     async def import_edit_to_ae(job_id: str) -> dict:
         """Import a completed edit into the open ClipFlow CEP panel in After Effects.
 
@@ -743,4 +911,27 @@ def create_server(jobs):
     from clipflow.interfaces.mcp.batch import register_batch_tools
 
     register_batch_tools(server, jobs)
+
+    @server.tool(annotations=read)
+    async def text_preflight(video: str, plan: TypographyPlan) -> dict:
+        """Check a CFR typography plan without writing files. Times are zero-based frames, end exclusive.
+
+        Check fonts, scheduled reading holds, cropping and visible title pairs at alpha >=128.
+        Warnings are advisory. Only titles inside this plan are checked. Review before rasterizing.
+        """
+        from clipflow.application.mcp.typography import typography
+
+        return await anyio.to_thread.run_sync(typography, jobs.workspace, video, plan, False)
+
+    @server.tool(annotations=write)
+    async def render_typography(video: str, plan: TypographyPlan) -> dict:
+        """Rasterize the text_preflight plan into a new silent straight-alpha MOV and save editable JSON.
+
+        Use the same zero-start CFR video. Use composite_layers with output, then inspect_frames.
+        This exports pixels, not native editor controls. Letter delay is for simple left-to-right text.
+        """
+        from clipflow.application.mcp.typography import typography
+
+        return await anyio.to_thread.run_sync(typography, jobs.workspace, video, plan, True)
+
     return server
