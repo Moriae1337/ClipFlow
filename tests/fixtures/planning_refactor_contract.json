@@ -104,6 +104,6 @@
     "plan_music_pacing": "(provider, music, interpretation, brief, *, max_shot_duration, scene_count)",
     "allocate_chapter_durations": "(weights, minimums, maximums, duration)",
     "prepare_assembly_proposals": "(options, chapter_indices, chapter_weights, *, duration, min_hold=0.8, max_nodes=20000, max_proposals=3)",
-    "time_ordered_sequence": "(music, safe_spans, *, duration, min_hold=0.8, fps=30, pacing_spans=(), fixed_start=None, chapter_indices=None, chapter_durations=None, required_times=None, avoid_spans=(), preferred_cuts=None, locked_spans=None, final_hold=None, holds=None)"
+    "time_ordered_sequence": "(music, safe_spans, *, duration, min_hold=0.8, fps=30, pacing_spans=(), fixed_start=None, chapter_indices=None, chapter_durations=None, required_times=None, avoid_spans=(), preferred_cuts=None, locked_spans=None, final_hold=None, holds=None, speeds=None)"
   }
 }

@@ -15,6 +15,101 @@ def music():
                          beats=[BeatPoint(time=10+i*.5,strength=.8) for i in range(21)])
 
 
+def test_slow_motion_extends_source_capacity():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    result = time_ordered_sequence(
+        music(),
+        [[(100, 101)]],
+        duration=3.0,
+        fixed_start=10,
+        speeds=[0.25],
+    )
+
+    clip = result["placements"][0]
+
+    assert clip["source_start"] == 100
+    assert clip["source_end"] == pytest.approx(100.75)
+    assert clip["timeline_start"] == 10
+    assert clip["timeline_end"] == 13
+    assert clip["speed"] == 0.25
+
+
+def test_fast_playback_reduces_source_capacity():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    with pytest.raises(ValueError, match="capacity"):
+        time_ordered_sequence(
+            music(),
+            [[(100, 102)]],
+            duration=1.5,
+            fixed_start=10,
+            speeds=[2.0],
+        )
+
+
+def test_mixed_speeds_preserve_music_boundaries():
+    from clipflow.contracts.plan import TimelineClip
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    result = time_ordered_sequence(
+        music(),
+        [[(0, 3)], [(10, 11)], [(20, 22)]],
+        duration=6.0,
+        fixed_start=10,
+        holds=[1.5, 3.0, 1.5],
+        speeds=[1.5, 0.25, 1.0],
+    )
+
+    assert result["boundaries"] == pytest.approx(
+        [10, 11.5, 14.5, 16]
+    )
+
+    clips = [
+        TimelineClip(asset_path="movie.mp4", **p)
+        for p in result["placements"]
+    ]
+
+    assert [c.speed for c in clips] == [1.5, 0.25, 1.0]
+
+    assert [
+        c.source_end - c.source_start for c in clips
+    ] == pytest.approx([2.25, 0.75, 1.5])
+
+
+def test_normal_speeds_preserve_existing_timing():
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    spans = [[(0, 3)], [(4, 7)], [(8, 11)]]
+
+    original = time_ordered_sequence(
+        music(), spans, duration=4.5
+    )
+
+    explicit = time_ordered_sequence(
+        music(), spans, duration=4.5,
+        speeds=[1.0, 1.0, 1.0],
+    )
+
+    assert explicit == original
+
+
+@pytest.mark.parametrize(
+    "speeds",
+    [[], [0], [-1], [True], [None], [float("nan")], [1, 2]],
+)
+def test_invalid_sequence_speeds(speeds):
+    from clipflow.planning.sequence_timing import time_ordered_sequence
+
+    with pytest.raises(ValueError, match="Playback speeds"):
+        time_ordered_sequence(
+            music(),
+            [[(0, 3)]],
+            duration=2.0,
+            speeds=speeds,
+        )
+
+
 def test_ordered_timing_preserves_music_clock_and_measured_capacities():
     from clipflow.planning.sequence_timing import time_ordered_sequence
     result=time_ordered_sequence(music(),[[(0,2)],[(4,6)],[(8,10)]],duration=4.5,min_hold=.8)
