@@ -9,6 +9,20 @@ def register_timeline(server, jobs, read, write):
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.contracts.audio_timeline import AudioTimeline
+    from clipflow.contracts.project import ProjectPlan
+
+    @server.tool(annotations=write)
+    async def render_project(
+        plan: ProjectPlan, render: bool = False, start: int = 0, end: Optional[int] = None, reuse: bool = True
+    ) -> dict:
+        """Preflight an editable project. Inspect compatibility before setting render=true.
+
+        Start and end are zero-based output frames, end exclusive. Audio replaces legacy audio.
+        Order: edit, LUT, adjustments, ASS, typography. Reuse independent picture segments.
+        """
+        from clipflow.application.editing.project import render_project as make
+
+        return await anyio.to_thread.run_sync(make, jobs.workspace, plan, render, start, end, reuse)
 
     @server.tool(annotations=write)
     async def review_reel(

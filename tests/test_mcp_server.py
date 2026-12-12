@@ -52,6 +52,7 @@ EXPECTED_TOOLS = {
     "inspect_frames",
     "render_time_map",
     "align_dialogue",
+    "render_project",
     "review_reel",
     "separate_audio",
     "mix_audio",

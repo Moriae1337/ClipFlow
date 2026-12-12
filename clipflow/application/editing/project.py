@@ -1,0 +1,275 @@
+"""Validate and render an editable project with independent picture and sound."""
+
+import json
+import shutil
+import subprocess
+import wave
+from pathlib import Path
+from uuid import uuid4
+
+from clipflow.application.editing.audio_timeline import _media, mix_audio
+from clipflow.application.mcp.typography import _font, typography
+from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.project import ProjectPlan
+from clipflow.infrastructure.json_io import digest_json, write_json_atomic
+from clipflow.infrastructure.source_identity import source_signature
+from clipflow.rendering.commands import _build_audio_filtergraph
+from clipflow.rendering.mapped_renderer import _validate_dialogue
+from clipflow.rendering.project_qa import inspect_output
+from clipflow.rendering.renderer import render_preview
+from clipflow.rendering.timeline import _timeline_video_parts
+
+
+def _run(folder, args):
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-n", *args], cwd=folder, capture_output=True, timeout=1800
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode(errors="replace")[-1500:])
+
+
+def _prepare(ws, p, total):
+    edit = p.edit.model_copy(deep=True)
+    for clip in edit.clips:
+        clip.asset_path = str(ws.video(clip.asset_path))
+    if p.audio:
+        if abs(p.audio.duration - total / p.fps) > 1 / p.fps:
+            raise ValueError("Match the audio timeline to picture within one frame.")
+        for track in p.audio.tracks:
+            for event in track.events:
+                _media(ws, event.path)
+                if event.stem:
+                    _media(ws, event.stem)
+    else:
+        edit.music_path = str(_media(ws, edit.music_path))
+        for line in edit.dialogue_overlays:
+            line.asset_path = str(_media(ws, line.asset_path))
+        _validate_dialogue(edit)
+    if getattr(edit, "transitions", ()) and edit.transition_fps != p.fps:
+        raise ValueError("Transition fps mismatch.")
+    if p.typography:
+        for title in p.typography.titles:
+            _font(ws, title.font)
+            if title.end > total:
+                raise ValueError("Title exceeds project.")
+    if any(m.frame >= total for m in p.markers) or any(
+        not a.start < (a.end or total) <= total for a in p.adjustments
+    ):
+        raise ValueError("Marker or grade outside project.")
+    files = {}
+    for name, value, suffix in [("grade.cube", p.lut, ".cube"), ("text.ass", p.subtitles, ".ass")]:
+        if value:
+            path = ws.contained(ws.root / value)
+            if path.suffix.lower() != suffix or not path.is_file():
+                raise ValueError(f"Expected local {suffix} file.")
+            files[name] = path
+    return edit, files
+
+
+def _piece(ws, folder, p, edit, index, length, linked, reuse):
+    cut = edit.model_copy(deep=True)
+    cut.dialogue_overlays = []
+    cut.music_path = "silence.wav"
+    if not linked:
+        cut.music_start, cut.music_end = 0, length / p.fps
+        cut.clips = [] if index is None else [cut.clips[index]]
+        for clip in cut.clips:
+            clip.timeline_start, clip.timeline_end = 0, cut.music_end
+    sources = {c.asset_path: source_signature(Path(c.asset_path)) for c in cut.clips}
+    key = digest_json([1, cut.model_dump(mode="json"), sources, p.width, p.height, p.fps])
+    cache = ws.contained(ws.root / ".clipflow-cache" / "picture" / (key + ".json"))
+    if reuse and cache.is_file():
+        try:
+            saved = json.loads(cache.read_bytes())
+            picture = ws.video(saved["path"], allow_generated=True)
+            if saved["key"] == key and source_signature(picture) == saved["signature"]:
+                return picture, True
+        except (OSError, KeyError, ValueError, TypeError):
+            pass
+    picture = folder / (uuid4().hex + ".mp4")
+    if cut.clips:
+        cut.music_path = str(folder / "silence.wav")
+        render_preview(cut, str(picture), p.width, p.height, p.fps)
+    else:
+        _run(
+            folder,
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=black:s={p.width}x{p.height}:r={p.fps}",
+                "-frames:v",
+                str(length),
+                "-c:v",
+                "libx264",
+                str(picture),
+            ],
+        )
+    if reuse:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(
+            cache,
+            dict(key=key, path=picture.relative_to(ws.root).as_posix(), signature=source_signature(picture)),
+            overwrite=True,
+        )
+    return picture, False
+
+
+def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
+    fps = p.fps
+    for name, path in files.items():
+        shutil.copyfile(path, folder / name)
+    args, labels = [], []
+    for i, path in enumerate(pieces):
+        args += ["-i", str(path)]
+        labels.append(f"[{i}:v]")
+    graph = ["".join(labels) + f"concat=n={len(labels)}:v=1:a=0,settb=1/{fps},setpts=N+{origin}"]
+    if p.lut:
+        graph.append("lut3d=grade.cube")
+    for a in p.adjustments:
+        graph.append(
+            f"eq=contrast={a.contrast}:brightness={a.brightness}:saturation={a.saturation}:"
+            f"gamma={a.gamma}:enable='between(t,{a.start / fps - 0.000001},{(a.end or total) / fps - 0.000001})'"
+        )
+    if p.subtitles:
+        graph.append("ass=text.ass")
+    mix = None
+    if p.audio:
+        mix = mix_audio(ws, p.audio)
+        master = ws.audio(mix["master"])
+    else:
+        master = folder / "legacy.wav"
+        inputs = ["-i", edit.music_path]
+        for line in edit.dialogue_overlays:
+            inputs += ["-i", line.asset_path]
+        _run(
+            folder,
+            inputs
+            + [
+                "-filter_complex",
+                "".join(_build_audio_filtergraph(edit, 0, 1)),
+                "-map",
+                "[outa]",
+                "-c:a",
+                "pcm_f32le",
+                str(master),
+            ],
+        )
+    args += ["-i", str(master)]
+    titles = None
+    if p.typography:
+        clock = folder / "clock.mp4"
+        _run(
+            folder,
+            [
+                "-f",
+                "lavfi",
+                "-i",
+                f"color=black:s={p.width}x{p.height}:r={fps}",
+                "-frames:v",
+                str(total),
+                "-preset",
+                "ultrafast",
+                str(clock),
+            ],
+        )
+        titles = typography(ws, clock.relative_to(ws.root).as_posix(), p.typography, True)
+        args += ["-i", str(ws.video(titles["output"], allow_generated=True))]
+        graph[-1] += f"[base];[base][{len(labels) + 1}:v]overlay=shortest=1"
+    graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS[v]")
+    audio = f"[{len(labels)}:a]apad,atrim=start={start / fps}:end={end / fps},asetpts=PTS-STARTPTS[a]"
+    _run(
+        folder,
+        args
+        + [
+            "-filter_complex",
+            ",".join(graph) + ";" + audio,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-r",
+            str(fps),
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "libx264",
+            "-crf",
+            str(p.crf),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "320k",
+            "-movflags",
+            "+faststart",
+            "preview.mp4",
+        ],
+    )
+    return mix, titles
+
+
+def render_project(ws: Workspace, plan: ProjectPlan, render=False, start=0, end=None, reuse=True):
+    """Validate first. Explicit rendering publishes a snapshot and a frame-range preview."""
+    p = plan
+    parts, total = _timeline_video_parts(p.edit, p.fps)
+    end = total if end is None else end
+    if not p.edit.clips or not 0 <= start < end <= total:
+        raise ValueError("Expected clips and a nonempty frame range within the edit.")
+    edit, files = _prepare(ws, p, total)
+    linked = bool(getattr(edit, "transitions", ()))
+    report = dict(
+        start=start,
+        end=end,
+        total=total,
+        linked_picture=linked,
+        sound="AudioTimeline replaces legacy music and overlays" if p.audio else "legacy",
+        compatibility=[
+            "H.264 preview includes lossy preview intermediates and flattened layers.",
+            "Project JSON retains edits. AE, Fusion and CapCut native project export unavailable.",
+            "Full mix and title clocks retained even for ranges. Check speech across retimes manually.",
+            "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
+        ],
+    )
+    if not render:
+        return report
+    folder = ws.create_run("project-" + uuid4().hex)
+    write_json_atomic(folder / "project.json", p.model_dump(mode="json"), overwrite=False)
+    with wave.open(str(folder / "silence.wav"), "wb") as wav:
+        wav.setparams((1, 2, 8000, 0, "NONE", ""))
+        for _ in range(total // p.fps + 1):
+            wav.writeframes(bytes(16000))
+    cursor, anchors, blocks = 0, {}, []
+    for part in parts:
+        index = part.input_index
+        if index is not None:
+            clip = edit.clips[index]
+            if (
+                clip.time_map is None
+                and clip.speed == 1
+                and not getattr(clip, "effect_stack", None)
+                and not linked
+            ):
+                anchors[cursor] = (index, clip)
+        if (cursor < end and cursor + part.frame_count > start) or p.typography:
+            blocks.append((cursor, index, part.frame_count))
+        cursor += part.frame_count
+    if linked:
+        blocks = [(0, None, total)]
+    pieces, hits = [], []
+    for offset, index, length in blocks:
+        path, hit = _piece(ws, folder, p, edit, index, length, linked, reuse)
+        pieces.append(path)
+        hits.append(dict(frame=offset, clip=index, cached=hit))
+    mix, titles = _finish(ws, folder, p, edit, files, pieces, blocks[0][0], start, end, total)
+    output = folder / "preview.mp4"
+    qa = inspect_output(output, start, end, p.fps, anchors)
+    report.update(
+        output=output.relative_to(ws.root).as_posix(),
+        blocks=hits,
+        mix=mix,
+        titles=titles,
+        plan=(folder / "project.json").relative_to(ws.root).as_posix(),
+        qa=qa,
+    )
+    write_json_atomic(folder / "report.json", report, overwrite=False)
+    return report

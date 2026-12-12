@@ -1,0 +1,46 @@
+"""Portable edit envelope. Layer windows are half-open on the output frame clock."""
+
+from typing import Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from clipflow.contracts.audio_timeline import AudioTimeline
+from clipflow.contracts.plan import EditPlan
+from clipflow.contracts.typography import TypographyPlan
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Adjustment(_Record):
+    """Apply a static grade over a frame interval, in list order."""
+
+    start: int = Field(default=0, ge=0)
+    end: Optional[int] = Field(default=None, gt=0)
+    contrast: float = Field(default=1, ge=0, le=3)
+    brightness: float = Field(default=0, ge=-1, le=1)
+    saturation: float = Field(default=1, ge=0, le=3)
+    gamma: float = Field(default=1, ge=0.1, le=10)
+
+
+class Marker(_Record):
+    frame: int = Field(ge=0)
+    label: str = Field(min_length=1)
+
+
+class ProjectPlan(_Record):
+    """Keep source edits on the music clock and finishing layers on the preview clock."""
+
+    version: Literal[1] = 1
+    edit: EditPlan
+    audio: Optional[AudioTimeline] = None
+    typography: Optional[TypographyPlan] = None
+    subtitles: Optional[str] = None
+    lut: Optional[str] = None
+    adjustments: list[Adjustment] = Field(default_factory=list)
+    markers: list[Marker] = Field(default_factory=list)
+    width: int = Field(default=1280, ge=2, le=7680, multiple_of=2)
+    height: int = Field(default=720, ge=2, le=7680, multiple_of=2)
+    fps: int = Field(default=24, ge=1, le=120)
+    crf: int = Field(default=17, ge=0, le=51)
