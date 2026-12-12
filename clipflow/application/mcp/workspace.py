@@ -54,6 +54,10 @@ class Workspace:
         """Resolve a music source from the audio-file allowlist."""
         return self._media(path, AUDIO_SUFFIXES)
 
+    def overlay(self, path: str) -> Path:
+        """Resolve a supported visual overlay inside the workspace."""
+        return self._media(path, {".ass", ".png"})
+
     def create_run(self, job_id: str) -> Path:
         """Create a fresh output directory without reusing existing results."""
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", job_id):
