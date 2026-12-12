@@ -3,6 +3,7 @@
 from typing import Any, Optional
 
 from clipflow.animation.edit import Change
+from clipflow.animation.interchange import Target
 from clipflow.animation.model import Animation, catalog
 
 
@@ -53,3 +54,22 @@ def register_animation(server, jobs, read, write):
         Opacity previews over black. Inspect output with inspect_frames and revise by ID.
         """
         return await anyio.to_thread.run_sync(api.preview_animation, jobs.workspace, path)
+
+    @server.tool(annotations=read)
+    async def check_animation(path: str) -> dict[str, Any]:
+        """Check frame values and per-effect support for preview, After Effects, Fusion and CapCut.
+
+        Review issues, approximations and host assumptions before export. No editor is launched.
+        """
+        return await anyio.to_thread.run_sync(api.check_animation, jobs.workspace, path)
+
+    @server.tool(annotations=write)
+    async def export_animation(path: str, target: Target, allow_approximation: bool = False) -> dict[str, Any]:
+        """Write editable JSX, Fusion Lua or CapCut STDraft layout patch plus source plan.
+
+        Does not execute scripts or bake pixels. Check status before using artifact.
+        Run JSX with the source online. For Fusion select a prepared trimmed input.
+        Apply the CapCut layout to a matching segment with update_placement.
+        Explicitly allow approximations only after reviewing check_animation.
+        """
+        return await anyio.to_thread.run_sync(api.export_animation, jobs.workspace, path, target, allow_approximation)
