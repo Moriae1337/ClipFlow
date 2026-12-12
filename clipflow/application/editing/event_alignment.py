@@ -2,6 +2,8 @@
 
 import math
 
+from clipflow.contracts.retiming import preview_frame
+
 
 def align_events(clips: list[dict], events: list[dict], timing: dict, origin: float, ramps=None) -> tuple[list[dict], dict]:
     """Slide source trims to align requested events without moving cuts.
@@ -28,8 +30,8 @@ def align_events(clips: list[dict], events: list[dict], timing: dict, origin: fl
         a, b = clip["timeline_start"], clip["timeline_end"]
         if not a <= target < b:
             raise ValueError(f"clip {i}: target_beat must be in song interval [{a:.6f}, {b:.6f})")
-        first, stop = round((a - origin) * fps), round((b - origin) * fps)
-        frame = round((target - origin) * fps)
+        first, stop = preview_frame(a, origin, fps), preview_frame(b, origin, fps)
+        frame = preview_frame(target, origin, fps)
         if not first <= frame < stop:
             raise ValueError(f"clip {i}: target rounds outside the clip, choose an earlier beat")
         speed = clip.get("speed", 1.0)

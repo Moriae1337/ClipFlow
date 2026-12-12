@@ -12,7 +12,7 @@ SERVER_INSTRUCTIONS = (
     "Consider slow motion and speed ramps to emphasize emotional reactions, "
     "peaks of movement, musical accents and contrast between shots. "
     "Choose timing that serves the story, rhythm and visual impact. "
-    'For example, try_cut ramps=[{"clip":2,"speed":0.75,"entry":1.5,"exit":0.5}] '
+    'For example, try_cut retiming=[{"clip":2,"speed":0.75,"entry":1.5,"exit":0.5}] '
     "eases into slow motion. "
     "Keep stills and synced dialogue at 1x. Use your judgment. "
     "Build plan_song from observed moments with shot, saw and role. Use one chapter and explain why "

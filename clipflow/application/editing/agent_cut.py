@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.application.editing.preflight import MOSTLY_SPEECH
+from clipflow.contracts.retiming import preview_frame
 from clipflow.dialogue.story.source_speech import source_speech_fraction
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning.sequence_timing import cut_min_hold
@@ -1256,6 +1257,7 @@ def try_cut(
     include_words: bool = False,
     auto_shift: bool = False,
     cut_times: Optional[List[Optional[float]]] = None,
+    retiming: Optional[List[dict]] = None,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
@@ -1275,6 +1277,7 @@ def try_cut(
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
         not add up, and each clip shows the ``wanted`` hold next to its real one.
+    :param retiming: Sparse overrides in shot order. Omitted clips play at 1x.
     :param ramps: Optional per-clip entry and exit multipliers of the mean speed.
     :param speeds: Override planned multipliers in shot order. Assigned source dialogue restores normal speed.
     :param events: One optional source event per clip, targeted in original song seconds.
@@ -1290,7 +1293,7 @@ def try_cut(
     result = _cut_attempt(
         video, shots, audio, output, music_start=music_start, duration=duration, catalog=catalog,
         music=music, lines=lines, previous=previous, chapter=chapter, needs=needs, trims=trims,
-        holds=holds, looked=looked, own_lines=own_lines, events=events, speeds=speeds, ramps=ramps,
+        holds=holds, looked=looked, own_lines=own_lines, events=events, speeds=speeds, ramps=ramps, retiming=retiming,
         auto_shift=auto_shift, cut_times=cut_times, word_snapshot={} if include_words else None,
     )
     if include_words and result["plan"]:
@@ -1304,7 +1307,7 @@ def try_cut(
 
 def _cut_attempt(
     video, shots, audio, output, *, music_start, duration, catalog, music, lines, previous, chapter,
-    needs, trims, holds, looked, own_lines, events, speeds, ramps, auto_shift, cut_times, word_snapshot,
+    needs, trims, holds, looked, own_lines, events, speeds, ramps, retiming, auto_shift, cut_times, word_snapshot,
 ) -> Dict[str, Any]:
     """Resolve one candidate, sharing the first requested transcript revision across retries."""
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
@@ -1331,7 +1334,7 @@ def _cut_attempt(
         if not moments:
             return failed("give shots, or plan moments with plan_song and leave shots out to cut them")
         shots, needs = [m["shot"] for m in moments], list(range(len(moments)))
-        if speeds is None and any("speed" in m for m in moments):
+        if retiming is None and speeds is None and any("speed" in m for m in moments):
             speeds = [m.get("speed") for m in moments]
         if trims is None and any("trim" in m for m in moments):
             trims = [m.get("trim") for m in moments]
@@ -1378,6 +1381,12 @@ def _cut_attempt(
     evidence = None
     locks = []
     try:
+        if retiming is not None:
+            from clipflow.application.editing.retiming import expand_retiming
+
+            if speeds is not None or ramps is not None:
+                raise ValueError("Use retiming alone or the legacy speeds and ramps.")
+            speeds, ramps = expand_retiming(retiming, len(shots))
         requested, curves = resolve_ramps(ramps, speeds, len(shots))
         rates = requested
         if lines and (curves or any(rate != 1.0 for rate in requested)):
@@ -1551,7 +1560,7 @@ def _cut_attempt(
                 video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
                 music_start=music_start, duration=duration, catalog=catalog, music=music,
                 lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
-                trims=trims, holds=holds, looked=looked, own_lines=False, speeds=speeds, events=events, ramps=ramps,
+                trims=trims, holds=holds, looked=looked, own_lines=False, speeds=speeds, events=events, ramps=ramps, retiming=None,
                 auto_shift=auto_shift, cut_times=cut_times, word_snapshot=word_snapshot,
             )
 
@@ -1581,7 +1590,7 @@ def _cut_attempt(
             if target is None:
                 continue
             at = clips[i]["timeline_end"]
-            frame = round((at - origin) * fps)
+            frame = preview_frame(at, origin, fps)
             preview = origin + frame / fps
             cuts.append(dict(after_clip=i, requested_song_time=target, timeline_time=at,
                              preview_frame=frame, fps=fps, preview_song_time=round(preview, 6),

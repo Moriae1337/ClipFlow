@@ -3,7 +3,23 @@ import pytest
 from clipflow.contracts.retiming import (
     available_playback_duration,
     playback_duration,
+    preview_frame,
 )
+
+
+@pytest.mark.parametrize(
+    ("song_time", "origin", "fps", "expected"),
+    [
+        (5.0, 5.0, 30, 0),
+        (6.237, 5.0, 30, 37),
+        (5.25, 5.0, 10, 2),
+        (5.75, 5.0, 10, 8),
+        (19.76308, 1.02, 30, 562),
+        (19.76308, 1.02, 60, 1125),
+    ],
+)
+def test_preview_frame_uses_song_origin_and_rounds_ties_to_even(song_time, origin, fps, expected):
+    assert preview_frame(song_time, origin, fps) == expected
 
 
 def test_default_playback_duration():

@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.plan import EditPlan
+from clipflow.contracts.retiming import preview_frame
 from clipflow.application.editing.motion_review import motion_review
 from clipflow.rendering.renderer import render_preview
 
@@ -31,5 +32,5 @@ def render_time_map(workspace: Workspace, plan: EditPlan, width: int, height: in
         "plan": snapshot.relative_to(workspace.root).as_posix(),
         **review_data,
         "fps": fps,
-        "frame_count": round((plan.music_end - plan.music_start) * fps),
+        "frame_count": preview_frame(plan.music_end, plan.music_start, fps),
     }

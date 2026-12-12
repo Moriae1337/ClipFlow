@@ -35,6 +35,8 @@ def motion_review(plan, fps: int = 30, *, targets=None):
             notes.append("Check for stutter. Try a faster curve or a more active source interval.")
         elif row["decisions"]["repeat"] * 2 > row["frames"]:
             notes.append("Many source pairs look alike. Check motion before slowing further.")
+        if row["issues"]["local_warp"]:
+            notes.append("Local edge distortion suspected. Frames with this warning were retained.")
         if row["issues"]:
             notes.append("Inspect flagged frames. Try off or shorten the ramp if edges double or bend.")
         if row["decisions"]["missing_weights"]:

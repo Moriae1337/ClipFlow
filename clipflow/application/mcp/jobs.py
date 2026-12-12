@@ -1067,6 +1067,7 @@ class EditJobs:
         auto_shift: bool = False,
         cut_times: Optional[list] = None,
         ramps: Optional[list[dict]] = None,
+        retiming: Optional[list[dict]] = None,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
@@ -1086,13 +1087,15 @@ class EditJobs:
                          looked=self._looked(source), own_lines=own_lines, auto_shift=auto_shift, events=events,
                          **({"cut_times": list(cut_times)} if cut_times is not None else {}),
                          **({"include_words": True} if include_words else {}),
-                         **({"ramps": ramps} if ramps else {}),
+                         **({"retiming": retiming} if retiming is not None else {}),
+                         **({"ramps": ramps} if ramps is not None else {}),
                          **({"speeds": list(speeds)} if speeds is not None else {}))
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
                       trims=list(trims or []),
                       **({"cut_times": list(cut_times)} if cut_times is not None else {}),
-                      **({"ramps": ramps} if ramps else {}),
+                      **({"retiming": retiming} if retiming is not None else {}),
+                      **({"ramps": ramps} if ramps is not None else {}),
                       **({"speeds": list(speeds)} if speeds is not None else {}),
                       holds=list(holds or []), lines=len(lines or []), status=result["status"], problems=result["problems"],
                       notes=result.get("notes", []),

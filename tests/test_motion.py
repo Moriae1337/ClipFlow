@@ -61,3 +61,26 @@ def test_catalog_ramps_preserve_draft_and_dialogue():
     voiced = EditPlan(**dict(plan.model_dump(), dialogue_overlays=[
         dict(asset_path="a", source_start=1, source_end=2, timeline_start=2.5)]))
     assert apply_ramps(voiced, [need.ramp]) == voiced
+
+
+def test_sparse_retiming_matches_legacy_rates_and_curves():
+    from clipflow.application.editing.retiming import expand_retiming
+
+    curve = dict(clip=2, entry=1.5, exit=0.5, speed=0.6, interpolation="film")
+    speeds, ramps = expand_retiming([curve, dict(clip=0, speed=1.2)], 4)
+    assert resolve_ramps(ramps, speeds, 4) == resolve_ramps([curve], [1.2, None, None, None], 4)
+    assert expand_retiming([], 3) == ([1.0] * 3, [])
+
+
+@pytest.mark.parametrize("rows", [
+    [dict(clip=0, speed=0.5)] * 2,
+    [dict(clip=1, speed=1.5)],
+    [dict(clip=0, speed=0.5, entry=1.5)],
+    [dict(clip=0, speed=False)],
+    [dict(clip=0, speed=0.5, interpolation="auto")],
+])
+def test_sparse_retiming_rejects_invalid_entries(rows):
+    from clipflow.application.editing.retiming import expand_retiming
+
+    with pytest.raises(ValueError):
+        expand_retiming(rows, 1)

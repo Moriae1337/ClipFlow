@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from clipflow.contracts.plan import EditPlan
+from clipflow.contracts.retiming import preview_frame
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ def _timeline_video_parts(edit_plan: EditPlan, fps: int) -> tuple[list[_VideoPar
     if fps <= 0:
         raise ValueError("Preview fps must be positive.")
     duration = edit_plan.music_end - edit_plan.music_start
-    total_frames = round(duration * fps)
+    total_frames = preview_frame(edit_plan.music_end, edit_plan.music_start, fps)
     if duration <= 0 or total_frames < 1:
         raise ValueError("Music window must contain at least one preview frame.")
 
@@ -41,8 +42,8 @@ def _timeline_video_parts(edit_plan: EditPlan, fps: int) -> tuple[list[_VideoPar
         if clip.timeline_start < previous_end - 1e-3:
             raise ValueError("Overlapping video clips cannot be rendered as one preview track.")
 
-        start_frame = round((clip.timeline_start - edit_plan.music_start) * fps)
-        end_frame = round((clip.timeline_end - edit_plan.music_start) * fps)
+        start_frame = preview_frame(clip.timeline_start, edit_plan.music_start, fps)
+        end_frame = preview_frame(clip.timeline_end, edit_plan.music_start, fps)
         if start_frame < 0 or end_frame > total_frames:
             raise ValueError("A video clip falls outside the preview frame window.")
         if end_frame <= start_frame:

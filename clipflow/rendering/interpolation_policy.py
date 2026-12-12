@@ -60,12 +60,29 @@ def candidate_issue(left, right, image, alpha: float) -> Optional[str]:
     kernel = np.ones((5, 5), np.uint8)
     outside = cv2.max(cv2.subtract(cv2.erode(low, kernel), c),
                       cv2.subtract(c, cv2.dilate(high, kernel)))
-    if np.mean(outside > 48) > 0.05:
+    unsupported = outside > 48
+    share = unsupported.mean()
+    if share > 0.05:
         return "warp"
-    if 0.2 <= alpha <= 0.8:
-        moving = cv2.absdiff(a, b) > 48
-        if moving.mean() > 0.02:
-            blend = cv2.addWeighted(a, 1 - alpha, b, alpha, 0)
-            if np.mean(cv2.absdiff(c, blend)[moving] < 4) > 0.9:
+
+    moving = cv2.absdiff(a, b) > 48
+    if 0.2 <= alpha <= 0.8 and moving.sum() >= 128:
+        blend = cv2.addWeighted(a, 1 - alpha, b, alpha, 0)
+        matched = moving & (cv2.absdiff(c, blend) < 4)
+        if matched.sum() > 0.9 * moving.sum():
+            return "ghost"
+        if matched.sum() >= 128:
+            def count(mask):
+                return cv2.boxFilter(mask.astype(np.uint8), cv2.CV_32S, (32, 32),
+                                     normalize=False, borderType=cv2.BORDER_CONSTANT)
+
+            hits = count(matched)
+            if np.any((hits >= 128) & (hits > 0.95 * count(moving))):
                 return "ghost"
+
+    # A local anomaly does not justify replacing the entire frame.
+    if share > 0.002:
+        excess = unsupported.astype(np.float32) - moving.astype(np.float32) * 0.5
+        if cv2.blur(excess, (32, 32), borderType=cv2.BORDER_CONSTANT).max() > 0.5:
+            return "local_warp"
     return None
