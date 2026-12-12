@@ -5,7 +5,7 @@ import math
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect
+from clipflow.contracts.audio_effects import AudioEffect, ParametricEQ
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -62,16 +62,31 @@ def animated_lowpass(audio: np.ndarray, curve: ScalarCurve) -> np.ndarray:
     return _animated_filter(audio, curve, highpass=False)
 
 
+def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
+    """Apply one peaking biquad independently to each channel."""
+    omega = math.tau * effect.frequency_hz / RATE
+    alpha = math.sin(omega) / (2 * effect.q)
+    # Split gain between numerator and denominator so opposite gains are reciprocal.
+    amplitude = 10 ** (effect.gain_db / 40)
+    middle = -2 * math.cos(omega)
+    b = [1 + alpha * amplitude, middle, 1 - alpha * amplitude]
+    a = [1 + alpha / amplitude, middle, 1 - alpha / amplitude]
+    return signal.lfilter(b, a, audio, axis=0).astype(np.float32)
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect]) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        highpass = effect.kind == "highpass"
-        if isinstance(effect.cutoff_hz, ScalarCurve):
-            processed = _animated_filter(audio, effect.cutoff_hz, highpass)
+        if isinstance(effect, ParametricEQ):
+            if effect.gain_db == 0:
+                continue
+            processed = parametric_eq(audio, effect)
+        elif isinstance(effect.cutoff_hz, ScalarCurve):
+            processed = _animated_filter(audio, effect.cutoff_hz, effect.kind == "highpass")
         else:
-            processed = _fixed_filter(audio, effect.cutoff_hz, highpass)
+            processed = _fixed_filter(audio, effect.cutoff_hz, effect.kind == "highpass")
         if effect.mix < 1:
             processed -= audio
             processed *= effect.mix
