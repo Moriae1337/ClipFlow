@@ -39,6 +39,9 @@ def test_native_tracks(tmp_path):
     assert all(r["supported"] for r in report["targets"])
     result = export_animation(ws, path, "fusion", False)
     script = Path(result["artifact"]).read_text()
+    group = Path(result["zero_origin_setting"]).read_text()
+    assert "CF1_fade_Blend = BezierSpline" in group
+    assert "[15.0] = {1.0, LH = {7.5, 0.5}" in group
     assert "[first + 15.0] = {1.0, LH = {first + 7.5, 0.5}" in script
     assert "RH = {first + 3.75, 0.25}" in script
     assert "SetKeyFrames(keys, true)" in script
@@ -64,12 +67,16 @@ def test_blocked_stack_has_no_partial_export(tmp_path, target):
 
 
 def test_capcut_space_and_collisions():
+    from clipflow.animation.fusion import lua, setting
+
     t = {"id": "move", "kind": "transform", "params": {"offset_x": .3, "offset_y": -.1, "scale": 1.1}}
     plan = make_plan(t)
     layout, _ = capcut_layout(plan, plan.effects[1])
     assert layout == {"position_x": .6, "position_y": .2, "scale_x": 1.1, "scale_y": 1.1, "rotation": 0}
     assert not preflight(make_plan(t, {**t, "id": "move2"}), "capcut")["supported"]
-    assert not preflight(plan, "fusion")["supported"]
+    assert preflight(plan, "fusion")["supported"]
+    assert "path.X = 0.8" in lua(plan) and "path.Y = 0.6" in lua(plan)
+    assert "Y = Input { Value = 0.6 }" in setting(plan)
     assert preflight(make_plan({"id": "off", "kind": "grain", "enabled": False}), "fusion")["supported"]
 
 

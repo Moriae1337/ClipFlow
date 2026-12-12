@@ -115,9 +115,6 @@ def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
         return "No verified hold interpolation on this writer."
     if target == "capcut" and e.kind in seen:
         return "Stack would overwrite an existing layout property."
-    if target == "fusion" and e.kind == "transform":
-        if any(e.params.get(name, 0) != 0 for name in ("offset_x", "offset_y")):
-            return "Fusion point animation is not implemented."
     return ""
 
 

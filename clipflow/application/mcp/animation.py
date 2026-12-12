@@ -96,7 +96,7 @@ def export_animation(workspace: Workspace, path: str, target: Target, allow_appr
     import json
 
     from clipflow.animation.after_effects import jsx
-    from clipflow.animation.fusion import lua
+    from clipflow.animation.fusion import lua, setting
 
     plan = load_animation(workspace, path)
     check_samples(plan)
@@ -132,6 +132,10 @@ def export_animation(workspace: Workspace, path: str, target: Target, allow_appr
     run = workspace.create_run("animation_export_" + uuid4().hex)
     artifact = run / filename
     artifact.write_text(content, encoding="utf-8")
+    if target == "fusion":
+        group = run / "animation.setting"
+        group.write_text(setting(plan), encoding="utf-8")
+        result["zero_origin_setting"] = str(group)
     (run / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return {**result, **snapshot(run, plan), "status": "written", "artifact": str(artifact)}
 
