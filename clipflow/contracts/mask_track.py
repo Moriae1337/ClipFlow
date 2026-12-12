@@ -1,8 +1,8 @@
 """Describe reusable frame masks independently of their producer."""
 
-from typing import Literal
+from typing import Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 
 class MaskTrack(BaseModel):
@@ -34,3 +34,19 @@ class MaskTrack(BaseModel):
         if not 0 <= index < self.frame_count:
             raise ValueError("Frame outside mask interval.")
         return index
+
+
+class MaskReference(BaseModel):
+    """Reference a reusable mask track from an effect."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    track_id: str = Field(min_length=1)
+    invert: StrictBool = False
+
+    def resolve(self, tracks: Mapping[str, MaskTrack]) -> MaskTrack:
+        """Resolve the referenced track without loading media."""
+        track = tracks.get(self.track_id)
+        if track is None or track.id != self.track_id:
+            raise ValueError(f"Unknown mask track: {self.track_id}")
+        return track
