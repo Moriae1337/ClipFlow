@@ -10,8 +10,8 @@ from clipflow.application.editing.map_outline import (
     prepare_map_outline_request,
     validate_episode_outline,
 )
-from tests.test_block_map import indexed  # noqa: F401
-from tests.test_map_outline import MAP, mapped  # noqa: F401
+from tests.test_block_map import indexed as indexed
+from tests.test_map_outline import MAP, mapped as mapped
 
 EPISODES = dict(episodes=[
     dict(index=0, first_block=0, last_block=1, start=0.0, end=60.0, title="Arrival", summary="They arrive.",

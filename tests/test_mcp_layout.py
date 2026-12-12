@@ -69,6 +69,10 @@ def test_mcp_sdk_contract_matches_original():
                 "look_source",
                 "look_shot",
                 "inspect_frames",
+                "render_time_map",
+                "preview_grade",
+                "analyze_color",
+                "mix_sfx",
                 "list_sfx_providers",
                 "search_provider_sfx",
                 "search_sfx",
@@ -79,12 +83,16 @@ def test_mcp_sdk_contract_matches_original():
                 "measure_overlay",
                 "preview_overlay",
                 "render_overlay",
+                "composite_layers",
+                "text_preflight",
+                "render_typography",
                 "look_song",
                 "plan_song",
                 "find_lines",
                 "try_cut",
                 "check_cut",
                 "look_final",
+                "import_cut_to_ae",
                 "apply_cut",
                 "start_block_map",
                 "prepare_cut_audit",
@@ -135,7 +143,7 @@ def test_mcp_sdk_contract_matches_original():
         short = "a short catalog edit (at most 40 s) from"
         assert short in edit["description"]
         edit["description"] = edit["description"].replace(short, "a catalog edit from")
-        song = "\nFor a whole song or any longer music use start_song_edit instead.\n"
+        song = "\nFor an automated catalog job covering a whole song or longer music, use start_song_edit.\n"
         assert song in edit["description"]
         edit["description"] = edit["description"].replace(song, "")
         selection = (

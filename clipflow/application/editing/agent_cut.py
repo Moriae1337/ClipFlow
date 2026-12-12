@@ -3,7 +3,6 @@
 import functools
 import json
 import math
-import re
 import subprocess
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -11,6 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from clipflow.application.editing.preflight import MOSTLY_SPEECH
 from clipflow.dialogue.story.source_speech import source_speech_fraction
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning.sequence_timing import cut_min_hold
 
 PathLike = Union[Path, str]
 # Shots on one look; past it the list is thinned and the agent zooms into a narrower range.
@@ -20,12 +20,18 @@ CUT_SHEET_CLIPS = 10
 SHOT_ID_CHARS = 12
 
 
-def load_transcript(database: Any, source_id: str) -> Optional[Any]:
-    """Return the latest stored ``SpeechAnalysis`` of a source, or ``None``."""
+def _latest_speech(database: Any, source_id: str) -> Tuple[Optional[str], Optional[Any]]:
+    """Read the transcript and its identifier from the same revision."""
     from clipflow.dialogue.store import get_transcript, latest_transcript_id
 
     transcript_id = latest_transcript_id(database.connection, source_id)
-    return None if transcript_id is None else get_transcript(database.connection, transcript_id)
+    analysis = None if transcript_id is None else get_transcript(database.connection, transcript_id)
+    return transcript_id, analysis
+
+
+def load_transcript(database: Any, source_id: str) -> Optional[Any]:
+    """Return the latest stored ``SpeechAnalysis`` of a source, or ``None``."""
+    return _latest_speech(database, source_id)[1]
 
 
 def source_speech(database: Any, source_id: str) -> Optional[List[Tuple[float, float]]]:
@@ -51,11 +57,17 @@ def _muted_spans(path: str, stamp: Tuple[int, int]) -> Tuple[Tuple[float, float]
     run = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
                          capture_output=True)
     if run.returncode != 0:
-        return ()
+        from clipflow.application.sources.inventory import probe_video
+
+        try:
+            meta = probe_video(Path(path))
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return ()
+        return () if meta["has_audio"] else ((0.0, meta["duration_seconds"]),)
     samples = np.frombuffer(run.stdout, np.int16).astype(np.float32) / 32768
     step = int(rate * MUTED_WINDOW)
     if len(samples) < step:
-        return ((0.0, math.inf),)  # no sound track at all
+        return ()  # Less than one window cannot establish sustained silence.
     windows = samples[: len(samples) // step * step].reshape(-1, step)
     quiet = 20 * np.log10(np.sqrt((windows ** 2).mean(axis=1)) + 1e-12) < MUTED_DB
     spans, begin = [], None
@@ -75,8 +87,8 @@ def muted_spans(video: PathLike) -> List[Tuple[float, float]]:
     Live 2026-12-10: bleach.mp4 went silent from 117 s to its end; its talking shots had no transcript there,
     passed every silent-mouth check and became an edit of mouths talking with no voice.
 
-    :returns: ``(start, end)`` in source seconds; ``[(0, inf)]`` with no sound track; ``[]`` when the
-        video cannot be read.
+    :returns: Finite source intervals in seconds, the video duration for a missing audio track,
+        or an empty list if no silence could be established.
     """
     try:
         stat = Path(video).stat()
@@ -95,22 +107,22 @@ def muted_share(start: float, end: float, muted: List[Tuple[float, float]]) -> f
 def muted_text(start: float, end: float, muted: List[Tuple[float, float]]) -> str:
     """Name the muted span that overlaps ``[start, end)`` most, as ``a-b s``."""
     a, b = max(muted, key=lambda s: min(end, s[1]) - max(start, s[0]))
-    return f"{a:.1f}-{b:.1f} s" if math.isfinite(b) else "the whole video"
+    return f"{a:.1f}-{b:.1f} s"
 
 
-MUTED_PICK = ("a mouth there may talk with no voice and none of its lines can be heard; pick a shot from a part "
-              "with sound")
+MUTED_NOTE = "check for visible speech without a voice; silent visuals can be used with music"
 
 
-def shots_in_range(snapshot: dict, start: float, end: float, limit: int = LOOK_SHOTS) -> Tuple[List[dict], bool]:
-    """Return shots overlapping ``[start, end)`` in source order, evenly thinned to ``limit``.
-
-    :returns: The shots and whether any were left out.
-    """
-    found = sorted(
+def shots_in_range(snapshot: dict, start: float, end: float) -> List[dict]:
+    """Return every shot overlapping ``[start, end)`` in source order."""
+    return sorted(
         (s for s in snapshot["shots"] if s["candidate"]["source_end"] > start and s["candidate"]["source_start"] < end),
         key=lambda s: s["candidate"]["source_start"],
     )
+
+
+def overview_shots(found: List[dict], limit: int = LOOK_SHOTS) -> Tuple[List[dict], bool]:
+    """Sample the ordered range evenly and indicate whether shots were omitted."""
     if len(found) <= limit:
         return found, False
     step = len(found) / limit
@@ -184,15 +196,16 @@ def _motion_rows(shots: Sequence[dict], start: float, end: float) -> list:
 
 
 def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
-                page: Optional[int] = None) -> Dict[str, Any]:
+                page: Optional[int] = None, include_frames: bool = True) -> Dict[str, Any]:
     """List shots of a source range with time, speech share and motion, plus sheets of their frames.
 
     :param start: Source second where the range starts; ``end`` is in source seconds too.
     :param page: Show the range's shots page by page, ``LOOK_SHOTS`` each in source order with all three
         frames, instead of the thinned overview; ``pages`` says how many there are.
+    :param include_frames: False skips JPEG generation and returns null ``frames`` and empty ``sheets``.
     :returns: ``shots`` (``scene`` is the SCENE number on the sheets), ``thinned``, ``skipped`` (runs a
         thinned look left out), ``page``, ``pages``, ``speech_known``, ``muted`` (source spans with no
-        sound at all; their shots carry ``no_sound`` and are kept out of plans), ``frames`` (each shot's middle
+        sound at all; their shots carry ``no_sound`` for review), ``frames`` (each shot's middle
         frame when thinned, else its start, middle and end) and ``sheets`` as JPEG bytes.
         Each shot's ``peak_motion_time`` is a source-second hint that may be a fallback
         when ``motion_sample_count`` is zero.
@@ -211,14 +224,14 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
         speech = source_speech(database, source_id)
     muted = muted_spans(video)
     # Live 2026-12-09: thinning hid which shots were left out; skipped names them, page shows them.
-    found = shots_in_range(snapshot, start, end, limit=10**6)[0]
+    found = shots_in_range(snapshot, start, end)
     pages = max(1, math.ceil(len(found) / LOOK_SHOTS))
     if page is not None:
         if type(page) is not int or not 0 <= page < pages:
             raise ValueError(f"page must be 0-{pages - 1} for this range")
         shots, thinned = found[page * LOOK_SHOTS:(page + 1) * LOOK_SHOTS], False
     else:
-        shots, thinned = shots_in_range(snapshot, start, end)
+        shots, thinned = overview_shots(found)
     listed = []
     for index, shot in enumerate(shots):
         c = shot["candidate"]
@@ -234,15 +247,17 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
             motion_sample_count=len(_motion_samples(shot)),
             **({"no_sound": round(silent, 2)} if silent >= MUTED_SHARE else {}),
         ))
-    spans = [(s["candidate"]["file_path"], s["candidate"]["source_start"], s["candidate"]["source_end"])
-             for s in shots]
-    # Live 2026-12-09: a caption or another character at a shot's edge showed only on try_cut's sheet;
-    # zoomed in, the first and last frames show them before the cut.
-    sheets = frame_sheets(spans) if thinned else cut_sheets(spans)
+    frames, sheets = None, []
+    if include_frames:
+        spans = [(s["candidate"]["file_path"], s["candidate"]["source_start"], s["candidate"]["source_end"])
+                 for s in shots]
+        # Zoomed views include edges to reveal captions and other characters before the cut.
+        frames = "middle" if thinned else "start, middle, end"
+        sheets = frame_sheets(spans) if thinned else cut_sheets(spans)
     return dict(range=[start, end], shots=listed, thinned=thinned,
                 skipped=skipped_gaps(found, shots) if thinned else [], page=page, pages=pages,
                 speech_known=speech is not None, muted=[[a, b] for a, b in muted if b > start and a < end],
-                frames="middle" if thinned else "start, middle, end", sheets=sheets)
+                frames=frames, sheets=sheets)
 
 
 LOOK_SHOT_FRAMES = (4, 16)
@@ -263,13 +278,14 @@ def shot_frame_times(start: float, end: float, frames: int, edge: float = 0.05) 
 
 def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None, start: Optional[float] = None,
               end: Optional[float] = None, frames: int = 8, size: str = "large",
-              crop: Optional[Sequence[float]] = None, inspect_repeats: bool = False) -> Dict[str, Any]:
+              crop: Optional[Sequence[float]] = None, inspect_repeats: bool = False, inspect_motion: bool = False) -> Dict[str, Any]:
     """Show frames of one shot or source range with their exact times, optionally larger or cropped.
 
     Live 2026-12-09: trims were guessed from START/MIDDLE/END frames without times, and a character
     flashing 0.3 s before a shot's end never showed.
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge, each side at least 0.1.
+    :param inspect_motion: Include source-clock change peaks and estimated distinct picture rate.
     :param inspect_repeats: Compare consecutive full frames over up to 30 source seconds.
     :returns: ``shot`` (its id or None), ``range``, ``frames`` as ``{frame, time}``, ``cuts`` (source times
         where the picture changes at once inside the range, a hint for trims), ``speech`` (share of the range
@@ -312,7 +328,13 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SHOT_SECONDS:g} s")
     times = shot_frame_times(start, end, frames)
     extra = {}
-    if inspect_repeats:
+    if inspect_motion:
+        from clipflow.application.editing.motion import inspect_motion_window
+
+        extra["motion"] = inspect_motion_window(path, start, end, include_repeats=inspect_repeats)
+        if inspect_repeats:
+            extra["repeated_frames"] = extra["motion"].pop("repeated_frames")
+    elif inspect_repeats:
         from clipflow.scenes import inspect_repeated_frames
 
         extra["repeated_frames"] = inspect_repeated_frames(path, start, end)
@@ -329,11 +351,12 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
                 motion_samples=_motion_rows([found] if shot is not None else snapshot["shots"], start, end),
                 speech=round(source_speech_fraction(start, end, speech), 2) if speech and silent < MUTED_SHARE
                 else None, lines=spoken,
-                ask=f"no sound here ({muted_text(start, end, muted)}): {MUTED_PICK}" if silent >= MUTED_SHARE
+                ask=f"no sound here ({muted_text(start, end, muted)}): {MUTED_NOTE}" if silent >= MUTED_SHARE
                 else LOOK_SHOT_ASK, sheets=sheets, **extra)
 
 
-def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) -> Dict[str, Any]:
+def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
+               include_details: bool = False) -> Dict[str, Any]:
     """List transcript lines of a source range: index, spoken time, text and whether its timing is reliable.
 
     :raises ValueError: The range is empty or the source has no stored transcript.
@@ -344,7 +367,7 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) 
     if not end > start:
         raise ValueError("end must be after start")
     with SourceCatalog(Path(catalog)) as database:
-        analysis = load_transcript(database, fingerprint_source(video))
+        revision, analysis = _latest_speech(database, fingerprint_source(video))
     if analysis is None:
         raise ValueError(f"{Path(video).name} has no transcript; call prepare_source first")
     broken = unreliable_segments(analysis)
@@ -355,7 +378,18 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike) 
         if b > start and a < end and segment.text.strip():
             lines.append(dict(line=index, start=round(a, 2), end=round(b, 2), text=segment.text.strip(),
                               reliable=index not in broken))
-    return dict(range=[start, end], lines=lines)
+    result = dict(range=[start, end], lines=lines)
+    if include_details:
+        result["transcript_id"] = revision
+        selections = [dict(segments=[row["line"]], at_clip=0) for row in lines]
+        for row, span in zip(lines, line_spans(analysis, selections)):
+            index = row["line"]
+            row.update(
+                timing_basis="words" if analysis.segments[index].words else "segment",
+                unreliable_reason=broken.get(index),
+                single_line={key: round(span[key], 6) for key in ("source_start", "source_end", "duration")},
+            )
+    return result
 
 
 def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
@@ -379,8 +413,13 @@ def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
         # never into the next spoken word.
         segment = analysis.segments[last]
         word_end = segment.words[-1].end if segment.words else segment.end
-        after = [s.words[0].start if s.words else s.start for s in analysis.segments[last + 1:] if s.text.strip()]
-        end = max(span.end, min(word_end + LINE_TAIL_SECONDS, (after[0] if after else math.inf) - NEXT_WORD_GAP,
+        # Stop at the first nonempty neighbor instead of copying the remaining transcript for every row.
+        following = next((analysis.segments[i] for i in range(last + 1, len(analysis.segments))
+                          if analysis.segments[i].text.strip()), None)
+        next_start = math.inf
+        if following is not None:
+            next_start = following.words[0].start if following.words else following.start
+        end = max(span.end, min(word_end + LINE_TAIL_SECONDS, next_start - NEXT_WORD_GAP,
                                 getattr(analysis, "duration", None) or math.inf))
         spans.append(dict(line=k, at_clip=at, text=span.text, source_start=span.start, source_end=end,
                           duration=end - span.start))
@@ -428,9 +467,9 @@ def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
 
 
 def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
-                 voices: List[dict] = (), spoken: List[Tuple[int, float, float]] = ()) -> Tuple[List[str], List[str]]:
-    """Return a timed cut's problems and its notes; a talking mouth with no voice is only a note."""
-    problems, notes = [], []
+                 voices: List[dict] = (), spoken: List[Tuple[int, float, float]] = ()) -> Tuple[List[str], List[dict]]:
+    """Return problems and candidate source lines in clip order."""
+    problems, offers = [], []
     end = max((c.get("timeline_end", 0.0) for c in clips), default=0.0)
     ordered = sorted(voices, key=lambda v: v["at"])
     for v in ordered:
@@ -488,7 +527,11 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
             # Live 2026-12-10: as a note it was skipped, and the agent dropped lines to clear other problems,
             # leaving four of eight clips talking with no voice; a problem with three ways out and a keep.
             quiet = quiet_part(clip["source_start"], clip["source_end"], speech or [], exempt)
-            ways = ([f"give it its line ({json.dumps(dict(segments=[said[0], said[-1]], at_clip=i))})"] if said else [])
+            ways = []
+            if said:
+                offer = dict(segments=[said[0], said[-1]], at_clip=i)
+                offers.append(offer)
+                ways.append(f"give it its line ({json.dumps(offer)})")
             ways += [f"trim it to its quiet part ({quiet[0]:.2f}-{quiet[1]:.2f} s)"] if quiet else []
             ways += ["pick another shot"]
             problems.append(f"clip {i} talks in the source ({share:.0%}) and is silent here: "
@@ -497,17 +540,18 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
             continue
         # Live 2026-12-10: "Bye-bye now" started 0.6 s early over a night shot whose mouth was open mid-word; the
         # clip as a whole talked too little to count, so check the part the voice plays over.
-        for v in voices:
-            a, b = max(v["at"], clip["timeline_start"]), min(v["at"] + v["duration"], clip["timeline_end"])
-            if b <= a or v in synced:
+        for v, (source_a, source_b) in zip(under, heard):
+            if v in synced:
                 continue
-            offset = clip["source_start"] - clip["timeline_start"]
-            part = source_speech_fraction(a + offset, b + offset, speech or [], exempt=exempt)
+            a, b = max(v["at"], clip["timeline_start"]), min(v["at"] + v["duration"], clip["timeline_end"])
+            if b <= a:
+                continue
+            part = source_speech_fraction(source_a, source_b, speech or [], exempt=exempt)
             if part >= MOSTLY_SPEECH:
                 problems.append(f"clip {i} shows another mouth talking ({part:.0%}) while line {v['line']} plays "
                                 f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
                 break
-    return problems, notes
+    return problems, offers
 
 
 EDGE_SECONDS = 0.25  # a cut this close to a clip's edge leaves a few frames of another shot: a flicker
@@ -747,9 +791,6 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
     return result
 
 
-MIN_NEEDS, MAX_NEEDS = 3, 6  # shot ideas per chapter: enough to check against, few enough to stay quick
-
-
 def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: str = "") -> List[str]:
     """Check a plan's frame: chapters meet end to end and their source holds enough footage.
 
@@ -764,8 +805,11 @@ def plan_problems(chapters: List[dict], song_end: float, snapshot: dict, why: st
         if abs(ch["music_start"] - edge) > 0.05:
             problems.append(f"chapter {k} starts at {ch['music_start']:.2f} s; the previous one ends at {edge:.2f} s")
         edge = ch["music_start"] + ch["duration"]
+        if any("speed" in moment for moment in ch.get("moments", [])):
+            # Only moment_findings can measure the playback length of a retimed selection.
+            continue
         footage = sum(min(s["candidate"]["source_end"], b) - max(s["candidate"]["source_start"], a)
-                      for s in shots_in_range(snapshot, a, b, limit=10**6)[0])
+                      for s in shots_in_range(snapshot, a, b))
         if footage < ch["duration"]:
             problems.append(f"chapter {k}: source {a:.0f}-{b:.0f} holds {footage:.1f} s of footage for "
                             f"{ch['duration']:.1f} s of music; widen it")
@@ -823,6 +867,7 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     for k, c in enumerate(chapters):
         before = next((s for s in saved or [] if abs(s["music_start"] - float(c["music_start"])) <= 0.05), {})
         raw = c["moments"] if "moments" in c else before.get("moments", [])
+        minimum = c.get("min_hold", before.get("min_hold") if "moments" not in c else None)
         moments = [normalize_moment(m) for m in [*raw, *(c.get("add") or [])] if isinstance(m, dict)]
         if c.get("needs") and not moments:
             problems.append(f"chapter {k}: needs written before looking are not taken; look_shot shots and give "
@@ -831,6 +876,7 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
                             source=[float(c["source"][0]), float(c["source"][1])],
                             story=str(c.get("story") or before.get("story") or "").strip(), moments=moments,
                             needs=[m["role"] for m in moments], flashback=bool(c.get("flashback", False)),
+                            **({"min_hold": cut_min_hold(minimum)} if minimum is not None else {}),
                             **({"jump": str(c["jump"]).strip()} if str(c.get("jump") or "").strip() else {})))
     if planned:
         planned[-1]["final"] = True  # its last moment is how the edit ends
@@ -838,7 +884,6 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     problems += plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
     with SourceCatalog(Path(catalog)) as database:
         speech = source_speech(database, fingerprint_source(video))
-    video_end = max((s["candidate"]["source_end"] for s in snapshot.get("shots", [])), default=0.0)
     muted = muted_spans(video)
     for k, chapter in enumerate(planned):
         for j, m in enumerate(chapter["moments"]):
@@ -847,14 +892,13 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
             if found is not None:
                 a, b = m.get("trim") or (found["candidate"]["source_start"], found["candidate"]["source_end"])
                 if muted_share(a, b, muted) >= MUTED_SHARE:
-                    problems.append(f"chapter {k} moment {j}: shot {m['shot']} is from a part of the source with "
-                                    f"no sound ({muted_text(a, b, muted)}); {MUTED_PICK}")
+                    notes.append(f"chapter {k} moment {j}: shot {m['shot']} overlaps a part with "
+                                 f"no sound ({muted_text(a, b, muted)}); {MUTED_NOTE}")
         found, wanted, hints = moment_findings(k, chapter, snapshot, looked, (hits or [])[k] if hits and k < len(hits)
                                                else [])
         problems += found
-        story_todo, story_hints = story_notes(k, chapter, snapshot, speech, video_end)
-        todo += wanted + story_todo
-        notes += hints + story_hints
+        todo += wanted
+        notes += hints + story_notes(k, chapter, snapshot, speech)
     status = "problems" if problems else "draft" if todo else "ok"
     return dict(status=status, problems=problems, todo=todo, notes=plan_notes(planned) + notes,
                 brief=brief.strip(), why=why.strip(), chapters=planned)
@@ -862,57 +906,45 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
 
 LOOK_SHOT_ASK = ("to plan this shot, add it to plan_song as a moment: saw = who is in frame, close/medium/wide, "
                  "a face or a back, in the first and the last frame; role = what it does in the story")
-MIN_MOMENTS, MAX_MOMENTS = 3, 16  # moments per chapter: enough to tell a story, few enough to check
 PLAN_HIT_STRENGTH = 8  # a beat or hit this strong (0-9) is worth a moment that lands on it
 HIT_SECONDS = 0.3  # a moment's hit this close to a song hit lands on it
 LISTED_HITS = 6
 
 
-WIDE_SOURCE_SHARE = 0.5  # a chapter drawing on more of the video than this has no one scene to tell
 SAME_FRAMING_SHARE = 0.8  # this share of moments with one framing reads as one shot repeated
 
 
-def story_notes(k: int, chapter: dict, snapshot: dict, speech: Optional[List[Tuple[float, float]]],
-                video_end: float) -> Tuple[List[str], List[str]]:
-    """Return a chapter's story todo and hints.
-
-    A moment going back in the source, or a source spanning most of the video, stays todo until put in
-    order, narrowed, or explained in ``jump``; one framing repeated and talking shots with no line are hints.
-    """
-    # Live 2026-12-10: a 0-210 s chapter jumped 15 -> 35 -> 46 -> 82 -> 67 -> 134 -> 23 s with 6 smiling close-ups;
-    # as notes only, the next run went 47 -> 68 -> 135 -> 75 -> 109 -> 126 -> 166 s over 46-173 s anyway.
-    todo, notes, starts, framings, jumps = [], [], [], [], []
+def story_notes(k: int, chapter: dict, snapshot: dict, speech: Optional[List[Tuple[float, float]]]) -> List[str]:
+    """Flag speech, repeated framing and unexplained changes in source order for editorial review."""
+    notes, framings = [], []
+    previous_start = None
     for j, m in enumerate(chapter["moments"]):
         found = next((s for s in snapshot.get("shots", []) if m["shot"] and s["shot_id"].startswith(m["shot"])), None)
         if found is None:
             continue
         a, b = m.get("trim") or (found["candidate"]["source_start"], found["candidate"]["source_end"])
-        starts.append(a)
-        jumps.append(bool(m.get("jump")))
+        if previous_start is not None and a < previous_start and not m.get("jump") and not chapter.get("flashback"):
+            notes.append(f"chapter {k} moment {j}: source order goes back from {previous_start:g} to {a:g} s")
+        previous_start = a
         framings.append(m["saw"].split(":")[0].split()[0].lower() if m["saw"].split() else "")
         share = source_speech_fraction(a, b, speech) if speech else 0.0
         if share >= MOSTLY_SPEECH and "line" not in m:
             notes.append(f"chapter {k} moment {j}: someone talks in this shot ({share:.0%}) and it has no line; "
                          "give it its line, or check on its frames that no mouth moves")
-    order = " -> ".join(f"{a:.0f}" for a in starts)
-    for j in range(1, len(starts)):
-        if starts[j] < starts[j - 1] and not jumps[j]:
-            todo.append(f"chapter {k}: moments go {order} s in the source; moment {j} goes back to {starts[j]:.0f} s: "
-                        "put the moments in story order, or say in that moment's jump why the story goes back")
-            break
-    a, b = chapter["source"]
-    if video_end and b - a > WIDE_SOURCE_SHARE * video_end and not chapter.get("jump"):
-        todo.append(f"chapter {k}: source {a:.0f}-{b:.0f} is most of the video; narrow it to the scene you tell, "
-                    "or say in the chapter's jump why the edit spans scenes")
     top = max(set(framings), key=framings.count) if framings else ""
     if len(framings) >= 4 and top and framings.count(top) >= SAME_FRAMING_SHARE * len(framings):
         notes.append(f"chapter {k}: {framings.count(top)} of {len(framings)} moments are {top}; a wide or an "
                      "action shot would give them room")
-    return todo, notes
+    return notes
 
 
 def normalize_moment(moment: dict) -> dict:
-    """Return a plan moment with stripped text, ``line`` as ``[first, last]`` and optional hit, jump, trim and over."""
+    """Normalize a moment, preserving optional playback speed and source-clock trims."""
+    from clipflow.application.editing.retiming import resolve_speeds
+
+    speed = moment.get("speed")
+    if speed is not None:
+        speed = resolve_speeds([speed], 1)[0]
     line = moment.get("line")
     if type(line) is int:
         line = [line, line]
@@ -924,6 +956,7 @@ def normalize_moment(moment: dict) -> dict:
     return dict(shot=str(moment.get("shot", "")).strip(), saw=str(moment.get("saw", "")).strip(),
                 role=str(moment.get("role", "")).strip(),
                 **({"line": line} if line else {}),
+                **({"speed": speed} if speed is not None else {}),
                 **({"hit": float(moment["hit"])} if isinstance(moment.get("hit"), (int, float)) else {}),
                 **({"jump": str(moment["jump"]).strip()} if str(moment.get("jump") or "").strip() else {}),
                 **({"trim": [float(trim[0]), float(trim[1])]} if isinstance(trim, (list, tuple)) and len(trim) == 2
@@ -947,11 +980,14 @@ def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict
     :param hits: Song beats and hits ``{time, strength}`` in the chapter's window.
     :returns: Problems (block the plan), todo (keep it a draft) and notes (hints only).
     """
-    from clipflow.application.steps import resolve_shot_ids, trim_range
+    from clipflow.application.steps import MAX_FREE_SHOTS, resolve_shot_ids, trim_range
+    from clipflow.contracts.retiming import available_playback_duration
 
+    minimum = cut_min_hold(chapter.get("min_hold"))
     problems, todo, notes = [], [], []
     a, b = chapter["source"]
     moments, footage, used = chapter["moments"], 0.0, set()
+    measure_playback = "min_hold" in chapter or any("speed" in moment for moment in moments)
 
     def resolve(j, wanted):
         try:
@@ -974,12 +1010,11 @@ def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict
             problems.append(f"chapter {k} moment {j}: write role: what this moment does in the story")
         start, end = found["candidate"]["source_start"], found["candidate"]["source_end"]
         if "trim" in m:
-            t0, t1 = m["trim"]
-            if not (start - 0.05 <= t0 < t1 <= end + 0.05 and t1 - t0 >= 0.5):
-                problems.append(f"chapter {k} moment {j}: trim {t0:.2f}-{t1:.2f} must keep at least 0.5 s inside "
-                                f"its shot {start:.2f}-{end:.2f}")
-            else:
+            try:
                 start, end = trim_range(found, m["trim"])
+            except ValueError as error:
+                problems.append(f"chapter {k} moment {j}: {error}")
+                continue
         if end <= a or start >= b:
             problems.append(f"chapter {k} moment {j}: shot {m['shot']} (source {start:.1f}-{end:.1f}) is outside "
                             f"this chapter's source {a:.0f}-{b:.0f}; widen source or pick another shot")
@@ -996,12 +1031,16 @@ def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict
                          "add it to over")
         if (found["shot_id"], start) not in used:
             used.add((found["shot_id"], start))
-            footage += max(0.0, min(end, b) - max(start, a))
-    if len(moments) > MAX_MOMENTS:
-        problems.append(f"chapter {k}: {len(moments)} moments; keep at most {MAX_MOMENTS}")
-    if len(moments) < MIN_MOMENTS:
-        todo.append(f"chapter {k}: {len(moments)} moments; look_shot shots of {a:.0f}-{b:.0f} s and add at least "
-                    f"{MIN_MOMENTS}, each a shot you looked at")
+            left, right = max(start, a), min(end, b)
+            length = (available_playback_duration(left, right, m.get("speed", 1.0))
+                      if measure_playback else max(0.0, right - left))
+            if (measure_playback or "trim" in m) and right > left and length < minimum:
+                problems.append(f"chapter {k} moment {j}: keep at least {minimum:g} s of playback")
+            footage += length
+    if len(moments) > MAX_FREE_SHOTS:
+        problems.append(f"chapter {k}: {len(moments)} moments; keep at most {MAX_FREE_SHOTS}")
+    if not moments:
+        todo.append(f"chapter {k}: look_shot a shot of {a:.0f}-{b:.0f} s and add a moment")
     elif footage < chapter["duration"]:
         todo.append(f"chapter {k}: your moments' shots hold {footage:.1f} s for {chapter['duration']:.1f} s of "
                     f"music; look_shot more of {a:.0f}-{b:.0f} s and add moments")
@@ -1163,18 +1202,17 @@ def overrun_notes(clips: List[dict], voices: List[dict], shot_of: List[Optional[
 HOLDS_SLACK = 0.1  # wished holds within 10% of the chapter are scaled quietly
 
 
-def holds_problem(holds: Optional[List[Optional[float]]], duration: float) -> Optional[str]:
+def holds_problem(holds: Optional[List[Optional[float]]], duration: float,
+                  min_hold: Optional[float] = None) -> Optional[str]:
     """Name holds that ask for clearly more or less time than the chapter has, else ``None``.
 
     Live 2026-12-10: holds of 27.1 s for 20 s were scaled by 0.74 and the short clips, already at the
     floor, left the whole cut to the long face shots (3.2 s became 1.4 s).
     """
-    from clipflow.planning import CUT_MIN_HOLD_SECONDS
-
     given = [h for h in holds or [] if type(h) in (int, float)]
     if not given:
         return None
-    wished = math.fsum(given) + CUT_MIN_HOLD_SECONDS * (len(holds) - len(given))
+    wished = math.fsum(given) + cut_min_hold(min_hold) * (len(holds) - len(given))
     if wished > duration * (1 + HOLDS_SLACK):
         extra = wished - duration
         return (f"holds ask for {wished:.1f} s but this chapter has {duration:.1f} s; take out {extra:.1f} s: "
@@ -1185,23 +1223,13 @@ def holds_problem(holds: Optional[List[Optional[float]]], duration: float) -> Op
     return None
 
 
-FINAL_HOLD_SECONDS = 1.5  # the closing shot needs time to land; beat-length clips end the edit abruptly
-
-
-def ending_problems(clips: List[dict], needs: List[int], planned_needs: List[str]) -> List[str]:
-    """Name what keeps the cut of the edit's last chapter from ending on its planned closing shot.
-
-    :param needs: Chapter need index per shot; the last need is the ending.
-    """
-    problems, last = [], len(planned_needs) - 1
+def ending_problems(needs: List[int], planned_needs: List[str]) -> List[str]:
+    """Check the closing shot against the agent's last planned need."""
+    last = len(planned_needs) - 1
     if needs and needs[-1] != last:
-        problems.append(f'the edit ends with this chapter: its last shot must show the ending, '
-                        f'need {last} ("{planned_needs[last]}")')
-    hold = clips[-1]["timeline_end"] - clips[-1]["timeline_start"] if clips else 0.0
-    if hold < FINAL_HOLD_SECONDS - 0.05:
-        problems.append(f"the last clip holds {hold:.1f} s; the ending needs a shot of at least "
-                        f"{FINAL_HOLD_SECONDS:g} s")
-    return problems
+        return [f'the edit ends with this chapter: its last shot must show the ending, '
+                f'need {last} ("{planned_needs[last]}")']
+    return []
 
 
 def try_cut(
@@ -1221,20 +1249,23 @@ def try_cut(
     trims: Optional[List[Optional[List[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,
     looked: Optional[dict] = None,
-    own_lines: bool = True,
+    own_lines: bool = False,
     events: Optional[List[dict]] = None,
     speeds: Optional[List[Optional[float]]] = None,
+    ramps: Optional[List[dict]] = None,
+    include_words: bool = False,
+    auto_shift: bool = False,
 ) -> Dict[str, Any]:
     """Lay the agent's shots on the beats, start its lines on their clips, and report problems plus sheets.
 
     A cut that cannot be timed is reported in ``problems``, not raised, so the agent can fix it.
 
     :param output: New ``.mp4`` path; the assembly, plan, timing and ``.voices.json`` are written next to it.
+    :param include_words: Return preview-clock words and save them beside the selected plan only.
     :param lines: ``{segments: [first, last], at_clip}`` per line; segments index ``find_lines``.
     :param previous: Plans of the song's earlier chapters, in order; repeats and the join are checked.
     :param chapter: This cut's plan_song chapter with the plan's ``brief`` and ``plan_status``; ``None`` or a
-        plan with problems refuses the cut. A ``final`` chapter's last shot holds at least
-        ``FINAL_HOLD_SECONDS`` and must show its last need.
+        plan with problems refuses the cut. A ``final`` chapter's last shot must show its last need.
     :param shots: Shot ids in edit order; ``None`` takes the chapter's moments, with their trims and lines
         unless ``trims`` or ``lines`` are given.
     :param needs: Index of the chapter need each shot shows, one per shot; ``.chapter.json`` keeps them per clip.
@@ -1243,17 +1274,39 @@ def try_cut(
         quiet piece or a line's mouth, stay inside it.
     :param holds: Per shot ``None`` or desired seconds on screen; soft, scaled to ``duration`` when they do
         not add up, and each clip shows the ``wanted`` hold next to its real one.
-    :param speeds: Per-shot playback multipliers. Assigned source dialogue restores normal speed.
+    :param ramps: Optional per-clip entry and exit multipliers of the mean speed.
+    :param speeds: Override planned multipliers in shot order. Assigned source dialogue restores normal speed.
     :param events: One optional source event per clip, targeted in original song seconds.
         Each aligned clip reports its predicted chapter preview frame and signed offset in milliseconds.
-    :param own_lines: Give a clip that talks with no voice its own whole line when that adds no problem; the
-        cut is then written as a ``-voiced`` sibling of ``output``.
+    :param auto_shift: Allow shifts within the trim to avoid unvoiced speech and edge cuts.
+    :param own_lines: Opt into adding whole lines for unvoiced speech when no new problems arise.
+        The voiced attempt is written as a ``-voiced`` sibling of ``output``.
     :returns: ``status`` ("ok" or "problems"), ``brief``, ``story``, ``problems``, ``notes`` (source order
         jumps; they do not block apply_cut), ``plan``, ``clips`` (each with its ``need``), ``voices``,
         ``source_used`` and ``sheets``.
     """
+    result = _cut_attempt(
+        video, shots, audio, output, music_start=music_start, duration=duration, catalog=catalog,
+        music=music, lines=lines, previous=previous, chapter=chapter, needs=needs, trims=trims,
+        holds=holds, looked=looked, own_lines=own_lines, events=events, speeds=speeds, ramps=ramps,
+        auto_shift=auto_shift, word_snapshot={} if include_words else None,
+    )
+    if include_words and result["plan"]:
+        plan = Path(result["plan"])
+        path = cut_artifact(plan, ".words.json")
+        payload = {k: result[k] for k in ("plan", "transcript_id", "word_time_basis", "voices")}
+        write_json_atomic(path, payload, ensure_ascii=False, overwrite=False)
+        result["words_path"] = str(path)
+    return result
+
+
+def _cut_attempt(
+    video, shots, audio, output, *, music_start, duration, catalog, music, lines, previous, chapter,
+    needs, trims, holds, looked, own_lines, events, speeds, ramps, auto_shift, word_snapshot,
+) -> Dict[str, Any]:
+    """Resolve one candidate, sharing the first requested transcript revision across retries."""
     from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
-    from clipflow.application.editing.retiming import protect_dialogue_speeds, resolve_speeds
+    from clipflow.application.editing.retiming import attach_ramp, protect_dialogue_speeds, resolve_ramps
     from clipflow.application.steps import free_edit, resolve_shot_ids, trim_range
     from clipflow.catalog import SourceCatalog, fingerprint_source
 
@@ -1276,6 +1329,8 @@ def try_cut(
         if not moments:
             return failed("give shots, or plan moments with plan_song and leave shots out to cut them")
         shots, needs = [m["shot"] for m in moments], list(range(len(moments)))
+        if speeds is None and any("speed" in m for m in moments):
+            speeds = [m.get("speed") for m in moments]
         if trims is None and any("trim" in m for m in moments):
             trims = [m.get("trim") for m in moments]
         if lines is None and any("line" in m for m in moments):
@@ -1284,7 +1339,7 @@ def try_cut(
     if len(needs) != len(shots) or any(type(n) is not int or not 0 <= n < len(planned_needs) for n in needs):
         return failed(f"give needs: one index of this chapter's {len(planned_needs)} needs per shot "
                       f"(0-{len(planned_needs) - 1}), e.g. needs=[0, 0, 1, 2] for four shots")
-    problem = holds_problem(holds, duration)
+    problem = holds_problem(holds, duration, chapter.get("min_hold"))
     if problem:
         return failed(problem)
 
@@ -1292,8 +1347,21 @@ def try_cut(
         """Resolve dialogue and kept source ranges together for timing and review."""
         source_id = fingerprint_source(video)
         with SourceCatalog(Path(catalog)) as database:
-            speech = source_speech(database, source_id)
-            analysis = load_transcript(database, source_id)
+            if word_snapshot is None:
+                speech = source_speech(database, source_id)
+                analysis = load_transcript(database, source_id)
+            else:
+                from clipflow.application.editing.dialogue_timing import spoken_spans
+                from clipflow.dialogue.store import get_transcript, latest_transcript_id
+
+                if not word_snapshot:
+                    revision = latest_transcript_id(database.connection, source_id)
+                    transcript = get_transcript(database.connection, revision) if revision else None
+                    word_snapshot.update(source=source_id, revision=revision, transcript=transcript)
+                if word_snapshot["source"] != source_id:
+                    raise ValueError("Source changed during dialogue selection")
+                analysis = word_snapshot["transcript"]
+                speech = spoken_spans(analysis.model_dump(mode="json")) if analysis is not None else None
             snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
         if lines and analysis is None:
             raise ValueError(f"{Path(video).name} has no transcript, so it has no lines; call prepare_source first")
@@ -1308,14 +1376,21 @@ def try_cut(
     evidence = None
     locks = []
     try:
-        requested = resolve_speeds(speeds, len(shots))
+        requested, curves = resolve_ramps(ramps, speeds, len(shots))
         rates = requested
-        if lines and any(rate != 1.0 for rate in requested):
+        if lines and (curves or any(rate != 1.0 for rate in requested)):
             evidence = cut_evidence()
             _, _, snapshot, spans, _, kept = evidence
             if snapshot is None:
                 return failed(f"Index {Path(video).name} first")
             rates, locks = protect_dialogue_speeds(requested, kept, spans)
+            for span in spans:
+                i = span["at_clip"]
+                a, b = kept[i]
+                if i in curves and a < span["source_end"] and span["source_start"] < b:
+                    curves.pop(i)
+                    if i not in locks:
+                        locks.append(i)
     except ValueError as error:
         return failed(str(error))
     corrections = [f"clip {i} restored from {requested[i]:g}x to 1.0x to preserve dialogue lip sync" for i in locks]
@@ -1323,8 +1398,9 @@ def try_cut(
         result = free_edit(video, shots, audio, output, music_start=music_start, duration=duration,
                            catalog=catalog, music=music, brief=brief or "",
                            purposes=[planned_needs[n] for n in needs],
-                           final_hold=FINAL_HOLD_SECONDS if final else None, trims=trims, holds=holds,
-                           **({"speeds": rates} if speeds is not None else {}))
+                           trims=trims, holds=holds,
+                           **({"min_hold": chapter["min_hold"]} if "min_hold" in chapter else {}),
+                           **({"speeds": rates} if speeds is not None or curves else {}))
     except ValueError as error:
         # Live f565: 10 of 18 tries failed with a bare timing error and no picture to fix it from.
         failure = failed(getattr(error, "diagnosis", None) or str(error), picked_sheets(video, shots, catalog))
@@ -1356,7 +1432,7 @@ def try_cut(
 
         timing = json.loads(Path(result["timing"]).read_text(encoding="utf-8"))
         try:
-            timed, aligned = align_events(timed, events, timing, plan["music_start"])
+            timed, aligned = align_events(timed, events, timing, plan["music_start"], curves)
         except ValueError as error:
             return failed(str(error))
     clips, voices, problems = place_lines(timed, spans, [o[:2] if o else None for o in owners])
@@ -1368,7 +1444,7 @@ def try_cut(
     fixed = []
     for i, (clip, found) in enumerate(zip(clips, owners)):
         exempt = [(v["source_start"], v["source_end"]) for v in voices if in_sync(clip, v)]
-        if (i not in aligned and speech and found and not exempt and source_speech_fraction(
+        if (auto_shift and i not in aligned and speech and found and not exempt and source_speech_fraction(
                 clip["source_start"], clip["source_end"], speech) >= MOSTLY_SPEECH):
             moved = quiet_shift(clip, found[:2], speech)
             if moved is not None:
@@ -1376,7 +1452,7 @@ def try_cut(
                 fixed.append(f"clip {i} moved to a quiet part of its shot")
     edge_notes = []
     for i, (clip, found) in enumerate(zip(clips, owners)):
-        room = found[:2] if found and i not in aligned else None
+        room = found[:2] if auto_shift and found and i not in aligned else None
         slid, note = clear_edges(clip, room, i, [v for v in voices if in_sync(clip, v)])
         if slid is not clip:
             clips[i] = slid
@@ -1385,23 +1461,25 @@ def try_cut(
             edge_notes.append(note)
     spoken = [(n, s.words[0].start if s.words else s.start, s.words[-1].end if s.words else s.end)
               for n, s in enumerate(analysis.segments if analysis is not None else []) if s.text.strip()]
-    found, mouth_notes = cut_findings(clips, speech, voices, spoken)
-    mouth_notes += edge_notes
+    found, offers = cut_findings(clips, speech, voices, spoken)
     problems += found
     muted = muted_spans(video)
+    for span in spans:
+        if any(a <= span["source_start"] and span["source_end"] <= b for a, b in muted):
+            return failed(f"line {span['line']} has no source audio; remove it or choose another line")
     for i, clip in enumerate(clips):
         a, b = clip["source_start"], clip["source_end"]
         if muted_share(a, b, muted) >= MUTED_SHARE:
-            problems.append(f"clip {i} is from a part of the source with no sound ({muted_text(a, b, muted)}); "
-                            f"{MUTED_PICK}")
+            edge_notes.append(f"clip {i} overlaps a part with no sound ({muted_text(a, b, muted)}); "
+                              f"{MUTED_NOTE}")
     motion_by_shot = {s["shot_id"]: s["candidate"].get("motion_score") for s in (snapshot or {}).get("shots", [])}
     song = Path(music).with_name("song.json") if music is not None else None
     if song is not None and song.is_file():
         energy = json.loads(song.read_text(encoding="utf-8")).get("energy", [])
-        mouth_notes += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy,
+        edge_notes += still_under_loud(clips, [motion_by_shot.get(o[2]) if o else None for o in owners], energy,
                                         voices)
     earlier = [json.loads(Path(p).read_text(encoding="utf-8"))["clips"] for p in previous or []]
-    notes = (corrections + mouth_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners])
+    notes = (corrections + edge_notes + overrun_notes(clips, voices, [o[:2] if o else None for o in owners])
              + scene_notes(voices, [o[:2] if o else None for o in owners]) + order_notes(clips))
     if looked is not None:
         by_id = {s["shot_id"]: s for s in (snapshot or {}).get("shots", [])}
@@ -1416,30 +1494,44 @@ def try_cut(
     if earlier:
         problems += seam_problems(clips, earlier)
         notes = seam_notes(clips, earlier) + notes
-    problems += off_plan(clips, chapter["source"])
+    outside = off_plan(clips, chapter["source"])
+    range_indices = list(range(len(problems), len(problems) + len(outside)))
+    problems += outside
     # The agent's own plan is what the cut is checked against: an idea left without a shot is named.
     problems += [f'need {k} ("{text}") has no shot; add one or change the plan with plan_song'
                  for k, text in enumerate(planned_needs) if k not in needs]
     if final:
-        problems += ending_problems(clips, needs, planned_needs)
+        problems += ending_problems(needs, planned_needs)
     clip_needs = [needs[o[3]] if o and o[3] is not None else None for o in owners]
     # Live 36cd: chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
     end = max((s["candidate"]["source_end"] for s in (snapshot or {}).get("shots", [])), default=0.0)
-    if voices or fixed or aligned:
+    try:
+        for i, curve in curves.items():
+            clip = clips[i]
+            if any(v["at"] < clip["timeline_end"] and clip["timeline_start"] < v["at"] + v["duration"]
+                   for v in voices):
+                return failed(f"clip {i}: ramp overlaps dialogue, keep it at 1x")
+            clips[i] = attach_ramp(clip, curve)
+    except ValueError as error:
+        return failed(str(error))
+    if voices or fixed or aligned or curves:
         # Keep the final source ranges after event placement and dialogue checks.
         write_json_atomic(plan_path, dict(plan, clips=clips), ensure_ascii=False)
     if voices:
         write_json_atomic(Path(output).with_suffix(".voices.json"), dict(voices=voices), ensure_ascii=False,
                           overwrite=False)
     write_json_atomic(Path(output).with_suffix(".check.json"),
-                      dict(status="problems" if problems else "ok", problems=problems), overwrite=False)
+                      dict(status="problems" if problems else "ok", problems=problems,
+                           range_indices=range_indices), overwrite=False)
     write_json_atomic(Path(output).with_suffix(".chapter.json"),
                       dict(brief=brief, story=story, needs=planned_needs, clip_needs=clip_needs, final=final,
-                           saws=[m["saw"] for m in moments]),
+                           saws=[m["saw"] for m in moments],
+                           **({"events": list(aligned.values())} if aligned else {})),
                       ensure_ascii=False, overwrite=False)
     starts = {v["at_clip"]: v["line"] for v in voices}
     listed = [dict(scene=i, shot=o[2][:SHOT_ID_CHARS] if o else None,
-                   **({"requested_speed": requested[i], "speed": c.get("speed", 1.0)} if speeds is not None else {}),
+                   **({"requested_speed": requested[i], "speed": rates[i]} if speeds is not None or ramps else {}),
+                   **({"ramp": curves[i].model_dump()} if i in curves else {}),
                    at=[round(c["timeline_start"], 2), round(c["timeline_end"], 2)],
                    source=[round(c["source_start"], 2), round(c["source_end"], 2)],
                    speech=source_speech_fraction(c["source_start"], c["source_end"], speech) if speech else None,
@@ -1449,17 +1541,17 @@ def try_cut(
                    **({"event": aligned[i]} if i in aligned else {}),
                    **({"line_starts": starts[i]} if i in starts else {}))
               for i, (c, o, n) in enumerate(zip(clips, owners, clip_needs))]
-    talking = silent_lines(problems)
-    if own_lines and talking:
-        # Live 2026-12-10: the user would rather hear a talking mouth than drop it; first the agent should
-        # avoid talking shots, but a talking clip it keeps speaks its own whole line, never a cut word.
+    if own_lines and offers:
         def again(added, name):
-            return try_cut(video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
-                           music_start=music_start, duration=duration, catalog=catalog, music=music,
-                           lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
-                           trims=trims, holds=holds, looked=looked, own_lines=False, speeds=speeds, events=events)
+            return _cut_attempt(
+                video, shots, audio, Path(output).with_name(f"{Path(output).stem}-{name}.mp4"),
+                music_start=music_start, duration=duration, catalog=catalog, music=music,
+                lines=[*(lines or []), *added], previous=previous, chapter=chapter, needs=needs,
+                trims=trims, holds=holds, looked=looked, own_lines=False, speeds=speeds, events=events, ramps=ramps,
+                auto_shift=auto_shift, word_snapshot=word_snapshot,
+            )
 
-        tries = [list(talking.values())] + ([[line] for line in talking.values()] if len(talking) > 1 else [])
+        tries = [offers] + ([[line] for line in offers] if len(offers) > 1 else [])
         chosen = []
         for k, added in enumerate(tries):
             added = [*chosen, *added] if k else added
@@ -1475,23 +1567,22 @@ def try_cut(
                              "too talky, pick a quiet shot or trim it to its quiet part" for line in chosen] + best["notes"]
             return best
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
+    listed_voices = [dict(line=v["line"], text=v["text"], at=round(v["at"], 2),
+                          duration=round(v["duration"], 2), at_clip=v["at_clip"]) for v in voices]
+    extra = {}
+    if word_snapshot is not None:
+        from clipflow.application.editing.caption_words import caption_words
+
+        extra = dict(word_time_basis="preview_seconds", transcript_id=word_snapshot["revision"])
+        if voices:
+            origin = plan.get("music_start", music_start)
+            stop = plan.get("music_end", origin + duration)
+            timings = caption_words(analysis, lines, voices, origin, stop)
+            for index, row in enumerate(listed_voices):
+                row.update(timings[index])
     return dict(status="problems" if problems else "ok", brief=brief, story=story, problems=problems, notes=notes,
-                fixed=fixed, plan=str(plan_path),
-                clips=listed,
-                voices=[dict(line=v["line"], text=v["text"], at=round(v["at"], 2), duration=round(v["duration"], 2),
-                             at_clip=v["at_clip"])
-                        for v in voices],
-                source_used=source_used(clips, earlier, end), sheets=sheets)
-
-
-def silent_lines(problems: List[str]) -> Dict[int, dict]:
-    """Return the own line each silent talking clip was offered, by clip, from try_cut's problems."""
-    found = {}
-    for text in problems:
-        match = re.match(r"clip (\d+) talks in the source .*?give it its line \((\{[^}]*\})\)", text)
-        if match:
-            found[int(match.group(1))] = json.loads(match.group(2))
-    return found
+                fixed=fixed, plan=str(plan_path), clips=listed, voices=listed_voices,
+                source_used=source_used(clips, earlier, end), sheets=sheets, **extra)
 
 
 def voiced_lines(result: dict) -> List[dict]:
@@ -1503,9 +1594,14 @@ FITS_NEED = ("yes", "partly", "no")
 VOICE_OVERLAP_SECONDS = 0.3  # a line over less of a clip than this does not play over it
 
 
+def cut_artifact(plan: Path, suffix: str) -> Path:
+    """Replace only the plan suffix so dotted cut names retain their full identity."""
+    return plan.with_name(plan.name.removesuffix(".edit_plan.json") + suffix)
+
+
 def look_marker(plan: Path) -> Path:
     """Return the file that keeps check_cut's progress: the clip on screen and the answers so far."""
-    return plan.with_name(plan.name[: -len(".edit_plan.json")] + ".looked.json")
+    return cut_artifact(plan, ".looked.json")
 
 
 def clip_sheet(clip: dict, k: int) -> List[bytes]:
@@ -1515,13 +1611,19 @@ def clip_sheet(clip: dict, k: int) -> List[bytes]:
     a, b = clip["source_start"], clip["source_end"]
     edge = min(0.05, (b - a) / 4)
     marks = (("START", a + edge), ("MIDDLE", (a + b) / 2), ("END", b - edge))
+    if clip.get("time_map"):
+        from clipflow.contracts.plan import TimelineClip
+
+        item = TimelineClip.model_validate(clip)
+        frames = item.time_map.sample_frames(max(1, round(item.clip_duration * 30)))
+        marks = (("START", frames[0]), ("MIDDLE", frames[len(frames) // 2]), ("END", frames[-1]))
     return create_timed_frame_sheets(clip["asset_path"], [t for _, t in marks], column_width=512, columns=3,
                                      per_sheet=3, labels=[f"clip {k} {name}" for name, _ in marks])
 
 
 def voiced_clips(plan: Path) -> Dict[int, int]:
     """Map each clip of a tried cut that a line plays over to that line's index, from ``.voices.json``."""
-    path = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".voices.json")
+    path = cut_artifact(plan, ".voices.json")
     if not path.is_file():
         return {}
     clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
@@ -1539,7 +1641,7 @@ def cut_chapter(plan: Path) -> Optional[dict]:
 
     ``None`` for a cut made before plans were required.
     """
-    path = plan.with_name(plan.name[: -len(".edit_plan.json")] + ".chapter.json")
+    path = cut_artifact(plan, ".chapter.json")
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
@@ -1622,7 +1724,7 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
     if not problems:
         # Live 2026-12-10: an ok with no next step read as the end; two runs stopped before rendering.
         result["next"] = NEXT_RENDER
-    write_json_atomic(plan.with_name(plan.name[: -len(".edit_plan.json")] + ".seen.json"),
+    write_json_atomic(cut_artifact(plan, ".seen.json"),
                       dict(result, seen=seen), ensure_ascii=False)
     return dict(result, seen=seen)
 
@@ -1635,7 +1737,7 @@ FINAL_ASK = ("for each line, what the viewer sees as it starts; the worst cut an
 
 
 def final_marks(final_plan: dict) -> List[Tuple[float, str]]:
-    """Return ``(video second, label)`` around every cut and at every line's start of a rendered edit plan."""
+    """Mark cuts and line starts in preview seconds, sampling the shot when neither exists."""
     clips = final_plan["clips"]
     origin, end = clips[0]["timeline_start"], clips[-1]["timeline_end"]
     marks = []
@@ -1645,6 +1747,9 @@ def final_marks(final_plan: dict) -> List[Tuple[float, str]]:
     for j, line in enumerate(final_plan.get("dialogue_overlays") or []):
         marks.append((line["timeline_start"] - origin + FINAL_LOOK_SECONDS, f"line {j} starts"))
     length = end - origin
+    if not marks:
+        labels = ("start", "middle", "end")
+        return list(zip(shot_frame_times(0.0, length, len(labels)), labels))
     return sorted((min(max(t, 0.0), length - 0.05), label) for t, label in marks)
 
 
@@ -1663,7 +1768,7 @@ def look_final(final_plan: PathLike, video: PathLike, answer: Optional[dict] = N
     from clipflow.scenes import create_timed_frame_sheets
 
     final_plan = Path(final_plan)
-    record = final_plan.with_name(final_plan.name[: -len(".edit_plan.json")] + ".look.json")
+    record = cut_artifact(final_plan, ".look.json")
     if answer is not None:
         # Live 2026-12-10: the agent named its worst cut, then kept it with redo false and no reason.
         if str(answer.get("worst", "")).strip() and not answer.get("redo") and not str(answer.get("keep", "")).strip():
@@ -1688,9 +1793,8 @@ def voiced_plan(plan: Path, catalog: PathLike) -> Tuple[Any, List[dict], List[st
     from clipflow.contracts.plan import DialogueOverlay, EditPlan
     from clipflow.dialogue.models import DialogueOption
 
-    base = plan.with_name(plan.name[: -len(".edit_plan.json")])
     edit = EditPlan.model_validate_json(plan.read_text(encoding="utf-8"))
-    voices_path = base.with_suffix(".voices.json")
+    voices_path = cut_artifact(plan, ".voices.json")
     voices = json.loads(voices_path.read_text(encoding="utf-8"))["voices"] if voices_path.is_file() else []
     if voices:
         video = edit.clips[0].asset_path
@@ -1710,31 +1814,36 @@ def voiced_plan(plan: Path, catalog: PathLike) -> Tuple[Any, List[dict], List[st
     return edit, voices, open_cut_problems(plan)
 
 
-def open_cut_problems(plan: Path) -> List[str]:
-    """Return the problems a try_cut plan's last try and its check_cut left, or that it was never looked at."""
-    base = plan.with_name(plan.name[: -len(".edit_plan.json")])
-    check_path, seen_path = base.with_suffix(".check.json"), base.with_suffix(".seen.json")
+def _cut_issues(plan: Path) -> List[Tuple[str, bool]]:
+    """Pair each open issue with whether it requires a source range change."""
+    check_path, seen_path = cut_artifact(plan, ".check.json"), cut_artifact(plan, ".seen.json")
     check = json.loads(check_path.read_text(encoding="utf-8")) if check_path.is_file() else {}
     seen = (json.loads(seen_path.read_text(encoding="utf-8"))["problems"] if seen_path.is_file()
             else ["not checked: call check_cut and answer it clip by clip"])
-    return check.get("problems", []) + seen
+    problems = check.get("problems", [])
+    if "range_indices" in check:
+        required = set(check["range_indices"])
+    else:
+        # Saved checks predating range indices only have the original English diagnostic.
+        required = {i for i, text in enumerate(problems) if "outside this chapter's planned range" in text}
+    return [(text, i in required) for i, text in enumerate(problems)] + [(text, False) for text in seen]
 
 
-# The plan is changed with plan_song, not kept around: live 2026-12-10 kept 3 clips outside it.
-UNKEEPABLE = ("outside this chapter's planned range",)
+def open_cut_problems(plan: Path) -> List[str]:
+    """Return outstanding timing and review messages in their original order."""
+    return [text for text, _ in _cut_issues(plan)]
 
 
 def unresolved(plans: Sequence[Path], keep: Sequence[dict] = ()) -> List[str]:
     """Return chapter-numbered open problems of plans, minus those kept on purpose with a reason.
 
     :param keep: ``{"chapter", "problem", "why"}`` items; ``problem`` is the exact text and ``why`` must not be empty.
-        A problem naming ``UNKEEPABLE`` text stays open whatever ``keep`` says.
+        A source range violation cannot be waived.
     """
     kept = {(int(k.get("chapter", 0)), k.get("problem")) for k in keep if str(k.get("why", "")).strip()}
     left = []
     for n, plan in enumerate(plans):
-        for problem in open_cut_problems(plan):
-            fixed_only = any(text in problem for text in UNKEEPABLE)
+        for problem, fixed_only in _cut_issues(plan):
             if (n, problem) not in kept or fixed_only:
                 left.append(f"chapter {n}: {problem}" + (
                     " (cannot be kept: widen the chapter's source with plan_song)" if fixed_only else ""))
@@ -1747,7 +1856,7 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
 
     :param plan: The ``.edit_plan.json`` of a try_cut, or chapter plans in song order; each plan's
         ``.voices.json`` and ``.check.json`` sit next to it.
-    :param output_dir: Where a joined song is written (``song.final.mp4``); one plan renders next to itself.
+    :param output_dir: Required for joined songs. A single plan defaults to its own directory.
     :param duck_db: How far the music dips under each line, 0 to -12 dB; ``None`` is -4.
     :returns: ``preview``, ``plan``, ``voices``, ``source_effects``, ``open_problems`` from the last tries
         (chapter-numbered when joined), ``notes`` on lines close to the music and ``seconds`` per stage.
@@ -1768,9 +1877,10 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
     if not plans or any(not p.name.endswith(".edit_plan.json") for p in plans):
         raise ValueError("Give the plan paths that try_cut returned")
     if len(plans) == 1:
-        base = plans[0].with_name(plans[0].name[: -len(".edit_plan.json")])
-        final, final_plan, effects_dir = (base.with_name(base.name + ".final.mp4"),
-                                          base.with_name(base.name + ".final.edit_plan.json"), plans[0].parent / "effects")
+        target = plans[0] if output_dir is None else Path(output_dir) / plans[0].name
+        final = cut_artifact(target, ".final.mp4")
+        final_plan = cut_artifact(target, ".final.edit_plan.json")
+        effects_dir = target.parent / "effects"
     else:
         if output_dir is None:
             raise ValueError("Joining chapters needs an output directory")
@@ -1802,7 +1912,17 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
     seconds["voices"], clock = round(time.monotonic() - clock, 1), time.monotonic()
     final.parent.mkdir(parents=True, exist_ok=True)
     write_json_atomic(final_plan, edit.model_dump(mode="json"), ensure_ascii=False, overwrite=False)
-    preview = Path(render_preview(edit, str(final)))
+    from clipflow.application.editing.motion_review import motion_review
+
+    targets = {}
+    if any(getattr(c, "time_map", None) is not None for c in edit.clips):
+        offset = 0
+        for path, (part, _, _) in sorted(zip(plans, voiced), key=lambda item: item[1][0].music_start):
+            for event in (cut_chapter(path) or {}).get("events", []):
+                targets[offset + event["clip"]] = event
+            offset += len(part.clips)
+    with motion_review(edit, targets=targets) as review_data:
+        preview = Path(render_preview(edit, str(final)))
     seconds["render"], clock = round(time.monotonic() - clock, 1), time.monotonic()
     effects = None
     if source_effects:
@@ -1817,4 +1937,4 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
     seconds["effects"] = round(time.monotonic() - clock, 1)
     logging.getLogger(__name__).info("apply_cut seconds: %s", seconds)
     return dict(preview=str(preview), plan=str(final_plan), voices=[v["text"] for v in voices],
-                source_effects=effects is not None, open_problems=problems, notes=notes, seconds=seconds)
+                source_effects=effects is not None, open_problems=problems, notes=notes, seconds=seconds, **review_data)

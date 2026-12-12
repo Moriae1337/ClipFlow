@@ -270,6 +270,25 @@ def test_song_job_publishes_the_joined_plan_and_draft_review(tmp_path):
         jobs.close()
 
 
+@pytest.mark.parametrize("scope", ["images", "all"])
+def test_agent_song_does_not_resume_a_retired_provider_run(tmp_path, scope):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    request = dict(video="v.mp4", audio="a.wav", brief="Portrait", catalog="library.sqlite3")
+    old = dict(request, model="old-agent", vision_provider="local")
+    if scope == "all":
+        old["model_scope"] = scope
+    directory = tmp_path / "output" / "mcp" / "previous"
+    directory.mkdir(parents=True)
+    (directory / "song.request.json").write_text(json.dumps(old), encoding="utf-8")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        assert jobs._unfinished_song_model(request) is None
+    finally:
+        jobs.close()
+
+
 def test_a_failed_song_job_is_resumed_with_its_answers_and_tells_the_agent_to_stop(tmp_path):
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
@@ -416,7 +435,6 @@ def test_song_job_status_shows_chapter_previews_while_it_runs(tmp_path):
 def test_a_song_waits_for_the_agent_and_names_itself_when_busy(tmp_path, monkeypatch):
     # 0846d8d1: the agent answered the user, ended its turn, and the 30-min deadline killed the song.
     import threading
-    from clipflow.application.mcp import jobs as jobs_module
     from clipflow.application.mcp.jobs import EditJobs, SONG_REQUEST_TIMEOUT_SECONDS
     from clipflow.application.mcp.workspace import Workspace
 

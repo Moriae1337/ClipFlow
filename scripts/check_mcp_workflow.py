@@ -40,7 +40,7 @@ def create_media(root: Path):
     return video, music
 
 
-def director_answer(request: dict) -> str:
+def director_answer(request: dict, observations: dict) -> str:
     """Choose distinct eligible scenes for the synthetic test, without model inference."""
     storyboard = request["storyboard"]
     kind = request["response_schema"]["title"]
@@ -55,8 +55,9 @@ def director_answer(request: dict) -> str:
                 purpose='Continue colored pattern', visual_query='Colored geometric pattern moves',
                 supporting_shot_ids=[shot['shot_id']]) for shot in storyboard['scenes'][:3]])]))
     if kind == 'SearchVerification':
-        return json.dumps(dict(decisions=[dict(pair, verdict='confirmed', reason='Synthetic pattern visible')
-                                         for pair in storyboard['pairs']]))
+        return json.dumps(dict(decisions=[
+            dict(pair, verdict="confirmed", **observations[pair["scene_id"]]) for pair in storyboard["pairs"]
+        ]))
     if kind == 'AssemblyDecision':
         return json.dumps(dict(status='ready', proposal_index=0, summary='Synthetic sequence', reasons=[dict(
             part_index=i, purpose='Continue pattern', transition_reason='Vary the pattern')
@@ -73,10 +74,9 @@ async def check(root: Path, video: Path, music: Path):
 
     repository = Path(__file__).resolve().parents[1]
     child_code = "\n".join([
-        "import sys, urllib.request, clipflow.bootstrap",
+        "import sys, urllib.request",
         "def forbidden(*args, **kwargs):",
         "    raise AssertionError('Inference API invoked')",
-        "clipflow.bootstrap.create_vision_provider = forbidden",
         "urllib.request.urlopen = forbidden",
         "from clipflow.interfaces.mcp_server import main",
         "sys.exit(main())",
@@ -109,6 +109,7 @@ async def check(root: Path, video: Path, music: Path):
                         request_count += 1
                         if request_count > 16:
                             raise RuntimeError("Synthetic answers unexpectedly require repeated repairs")
+                        observations = {}
                         for card in request["scene_cards"]:
                             response = await session.call_tool("get_scene_card", {
                                 "job_id": job_id, "request_id": request["request_id"], "scene_id": card["scene_id"],
@@ -117,9 +118,14 @@ async def check(root: Path, video: Path, music: Path):
                                 raise RuntimeError(response.content)
                             with Image.open(BytesIO(base64.b64decode(response.content[0].data))) as evidence:
                                 assert evidence.width > 0 and evidence.height > 0
+                                grid = evidence.convert("RGB").resize((4, 2))
+                                observations[card["scene_id"]] = dict(
+                                    seen=f"Upper color blocks at RGB {grid.getpixel((0, 0))} and {grid.getpixel((3, 0))}",
+                                    reason=f"Lower pattern blocks at RGB {grid.getpixel((1, 1))} and {grid.getpixel((2, 1))}",
+                                )
                             image_count += 1
                         payload(await session.call_tool("submit_model_response", {
-                            "job_id": job_id, "request_id": request["request_id"], "response": director_answer(request),
+                            "job_id": job_id, "request_id": request["request_id"], "response": director_answer(request, observations),
                         }))
                     if not status["active"]:
                         break

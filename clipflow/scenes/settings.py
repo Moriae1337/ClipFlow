@@ -4,6 +4,15 @@
 SCENE_CARD_WIDTH = 768
 SCENE_CARD_HEIGHT = 256
 SCENE_CARD_JPEG_QUALITY = 82
+DESCRIPTION_FRAME_LIMIT = 12
+MIN_DESCRIPTION_FRAMES = 3
+MAX_DESCRIPTION_FRAMES = 24
+FRAME_LIMIT_ERROR = f"Frame limit must be between {MIN_DESCRIPTION_FRAMES} and {MAX_DESCRIPTION_FRAMES}"
+
+
+def valid_frame_limit(max_frames: int) -> bool:
+    """Check the shared frame count bounds for a description card."""
+    return MIN_DESCRIPTION_FRAMES <= max_frames <= MAX_DESCRIPTION_FRAMES
 
 # Versioned settings for source-frame focus evidence.
 VERSION = 1

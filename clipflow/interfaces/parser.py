@@ -5,12 +5,15 @@ from functools import partial
 from pathlib import Path
 from typing import cast
 
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
+from clipflow.scenes.settings import DESCRIPTION_FRAME_LIMIT, MAX_DESCRIPTION_FRAMES, MIN_DESCRIPTION_FRAMES
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build command line argument parser."""
     parser = argparse.ArgumentParser(
         prog="clipflow",
-        description="ClipFlow: AI-assisted first-cut generator for video editors.",
+        description="ClipFlow: Video editing tools for agents.",
     )
     # argparse accepts callable factories; its stub only accepts parser classes.
     subparsers = parser.add_subparsers(
@@ -41,7 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Three-frame cards or bounded 2 fps chronological grids (default: 2fps).",
     )
     describe_parser.add_argument(
-        "--max-frames", type=int, default=12, help="Maximum frames per 2fps grid: 3–24 (default: 12)."
+        "--max-frames", type=int, default=DESCRIPTION_FRAME_LIMIT,
+        help=f"Maximum frames per 2fps grid: {MIN_DESCRIPTION_FRAMES}–{MAX_DESCRIPTION_FRAMES} "
+             f"(default: {DESCRIPTION_FRAME_LIMIT}).",
     )
     describe_parser.add_argument("--cache-dir", type=Path)
     describe_parser.add_argument(
@@ -95,7 +100,10 @@ def build_parser() -> argparse.ArgumentParser:
     source_descriptions.add_argument(
         "--batch-size", type=int, default=5, help="Scenes per model request: 1–10."
     )
-    source_descriptions.add_argument("--max-frames", type=int, default=12, help="Sample cap per card: 3–24.")
+    source_descriptions.add_argument(
+        "--max-frames", type=int, default=DESCRIPTION_FRAME_LIMIT,
+        help=f"Sample cap per card: {MIN_DESCRIPTION_FRAMES}–{MAX_DESCRIPTION_FRAMES}.",
+    )
     source_descriptions.add_argument(
         "--prepare-only", action="store_true", help="Persist cards and review without model calls."
     )
@@ -194,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--query", action="append", required=True, help="Plain-text need; repeat for 1–8 needs."
     )
     library.add_argument(
-        "--duration", type=float, default=40, help="Target seconds, rounded to frames: 1–120."
+        "--duration", type=float, default=DEFAULT_EDIT_SECONDS, help="Target seconds, rounded to frames: 1–120."
     )
     library.add_argument("--max-candidates", type=int, default=32, help="Shared inspected-shot budget: 1–64.")
     library.add_argument(

@@ -4,14 +4,24 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from clipflow.contracts.retiming import Ramp
+from clipflow.contracts.search import MAX_QUERY_CHARS
+from clipflow.contracts.sequence import (
+    MAX_NEED_PURPOSE_CHARS,
+    MAX_NEEDS_PER_CHAPTER,
+    MAX_SEQUENCE_CHAPTERS,
+    MAX_SEQUENCE_PARTS,
+)
+
 
 class SequenceNeed(BaseModel):
     """One ordered editorial need grounded in exact catalog observations."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    purpose: str = Field(min_length=1, max_length=600)
-    visual_query: str = Field(min_length=1, max_length=512)
+    purpose: str = Field(min_length=1, max_length=MAX_NEED_PURPOSE_CHARS)
+    visual_query: str = Field(min_length=1, max_length=MAX_QUERY_CHARS)
     supporting_shot_ids: List[str] = Field(min_length=1, max_length=8)
+    ramp: Optional[Ramp] = None
     # How strongly search prefers measured movement: action more, calm not at all.
     motion: Literal["action", "calm", "any"] = "any"
     # True only for a shot that sets place, time or aftermath the focus cannot show.
@@ -33,7 +43,7 @@ class SequenceChapter(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
     purpose: str = Field(min_length=1, max_length=600)
     duration_budget_seconds: float = Field(gt=0)
-    needs: List[SequenceNeed] = Field(min_length=1, max_length=8)
+    needs: List[SequenceNeed] = Field(min_length=1, max_length=MAX_NEEDS_PER_CHAPTER)
 
 
 class SequenceOutline(BaseModel):
@@ -44,7 +54,7 @@ class SequenceOutline(BaseModel):
     summary: str = Field(min_length=1, max_length=1200)
     # Who or what the brief is about, as a viewer would search for it; empty skips the focus check.
     focus: List[str] = Field(default_factory=list, max_length=6)
-    chapters: List[SequenceChapter] = Field(max_length=8)
+    chapters: List[SequenceChapter] = Field(max_length=MAX_SEQUENCE_CHAPTERS)
 
 
 class VoiceVisualAnchor(BaseModel):
@@ -140,4 +150,4 @@ class AssemblyDecision(BaseModel):
     status: Literal["ready", "insufficient_context"]
     proposal_index: Optional[int] = Field(ge=0, strict=True)
     summary: str = Field(min_length=1, max_length=1200)
-    reasons: List[AssemblyReason] = Field(max_length=64)
+    reasons: List[AssemblyReason] = Field(max_length=MAX_SEQUENCE_PARTS)

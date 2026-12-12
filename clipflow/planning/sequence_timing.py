@@ -5,7 +5,13 @@ import statistics
 from bisect import bisect_right
 from functools import lru_cache
 
-from clipflow.contracts.retiming import available_playback_duration
+from clipflow.contracts.retiming import DEFAULT_PLANNING_FPS, available_playback_duration
+from clipflow.contracts.sequence import MAX_SEQUENCE_CHAPTERS, MAX_SEQUENCE_PARTS
+from clipflow.planning.defaults import DEFAULT_MIN_HOLD_SECONDS
+
+
+MAX_TIMING_EVENTS = 1000
+LOCK_TOLERANCE_SECONDS = 1e-6
 
 
 def music_cut_points(music, start, end, extra=()):
@@ -61,9 +67,16 @@ def infeasible_diagnosis(points, capacities, min_hold) -> str:
 # A clip shorter than this fills little between the music's cuts; widening it beats adding another one.
 SHORT_CLIP_SECONDS = 1.0
 
-# Shortest on-screen hold: one beat at fast tempos (~103 BPM is 0.58 s). Shots still need
-# this much source (MIN_HOLD_SECONDS) to be described and searched.
 CUT_MIN_HOLD_SECONDS = 0.5
+
+
+def cut_min_hold(value=None) -> float:
+    """Resolve the chapter's minimum playback seconds, allowing at least one planning frame."""
+    if value is None:
+        return CUT_MIN_HOLD_SECONDS
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 1 / DEFAULT_PLANNING_FPS:
+        raise ValueError(f"min_hold must be at least one frame (1/{DEFAULT_PLANNING_FPS} s)")
+    return float(value)
 
 
 def beat_grid(music, start, duration, min_hold=CUT_MIN_HOLD_SECONDS):
@@ -88,7 +101,7 @@ def beat_grid(music, start, duration, min_hold=CUT_MIN_HOLD_SECONDS):
 OFFBEAT_CUT_PENALTY = 1.0
 
 
-def offbeat_cut_options(music, start, end, fps=30):
+def offbeat_cut_options(music, start, end, fps=DEFAULT_PLANNING_FPS):
     """Allow cuts on every frame of ``[start, end]``, each between two events paying a penalty.
 
     :returns: ``preferred_cuts`` and ``avoid_spans`` keyword arguments for ``time_ordered_sequence``.
@@ -105,8 +118,8 @@ def time_ordered_sequence(
     safe_spans,
     *,
     duration,
-    min_hold=0.8,
-    fps=30,
+    min_hold=DEFAULT_MIN_HOLD_SECONDS,
+    fps=DEFAULT_PLANNING_FPS,
     pacing_spans=(),
     fixed_start=None,
     chapter_indices=None,
@@ -127,8 +140,9 @@ def time_ordered_sequence(
     :param required_times: Optional per-shot cue anchors on the original music clock.
     :param avoid_spans: Optional (start, end, penalty) music-clock spans where a cut costs extra.
     :param preferred_cuts: Optional music-clock times mapped to a cut bonus; added as candidates.
-    :param locked_spans: Optional per-shot ``(start, end)`` music-clock times a shot must fill exactly,
-        such as a source-synced dialogue clip; its safe span must cover the hold plus one frame.
+    :param locked_spans: Per-shot pairs of original song seconds. Use None for an unlocked shot
+        or for one free endpoint. A fixed window with every internal cut specified needs no beat grid.
+        Each shot still needs its full hold and one frame of source margin.
     :param final_hold: Optional shortest hold of the last shot in seconds, e.g. an ending that needs time to
         land; ignored when the last shot cannot hold that long.
     :param holds: Optional per-shot desired hold in seconds, each slot's ideal instead of an even share;
@@ -163,13 +177,17 @@ def time_ordered_sequence(
     if locked_spans is not None and (
         len(locked_spans) != len(safe_spans)
         or any(
-            lock is not None
-            and not (math.isfinite(lock[0]) and math.isfinite(lock[1]) and lock[0] < lock[1])
+            lock is not None and (
+                not isinstance(lock, (tuple, list)) or len(lock) != 2
+                or all(t is None for t in lock)
+                or any(t is not None and (type(t) not in (int, float) or not math.isfinite(t)) for t in lock)
+                or (None not in lock and lock[0] >= lock[1])
+            )
             for lock in locked_spans
         )
     ):
-        raise ValueError("Locked spans must map every shot to None or an increasing time pair")
-    lock_times = [t for lock in locked_spans or () if lock for t in lock]
+        raise ValueError("Locked spans must have one entry per shot and at least one finite endpoint per lock")
+    lock_times = [t for lock in locked_spans or () if lock for t in lock if t is not None]
     if holds is not None and (len(holds) != len(safe_spans) or any(
             type(h) not in (int, float) or not math.isfinite(h) or h <= 0 for h in holds)):
         raise ValueError("Desired holds must give one positive time per shot")
@@ -209,8 +227,7 @@ def time_ordered_sequence(
     if final_hold is not None:
         if type(final_hold) not in (int, float) or not math.isfinite(final_hold) or final_hold <= 0:
             raise ValueError("Final hold must be finite and positive")
-        # A last shot too short for the ending times as before (a floor at its exact capacity rarely meets
-        # a beat); the caller names the short ending.
+        # An exact capacity floor rarely meets a beat. Ignore an infeasible closing hold.
         if capacities[-1] + 1e-8 >= final_hold:
             floors[-1] = max(min_hold, final_hold)
     if sum(capacities) + 1e-8 < duration or duration + 1e-8 < math.fsum(floors):
@@ -220,9 +237,9 @@ def time_ordered_sequence(
         if (
             chapter_indices is None
             or chapter_durations is None
-            or not 1 <= len(chapter_durations) <= 8
+            or not 1 <= len(chapter_durations) <= MAX_SEQUENCE_CHAPTERS
             or len(chapter_indices) != len(spans)
-            or len(spans) > 64
+            or len(spans) > MAX_SEQUENCE_PARTS
             or any(type(i) is not int for i in chapter_indices)
             or list(chapter_indices) != sorted(chapter_indices)
             or set(chapter_indices) != set(range(len(chapter_durations)))
@@ -276,16 +293,24 @@ def time_ordered_sequence(
     for event in [*music.beats, *music.onsets]:
         if music.best_start <= event.time <= music.best_end:
             events[event.time] = max(events.get(event.time, 0), event.accent_score)
-    if not events:
+    # Fixed internal boundaries leave no choice for the event grid to resolve.
+    fully_locked = fixed_start is not None and bool(lock_times) and all(
+        (left is not None and left[1] is not None) or (right is not None and right[0] is not None)
+        for left, right in zip(locked_spans, locked_spans[1:])
+    )
+    if not events and not fully_locked:
         raise ValueError("No measured music events available for timing")
-    if len(events) > 1000:
+    if len(events) > MAX_TIMING_EVENTS and not fully_locked:
         raise ValueError("Timing preview needs a bounded music window")
     best, last_points = None, None
     for start in [fixed_start] if fixed_start is not None else sorted({music.best_start, *events}):
         end = start + duration
         if end > music.best_end + 1e-8:
             continue
-        points = music_cut_points(music, start, end, [*preferred, *lock_times])
+        if fully_locked:
+            points = [start, *sorted({t for t in lock_times if start < t < end}), end]
+        else:
+            points = music_cut_points(music, start, end, [*preferred, *lock_times])
         last_points = points
         states = {0: (0.0, [start])}
         for slot, capacity in enumerate(capacities):
@@ -302,7 +327,8 @@ def time_ordered_sequence(
                 for left, (cost, path) in states.items():
                     # A locked shot keeps its exact cuts, even off-beat ones such as a phrase end.
                     if lock is not None and (
-                        abs(points[left] - lock[0]) > 1e-6 or abs(points[right] - lock[1]) > 1e-6
+                        (lock[0] is not None and abs(points[left] - lock[0]) > LOCK_TOLERANCE_SECONDS)
+                        or (lock[1] is not None and abs(points[right] - lock[1]) > LOCK_TOLERANCE_SECONDS)
                     ):
                         continue
                     hold = points[right] - points[left]

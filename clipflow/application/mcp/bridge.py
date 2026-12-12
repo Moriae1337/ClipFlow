@@ -158,6 +158,19 @@ class ConnectedModel:
         """Return the oldest unanswered ID for the sequential client protocol."""
         return next(iter(self.pending_ids()), None)
 
+    def response_cards(self, request_id: str) -> list[SceneCard]:
+        """Read cards in scene order without counting them as included in a response."""
+        with self._condition:
+            cards = self._require_request(request_id).request.scene_cards
+            return sorted(cards, key=lambda card: card.candidate_index)
+
+    def record_included(self, included: dict[str, list[int]]) -> None:
+        """Count the images in a completed tool response together, after all size checks."""
+        with self._condition:
+            updates = [(self._require_request(key), ids) for key, ids in included.items()]
+            for item, ids in updates:
+                item.viewed.update(ids)
+
     def card(self, request_id: str, scene_id: int) -> SceneCard:
         """Return evidence only from the named unanswered request."""
         with self._condition:

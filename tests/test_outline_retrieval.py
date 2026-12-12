@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from tests.catalog_fixtures import library
+from tests.catalog_fixtures import library as library
 from tests.test_semantic_catalog_search import Encoder
 
 

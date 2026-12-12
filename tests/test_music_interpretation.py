@@ -28,6 +28,36 @@ def description(request):
     }, usage={"input_tokens": 17, "audio_tokens": 10})
 
 
+def test_recording_provider_and_exact_cache_input(tmp_path, monkeypatch):
+    from clipflow.music import load_music_observation
+
+    audio = audio_file(tmp_path)
+    cache = tmp_path / "cache"
+    for provider in ("gemini", "local-test"):
+        result = interpret_music(audio, 0, 15, provider=provider, model="same", dispatch=description, cache_dir=cache)
+        assert result.provenance.provider == provider and not result.provenance.cache_hit
+    neutral = interpret_music(audio, 0, 15, model="same", dispatch=description, cache_dir=cache)
+    assert neutral.provenance.provider == "unspecified"
+    entries = list(cache.glob("*.json"))
+    assert len(entries) == 3
+
+    import subprocess
+
+    run = subprocess.run
+
+    def probe_only(args, **kwargs):
+        assert args[0] == "ffprobe"
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", probe_only)
+    for path in entries:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        loaded = load_music_observation(audio, saved)
+        assert loaded.provenance.cache_hit and loaded.provenance.identity == path.stem
+        saved["response_sha256"] = "changed"
+        assert load_music_observation(audio, saved) is None
+
+
 def test_cache_preserves_source_clock_and_records_audio_manifest(tmp_path):
     audio = audio_file(tmp_path)
     requests = []

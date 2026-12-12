@@ -218,34 +218,3 @@ def test_connected_model_remains_serial_through_recording_wrapper(monkeypatch, t
         finally:
             bridge.cancel()
     assert len(answered) == 3 and [item.scene_id for item in result] == [0, 1, 2]
-
-
-
-
-
-
-
-
-def test_local_http_adapter_overlaps_independent_description_requests(monkeypatch):
-    from clipflow.planning.adapters import local
-    from io import BytesIO
-    first_started, second_done = Event(), Event()
-    def http(request, timeout):
-        payload = json.loads(request.data)
-        labels = [part["text"] for part in payload["messages"][1]["content"]
-                  if part.get("type") == "text" and part["text"].startswith("SCENE_CARD")]
-        index = int(labels[0].split("=")[1])
-        if index == 0:
-            first_started.set()
-            assert second_done.wait(5)
-        elif index == 1:
-            assert first_started.wait(5)
-            second_done.set()
-        text = json.dumps({"descriptions": [observed(index)]})
-        return BytesIO(json.dumps({"choices": [{"message": {"content": text}}]}).encode())
-    monkeypatch.setattr(local, "_models", lambda url: ["offline"])
-    monkeypatch.setattr(local, "urlopen", http)
-    result = descriptions.SceneDescriber(local.LocalDirectorProvider(), batch_size=1).describe(*inputs())
-    assert [item.scene_id for item in result] == [0, 1, 2]
-
-

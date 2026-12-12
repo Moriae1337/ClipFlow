@@ -5,15 +5,16 @@ import json
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Condition, Thread
+from threading import Condition, Lock, Thread
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import uuid4
 
 from clipflow.application.editing.song import DEFAULT_QUALITY, song_settings
 from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
 from clipflow.application.mcp.workspace import Workspace
-from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.planning.defaults import DEFAULT_TARGET_THEME
+from clipflow.infrastructure.json_io import digest_json, write_json_atomic
+from clipflow.infrastructure.source_identity import source_signature
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS, DEFAULT_TARGET_THEME
 
 # 0846d8d1: the agent ended its turn to answer the user, and the 30-min deadline killed a song
 # with three of four chapters done. A song waits for the agent; cancel_edit still stops it.
@@ -102,8 +103,30 @@ def _with_next(result: dict) -> dict:
     if result.get("state") == "rendering":
         return dict(result, next="call apply_cut again with the same plan in ~20 s until state is done, then look_final")
     if result.get("state") == "done":
-        return dict(result, next="look_final with this plan: the edit is not finished until you looked at it")
+        return dict(result, next="look_final with look_final_args (original chapter paths), then answer the review")
     return result
+
+
+def _cut_revision(workspace: Workspace, plans: list[Path]) -> str:
+    """Fingerprint ordered plans and the sidecars used to validate and render them."""
+    from clipflow.application.editing.agent_cut import cut_artifact
+
+    files, media = [], set()
+    for plan in plans:
+        data = plan.read_bytes()
+        files.append((str(plan), hashlib.sha256(data).hexdigest()))
+        for suffix in (".voices.json", ".check.json", ".seen.json"):
+            path = cut_artifact(plan, suffix)
+            files.append(hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+        edit = json.loads(data)
+        if edit.get("music_path"):
+            media.add(edit["music_path"])
+        for track in ("clips", "dialogue_overlays"):
+            media.update(item["asset_path"] for item in edit.get(track, []) if item.get("asset_path"))
+    for name in sorted(media):
+        source = workspace.contained(workspace.root / name)
+        files.append((name, source_signature(source) if source.is_file() else None))
+    return digest_json(files)
 
 
 class EditJobs:
@@ -117,8 +140,9 @@ class EditJobs:
         self.workspace = workspace
         self.operations = operations
         self._condition = Condition()
+        self._looks_lock = Lock()
         self._jobs: dict[str, EditJob] = {}
-        self._cuts: dict[tuple, dict] = {}  # background apply_cut renders by plan paths
+        self._cuts: dict[tuple, tuple[dict, dict]] = {}  # active or failed request and its status
         self._preps: dict[tuple, dict] = {}  # background prepare_source runs by video and catalog
         self._active = None
         self._closed = False
@@ -169,7 +193,7 @@ class EditJobs:
         audio: str,
         *,
         brief: str = DEFAULT_TARGET_THEME,
-        duration: float = 40,
+        duration: float = DEFAULT_EDIT_SECONDS,
         model: Optional[str] = None,
         catalog_path: Optional[str] = None,
         music_interpretation_path: Optional[str] = None,
@@ -310,10 +334,6 @@ class EditJobs:
         max_model_requests: int = 300,
         scene_workers: int = 4,
         description_workers: int = 4,
-        vision_provider: Optional[str] = None,
-        model_scope: str = "images",
-        local_url: Optional[str] = None,
-        local_model: Optional[str] = None,
         dialogue: bool = False,
         voice_budget_seconds: Optional[float] = None,
         quality: str = DEFAULT_QUALITY,
@@ -338,20 +358,7 @@ class EditJobs:
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
             raise ValueError("Catalog path must identify a SQLite file")
         source, music = self.workspace.video(video), self.workspace.audio(audio)
-        if vision_provider not in (None, "local"):
-            raise ValueError('vision_provider must be "local" or omitted')
-        if model_scope not in ("images", "all") or (model_scope == "all" and not vision_provider):
-            raise ValueError('model_scope is "images" or "all", and "all" needs vision_provider')
-        if (local_url or local_model) and vision_provider != "local":
-            raise ValueError('local_url and local_model need vision_provider="local"')
         request = dict(video=str(source), audio=str(music), brief=brief, catalog=str(catalog))
-        if vision_provider:
-            request["vision_provider"] = vision_provider
-        # Only settings that differ from the default join the request, so earlier songs still resume.
-        for key, value in (("model_scope", None if model_scope == "images" else model_scope),
-                           ("local_url", local_url), ("local_model", local_model)):
-            if value:
-                request[key] = value
         if type(dialogue) is not bool:
             raise ValueError("dialogue must be true or false")
         if voice_budget_seconds is not None and (
@@ -415,9 +422,6 @@ class EditJobs:
             )
             job.message = message
             job.revisions = revisions
-            job.vision_provider = request.get("vision_provider")
-            job.model_scope = request.get("model_scope", "images")
-            job.local_url, job.local_model = request.get("local_url"), request.get("local_model")
             job.dialogue_enabled = bool(request.get("dialogue"))
             job.voice_budget_seconds = request.get("voice_budget_seconds")
             job.song_settings = {k: request[k] for k in (
@@ -545,6 +549,9 @@ class EditJobs:
         )
         for path in runs:
             old = json.loads(path.read_text(encoding="utf-8"))
+            # A retired provider may have supplied part or all of this run's decisions.
+            if "vision_provider" in old:
+                continue
             if {k: old.get(k) for k in request} == request and not (path.parent / "song.result.json").exists():
                 return old["model"], path.parent.name
         return None
@@ -644,12 +651,13 @@ class EditJobs:
             self._condition.notify_all()
 
     def look_source(self, video: str, start: float, end: float, catalog_path: Optional[str] = None,
-                    page: Optional[int] = None) -> dict:
+                    page: Optional[int] = None, *, include_frames: bool = True) -> dict:
         """See shots of a workspace source range; see ``agent_cut.look_source``."""
         from clipflow.application.editing.agent_cut import look_source
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
-        result = look_source(self.workspace.video(video), float(start), float(end), catalog=catalog, page=page)
+        result = look_source(self.workspace.video(video), float(start), float(end), catalog=catalog, page=page,
+                             include_frames=include_frames)
         self._journal("look_source", start=start, end=end, page=page, shots=len(result["shots"]),
                       thinned=result["thinned"], sheets=len(result["sheets"]))
         return result
@@ -708,12 +716,79 @@ class EditJobs:
         """
         return self._overlay(video, overlay, start=start, end=end, height=height)
 
-    def render_overlay(self, video: str, overlay: str) -> dict:
-        """Export the full input at its original resolution to a fresh workspace MP4."""
-        return self._overlay(video, overlay, start=0.0, end=None, height=None)
+    def mix_sfx(self, video: str, cues: list, dry_run: bool = False) -> dict:
+        """Validate media paths and render into a fresh workspace run."""
+        from clipflow.application.sources.inventory import probe_video
+        from clipflow.rendering.sfx import mix_sfx
+
+        source = self.workspace.video(video, allow_generated=True)
+        sounds = [(cue, self.workspace.audio(cue.path)) for cue in cues]
+        meta = probe_video(source)
+        if not meta["has_audio"]:
+            raise ValueError("Expected a finished video with audio")
+        output = None if dry_run else self.workspace.create_run("sfx-" + uuid4().hex) / "mix.mp4"
+        result = mix_sfx(source, sounds, meta["duration_seconds"], output)
+        if output is not None:
+            result["output"] = output.relative_to(self.workspace.root).as_posix()
+        return result
+
+    def composite_layers(self, video: str, layers: list) -> dict:
+        """Validate full-length overlays and publish a new MP4 only after verification."""
+        import os
+        from subprocess import SubprocessError
+        from tempfile import TemporaryDirectory
+
+        from clipflow.application.sources.inventory import probe_color_metadata, probe_video
+        from clipflow.rendering.composition import render_composite
+        from clipflow.rendering.layer_compatibility import check_layer, probe_layer_media
+
+        if not layers:
+            raise ValueError("Expected at least one layer")
+
+        def sdr(path: Path) -> dict:
+            tags = probe_color_metadata(path)
+            if (tags["color_transfer"] in ("smpte2084", "arib-std-b67")
+                    or tags["color_primaries"] == "bt2020" or (tags["bit_depth"] or 0) > 8):
+                raise ValueError(f"{path.name}: expected 8-bit SDR, got {tags}")
+            return tags
+
+        source = self.workspace.video(video, allow_generated=True)
+        color = sdr(source)
+        base = probe_layer_media(source)
+        resolved = []
+        for number, item in enumerate(layers, 1):
+            try:
+                path = self.workspace.video(item.path, allow_generated=True)
+                evidence = probe_layer_media(path)
+                report = check_layer(base, evidence)
+                if not report["compatible"]:
+                    raise ValueError(", ".join(report["problems"]))
+                sdr(path)
+            except (ValueError, OSError, RuntimeError, SubprocessError) as error:
+                raise ValueError(f"Layer {number} ({item.path}): {error}") from error
+            resolved.append((item, path))
+
+        directory = self.workspace.create_run("composite-" + uuid4().hex)
+        output = directory / "composite.mp4"
+        with TemporaryDirectory(dir=directory) as work:
+            temp = Path(work) / output.name
+            warnings = render_composite(base, resolved, color, temp)
+            meta = probe_video(temp)
+            os.link(temp, output)
+        return {
+            "output": output.relative_to(self.workspace.root).as_posix(),
+            "layers_applied": len(resolved), "warnings": warnings,
+            "duration": meta["duration_seconds"], "width": meta["width"], "height": meta["height"],
+            "fps": meta["fps"], "has_audio": meta["has_audio"],
+        }
+
+    def render_overlay(self, video: str, overlay: str, transparent: bool = False) -> dict:
+        """Export a new composited MP4 or a separate transparent MOV layer."""
+        return self._overlay(video, overlay, start=0.0, end=None, height=None, transparent=transparent)
 
     def _overlay(
         self, video: str, overlay: str, *, start: float, end: Optional[float], height: Optional[int],
+        transparent: bool = False,
     ) -> dict:
         """Render an excerpt or, with no end bound, the entire video through EOF."""
         from clipflow.application.sources.inventory import probe_video
@@ -728,7 +803,7 @@ class EditJobs:
             raise ValueError("Preview range outside video duration")
 
         directory = self.workspace.create_run("overlay-" + uuid4().hex)
-        filename = "final.mp4" if end is None else "preview.mp4"
+        filename = "layer.mov" if transparent else ("final.mp4" if end is None else "preview.mp4")
         rendered, diagnostics = render_overlay_with_diagnostics(
             video=source,
             overlay=asset,
@@ -736,11 +811,13 @@ class EditJobs:
             start=start,
             end=end,
             height=height,
+            transparent=transparent,
         )
         result = probe_video(rendered)
         path_key = "output" if end is None else "preview"
         return {
             path_key: str(rendered.relative_to(self.workspace.root)),
+            **({"alpha_mode": "straight", "codec": "qtrle"} if transparent else {}),
             **({"font_diagnostics": diagnostics} if diagnostics is not None else {}),
             "source_start": start,
             "source_end": source_end,
@@ -751,6 +828,71 @@ class EditJobs:
             "has_audio": result["has_audio"],
         }
 
+    def preview_grade(
+        self, video: str, start: float, end: float, gradient: Optional[list[str]] = None, mix: float = 0.65,
+        curves: Optional[dict[str, list[list[float]]]] = None,
+        exposure: float = 0.0, contrast: float = 1.0, saturation: float = 1.0,
+        selective: Optional[list] = None, luma_mask: Optional[dict] = None,
+        color_mask: Optional[dict] = None, bloom: Optional[dict] = None,
+        glow: Optional[dict] = None, grain: Optional[dict] = None,
+        vignette: Optional[dict] = None,
+    ) -> dict:
+        """Render a color preview into a fresh workspace directory."""
+        from clipflow.application.sources.inventory import probe_color_metadata, probe_video
+        from clipflow.rendering.bloom import Bloom
+        from clipflow.rendering.grade import NEUTRAL, PrimaryGrade, render_grade_preview, validate_grade
+        from clipflow.rendering.glow import Glow
+        from clipflow.rendering.grain import FilmGrain
+        from clipflow.rendering.luma import LumaMask
+        from clipflow.rendering.selective import ColorMask, SelectiveColor
+        from clipflow.rendering.vignette import Vignette
+
+        primary = PrimaryGrade(exposure, contrast, saturation)
+        rules = [SelectiveColor.model_validate(rule) for rule in selective or []]
+        effect = Bloom.model_validate(bloom) if bloom is not None else None
+        halo = Glow.model_validate(glow) if glow is not None else None
+        texture = FilmGrain.model_validate(grain) if grain is not None else None
+        falloff = Vignette.model_validate(vignette) if vignette is not None else None
+        validate_grade(gradient, mix, curves, primary, rules, effect, halo, texture, falloff)
+        mask = LumaMask.model_validate(luma_mask) if luma_mask is not None else None
+        color = ColorMask.model_validate(color_mask) if color_mask is not None else None
+        source = self.workspace.video(video, allow_generated=True)
+        if not 0 <= start < end <= probe_video(source)["duration_seconds"]:
+            raise ValueError("Preview range outside video duration")
+        tags = probe_color_metadata(source)
+        if tags["pixel_format"] not in ("yuv420p", "yuv420p10le") or tags["color_range"] not in ("tv", "pc"):
+            raise ValueError("Expected yuv420p or yuv420p10le with known range")
+        if any(tags[k] != "bt709" for k in ("color_space", "color_primaries", "color_transfer")):
+            raise ValueError("Grade previews require tagged SDR BT.709")
+        output = self.workspace.create_run("grade-" + uuid4().hex) / "preview.mp4"
+        render_grade_preview(
+            source, output, stream_index=tags["stream_index"], color_range=tags["color_range"],
+            start=start, end=end, gradient=gradient, mix=mix, curves=curves, primary=primary,
+            selective=rules, luma_mask=mask, color_mask=color, bloom=effect, glow=halo, grain=texture,
+            vignette=falloff,
+        )
+        return {
+            "preview": output.relative_to(self.workspace.root).as_posix(),
+            "source_start": start, "source_end": end, "gradient": gradient, "mix": mix,
+            **({"curves": curves} if curves else {}),
+            **({"vignette": falloff.model_dump()} if falloff else {}),
+            **({"grain": texture.model_dump()} if texture else {}),
+            **({"glow": halo.model_dump()} if halo else {}),
+            **({"bloom": effect.model_dump()} if effect else {}),
+            **({"color_mask": color.model_dump()} if color else {}),
+            **({"luma_mask": mask.model_dump()} if mask else {}),
+            **({"selective": [rule.model_dump() for rule in rules]} if rules else {}),
+            **({"exposure": exposure, "contrast": contrast, "saturation": saturation} if primary != NEUTRAL else {}),
+            **probe_video(output),
+        }
+
+    def analyze_color(self, video: str, timestamps: list[float], colors: int = 5) -> dict:
+        """Measure color on workspace footage or a rendered preview."""
+        from clipflow.application.sources.color import analyze_color
+
+        path = self.workspace.video(video, allow_generated=True)
+        return analyze_color(path, timestamps, colors)
+
     def inspect_frames(self, video: str, timestamps: list[float]) -> dict:
         """Inspect workspace footage or an existing render."""
         from clipflow.application.editing.inspection import inspect_frames
@@ -760,46 +902,57 @@ class EditJobs:
 
     def look_shot(self, video: str, shot: Optional[str] = None, start: Optional[float] = None,
                   end: Optional[float] = None, frames: int = 8, size: str = "large", crop: Optional[list] = None,
-                  catalog_path: Optional[str] = None, inspect_repeats: bool = False) -> dict:
+                  catalog_path: Optional[str] = None, inspect_repeats: bool = False, inspect_motion: bool = False) -> dict:
         """Show one workspace shot or short range up close; see ``agent_cut.look_shot``."""
         from clipflow.application.editing.agent_cut import look_shot
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
-        result = look_shot(self.workspace.video(video), catalog=catalog, shot=shot, start=start, end=end,
-                           frames=frames, size=size, crop=crop, **({"inspect_repeats": True} if inspect_repeats else {}))
-        self._remember_looked(self.workspace.video(video), result["shot"], None if shot else result["range"])
+        source = self.workspace.video(video)
+        revision = source_signature(source)
+        result = look_shot(source, catalog=catalog, shot=shot, start=start, end=end,
+                           frames=frames, size=size, crop=crop, **({"inspect_motion": True} if inspect_motion else {}),
+                           **({"inspect_repeats": True} if inspect_repeats else {}))
+        if source_signature(source) != revision:
+            raise ValueError("Source changed during look_shot; inspect it again")
+        if result["sheets"]:
+            self._remember_looked(revision, result["shot"], result["range"])
         self._journal("look_shot", shot=result["shot"], range=result["range"], frames=frames, size=size,
                       crop=crop, cuts=result["cuts"], sheets=len(result["sheets"]))
         return result
 
-    def _looked_file(self) -> Path:
-        """Return the file recording which shots and ranges look_shot showed, per source path."""
-        return self.workspace.contained(self.workspace.root / "output" / "mcp" / "looked.json")
+    def _looked_file(self, revision: str) -> Path:
+        """Locate the review record for one source revision inside this workspace."""
+        return self.workspace.contained(self.workspace.root / "output" / "mcp" / "looks" / f"{revision}.json")
+
+    @staticmethod
+    def _read_looks(path: Path) -> dict:
+        """Return recorded shot IDs and source intervals in first-seen order."""
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else dict(shots=[], ranges=[])
 
     def _looked(self, video: Path) -> dict:
-        """Return ``{"shots": [...], "ranges": [...]}`` look_shot showed of one source."""
-        path = self._looked_file()
-        seen = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        return seen.get(str(video), dict(shots=[], ranges=[]))
+        """Read only reviews tied to the current source revision."""
+        return self._read_looks(self._looked_file(source_signature(video)))
 
-    def _remember_looked(self, video: Path, shot: Optional[str], window: Optional[list]) -> None:
-        """Record a look_shot so plan_song and try_cut know the agent saw it."""
-        path = self._looked_file()
-        seen = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        entry = seen.setdefault(str(video), dict(shots=[], ranges=[]))
-        if shot and shot not in entry["shots"]:
-            entry["shots"].append(shot)
-        if window:
-            entry["ranges"].append(list(window))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(path, seen)
+    def _remember_looked(self, revision: str, shot: Optional[str], window: list) -> None:
+        """Persist a new observation without overwriting concurrent looks."""
+        from clipflow.catalog.cache import catalog_lock
 
-    def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None) -> dict:
+        path = self._looked_file(revision)
+        with self._looks_lock, catalog_lock(path, "review"):
+            seen = self._read_looks(path)
+            items, value = (seen["shots"], shot) if shot else (seen["ranges"], list(window))
+            if value not in items:
+                items.append(value)
+                write_json_atomic(path, seen)
+
+    def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None,
+                   include_details: bool = False) -> dict:
         """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
         from clipflow.application.editing.agent_cut import find_lines
 
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
-        result = find_lines(self.workspace.video(video), float(start), float(end), catalog=catalog)
+        result = find_lines(self.workspace.video(video), float(start), float(end), catalog=catalog,
+                            include_details=include_details)
         self._journal("find_lines", start=start, end=end, lines=len(result["lines"]))
         return result
 
@@ -840,6 +993,10 @@ class EditJobs:
         song = self.workspace.audio(audio)
         return look_song(song, self._song_dir(song), start, end)
 
+    def _song_plan_file(self, directory: Path, source: Path) -> Path:
+        """Keep chapter plans separate for each video revision sharing this song."""
+        return self.workspace.contained(directory / "plans" / f"{source_signature(source)}.json")
+
     def plan_song(self, video: str, audio: str, brief: str, chapters: list, why: str = "",
                   catalog_path: Optional[str] = None) -> dict:
         """Check and keep the agent's plan; try_cut then cuts only planned chapters, against their needs.
@@ -859,13 +1016,15 @@ class EditJobs:
         if not (directory / "song.json").is_file():
             raise ValueError(f"call look_song first: see {song.name}'s energy and chapter edges before planning")
         source = self.workspace.video(video)
-        saved_path = directory / "plan.json"
+        saved_path = self._song_plan_file(directory, source)
         saved = json.loads(saved_path.read_text(encoding="utf-8")) if saved_path.is_file() else {}
         whole = look_song(song, directory)
         result = plan_song(source, list(chapters), catalog=catalog, song=whole, brief=brief, why=str(why or ""),
                            looked=self._looked(source),
                            saved=saved.get("chapters") if saved.get("video") == str(source) else None,
                            hits=self._chapter_hits(song, whole, chapters))
+        if self._song_plan_file(directory, source) != saved_path:
+            raise ValueError("Video changed during planning. Review the current source and call plan_song again.")
         write_json_atomic(saved_path, dict(result, video=str(source)), ensure_ascii=False)
         self._journal("plan_song", chapters=[c["source"] for c in result["chapters"]], status=result["status"],
                       moments=[len(c.get("moments", [])) for c in result["chapters"]], why=bool(result["why"]),
@@ -887,7 +1046,7 @@ class EditJobs:
 
     def _planned_chapter(self, song: Path, video: Path, music_start: float, duration: float) -> Optional[dict]:
         """Return the plan_song chapter for this song window, with the plan's brief and status, or ``None``."""
-        path = self._song_dir(song) / "plan.json"
+        path = self._song_plan_file(self._song_dir(song), video)
         if not path.is_file():
             return None
         plan = json.loads(path.read_text(encoding="utf-8"))
@@ -901,9 +1060,12 @@ class EditJobs:
     def try_cut(
         self, video: str, shots: Optional[list], needs: Optional[list], audio: str, music_start: float, duration: float,
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
-        trims: Optional[list] = None, holds: Optional[list] = None, own_lines: bool = True,
+        trims: Optional[list] = None, holds: Optional[list] = None, own_lines: bool = False,
         events: Optional[list[dict]] = None,
         speeds: Optional[list] = None,
+        include_words: bool = False,
+        auto_shift: bool = False,
+        ramps: Optional[list[dict]] = None,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
@@ -916,15 +1078,18 @@ class EditJobs:
         source = self.workspace.video(video)
         result = try_cut(source, list(shots) if shots else None, song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
-                         music=music if music.is_file() else None, lines=list(lines) if lines else None,
+                         music=music if music.is_file() else None, lines=list(lines) if lines is not None else None,
                          previous=earlier or None, needs=list(needs) if needs is not None else None,
                          trims=list(trims) if trims else None, holds=list(holds) if holds else None,
                          chapter=self._planned_chapter(song, source, float(music_start), float(duration)),
-                         looked=self._looked(source), own_lines=own_lines, events=events,
+                         looked=self._looked(source), own_lines=own_lines, auto_shift=auto_shift, events=events,
+                         **({"include_words": True} if include_words else {}),
+                         **({"ramps": ramps} if ramps else {}),
                          **({"speeds": list(speeds)} if speeds is not None else {}))
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
                       trims=list(trims or []),
+                      **({"ramps": ramps} if ramps else {}),
                       **({"speeds": list(speeds)} if speeds is not None else {}),
                       holds=list(holds or []), lines=len(lines or []), status=result["status"], problems=result["problems"],
                       notes=result.get("notes", []),
@@ -941,6 +1106,21 @@ class EditJobs:
                       shown=result.get("clip"), problems=result["problems"])
         return result
 
+    def _review_inputs(self, plan: Optional[str], plans: Optional[list]) -> list[Path]:
+        """Resolve original chapter paths in their render order."""
+        if (plan is None) == (not plans):
+            raise ValueError("Give either plan (one cut) or plans (chapters in song order), as for apply_cut")
+        return [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
+
+    def _finished_cut(self, found: list[Path]) -> dict:
+        """Require a published render matching the current chapter revisions."""
+        revision = _cut_revision(self.workspace, found)
+        with self._condition:
+            rendered = None if tuple(found) in self._cuts else self._saved_cut(found, revision)
+        if rendered is None:
+            raise ValueError("apply_cut has not finished for these plans; call apply_cut until state is done")
+        return rendered
+
     def look_final(self, plan: Optional[str] = None, plans: Optional[list] = None,
                    answer: Optional[dict] = None) -> dict:
         """Show frames of a finished apply_cut render around its cuts and lines; see ``agent_cut.look_final``.
@@ -949,13 +1129,8 @@ class EditJobs:
         """
         from clipflow.application.editing.agent_cut import look_final
 
-        if (plan is None) == (not plans):
-            raise ValueError("Give either plan (one cut) or plans (chapters in song order), as for apply_cut")
-        found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
-        saved = self._cut_result_file(found)
-        if not saved.is_file():
-            raise ValueError("apply_cut has not finished for these plans; call apply_cut until state is done")
-        rendered = json.loads(saved.read_text(encoding="utf-8"))
+        found = self._review_inputs(plan, plans)
+        rendered = self._finished_cut(found)
         result = look_final(Path(rendered["plan"]), Path(rendered["preview"]),
                             dict(answer) if answer is not None else None)
         self._journal("look_final", plans=[p.parent.name for p in found], status=result["status"], answer=answer,
@@ -978,10 +1153,10 @@ class EditJobs:
             result, or "failed" with ``error``.
         """
         from clipflow.application.editing.agent_cut import unresolved
-        from clipflow.rendering.voice_levels import duck_gain
+        from clipflow.rendering.voice_levels import DEFAULT_DUCK_DB, duck_gain
 
-        if duck_db is not None:
-            duck_gain(float(duck_db))
+        duck_db = DEFAULT_DUCK_DB if duck_db is None else float(duck_db)
+        duck_gain(duck_db)
         if (plan is None) == (not plans):
             raise ValueError("Give either plan (one cut) or plans (chapters in song order)")
         found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
@@ -989,46 +1164,85 @@ class EditJobs:
             raise ValueError("plans repeat a chapter")
         catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
         key = tuple(found)
+        revision = _cut_revision(self.workspace, found)
+        request = dict(revision=revision, catalog=str(catalog), source_effects=bool(source_effects), duck_db=duck_db)
         with self._condition:
-            task = self._cuts.get(key)
-            if task is None:
-                saved = self._cut_result_file(found)
-                if saved.is_file():  # rendered before this server started; return the whole result, not just the video
-                    return _with_next(json.loads(saved.read_text(encoding="utf-8")))
-                left = unresolved(found, keep or ())
-                if left:
-                    return dict(state="open", open_problems=left, next=(
-                        "fix them with try_cut and check_cut, or keep one on purpose: "
-                        'keep=[{"chapter": n, "problem": "<exact text>", "why": "<reason>"}]'))
-                output = None if len(found) == 1 else self.workspace.create_run("song-cut-" + uuid4().hex)
-                task = self._cuts[key] = dict(state="rendering", plans=[str(p) for p in found])
-                self._journal("apply_cut", plans=[p.parent.name for p in found], duck_db=duck_db)
-                Thread(target=self._render_cut, args=(found, catalog, bool(source_effects), output, task, duck_db),
-                       daemon=True).start()
+            if key in self._cuts:
+                active, task = self._cuts[key]
+                if active == request:
+                    return _with_next(dict(task))
+                if task["state"] == "rendering":
+                    raise ValueError("Another version of these plans is rendering; wait for it to finish")
+                del self._cuts[key]
+            saved = self._saved_cut(found, revision, request)
+            if saved is not None:
+                review = dict(plan=str(found[0])) if len(found) == 1 else dict(plans=[str(p) for p in found])
+                return _with_next(dict(saved, look_final_args=review))
+            left = unresolved(found, keep or ())
+            if left:
+                return dict(state="open", open_problems=left, next=(
+                    "fix them with try_cut and check_cut, or keep one on purpose: "
+                    'keep=[{"chapter": n, "problem": "<exact text>", "why": "<reason>"}]'))
+            output = self.workspace.create_run("render-" + uuid4().hex)
+            task = dict(state="rendering", plans=[str(p) for p in found])
+            self._cuts[key] = request, task
+            self._journal("apply_cut", plans=[p.parent.name for p in found], duck_db=duck_db)
+            Thread(target=self._render_cut, args=(found, request, output), daemon=True).start()
             return _with_next(dict(task))
+
+    def _render_identity(self, result: dict) -> Optional[str]:
+        """Identify the final plan by content and its preview by bounded file samples."""
+        plan = self.workspace.contained(Path(result["plan"]))
+        preview = self.workspace.contained(Path(result["preview"]))
+        if not plan.is_file() or not preview.is_file():
+            return None
+        try:
+            return digest_json([str(plan), hashlib.sha256(plan.read_bytes()).hexdigest(), source_signature(preview)])
+        except FileNotFoundError:
+            return None
+
+    def _saved_cut(self, plans: list, revision: str, request: Optional[dict] = None) -> Optional[dict]:
+        """Return the matching render only while its final plan and preview still match the receipt."""
+        path = self._cut_result_file(plans)
+        if not path.is_file():
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+        saved = record.get("request", {})
+        if saved.get("revision") != revision or (request is not None and saved != request):
+            return None
+        identity = record.get("output_identity")
+        if not identity or self._render_identity(record["result"]) != identity:
+            return None
+        return record["result"]
 
     def _cut_result_file(self, found: list) -> Path:
         """Return the file that keeps a finished apply_cut result for these plans across server restarts."""
         key = hashlib.sha256("\n".join(str(p) for p in found).encode("utf-8")).hexdigest()[:16]
         return self.workspace.root / "output" / "mcp" / "agent-cut-results" / f"{key}.json"
 
-    def _render_cut(self, plans: list, catalog: Path, source_effects: bool, output: Optional[Path], task: dict,
-                    duck_db: Optional[float] = None) -> None:
-        """Run ``agent_cut.apply_cut`` and record its result or error in ``task``."""
+    def _render_cut(self, plans: list, request: dict, output: Path) -> None:
+        """Publish a completed revision or expose a worker or publication failure to the poller."""
         from clipflow.application.editing.agent_cut import apply_cut
 
         try:
-            result = dict(state="done", **apply_cut(plans if len(plans) > 1 else plans[0], catalog=catalog,
-                                                     source_effects=source_effects, output_dir=output,
-                                                     duck_db=duck_db))
-        except Exception as error:  # reported to the agent; the server keeps running
+            result = dict(state="done", **apply_cut(
+                plans if len(plans) > 1 else plans[0], catalog=Path(request["catalog"]),
+                source_effects=request["source_effects"], output_dir=output, duck_db=request["duck_db"],
+            ))
+            if _cut_revision(self.workspace, plans) != request["revision"]:
+                raise ValueError("The cut changed during rendering; call apply_cut again")
+            identity = self._render_identity(result)
+            if identity is None:
+                raise ValueError("Missing render output")
+            receipt = dict(request=request, result=result, output_identity=identity)
+            write_json_atomic(self._cut_result_file(plans), receipt, ensure_ascii=False)
+        except Exception as error:
             result = dict(state="failed", error=f"{type(error).__name__}: {error}", plans=[str(p) for p in plans])
-        if result["state"] == "done":
-            write_json_atomic(self._cut_result_file(plans), result, ensure_ascii=False)
         with self._condition:
-            # A done result names its own final plan; keep it.
-            task.clear()
-            task.update(result)
+            if result["state"] == "done":
+                del self._cuts[tuple(plans)]
+            else:
+                self._cuts[tuple(plans)] = request, result
             self._condition.notify_all()
 
     def start_block_map(
@@ -1357,6 +1571,11 @@ class EditJobs:
             **({"warning": self.warning} if self.warning else {}),
         }
 
+    def list_jobs(self) -> list[dict]:
+        """Return current session job snapshots in reverse creation order."""
+        with self._condition:
+            return [self._snapshot(job) for job in reversed(self._jobs.values())]
+
     def status(self, job_id: str, wait_seconds: float = 0) -> dict:
         """Read progress, optionally waiting up to twenty seconds for a change."""
         if not math.isfinite(wait_seconds) or not 0 <= wait_seconds <= 20:
@@ -1380,6 +1599,16 @@ class EditJobs:
             if pending is None:
                 raise ValueError("No model request is pending")
             return pending
+
+    def response_cards(self, job_id: str, request_id: str):
+        """Read the candidate images for a tool response."""
+        with self._condition:
+            return self._job(job_id).model.response_cards(request_id)
+
+    def record_included(self, job_id: str, included: dict[str, list[int]]) -> None:
+        """Record included images for pending requests in this job."""
+        with self._condition:
+            self._job(job_id).model.record_included(included)
 
     def card(self, job_id: str, request_id: str, scene_id: int):
         """Return a scene card belonging to the current request."""
@@ -1462,11 +1691,35 @@ class EditJobs:
             plan = self.workspace.contained(Path(job.outputs["plan"]))
             if not plan.is_file():
                 raise FileNotFoundError("Completed edit plan no longer exists")
-            if self._ae_bridge is None:
-                from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
+            return self._send_to_ae(plan, job_id)
 
-                self._ae_bridge = AfterEffectsBridge()
-            return self._ae_bridge.import_plan(plan, job_id)
+    def import_cut_to_ae(self, final_plan: str, plan: Optional[str] = None, plans: Optional[list] = None,
+                         allow_audio_differences: bool = False) -> dict:
+        """Import the selected finished Agent Cut revision using the existing panel receipt protocol."""
+        from clipflow.application.mcp.ae_bridge import check_cut_import
+
+        found = self._review_inputs(plan, plans)
+        final = self._cut_file("final_plan", final_plan)
+        with self._condition:
+            if self._closed:
+                raise RuntimeError("Edit server is closed")
+            rendered = self._finished_cut(found)
+            if final != self.workspace.contained(Path(rendered["plan"])):
+                raise ValueError("The current render differs from final_plan. Review the latest apply_cut result.")
+            warnings = check_cut_import(self.workspace, final, rendered.get("source_effects", False))
+            if warnings and not allow_audio_differences:
+                return dict(state="needs_review", warnings=warnings)
+            request_id = "cut-" + digest_json(str(final))
+            receipt = self._send_to_ae(final, request_id)
+            return dict(receipt, warnings=warnings)
+
+    def _send_to_ae(self, plan: Path, request_id: str) -> dict:
+        """Submit or poll while the caller holds the job lock."""
+        if self._ae_bridge is None:
+            from clipflow.application.mcp.ae_bridge import AfterEffectsBridge
+
+            self._ae_bridge = AfterEffectsBridge()
+        return self._ae_bridge.import_plan(plan, request_id)
 
     def close(self) -> None:
         """Cancel outstanding work; native operations observe cancellation when able."""

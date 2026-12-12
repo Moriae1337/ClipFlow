@@ -13,6 +13,7 @@ from clipflow.contracts.media import CandidateSegment
 from clipflow.contracts.retiming import available_playback_duration
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.planning import CUT_MIN_HOLD_SECONDS, prepare_assembly_proposals, prepare_timed_assembly_proposals
+from clipflow.planning.defaults import DEFAULT_MIN_HOLD_SECONDS
 from clipflow.scenes import inspect_visual_sources
 
 
@@ -92,7 +93,9 @@ def _capacity_preflight(
 SUPPORT_MARGIN = 1.1
 
 
-def chapter_supporting_shortfall(chapters: list, scenes: list, *, min_hold: float = 0.8) -> list[str]:
+def chapter_supporting_shortfall(
+    chapters: list, scenes: list, *, min_hold: float = DEFAULT_MIN_HOLD_SECONDS
+) -> list[str]:
     """Name chapters whose cited shots cannot fill their budget with one distinct shot per need.
 
     :returns: One English problem per short chapter; empty when every chapter is covered.
@@ -192,7 +195,7 @@ def silent_talkers(chapters: list, scenes: list) -> list[str]:
     ]
 
 
-def supporting_capacity(outline_path, snapshot, *, min_hold: float = 0.8) -> float:
+def supporting_capacity(outline_path, snapshot, *, min_hold: float = DEFAULT_MIN_HOLD_SECONDS) -> float:
     """Return the most seconds one distinct supporting shot per need can give; needs without a usable shot add nothing.
 
     Uses whole-shot durations minus one frame, as the capacity preflight does.
@@ -213,7 +216,7 @@ def supporting_capacity(outline_path, snapshot, *, min_hold: float = 0.8) -> flo
     return (max_distinct_capacity(usable) or 0.0) if usable else 0.0
 
 
-def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = 0.8) -> dict:
+def capacity_guidance(retrieval_path, capacity: dict, *, min_hold: float = DEFAULT_MIN_HOLD_SECONDS) -> dict:
     """Explain an infeasible plan in outline terms: one distinct shot per need, held at most its capacity.
 
     :param capacity: Preflight result whose ``capacities`` are safe seconds by shot id.
@@ -250,7 +253,7 @@ def _chapter_holds(retrieval_path, capacity: dict) -> tuple:
     return list(zip(report["chapters"], counts, held))
 
 
-def short_chapters(retrieval_path, capacity: dict, *, min_hold: float = 0.8) -> list[dict]:
+def short_chapters(retrieval_path, capacity: dict, *, min_hold: float = DEFAULT_MIN_HOLD_SECONDS) -> list[dict]:
     """Chapters whose needs cannot fill their own time budget even with each need's longest candidate.
 
     Live 1f7d7f7d: three 6.5 s fight chapters of one need each held 1.3–3.2 s, so the 16 s
@@ -314,7 +317,8 @@ def spare_chapters(retrieval_path, capacity: dict) -> list[dict]:
 
 def _check_interpretation(path, audio, audio_id, duration):
     """Validate cached audio evidence and local window coverage before paid stages."""
-    identity = json.loads(path.read_text(encoding="utf-8"))["identity"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    identity = saved["identity"]
     if identity.get("content_sha256") != audio_id:
         raise ValueError("Cached interpretation belongs to different audio")
     start, end = identity["requested_start"], identity["requested_end"]
@@ -324,19 +328,14 @@ def _check_interpretation(path, audio, audio_id, duration):
         or end - start + 1e-8 < duration
     ):
         raise ValueError("Cached interpretation cannot cover the requested duration")
-    from clipflow.music import analyze_music_with_activity, interpret_music
+    from clipflow.music import analyze_music_with_activity, load_music_observation
 
     music = analyze_music_with_activity(str(audio), target_window=max(15, duration)).music
     if start > music.best_start or end + 1e-8 < music.best_start + duration:
         raise ValueError("Cached interpretation does not cover the selected music window")
 
-    def forbidden(request):
-        raise RuntimeError("Catalog edit forbids new audio-model requests")
-
-    observed = interpret_music(
-        str(audio), start, end, model=identity["model"], cache_dir=path.parent, dispatch=forbidden
-    )
-    if observed.status != "observed" or not observed.provenance.cache_hit:
+    observed = load_music_observation(audio, saved)
+    if observed is None:
         raise ValueError("A valid existing audio interpretation cache is required")
 
 

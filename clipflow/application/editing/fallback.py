@@ -4,6 +4,7 @@ from typing import Any, Dict, Iterable, Tuple
 
 from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.contracts.retiming import available_playback_duration
+from clipflow.planning.defaults import DEFAULT_MIN_HOLD_SECONDS
 
 # Hold aimed for between beats; shorter shots take the nearest beat they can fill.
 FALLBACK_HOLD_SECONDS = 2.0
@@ -20,7 +21,7 @@ def fallback_chapter_plan(
     video,
     music_path,
     used: Iterable[Tuple[float, float]] = (),
-    min_hold: float = 0.8,
+    min_hold: float = DEFAULT_MIN_HOLD_SECONDS,
 ) -> EditPlan:
     """Lay the selected blocks' shots in source order on the chapter's music, for human review.
 

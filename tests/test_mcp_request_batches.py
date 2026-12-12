@@ -32,6 +32,12 @@ class BridgeJobs:
     def request(self, job_id, request_id=None):
         return self.model.pending(request_id)
 
+    def response_cards(self, job_id, request_id):
+        return self.model.response_cards(request_id)
+
+    def record_included(self, job_id, included):
+        self.model.record_included(included)
+
     def card(self, job_id, request_id, scene_id):
         return self.model.card(request_id, scene_id)
 
@@ -140,7 +146,11 @@ def test_cards_beyond_the_inline_budget_point_to_get_scene_card(monkeypatch):
     assert [kind for kind, _ in blocks].count("image") == 2
     (deferred,) = [json.loads(text) for kind, text in blocks if kind == "text" and '"inline": false' in text]
     assert deferred["scene_id"] == 2 and deferred["fetch_with"] == "get_scene_card"
-    submit_seen(model, model.pending_ids()[0], answer(3))
+    request_id = deferred["request_id"]
+    with pytest.raises(ValueError, match="1 scene cards you have not viewed"):
+        model.submit(request_id, answer(3))
+    call(server, "get_scene_card", dict(job_id="job", request_id=request_id, scene_id=2))
+    model.submit(request_id, answer(3))
     for thread in threads:
         thread.join(5)
 
@@ -257,8 +267,13 @@ def test_batches_stop_at_the_response_size_limit_and_report_the_rest(monkeypatch
     assert [kind for kind, _ in blocks].count("image") == 2 * returned
     more = [r for r in texts if "more_pending" in r]
     assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
-    for request_id in model.pending_ids():
-        submit_seen(model, request_id, answer(2))
+    for i, request_id in enumerate(model.pending_ids()):
+        if i >= returned:
+            with pytest.raises(ValueError, match="2 scene cards you have not viewed"):
+                model.submit(request_id, answer(2))
+            submit_seen(model, request_id, answer(2))
+        else:
+            model.submit(request_id, answer(2))
     for thread in threads:
         thread.join(5)
     assert set(answers) == set("abc")
@@ -285,8 +300,13 @@ def test_batch_text_limit_ignores_images_until_the_image_cap(monkeypatch, image_
     assert [r["storyboard"]["tag"] for r in texts if "storyboard" in r] == list("abc")[:returned]
     more = [r for r in texts if "more_pending" in r]
     assert more == ([] if returned == 3 else [{"more_pending": 2, "reason": "response size limit; call again"}])
-    for request_id in model.pending_ids():
-        submit_seen(model, request_id, answer(2))
+    for i, request_id in enumerate(model.pending_ids()):
+        if i >= returned:
+            with pytest.raises(ValueError, match="2 scene cards you have not viewed"):
+                model.submit(request_id, answer(2))
+            submit_seen(model, request_id, answer(2))
+        else:
+            model.submit(request_id, answer(2))
     for thread in threads:
         thread.join(5)
     assert set(answers) == set("abc")
@@ -322,3 +342,25 @@ def test_an_answer_waits_until_its_cards_were_handed_out_and_single_reads_bring_
     for thread in threads:
         thread.join(5)
     assert set(answers) == {"a"}
+
+
+def test_sheet_over_the_default_text_budget_does_not_count_as_delivered():
+    from clipflow.interfaces.mcp import tools
+
+    model = ConnectedModel(max_pending=2, timeout_seconds=10)
+    requests = {tag: black_cards_request(tag, 2) for tag in "ab"}
+    for request in requests.values():
+        request.storyboard["extra"] = "x" * (tools.MAX_BATCH_RESPONSE_BYTES // 2)
+    answers, threads = publish(model, requests)
+    first_id, second_id = model.pending_ids()
+    server = tools.create_server(BridgeJobs(model))
+    blocks = content_blocks(call(server, "get_model_requests", dict(job_id="job", max_requests=2)))
+    assert sum(kind == "image" for kind, _ in blocks) == 1
+    model.submit(first_id, answer(2))
+    with pytest.raises(ValueError, match="2 scene cards you have not viewed"):
+        model.submit(second_id, answer(2))
+    call(server, "get_model_request", dict(job_id="job", request_id=second_id))
+    model.submit(second_id, answer(2))
+    for thread in threads:
+        thread.join(5)
+    assert set(answers) == {"a", "b"}

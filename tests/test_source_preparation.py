@@ -3,8 +3,7 @@ import threading
 import pytest
 
 # Imported before any test patches clipflow.catalog: these modules bind SourceCatalog at import time.
-from clipflow.application.editing import dialogue_generation  # noqa: F401
-from clipflow.application.sources import indexing, preparation  # noqa: F401
+from clipflow.application.sources import preparation
 
 
 class FakeCatalog:

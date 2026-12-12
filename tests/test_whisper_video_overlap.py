@@ -1,15 +1,12 @@
 """Early transcripts overlap video work without changing ordered dialogue binding."""
 
 from pathlib import Path
-from threading import Event, get_ident
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from clipflow.application import generate
 from clipflow.contracts.media import CandidateSegment
-from clipflow.contracts.music import MusicAnalysis
-from clipflow.contracts.plan import EditPlan
 from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
 from clipflow.dialogue.preparation.service import DialoguePreparationService
 
@@ -130,7 +127,7 @@ def test_deferred_errors_do_not_retain_failed_inference_frames(tmp_path, chained
         def __init__(self):
             self.model = Model()
         def transcribe(self, path):
-            native_model = self.model
+            _native_model = self.model  # The traceback must hold a reference until the worker clears it.
             if chained:
                 try:
                     raise ValueError("native inference failed")

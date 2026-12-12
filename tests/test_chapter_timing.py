@@ -6,7 +6,8 @@ from types import SimpleNamespace
 import pytest
 
 from clipflow.contracts.music import MusicAnalysis, BeatPoint
-from tests.test_assemble_outline import candidates, library
+from tests.catalog_fixtures import library as library
+from tests.test_assemble_outline import candidates as candidates
 
 
 def test_forty_seconds_preserves_twenty_shots_and_four_chapters():

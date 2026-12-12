@@ -24,7 +24,8 @@ def test_review_command_never_constructs_provider(tmp_path, monkeypatch, capsys)
     def forbidden(*args, **kwargs):
         raise AssertionError("Offline operation attempted inference")
 
-    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
+    monkeypatch.setattr("http.client.HTTPConnection.connect", forbidden)
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", forbidden)
     monkeypatch.setattr(source_commands, "review_source", lambda *args, **kwargs: tmp_path / "review.html")
     assert cli.main(["review-source", "--video", "source.mp4"]) == 0
     assert json.loads(capsys.readouterr().out)["review"].endswith("review.html")

@@ -69,7 +69,7 @@ def validate_sequence_outline(raw, known_ids, duration, chapter_count, require_f
                     need_index=need_index,
                     chapter_purpose=chapter.purpose,
                     # Default motion and context stay out, so reports written before them still match.
-                    **need.model_dump(exclude={k for k, default in (("motion", "any"), ("context", False))
+                    **need.model_dump(exclude={k for k, default in (("motion", "any"), ("context", False), ("ramp", None))
                                                if getattr(need, k) == default}),
                 )
             )
@@ -184,7 +184,6 @@ def timed_assembly_options(report: dict[str, Any], known_ids: set[str], duration
         chapter_indices=[p["chapter_index"] for p in canonical_parts],
         chapter_durations=budgets,
         min_hold=report["min_hold"],
-        # Only an agent cut that ends the edit carries one; older assemblies time as before.
         **({"final_hold": report["final_hold"]} if report.get("final_hold") is not None else {}),
         # The agent's wished holds per shot; assemblies without them time on even shares.
         **({"holds": report["holds"]} if report.get("holds") is not None else {}),

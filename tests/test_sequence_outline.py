@@ -4,7 +4,7 @@ import copy
 import json
 
 import pytest
-from tests.catalog_fixtures import library
+from tests.catalog_fixtures import library as library
 
 
 

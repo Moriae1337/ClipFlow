@@ -6,7 +6,7 @@ from pathlib import Path
 from clipflow.scenes.refinement.repeated_frames import SIZE, repeated_frame_report
 
 
-def inspect_repeated_frames(path: str, start: float, end: float) -> dict:
+def inspect_repeated_frames(path: str, start: float, end: float, *, observe=None) -> dict:
     """Measure full frames with source timestamps in the half-open interval [start, end).
 
     :raises ValueError: For ranges over 30 seconds, unsupported clocks or incomplete reads.
@@ -40,7 +40,10 @@ def inspect_repeated_frames(path: str, start: float, end: float) -> dict:
                 if timestamp >= end:
                     return
                 if timestamp >= start:
-                    yield timestamp, cv2.resize(frame, SIZE, interpolation=cv2.INTER_AREA)
+                    thumb = cv2.resize(frame, SIZE, interpolation=cv2.INTER_AREA)
+                    if observe is not None:
+                        observe(timestamp, thumb)
+                    yield timestamp, thumb
             raise ValueError("Too many frames for repeat inspection; choose a shorter range")
 
         return repeated_frame_report(samples())

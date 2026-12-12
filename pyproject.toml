@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "clipflow"
 version = "0.0.1"
-description = "AI-assisted first-cut generator for video editors"
+description = "Video editing tools for agents"
 authors = [{ name = "ClipFlow Team" }]
 readme = "README.md"
 requires-python = ">=3.9"
@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+interpolation = [
+    "av>=15.1,<19",
+    "torch>=2.5",
+]
+retiming = [
+    "av>=15.1,<19",
+]
 mcp = [
     "mcp>=1.28,<2; python_version >= '3.10'",
     "tomli>=2; python_version < '3.11'",

@@ -19,6 +19,7 @@ from clipflow.catalog.search import query_terms
 from clipflow.contracts.inference import ModelRequest
 from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 from clipflow.planning.library_cut import plan_library_cut
 from clipflow.planning.library_fusion import (
     FUSION_PROMPT,
@@ -241,6 +242,14 @@ def _global_library_plan(
     report["fusion"]["decision"] = decision.model_dump()
     if planned is None:
         report["status"] = "insufficient_context"
+    elif any(c.ramp for c in decision.clips):
+        from clipflow.application.editing.retiming import apply_ramps
+
+        plan, provenance = planned
+        plan = apply_ramps(plan, [c.ramp for c in decision.clips])
+        for clip, row in zip(plan.clips, provenance):
+            row.update(clip.model_dump(mode="json"))
+        planned = plan, provenance
     return planned
 
 
@@ -250,7 +259,7 @@ def generate_library_cut(
     output_dir,
     *,
     queries,
-    duration=40,
+    duration=DEFAULT_EDIT_SECONDS,
     render=False,
     max_candidates=32,
     max_source_share=0.5,

@@ -87,7 +87,7 @@ class EditOperations:
                     job.directory,
                     catalog_path=job.workspace.contained(job.catalog_path),
                     brief=job.brief,
-                    provider=ModelRecording(self._song_model(job), job.directory / "model_requests"),
+                    provider=ModelRecording(job.model, job.directory / "model_requests"),
                     block_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/block_map.json")),
                     episode_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/episode_map.json")),
                     dialogue=job.dialogue_enabled,
@@ -117,18 +117,6 @@ class EditOperations:
         if result["unmet_brief_parts"]:
             outputs["unmet_brief_parts"] = result["unmet_brief_parts"]
         return plan, outputs
-
-    def _song_model(self, job):
-        """Return the agent, the agent with image-only requests routed to the chosen model, or that model alone."""
-        if not getattr(job, "vision_provider", None):
-            return job.model
-        from clipflow.application.mcp.routing import RoutedModel
-        from clipflow.bootstrap import create_vision_provider
-
-        api = create_vision_provider(job.vision_provider, job.workspace.root,
-                                     url=getattr(job, "local_url", None), model=getattr(job, "local_model", None))
-        # "all": the agent only starts the job; every answer comes from this model.
-        return api if getattr(job, "model_scope", "images") == "all" else RoutedModel(job.model, api)
 
     def step(self, job) -> dict:
         """Run one model step of the pipeline with connected-agent answers, recording every exchange."""

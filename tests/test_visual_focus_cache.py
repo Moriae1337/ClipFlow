@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from clipflow.contracts.media import CandidateSegment, SceneCard
+from clipflow.contracts.media import CandidateSegment
 from clipflow.infrastructure import cache
 
 

@@ -185,7 +185,8 @@ def test_search_cli_has_no_provider(library, tmp_path, monkeypatch, capsys):
     def forbidden(*args, **kwargs):
         raise AssertionError("Offline operation attempted inference")
 
-    monkeypatch.setattr("clipflow.bootstrap.create_vision_provider", forbidden)
+    monkeypatch.setattr("http.client.HTTPConnection.connect", forbidden)
+    monkeypatch.setattr("http.client.HTTPSConnection.connect", forbidden)
     from clipflow.interfaces import cli
     output = tmp_path / "cli.json"
     assert cli.main(["search-source","--video",str(library[3]),"--catalog",str(library[4]),

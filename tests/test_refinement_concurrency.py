@@ -10,7 +10,7 @@ import pytest
 from clipflow.contracts.media import CandidateSegment
 from clipflow.scenes.adapters import inspection as inspector
 from clipflow.scenes.refinement import engine as refine
-from clipflow.scenes.refinement.motion_window import MotionProfile
+from clipflow.scenes import WindowMotionProfile
 from clipflow.tracing import trace_run
 
 
@@ -142,7 +142,7 @@ def test_replacements_reserve_alternatives_in_original_clip_order(monkeypatch):
             self.stats.inspected_scenes += 1
             self.spans[index] = [(0, 0.4), (0.6, 1)] if index == 0 else [(index, index + 1)]
             self.edges[index] = (index, index + 1)
-            self.profiles[index] = MotionProfile(np.array([]), np.zeros((0, 12)), np.array([]), np.array([]))
+            self.profiles[index] = WindowMotionProfile(np.array([]), np.zeros((0, 12)), np.array([]), np.array([]))
         return self.spans[index]
 
     monkeypatch.setattr(inspector.SelectedSceneInspector, "stable_spans", inspect)

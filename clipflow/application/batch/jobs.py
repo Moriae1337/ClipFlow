@@ -15,6 +15,7 @@ from clipflow.application.batch.store import STAGES, BatchStore
 from clipflow.catalog.cache import catalog_lock, fingerprint_source, source_signature
 from clipflow.catalog.payloads import encode_json, payload_identity
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 
 
 class BatchStopped(BaseException):
@@ -84,7 +85,7 @@ class BatchJobs:
         *,
         queries,
         brief="",
-        duration=40,
+        duration=DEFAULT_EDIT_SECONDS,
         workers=4,
         window_seconds=60,
         decoder_threads=0,
@@ -488,9 +489,12 @@ class BatchJobs:
             ):
                 raise ValueError("Batch plan contains media outside the pinned inputs")
             preview = work / "preview.mp4"
-            render_preview(plan, str(preview), fps=30)
+            from clipflow.application.editing.motion_review import motion_review
+
+            with motion_review(plan) as review_data:
+                render_preview(plan, str(preview), fps=30)
             _verify_preview(preview, round(cfg["duration"] * 30), 30)
-            return dict(preview=str(preview)), [preview]
+            return dict(preview=str(preview), **review_data), [preview]
         if name == "audit":
             from clipflow.application.editing.cut_audit import prepare_cut_audit, review_cut_audit
 

@@ -15,6 +15,9 @@ from clipflow.contracts.media import CandidateSegment
 from clipflow.scenes.models import SceneCard
 from clipflow.scenes.refinement.shot_bounds import inclusive_frame_bounds, scene_anchor_times, scene_peak_time
 from clipflow.scenes.settings import (
+    DESCRIPTION_FRAME_LIMIT,
+    FRAME_LIMIT_ERROR,
+    valid_frame_limit,
     SCENE_CARD_HEIGHT,
     SCENE_CARD_JPEG_QUALITY,
     SCENE_CARD_WIDTH,
@@ -47,7 +50,7 @@ def sample_trim_times(candidate: CandidateSegment, fps: float) -> tuple[float, f
     return first / fps, ((first + last) // 2) / fps, last / fps
 
 
-def sample_description_times(candidate: CandidateSegment, fps: float, max_frames: int = 12) -> list[float]:
+def sample_description_times(candidate: CandidateSegment, fps: float, max_frames: int = DESCRIPTION_FRAME_LIMIT) -> list[float]:
     """Sample three anchors plus bounded 2 fps evidence for longer shots.
 
     :param candidate: Candidate segment to sample.
@@ -58,8 +61,8 @@ def sample_description_times(candidate: CandidateSegment, fps: float, max_frames
     """
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError("Source frame rate must be positive and finite.")
-    if not 3 <= max_frames <= 24:
-        raise ValueError("Frame limit must be between 3 and 24.")
+    if not valid_frame_limit(max_frames):
+        raise ValueError(FRAME_LIMIT_ERROR + ".")
     first, last = inclusive_frame_bounds(candidate, fps)
     anchors = sorted({max(first, min(last, round(t * fps))) for t in sample_scene_times(candidate)})
     if candidate.duration <= 1.5:
@@ -440,7 +443,7 @@ def find_inner_cuts(file_path: str, start: float, end: float, *, merge: float = 
 
 @traced("video.create_description_cards")
 def create_description_cards(
-    candidates: list[CandidateSegment], max_frames: int = 12
+    candidates: list[CandidateSegment], max_frames: int = DESCRIPTION_FRAME_LIMIT
 ) -> tuple[list[SceneCard], list[list[float]]]:
     """Create chronological grids, read left to right and then top to bottom.
 
@@ -449,8 +452,8 @@ def create_description_cards(
     :returns: Cards and retained video-relative seconds, both in candidate order.
     :raises ValueError: If sampling limits, source decoding, or encoding are invalid.
     """
-    if not 3 <= max_frames <= 24:
-        raise ValueError("Frame limit must be between 3 and 24.")
+    if not valid_frame_limit(max_frames):
+        raise ValueError(FRAME_LIMIT_ERROR + ".")
     cards, sampled_times = [], []
     total_sampled, total_retained = 0, 0
     captures: dict[str, cv2.VideoCapture] = {}

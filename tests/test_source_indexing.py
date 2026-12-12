@@ -10,7 +10,7 @@ from clipflow.interfaces.commands import sources as source_commands
 
 def test_index_rejects_legacy_cache_then_reuses_durable_catalog(tmp_path, monkeypatch, capsys):
     from clipflow.application.sources import indexing as module
-    from clipflow.contracts.source_analysis import MotionProfile, MotionSample, SourceAnalysis
+    from clipflow.contracts.source_analysis import SourceMotionProfile, MotionSample, SourceAnalysis
     from clipflow.interfaces import cli
 
     source = tmp_path / "source.mp4"
@@ -23,7 +23,7 @@ def test_index_rejects_legacy_cache_then_reuses_durable_catalog(tmp_path, monkey
 
     calls = []
     monkeypatch.setattr("clipflow.infrastructure.cache.VideoAnalysisCache", lambda *args: Cache())
-    profile = MotionProfile(0, 2, 30, (MotionSample(.5, .2),), True)
+    profile = SourceMotionProfile(0, 2, 30, (MotionSample(.5, .2),), True)
     monkeypatch.setattr(module, "_probe_video", lambda path: {"duration_seconds": 2.0})
     monkeypatch.setattr(module, "analyze_source_any_rate", lambda *args, **kwargs:
                         calls.append(True) or SourceAnalysis([candidate], [profile], complete=True))
@@ -104,12 +104,12 @@ def test_catalog_destination_cannot_be_source(tmp_path):
 def test_truncated_detector_cannot_publish_even_with_complete_shot(tmp_path, monkeypatch):
     from clipflow.application.sources import indexing as module
     from clipflow.catalog import SourceCatalog, fingerprint_source
-    from clipflow.contracts.source_analysis import MotionProfile, SourceAnalysis
+    from clipflow.contracts.source_analysis import SourceMotionProfile, SourceAnalysis
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")
     candidate = CandidateSegment(asset_id="source", file_path=str(source), source_start=0, source_end=1)
-    profile = MotionProfile(0, 1, 30, (), True)
+    profile = SourceMotionProfile(0, 1, 30, (), True)
     monkeypatch.setattr(module, "_probe_video", lambda path: {"duration_seconds": 1.0})
     monkeypatch.setattr(module, "analyze_source_any_rate", lambda *args, **kwargs:
                         SourceAnalysis([candidate], [profile], complete=False))

@@ -79,3 +79,77 @@ def protect_dialogue_speeds(
             locked.append(index)
 
     return resolved, locked
+
+
+def resolve_ramps(ramps, speeds, count):
+    """Merge optional mean speeds before music timing and reject ambiguous overrides."""
+    from clipflow.contracts.retiming import IndexedRamp
+
+    rates = resolve_speeds(speeds, count)
+    curves = {}
+    for row in ramps or ():
+        curve = IndexedRamp.model_validate(row)
+        i = curve.clip
+        if i >= count or i in curves:
+            raise ValueError(f"Unknown or duplicate ramp clip {i}")
+        if curve.speed is not None:
+            if speeds and speeds[i] is not None and rates[i] != curve.speed:
+                raise ValueError(f"Conflicting speeds for clip {i}")
+            rates[i] = curve.speed
+        curves[i] = curve
+    return rates, curves
+
+
+def ramp_map(clip, ramp):
+    """Scale Bézier handles to the actual source and timeline spans after timing."""
+    from clipflow.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap
+
+    duration = clip["timeline_end"] - clip["timeline_start"]
+    start, end = clip["source_start"], clip["source_end"]
+    mean = (end - start) / duration
+    return TimeMap((
+        TimeKeyframe(0, start, outgoing=TimeHandle(mean * ramp.entry)),
+        TimeKeyframe(duration, end, incoming=TimeHandle(mean * ramp.exit)),
+    ))
+
+
+def attach_ramp(clip, ramp):
+    """Replace the constant rate without changing either interval."""
+    from clipflow.contracts.plan import TimelineClip
+
+    data = dict(clip, time_map=ramp_map(clip, ramp), speed=1.0, interpolation=ramp.interpolation)
+    return TimelineClip.model_validate(data).model_dump(mode="json")
+
+
+def apply_ramps(plan, ramps):
+    """Fit optional catalog accents inside selected intervals, keeping dialogue untouched."""
+    from clipflow.contracts.plan import TimelineClip
+
+    clips = list(plan.clips)
+    for i, ramp in enumerate(ramps):
+        if ramp is None:
+            continue
+        clip = clips[i]
+        if any(
+            line.timeline_start < clip.timeline_end
+            and clip.timeline_start < max(line.timeline_start, plan.music_start) + line.source_end - line.source_start
+            for line in plan.dialogue_overlays
+        ):
+            continue
+        data = clip.model_dump()
+        if ramp.speed is not None:
+            span = clip.clip_duration * ramp.speed
+            margin = (clip.source_end - clip.source_start - span) / 2
+            if margin < -0.0005:
+                raise ValueError(f"Ramp {i} exceeds available source span")
+            data.update(source_start=clip.source_start + max(0, margin),
+                        source_end=clip.source_end - max(0, margin))
+        clips[i] = TimelineClip.model_validate(attach_ramp(data, ramp))
+    return plan.model_copy(update={"clips": clips})
+
+
+def draft_plan(plan):
+    """Keep frame timing but disable synthesis for an intermediate preview."""
+    if not any(getattr(c, "interpolation", "off") != "off" for c in plan.clips):
+        return plan
+    return plan.model_copy(update={"clips": [c.model_copy(update={"interpolation": "off"}) for c in plan.clips]})

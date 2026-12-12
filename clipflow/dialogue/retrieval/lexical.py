@@ -1,9 +1,9 @@
 """Prepare bounded keyword searches over selected transcript revisions."""
 
-import re
 from itertools import zip_longest
 from typing import Sequence
 
+from clipflow.contracts.search import checked_terms
 from clipflow.dialogue.store import find_segment_rows
 
 
@@ -51,12 +51,6 @@ def normalize_transcript_ids(transcript_ids: Sequence[str]) -> tuple[str, ...]:
 
 def compile_keyword_query(query: str) -> str:
     """Compile bounded plain words to a literal OR expression."""
-    if not isinstance(query, str) or not query.strip() or len(query) > 512:
-        raise ValueError("Search query must contain 1–512 characters")
-
-    terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query)))
-    if not terms or len(terms) > 16 or any(len(term) > 64 for term in terms):
-        raise ValueError("Provide 1–16 keywords of at most 64 characters")
-
+    terms = checked_terms(query, allow_empty_terms=False)
     match = " OR ".join(f'"{term}"' for term in terms)
     return match

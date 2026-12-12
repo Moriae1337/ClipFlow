@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
+import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 from clipflow.rendering.font_diagnostics import font_diagnostics
 
@@ -14,7 +16,7 @@ from clipflow.rendering.font_diagnostics import font_diagnostics
 def build_overlay_filter(
     kind: str,
     start: float = 0.0,
-    height: int | None = None,
+    height: Optional[int] = None,
 ) -> str:
     """Build a video filter graph for a prepared overlay.
 
@@ -51,23 +53,57 @@ def build_overlay_filter(
     return graph + "[outv]"
 
 
+def _layer_filter(kind: str) -> str:
+    """Keep the input frame clock and discard all source pixels."""
+    if kind == "png":
+        return (
+            "[0:v:0]format=rgba,lutrgb=r=0:g=0:b=0:a=0[bg];"
+            "[bg][1:v:0]overlay=x=(W-w)/2:y=(H-h)/2:format=rgb:alpha=straight:"
+            "eof_action=repeat,format=argb[outv]"
+        )
+    if kind != "ass":
+        raise ValueError("Unsupported overlay type")
+    # Direct ASS alpha can square partial opacity. White minus black gives
+    # transmittance, even for black glyphs, shadows and overlapping events.
+    return (
+        "[0:v:0]format=gbrp,lutrgb=r=0:g=0:b=0,split[bg][inv];"
+        "[bg]ass=overlay.ass,split[rgb][dark];"
+        "[inv]negate,ass=overlay.ass,extractplanes=g[light];"
+        "[dark]extractplanes=g[black];"
+        "[light][black]blend=all_mode=difference,negate[mask];"
+        "[rgb][mask]alphamerge,format=gbrap,setparams=alpha_mode=premultiplied,"
+        "unpremultiply=inplace=1:planes=7,format=argb[outv]"
+    )
+
+
+def _rgb_script(script: str) -> str:
+    """Keep authored RGB colors on the two full-range ASS canvases."""
+    script = re.sub(r"(?im)^[ \t]*YCbCr Matrix[ \t]*:.*$", "", script)
+    return re.sub(r"(?im)^[ \t]*\[Script Info\][ \t]*$", "[Script Info]\nYCbCr Matrix: None",
+                  script, count=1)
+
+
 def render_overlay(
     video: Path,
     overlay: Path,
     output: Path,
     *,
     start: float = 0.0,
-    end: float | None = None,
-    height: int | None = None,
+    end: Optional[float] = None,
+    height: Optional[int] = None,
+    transparent: bool = False,
 ) -> Path:
     """Render a visual overlay over a video-relative time range.
 
     :param start: Seconds from the start of the video, also used for the ASS clock.
     :param end: Exclusive end in video seconds, or the end of the file when omitted.
-    :returns: Absolute path to the new MP4.
+    :param transparent: Export a silent, full-length straight-alpha MOV without resizing.
+    :returns: Absolute path to the new video.
     :raises FileExistsError: The destination already exists.
     """
-    path, _ = render_overlay_with_diagnostics(video, overlay, output, start=start, end=end, height=height)
+    path, _ = render_overlay_with_diagnostics(
+        video, overlay, output, start=start, end=end, height=height, transparent=transparent,
+    )
     return path
 
 
@@ -77,9 +113,10 @@ def render_overlay_with_diagnostics(
     output: Path,
     *,
     start: float = 0.0,
-    end: float | None = None,
-    height: int | None = None,
-) -> tuple[Path, dict | None]:
+    end: Optional[float] = None,
+    height: Optional[int] = None,
+    transparent: bool = False,
+) -> tuple[Path, Optional[dict]]:
     """Render once and return the MP4 path and observed ASS font choices, or None for PNG."""
     video = video.resolve(strict=True)
     overlay = overlay.resolve(strict=True)
@@ -88,20 +125,25 @@ def render_overlay_with_diagnostics(
     if output.exists():
         raise FileExistsError(output)
 
-    if output.suffix.lower() != ".mp4":
+    if transparent:
+        if output.suffix.lower() != ".mov":
+            raise ValueError("Expected a MOV output")
+        if start != 0 or end is not None or height is not None:
+            raise ValueError("Transparent layers require the full video at its original size")
+    elif output.suffix.lower() != ".mp4":
         raise ValueError("Expected an MP4 output")
 
     if end is not None and (not math.isfinite(end) or end <= start):
         raise ValueError("Invalid preview end")
 
     kind = overlay.suffix.lower().lstrip(".")
-    graph = build_overlay_filter(kind, start, height)
+    graph = _layer_filter(kind) if transparent else build_overlay_filter(kind, start, height)
 
     output.parent.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory)
-        temporary = work / "render.mp4"
+        temporary = work / ("layer.mov" if transparent else "render.mp4")
 
         command = [
             "ffmpeg", "-hide_banner", "-nostats", "-v", "info" if kind == "ass" else "error", "-nostdin", "-n",
@@ -112,23 +154,26 @@ def render_overlay_with_diagnostics(
 
         command.extend(["-i", str(video)])
         if kind == "ass":
-            shutil.copyfile(overlay, work / "overlay.ass")
+            if transparent:
+                script = _rgb_script(overlay.read_text(encoding="utf-8-sig"))
+                (work / "overlay.ass").write_text(script, encoding="utf-8")
+            else:
+                shutil.copyfile(overlay, work / "overlay.ass")
         else:
             command.extend(["-i", str(overlay)])
 
-        command.extend([
-            "-filter_complex", graph,
-            "-map", "[outv]",
-            "-map", "0:a:0?",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "16",
-            "-pix_fmt", "yuv420p",
-            "-c:a", "aac",
-            "-b:a", "192k",
-            "-movflags", "+faststart",
-            str(temporary),
-        ])
+        command.extend(["-filter_complex", graph, "-map", "[outv]"])
+        if transparent:
+            command.extend([
+                "-an", "-map_metadata", "-1", "-map_chapters", "-1", "-fps_mode", "passthrough",
+                "-c:v", "qtrle", "-pix_fmt", "argb",
+            ])
+        else:
+            command.extend([
+                "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
+            ])
+        command.extend(["-movflags", "+faststart", str(temporary)])
 
         # A missing glyph can be logged for every frame. Keep stderr off the Python heap.
         diagnostics = None

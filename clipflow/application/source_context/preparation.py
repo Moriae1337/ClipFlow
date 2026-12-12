@@ -15,6 +15,7 @@ from clipflow.application.source_context.models import BlockManifest, ManifestSh
 from clipflow.application.source_context.run import ModelBudgetExhaustedError, RunRequestLedger
 from clipflow.application.source_context.selection import resolve_scope_records
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.planning.defaults import DEFAULT_MIN_HOLD_SECONDS
 
 DEFAULT_PREPARATION_BATCH_SHOTS = 20
 DEFAULT_DESCRIPTION_SHOT_BATCH_SIZE = 5
@@ -91,7 +92,7 @@ def create_pilot_catalog_backup(
 def filter_short_shots(
     shots: Sequence[ManifestShot],
     *,
-    min_hold: float = 0.8,
+    min_hold: float = DEFAULT_MIN_HOLD_SECONDS,
 ) -> Tuple[List[ManifestShot], Tuple[str, ...]]:
     """Filter out shots shorter than min_hold from preparation without mutating SQLite."""
     if type(min_hold) not in (int, float) or not math.isfinite(min_hold) or min_hold < 0:
@@ -134,7 +135,7 @@ def select_adaptive_description_batch(
     ready_shot_ids: Set[str],
     active_block_ids: Sequence[str],
     *,
-    min_hold: float = 0.8,
+    min_hold: float = DEFAULT_MIN_HOLD_SECONDS,
     batch_size: int = DEFAULT_PREPARATION_BATCH_SHOTS,
     max_requests: Optional[int] = None,
     shot_batch_size: int = DEFAULT_DESCRIPTION_SHOT_BATCH_SIZE,
@@ -271,7 +272,7 @@ def prepare_scoped_description_wave(
     review_path: Path,
     provider: Any,
     ledger: RunRequestLedger,
-    min_hold: float = 0.8,
+    min_hold: float = DEFAULT_MIN_HOLD_SECONDS,
     batch_size: int = DEFAULT_PREPARATION_BATCH_SHOTS,
     shot_batch_size: int = DEFAULT_DESCRIPTION_SHOT_BATCH_SIZE,
     description_workers: int = 1,

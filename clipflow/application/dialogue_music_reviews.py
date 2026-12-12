@@ -16,7 +16,7 @@ from clipflow.dialogue.music_reviews import mix_story_audition, music_fit_review
 from clipflow.dialogue.reviews import export_moment_audio
 from clipflow.dialogue.story.music_fit import code_fit, prepare_music_fit_request, validate_music_fit
 from clipflow.infrastructure.json_io import write_json_atomic
-from clipflow.music import interpret_music, unknown_music_interpretation
+from clipflow.music import load_music_observation, unknown_music_interpretation
 
 DELIVERY_PROMPT = """Listen to the attached original-mix WAV and describe the vocal delivery and intelligibility.
 The metadata binds these actual bytes to the cue and original source interval. Do not infer delivery
@@ -34,24 +34,15 @@ def music_fit_evidence(audio, start, end, interpretation_path=None, description=
         result.provenance.content_sha256 = fingerprint_source(audio)
         return result.model_dump(mode="json")
     path = Path(interpretation_path)
-    identity = json.loads(path.read_text(encoding="utf-8"))["identity"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    identity = saved["identity"]
     if identity.get("content_sha256") != fingerprint_source(audio):
         raise ValueError("Music cache belongs to different audio")
     if not identity["requested_start"] <= start < end <= identity["requested_end"]:
         raise ValueError("Music cache does not cover the comparison window")
 
-    def forbidden(request):
-        raise RuntimeError("Music fit only permits existing music observations")
-
-    result = interpret_music(
-        audio,
-        identity["requested_start"],
-        identity["requested_end"],
-        model=identity["model"],
-        cache_dir=path.parent,
-        dispatch=forbidden,
-    )
-    if result.status != "observed" or not result.provenance.cache_hit:
+    result = load_music_observation(audio, saved)
+    if result is None:
         raise ValueError("A valid observed music cache is required")
     return result.model_dump(mode="json")
 

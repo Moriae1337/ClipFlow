@@ -21,7 +21,6 @@ from clipflow.catalog.search import hybrid_search
 from clipflow.contracts.media import CandidateSegment, SceneCard
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.scenes import (
-    SceneDescription,
     prepare_description_batch,
     prepare_search_verification,
 )
@@ -34,29 +33,6 @@ MAX_NEEDS_PER_SHOT = 2
 
 class _DispatchBudgetExhausted(RuntimeError):
     pass
-
-
-def _observations(catalog, snapshot, minimum_shot_duration=0):
-    rows: list[dict[str, Any]] = []
-    for shot in snapshot["shots"]:
-        capacity = shot["candidate"]["source_end"] - shot["candidate"]["source_start"]
-        if capacity < minimum_shot_duration:
-            continue
-        record = next((r for r in catalog.descriptions_for(shot["shot_id"]) if r["status"] == "ready"), None)
-        if record is not None:
-            description = SceneDescription.model_validate(dict(scene_id=len(rows), **record["description"]))
-            rows.append(
-                dict(
-                    shot_id=shot["shot_id"],
-                    description_key=record["key"],
-                    description=description.model_dump(exclude={"scene_id"}),
-                    **({"available_duration": capacity} if minimum_shot_duration else {}),
-                )
-            )
-    # ponytail: bounded text-only outline; larger catalogs need a summary/retrieval stage.
-    if len(rows) > 100:
-        raise ValueError("Retrieved preview currently supports at most 100 described scenes")
-    return rows
 
 
 def spread_hits(ranked: list, keep: int, cap: int = MAX_NEEDS_PER_SHOT) -> list:

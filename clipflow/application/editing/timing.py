@@ -17,6 +17,7 @@ from clipflow.contracts.music import MusicAnalysis
 from clipflow.contracts.plan import EditPlan, TimelineClip
 from clipflow.contracts.retiming import available_playback_duration
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.music import load_music_observation
 from clipflow.planning import music_cut_points, offbeat_cut_options, plan_music_pacing, time_ordered_sequence
 from clipflow.planning.sequence_timing import place_where_visible
 from clipflow.rendering import render_preview
@@ -74,32 +75,18 @@ def best_music_window(audio, duration: float) -> Optional[MusicAnalysis]:
     return music.model_copy(update=dict(best_end=min(music.best_start + duration, music.duration)))
 
 
-def interpret_music(*args, **kwargs):
-    from clipflow.music import interpret_music as fn
-    return fn(*args, **kwargs)
-
-
 def cached_sequence_pacing(
     root, provider, music, interpretation_path, brief, *, max_shot_duration, scene_count
 ):
     """Load validated existing audio evidence and cache at most two pacing requests."""
     path = Path(interpretation_path)
-    identity = json.loads(path.read_text(encoding="utf-8"))["identity"]
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    identity = saved["identity"]
     if identity["requested_start"] > music.best_start or identity["requested_end"] < music.best_end:
         raise ValueError("Cached audio interpretation does not cover the comparison window")
 
-    def forbidden(request):
-        raise RuntimeError("This operation forbids new audio-model requests")
-
-    interpretation = interpret_music(
-        music.file_path,
-        identity["requested_start"],
-        identity["requested_end"],
-        model=identity["model"],
-        cache_dir=path.parent,
-        dispatch=forbidden,
-    )
-    if interpretation.status != "observed" or not interpretation.provenance.cache_hit:
+    interpretation = load_music_observation(music.file_path, saved)
+    if interpretation is None:
         raise ValueError("A valid cached audio interpretation for this track is required")
     stages = []
 
@@ -152,6 +139,25 @@ def repeats_keep_apart(shots: list) -> bool:
             if any(b > c - 1 / 30 for (_, b), (c, _) in zip(parts, parts[1:])):
                 return False
     return True
+
+
+def _cut_locks(times, count: int, start: Optional[float], duration: float):
+    """Convert ordered song-clock cuts to right-end locks without moving free neighbors."""
+    if start is None:
+        raise ValueError("cut_times need a fixed music window")
+    if not isinstance(times, list) or len(times) != count - 1:
+        raise ValueError(f"cut_times needs {count - 1} entries for {count} shots")
+    locks, previous = [], start
+    for i, value in enumerate(times):
+        if value is None:
+            locks.append(None)
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) or not previous < value < start + duration:
+            raise ValueError(f"cut_times[{i}] must be a finite song second "
+                             f"strictly between {previous} and {start + duration}")
+        locks.append((None, value))
+        previous = value
+    return [*locks, None]
 
 
 def time_sequence(
@@ -296,6 +302,8 @@ def time_sequence(
         pacing_spans = grid.pacing_spans
         pacing_audit["proposed_grid"] = [p.model_dump() for p in grid.points]
         pacing_audit["spans"] = [asdict(s) for s in pacing_spans]
+    if report.get("cut_times") is not None:
+        chapter_options["locked_spans"] = _cut_locks(report["cut_times"], len(candidates), fixed_start, duration)
     offbeat = {}
     if report.get("offbeat_fallback") is True:
         if music_window is None:
@@ -351,6 +359,12 @@ def time_sequence(
     if assembled:
         diagnostics["chapter_outline"] = report["chapters"]
         diagnostics["chapter_timing"] = timing["chapters"]
+    if any(s.get("ramp") for s in report["shots"]):
+        from clipflow.application.editing.retiming import apply_ramps
+        from clipflow.contracts.retiming import Ramp
+
+        plan = apply_ramps(plan, [Ramp.model_validate(s["ramp"]) if s.get("ramp") else None
+                                  for s in report["shots"]])
     write_json_atomic(plan_path, plan.model_dump(), overwrite=False)
     write_json_atomic(timing_path, diagnostics, ensure_ascii=False, overwrite=False)
     if render:
