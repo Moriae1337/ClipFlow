@@ -70,6 +70,7 @@ def test_mcp_sdk_contract_matches_original():
                 "look_shot",
                 "inspect_frames",
                 "render_time_map",
+                "align_dialogue",
                 "preview_grade",
                 "animation_catalog",
                 "animation_recipe",
