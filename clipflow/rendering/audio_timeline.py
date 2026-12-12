@@ -7,6 +7,7 @@ import numpy as np
 from scipy import signal
 
 from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
+from clipflow.rendering.audio_effects import apply_effects, lowpass
 from clipflow.rendering.sfx import RATE, _decode
 
 
@@ -40,10 +41,11 @@ def _event(event: AudioEvent, read):
 
         rate = Fraction(event.rate).limit_denominator(10000)
         x = signal.resample_poly(x, rate.denominator, rate.numerator, axis=0)
-    for freq, kind in [(event.highpass, "high"), (event.lowpass, "low")]:
-        if freq:
-            filt = signal.butter(2, freq, kind, fs=RATE, output="sos")
-            x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
+    if event.highpass:
+        filt = signal.butter(2, event.highpass, "high", fs=RATE, output="sos")
+        x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
+    if event.lowpass:
+        x = lowpass(x, event.lowpass)
     x *= np.sqrt([1 - event.pan, 1 + event.pan])
     if event.normalize:
         norm = np.max(np.abs(x)) if event.normalize == "peak" else np.sqrt(np.mean(x * x))
@@ -112,6 +114,7 @@ def mix_timeline(plan: AudioTimeline, read):
                     source_short=len(x) * event.rate < event.duration * RATE - 48,
                 )
             )
+        bus = apply_effects(bus, track.effects)
         _gain(bus, track)
         if track.role == "music":
             music += bus
