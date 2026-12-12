@@ -1,11 +1,24 @@
 """Check track filtering against an independent, untouched voice channel."""
 
-import numpy as np
+import shutil
 
-from clipflow.contracts.audio_effects import HighPass, LowPass, ParametricEQ
+import numpy as np
+import pytest
+
+from clipflow.contracts.audio_effects import Compressor, HighPass, LowPass, ParametricEQ
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_compressor_links_channels_and_preserves_timing():
+    audio = np.tile(np.array([.5, .125], dtype=np.float32), (4800, 1))
+    effect = Compressor(id="voice", kind="compressor")
+    wet = apply_effects(audio, [effect])
+    assert wet.shape == audio.shape
+    assert 20 * np.log10(wet[-1, 0]) == pytest.approx(-19.505, abs=.01)
+    np.testing.assert_allclose(wet[:, 0], 4 * wet[:, 1])
 
 
 def test_parametric_eq_center_gain_and_width():

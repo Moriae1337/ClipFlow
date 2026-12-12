@@ -1,11 +1,12 @@
 """Process a stereo track in playback order before track gain."""
 
 import math
+import subprocess
 
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, ParametricEQ
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, ParametricEQ
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -110,12 +111,36 @@ def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     return signal.lfilter(b, a, audio, axis=0).astype(np.float32)
 
 
+def compress(audio: np.ndarray, effect: Compressor) -> np.ndarray:
+    """Apply linked peak compression over one continuous 48 kHz stereo track."""
+    threshold = 10 ** (effect.threshold_db / 20)
+    makeup = 10 ** (effect.makeup_db / 20)
+    graph = (
+        f"acompressor=threshold={threshold}:ratio={effect.ratio}:attack={effect.attack_ms}"
+        f":release={effect.release_ms}:makeup={makeup}:knee=1:link=maximum:detection=peak"
+    )
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "2",
+         "-i", "pipe:0", "-af", graph, "-f", "f32le", "pipe:1"],
+        input=audio.astype("<f4", copy=False).tobytes(), capture_output=True, check=True, timeout=300,
+    )
+    samples = np.frombuffer(result.stdout, dtype="<f4")
+    if samples.size != audio.size:
+        raise ValueError("Compressor changed the track length.")
+    # Downstream mixing and track gain operate in place.
+    return samples.reshape(audio.shape).copy()
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect]) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
-        if isinstance(effect, ParametricEQ):
+        if isinstance(effect, Compressor):
+            if effect.ratio == 1 and effect.makeup_db == 0:
+                continue
+            processed = compress(audio, effect)
+        elif isinstance(effect, ParametricEQ):
             if effect.gain_db == 0:
                 continue
             processed = parametric_eq(audio, effect)

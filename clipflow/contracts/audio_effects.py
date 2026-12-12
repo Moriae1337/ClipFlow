@@ -71,4 +71,20 @@ class ParametricEQ(BaseModel):
         return value
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ]
+class Compressor(BaseModel):
+    """Reduce peaks above a dBFS threshold using one gain envelope for both channels."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["compressor"]
+    enabled: bool = True
+    threshold_db: float = Field(default=-24, ge=-60, le=0)
+    ratio: float = Field(default=4, ge=1, le=20)
+    attack_ms: float = Field(default=2, ge=.01, le=2000)
+    release_ms: float = Field(default=120, ge=.01, le=9000)
+    makeup_db: float = Field(default=0, ge=0, le=36)
+    mix: float = Field(default=1, ge=0, le=1)
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor]
