@@ -129,4 +129,28 @@ class Delay(BaseModel):
         return self
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay]
+class Drive(BaseModel):
+    """Shape peaks with soft saturation or hard distortion, then trim the wet signal."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["saturation", "distortion"]
+    enabled: bool = True
+    drive_db: Union[Annotated[float, Field(ge=0, le=48)], ScalarCurve] = 12
+    output_db: Union[Annotated[float, Field(ge=-60, le=12)], ScalarCurve] = -12
+    mix: Union[Annotated[float, Field(ge=0, le=1)], ScalarCurve] = 1
+
+    @field_validator("drive_db", "output_db", "mix")
+    @classmethod
+    def valid_curve(cls, value: Union[float, ScalarCurve], info: ValidationInfo) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            low, high = {"drive_db": (0, 48), "output_db": (-60, 12), "mix": (0, 1)}[info.field_name]
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not low <= point.value <= high:
+                        raise ValueError(f"{info.field_name} keys and handles must be within [{low}, {high}].")
+        return value
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive]

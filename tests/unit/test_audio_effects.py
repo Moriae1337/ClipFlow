@@ -5,10 +5,22 @@ import shutil
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import Compressor, Delay, HighPass, LowPass, ParametricEQ, Reverb
+from clipflow.contracts.audio_effects import Compressor, Delay, Drive, HighPass, LowPass, ParametricEQ, Reverb
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_drive_shapes_peaks_only_during_the_wet_interval():
+    audio = np.full((4800, 2), [.5, -.5], dtype=np.float32)
+    mix = {"keys": [dict(at=0, value=0, hold=True), dict(at=.25, value=1, hold=True),
+                    dict(at=.75, value=0), dict(at=1, value=0)]}
+    for kind, expected in [("saturation", np.tanh(1)), ("distortion", 1)]:
+        effect = Drive(id="rise", kind=kind, drive_db=20 * np.log10(2), output_db=0, mix=mix)
+        wet = apply_effects(audio, [effect])
+        np.testing.assert_array_equal(wet[:1200], audio[:1200])
+        np.testing.assert_array_equal(wet[3600:], audio[3600:])
+        np.testing.assert_allclose(wet[2400], [expected, -expected], atol=.002)
 
 
 def test_delay_rounds_each_repeat_from_the_source():

@@ -2,12 +2,12 @@
 
 import math
 import subprocess
-from typing import Optional
+from typing import Optional, Union
 
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor, Delay, ParametricEQ, Reverb
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, Delay, Drive, ParametricEQ, Reverb
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
@@ -185,11 +185,52 @@ def delay(audio: np.ndarray, effect: Delay) -> np.ndarray:
     return wet
 
 
+def _drive_control(value: Union[float, ScalarCurve], start: int, end: int, size: int, factor: int = 1):
+    """Interpolate millisecond control points and preserve exact key and hold boundaries."""
+    if not isinstance(value, ScalarCurve):
+        return value
+    step = RATE // 1000
+    times = list(range(start, end, step)) + [end]
+    points = {i * factor: value.value_at(i / size) for i in times}
+    for left, right in zip(value.keys, value.keys[1:]):
+        if start <= right.at * size <= end:
+            pos = right.at * size * factor
+            if left.hold:
+                points[math.nextafter(pos, 0)] = left.value
+            points[pos] = right.value
+    xp = sorted(points)
+    return np.interp(np.arange(start * factor, end * factor), xp, [points[i] for i in xp])[:, None]
+
+
+def drive(audio: np.ndarray, effect: Drive) -> np.ndarray:
+    """Shape stereo peaks at four times the sample rate, bounding temporary buffer size."""
+    output = np.empty_like(audio)
+    size = len(audio)
+    for start in range(0, size, RATE):
+        end = min(start + RATE, size)
+        # Pad by one millisecond on both sides for the two polyphase filter kernels.
+        lo, hi = max(0, start - RATE // 1000), min(size, end + RATE // 1000)
+        high = signal.resample_poly(audio[lo:hi], 4, 1, axis=0)
+        high *= 10 ** (_drive_control(effect.drive_db, lo, hi, size, 4) / 20)
+        if effect.kind == "saturation":
+            np.tanh(high, out=high)
+        else:
+            np.clip(high, -1, 1, out=high)
+        wet = signal.resample_poly(high, 1, 4, axis=0)[start - lo:end - lo]
+        wet *= 10 ** (_drive_control(effect.output_db, start, end, size) / 20)
+        mix = _drive_control(effect.mix, start, end, size)
+        output[start:end] = audio[start:end] * (1 - mix) + wet * mix
+    return output
+
+
 def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
                   sidechains: Optional[dict[str, Optional[np.ndarray]]] = None) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, Drive):
+            audio = drive(audio, effect)
             continue
         if isinstance(effect, Delay):
             processed = delay(audio, effect)
