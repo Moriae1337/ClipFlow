@@ -76,6 +76,16 @@ def test_automation_and_overlaps():
         track("sfx", "x", at=0, duration=1, envelope=[dict(at=0.2, db=0), dict(at=0.1, db=1)])
 
 
+def test_excess_intervals():
+    from clipflow.rendering.audio_timeline import _excess
+
+    pcm = np.array([[1.1, 0], [0, -2], [1, -1], [0, 0], [2, 2]])
+    result = _excess(pcm)
+    assert result["premaster_over_fs"] == 3
+    assert result["excess_intervals"] == [[0, 2], [4, 5]]
+    assert _excess(np.tile(pcm, (110, 1)))["excess_truncated"]
+
+
 def test_audio_containment(tmp_path):
     with pytest.raises(ValueError, match="inside"):
         mix_audio(

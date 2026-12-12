@@ -2,10 +2,10 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from clipflow.contracts.audio_timeline import AudioTimeline
-from clipflow.contracts.plan import EditPlan
+from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.contracts.typography import TypographyPlan
 
 
@@ -34,6 +34,11 @@ class ProjectPlan(_Record):
 
     version: Literal[1] = 1
     edit: EditPlan
+    animation: list[dict] = Field(
+        default_factory=list,
+        max_length=64,
+        description="Ordered Animation effects in project frames, applied before the LUT.",
+    )
     audio: Optional[AudioTimeline] = None
     typography: Optional[TypographyPlan] = None
     subtitles: Optional[str] = None
@@ -44,3 +49,22 @@ class ProjectPlan(_Record):
     height: int = Field(default=720, ge=2, le=7680, multiple_of=2)
     fps: int = Field(default=24, ge=1, le=120)
     crf: int = Field(default=17, ge=0, le=51)
+
+    @field_validator("edit", mode="before")
+    @classmethod
+    def reject_unknown_edit_fields(cls, value):
+        """Refuse fields from newer clip and edit schemas before legacy parsing drops them."""
+        if isinstance(value, dict):
+
+            def check(item, schema):
+                if isinstance(item, dict) and set(item).difference(schema.model_fields):
+                    raise ValueError(
+                        f"Unsupported {schema.__name__} fields: {sorted(set(item) - schema.model_fields.keys())}"
+                    )
+
+            check(value, EditPlan)
+            for name, schema in (("clips", TimelineClip), ("dialogue_overlays", DialogueOverlay)):
+                if isinstance(value.get(name), (list, tuple)):
+                    for item in value[name]:
+                        check(item, schema)
+        return value

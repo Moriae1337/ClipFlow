@@ -124,6 +124,17 @@ def mix_timeline(plan: AudioTimeline, read):
     return result, reports
 
 
+def _excess(pcm):
+    """Locate the first 100 over-full-scale intervals before limiting, in stereo sample frames."""
+    mask = np.max(abs(pcm), axis=1) > 1
+    edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
+    return dict(
+        premaster_over_fs=int(mask.sum()),
+        excess_intervals=edges[:100].tolist(),
+        excess_truncated=len(edges) > 100,
+    )
+
+
 def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path):
     """Write a sample-limited 24-bit master and measure the resulting waveform."""
     pcm, events = mix_timeline(plan, lambda path, start, length: _decode(sources[path], start, length))
@@ -157,7 +168,7 @@ def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path)
         events=events,
         samples=len(pcm),
         sample_rate=RATE,
-        premaster_over_fs=int((np.max(abs(pcm), axis=1) > 1).sum()),
+        **_excess(pcm),
         **measure_mix(destination),
     )
 
@@ -188,7 +199,9 @@ def measure_mix(path: Path):
         timeout=300,
     )
     # FFmpeg may append its mux summary after the loudness object.
-    data, _ = json.JSONDecoder().raw_decode(result.stderr[result.stderr.rindex(b"{") :].decode(errors="replace"))
+    data, _ = json.JSONDecoder().raw_decode(
+        result.stderr[result.stderr.rindex(b"{") :].decode(errors="replace")
+    )
     values = dict(
         lufs=float(data["input_i"]), peak_dbtp=float(data["input_tp"]), range_lu=float(data["input_lra"])
     )

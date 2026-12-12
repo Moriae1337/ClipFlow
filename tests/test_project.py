@@ -73,6 +73,13 @@ def test_project(tmp_path):
     result, reference = run()
     print(result["qa"])
     assert ProjectPlan.model_validate_json((tmp_path / result["plan"]).read_bytes()) == plan
+    assert render_project(ws, result["plan"]) == render_project(ws, plan)
+    with pytest.raises(ValueError, match="inside"):
+        render_project(ws, "../escaped.json")
+    future = plan.model_dump(mode="json")
+    future["edit"]["clips"][0]["unknown_stack"] = []
+    with pytest.raises(ValueError, match="Unsupported TimelineClip"):
+        ProjectPlan.model_validate(future)
     assert result["qa"]["anchors"][0]["source_pts"] == pytest.approx(0.125)
     assert result["qa"]["anchors"][1]["status"] == "ambiguous"
     assert {x["kind"]: x["start"] for x in result["qa"]["intervals"]} == {"black": 12, "still": 12}
@@ -88,6 +95,18 @@ def test_project(tmp_path):
     _, excerpt = run(start=8, end=17)
     print("range max", max(abs(excerpt - reference[8:17])))
     np.testing.assert_allclose(excerpt, reference[8:17], atol=5)
+    plan.animation = [dict(id="pulse", kind="invert", start=6, end=7)]
+    targets = render_project(ws, plan)["animation_targets"]
+    print("support", {k: v["supported"] for k, v in targets.items()})
+    assert targets["preview"]["supported"]
+    animated, pixels = run()
+    print("invert", pixels - reference)
+    assert abs(pixels[6] - reference[6]) > 50
+    assert np.flatnonzero(abs(pixels - reference) > 5).tolist() == [6]
+    from clipflow.application.mcp.animation import load_animation
+
+    assert load_animation(ws, animated["animation"]["path"]).effects[0].start == 6
+    plan.animation = []
     plan.adjustments = [Adjustment(start=6, end=10, brightness=0.15)]
     _, graded = run()
     print("grade delta", graded - reference)
