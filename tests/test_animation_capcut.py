@@ -79,3 +79,34 @@ print(json.dumps([video["added_segment_ids"][0],title["draft"]]))
     assert any(k["value"] == -.25 for k in target["layout"]["position_y.keyframes"])
     assert target["attributes"] == video["attributes"]
     assert target["timeline"] == video["timeline"]
+
+
+def test_overlay_preserves_implicit_durations(registered):
+    try:
+        path = builder_path()
+    except ValueError:
+        pytest.skip("Requires the optional CapCut STDraft builder")
+    ws, plan = registered
+    fixture = """
+import sys,json
+sys.path.insert(0,sys.argv[1])
+from apply_materials import apply_video
+draft={"version":"0.1.0","segments":[{"id":"draft","type":"DRAFT",
+       "attributes":{"width":960,"height":540,"ratio_type":"custom"}}]}
+for layer in range(2):
+    video=apply_video(draft,source=f"vid://synthetic-{layer}",start_ms=0,duration_ms=1000,
+                      source_start_ms=3000,layer=layer)
+    draft=video["draft"]
+print(json.dumps([video["added_segment_ids"][0],draft]))
+"""
+    segment_id, data = json.loads(subprocess.check_output([sys.executable, "-I", "-B", "-c", fixture, str(path)]))
+    draft = ws.root / "pair.json"
+    draft.write_text(json.dumps(data))
+    before = draft.read_bytes()
+    result = build_draft(ws, plan, draft.name, segment_id, True)
+    assert draft.read_bytes() == before
+    output = json.loads(Path(result["draft"]).read_bytes())
+    overlay = next(s for s in output["segments"] if s["id"] == segment_id)
+    assert overlay["layout"]["layer"] == 1
+    assert [k["value"] for k in overlay["layout"].pop("alpha.keyframes")] == [.2, 1, .2]
+    assert output == data

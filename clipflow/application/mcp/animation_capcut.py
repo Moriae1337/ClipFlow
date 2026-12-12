@@ -32,18 +32,26 @@ _RUN = """
 import json,sys
 sys.path.insert(0, sys.argv[1])
 from manage_materials import update_placement
+from stdraft_builder import STDraftModel
 request = json.load(sys.stdin)
+expected = request.pop("expected")
 result = update_placement(**request)
+if result["draft"] != expected:
+    # Restore can materialize implicit source durations on overlapping clips.
+    model = STDraftModel()
+    if model.restore(expected) == 0 and model.check()["valid"] and model.dump(compact=False) == result["draft"]:
+        result["draft"] = expected
 json.dump(result, sys.stdout, allow_nan=False)
 """
 
 
-def _place(draft: dict, segment_id: str, layout: dict) -> dict:
+def _place(draft: dict, segment_id: str, layout: dict, expected: dict) -> dict:
     if getattr(sys, "frozen", False):
         raise ValueError("Use a Python MCP server for the optional CapCut builder.")
     proc = subprocess.run(
         [sys.executable, "-I", "-B", "-X", "utf8", "-c", _RUN, str(builder_path())],
-        input=json.dumps({"draft": draft, "segment_id": segment_id, "layout": layout}, allow_nan=False),
+        input=json.dumps({"draft": draft, "segment_id": segment_id, "layout": layout,
+                          "expected": expected}, allow_nan=False),
         capture_output=True, text=True, encoding="utf-8", timeout=45,
     )
     if proc.returncode:
@@ -103,7 +111,7 @@ def build_draft(workspace: Workspace, path: str, draft_path: str, segment_id: st
         if dest.get(base, default) != default:
             raise ValueError(f"Non-default {base} would be replaced. Use a neutral layout.")
     dest.update(layout)
-    built = _place(draft, segment_id, layout)
+    built = _place(draft, segment_id, layout, expected)
     if built["draft"] != expected:
         raise ValueError("CapCut changed data beyond the requested layout. No draft written.")
     run = workspace.create_run("animation_capcut_" + uuid4().hex)
