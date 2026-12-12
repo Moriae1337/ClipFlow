@@ -1,0 +1,55 @@
+"""Expose editable animation without requiring a GUI or a media-capable client."""
+
+from typing import Any, Optional
+
+from clipflow.animation.edit import Change
+from clipflow.animation.model import Animation, catalog
+
+
+def register_animation(server, jobs, read, write):
+    import anyio
+
+    from clipflow.application.mcp import animation as api
+
+    @server.tool(annotations=read)
+    async def animation_catalog() -> dict[str, Any]:
+        """List animation operations, defaults, units and accepted ranges before editing a video."""
+        return {"effects": catalog(), "time": "Output frames [start,end). Curve at = (frame-start)/(end-start).",
+                "parameters": "Pass numbers or {keys:[{at:0,value:0},{at:1,value:1}]}. Hold on left key or use "
+                              "incoming/outgoing {value,influence} for Bezier. Influence is percent.",
+                "mix": "0 bypasses, 1 applies fully. Optional ellipse, rectangle or linear mask.",
+                "example": {"video": "clip.mp4", "frames": 30, "effects": [
+                    {"id": "hit", "kind": "invert", "start": 15, "end": 16}]}}
+
+    @server.tool(annotations=write)
+    async def create_animation(plan: Animation) -> dict[str, Any]:
+        """Save an editable workspace animation. Use animation_catalog for effect params and units.
+
+        Source trim starts in seconds. Use rate numerator/denominator for output FPS.
+        List effects in processing order. Stable IDs allow later revision. No pixels are rendered.
+        """
+        return await anyio.to_thread.run_sync(api.save_animation, jobs.workspace, plan)
+
+    @server.tool(annotations=read)
+    async def inspect_animation(path: str, frames: Optional[list[int]] = None) -> dict[str, Any]:
+        """Read the .animation.json plan and sample up to 64 zero-based output frames without decoding."""
+        return await anyio.to_thread.run_sync(api.inspect_animation, jobs.workspace, path, frames or [])
+
+    @server.tool(annotations=write)
+    async def revise_animation(path: str, revision: str, changes: list[Change]) -> dict[str, Any]:
+        """Save a fresh revision. Copy revision from inspect_animation. Changes run in order.
+
+        Use op add with id and fields including kind. Update fields.params merges individual
+        parameters, replacing a curve in full or resetting with null. Move uses a zero-based
+        destination index after removal. Remove takes only op and id. The source stays intact.
+        """
+        return await anyio.to_thread.run_sync(api.update_animation, jobs.workspace, path, changes, revision)
+
+    @server.tool(annotations=write)
+    async def preview_animation(path: str) -> dict[str, Any]:
+        """Render workspace .animation.json to a new SDR BT.709 MP4 plus editable snapshot.
+
+        Uses the first video and optional audio, assumes BT.709 for untagged footage.
+        Opacity previews over black. Inspect output with inspect_frames and revise by ID.
+        """
+        return await anyio.to_thread.run_sync(api.preview_animation, jobs.workspace, path)
