@@ -1,5 +1,7 @@
 """Check mask timing and serialization without loading a media file."""
 
+from fractions import Fraction
+
 import pytest
 from pydantic import ValidationError
 
@@ -27,6 +29,50 @@ def test_mask_frame_mapping(dancer):
     for frame in (-1, 513, 578):
         with pytest.raises(ValueError, match="outside mask interval"):
             dancer.frame_at(frame)
+
+
+@pytest.fixture
+def preview():
+    return dict(
+        source_id="rockstar_preview_v1",
+        width=1280,
+        height=720,
+        fps=Fraction(30, 1),
+        total_frames=900,
+    )
+
+
+@pytest.mark.parametrize("total_frames", [900, 578])
+def test_compatible_mask(dancer, preview, total_frames):
+    preview["total_frames"] = total_frames
+    dancer.validate_compatibility(**preview)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"source_id": "rockstar_preview_v2"}, "Mask source mismatch"),
+        ({"width": 1920}, "Mask resolution mismatch"),
+        ({"height": 1080}, "Mask resolution mismatch"),
+        ({"fps": Fraction(60, 1)}, "Mask frame rate mismatch"),
+        ({"fps": Fraction(30000, 1001)}, "Mask frame rate mismatch"),
+        ({"total_frames": 577}, "Mask exceeds video duration"),
+    ],
+)
+def test_incompatible_mask(dancer, preview, change, message):
+    preview.update(change)
+    with pytest.raises(ValueError, match=message):
+        dancer.validate_compatibility(**preview)
+
+
+def test_fractional_rate_compatibility(dancer, preview):
+    track = dancer.model_copy(update={"fps_num": 60000, "fps_den": 2002})
+    preview["fps"] = Fraction(30000, 1001)
+    track.validate_compatibility(**preview)
+
+    preview["fps"] = Fraction(2997, 100)
+    with pytest.raises(ValueError, match="Mask frame rate mismatch"):
+        track.validate_compatibility(**preview)
 
 
 def test_mask_json_round_trip(dancer):
