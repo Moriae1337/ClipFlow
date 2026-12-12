@@ -5,23 +5,27 @@ import math
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import LowPass
+from clipflow.contracts.audio_effects import AudioEffect
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
 
 
 def lowpass(audio: np.ndarray, cutoff_hz: float) -> np.ndarray:
     """Filter a continuous stereo buffer without resetting at event boundaries."""
-    sections = signal.butter(2, cutoff_hz, "low", fs=RATE, output="sos")
+    return _fixed_filter(audio, cutoff_hz, highpass=False)
+
+
+def _fixed_filter(audio: np.ndarray, cutoff_hz: float, highpass: bool) -> np.ndarray:
+    sections = signal.butter(2, cutoff_hz, "high" if highpass else "low", fs=RATE, output="sos")
     return signal.sosfilt(sections, audio, axis=0).astype(np.float32)
 
 
-def animated_lowpass(audio: np.ndarray, curve: ScalarCurve) -> np.ndarray:
+def _animated_filter(audio: np.ndarray, curve: ScalarCurve, highpass: bool) -> np.ndarray:
     """Update a stereo Butterworth cutoff every millisecond on the full track clock."""
     first = curve.keys[0].value
     if all(point.value == first for key in curve.keys for point in (key, key.incoming, key.outgoing)
            if point is not None):
-        return lowpass(audio, first)
+        return _fixed_filter(audio, first, highpass)
 
     # Interpolate in octaves, including the Bézier handles. Keep the saved recipe in Hz.
     keys = []
@@ -47,19 +51,27 @@ def animated_lowpass(audio: np.ndarray, curve: ScalarCurve) -> np.ndarray:
         block = audio[start:start + step]
         y, final = signal.lfilter([b, b], [1, -(1 + p) / (1 - p)], block, axis=0, zi=state / (1 - p))
         state = final * (1 - p)
-        output[start:start + step] = y.real + y.imag
+        if highpass:
+            output[start:start + step] = block - y.real + y.imag
+        else:
+            output[start:start + step] = y.real + y.imag
     return output
 
 
-def apply_effects(audio: np.ndarray, effects: list[LowPass]) -> np.ndarray:
+def animated_lowpass(audio: np.ndarray, curve: ScalarCurve) -> np.ndarray:
+    return _animated_filter(audio, curve, highpass=False)
+
+
+def apply_effects(audio: np.ndarray, effects: list[AudioEffect]) -> np.ndarray:
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
+        highpass = effect.kind == "highpass"
         if isinstance(effect.cutoff_hz, ScalarCurve):
-            processed = animated_lowpass(audio, effect.cutoff_hz)
+            processed = _animated_filter(audio, effect.cutoff_hz, highpass)
         else:
-            processed = lowpass(audio, effect.cutoff_hz)
+            processed = _fixed_filter(audio, effect.cutoff_hz, highpass)
         if effect.mix < 1:
             processed -= audio
             processed *= effect.mix
