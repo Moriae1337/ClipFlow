@@ -36,6 +36,62 @@ def synthetic_render_assets(tmp_path):
     return video_path, audio_path, output_path
 
 
+@pytest.mark.parametrize(
+    ("speed", "duration"),
+    [
+        (0.5, 4.0),
+        (1.0, 2.0),
+        (2.0, 1.0),
+    ],
+)
+def test_render_playback_speed(
+    synthetic_render_assets,
+    speed,
+    duration,
+):
+    video_path, audio_path, output_path = synthetic_render_assets
+
+    clip = TimelineClip(
+        asset_path=video_path,
+        source_start=0.0,
+        source_end=2.0,
+        timeline_start=0.0,
+        timeline_end=duration,
+        speed=speed,
+    )
+
+    plan = EditPlan(
+        music_path=audio_path,
+        music_start=0.0,
+        music_end=duration,
+        clips=[clip],
+    )
+
+    render_preview(
+        plan,
+        output_path,
+        scale_width=320,
+        scale_height=240,
+        fps=30,
+    )
+
+    cap = cv2.VideoCapture(output_path)
+    try:
+        assert cap.isOpened()
+
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        assert frame_count == round(duration * 30)
+
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(frame_count * 0.75))
+        ok, frame = cap.read()
+        assert ok
+
+        blue = float(frame[:, :, 0].mean())
+        assert blue == pytest.approx(67.5, abs=10)
+    finally:
+        cap.release()
+
+
 def test_render_preview(synthetic_render_assets):
     video_path, audio_path, output_path = synthetic_render_assets
 
