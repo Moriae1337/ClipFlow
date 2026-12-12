@@ -35,7 +35,8 @@ class Change(Record):
 
 
 def revision(plan: Animation) -> str:
-    data = json.dumps(plan.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), allow_nan=False)
+    fields = plan.model_dump(mode="json", exclude={"cut"} if plan.cut is None else set())
+    data = json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(data.encode()).hexdigest()
 
 

@@ -5,6 +5,7 @@ from typing import Any, Optional
 from clipflow.animation.edit import Change
 from clipflow.animation.interchange import Target
 from clipflow.animation.model import Animation, catalog
+from clipflow.application.mcp.animation_cut import Placement
 
 
 def register_animation(server, jobs, read, write):
@@ -35,6 +36,16 @@ def register_animation(server, jobs, read, write):
     async def inspect_animation(path: str, frames: Optional[list[int]] = None) -> dict[str, Any]:
         """Read the .animation.json plan and sample up to 64 zero-based output frames without decoding."""
         return await anyio.to_thread.run_sync(api.inspect_animation, jobs.workspace, path, frames or [])
+
+    @server.tool(annotations=write)
+    async def animate_cut(video: str, edit_plan: str, placements: list[Placement], fps: int = 30) -> dict[str, Any]:
+        """Place editable effects over an existing matching CFR preview and EditPlan JSON.
+
+        Use zero-based clips in each placement. Local start/end frames follow playback after retiming.
+        Omit end to span the rest of each shot and omit clips for global effects. Shot IDs gain a cN_
+        prefix. Checks rate and frame count, not picture identity. Keeps the original cut unchanged.
+        """
+        return await anyio.to_thread.run_sync(api.animate_cut, jobs.workspace, video, edit_plan, placements, fps)
 
     @server.tool(annotations=write)
     async def revise_animation(path: str, revision: str, changes: list[Change]) -> dict[str, Any]:

@@ -8,6 +8,7 @@ from uuid import uuid4
 from clipflow.animation.edit import Change, revise, revision
 from clipflow.animation.interchange import TARGETS, Target, capcut_layout, check_samples, preflight
 from clipflow.animation.model import Animation
+from clipflow.application.mcp.animation_cut import Placement, bind_cut, verify_cut
 from clipflow.application.mcp.workspace import Workspace
 
 
@@ -19,6 +20,7 @@ def load_animation(workspace: Workspace, path: str) -> Animation:
         raise ValueError("Animation JSON exceeds 8 MiB.")
     plan = Animation.model_validate_json(source.read_bytes())
     workspace.video(plan.video, allow_generated=True)
+    verify_cut(workspace, plan)
     return plan
 
 
@@ -34,8 +36,15 @@ def snapshot(directory: Path, plan: Animation) -> dict:
 
 def save_animation(workspace: Workspace, plan: Animation) -> dict:
     source = workspace.video(plan.video, allow_generated=True)
+    verify_cut(workspace, plan)
     portable = plan.model_copy(update={"video": source.relative_to(workspace.root).as_posix()})
     return snapshot(workspace.create_run("animation_" + uuid4().hex), portable)
+
+
+def animate_cut(workspace: Workspace, video: str, edit_plan: str, placements: list[Placement], fps: int) -> dict:
+    plan = bind_cut(workspace, video, edit_plan, placements, fps)
+    return {**save_animation(workspace, plan), "shots": [s.model_dump() for s in plan.cut.shots],
+            "base": "Existing rendered cut. Verify the preview matches the edit content."}
 
 
 def update_animation(workspace: Workspace, path: str, changes: list[Change], expected: str) -> dict:
