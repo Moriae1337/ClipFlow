@@ -291,6 +291,11 @@ def create_server(jobs):
         [time in song seconds, onset_strength 0-1, accent_score 0-1]. Times are rounded to
         five decimals and scores to three. Beat accents combine onset and bass when available.
         A tracked beat may have no audible attack. Cuts can use either list and holds are preferences.
+        activity.intervals uses activity.columns and whole overlapping intervals on the original grid
+        before attack refinement. Compare energy_db and bass_db separately across intervals. delta_db
+        is the energy change from the preceding interval. Missing bass and the first delta are null.
+        Counts and rates cover each full interval. Use beats and onsets for exact timing. track_reason
+        describes the whole track and beat_gaps lists overlapping gaps.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end))
 
