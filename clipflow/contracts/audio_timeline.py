@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from clipflow.contracts.audio_effects import AudioEffect, Compressor
+from clipflow.contracts.audio_effects import AudioEffect, Compressor, TapeStop
 
 
 class _AudioModel(BaseModel):
@@ -98,6 +98,10 @@ class AudioTimeline(GainStage):
     def distinct_tracks(self):
         if len({track.name for track in self.tracks}) != len(self.tracks):
             raise ValueError("Use distinct audio track names.")
+        for track in self.tracks:
+            for effect in track.effects:
+                if isinstance(effect, TapeStop) and effect.resume_s > self.duration:
+                    raise ValueError(f"Tape stop {effect.id} resumes beyond the timeline.")
         self.render_order()
         return self
 

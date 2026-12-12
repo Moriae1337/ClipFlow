@@ -153,4 +153,33 @@ class Drive(BaseModel):
         return value
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive]
+class TapeStop(BaseModel):
+    """Slow a track to silence, then resume at its original timeline position in seconds."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["tape_stop"]
+    enabled: bool = True
+    start_s: float = Field(ge=0)
+    duration_s: float = Field(ge=.01)
+    resume_s: float = Field(gt=0)
+    speed: Optional[ScalarCurve] = None
+    mix: float = Field(default=1, ge=0, le=1)
+
+    @model_validator(mode="after")
+    def validate_stop(self):
+        if self.start_s + self.duration_s > self.resume_s + 1e-9:
+            raise ValueError("Tape stop must finish before or at resume_s.")
+        if self.speed is not None:
+            keys = self.speed.keys
+            if keys[0].value != 1 or keys[-1].value != 0:
+                raise ValueError("Tape speed must start at 1 and end at 0.")
+            for key in keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not 0 <= point.value <= 1:
+                        raise ValueError("Tape speed keys and handles must stay within [0, 1].")
+        return self
+
+
+AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, TapeStop]
