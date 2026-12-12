@@ -16,6 +16,7 @@ from mcp.client.stdio import stdio_client
 
 EXPECTED_TOOLS = {
     "animation_catalog",
+    "animation_recipe",
     "animate_cut",
     "check_animation",
     "review_animation",
@@ -27,6 +28,8 @@ EXPECTED_TOOLS = {
     "inspect_animation",
     "revise_animation",
     "preview_animation",
+    "render_animation",
+    "bake_animation_prefix",
     "analyze_color",
     "apply_cut",
     "cancel_batch",

@@ -1,10 +1,11 @@
 """Expose editable animation without requiring a GUI or a media-capable client."""
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from clipflow.animation.edit import Change
-from clipflow.animation.interchange import Target
+from clipflow.animation.interchange import Editor, Target
 from clipflow.animation.model import Animation, catalog
+from clipflow.animation.recipes import PRESETS
 from clipflow.application.mcp.animation_cut import Placement
 
 
@@ -16,12 +17,23 @@ def register_animation(server, jobs, read, write):
     @server.tool(annotations=read)
     async def animation_catalog() -> dict[str, Any]:
         """List animation operations, defaults, units and accepted ranges before editing a video."""
-        return {"effects": catalog(), "time": "Output frames [start,end). Curve at = (frame-start)/(end-start).",
+        return {"effects": catalog(), "presets": list(PRESETS),
+                "time": "Output frames [start,end). Curve at = (frame-start)/(end-start).",
                 "parameters": "Pass numbers or {keys:[{at:0,value:0},{at:1,value:1}]}. Hold on left key or use "
                               "incoming/outgoing {value,influence} for Bezier. Influence is percent.",
                 "mix": "0 bypasses, 1 applies fully. Optional ellipse, rectangle or linear mask.",
                 "example": {"video": "clip.mp4", "frames": 30, "effects": [
                     {"id": "hit", "kind": "invert", "start": 15, "end": 16}]}}
+
+    @server.tool(annotations=read)
+    async def animation_recipe(frames: int, preset: str = "", path: str = "", start: int = 0,
+                               prefix: str = "") -> dict[str, Any]:
+        """Fit one catalog preset or saved animation to [start,start+frames) without rendering.
+
+        Use effects in create_animation or animate_cut, or changes in revise_animation. Prefix IDs
+        when stacking repeats. Whole single-frame events remain one frame. Curves retain normalized time.
+        """
+        return await anyio.to_thread.run_sync(api.recipe, jobs.workspace, frames, preset, path, start, prefix)
 
     @server.tool(annotations=write)
     async def create_animation(plan: Animation) -> dict[str, Any]:
@@ -61,6 +73,15 @@ def register_animation(server, jobs, read, write):
         return await anyio.to_thread.run_sync(api.update_animation, jobs.workspace, path, changes, revision)
 
     @server.tool(annotations=write)
+    async def render_animation(path: str, profile: Literal["prores", "ffv1"]) -> dict[str, Any]:
+        """Bake a high-bit-depth SDR output plus a separate editable recipe in a new directory.
+
+        ProRes 422 HQ MOV uses 10-bit YUV. FFV1 MKV uses lossless 16-bit RGB after processing.
+        Both convert the first audio track to PCM. Use preview_animation for a smaller MP4.
+        """
+        return await anyio.to_thread.run_sync(api.preview_animation, jobs.workspace, path, profile)
+
+    @server.tool(annotations=write)
     async def preview_animation(path: str) -> dict[str, Any]:
         """Render workspace .animation.json to a new SDR BT.709 MP4 plus editable snapshot.
 
@@ -83,9 +104,21 @@ def register_animation(server, jobs, read, write):
     async def check_animation(path: str) -> dict[str, Any]:
         """Check frame values and per-effect support for preview, After Effects, Fusion and CapCut.
 
-        Review issues, approximations and host assumptions before export. No editor is launched.
+        Review issues and prefix_options before export. No editor is launched or media baked.
         """
         return await anyio.to_thread.run_sync(api.check_animation, jobs.workspace, path)
+
+    @server.tool(annotations=write)
+    async def bake_animation_prefix(path: str, revision: str, target: Editor, through_id: str,
+                                    allow_approximation: bool = False) -> dict[str, Any]:
+        """Render the requested leading effects over black to a new ProRes file without alpha.
+
+        Copy a prefix option from check_animation. Use only when partial baking is intended.
+        Export the returned path for the remaining editable effects. Recover all controls from
+        original.path. For Fusion or CapCut use the new base in a matching segment from time zero.
+        """
+        return await anyio.to_thread.run_sync(api.bake_prefix, jobs.workspace, path, revision, target,
+                                              through_id, allow_approximation)
 
     @server.tool(annotations=write)
     async def export_animation(path: str, target: Target, allow_approximation: bool = False) -> dict[str, Any]:
