@@ -54,6 +54,9 @@ def register_animation(server, jobs, read, write):
         Use op add with id and fields including kind. Update fields.params merges individual
         parameters, replacing a curve in full or resetting with null. Move uses a zero-based
         destination index after removal. Remove takes only op and id. The source stays intact.
+        Use op key with key={parameter:"scale",frame:5,value:1.2,ease:"smooth"} for one key.
+        Frames are local to the effect and allow its end boundary. Ease applies toward the next
+        key. Use mix or mask.center_x as parameter too. Unkey deletes an interior key.
         """
         return await anyio.to_thread.run_sync(api.update_animation, jobs.workspace, path, changes, revision)
 
