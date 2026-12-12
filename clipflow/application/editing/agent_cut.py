@@ -580,25 +580,25 @@ def song_hits(music, start: float, end: float) -> Dict[str, Any]:
 
 
 def song_events(music, start: float, end: float) -> Dict[str, Any]:
-    """Return every detected event in the half-open song interval without rounding or ranking."""
+    """Select all events in the half-open song interval before rounding for display."""
 
     def rows(points):
-        return [dict(time=p.time, onset_strength=p.strength, accent_score=p.accent_score)
+        return [[round(p.time, 5), round(p.strength, 3), round(p.accent_score, 3)]
                 for p in points if start <= p.time < end]
 
-    return dict(range=[start, end], bpm=music.bpm, beats=rows(music.beats), onsets=rows(music.onsets))
+    return dict(range=[start, end], bpm=round(music.bpm, 3),
+                columns=["time", "onset_strength", "accent_score"],
+                beats=rows(music.beats), onsets=rows(music.onsets))
 
 
 def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = None,
-              end: Optional[float] = None, *, detailed: bool = False) -> Dict[str, Any]:
+              end: Optional[float] = None) -> Dict[str, Any]:
     """Describe a song for planning chapters: length, tempo, 5 s energy levels and beat-snapped chapter edges.
 
     The first call writes ``music.json`` and ``song.json`` into ``directory``; later calls and try_cut reuse them.
-    With both bounds it returns ranked hits or all detected events in song seconds.
+    With both bounds it returns compact beat and onset rows in original song seconds.
 
-    :param detailed: Require a range and return unrounded beats and onsets instead of ranked hits.
-
-    :returns: ``duration``, ``bpm``, ``energy`` (``level`` 0-9 per window), ``chapters`` (``music_start`` and
+    :returns: For a whole song, ``duration``, ``bpm``, ``energy`` (``level`` 0-9 per window), ``chapters`` (``music_start`` and
         ``duration`` that meet end to end) and the ``music`` path.
     :raises ValueError: Only one of start and end, or a zoom range over 30 s or outside the song.
     """
@@ -610,8 +610,6 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
     directory = Path(directory)
     if (start is None) != (end is None):
         raise ValueError("give both start and end to zoom in, or neither for the whole song")
-    if detailed and start is None:
-        raise ValueError("detailed requires both start and end")
     if start is not None:
         whole = look_song(audio, directory)
         start, end = float(start), float(end)
@@ -619,7 +617,7 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SONG_ZOOM_SECONDS:g} s "
                              f"inside the {whole['duration']:g} s song")
         music = load_music(whole["music"], audio)
-        return song_events(music, start, end) if detailed else song_hits(music, start, end)
+        return song_events(music, start, end)
     summary = directory / "song.json"
     if summary.is_file():
         return json.loads(summary.read_text(encoding="utf-8"))
