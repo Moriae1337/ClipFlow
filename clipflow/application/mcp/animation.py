@@ -106,7 +106,14 @@ def export_animation(workspace: Workspace, path: str, target: Target, allow_appr
     elif target == "fusion":
         filename = "animation.lua"
         content = lua(plan)
-    else:
+    elif target == "otio":
+        from clipflow.animation.otio import timeline
+        from clipflow.rendering.animation_video import has_audio
+
+        source = workspace.video(plan.video, allow_generated=True)
+        filename = "animation.otio"
+        content = json.dumps(timeline(plan, source.as_uri(), has_audio(source)), indent=2)
+    elif target == "capcut":
         layout = {}
         for effect in plan.effects:
             if effect.enabled:
@@ -119,3 +126,17 @@ def export_animation(workspace: Workspace, path: str, target: Target, allow_appr
     artifact.write_text(content, encoding="utf-8")
     (run / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return {**result, **snapshot(run, plan), "status": "written", "artifact": str(artifact)}
+
+
+def import_animation(workspace: Workspace, path: str) -> dict:
+    """Read inert OTIO data only, resolving media against workspace-relative metadata."""
+    import json
+
+    from clipflow.animation.otio import read_timeline
+
+    source = workspace.contained(workspace.root / path)
+    if source.suffix != ".otio" or not source.is_file() or source.stat().st_size > 32 * 1024 * 1024:
+        raise ValueError("Expected a workspace .otio file up to 32 MiB.")
+    plan = read_timeline(json.loads(source.read_bytes()))
+    check_samples(plan)
+    return save_animation(workspace, plan)

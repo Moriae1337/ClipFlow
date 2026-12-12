@@ -8,16 +8,18 @@ from clipflow.animation.curves import linearize
 from clipflow.animation.model import CONTROLS, Animation, Effect
 from clipflow.contracts.scalar_curve import ScalarCurve
 
-Target = Literal["preview", "after_effects", "fusion", "capcut"]
-TARGETS = ("preview", "after_effects", "fusion", "capcut")
+Target = Literal["preview", "after_effects", "fusion", "capcut", "otio"]
+TARGETS = ("preview", "after_effects", "fusion", "capcut", "otio")
 SUPPORT = {
     "preview": set(CONTROLS),
+    "otio": set(CONTROLS),
     "after_effects": {"opacity", "transform", "invert", "flash"},
     "fusion": {"opacity", "transform"},
     "capcut": {"opacity", "transform"},
 }
 NOTES = {
     "preview": "SDR 8-bit MP4, CPU processing and FFmpeg. Editable JSON retained separately.",
+    "otio": "Named ClipFlow metadata for round-trip editing. Other hosts may ignore or strip these effects.",
     "after_effects": "JSX creates a new composition. Source must be online. Transform edges use native transparency.",
     "fusion": "Lua attaches new nodes to the selected input in a prepared composition. Match source trim and rate.",
     "capcut": "Layout patch for one prepared segment. Match trim, duration and aspect. Linear decoding is assumed.",
@@ -55,7 +57,7 @@ def capcut_layout(plan: Animation, effect: Effect) -> tuple[dict, dict]:
 def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
     if e.kind not in SUPPORT[target]:
         return "No editable mapping for this operation."
-    if target == "preview":
+    if target in ("preview", "otio"):
         return ""
     if e.mask:
         return "Local mask cannot be transferred by this writer."
@@ -122,6 +124,8 @@ def preflight(plan: Animation, target: Target) -> dict:
                 reason = str(exc)
         if reason:
             row.update(mode="unsupported", reason=reason)
+        elif target == "otio":
+            row.update(mode="metadata")
         elif target == "preview":
             row.update(mode="pixels")
         elif target == "capcut" and row["metrics"]:

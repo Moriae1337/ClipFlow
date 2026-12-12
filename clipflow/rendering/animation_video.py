@@ -13,6 +13,15 @@ from clipflow.animation.model import Animation
 from clipflow.rendering.animation import apply_animation
 
 
+def has_audio(path: Path) -> bool:
+    """Check whether the first audio stream exists for an OTIO reference."""
+    result = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index",
+         "-of", "json", str(path)], capture_output=True, timeout=60, check=True,
+    )
+    return bool(json.loads(result.stdout)["streams"])
+
+
 def probe_video(path: Path) -> dict:
     """Return stream metadata for the first non-cover picture."""
     info = subprocess.run(

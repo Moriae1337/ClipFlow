@@ -64,6 +64,12 @@ def test_preview(tmp_path, rate, audio):
                 "rate": {"numerator": rate, "denominator": 1001 if rate == 30000 else 1},
                 "effects": [{"id": "pulse", "kind": "invert", "start": 5, "end": 6}]}
         _, saved = await server.call_tool("create_animation", {"plan": data})
+        _, checks = await server.call_tool("check_animation", {"path": saved["path"]})
+        assert {r["target"] for r in checks["targets"] if r["supported"]} == {"preview", "after_effects", "otio"}
+        _, export = await server.call_tool("export_animation", {"path": saved["path"], "target": "otio"})
+        _, imported = await server.call_tool("import_animation", {"path": export["artifact"]})
+        assert imported["revision"] == saved["revision"]
+        assert len(json.loads(Path(export["artifact"]).read_bytes())["tracks"]["children"]) == 1 + audio
         _, preview = await server.call_tool("preview_animation", {"path": saved["path"]})
         assert preview["revision"] == saved["revision"]
         assert Path(preview["path"]).read_bytes() == Path(saved["path"]).read_bytes()
