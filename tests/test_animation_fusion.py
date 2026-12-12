@@ -39,3 +39,24 @@ def test_refuse_unsupported_custom_controls():
     assert not preflight(plan, "fusion")["supported"]
     held = {"keys": [{"at": 0, "value": 0, "hold": True}, {"at": 1, "value": 1}]}
     assert not preflight(clip("flash", mix=held), "fusion")["supported"]
+
+
+@pytest.mark.parametrize("frame", [0, 15, 29])
+def test_opacity_window_with_independent_strength(frame):
+    curve = {"keys": [{"at": 0, "value": .25}, {"at": 1, "value": .75}]}
+    plan = clip("opacity", start=frame, end=frame + 1, mix=.4, params={"value": curve})
+    assert preflight(plan, "fusion")["supported"]
+    for source, origin in [(setting(plan), ""), (lua(plan), "first + ")]:
+        assert f"[{origin}{frame}] = {{1, Flags = {{StepIn = true}}" in source
+        assert f"[{origin}{frame + 1}] = {{0, Flags = {{StepIn = true}}" in source
+        assert f"[{origin}{frame}.0] = {{0.25" in source
+        assert "NumberIn2" in source and "0.4" in source and "r1+n2*(r1*n1-r1)" in source
+
+
+def test_hue_rotation_uses_separate_degree_and_strength_controls():
+    curve = {"keys": [{"at": 0, "value": -90}, {"at": 1, "value": 720}]}
+    plan = clip("hue", start=5, end=15, mix=.65, params={"degrees": curve})
+    for source, origin in [(setting(plan), ""), (lua(plan), "first + ")]:
+        assert "Intermediate3" in source and "n2/60" in source
+        assert f"[{origin}5.0] = {{-90.0" in source and f"[{origin}15.0] = {{720.0" in source
+        assert "i3+4" in source and "i3+2" in source and "0.65" in source

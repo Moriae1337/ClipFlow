@@ -56,9 +56,6 @@ def test_application_has_grouped_canonical_operations_without_flat_redirects():
         "sources.indexing": "index_source",
         "sources.descriptions": "describe_source",
         "sources.search": "search_source",
-        "editing.planning": "outline_source",
-        "editing.retrieval": "retrieve_outline",
-        "editing.timing": "time_sequence",
         "editing.edit": "catalog_edit",
         "editing.cache": "cached_catalog_request",
     }

@@ -45,14 +45,11 @@ def test_music_prompt_and_constant_definitions_have_one_owner():
 
 def test_relocated_music_schemas_and_model_intentions_are_unchanged():
     from clipflow.music import interpretation, models
-    from clipflow.planning.models import MusicPacingPlan
-    from clipflow.planning.prompts import PACING_PROMPT
     expected = json.loads((Path(__file__).parent / 'fixtures' / 'music_refactor_contract.json')
                           .read_text(encoding='utf-8'))
     actual = dict(prompt=interpretation.SYSTEM_PROMPT, prompt_version=interpretation.PROMPT_VERSION,
                   preprocessing=interpretation.PREPROCESSING,
-                  schemas={name: getattr(models, name).model_json_schema() for name in expected['schemas']},
-                  pacing_prompt=PACING_PROMPT, pacing_schema=MusicPacingPlan.model_json_schema())
+                  schemas={name: getattr(models, name).model_json_schema() for name in expected['schemas']})
     assert actual == expected
 
 

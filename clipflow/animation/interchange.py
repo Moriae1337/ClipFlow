@@ -28,6 +28,7 @@ AE_APPROX = {
 }
 TARGETS = ("preview", "after_effects", "fusion", "capcut", "otio")
 FUSION_CUSTOM = {
+    "hue": "HSV rotation assumes normalized SDR RGB. Host playback is unverified.",
     "flash": "Solid RGB mix assumes opaque footage.",
     "invert": "Inverts normalized RGB in the working space.",
     "posterize": "Round-half-up may differ at quantization boundaries.",
@@ -132,7 +133,7 @@ def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
         if e.kind == "opacity" and e.mix != 1:
             return "Use opacity.value alone to avoid multiplying two curves."
         return ""
-    if target == "fusion" and e.kind in FUSION_CUSTOM:
+    if target == "fusion" and (e.kind in FUSION_CUSTOM or e.kind == "opacity"):
         if e.kind == "look" and e.curves:
             return "Custom RGB curves require a LUT or pixel export."
         if any(k.hold for c in curves for k in c.keys):

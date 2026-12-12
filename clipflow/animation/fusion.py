@@ -38,7 +38,20 @@ def _custom(effect: Effect) -> tuple[dict, dict]:
     result = {"AlphaExpression": "a1"}
     numbers = {"Strength": effect.mix, **values(effect)}
     kind = effect.kind
-    if kind == "grade":
+    if kind == "opacity":
+        # Keep the original frame domain and the existing opacity spline on NumberIn1.
+        numbers = {"Opacity over black": values(effect)["value"], "Strength": effect.mix}
+        for name, src in zip(("Red", "Green", "Blue"), ("r1", "g1", "b1")):
+            result[name + "Expression"] = f"{src}+n2*({src}*n1-{src})"
+        return numbers, result
+    if kind == "hue":
+        # Intermediate fields are evaluated independently. Hue uses six sectors per turn.
+        high, low = "max(r1,max(g1,b1))", "min(r1,min(g1,b1))"
+        span = f"max(0.0000001,{high}-{low})"
+        sector = (f"if(r1<{high},if(g1<b1,4+(r1-g1)/{span},2+(b1-r1)/{span}),"
+                  f"(g1-b1)/{span})")
+        result.update(Intermediate1=high, Intermediate2=low, Intermediate3=f"{sector}+n2/60")
+    elif kind == "grade":
         for i, channel in enumerate(("r1", "g1", "b1"), 1):
             result[f"Intermediate{i}"] = _exposure(channel)
     elif kind == "vignette":
@@ -48,7 +61,10 @@ def _custom(effect: Effect) -> tuple[dict, dict]:
         stops = [bytes.fromhex(s[1:]) for s in effect.gradient or DEFAULT_GRADIENT]
     for j, name in enumerate(("Red", "Green", "Blue")):
         src = ("r1", "g1", "b1")[j]
-        if kind == "grade":
+        if kind == "hue":
+            phase = f"(i3+{(0, 4, 2)[j]})"
+            target = f"i2+(i1-i2)*min(1,max(0,abs({phase}-6*floor({phase}/6)-3)-1))"
+        elif kind == "grade":
             gray = "(0.2126*i1+0.7152*i2+0.0722*i3)"
             target = f"min(1,max(0,{gray}+(i{j + 1}-{gray})*n4))"
         elif kind == "vignette":
@@ -110,13 +126,7 @@ def lua(plan: Animation) -> str:
         if not e.enabled:
             continue
         p = values(e)
-        if e.kind == "opacity":
-            # A generated black Merge background can silently set a smaller frame domain.
-            script += ['node = comp:AddTool("Custom", -32768, -32768)', 'node.Image1 = current.Output',
-                       'node.NameforNumber1 = "Opacity over black"', 'node.RedExpression = "r1*n1"',
-                       'node.GreenExpression = "g1*n1"', 'node.BlueExpression = "b1*n1"',
-                       'node.AlphaExpression = "a1"', _track("node.NumberIn1", p["value"], plan.frames)]
-        elif e.kind == "transform":
+        if e.kind == "transform":
             script += ['node = comp:AddTool("Transform", -32768, -32768)', "node.Input = current.Output",
                        _track("node.Size", p["scale"], plan.frames),
                        _track("node.Angle", p["rotation_deg"], plan.frames, -1)]
@@ -124,7 +134,7 @@ def lua(plan: Animation) -> str:
                 script += ["node.Center = comp:XYPath()", "path = node.Center:GetConnectedOutput():GetTool()",
                            _track("path.X", p["offset_x"], plan.frames, 1, .5),
                            _track("path.Y", p["offset_y"], plan.frames, -1, .5)]
-        elif e.kind in FUSION_CUSTOM:
+        elif e.kind in FUSION_CUSTOM or e.kind == "opacity":
             length = (e.end or plan.frames) - e.start
             numbers, expressions = _custom(e)
             script += ['node = comp:AddTool("Custom", -32768, -32768)', 'node.Image1 = current.Output']
@@ -165,15 +175,7 @@ def setting(plan: Animation) -> str:
             return animation(field, keys)
 
         x = i * 130
-        if e.kind == "opacity":
-            op = "Custom"
-            inputs = [f'Image1 = Input {{ SourceOp = "{previous}", Source = "Output" }}',
-                      'NameforNumber1 = Input { Value = "Opacity over black" }',
-                      'RedExpression = Input { Value = "r1*n1" }',
-                      'GreenExpression = Input { Value = "g1*n1" }',
-                      'BlueExpression = Input { Value = "b1*n1" }',
-                      'AlphaExpression = Input { Value = "a1" }', control("NumberIn1", p["value"])]
-        elif e.kind == "transform":
+        if e.kind == "transform":
             op = "Transform"
             inputs = [f'Input = Input {{ SourceOp = "{previous}", Source = "Output" }}',
                       control("Size", p["scale"]), control("Angle", p["rotation_deg"], -1)]
@@ -181,7 +183,7 @@ def setting(plan: Animation) -> str:
                 axes = [control("X", p["offset_x"], 1, .5), control("Y", p["offset_y"], -1, .5)]
                 tools.append(name + "_XY = XYPath { Inputs = { " + ", ".join(axes) + " } }")
                 inputs.append(f'Center = Input {{ SourceOp = "{name}_XY", Source = "Value" }}')
-        elif e.kind in FUSION_CUSTOM:
+        elif e.kind in FUSION_CUSTOM or e.kind == "opacity":
             op = "Custom"
             numbers, expressions = _custom(e)
             inputs = [f'Image1 = Input {{ SourceOp = "{previous}", Source = "Output" }}']

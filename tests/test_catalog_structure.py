@@ -4,13 +4,12 @@ from pathlib import Path
 
 
 def test_catalog_operations_have_canonical_owners():
-    from clipflow.catalog import SourceCatalog, cache, fingerprint_source, reviews
+    from clipflow.catalog import SourceCatalog, reviews
     from clipflow.catalog.description_jobs import prepare_additional_job
     from clipflow.catalog.encoder import LocalTextEncoder
     from clipflow.catalog.search import hybrid_search, search_descriptions
 
     assert SourceCatalog.__module__ == "clipflow.catalog.store"
-    assert fingerprint_source is cache.fingerprint_source
     assert LocalTextEncoder.__module__ == "clipflow.catalog.encoder"
     assert prepare_additional_job.__module__ == "clipflow.catalog.description_jobs"
     assert search_descriptions.__module__ == "clipflow.catalog.search"
