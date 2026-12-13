@@ -140,7 +140,15 @@ def render_composition_frame(
                 coverage = np.maximum(coverage, signal)
         if not opacity:
             return np.zeros(shape, dtype=np.float32) if layer.id in referenced else None
-        image = read_source(layer, local)
+        if layer.children:
+            child = composition.model_copy(update={"layers": layer.children})
+            image = render_composition_frame(child, frame, read_source, read_mask, render_stack=render_stack)
+        elif layer.adjustment:
+            if output is None or not layer.effects.effects:
+                return None
+            image = output.copy()
+        else:
+            image = read_source(layer, local)
         _check_image(image, shape)
         if layer.mask_space == "layer":
             image = apply_layer_despill(layer, local, image, coverage)
@@ -168,6 +176,14 @@ def render_composition_frame(
 
         if layer.mask_space == "canvas":
             image = apply_layer_despill(layer, local, image, coverage, matte_signal, strength)
+
+        if layer.adjustment:
+            weight = opacity if coverage is None else opacity * coverage[..., None]
+            if matte_signal is not None:
+                weight = weight * (1 - strength + strength * matte_signal[..., None])
+            elif strength:
+                weight = weight * (1 - strength)
+            return output + (image - output) * weight
 
         # Preserve the original multiplication order, including at fractional opacity.
         if coverage is not None:
@@ -200,6 +216,11 @@ def render_composition_frame(
             current = dependency
         for dependency in reversed(pending):
             cache[dependency.id] = prepare(dependency)
+        if layer.adjustment:
+            adjusted = prepare(layer)
+            if adjusted is not None:
+                output = adjusted
+            continue
         if layer.id in cache:
             image = cache[layer.id]
         else:

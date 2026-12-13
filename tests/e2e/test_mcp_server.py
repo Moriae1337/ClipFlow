@@ -85,6 +85,8 @@ EXPECTED_TOOLS = {
     "render_edit",
     "render_overlay",
     "add_overlay", "update_layer", "inspect_composition", "preview_composition",
+    "add_adjustment",
+    "precompose",
     "render_typography",
     "resume_batch",
     "revise_chapter",

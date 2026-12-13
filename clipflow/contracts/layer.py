@@ -29,6 +29,8 @@ class VisualLayer(BaseModel):
     speed: float = Field(default=1.0, gt=0, strict=True)
     loop: StrictBool = False
     reverse: StrictBool = False
+    children: tuple["VisualLayer", ...] = Field(default=(), exclude_if=lambda v: not v)
+    adjustment: StrictBool = Field(default=False, exclude_if=lambda v: not v)
     enabled: StrictBool = True
     opacity: Opacity = Opacity()
     effects: EffectStack = EffectStack()
@@ -50,6 +52,16 @@ class VisualLayer(BaseModel):
 
     @model_validator(mode="after")
     def check_blend(self) -> "VisualLayer":
+        if self.children or self.adjustment:
+            if self.source_start_seconds or self.source_end_seconds is not None or self.speed != 1 or self.loop or self.reverse:
+                raise ValueError("Virtual layers cannot retime a file.")
+            refs = (self.mask, self.include_mask, self.exclude_mask,
+                    self.despill.protection_mask if self.despill else None)
+            if any(r and r.time_space == "source" for r in refs):
+                raise ValueError("Virtual layers have no source mask clock.")
+        if self.adjustment and (self.children or self.matte_only or self.mask_space != "canvas"
+                                or self.blend_mode != "normal" or self.despill):
+            raise ValueError("Adjustments use canvas masks, normal mixing and an effect stack.")
         if self.blend_mode == "normal" and self.blend_strength != 1:
             raise ValueError("Blend strength requires a non-normal mode.")
         return self

@@ -56,3 +56,35 @@ def test_source_mask_follows_trim_speed_reverse_and_loop(workspace):
         actual = samples(workspace, plan["composition"])
         assert [i for i, value in enumerate(actual) if value > 120] == expected
         assert samples(workspace, plan["composition"], expected[-1], 1)[0] > 120
+
+
+def test_group_roundtrip_child_edit_and_adjustment(workspace):
+    from clipflow.application.mcp.overlay_layers import precompose, update_layer, add_adjustment
+    p = add_overlay(workspace, video="base.mp4", layer_id="r", path="top.mp4",
+                    start_frame=1, duration_frames=4)["composition"]
+    p = add_overlay(workspace, composition=p, layer_id="s", path="top.mp4",
+                    start_frame=5, duration_frames=2)["composition"]
+    grouped = precompose(workspace, p, ["r","s"], "g")["composition"]
+    grouped = precompose(workspace, grouped, ["g"], "nested")["composition"]
+    assert samples(workspace, p) == samples(workspace, grouped)
+    changed = update_layer(workspace, grouped, "r", {"opacity":0.5}, None)["composition"]
+    assert 110 < samples(workspace, changed, 1, 1)[0] < 140
+    op = EffectStack(effects=[{"kind":"opacity","value":0.5}])
+    result = add_adjustment(workspace, grouped, "fade", op, 1, 1, None)
+    assert 110 < samples(workspace, result["composition"], 1, 1)[0] < 140
+    assert samples(workspace, result["composition"], 2, 1)[0] > 240
+
+
+def test_adjustment_is_interpolated_once():
+    from clipflow.contracts.composition import Composition
+    from clipflow.rendering.composition_renderer import render_composition_frame
+    plan = Composition(id="c", width=2, height=1, fps_num=30, duration_frames=1, layers=[
+        dict(id="base", source_id="x", duration_frames=1),
+        dict(id="a", source_id="@adjustment", duration_frames=1, adjustment=True,
+             effects={"effects":[{"kind":"opacity","value":0}]}, opacity={"value":0.5},
+             mask={"mask_id":"m"})])
+    image = np.ones((1,2,4),np.float32)
+    y = render_composition_frame(plan,0,lambda *_:image,lambda *_:np.array([[0.5,0]],np.float32),
+                                 render_stack=render_stack)
+    np.testing.assert_array_equal(y[0,:,0],[0.75,1])
+    assert image.min()==1

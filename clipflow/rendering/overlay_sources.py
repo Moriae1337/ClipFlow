@@ -232,7 +232,7 @@ def preview_layers(plan: Composition, paths: dict[str, Path], start: int, count:
 
             frame = start + offset
             image = render_composition_frame(plan, frame, read_source, read_mask=read_mask, render_stack=render_stack)
-            for layer in plan.layers[1:]:
+            for layer in plan.walk():
                 if layer.id in readers and frame + 1 == layer.start_frame + layer.duration_frames:
                     lifetime, _ = readers.pop(layer.id)
                     lifetime.close()

@@ -384,6 +384,24 @@ def create_server(jobs):
             clear_despill=clear_despill,
             matte_only=matte_only, clear_mask=clear_mask, clear_track_matte=clear_track_matte))
 
+    @server.tool(annotations=write)
+    async def precompose(composition: str, layer_ids: list[str], group_id: str) -> dict:
+        """Group consecutive top-level overlays bottom to top. Children keep absolute times.
+
+        Groups isolate blending on transparent pixels. Include all linked mattes.
+        Use update_layer by unique ID to edit a child or animate the whole group.
+        """
+        from clipflow.application.mcp.overlay_layers import precompose as group
+        return await anyio.to_thread.run_sync(group, jobs.workspace, composition, layer_ids, group_id)
+
+    @server.tool(annotations=write)
+    async def add_adjustment(composition: str, layer_id: str, effects: EffectStack,
+                             start_frame: int, duration_frames: int, mask: Optional[LayerMask] = None) -> dict:
+        """Filter lower layers. Use update_layer for opacity, canvas mask, track matte or order."""
+        from clipflow.application.mcp.overlay_layers import add_adjustment as adjust
+        return await anyio.to_thread.run_sync(adjust, jobs.workspace, composition, layer_id,
+                                               effects, start_frame, duration_frames, mask)
+
     @server.tool(annotations=read)
     async def inspect_composition(composition: str) -> dict:
         """List composition layers from bottom to top, including disabled overlays."""

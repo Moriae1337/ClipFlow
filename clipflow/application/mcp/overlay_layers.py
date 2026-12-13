@@ -64,14 +64,15 @@ def _load(ws: Workspace, name: str) -> Composition:
     ws.video(base.source_id, allow_generated=True)
     if base != VisualLayer(id="base", source_id=base.source_id, duration_frames=plan.duration_frames):
         raise ValueError("Base layer must cover the full timeline without edits")
-    for layer in plan.layers[1:]:
-        _source(ws, layer.source_id)
+    for layer in plan.walk():
+        if layer.id != "base" and not (layer.children or layer.adjustment):
+            _source(ws, layer.source_id)
     return plan
 
 
 def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int], np.ndarray | None] | None:
     """Resolve one registry snapshot and cache coverage only for the current output frame."""
-    refs = [(layer, ref) for layer in plan.layers
+    refs = [(layer, ref) for layer in plan.walk()
             for ref in (layer.mask, layer.include_mask, layer.exclude_mask,
                         layer.despill.protection_mask if layer.despill else None) if ref is not None]
     if not refs:
@@ -181,10 +182,23 @@ def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, 
     """Revise one placement, optionally moving it to a one-based overlay position."""
     plan = _load(ws, composition)
     layers = list(plan.layers)
-    old = next((i for i, layer in enumerate(layers) if layer.id == layer_id), None)
-    if not old:
+    def locate(items):
+        for i, item in enumerate(items):
+            if item.id == layer_id:
+                return items, i
+            if item.children:
+                found = locate(item.children)
+                if found:
+                    return found
+        return None
+
+    found = locate(plan.layers)
+    if not found or layer_id == "base":
         raise ValueError("Select an existing overlay ID, excluding base")
-    if index is not None and not 1 <= index < len(layers):
+    siblings, old = found
+    nested = siblings is not plan.layers
+    layers = list(siblings)
+    if index is not None and not 1 <= index <= len(layers) - int(not nested):
         raise ValueError("Overlay index must be between 1 and the overlay count")
     patch = {key: value for key, value in changes.items() if value is not None}
     for key in ("mask", "track_matte", "include_mask", "exclude_mask", "despill"):
@@ -202,9 +216,19 @@ def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, 
     if "opacity" in patch:
         patch["opacity"] = Opacity(value=patch["opacity"])
     layer = VisualLayer.model_validate({**layers.pop(old).model_dump(), **patch})
-    _check_source(_source(ws, layer.source_id), layer, plan)
-    layers.insert(old if index is None else index, layer)
-    return _save(ws, plan, layers)
+    if not (layer.children or layer.adjustment):
+        _check_source(_source(ws, layer.source_id), layer, plan)
+    else:
+        _check_stack(layer)
+    layers.insert(old if index is None else index - int(nested), layer)
+
+    def rebuild(items):
+        if items is siblings:
+            return tuple(layers)
+        return tuple(item.model_copy(update={"children": rebuild(item.children)}) if item.children else item
+                     for item in items)
+
+    return _save(ws, plan, list(rebuild(plan.layers)))
 
 
 def inspect_composition(ws: Workspace, composition: str) -> dict:
@@ -223,8 +247,12 @@ def preview_composition(ws: Workspace, composition: str, start_frame: int, durat
     actual = base_composition(paths["base"], plan.layers[0].source_id, plan.id)
     if actual != plan.model_copy(update={"layers": plan.layers[:1]}):
         raise ValueError("Base video geometry or timing changed")
-    for layer in plan.layers[1:]:
+    for layer in plan.walk():
+        if layer.id == "base":
+            continue
         _check_stack(layer)
+        if layer.children or layer.adjustment:
+            continue
         paths[layer.id] = _source(ws, layer.source_id)
     read_mask = _mask_reader(ws, plan)
     output = ws.create_run("preview_" + uuid4().hex) / "preview.mp4"
@@ -232,3 +260,28 @@ def preview_composition(ws: Workspace, composition: str, start_frame: int, durat
     result.pop("video")
     return {**result, "composition": composition, "start_frame": start_frame,
             "preview": output.relative_to(ws.root).as_posix()}
+
+
+def precompose(ws: Workspace, composition: str, layer_ids: list[str], group_id: str) -> dict:
+    """Isolate consecutive overlays on a transparent canvas without changing their clocks."""
+    plan = _load(ws, composition)
+    ids = [layer.id for layer in plan.layers]
+    if not layer_ids or layer_ids[0] not in ids[1:]:
+        raise ValueError("Select consecutive overlays above the base.")
+    start = ids.index(layer_ids[0])
+    end = start + len(layer_ids)
+    if ids[start:end] != layer_ids:
+        raise ValueError("Select consecutive overlays in bottom-to-top order.")
+    group = VisualLayer(id=group_id, source_id="@group", duration_frames=plan.duration_frames,
+                        children=plan.layers[start:end])
+    return _save(ws, plan, [*plan.layers[:start], group, *plan.layers[end:]])
+
+
+def add_adjustment(ws: Workspace, composition: str, layer_id: str, effects: EffectStack,
+                   start_frame: int, duration_frames: int, mask: LayerMask | None) -> dict:
+    """Apply an editable stack to the picture already composed below it."""
+    plan = _load(ws, composition)
+    layer = VisualLayer(id=layer_id, source_id="@adjustment", adjustment=True, effects=effects,
+                        start_frame=start_frame, duration_frames=duration_frames, mask=mask)
+    _check_stack(layer)
+    return _save(ws, plan, [*plan.layers, layer])
