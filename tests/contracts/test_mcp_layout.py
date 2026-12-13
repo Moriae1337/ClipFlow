@@ -79,6 +79,7 @@ def test_mcp_sdk_contract_matches_original():
                 "review_reel",
                 "separate_audio",
                 "mix_audio",
+                "get_capabilities",
                 "narration_capabilities",
                 "list_elevenlabs_voices",
                 "narrate",
