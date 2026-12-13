@@ -862,7 +862,8 @@
                 "type": null,
                 "choices": [
                   "whisper",
-                  "semantic"
+                  "semantic",
+                  "clap"
                 ]
               }
             ]

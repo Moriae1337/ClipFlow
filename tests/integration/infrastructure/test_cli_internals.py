@@ -43,6 +43,35 @@ def test_model_fetch_is_explicit_and_reuses_complete_cache(tmp_path, monkeypatch
     assert calls == [True, True, False, True]
 
 
+def test_clap_fetch_publishes_only_verified_files(tmp_path, monkeypatch):
+    import hashlib
+
+    from clipflow.application import clap_setup
+    from clipflow.application.model_setup import prepare_model
+
+    target = tmp_path / "clap"
+    monkeypatch.setenv("CLIPFLOW_CLAP_DIR", str(target))
+    name = "pytorch_model.bin"
+    monkeypatch.setattr(clap_setup, "SHA256", {name: hashlib.sha256(b"ok").hexdigest()})
+    payloads = iter([b"bad", b"ok"])
+
+    def download(folder):
+        folder.mkdir()
+        (folder / name).write_bytes(next(payloads))
+        (folder / ".cache").mkdir()
+
+    monkeypatch.setattr(clap_setup, "_download", download)
+    assert prepare_model("clap")["status"] == "missing"
+    assert prepare_model("clap", fetch=True)["invalid_files"] == [name]
+    assert not target.exists()
+    assert prepare_model("clap", fetch=True)["cache_hit"] is False
+    assert list(target.iterdir()) == [target / name]
+    assert prepare_model("clap", fetch=True)["cache_hit"] is True
+    (target / name).write_bytes(b"custom")
+    assert prepare_model("clap", fetch=True)["existing_target_preserved"]
+    assert (target / name).read_bytes() == b"custom"
+
+
 def test_cache_command_dispatch_and_result(tmp_path, capsys):
     from clipflow.interfaces.commands.cache import handle_cache
     from clipflow.interfaces.parser import build_parser
