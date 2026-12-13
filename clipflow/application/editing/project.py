@@ -40,7 +40,7 @@ def _prepare(ws, p, total):
             raise ValueError("Match the audio timeline to picture within one frame.")
         for track in p.audio.tracks:
             for event in track.events:
-                _media(ws, event.path)
+                _media(ws, event.path, sfx=track.role == "sfx")
                 if event.stem:
                     _media(ws, event.stem)
     else:

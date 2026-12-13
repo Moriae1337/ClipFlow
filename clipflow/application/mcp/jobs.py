@@ -719,7 +719,7 @@ class EditJobs:
         from clipflow.rendering.sfx import mix_sfx
 
         source = self.workspace.video(video, allow_generated=True)
-        sounds = [(cue, self.workspace.audio(cue.path)) for cue in cues]
+        sounds = [(cue, self.workspace.sound_effect(cue.path)) for cue in cues]
         meta = probe_video(source)
         if not meta["has_audio"]:
             raise ValueError("Expected a finished video with audio")

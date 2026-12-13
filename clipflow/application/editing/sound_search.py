@@ -103,7 +103,7 @@ def semantic_search(ws, query, rows, more, limit):
         scored, skipped = [], []
         hits = 0
         for row in rows:
-            path = ws.audio(row["path"])
+            path = ws.sound_effect(row["path"])
             try:
                 vec, hit = _embedding(ws, path, revision, len(text_vector), encode)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
