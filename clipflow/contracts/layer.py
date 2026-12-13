@@ -5,18 +5,10 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer, model_validator
 
 from clipflow.contracts.compositing import BlendMode, LayerMatte, Strength
+from clipflow.contracts.despill import Despill
 from clipflow.contracts.effect_stack import EffectStack
 from clipflow.contracts.layer_effects import Opacity
-
-
-class LayerMask(BaseModel):
-    """Reference a project mask by name, following its active version unless pinned."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    mask_id: str = Field(min_length=1, pattern=r"\S")
-    version: Optional[StrictInt] = Field(default=None, ge=1)
-    invert: StrictBool = False
+from clipflow.contracts.layer_mask import LayerMask as LayerMask
 
 
 class VisualLayer(BaseModel):
@@ -37,6 +29,7 @@ class VisualLayer(BaseModel):
     opacity: Opacity = Opacity()
     effects: EffectStack = EffectStack()
     mask: Optional[LayerMask] = None
+    despill: Optional[Despill] = None
     blend_mode: BlendMode = "normal"
     blend_strength: Strength = 1.0
     track_matte: Optional[LayerMatte] = None
@@ -52,7 +45,7 @@ class VisualLayer(BaseModel):
     def serialize_layer(self, handler):
         """Preserve the original layer JSON when compositing controls are unused."""
         data = handler(self)
-        for key in ("blend_mode", "blend_strength", "track_matte", "matte_only"):
+        for key in ("blend_mode", "blend_strength", "track_matte", "matte_only", "despill"):
             if getattr(self, key) == type(self).model_fields[key].default:
                 data.pop(key, None)
         return data
