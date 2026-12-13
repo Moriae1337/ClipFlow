@@ -100,6 +100,27 @@ def source_cycle(layer: VisualLayer, plan: Composition, meta: dict, *, still: bo
     return samples
 
 
+def source_mask_index(layer, local, cycle, fps, source_fps, time_base):
+    """Sample the same preceding CFR timestamp as the video fps filter."""
+    offset = local % cycle if layer.loop else local
+    if layer.reverse:
+        offset = cycle - 1 - offset
+    first = int(Fraction(layer.source_start_seconds).limit_denominator(10**9) / time_base) * time_base
+    return int((first + offset * Fraction(str(layer.speed)) / fps) * source_fps)
+
+
+def fit_mask(mask, plan):
+    """Fit a source mask into the same centered video rectangle."""
+    h, w = mask.shape
+    if (w, h) == (plan.width, plan.height):
+        return mask
+    w, h = _fit(w, h, plan, False)
+    result = np.zeros((plan.height, plan.width), dtype=np.uint8)
+    x, y = (plan.width - w) // 2, (plan.height - h) // 2
+    result[y:y+h, x:x+w] = np.asarray(Image.fromarray(mask).resize((w, h), Image.Resampling.BILINEAR))
+    return result
+
+
 def _segments(first, count, cycle, reverse, capacity):
     """Bound buffered frames for reverse and loop, even on long 4K sources."""
     while count:

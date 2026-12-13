@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -27,6 +28,8 @@ from clipflow.rendering.overlay_sources import (
     overlay_metadata,
     preview_layers,
     source_cycle,
+    source_mask_index,
+    fit_mask,
 )
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -68,19 +71,32 @@ def _load(ws: Workspace, name: str) -> Composition:
 
 def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int], np.ndarray | None] | None:
     """Resolve one registry snapshot and cache coverage only for the current output frame."""
-    refs = {(ref.mask_id, ref.version) for layer in plan.layers
+    refs = [(layer, ref) for layer in plan.layers
             for ref in (layer.mask, layer.include_mask, layer.exclude_mask,
-                        layer.despill.protection_mask if layer.despill else None) if ref is not None}
+                        layer.despill.protection_mask if layer.despill else None) if ref is not None]
     if not refs:
         return None
     store = MaskRegistryStore(ws.root)
     ws.contained(store.path)
     registry = MaskRegistry(masks=store.list_masks())
     tracks = {}
-    for name, version in refs:
+    clocks = {}
+    for layer, ref in refs:
+        name, version = ref.mask_id, ref.version
         track = registry.get(name).resolve(version)
-        track.validate_compatibility(source_id=plan.layers[0].source_id, width=plan.width,
-                                     height=plan.height, fps=plan.fps, total_frames=plan.duration_frames)
+        grid = plan
+        if ref.time_space == "source":
+            if layer.source_id.lower().endswith(".png"):
+                raise ValueError("Source-time masks require a video.")
+            if layer.id not in clocks:
+                path = _source(ws, layer.source_id)
+                grid = base_composition(path, layer.source_id, layer.id)
+                meta = overlay_metadata(path)
+                cycle = source_cycle(layer, plan, meta, still=False)
+                clocks[layer.id] = grid, cycle, Fraction(meta["time_base"])
+            grid = clocks[layer.id][0]
+        track.validate_compatibility(source_id=grid.layers[0].source_id, width=grid.width,
+                                     height=grid.height, fps=grid.fps, total_frames=grid.duration_frames)
         if not ws.contained(ws.root / track.asset_path).is_file():
             raise ValueError(f"Missing archive for mask {name}")
         tracks[name, version] = track
@@ -88,18 +104,28 @@ def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int],
     cached_frame = None
     cache = {}
 
-    def read_mask(ref: LayerMask, frame: int) -> np.ndarray | None:
+    def sample(ref, frame, index):
         nonlocal cached_frame
         track = tracks[ref.mask_id, ref.version]
-        if not track.start_frame <= frame < track.start_frame + track.frame_count:
+        if not track.start_frame <= index < track.start_frame + track.frame_count:
             return None
         if frame != cached_frame:
             cache.clear()
             cached_frame = frame
-        if track not in cache:
-            cache[track] = store.storage.read_frame(track, frame)
-        return cache[track]
+        key = (track, index)
+        if key not in cache:
+            cache[key] = fit_mask(store.storage.read_frame(track, index), plan)
+        return cache[key]
 
+    def read_mask(ref: LayerMask, frame: int) -> np.ndarray | None:
+        return sample(ref, frame, frame)
+
+    def at_source(ref, frame, layer):
+        grid, cycle, tick = clocks[layer.id]
+        index = source_mask_index(layer, frame - layer.start_frame, cycle, plan.fps, grid.fps, tick)
+        return sample(ref, frame, index)
+
+    read_mask.at_source = at_source
     return read_mask
 
 

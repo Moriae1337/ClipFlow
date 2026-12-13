@@ -100,6 +100,7 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                 "animation": {"opacity": "ScalarCurve", "effects": "EffectStack",
                               "progress": "local_frame / duration_frames", "motion_blur": True},
                 "cutout_transform": {"kind": "motion_tile", "mode": "transparent"},
+                "mask_time_space": ["composition", "source"],
                 "mask_registry": "masks/registry.json",
                 "matte_modes": ["alpha", "alpha_inverted", "luma", "luma_inverted"],
                 "unsupported": ["external_displacement_maps"],
