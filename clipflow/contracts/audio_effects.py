@@ -129,6 +129,29 @@ class Delay(BaseModel):
         return self
 
 
+class Bitcrusher(BaseModel):
+    """Quantize stereo samples and hold each pair for hold_samples frames at 48 kHz."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str = Field(min_length=1)
+    kind: Literal["bitcrusher"]
+    enabled: bool = True
+    bits: int = Field(default=8, ge=2, le=24, strict=True)
+    hold_samples: int = Field(default=4, ge=1, le=128, strict=True)
+    mix: Union[Annotated[float, Field(ge=0, le=1)], ScalarCurve] = 1
+
+    @field_validator("mix")
+    @classmethod
+    def valid_mix(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not 0 <= point.value <= 1:
+                        raise ValueError("Bitcrusher mix keys and handles must be between 0 and 1.")
+        return value
+
+
 class Drive(BaseModel):
     """Shape peaks with soft saturation or hard distortion, then trim the wet signal."""
 
@@ -242,5 +265,6 @@ class ReverseReverb(BaseModel):
 
 
 AudioEffect = Union[
-    LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter, ReverseReverb
+    LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
+    ReverseReverb, Bitcrusher,
 ]
