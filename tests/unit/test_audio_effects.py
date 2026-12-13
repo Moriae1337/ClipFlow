@@ -9,13 +9,16 @@ from clipflow.contracts.audio_effects import (
     Bitcrusher,
     Chorus,
     Compressor,
+    DeEsser,
     Delay,
     Doppler,
     Drive,
+    Expander,
     Flanger,
     FrequencyShifter,
     HighPass,
     LowPass,
+    NoiseGate,
     ParametricEQ,
     Phaser,
     Reverb,
@@ -216,6 +219,26 @@ def test_compressor_links_channels_and_preserves_timing():
     assert wet.shape == audio.shape
     assert 20 * np.log10(wet[-1, 0]) == pytest.approx(-19.505, abs=.01)
     np.testing.assert_allclose(wet[:, 0], 4 * wet[:, 1])
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+@pytest.mark.parametrize("model,kind,db", [(Expander, "expander", -20), (NoiseGate, "noise_gate", -30)])
+def test_downward_dynamics_link_channels_and_open_for_speech(model, kind, db):
+    # agate in RMS mode applies the configured ratio to squared levels.
+    audio = np.tile(np.array([.01, .001], dtype=np.float32), (4800, 1))
+    audio[2400:, 0] = .25
+    wet = apply_effects(audio, [model(id="voice", kind=kind)])
+    np.testing.assert_allclose(20 * np.log10(wet[2399] / audio[2399]), db, atol=.1)
+    np.testing.assert_allclose(wet[-1], audio[-1])
+
+
+def test_deesser_reduces_loud_highs_and_preserves_simultaneous_low_tone():
+    time = np.arange(4800) / 48000
+    audio = (.3 * np.sin(2 * np.pi * time[:, None] * [8000, 500])).astype(np.float32)
+    wet = apply_effects(audio, [DeEsser(id="speech", kind="deesser")])
+    middle = slice(480, -480)
+    ratio = np.linalg.norm(wet[middle], axis=0) / np.linalg.norm(audio[middle], axis=0)
+    np.testing.assert_allclose(20 * np.log10(ratio), [-7, 0], atol=.1)
 
 
 def test_parametric_eq_center_gain_and_width():
