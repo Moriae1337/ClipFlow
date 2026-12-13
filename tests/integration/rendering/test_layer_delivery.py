@@ -88,3 +88,30 @@ def test_adjustment_is_interpolated_once():
                                  render_stack=render_stack)
     np.testing.assert_array_equal(y[0,:,0],[0.75,1])
     assert image.min()==1
+
+
+def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
+    from clipflow.application.mcp.layer_masks import correct, key_video
+    from clipflow.segmentation.keys import KeyRecipe
+    from clipflow.segmentation.sam2_backend import SamSegmenter
+    from clipflow.segmentation.sam2_video import SamVideoTracker
+
+    key_video(workspace, "top.mp4", "m", 1, 3, KeyRecipe(kind="alpha"))
+    store = MaskRegistryStore(workspace.root)
+    first = store.resolve("m")
+
+    def predict(self, frame, box, *, positive, negative):
+        assert positive == ((2, 3),) and negative == ((7, 9),)
+        mask = np.zeros(frame.shape[:2], np.uint8)
+        mask[:5] = 255
+        return mask
+
+    monkeypatch.setattr(SamSegmenter, "__init__", lambda *_: None)
+    monkeypatch.setattr(SamSegmenter, "segment", predict)
+    monkeypatch.setattr(SamVideoTracker, "__init__", lambda *_: None)
+    monkeypatch.setattr(SamVideoTracker, "track", lambda self, path, seed, **kw: enumerate([seed,seed]))
+    correct(workspace,"m",2,(0,0,12,12),[(2,3)],[(7,9)],"fast",1)
+    changed = store.storage.load(store.resolve("m")).masks
+    assert [int(m[-1,0]) for m in changed] == [255,0,0]
+    assert store.activate("m",1) == first
+    assert store.resolve("m",2) != first
