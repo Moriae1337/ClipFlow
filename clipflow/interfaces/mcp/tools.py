@@ -33,6 +33,10 @@ def create_server(jobs):
     from clipflow.contracts.despill import Despill
     from clipflow.contracts.effect_stack import EffectStack
     from clipflow.contracts.layer_mask import LayerMask
+    from clipflow.segmentation.keys import KeyRecipe
+    from clipflow.segmentation.cleanup import MatteCleanup
+    from clipflow.segmentation.edges import MaskEdges
+    from clipflow.application.mcp import layer_masks
     from clipflow.contracts.plan import EditPlan
     from clipflow.contracts.scalar_curve import ScalarCurve
     from clipflow.contracts.typography import TypographyPlan
@@ -383,6 +387,108 @@ def create_server(jobs):
             clear_include_mask=clear_include_mask, clear_exclude_mask=clear_exclude_mask,
             clear_despill=clear_despill,
             matte_only=matte_only, clear_mask=clear_mask, clear_track_matte=clear_track_matte))
+
+    @server.tool(annotations=write)
+    async def precompose(composition: str, layer_ids: list[str], group_id: str) -> dict:
+        """Group consecutive top-level overlays bottom to top. Children keep absolute times.
+
+        Groups isolate blending on transparent pixels. Include all linked mattes.
+        Use update_layer by unique ID to edit a child or animate the whole group.
+        """
+        from clipflow.application.mcp.overlay_layers import precompose as group
+        return await anyio.to_thread.run_sync(group, jobs.workspace, composition, layer_ids, group_id)
+
+    @server.tool(annotations=write)
+    async def add_adjustment(composition: str, layer_id: str, effects: EffectStack,
+                             start_frame: int, duration_frames: int, mask: Optional[LayerMask] = None) -> dict:
+        """Filter lower layers. Use update_layer for opacity, canvas mask, track matte or order."""
+        from clipflow.application.mcp.overlay_layers import add_adjustment as adjust
+        return await anyio.to_thread.run_sync(adjust, jobs.workspace, composition, layer_id,
+                                               effects, start_frame, duration_frames, mask)
+
+    @server.tool(annotations=write)
+    async def segment_mask(video: str, mask_id: str, start_frame: int, duration_frames: int,
+                           seed_frame: int, box: tuple[float, float, float, float],
+                           positive: Optional[list[tuple[float, float]]] = None,
+                           negative: Optional[list[tuple[float, float]]] = None,
+                           model: Literal["fast", "balanced", "quality"] = "balanced") -> dict:
+        """Track one object with local SAM 2.1 on a CFR shot. No download.
+
+        Frame indices are absolute, zero-based. Box is left, top, right, bottom in pixels.
+        Supply positive and negative xy points. Reusing the name creates a new version.
+        """
+        return await anyio.to_thread.run_sync(layer_masks.segment, jobs.workspace, video, mask_id,
+                                               start_frame, duration_frames, seed_frame, box,
+                                               positive or [], negative or [], model)
+
+    @server.tool(annotations=write)
+    async def correct_mask(mask_id: str, frame: int, box: tuple[float, float, float, float],
+                           positive: Optional[list[tuple[float, float]]] = None,
+                           negative: Optional[list[tuple[float, float]]] = None,
+                           model: Literal["fast", "balanced", "quality"] = "balanced",
+                           version: Optional[int] = None) -> dict:
+        """Replace prompts at an absolute frame and retrack the tail into a new version."""
+        return await anyio.to_thread.run_sync(layer_masks.correct, jobs.workspace, mask_id, frame,
+                                               box, positive or [], negative or [], model, version)
+
+    @server.tool(annotations=write)
+    async def key_mask(video: str, mask_id: str, start_frame: int, duration_frames: int, key: KeyRecipe) -> dict:
+        """Create a chroma, color, luma or alpha mask on a CFR video range."""
+        return await anyio.to_thread.run_sync(layer_masks.key_video, jobs.workspace, video, mask_id,
+                                               start_frame, duration_frames, key)
+
+    @server.tool(annotations=read)
+    async def list_masks() -> dict:
+        """List active versions, source clocks, prompts and saved mask histories."""
+        records = await anyio.to_thread.run_sync(layer_masks.registry(jobs.workspace).list_masks)
+        return {"masks": [m.model_dump(mode="json") for m in records]}
+
+    @server.tool(annotations=write)
+    async def activate_mask(mask_id: str, version: int) -> dict:
+        """Undo or redo by selecting an existing verified version without deleting history."""
+        track = await anyio.to_thread.run_sync(layer_masks.registry(jobs.workspace).activate, mask_id, version)
+        return {"mask_id": mask_id, "version": version, "track": track.model_dump(mode="json")}
+
+    @server.tool(annotations=read, structured_output=False)
+    async def inspect_mask(mask_id: str, frame: int, version: Optional[int] = None):
+        """Return coverage and tinted source as PNGs at an absolute frame."""
+        images = await anyio.to_thread.run_sync(layer_masks.inspect_frame, jobs.workspace, mask_id, frame, version)
+        return [ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/png")
+                for data in images]
+
+    @server.tool(annotations=write)
+    async def refine_mask(mask_id: str, version: Optional[int] = None,
+                          edges: Optional[MaskEdges] = None, cleanup: Optional[MatteCleanup] = None) -> dict:
+        """Append one reversible edge or matte cleanup pass. Supply exactly one setting."""
+        if (edges is None) == (cleanup is None):
+            raise ValueError("Select either edges or cleanup.")
+        store = layer_masks.registry(jobs.workspace)
+        op = store.refine_edges if edges is not None else store.clean_matte
+        result = await anyio.to_thread.run_sync(op, mask_id, edges or cleanup, version)
+        return {"mask_id": mask_id, **result.model_dump(mode="json")}
+
+    @server.tool(annotations=write)
+    async def combine_masks(output_id: str, left_id: str,
+                            operation: Literal["union", "intersect", "subtract", "multiply", "invert"],
+                            right_id: Optional[str] = None, left_version: Optional[int] = None,
+                            right_version: Optional[int] = None) -> dict:
+        """Combine aligned tracks into a new version. Invert uses only the left track."""
+        store = layer_masks.registry(jobs.workspace)
+        result = await anyio.to_thread.run_sync(lambda: store.combine(
+            output_id, left_id, right_id, operation=operation,
+            left_version=left_version, right_version=right_version))
+        return {"mask_id": output_id, **result.model_dump(mode="json")}
+
+    @server.tool(annotations=write)
+    async def render_composition(composition: str, profile: Literal["mp4", "ffv1", "prores"] = "mp4",
+                                 include_audio: bool = True) -> dict:
+        """Render the entire SDR timeline with pinned mask versions and an editable recipe.
+
+        MP4 uses preview encoding. ProRes and FFV1 are flattened masters. Overlay samples
+        are 8-bit. Only the first base audio stream is eligible. No native project is built.
+        """
+        from clipflow.application.mcp.overlay_layers import render_final
+        return await anyio.to_thread.run_sync(render_final, jobs.workspace, composition, profile, include_audio)
 
     @server.tool(annotations=read)
     async def inspect_composition(composition: str) -> dict:

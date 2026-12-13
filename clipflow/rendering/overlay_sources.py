@@ -206,7 +206,7 @@ def _decode(path, layer, plan, meta, w, h, begin, size, skip, take):
 
 
 def preview_layers(plan: Composition, paths: dict[str, Path], start: int, count: int, output: Path,
-                   *, read_mask=None) -> dict:
+                   *, read_mask=None, profile="preview", include_audio=True) -> dict:
     """Render a frame range with the first base audio stream, ignoring overlay audio."""
     base = paths["base"]
     clock = Animation(video=str(base), source_start=float(start / plan.fps), frames=count,
@@ -232,11 +232,12 @@ def preview_layers(plan: Composition, paths: dict[str, Path], start: int, count:
 
             frame = start + offset
             image = render_composition_frame(plan, frame, read_source, read_mask=read_mask, render_stack=render_stack)
-            for layer in plan.layers[1:]:
+            for layer in plan.walk():
                 if layer.id in readers and frame + 1 == layer.start_frame + layer.duration_frames:
                     lifetime, _ = readers.pop(layer.id)
                     lifetime.close()
             return image[..., :3]
 
-        result = render_frames(base, output, clock, "preview", process=process)
-    return {**result, "warnings": warnings, "audio": "first base stream only, if present"}
+        result = render_frames(base, output, clock, profile, process=process, include_audio=include_audio)
+    return {**result, "warnings": warnings,
+            "audio": "first base stream only, if present" if include_audio else "disabled"}

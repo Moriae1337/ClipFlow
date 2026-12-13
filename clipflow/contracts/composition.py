@@ -31,27 +31,43 @@ class Composition(BaseModel):
     def fps(self) -> Fraction:
         return Fraction(self.fps_num, self.fps_den)
 
+    def walk(self):
+        """Yield groups and descendants in depth-first order."""
+        def visit(layers):
+            for layer in layers:
+                yield layer
+                yield from visit(layer.children)
+        yield from visit(self.layers)
+
     @model_validator(mode="after")
     def check_layers(self) -> "Composition":
         """Require unique layer IDs and placements within the canvas timeline."""
         seen = set()
-        for layer in self.layers:
-            if layer.id in seen:
-                raise ValueError(f"Duplicate layer ID: {layer.id}")
-            seen.add(layer.id)
-            if layer.start_frame + layer.duration_frames > self.duration_frames:
-                raise ValueError(f"Layer {layer.id} extends beyond the composition.")
-        graph = TopologicalSorter()
-        for layer in self.layers:
-            if layer.track_matte is not None:
-                source = layer.track_matte.layer_id
-                if source not in seen:
-                    raise ValueError(f"Unknown matte layer: {source}")
-                graph.add(layer.id, source)
-        try:
-            graph.prepare()
-        except CycleError as exc:
-            raise ValueError("Cycle in layer mattes: " + " -> ".join(exc.args[1])) from exc
+
+        def check(layers):
+            siblings = {layer.id: layer for layer in layers}
+            graph = TopologicalSorter()
+            for layer in layers:
+                if layer.id in seen:
+                    raise ValueError(f"Duplicate layer ID: {layer.id}")
+                seen.add(layer.id)
+                if layer.start_frame + layer.duration_frames > self.duration_frames:
+                    raise ValueError(f"Layer {layer.id} extends beyond the composition.")
+                if layer.children:
+                    check(layer.children)
+                if layer.track_matte is not None:
+                    source = layer.track_matte.layer_id
+                    if source not in siblings:
+                        raise ValueError(f"Unknown matte layer: {source}")
+                    if siblings[source].adjustment:
+                        raise ValueError("Adjustment layers cannot supply mattes.")
+                    graph.add(layer.id, source)
+            try:
+                graph.prepare()
+            except CycleError as exc:
+                raise ValueError("Cycle in layer mattes: " + " -> ".join(exc.args[1])) from exc
+
+        check(self.layers)
         return self
 
     def active_layers(self, frame: int) -> tuple[VisualLayer, ...]:

@@ -56,3 +56,81 @@ def test_source_mask_follows_trim_speed_reverse_and_loop(workspace):
         actual = samples(workspace, plan["composition"])
         assert [i for i, value in enumerate(actual) if value > 120] == expected
         assert samples(workspace, plan["composition"], expected[-1], 1)[0] > 120
+
+
+def test_group_roundtrip_child_edit_and_adjustment(workspace):
+    from clipflow.application.mcp.overlay_layers import precompose, update_layer, add_adjustment
+    p = add_overlay(workspace, video="base.mp4", layer_id="r", path="top.mp4",
+                    start_frame=1, duration_frames=4)["composition"]
+    p = add_overlay(workspace, composition=p, layer_id="s", path="top.mp4",
+                    start_frame=5, duration_frames=2)["composition"]
+    grouped = precompose(workspace, p, ["r","s"], "g")["composition"]
+    grouped = precompose(workspace, grouped, ["g"], "nested")["composition"]
+    assert samples(workspace, p) == samples(workspace, grouped)
+    changed = update_layer(workspace, grouped, "r", {"opacity":0.5}, None)["composition"]
+    assert 110 < samples(workspace, changed, 1, 1)[0] < 140
+    op = EffectStack(effects=[{"kind":"opacity","value":0.5}])
+    result = add_adjustment(workspace, grouped, "fade", op, 1, 1, None)
+    assert 110 < samples(workspace, result["composition"], 1, 1)[0] < 140
+    assert samples(workspace, result["composition"], 2, 1)[0] > 240
+
+
+def test_adjustment_is_interpolated_once():
+    from clipflow.contracts.composition import Composition
+    from clipflow.rendering.composition_renderer import render_composition_frame
+    plan = Composition(id="c", width=2, height=1, fps_num=30, duration_frames=1, layers=[
+        dict(id="base", source_id="x", duration_frames=1),
+        dict(id="a", source_id="@adjustment", duration_frames=1, adjustment=True,
+             effects={"effects":[{"kind":"opacity","value":0}]}, opacity={"value":0.5},
+             mask={"mask_id":"m"})])
+    image = np.ones((1,2,4),np.float32)
+    y = render_composition_frame(plan,0,lambda *_:image,lambda *_:np.array([[0.5,0]],np.float32),
+                                 render_stack=render_stack)
+    np.testing.assert_array_equal(y[0,:,0],[0.75,1])
+    assert image.min()==1
+
+
+def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
+    from clipflow.application.mcp.layer_masks import correct, key_video
+    from clipflow.segmentation.keys import KeyRecipe
+    from clipflow.segmentation.sam2_backend import SamSegmenter
+    from clipflow.segmentation.sam2_video import SamVideoTracker
+
+    key_video(workspace, "top.mp4", "m", 1, 3, KeyRecipe(kind="alpha"))
+    store = MaskRegistryStore(workspace.root)
+    first = store.resolve("m")
+
+    def predict(self, frame, box, *, positive, negative):
+        assert positive == ((2, 3),) and negative == ((7, 9),)
+        mask = np.zeros(frame.shape[:2], np.uint8)
+        mask[:5] = 255
+        return mask
+
+    monkeypatch.setattr(SamSegmenter, "__init__", lambda *_: None)
+    monkeypatch.setattr(SamSegmenter, "segment", predict)
+    monkeypatch.setattr(SamVideoTracker, "__init__", lambda *_: None)
+    monkeypatch.setattr(SamVideoTracker, "track", lambda self, path, seed, **kw: enumerate([seed,seed]))
+    correct(workspace,"m",2,(0,0,12,12),[(2,3)],[(7,9)],"fast",1)
+    changed = store.storage.load(store.resolve("m")).masks
+    assert [int(m[-1,0]) for m in changed] == [255,0,0]
+    assert store.activate("m",1) == first
+    assert store.resolve("m",2) != first
+
+
+def test_final_pins_active_mask_and_preserves_timing(workspace):
+    from clipflow.application.mcp.overlay_layers import render_final
+    store = MaskRegistryStore(workspace.root)
+    def register(value):
+        revision = MaskRevision((np.full((36,64),value,np.uint8),))
+        track = store.storage.save(revision,source_id="base.mp4",start_frame=2,fps=Fraction(30000,1001))
+        store.register("selected",track,"manual",{})
+    register(255)
+    path = add_overlay(workspace,video="base.mp4",path="top.mp4",layer_id="p",start_frame=1,
+                       duration_frames=3,mask={"mask_id":"selected"})["composition"]
+    final = render_final(workspace,path,"ffv1",False)
+    register(0)
+    with av.open(str(workspace.root / final["video"])) as video:
+        frames = list(video.decode(video=0))
+        assert len(frames)==8 and frames[2].to_ndarray(format="rgb24")[18,32,0]>240
+    assert samples(workspace,path,2,1)[0]<20
+    assert samples(workspace,final["composition"],2,1)[0]>240
