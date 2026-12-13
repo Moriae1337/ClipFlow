@@ -1,0 +1,91 @@
+"""Exercise project mask selection across revisions and render sessions."""
+
+from fractions import Fraction
+
+import numpy as np
+import pytest
+
+from clipflow.animation.model import Animation
+from clipflow.application.editing.mask_registry import MaskRegistryStore
+from clipflow.application.editing.masked_effects import (
+    masks_at_frame,
+    prepare_mask_tracks,
+    resolve_mask_tracks,
+)
+from clipflow.contracts.mask_registry import MaskRegistry, ProjectMask
+from clipflow.rendering.animation import apply_animation
+from clipflow.segmentation.revisions import MaskRevision
+
+
+def test_shared_selection_and_pinned_render_after_undo(tmp_path):
+    store = MaskRegistryStore(tmp_path)
+    placement = dict(source_id="demo", start_frame=1, fps=Fraction(30000, 1001))
+    raw = np.array([[255, 0]], np.uint8)
+    first = store.storage.save(MaskRevision((raw,)), **placement)
+    store.register("sign", first, "manual", {"point": (0, 0)})
+    assert store.list_masks()[0].versions[0].recipe == {"point": [0, 0]}
+    plan = Animation(
+        video="demo",
+        frames=2,
+        rate={"numerator": 30000, "denominator": 1001},
+        effects=[
+            dict(id="a", kind="invert", mask_ref={"track_id": "sign"}),
+            dict(id="b", kind="opacity", params={"value": 0.5}, mask_ref={"track_id": "sign"}),
+        ],
+    )
+    names = [e.mask_ref.track_id for e in plan.effects]
+
+    def render(tracks):
+        prepared = prepare_mask_tracks(
+            store.storage,
+            tracks,
+            source_id="demo",
+            width=2,
+            height=1,
+            fps=plan.rate.fps,
+            total_frames=plan.frames,
+        )
+        output = apply_animation(
+            np.zeros((1, 2, 3), np.float32), plan, 1, tracked_masks=masks_at_frame(tracks, prepared, 1)
+        )
+        return output[0, :, 0]
+
+    before = resolve_mask_tracks(store, names)
+    np.testing.assert_array_equal(render(before), [0.5, 0])
+    frame = np.array([[[0, 0, 0], [255, 255, 255]]], np.uint8)
+    second = store.register_key("sign", [frame], kind="luma", **placement)
+    reopened = MaskRegistryStore(tmp_path)
+    assert reopened.list_masks()[0].versions[1] == second
+    assert second.recipe["high"] == 0.3
+    assert reopened.resolve("sign", 1) == first
+    np.testing.assert_array_equal(render(resolve_mask_tracks(reopened, names)), [0, 0.5])
+    np.testing.assert_array_equal(render(before), [0.5, 0])
+    reopened.activate("sign", 1)
+    np.testing.assert_array_equal(render(resolve_mask_tracks(store, names)), render({"sign": first}))
+    assert store.register("sign", first, "manual", {}).version == 3
+    assert store.resolve("sign", 2) == second.track
+
+
+def test_invalid_registry_and_failed_updates_preserve_selection(tmp_path):
+    store = MaskRegistryStore(tmp_path)
+    frame = np.array([[[0, 0, 0, 128]]], np.uint8)
+    options = dict(source_id="v", start_frame=0, fps=Fraction(30))
+    one = store.register_key("a", [frame], kind="alpha", **options)
+    mask = store.list_masks()[0]
+    with pytest.raises(ValueError, match="Duplicate"):
+        MaskRegistry(masks=(mask, mask))
+    with pytest.raises(ValueError, match="Duplicate"):
+        ProjectMask(id="a", active_version=1, versions=(one, one))
+    with pytest.raises(ValueError, match="active"):
+        ProjectMask(id="a", active_version=2, versions=(one,))
+    with pytest.raises(ValueError, match="Unknown"):
+        resolve_mask_tracks(store, ["missing"])
+    with pytest.raises(ValueError, match="Unknown"):
+        store.activate("a", 2)
+    with pytest.raises(ValueError):
+        store.register_key("a", [frame, frame[:, :, :3]], kind="alpha", **options)
+    assert store.list_masks() == (mask,)
+    store.path.write_text("{", encoding="utf8")
+    with pytest.raises(ValueError):
+        store.register("a", one.track, "alpha", {})
+    assert store.path.read_text(encoding="utf8") == "{"

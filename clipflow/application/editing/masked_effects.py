@@ -1,12 +1,25 @@
 """Prepare project masks for frame-based animation rendering."""
 
+from collections.abc import Iterable
 from fractions import Fraction
 
 import numpy as np
 
+from clipflow.application.editing.mask_registry import MaskRegistryStore
 from clipflow.contracts.mask_track import MaskTrack
 from clipflow.segmentation.revisions import MaskRevision
 from clipflow.segmentation.storage import MaskStorage
+
+
+def resolve_mask_tracks(registry: MaskRegistryStore, requested_masks: Iterable[str]) -> dict[str, MaskTrack]:
+    """Bind all effect names from one consistent snapshot before rendering."""
+    masks = {mask.id: mask for mask in registry.list_masks()}
+    tracks = {}
+    for name in dict.fromkeys(requested_masks):
+        if name not in masks:
+            raise ValueError(f"Unknown project mask: {name}")
+        tracks[name] = masks[name].resolve()
+    return tracks
 
 
 def prepare_mask_tracks(
