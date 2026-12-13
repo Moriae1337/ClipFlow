@@ -1,11 +1,14 @@
 """Parse CLI arguments and dispatch to the selected command family."""
 
+import json
 import logging
 import sys
 from importlib import import_module
+from pathlib import Path
 from typing import Optional
 
-from clipflow.interfaces.parser import build_parser
+from clipflow.infrastructure.data_paths import configured_catalog
+from clipflow.interfaces.parser import DEFAULT_CATALOG, build_parser
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -19,6 +22,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.command:
         parser.print_help()
         return 0
+    if getattr(args, "catalog", None) is DEFAULT_CATALOG:
+        try:
+            args.catalog = configured_catalog(Path.cwd().resolve()) or DEFAULT_CATALOG
+        except (OSError, ValueError) as error:
+            print(json.dumps({"status": "error", "message": str(error)}))
+            return 1
     handlers = {
         "audit-library-cut": ("cut_audit", "handle_cut_audit"),
         "generate-library": ("library", "handle_generate_library"),

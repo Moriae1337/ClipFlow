@@ -44,8 +44,12 @@ root. Use trusted local storage without redirected folders. The workspace
 hash matches the cache namespace. An existing catalog stays in place.
 To keep using it, pass its workspace path explicitly. Changing the root or
 moving the workspace selects a separate database and can require reindexing.
-CLI commands still use their own defaults. Pass the full database path with
-`--catalog` to target an MCP catalog. Batch databases stay with their jobs.
+For CLI commands with an optional catalog, run from the MCP workspace
+root with the same environment to select the same database. The current
+directory determines the workspace, even if the input video lives in a
+subdirectory. Explicit `--catalog` and `step --in catalog=...` paths win.
+Commands that require a catalog still require it. Batch databases stay
+with their jobs.
 
 ### Cache locations
 
