@@ -23,6 +23,17 @@ class SamVideoTracker:
         :param start_frame: Zero-based seed index within the shot. Earlier masks are buffered in RAM.
         :raises RuntimeError: If SAM skips, repeats or misaligns frames.
         """
+        yield from self._track(video_path, initial_mask, start_frame, include_prefix=True)
+
+    def track_forward(
+        self, video_path: str, initial_mask: np.ndarray, *, start_frame: int
+    ) -> Iterator[tuple[int, np.ndarray]]:
+        """Yield the corrected frame and subsequent masks with shot-local indices."""
+        yield from self._track(video_path, initial_mask, start_frame, include_prefix=False)
+
+    def _track(
+        self, video_path: str, initial_mask: np.ndarray, start_frame: int, *, include_prefix: bool
+    ) -> Iterator[tuple[int, np.ndarray]]:
         if (
             not isinstance(initial_mask, np.ndarray)
             or initial_mask.ndim != 2
@@ -44,7 +55,7 @@ class SamVideoTracker:
             if start_frame >= count:
                 raise ValueError("start_frame outside shot.")
             self.predictor.add_new_mask(inference_state=state, frame_idx=start_frame, obj_id=1, mask=seed)
-            if start_frame:
+            if include_prefix and start_frame:
                 backward = list(self._propagate(state, seed, range(start_frame, -1, -1)))
                 # Both passes include the seed. Only the last-frame case needs it from this pass.
                 while len(backward) > 1:
