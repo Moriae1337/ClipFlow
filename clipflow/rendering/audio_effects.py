@@ -24,6 +24,7 @@ from clipflow.contracts.audio_effects import (
     ParametricEQ,
     Phaser,
     Reverb,
+    ReverseDelay,
     ReverseReverb,
     RingModulation,
     StereoWidth,
@@ -272,6 +273,30 @@ def reverb(audio: np.ndarray, effect: Reverb) -> np.ndarray:
     sections = signal.butter(2, effect.damping_hz, fs=RATE, output="sos")
     impulse = signal.sosfilt(sections, impulse[:length], axis=0)
     output[delay:] = signal.oaconvolve(audio[:length], impulse, axes=0)[:length]
+    return output
+
+
+def reverse_delay(audio: np.ndarray, effect: ReverseDelay) -> np.ndarray:
+    """Place progressively quieter reversed copies backward from the anchor."""
+    anchor = round(effect.at_s * RATE)
+    size = round(effect.source_s * RATE)
+    if anchor + size > len(audio):
+        raise ValueError("Reverse delay needs its complete source on the track.")
+    fragment = audio[anchor:anchor + size][::-1].copy()
+    fade = round(.005 * RATE)
+    ramp = np.linspace(0, 1, fade)[:, None]
+    fragment[:fade] *= ramp
+    fragment[-fade:] *= ramp[::-1]
+    output = audio.copy()
+    limit = anchor
+    for k in range(effect.count):
+        end = anchor - round(k * effect.interval_s * RATE)
+        start = end - size
+        # Fractional periods can make adjacent rounded intervals differ by one frame.
+        if start < 0 or end > limit:
+            raise ValueError("Reverse delay repeats need complete, nonoverlapping sample windows.")
+        output[start:end] += effect.mix * effect.feedback**k * fragment
+        limit = start
     return output
 
 
@@ -634,6 +659,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
             continue
         if isinstance(effect, Drive):
             audio = drive(audio, effect)
+            continue
+        if isinstance(effect, ReverseDelay):
+            audio = reverse_delay(audio, effect)
             continue
         if isinstance(effect, ReverseReverb):
             audio = reverse_reverb(audio, effect)

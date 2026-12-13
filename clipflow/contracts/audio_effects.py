@@ -365,6 +365,45 @@ class Stutter(BaseModel):
         return self
 
 
+class ReverseDelay(BaseModel):
+    """Add reversed copies of a track fragment before its timeline anchor in seconds."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["reverse_delay"]
+    enabled: bool = True
+    at_s: float = Field(ge=0)
+    source_s: float = Field(default=.24, ge=.01, le=12)
+    delay_ms: Optional[float] = Field(default=None, ge=1, le=60000)
+    bpm: Optional[float] = Field(default=None, ge=1, le=400)
+    beats: Optional[float] = Field(default=None, ge=1 / 32, le=16)
+    repeats: int = Field(default=4, ge=1, le=32, strict=True)
+    feedback: float = Field(default=.68, ge=0, le=1)
+    mix: float = Field(default=.8, ge=0, le=1)
+
+    @property
+    def interval_s(self) -> float:
+        return self.delay_ms / 1000 if self.delay_ms is not None else 60 * self.beats / self.bpm
+
+    @property
+    def count(self) -> int:
+        return self.repeats if self.feedback else 1
+
+    @model_validator(mode="after")
+    def timing(self):
+        if self.delay_ms is None:
+            if self.bpm is None or self.beats is None:
+                raise ValueError("Provide delay_ms or both bpm and beats.")
+        elif self.bpm is not None or self.beats is not None:
+            raise ValueError("Use either delay_ms or beat timing, never both.")
+        if self.count > 1 and self.source_s > self.interval_s + 1e-9:
+            raise ValueError("Reverse delay repeats cannot overlap.")
+        if self.source_s + (self.count - 1) * self.interval_s > self.at_s + 1e-9:
+            raise ValueError("Reverse delay needs more time before the anchor.")
+        return self
+
+
 class ReverseReverb(BaseModel):
     """Add a reversed reflection before at_s using source_s seconds from that track time."""
 
@@ -383,4 +422,5 @@ class ReverseReverb(BaseModel):
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
     ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter, Doppler,
+    ReverseDelay,
 ]
