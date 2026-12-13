@@ -16,17 +16,19 @@ dependencies = [
     "opencv-python>=4.8.0",
     "scenedetect>=0.6.7,<0.8",
     "Pillow>=10.0.0",
+    "av>=15.1,<19",
+    "scipy>=1.13",
+    "soundfile>=0.12.1",
 ]
 
 [project.optional-dependencies]
 interpolation = [
-    "av>=15.1,<19",
     "torch>=2.5",
 ]
-retiming = [
-    "av>=15.1,<19",
-]
+# Keep existing installation commands valid now that PyAV ships with core.
+retiming = []
 mcp = [
+    "anyio>=4.5; python_version >= '3.10'",
     "mcp>=1.28,<2; python_version >= '3.10'",
     "tomli>=2; python_version < '3.11'",
 ]
@@ -39,9 +41,11 @@ dev = [
     "pre-commit>=3.7.0",
 ]
 semantic = [
+    "transformers>=4.41,<5",
     "sentence-transformers>=3.4,<4",
 ]
 dialogue = [
+    "ctranslate2>=4,<5",
     "faster-whisper>=1.1.0",
     "demucs>=4.0.1",
 ]
