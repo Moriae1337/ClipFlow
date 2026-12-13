@@ -80,6 +80,8 @@ def test_mcp_sdk_contract_matches_original():
                 "separate_audio",
                 "mix_audio",
                 "get_capabilities",
+                "check_model_weights",
+                "fetch_model_weights",
                 "narration_capabilities",
                 "list_elevenlabs_voices",
                 "narrate",

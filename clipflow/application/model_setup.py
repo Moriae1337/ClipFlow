@@ -2,9 +2,12 @@
 
 import os
 from pathlib import Path
+from typing import Literal
 
 from clipflow.catalog.settings import MODEL, REVISION
 from clipflow.dialogue.constants import DEFAULT_ASR_MODEL
+
+ModelProfile = Literal["whisper", "semantic", "clap", "rife", "film"]
 
 _FILES = {
     "whisper": ("model.bin", "config.json", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"),
@@ -42,12 +45,12 @@ def _snapshot(profile: str, local_only: bool) -> Path:
     )
 
 
-def prepare_model(profile: str, *, fetch: bool = False) -> dict:
+def prepare_model(profile: str, *, fetch: bool = False, workspace=None) -> dict:
     """Check required files locally before allowing an explicit Hub request."""
     if profile == "clap":
         from clipflow.application.clap_setup import prepare_clap
 
-        return prepare_clap(fetch=fetch)
+        return prepare_clap(fetch=fetch, workspace=workspace)
     if profile == "rife":
         from clipflow.application.rife_setup import prepare_rife
 
@@ -75,3 +78,14 @@ def prepare_model(profile: str, *, fetch: bool = False) -> dict:
                     "cache_hit": local_only,
                 }
     return {"profile": profile, "status": "missing", "missing_files": missing}
+
+
+def model_report(profile: ModelProfile, *, fetch: bool = False, workspace=None) -> dict:
+    """Return the same sanitized result to CLI and MCP clients."""
+    try:
+        return prepare_model(profile, fetch=fetch, workspace=workspace)
+    except ImportError as exc:
+        return {"status": "error", "extra": profile, "module": exc.name}
+    except Exception as exc:
+        # Do not print request URLs or credentials from Hub exceptions.
+        return {"status": "error", "profile": profile, "error": type(exc).__name__}

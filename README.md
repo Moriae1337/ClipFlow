@@ -131,6 +131,15 @@ For [Google FILM v1](docs/time-map-interpolation.md#local-setup), use
 the Kaggle archive and converts it locally with NumPy. No TensorFlow
 installation is needed. Existing files are preserved.
 
+MCP exposes `check_model_weights(profile)` for offline verification and
+`fetch_model_weights(profile)` for explicit preparation. Profiles are
+`whisper`, `semantic`, `clap`, `rife` and `film`. A cache hit needs no prompt.
+Before a missing download the server requests one confirmation through
+MCP. Declining cancels the request. Clients without form support receive
+a CLI command to run in the matching environment. Neither tool installs
+Python packages. CLAP defaults to the MCP workspace. RIFE and FILM follow
+the renderer's working directory. Use shared model settings to align them.
+
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
