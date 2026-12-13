@@ -25,6 +25,10 @@ class VisualLayer(BaseModel):
     start_frame: StrictInt = Field(default=0, ge=0)
     duration_frames: StrictInt = Field(gt=0)
     source_start_seconds: float = Field(default=0.0, strict=True, ge=0)
+    source_end_seconds: float | None = Field(default=None, gt=0, strict=True)
+    speed: float = Field(default=1.0, gt=0, strict=True)
+    loop: StrictBool = False
+    reverse: StrictBool = False
     enabled: StrictBool = True
     opacity: Opacity = Opacity()
     effects: EffectStack = EffectStack()
@@ -39,6 +43,12 @@ class VisualLayer(BaseModel):
     matte_only: StrictBool = False
 
     @model_validator(mode="after")
+    def check_source_interval(self) -> "VisualLayer":
+        if self.source_end_seconds is not None and self.source_end_seconds <= self.source_start_seconds:
+            raise ValueError("Source end must follow source start")
+        return self
+
+    @model_validator(mode="after")
     def check_blend(self) -> "VisualLayer":
         if self.blend_mode == "normal" and self.blend_strength != 1:
             raise ValueError("Blend strength requires a non-normal mode.")
@@ -49,6 +59,10 @@ class VisualLayer(BaseModel):
         """Preserve the original layer JSON when compositing controls are unused."""
         data = handler(self)
         for key in (
+            "source_end_seconds",
+            "speed",
+            "loop",
+            "reverse",
             "blend_mode",
             "blend_strength",
             "track_matte",

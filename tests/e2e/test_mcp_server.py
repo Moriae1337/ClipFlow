@@ -84,6 +84,7 @@ EXPECTED_TOOLS = {
     "preview_overlay",
     "render_edit",
     "render_overlay",
+    "add_overlay", "update_layer", "inspect_composition", "preview_composition",
     "render_typography",
     "resume_batch",
     "revise_chapter",
@@ -198,6 +199,11 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert search.annotations.openWorldHint is True
             assert set(search.inputSchema["properties"]) == {"provider", "query", "page", "limit"}
             assert tools["search_sfx"].annotations.openWorldHint is False
+            assert tools["search_openverse_sfx"].annotations.openWorldHint is True
+            for operation in ("add_overlay", "update_layer"):
+                controls = set(tools[operation].inputSchema["properties"])
+                assert {"include_mask", "exclude_mask", "despill", "mask_space", "blend_strength"} <= controls
+                assert {"mask", "track_matte", "matte_only", "source_end_seconds", "loop", "reverse", "speed"} <= controls
             assert tools["search_openverse_sfx"].annotations.openWorldHint is True
             assert tools["list_fonts"].annotations.readOnlyHint is True
             assert tools["preview_fonts"].annotations.readOnlyHint is True

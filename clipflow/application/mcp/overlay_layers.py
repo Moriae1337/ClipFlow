@@ -1,0 +1,208 @@
+"""Bind portable composition sources to workspace paths and save immutable edits."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Literal
+from uuid import uuid4
+
+import numpy as np
+
+from clipflow.application.editing.mask_registry import MaskRegistryStore
+from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.compositing import LayerMatte
+from clipflow.contracts.composition import Composition
+from clipflow.contracts.despill import Despill
+from clipflow.contracts.effect_stack import EffectStack
+from clipflow.contracts.layer import VisualLayer
+from clipflow.contracts.layer_effects import Opacity
+from clipflow.contracts.layer_mask import LayerMask
+from clipflow.contracts.mask_registry import MaskRegistry
+from clipflow.contracts.scalar_curve import ScalarCurve
+from clipflow.infrastructure.json_io import digest_json, write_json_atomic
+from clipflow.rendering.overlay_sources import (
+    base_composition,
+    overlay_metadata,
+    preview_layers,
+    source_cycle,
+)
+
+_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _source(ws: Workspace, path: str) -> Path:
+    suffix = Path(path).suffix.lower()
+    if suffix == ".ass":
+        raise ValueError("Use render_overlay with transparent=True to convert ASS to MOV first")
+    return ws.overlay(path) if suffix == ".png" else ws.video(path, allow_generated=True)
+
+
+def _check_stack(layer: VisualLayer) -> None:
+    if any(op.kind == "displacement_map" and op.asset_path is not None for op in layer.effects.effects):
+        raise ValueError(f"Layer {layer.id}: external displacement maps are not supported in file previews")
+
+
+def _check_source(path: Path, layer: VisualLayer, plan: Composition) -> None:
+    _check_stack(layer)
+    meta = overlay_metadata(path)
+    source_cycle(layer, plan, meta, still=path.suffix.lower() == ".png")
+
+
+def _load(ws: Workspace, name: str) -> Composition:
+    path = ws.contained(ws.root / name)
+    if not path.name.endswith(".composition.json") or not path.is_file() or path.stat().st_size > _MAX_BYTES:
+        raise ValueError("Expected a workspace .composition.json file up to 8 MiB")
+    plan = Composition.model_validate_json(path.read_bytes())
+    if not plan.layers or plan.layers[0].id != "base":
+        raise ValueError("Expected a base video at the bottom of the composition")
+    base = plan.layers[0]
+    ws.video(base.source_id, allow_generated=True)
+    if base != VisualLayer(id="base", source_id=base.source_id, duration_frames=plan.duration_frames):
+        raise ValueError("Base layer must cover the full timeline without edits")
+    for layer in plan.layers[1:]:
+        _source(ws, layer.source_id)
+    return plan
+
+
+def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int], np.ndarray | None] | None:
+    """Resolve one registry snapshot and cache coverage only for the current output frame."""
+    refs = {(ref.mask_id, ref.version) for layer in plan.layers
+            for ref in (layer.mask, layer.include_mask, layer.exclude_mask,
+                        layer.despill.protection_mask if layer.despill else None) if ref is not None}
+    if not refs:
+        return None
+    store = MaskRegistryStore(ws.root)
+    ws.contained(store.path)
+    registry = MaskRegistry(masks=store.list_masks())
+    tracks = {}
+    for name, version in refs:
+        track = registry.get(name).resolve(version)
+        track.validate_compatibility(source_id=plan.layers[0].source_id, width=plan.width,
+                                     height=plan.height, fps=plan.fps, total_frames=plan.duration_frames)
+        if not ws.contained(ws.root / track.asset_path).is_file():
+            raise ValueError(f"Missing archive for mask {name}")
+        tracks[name, version] = track
+
+    cached_frame = None
+    cache = {}
+
+    def read_mask(ref: LayerMask, frame: int) -> np.ndarray | None:
+        nonlocal cached_frame
+        track = tracks[ref.mask_id, ref.version]
+        if not track.start_frame <= frame < track.start_frame + track.frame_count:
+            return None
+        if frame != cached_frame:
+            cache.clear()
+            cached_frame = frame
+        if track not in cache:
+            cache[track] = store.storage.read_frame(track, frame)
+        return cache[track]
+
+    return read_mask
+
+
+def _describe(ws: Workspace, name: str, plan: Composition) -> dict:
+    return {"composition": ws.contained(ws.root / name).relative_to(ws.root).as_posix(),
+            "revision": digest_json(plan.model_dump(mode="json")),
+            "order": [layer.id for layer in plan.layers], "duration_frames": plan.duration_frames,
+            "width": plan.width, "height": plan.height, "fps": str(plan.fps)}
+
+
+def _save(ws: Workspace, plan: Composition, layers: list[VisualLayer]) -> dict:
+    updated = Composition.model_validate({**plan.model_dump(), "layers": layers})
+    _mask_reader(ws, updated)
+    payload = updated.model_dump(mode="json")
+    if len(json.dumps(payload, indent=2)) > _MAX_BYTES:
+        raise ValueError("Composition JSON exceeds 8 MiB")
+    path = ws.create_run("composition_" + uuid4().hex) / "edit.composition.json"
+    write_json_atomic(path, payload, overwrite=False)
+    return _describe(ws, str(path), updated)
+
+
+def add_overlay(ws: Workspace, *, path: str, layer_id: str, start_frame: int, duration_frames: int,
+                video: str | None = None, composition: str | None = None, source_start_seconds: float = 0.0,
+                source_end_seconds: float | None = None, speed: float = 1.0, loop: bool = False, reverse: bool = False,
+                blend_mode: str = "normal", opacity: float | ScalarCurve = 1.0,
+                effects: EffectStack | None = None, mask: LayerMask | None = None,
+                include_mask: LayerMask | None = None, exclude_mask: LayerMask | None = None,
+                mask_space: Literal["canvas", "layer"] = "canvas", despill: Despill | None = None,
+                blend_strength: float | ScalarCurve = 1.0,
+                track_matte: LayerMatte | None = None, matte_only: bool = False) -> dict:
+    """Create a composition on first use or append to an existing revision."""
+    if (video is None) == (composition is None):
+        raise ValueError("Supply exactly one of video or composition")
+    if video is not None:
+        base = ws.video(video, allow_generated=True)
+        plan = base_composition(base, base.relative_to(ws.root).as_posix(), uuid4().hex)
+    else:
+        plan = _load(ws, composition)
+    source = _source(ws, path)
+    layer = VisualLayer(id=layer_id, source_id=source.relative_to(ws.root).as_posix(),
+                        start_frame=start_frame, duration_frames=duration_frames,
+                        source_start_seconds=source_start_seconds, source_end_seconds=source_end_seconds,
+                        speed=speed, loop=loop, reverse=reverse, blend_mode=blend_mode,
+                        opacity=Opacity(value=opacity), effects=EffectStack() if effects is None else effects,
+                        include_mask=include_mask, exclude_mask=exclude_mask, mask_space=mask_space,
+                        despill=despill, blend_strength=blend_strength,
+                        mask=mask, track_matte=track_matte, matte_only=matte_only)
+    _check_source(source, layer, plan)
+    return _save(ws, plan, [*plan.layers, layer])
+
+
+def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, index: int | None) -> dict:
+    """Revise one placement, optionally moving it to a one-based overlay position."""
+    plan = _load(ws, composition)
+    layers = list(plan.layers)
+    old = next((i for i, layer in enumerate(layers) if layer.id == layer_id), None)
+    if not old:
+        raise ValueError("Select an existing overlay ID, excluding base")
+    if index is not None and not 1 <= index < len(layers):
+        raise ValueError("Overlay index must be between 1 and the overlay count")
+    patch = {key: value for key, value in changes.items() if value is not None}
+    for key in ("mask", "track_matte", "include_mask", "exclude_mask", "despill"):
+        if patch.pop(f"clear_{key}", False):
+            if key in patch:
+                raise ValueError(f"Cannot set and clear {key} together")
+            patch[key] = None
+    if patch.keys() - {"start_frame", "duration_frames", "source_start_seconds", "enabled",
+                       "source_end_seconds", "speed", "loop", "reverse",
+                       "include_mask", "exclude_mask", "despill", "mask_space", "blend_strength",
+                       "opacity", "blend_mode", "effects", "mask", "track_matte", "matte_only"}:
+        raise ValueError("Unknown or immutable layer property")
+    if not patch and index is None:
+        raise ValueError("Supply a layer change or index")
+    if "opacity" in patch:
+        patch["opacity"] = Opacity(value=patch["opacity"])
+    layer = VisualLayer.model_validate({**layers.pop(old).model_dump(), **patch})
+    _check_source(_source(ws, layer.source_id), layer, plan)
+    layers.insert(old if index is None else index, layer)
+    return _save(ws, plan, layers)
+
+
+def inspect_composition(ws: Workspace, composition: str) -> dict:
+    """Return the ordered editable layer records, including disabled placements."""
+    plan = _load(ws, composition)
+    return {**_describe(ws, composition, plan), "layers": plan.model_dump(mode="json")["layers"]}
+
+
+def preview_composition(ws: Workspace, composition: str, start_frame: int, duration_frames: int | None) -> dict:
+    """Preview a half-open frame interval without replacing its source revision."""
+    plan = _load(ws, composition)
+    count = plan.duration_frames - start_frame if duration_frames is None else duration_frames
+    if start_frame < 0 or count < 1 or start_frame + count > plan.duration_frames:
+        raise ValueError("Preview range outside composition")
+    paths = {"base": ws.video(plan.layers[0].source_id, allow_generated=True)}
+    actual = base_composition(paths["base"], plan.layers[0].source_id, plan.id)
+    if actual != plan.model_copy(update={"layers": plan.layers[:1]}):
+        raise ValueError("Base video geometry or timing changed")
+    for layer in plan.layers[1:]:
+        _check_stack(layer)
+        paths[layer.id] = _source(ws, layer.source_id)
+    read_mask = _mask_reader(ws, plan)
+    output = ws.create_run("preview_" + uuid4().hex) / "preview.mp4"
+    result = preview_layers(plan, paths, start_frame, count, output, read_mask=read_mask)
+    result.pop("video")
+    return {**result, "composition": composition, "start_frame": start_frame,
+            "preview": output.relative_to(ws.root).as_posix()}

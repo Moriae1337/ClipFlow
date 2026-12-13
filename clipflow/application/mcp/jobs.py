@@ -669,6 +669,30 @@ class EditJobs:
         """Search local folders without contacting external providers."""
         return self.sfx_registry().search("local", query, page, limit, folders=folders)
 
+    def add_overlay(self, **placement) -> dict:
+        """Append an overlay to a fresh or saved composition."""
+        from clipflow.application.mcp.overlay_layers import add_overlay
+
+        return add_overlay(self.workspace, **placement)
+
+    def update_layer(self, composition, layer_id, index=None, **changes) -> dict:
+        """Keep earlier revisions intact when editing a placement."""
+        from clipflow.application.mcp.overlay_layers import update_layer
+
+        return update_layer(self.workspace, composition, layer_id, changes, index)
+
+    def inspect_composition(self, composition: str) -> dict:
+        """Read a saved composition revision."""
+        from clipflow.application.mcp.overlay_layers import inspect_composition
+
+        return inspect_composition(self.workspace, composition)
+
+    def preview_composition(self, composition: str, start_frame: int = 0, duration_frames=None) -> dict:
+        """Render the requested composition range in a separate directory."""
+        from clipflow.application.mcp.overlay_layers import preview_composition
+
+        return preview_composition(self.workspace, composition, start_frame, duration_frames)
+
     def search_openverse_sfx(self, query: str, page: int, limit: int) -> dict:
         """Search public CC0 listings only on explicit online requests."""
         return self.sfx_registry().search("openverse", query, page, limit)
