@@ -22,6 +22,7 @@ from clipflow.contracts.audio_effects import (
     Stutter,
     TapeStop,
     Tremolo,
+    Vibrato,
 )
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
@@ -39,6 +40,16 @@ def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     np.testing.assert_array_equal(wet[:48000], audio[:48000])
     assert not wet[:, 1].any()
     assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
+
+
+def test_vibrato_preserves_phase_across_blocks_and_stereo_balance():
+    time = np.arange(48001) / 48000
+    audio = np.column_stack((time, -time)).astype(np.float32)
+    effect = Vibrato(id="wobble", kind="vibrato", speed_hz=4.5, depth_pct=12)
+    wet = apply_effects(audio, [effect])
+    # At 4.5 cycles the ramp reveals the maximum delay directly in seconds.
+    expected = 1 - .12 / (np.pi * 4.5)
+    np.testing.assert_allclose(wet[-1], [expected, -expected], atol=1e-7)
 
 
 def test_tremolo_anchors_beat_and_hz_modes_to_the_same_peak():

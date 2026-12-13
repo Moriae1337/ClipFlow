@@ -6,6 +6,8 @@ from typing import Any, Optional
 
 import numpy as np
 
+from clipflow.infrastructure.model_paths import model_directory
+
 logger = logging.getLogger(__name__)
 
 WEIGHTS = "model_bandit_plus_dnr_sdr_11.47.chpt"
@@ -29,7 +31,8 @@ class BanditEffectsSeparator:
     sample_rate = 44100
 
     def __init__(self, weights_dir: Optional[Path] = None) -> None:
-        self.weights = Path(weights_dir or os.environ.get("CLIPFLOW_BANDIT_DIR") or DEFAULT_WEIGHTS_DIR) / WEIGHTS
+        root = weights_dir or model_directory(os.environ.get("CLIPFLOW_BANDIT_DIR") or None, DEFAULT_WEIGHTS_DIR)
+        self.weights = Path(root) / WEIGHTS
         self._model: Any = None
         self._device = "cpu"
 

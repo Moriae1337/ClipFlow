@@ -150,6 +150,14 @@ class Modulation(BaseModel):
         return value
 
 
+class Vibrato(Modulation):
+    """Oscillate pitch at speed_hz with peak frequency deviation in percent at full mix."""
+
+    kind: Literal["vibrato"]
+    speed_hz: float = Field(default=5, ge=.5, le=12)
+    depth_pct: float = Field(default=1.5, ge=0, le=20)
+
+
 class Tremolo(Modulation):
     """Pulse track gain at speed_hz or every beats at fixed bpm, peaking at peak_at_s on the timeline."""
 
@@ -349,5 +357,5 @@ class ReverseReverb(BaseModel):
 
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
-    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo,
+    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato,
 ]
