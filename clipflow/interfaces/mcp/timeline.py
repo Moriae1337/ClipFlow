@@ -6,8 +6,11 @@ def register_timeline(server, jobs, read, write):
     from typing import Optional, Union
 
     import anyio
+    from mcp.server.fastmcp import Context
+    from pydantic import BaseModel
 
     from clipflow.application.editing.review_reel import ReviewRange
+    from clipflow.application.model_setup import ModelProfile, model_report
     from clipflow.contracts.audio_timeline import AudioTimeline
     from clipflow.contracts.narration import Narration
     from clipflow.contracts.project import ProjectPlan
@@ -100,6 +103,49 @@ def register_timeline(server, jobs, read, write):
         from clipflow.application.mcp.capabilities import get_capabilities as inspect_local
 
         return await anyio.to_thread.run_sync(inspect_local, jobs.workspace, probe_runtime)
+
+    class DownloadApproval(BaseModel):
+        """Approve a single model download."""
+
+        approve: bool
+
+    @server.tool(annotations=read)
+    async def check_model_weights(profile: ModelProfile) -> dict:
+        """Check one local weight profile offline. This does not run inference or install packages."""
+        return await anyio.to_thread.run_sync(lambda: model_report(profile, workspace=jobs.workspace))
+
+    @server.tool(annotations=write.model_copy(update={"openWorldHint": True}))
+    async def fetch_model_weights(profile: ModelProfile, ctx: Context) -> dict:
+        """Reuse local weights or request user confirmation before fetching one missing profile.
+
+        Only approved model sources are supported. No package installation or project media upload.
+        """
+        current = await check_model_weights(profile)
+        if current["status"] != "missing" or current.get("existing_target_preserved"):
+            return current
+        source = {
+            "whisper": "Hugging Face (~1.62 GB)",
+            "semantic": "Hugging Face (~91 MB)",
+            "clap": "Hugging Face (~618 MB)",
+            "rife": "GitHub (~10 MB)",
+            "film": "Kaggle (~128 MB)",
+        }[profile]
+        try:
+            answer = await ctx.elicit(
+                message=f"Download {profile} model weights from {source} to local storage?",
+                schema=DownloadApproval,
+            )
+        except Exception:
+            return {
+                "profile": profile,
+                "status": "confirmation_unavailable",
+                "command": f"clipflow models fetch {profile}",
+            }
+        if answer.action != "accept" or not answer.data.approve:
+            return {"profile": profile, "status": "cancelled"}
+        return await anyio.to_thread.run_sync(
+            lambda: model_report(profile, fetch=True, workspace=jobs.workspace)
+        )
 
     @server.tool(annotations=read)
     async def narration_capabilities() -> dict:

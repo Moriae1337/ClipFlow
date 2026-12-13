@@ -3,8 +3,9 @@
 import argparse
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import cast, get_args
 
+from clipflow.application.model_setup import ModelProfile
 from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 from clipflow.scenes.settings import DESCRIPTION_FRAME_LIMIT, MAX_DESCRIPTION_FRAMES, MIN_DESCRIPTION_FRAMES
 
@@ -163,7 +164,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models = subparsers.add_parser("models", help="Check local weights or explicitly fetch missing files.")
     models.add_argument("action", choices=["check", "fetch"])
-    models.add_argument("profile", choices=["whisper", "semantic", "clap", "rife"])
+    models.add_argument("profile", choices=list(get_args(ModelProfile)))
 
     cache_parser = subparsers.add_parser("cache", help="Inspect or clear the local video cache.")
     cache_parser.add_argument("action", choices=["info", "clear"])

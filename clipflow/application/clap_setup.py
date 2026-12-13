@@ -63,17 +63,17 @@ def _download(folder: Path) -> None:
     )
 
 
-def prepare_clap(*, fetch: bool) -> dict:
+def prepare_clap(*, fetch: bool, workspace=None) -> dict:
     """Publish verified files together in the directory used by sound search."""
     try:
-        target = model_directory(Workspace(Path.cwd()))
+        target = model_directory(workspace if workspace is not None else Workspace(Path.cwd()))
     except ValueError:
         return {"profile": "clap", "status": "invalid_path", "setting": "CLIPFLOW_CLAP_DIR"}
     if target.exists() or not fetch:
         result = _check(target)
         if result["status"] == "present":
             result["cache_hit"] = True
-        elif fetch:
+        elif target.exists():
             result["existing_target_preserved"] = True
         return result
 

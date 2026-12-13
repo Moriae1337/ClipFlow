@@ -60,6 +60,8 @@ EXPECTED_TOOLS = {
     "separate_audio",
     "mix_audio",
     "get_capabilities",
+    "check_model_weights",
+    "fetch_model_weights",
     "narration_capabilities",
     "list_elevenlabs_voices",
     "narrate",
@@ -103,6 +105,45 @@ EXPECTED_TOOLS = {
 }
 
 
+def test_model_download_needs_client_confirmation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from mcp.server.fastmcp import Context
+
+    from clipflow.application import model_setup
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.mcp.tools import create_server
+
+    downloads = []
+    approvals = iter([False, True])
+
+    async def confirm(self, message, schema):
+        return SimpleNamespace(action="accept", data=schema(approve=next(approvals)))
+
+    def prepare(profile, *, fetch, workspace):
+        if fetch:
+            downloads.append(profile)
+        return {"status": "present" if downloads else "missing"}
+
+    monkeypatch.setattr(Context, "elicit", confirm)
+    monkeypatch.setattr(model_setup, "prepare_model", prepare)
+
+    async def check():
+        server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+
+        async def fetch():
+            result = await server.call_tool("fetch_model_weights", {"profile": "rife"})
+            return json.loads(result[0].text)["status"]
+
+        assert await fetch() == "cancelled"
+        assert not downloads
+        assert await fetch() == "present"
+        assert await fetch() == "present"
+        assert downloads == ["rife"]
+
+    anyio.run(check)
+
+
 def test_capabilities_distinguish_packages_from_weights(tmp_path, monkeypatch):
     from clipflow.application.mcp import capabilities
     from clipflow.application.mcp.workspace import Workspace
@@ -130,6 +171,9 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             tools = {tool.name: tool for tool in await server.list_tools()}
             assert set(tools) == EXPECTED_TOOLS
             assert tools["get_capabilities"].annotations.readOnlyHint is True
+            assert tools["check_model_weights"].annotations.readOnlyHint is True
+            assert tools["fetch_model_weights"].annotations.openWorldHint is True
+            assert tools["fetch_model_weights"].annotations.readOnlyHint is False
             assert tools["narration_capabilities"].annotations.openWorldHint is False
             assert all(tools[name].annotations.openWorldHint for name in ("narrate", "list_elevenlabs_voices"))
             song_fields = tools["start_song_edit"].inputSchema["properties"]
