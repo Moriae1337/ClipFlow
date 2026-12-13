@@ -42,6 +42,20 @@ class HighPass(PassFilter):
     kind: Literal["highpass"] = "highpass"
 
 
+class ShelfEQ(BaseModel):
+    """Boost or cut frequencies below or above a transition frequency in Hz."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str = Field(min_length=1)
+    kind: Literal["low_shelf", "high_shelf"]
+    enabled: bool = True
+    frequency_hz: float = Field(ge=20, le=20000)
+    gain_db: float = Field(default=0, ge=-24, le=24)
+    slope: float = Field(default=1, ge=.1, le=1)
+    mix: float = Field(default=1, ge=0, le=1)
+
+
 class ParametricEQ(BaseModel):
     """Boost or cut one band around a center frequency in Hz. Higher Q narrows the band."""
 
@@ -464,5 +478,5 @@ class ReverseReverb(BaseModel):
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
     ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter, Doppler,
-    ReverseDelay, DeEsser, Expander, NoiseGate,
+    ReverseDelay, DeEsser, Expander, NoiseGate, ShelfEQ,
 ]

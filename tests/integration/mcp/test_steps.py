@@ -184,6 +184,15 @@ def test_cli_step_runs_with_key_value_inputs(monkeypatch, tmp_path, capsys):
     assert main(["step", "music", "--in", "audio=a.mp3", "--out", str(tmp_path / "m.json")]) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed["inputs"] == {"audio": "a.mp3"} and printed["out"].endswith("m.json")
+    from clipflow.application.mcp.workspace import Workspace
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "shared"))
+    search = ["step", "search", "--in", "video=v.mp4", "--in", "queries=city", "--out", "out.json"]
+    assert main(search) == 0
+    assert json.loads(capsys.readouterr().out)["inputs"]["catalog"] == str(Workspace(tmp_path).catalog())
+    assert main(search + ["--in", "catalog=local.db"]) == 0
+    assert json.loads(capsys.readouterr().out)["inputs"]["catalog"] == "local.db"
     assert main(["step", "music", "--in", "audio", "--out", "m.json"]) == 1
     assert "key=value" in capsys.readouterr().out
 

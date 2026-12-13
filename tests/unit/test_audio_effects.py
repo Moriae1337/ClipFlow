@@ -25,6 +25,7 @@ from clipflow.contracts.audio_effects import (
     ReverseDelay,
     ReverseReverb,
     RingModulation,
+    ShelfEQ,
     StereoWidth,
     Stutter,
     TapeStop,
@@ -239,6 +240,17 @@ def test_deesser_reduces_loud_highs_and_preserves_simultaneous_low_tone():
     middle = slice(480, -480)
     ratio = np.linalg.norm(wet[middle], axis=0) / np.linalg.norm(audio[middle], axis=0)
     np.testing.assert_allclose(20 * np.log10(ratio), [-7, 0], atol=.1)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+@pytest.mark.parametrize("kind,gain,expected", [("low_shelf", 6, [6, 0]), ("high_shelf", -6, [0, -6])])
+def test_shelf_eq_changes_only_the_selected_side_of_the_transition(kind, gain, expected):
+    time = np.arange(4800)[:, None] / 48000
+    audio = (.1 * np.sin(2 * np.pi * time * [100, 10000])).astype(np.float32)
+    effect = ShelfEQ(id="tone", kind=kind, frequency_hz=1000, gain_db=gain)
+    wet = apply_effects(audio, [effect])
+    ratio = np.linalg.norm(wet[2400:], axis=0) / np.linalg.norm(audio[2400:], axis=0)
+    np.testing.assert_allclose(20 * np.log10(ratio), expected, atol=.1)
 
 
 def test_parametric_eq_center_gain_and_width():

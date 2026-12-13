@@ -31,6 +31,7 @@ from clipflow.contracts.audio_effects import (
     ReverseDelay,
     ReverseReverb,
     RingModulation,
+    ShelfEQ,
     StereoWidth,
     Stutter,
     TapeStop,
@@ -224,6 +225,13 @@ def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     return signal.lfilter(b, a, audio, axis=0).astype(np.float32)
 
 
+def shelf_eq(audio: np.ndarray, effect: ShelfEQ) -> np.ndarray:
+    """Apply a two-pole shelf with a dimensionless slope."""
+    name = "lowshelf" if effect.kind == "low_shelf" else "highshelf"
+    graph = f"{name}=f={effect.frequency_hz}:t=s:w={effect.slope}:g={effect.gain_db}:p=2"
+    return _filter_stereo(audio, graph, effect.kind)
+
+
 def expand(audio: np.ndarray, effect: Union[Expander, NoiseGate]) -> np.ndarray:
     """Run linked downward expansion continuously across the stereo track."""
     graph = (
@@ -232,6 +240,11 @@ def expand(audio: np.ndarray, effect: Union[Expander, NoiseGate]) -> np.ndarray:
         f"attack={effect.attack_ms}:release={effect.release_ms}:"
         "knee=1:detection=rms:link=maximum"
     )
+    return _filter_stereo(audio, graph, effect.kind)
+
+
+def _filter_stereo(audio: np.ndarray, graph: str, kind: str) -> np.ndarray:
+    """Return writable stereo samples and reject unexpected filter length changes."""
     result = subprocess.run(
         ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "2",
          "-i", "pipe:0", "-af", graph, "-f", "f32le", "pipe:1"],
@@ -239,10 +252,10 @@ def expand(audio: np.ndarray, effect: Union[Expander, NoiseGate]) -> np.ndarray:
     )
     if result.returncode:
         error = result.stderr.decode(errors="replace").strip()
-        raise ValueError(f"FFmpeg {effect.kind} failed: {error}")
+        raise ValueError(f"FFmpeg {kind} failed: {error}")
     samples = np.frombuffer(result.stdout, dtype="<f4")
     if samples.size != audio.size:
-        raise ValueError(f"FFmpeg {effect.kind} changed the track length.")
+        raise ValueError(f"FFmpeg {kind} changed the track length.")
     return samples.reshape(audio.shape).copy()
 
 
@@ -745,6 +758,10 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
                 if control is None:
                     continue
             processed = compress(audio, effect, control=control)
+        elif isinstance(effect, ShelfEQ):
+            if effect.gain_db == 0:
+                continue
+            processed = shelf_eq(audio, effect)
         elif isinstance(effect, ParametricEQ):
             if effect.gain_db == 0:
                 continue

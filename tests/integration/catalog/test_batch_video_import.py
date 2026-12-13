@@ -85,15 +85,22 @@ def test_changed_file_is_reimported_with_audio_metadata(video_folder, tmp_path):
         assert (row['width'], row['height']) == (192, 108)
 
 
-def test_cli_reports_partial_failure_and_empty_folder(video_folder, tmp_path, capsys):
-    catalog = tmp_path / 'catalog.sqlite3'
+def test_cli_reports_partial_failure_and_empty_folder(video_folder, tmp_path, capsys, monkeypatch):
+    from clipflow.application.mcp.workspace import Workspace
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "shared"))
+    catalog = Workspace(tmp_path).catalog()
     (video_folder / 'broken.mkv').write_bytes(b'bad')
-    assert main(['import-videos', '--folder', str(video_folder), '--catalog', str(catalog)]) == 1
+    assert main(['import-videos', '--folder', str(video_folder)]) == 1
+    assert catalog.is_file()
     report = json.loads(capsys.readouterr().out)
     assert report['counts'] == {'added': 1, 'skipped': 0, 'errors': 1}
     empty = tmp_path / 'empty'
     empty.mkdir()
-    assert main(['import-videos', '--folder', str(empty), '--catalog', str(catalog)]) == 0
+    explicit = ".clipflow-library/catalog.sqlite3"
+    assert main(['import-videos', '--folder', str(empty), '--catalog', explicit]) == 0
+    assert (tmp_path / explicit).is_file()
     assert json.loads(capsys.readouterr().out)['counts'] == {'added': 0, 'skipped': 0, 'errors': 0}
 
 

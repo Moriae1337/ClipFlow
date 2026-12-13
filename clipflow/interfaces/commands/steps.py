@@ -2,6 +2,9 @@
 
 import json
 import logging
+from pathlib import Path
+
+from clipflow.infrastructure.data_paths import configured_catalog
 
 
 def handle_step(args) -> int:
@@ -20,6 +23,11 @@ def handle_step(args) -> int:
             inputs[key] = value
         if args.out is None:
             raise ValueError("Choose the output file with --out")
+        spec = steps.STEPS.get(args.step)
+        if spec and "catalog" in spec.optional and "catalog" not in inputs:
+            catalog = configured_catalog(Path.cwd().resolve())
+            if catalog is not None:
+                inputs["catalog"] = str(catalog)
         print(json.dumps(steps.run_step(args.step, inputs, args.out), ensure_ascii=False))
         return 0
     except Exception as error:

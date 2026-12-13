@@ -8,6 +8,9 @@ from typing import cast
 from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 from clipflow.scenes.settings import DESCRIPTION_FRAME_LIMIT, MAX_DESCRIPTION_FRAMES, MIN_DESCRIPTION_FRAMES
 
+# argparse retains this object only when --catalog is omitted.
+DEFAULT_CATALOG = Path(".clipflow-library/catalog.sqlite3")
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build command line argument parser."""
@@ -57,13 +60,13 @@ def build_parser() -> argparse.ArgumentParser:
         "import-videos", help="Inventory videos recursively without scene analysis or model calls."
     )
     import_parser.add_argument("--folder", type=Path, required=True)
-    import_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    import_parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
 
     library_parser = subparsers.add_parser(
         "index-library", help="Inventory a folder and resume durable scene indexing without AI calls."
     )
     library_parser.add_argument("--folder", type=Path, required=True)
-    library_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    library_parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     library_parser.add_argument("--retry-failed", action="store_true", help="Retry failed jobs once this run.")
     library_parser.add_argument("--decoder-threads", type=int, default=0,
                                help="FFmpeg threads per window decoder: 0=automatic, 1–16=explicit limit.")
@@ -71,13 +74,13 @@ def build_parser() -> argparse.ArgumentParser:
     library_parser.add_argument("--window-seconds", type=float,
                                 help="Window length, 0–600 seconds (default: 60). Existing plans keep their size.")
     status_parser = subparsers.add_parser("library-status", help="Show durable indexing progress and failures.")
-    status_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    status_parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
 
     index_parser = subparsers.add_parser(
         "index-source", help="Persist reusable source analysis without model calls."
     )
     index_parser.add_argument("--video", "-v", type=Path, required=True)
-    index_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    index_parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     index_parser.add_argument("--workers", type=int, default=8, help="Concurrent CPU windows: 1–16 (default: 8).")
 
     source_descriptions = subparsers.add_parser(
@@ -85,7 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     source_descriptions.add_argument("--video", "-v", type=Path, required=True)
     source_descriptions.add_argument(
-        "--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3")
+        "--catalog", type=Path, default=DEFAULT_CATALOG
     )
     description_selection = source_descriptions.add_mutually_exclusive_group()
     description_selection.add_argument(
@@ -113,14 +116,14 @@ def build_parser() -> argparse.ArgumentParser:
         "review-source", help="Review persisted catalog descriptions without a provider."
     )
     source_review.add_argument("--video", "-v", type=Path, required=True)
-    source_review.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    source_review.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     source_review.add_argument("--review-path", type=Path)
 
     search_parser = subparsers.add_parser(
         "search-source", help="Search descriptions locally."
     )
     search_parser.add_argument("--video", "-v", type=Path, required=True)
-    search_parser.add_argument("--catalog", type=Path, default=Path(".clipflow-library/catalog.sqlite3"))
+    search_parser.add_argument("--catalog", type=Path, default=DEFAULT_CATALOG)
     search_parser.add_argument(
         "--query",
         action="append",
