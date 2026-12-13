@@ -12,6 +12,7 @@ from clipflow.segmentation.sam2_backend import SamSegmenter
 
 def test_configuration_errors_before_inference(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_SAM_DIR", str(tmp_path))
+    monkeypatch.setenv("CLIPFLOW_MODELS_DIR", str(tmp_path / "shared"))
     monkeypatch.setitem(sys.modules, "torch", None)
     with pytest.raises(ValueError, match="Unknown SAM model"):
         SamSegmenter("unknown")
@@ -20,6 +21,10 @@ def test_configuration_errors_before_inference(tmp_path, monkeypatch):
     (tmp_path / "tiny.pt").touch()
     with pytest.raises(RuntimeError, match="dependencies"):
         SamSegmenter()
+    monkeypatch.delenv("CLIPFLOW_SAM_DIR")
+    with pytest.raises(FileNotFoundError) as error:
+        SamSegmenter()
+    assert str(tmp_path / "shared" / "segmentation" / "tiny.pt") in str(error.value)
 
 
 @pytest.fixture

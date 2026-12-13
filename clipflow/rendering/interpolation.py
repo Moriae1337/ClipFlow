@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional, Protocol
 
 from clipflow.contracts.time_map import FrameSelection
+from clipflow.infrastructure.model_paths import model_directory
 from clipflow.rendering.frame_decoder import DecodedFrame
 from clipflow.rendering.interpolation_policy import candidate_issue, choose_backend, decide_interpolation
 
@@ -41,7 +42,7 @@ class FrameInterpolator(Protocol):
 
 
 def _weights(name: str) -> Path:
-    root = Path(os.environ.get("CLIPFLOW_VFI_DIR", ".clipflow-models/interpolation"))
+    root = model_directory(os.environ.get("CLIPFLOW_VFI_DIR"), Path(".clipflow-models/interpolation"))
     return root / {"rife": "rife46.bin", "film": "film.npz"}[name]
 
 

@@ -6,6 +6,8 @@ from typing import Optional
 
 import numpy as np
 
+from clipflow.infrastructure.model_paths import model_directory
+
 Points = tuple[tuple[float, float], ...]
 
 MODELS = {
@@ -34,7 +36,7 @@ class SamSegmenter:
         self.model_name = model
         self.resolution = resolution
         config, filename = MODELS[model]
-        root = Path(os.environ.get("CLIPFLOW_SAM_DIR", ".clipflow-models/segmentation"))
+        root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
         weights = root / filename
         if not weights.is_file():
             raise FileNotFoundError(f"Missing SAM weights: {weights}")

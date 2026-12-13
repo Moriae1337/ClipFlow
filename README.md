@@ -21,8 +21,12 @@ run this command from the checkout on Windows.
 ~~~
 
 Local CLAP weights belong under `.clipflow-models/clap/` in that workspace.
-For a separate model store, set absolute paths in `CLIPFLOW_BANDIT_DIR`,
-`CLIPFLOW_VFI_DIR` and `CLIPFLOW_SAM_DIR` for the respective optional models.
+To share installed weights across projects, set `CLIPFLOW_MODELS_DIR` to an
+absolute directory such as `D:\ClipFlowData\models` before starting MCP.
+BandIt uses its `bandit/` subdirectory, RIFE and FILM use `interpolation/`,
+and SAM uses `segmentation/`. The model-specific `CLIPFLOW_BANDIT_DIR`,
+`CLIPFLOW_VFI_DIR` and `CLIPFLOW_SAM_DIR` take priority. Leave the shared
+variable unset to keep previous defaults. No files are moved or downloaded.
 
 ## Editing through MCP
 
