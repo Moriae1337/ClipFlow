@@ -13,14 +13,26 @@ MODELS = {
     "base_plus": ("sam2.1_hiera_b+.yaml", "base_plus.pt"),
 }
 
+PRESETS = {
+    "fast": ("tiny", 512),
+    "balanced": ("tiny", 1024),
+    "quality": ("base_plus", 1024),
+}
+
 
 class SamSegmenter:
     """Generate foreground masks using local SAM 2.1 weights."""
 
-    def __init__(self, model: str = "tiny"):
-        if model not in MODELS:
+    def __init__(self, model: str = "balanced"):
+        if model in PRESETS:
+            model, resolution = PRESETS[model]
+        elif model in MODELS:
+            resolution = 1024
+        else:
             raise ValueError(f"Unknown SAM model: {model}")
 
+        self.model_name = model
+        self.resolution = resolution
         config, filename = MODELS[model]
         root = Path(os.environ.get("CLIPFLOW_SAM_DIR", ".clipflow-models/segmentation"))
         weights = root / filename
@@ -35,13 +47,24 @@ class SamSegmenter:
             raise RuntimeError("SAM 2.1 dependencies are unavailable.") from exc
 
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
+        overrides = []
+        if resolution == 512:
+            overrides = [
+                "++model.image_size=512",
+                "++model.memory_attention.layer.self_attention.feat_sizes=[32,32]",
+                "++model.memory_attention.layer.cross_attention.feat_sizes=[32,32]",
+            ]
         network = build_sam2(
             f"configs/sam2.1/{config}",
             str(weights),
             device=self.device,
+            hydra_overrides_extra=overrides,
             apply_postprocessing=False,
         )
         self.predictor = SAM2ImagePredictor(network)
+        if resolution == 512:
+            # SAM 2.1 hardcodes the three feature grids for 1024-pixel inputs.
+            self.predictor._bb_feat_sizes = [(128, 128), (64, 64), (32, 32)]
         self._box: Optional[np.ndarray] = None
         self._size: Optional[tuple[int, int]] = None
 
