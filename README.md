@@ -101,6 +101,19 @@ These options select PyTorch wheels through uv, do not set Whisper's
 device and are mutually exclusive, so `uv sync --all-extras` fails.
 Plain pip does not apply uv's index rules.
 
+### Prepare cached model files
+
+After installing the matching extra, use `clipflow models check whisper`
+or `clipflow models check semantic` for an offline file check. Replace
+`check` with `fetch` to request missing files from Hugging Face.
+Both commands print JSON and exit zero only for nonempty expected files.
+They do not verify hashes, run inference or change runtime download policies.
+
+Whisper uses faster-whisper's default Turbo snapshot. Semantic search
+uses the pinned MiniLM revision and respects `SENTENCE_TRANSFORMERS_HOME`.
+Both reuse the existing Hub cache by default, independently of
+`CLIPFLOW_MODELS_DIR`. A complete cache skips the network even for `fetch`.
+
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
@@ -329,7 +342,7 @@ and download its pinned weights once (public model weights, not source footage):
 
 ```bash
 uv sync --extra semantic --extra mcp
-uv run --extra semantic --extra mcp python -c "from huggingface_hub import snapshot_download; from clipflow.catalog.settings import MODEL, REVISION; snapshot_download(MODEL, revision=REVISION)"
+uv run --no-sync clipflow models fetch semantic
 ```
 
 Editing then loads these weights offline. Restart a running MCP server after updating.

@@ -161,6 +161,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.30,
         help="Provisional minimum cosine for semantic candidates; not confidence.",
     )
+    models = subparsers.add_parser("models", help="Check local weights or explicitly fetch missing files.")
+    models.add_argument("action", choices=["check", "fetch"])
+    models.add_argument("profile", choices=["whisper", "semantic"])
+
     cache_parser = subparsers.add_parser("cache", help="Inspect or clear the local video cache.")
     cache_parser.add_argument("action", choices=["info", "clear"])
     cache_parser.add_argument(

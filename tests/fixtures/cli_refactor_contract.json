@@ -818,6 +818,55 @@
               }
             ]
           },
+          "models": {
+            "prog": "clipflow models",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "action",
+                "option_strings": [],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": [
+                  "check",
+                  "fetch"
+                ]
+              },
+              {
+                "dest": "profile",
+                "option_strings": [],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": [
+                  "whisper",
+                  "semantic"
+                ]
+              }
+            ]
+          },
           "cache": {
             "prog": "clipflow cache",
             "description": null,
