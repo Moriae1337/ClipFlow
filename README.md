@@ -64,8 +64,14 @@ Catalog and job-specific caches remain with their owners.
 
 ## Editing through MCP
 
-Use Python 3.10+ for the MCP server. Install the extras below, prepare the local
-encoder, then configure your MCP client to launch the following stdio command
+For a minimal MCP install with project rendering, use Python 3.10+ and
+`uv sync --locked --extra mcp` in a fresh environment. PyAV is included
+for frame decoding and output checks. Keep FFmpeg and FFprobe on PATH.
+The `retiming` extra is retained for compatibility. Neural interpolation
+and semantic search still require separate extras and model weights.
+
+For catalog generation, also follow the local search setup below.
+Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
 if the client runs outside that environment.
 

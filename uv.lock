@@ -774,6 +774,9 @@ name = "clipflow"
 version = "0.0.1"
 source = { editable = "." }
 dependencies = [
+    { name = "av", version = "15.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "av", version = "17.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "av", version = "18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "librosa", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "librosa", version = "1.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "numpy", version = "2.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -786,6 +789,12 @@ dependencies = [
     { name = "pydantic" },
     { name = "scenedetect", version = "0.6.7.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "scenedetect", version = "0.7.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "scipy", version = "1.13.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "scipy", version = "1.15.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
+    { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
+    { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "soundfile", version = "0.13.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "soundfile", version = "0.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
 ]
 
 [package.optional-dependencies]
@@ -805,29 +814,24 @@ dev = [
     { name = "ruff" },
 ]
 dialogue = [
+    { name = "ctranslate2" },
     { name = "demucs", version = "4.0.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.10' and platform_machine != 'x86_64') or (python_full_version < '3.10' and sys_platform != 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'darwin')" },
     { name = "demucs", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.10' and platform_machine != 'x86_64') or (python_full_version >= '3.10' and sys_platform != 'darwin')" },
     { name = "faster-whisper" },
 ]
 interpolation = [
-    { name = "av", version = "15.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "av", version = "17.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
-    { name = "av", version = "18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
     { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(python_full_version >= '3.10' and platform_machine != 'x86_64') or (python_full_version >= '3.10' and sys_platform != 'darwin')" },
     { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
 ]
 mcp = [
+    { name = "anyio", marker = "python_full_version >= '3.10'" },
     { name = "mcp", marker = "python_full_version >= '3.10'" },
     { name = "tomli", marker = "python_full_version < '3.11'" },
 ]
-retiming = [
-    { name = "av", version = "15.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
-    { name = "av", version = "17.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.10.*'" },
-    { name = "av", version = "18.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
-]
 semantic = [
     { name = "sentence-transformers" },
+    { name = "transformers" },
 ]
 speakers = [
     { name = "sherpa-onnx" },
@@ -836,8 +840,9 @@ speakers = [
 
 [package.metadata]
 requires-dist = [
-    { name = "av", marker = "extra == 'interpolation'", specifier = ">=15.1,<19" },
-    { name = "av", marker = "extra == 'retiming'", specifier = ">=15.1,<19" },
+    { name = "anyio", marker = "python_full_version >= '3.10' and extra == 'mcp'", specifier = ">=4.5" },
+    { name = "av", specifier = ">=15.1,<19" },
+    { name = "ctranslate2", marker = "extra == 'dialogue'", specifier = ">=4,<5" },
     { name = "demucs", marker = "extra == 'dialogue'", specifier = ">=4.0.1" },
     { name = "faster-whisper", marker = "extra == 'dialogue'", specifier = ">=1.1.0" },
     { name = "librosa", specifier = ">=0.10.0" },
@@ -853,12 +858,15 @@ requires-dist = [
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.5.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.8.0" },
     { name = "scenedetect", specifier = ">=0.6.7,<0.8" },
+    { name = "scipy", specifier = ">=1.13" },
     { name = "sentence-transformers", marker = "extra == 'semantic'", specifier = ">=3.4,<4" },
     { name = "sherpa-onnx", marker = "extra == 'speakers'", specifier = "==1.13.8" },
     { name = "sherpa-onnx-core", marker = "extra == 'speakers'", specifier = "==1.13.8" },
+    { name = "soundfile", specifier = ">=0.12.1" },
     { name = "tomli", marker = "python_full_version < '3.11' and extra == 'mcp'", specifier = ">=2" },
     { name = "torch", marker = "python_full_version >= '3.10' and sys_platform == 'win32' and extra == 'cuda'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "clipflow", extra = "cuda" } },
     { name = "torch", marker = "extra == 'interpolation'", specifier = ">=2.5" },
+    { name = "transformers", marker = "extra == 'semantic'", specifier = ">=4.41,<5" },
 ]
 provides-extras = ["interpolation", "retiming", "mcp", "dev", "semantic", "dialogue", "speakers", "cuda"]
 
