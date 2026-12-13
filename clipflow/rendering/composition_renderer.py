@@ -76,6 +76,16 @@ def render_composition_frame(
     referenced = {layer.track_matte.layer_id for layer in layers if layer.track_matte}
     cache: dict[str, np.ndarray | None] = {}
 
+    def mask_at(ref: LayerMask, layer: VisualLayer) -> np.ndarray | None:
+        if read_mask is None:
+            raise ValueError(f"Missing mask reader for {ref.mask_id}.")
+        if ref.time_space == "source":
+            source_reader = getattr(read_mask, "at_source", None)
+            if source_reader is None:
+                raise ValueError("Source-time masks require a source frame reader.")
+            return source_reader(ref, frame, layer)
+        return read_mask(ref, frame)
+
     def apply_layer_despill(
         layer: VisualLayer,
         local: int,
@@ -91,9 +101,7 @@ def render_composition_frame(
                 protection = None
                 ref = spill.protection_mask
                 if ref is not None:
-                    if read_mask is None:
-                        raise ValueError(f"Missing mask reader for {ref.mask_id}.")
-                    raw = read_mask(ref, frame)
+                    raw = mask_at(ref, layer)
                     if raw is not None:
                         protection = _coverage(raw, shape[:2], ref.invert)
                 # A layer fade must not turn the opaque interior into an edge.
@@ -115,18 +123,14 @@ def render_composition_frame(
         opacity = layer.opacity.sample(local / layer.duration_frames)
         coverage = None
         if layer.mask is not None:
-            if read_mask is None:
-                raise ValueError(f"Missing mask reader for {layer.mask.mask_id}.")
-            raw = read_mask(layer.mask, frame)
+            raw = mask_at(layer.mask, layer)
             if raw is None:
                 return None
             coverage = _coverage(raw, shape[:2], layer.mask.invert)
         for correction, subtract in ((layer.include_mask, False), (layer.exclude_mask, True)):
             if correction is None:
                 continue
-            if read_mask is None:
-                raise ValueError(f"Missing mask reader for {correction.mask_id}.")
-            raw = read_mask(correction, frame)
+            raw = mask_at(correction, layer)
             if raw is None:
                 continue
             signal = _coverage(raw, shape[:2], correction.invert)

@@ -328,7 +328,8 @@ def create_server(jobs):
         for ordered operations. To move a cutout without reflected copies use
         {"kind":"motion_tile","mode":"transparent","transform":{"offset_x":0.25}}.
         A plain transform reflects the input at the edges.
-        For a registered base-video mask supply mask_id, optional version and invert.
+        Mask references use mask_id, optional version and invert. Set time_space to source
+        for a registered CFR overlay track that follows trim, speed, loop and reverse.
         For track_matte supply an existing layer_id, alpha or luma mode (also _inverted)
         and optional strength. Set matte_only on the source to hide its own picture.
         Include restores coverage before exclude subtracts it. Layer space moves the
@@ -365,7 +366,7 @@ def create_server(jobs):
         """Save one overlay change as a new revision. Index 1 is directly above the fixed base.
 
         Video trim uses an exclusive source end in seconds. Speed, loop and reverse affect
-        only the video samples. Omitted settings keep their values.
+        video samples and source-time masks. Omitted settings keep their values.
         Omit effects to retain the stack, pass {} to clear or supply a complete replacement.
         Opacity and effect keys use local frame divided by layer duration in frames.
         Use clear_include_mask, clear_exclude_mask or clear_despill to remove corrections.
