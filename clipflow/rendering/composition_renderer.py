@@ -10,7 +10,9 @@ import numpy as np
 from clipflow.contracts.compositing import LayerMatte, sample_strength
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.effect_stack import EffectStack
-from clipflow.contracts.layer import LayerMask, VisualLayer
+from clipflow.contracts.layer import VisualLayer
+from clipflow.contracts.layer_mask import LayerMask
+from clipflow.rendering.despill import apply_despill
 from clipflow.rendering.layer_merge import apply_matte, merge_layer
 
 
@@ -94,11 +96,8 @@ def render_composition_frame(
                 raise ValueError(f"Missing effect stack renderer for {layer.id}.")
             image = render_stack(image, layer.effects, local, frame_count=layer.duration_frames)
             _check_image(image, shape)
-        # Scale premultiplied color and alpha together, leaving borrowed frames untouched.
-        if coverage is not None:
-            image = image * (opacity * coverage)[..., None]
-        elif opacity != 1:
-            image = image * opacity
+        matte_signal = None
+        strength = 0.0
         if layer.track_matte is not None:
             matte = layer.track_matte
             strength = sample_strength(matte.strength, local / layer.duration_frames)
@@ -108,9 +107,43 @@ def render_composition_frame(
                 if source is None:
                     if strength == 1:
                         return None
-                    image = image * (1 - strength)
                 else:
-                    image = apply_matte(image, _matte_coverage(source, matte), strength)
+                    matte_signal = _matte_coverage(source, matte)
+
+        spill = layer.despill
+        if spill is not None:
+            amount = sample_strength(spill.strength, local / layer.duration_frames)
+            if amount:
+                protection = None
+                ref = spill.protection_mask
+                if ref is not None:
+                    if read_mask is None:
+                        raise ValueError(f"Missing mask reader for {ref.mask_id}.")
+                    raw = read_mask(ref, frame)
+                    if raw is not None:
+                        protection = _coverage(raw, shape[:2], ref.invert)
+                # A layer fade must not turn the opaque interior into an edge.
+                alpha = image[..., 3]
+                if spill.scope == "edge":
+                    if coverage is not None:
+                        alpha = alpha * coverage
+                    if matte_signal is not None:
+                        alpha = apply_matte(alpha[..., None], matte_signal, strength)[..., 0]
+                    elif strength:
+                        alpha = alpha * (1 - strength)
+                image = apply_despill(
+                    image, spill, strength=amount, object_alpha=alpha, protection=protection
+                )
+
+        # Preserve the original multiplication order, including at fractional opacity.
+        if coverage is not None:
+            image = image * (opacity * coverage)[..., None]
+        elif opacity != 1:
+            image = image * opacity
+        if matte_signal is not None:
+            image = apply_matte(image, matte_signal, strength)
+        elif strength:
+            image = image * (1 - strength)
         return image
 
     for layer in layers:

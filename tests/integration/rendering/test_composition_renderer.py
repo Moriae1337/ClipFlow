@@ -20,6 +20,46 @@ def pixel(*rgba):
     return np.array([[rgba]], np.float32)
 
 
+def test_despill_respects_object_and_matte_edges_before_fade():
+    layer = VisualLayer(
+        id="subject",
+        source_id="v",
+        start_frame=1,
+        duration_frames=3,
+        mask=LayerMask(mask_id="shape"),
+        track_matte={"layer_id": "gate"},
+        opacity={"value": {"keys": [{"at": 0, "value": 1}, {"at": 1, "value": 0}]}},
+        despill={
+            "edge_width_px": 1,
+            "strength": {"keys": [{"at": 0, "value": 0}, {"at": 1, "value": 1}]},
+            "protection_mask": {"mask_id": "safe", "version": 2, "invert": True},
+        },
+    )
+    gate = VisualLayer(id="gate", source_id="m", duration_frames=4, matte_only=True)
+    plan = Composition(id="test", width=7, height=1, fps_num=30, duration_frames=4, layers=(layer, gate))
+    plan = Composition.model_validate_json(plan.model_dump_json())
+    source = np.tile(pixel(0, 1, 0, 1), (1, 7, 1))
+    matte = source.copy()
+    matte[:, -1] = 0
+
+    def read(item, _):
+        return source if item.id == "subject" else matte
+
+    def masks(ref, frame):
+        if ref.mask_id == "shape":
+            return np.array([[0, 255, 255, 255, 255, 255, 255]], np.uint8)
+        assert ref.version == 2 and frame == 2
+        return np.array([[255, 0, 255, 255, 255, 255, 255]], np.uint8)
+
+    first = render_composition_frame(plan, 1, read, masks)
+    np.testing.assert_array_equal(first[0, :, 1], [0, 1, 1, 1, 1, 1, 0])
+    result = render_composition_frame(plan, 2, read, masks)
+    np.testing.assert_allclose(result[0, :, 1], [0, 2 / 3, 2 / 3, 2 / 3, 2 / 3, 4 / 9, 0])
+    plain = plan.model_copy(update={"layers": (layer.model_copy(update={"despill": None}), gate)})
+    assert "despill" not in plain.model_dump_json()
+    np.testing.assert_array_equal(result[..., 3], render_composition_frame(plain, 2, read, masks)[..., 3])
+
+
 def test_order_local_time_and_no_inactive_reads():
     base = VisualLayer(id="base", source_id="a", duration_frames=4)
     overlay = VisualLayer(
