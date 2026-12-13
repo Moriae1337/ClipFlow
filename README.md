@@ -126,6 +126,11 @@ For [RIFE 4.6](docs/time-map-interpolation.md#local-setup), use
 only the compressed weights from the official ZIP and verifies SHA-256.
 It keeps existing files and does not fall back to downloading the full ZIP.
 
+For [Google FILM v1](docs/time-map-interpolation.md#local-setup), use
+`clipflow models check film` or `clipflow models fetch film`. Fetch verifies
+the Kaggle archive and converts it locally with NumPy. No TensorFlow
+installation is needed. Existing files are preserved.
+
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable

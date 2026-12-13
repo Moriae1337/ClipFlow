@@ -52,6 +52,10 @@ def prepare_model(profile: str, *, fetch: bool = False) -> dict:
         from clipflow.application.rife_setup import prepare_rife
 
         return prepare_rife(fetch=fetch)
+    if profile == "film":
+        from clipflow.application.film_setup import prepare_film
+
+        return prepare_film(fetch=fetch)
     files = _FILES[profile]
     for local_only in (True, False) if fetch else (True,):
         try:

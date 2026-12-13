@@ -109,6 +109,41 @@ def test_rife_fetch_requires_the_exact_range_and_digest(tmp_path, monkeypatch):
     assert target.read_bytes() == b"custom"
 
 
+def test_film_verifies_both_sides_of_conversion(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import tarfile
+
+    import numpy as np
+
+    from clipflow.application import film_setup
+    from clipflow.application.model_setup import prepare_model
+
+    monkeypatch.setenv("CLIPFLOW_VFI_DIR", str(tmp_path))
+    kernel = np.array([1, 2], dtype="<f4").reshape(1, 1, 2, 1)
+    bias = np.array([3], dtype="<f4")
+    expected = io.BytesIO()
+    np.savez(expected, **{"0": kernel, "1": bias})
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w:gz") as bundle:
+        member = tarfile.TarInfo("variables/variables.data-00000-of-00001")
+        raw = kernel.tobytes() + bias.tobytes() + b"metadata"
+        member.size = len(raw)
+        bundle.addfile(member, io.BytesIO(raw))
+    payload = data.getvalue()
+    monkeypatch.setattr(film_setup, "urlopen", lambda *a, **kw: io.BytesIO(payload))
+    monkeypatch.setattr(film_setup, "_LAYERS", [(1, 2, 1)])
+    monkeypatch.setattr(film_setup, "_ARCHIVE_SIZE", len(payload))
+    monkeypatch.setattr(film_setup, "_NPZ_SIZE", len(expected.getvalue()))
+    assert prepare_model("film", fetch=True)["error"] == "archive_checksum_mismatch"
+    monkeypatch.setattr(film_setup, "_ARCHIVE_SHA", hashlib.sha256(payload).hexdigest())
+    assert prepare_model("film", fetch=True)["error"] == "npz_checksum_mismatch"
+    assert not (tmp_path / "film.npz").exists()
+    monkeypatch.setattr(film_setup, "_NPZ_SHA", hashlib.sha256(expected.getvalue()).hexdigest())
+    assert prepare_model("film", fetch=True)["cache_hit"] is False
+    assert prepare_model("film")["cache_hit"] is True
+
+
 def test_cache_command_dispatch_and_result(tmp_path, capsys):
     from clipflow.interfaces.commands.cache import handle_cache
     from clipflow.interfaces.parser import build_parser
