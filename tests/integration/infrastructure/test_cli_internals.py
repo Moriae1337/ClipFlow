@@ -72,6 +72,43 @@ def test_clap_fetch_publishes_only_verified_files(tmp_path, monkeypatch):
     assert (target / name).read_bytes() == b"custom"
 
 
+def test_rife_fetch_requires_the_exact_range_and_digest(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    import zlib
+
+    from clipflow.application import rife_setup
+    from clipflow.application.model_setup import prepare_model
+
+    monkeypatch.setenv("CLIPFLOW_VFI_DIR", str(tmp_path))
+    target = tmp_path / "rife46.bin"
+    payload = zlib.compress(b"weights")[2:-4]
+    monkeypatch.setattr(rife_setup, "_FIRST", 10)
+    monkeypatch.setattr(rife_setup, "_LAST", 9 + len(payload))
+    monkeypatch.setattr(rife_setup, "_ARCHIVE_SIZE", 100)
+    monkeypatch.setattr(rife_setup, "_SIZE", 7)
+    replies = iter([200, 206, 206])
+
+    def respond(request, timeout):
+        assert request.get_header("Range") == f"bytes=10-{9 + len(payload)}"
+        response = io.BytesIO(payload)
+        response.status = next(replies)
+        response.headers = {"Content-Range": f"bytes 10-{9 + len(payload)}/100"}
+        return response
+
+    monkeypatch.setattr(rife_setup, "urlopen", respond)
+    assert prepare_model("rife")["status"] == "missing"
+    assert prepare_model("rife", fetch=True)["error"] == "range_unavailable"
+    assert prepare_model("rife", fetch=True)["error"] == "checksum_mismatch"
+    assert not target.exists()
+    monkeypatch.setattr(rife_setup, "_SHA256", hashlib.sha256(b"weights").hexdigest())
+    assert prepare_model("rife", fetch=True)["cache_hit"] is False
+    assert prepare_model("rife", fetch=True)["cache_hit"] is True
+    target.write_bytes(b"custom")
+    assert prepare_model("rife", fetch=True)["status"] == "invalid"
+    assert target.read_bytes() == b"custom"
+
+
 def test_cache_command_dispatch_and_result(tmp_path, capsys):
     from clipflow.interfaces.commands.cache import handle_cache
     from clipflow.interfaces.parser import build_parser

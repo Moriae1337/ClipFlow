@@ -863,7 +863,8 @@
                 "choices": [
                   "whisper",
                   "semantic",
-                  "clap"
+                  "clap",
+                  "rife"
                 ]
               }
             ]
