@@ -78,3 +78,37 @@ def test_invalid_placements_including_disabled_layers():
 def test_invalid_canvas(change):
     with pytest.raises(ValidationError):
         Composition.model_validate(CANVAS | change)
+
+
+def test_matte_references_validate_across_the_entire_stack():
+    def masked(name, source):
+        return VisualLayer(id=name, source_id="x", duration_frames=1, track_matte={"layer_id": source})
+
+    with pytest.raises(ValidationError, match="Unknown matte"):
+        Composition(**CANVAS, layers=(masked("a", "missing"),))
+    for graph in [(masked("a", "a"),), (masked("a", "b"), masked("b", "c"), masked("c", "a"))]:
+        with pytest.raises(ValidationError, match="Cycle"):
+            Composition(**CANVAS, layers=graph)
+
+
+def test_layer_controls_round_trip_without_changing_plain_json():
+    plain = VisualLayer(id="v", source_id="v", duration_frames=2)
+    assert not {"track_matte", "matte_only", "blend_mode", "blend_strength"}.intersection(plain.model_dump())
+    curve = {"keys": [{"at": 0, "value": 0}, {"at": 1, "value": 1}]}
+    top = VisualLayer(
+        id="t",
+        source_id="v",
+        duration_frames=2,
+        blend_mode="screen",
+        blend_strength=curve,
+        track_matte={"layer_id": "v", "mode": "luma", "strength": 0.5},
+    )
+    plan = Composition(**CANVAS, layers=(top, plain.model_copy(update={"matte_only": True})))
+    assert Composition.model_validate_json(plan.model_dump_json()) == plan
+    for changes in (
+        {"blend_strength": 0.2},
+        {"blend_mode": "add", "blend_strength": 1.1},
+        {"track_matte": {"layer_id": "v", "strength": -1}},
+    ):
+        with pytest.raises(ValidationError):
+            VisualLayer(id="bad", source_id="x", duration_frames=2, **changes)

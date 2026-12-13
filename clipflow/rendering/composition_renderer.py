@@ -7,9 +7,11 @@ from typing import Protocol
 
 import numpy as np
 
+from clipflow.contracts.compositing import LayerMatte, sample_strength
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.effect_stack import EffectStack
 from clipflow.contracts.layer import LayerMask, VisualLayer
+from clipflow.rendering.blend import blend_source
 
 
 class StackRenderer(Protocol):
@@ -38,6 +40,17 @@ def _coverage(mask: np.ndarray, shape: tuple[int, int], invert: bool) -> np.ndar
     return 1 - mask if invert else mask
 
 
+def _matte_factor(image: np.ndarray, matte: LayerMatte, strength: float) -> np.ndarray:
+    """Read premultiplied luma or alpha, then mix with the ungated layer."""
+    signal = image[..., 3]
+    if matte.mode.startswith("luma"):
+        # RGB already includes alpha. Multiplying by alpha again darkens soft edges.
+        signal = np.clip(image[..., 0] * 0.2126 + image[..., 1] * 0.7152 + image[..., 2] * 0.0722, 0, 1)
+    if matte.mode.endswith("_inverted"):
+        signal = 1 - signal
+    return (1 - strength) + strength * signal
+
+
 def render_composition_frame(
     composition: Composition,
     frame: int,
@@ -57,7 +70,11 @@ def render_composition_frame(
     layers = composition.active_layers(frame)
     shape = (composition.height, composition.width, 4)
     output = np.zeros(shape, dtype=np.float32)
-    for layer in layers:
+    active = {layer.id: layer for layer in layers}
+    referenced = {layer.track_matte.layer_id for layer in layers if layer.track_matte}
+    cache: dict[str, np.ndarray | None] = {}
+
+    def prepare(layer: VisualLayer) -> np.ndarray | None:
         local = frame - layer.start_frame
         opacity = layer.opacity.sample(local / layer.duration_frames)
         coverage = None
@@ -66,10 +83,10 @@ def render_composition_frame(
                 raise ValueError(f"Missing mask reader for {layer.mask.mask_id}.")
             raw = read_mask(layer.mask, frame)
             if raw is None:
-                continue
+                return None
             coverage = _coverage(raw, shape[:2], layer.mask.invert)
         if not opacity:
-            continue
+            return np.zeros(shape, dtype=np.float32) if layer.id in referenced else None
         image = read_source(layer, local)
         _check_image(image, shape)
         if layer.effects.effects:
@@ -82,6 +99,53 @@ def render_composition_frame(
             image = image * (opacity * coverage)[..., None]
         elif opacity != 1:
             image = image * opacity
+        if layer.track_matte is not None:
+            matte = layer.track_matte
+            strength = sample_strength(matte.strength, local / layer.duration_frames)
+            if strength:
+                source = cache.get(matte.layer_id)
+                # An inactive track has no coverage, including for inverted mattes.
+                if source is None:
+                    if strength == 1:
+                        return None
+                    image = image * (1 - strength)
+                else:
+                    image = image * _matte_factor(source, matte, strength)[..., None]
+        return image
+
+    for layer in layers:
+        if layer.matte_only:
+            continue
+        # Evaluate only requested dependencies, independently of the display order.
+        pending = []
+        current = layer
+        while current.track_matte and current.track_matte.layer_id not in cache:
+            progress = (frame - current.start_frame) / current.duration_frames
+            if not sample_strength(current.track_matte.strength, progress):
+                break
+            dependency = active.get(current.track_matte.layer_id)
+            if dependency is None:
+                break
+            # A caller can bypass Composition validation via model_copy(update=...).
+            if len(pending) >= len(active):
+                raise ValueError("Cycle in layer mattes.")
+            pending.append(dependency)
+            current = dependency
+        for dependency in reversed(pending):
+            cache[dependency.id] = prepare(dependency)
+        if layer.id in cache:
+            image = cache[layer.id]
+        else:
+            image = prepare(layer)
+            if layer.id in referenced:
+                cache[layer.id] = image
+        if image is None:
+            continue
+        if layer.blend_mode != "normal":
+            progress = (frame - layer.start_frame) / layer.duration_frames
+            strength = sample_strength(layer.blend_strength, progress)
+            if strength:
+                image = blend_source(output, image, layer.blend_mode, strength, "rgb")
         output *= 1 - image[..., 3:]
         output += image
     return output

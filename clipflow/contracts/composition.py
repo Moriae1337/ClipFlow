@@ -1,6 +1,7 @@
 """Describe an ordered visual composition on a shared output frame grid."""
 
 from fractions import Fraction
+from graphlib import CycleError, TopologicalSorter
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
@@ -40,6 +41,17 @@ class Composition(BaseModel):
             seen.add(layer.id)
             if layer.start_frame + layer.duration_frames > self.duration_frames:
                 raise ValueError(f"Layer {layer.id} extends beyond the composition.")
+        graph = TopologicalSorter()
+        for layer in self.layers:
+            if layer.track_matte is not None:
+                source = layer.track_matte.layer_id
+                if source not in seen:
+                    raise ValueError(f"Unknown matte layer: {source}")
+                graph.add(layer.id, source)
+        try:
+            graph.prepare()
+        except CycleError as exc:
+            raise ValueError("Cycle in layer mattes: " + " -> ".join(exc.args[1])) from exc
         return self
 
     def active_layers(self, frame: int) -> tuple[VisualLayer, ...]:

@@ -2,8 +2,9 @@
 
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer, model_validator
 
+from clipflow.contracts.compositing import BlendMode, LayerMatte, Strength
 from clipflow.contracts.effect_stack import EffectStack
 from clipflow.contracts.layer_effects import Opacity
 
@@ -36,6 +37,25 @@ class VisualLayer(BaseModel):
     opacity: Opacity = Opacity()
     effects: EffectStack = EffectStack()
     mask: Optional[LayerMask] = None
+    blend_mode: BlendMode = "normal"
+    blend_strength: Strength = 1.0
+    track_matte: Optional[LayerMatte] = None
+    matte_only: StrictBool = False
+
+    @model_validator(mode="after")
+    def check_blend(self) -> "VisualLayer":
+        if self.blend_mode == "normal" and self.blend_strength != 1:
+            raise ValueError("Blend strength requires a non-normal mode.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_layer(self, handler):
+        """Preserve the original layer JSON when compositing controls are unused."""
+        data = handler(self)
+        for key in ("blend_mode", "blend_strength", "track_matte", "matte_only"):
+            if getattr(self, key) == type(self).model_fields[key].default:
+                data.pop(key, None)
+        return data
 
     def is_active(self, frame: int) -> bool:
         """Check membership in the enabled layer's half-open output interval."""
