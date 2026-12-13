@@ -48,6 +48,14 @@ output/
 !pyproject.toml
 !tests/fixtures/**
 
+# Local project media and versioned plugin assets
+/media/
+!/plugin/plugin.json
+!/plugin/mcp.json
+!/plugin/assets/*.png
+!/plugin/assets/*.jpg
+!/.agents/plugins/marketplace.json
+
 # IDE & Environment
 .env
 .vscode/
