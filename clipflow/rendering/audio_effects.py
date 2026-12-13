@@ -27,6 +27,7 @@ from clipflow.contracts.audio_effects import (
     Stutter,
     TapeStop,
     Tremolo,
+    Vibrato,
 )
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
@@ -361,6 +362,22 @@ def _delayed_samples(audio: np.ndarray, position: np.ndarray) -> np.ndarray:
     return (1 - fraction) * a + fraction * b
 
 
+def vibrato(audio: np.ndarray, effect: Vibrato) -> np.ndarray:
+    """Apply a shared variable delay to both channels on the full track clock."""
+    # The delay slope determines the fractional change in playback speed.
+    amp = RATE * effect.depth_pct / (100 * 2 * np.pi * effect.speed_hz)
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for start in range(0, len(audio), RATE):
+        end = min(start + RATE, len(audio))
+        i = np.arange(start, end)
+        delay = amp * (1 - np.cos(2 * np.pi * effect.speed_hz * i / RATE))
+        wet = _delayed_samples(audio, i - delay)
+        mix = _control_samples(effect.mix, start, end, len(audio))
+        output[start:end] = (1 - mix) * audio[start:end] + mix * (wet * gain)
+    return output
+
+
 def tremolo(audio: np.ndarray, effect: Tremolo) -> np.ndarray:
     """Pulse both channels in phase with a peak anchored to timeline seconds."""
     hz = effect.speed_hz or effect.bpm / (60 * effect.beats)
@@ -537,6 +554,11 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, Vibrato):
+            if effect.depth_pct == 0 and effect.output_db == 0:
+                continue
+            audio = vibrato(audio, effect)
             continue
         if isinstance(effect, Tremolo):
             audio = tremolo(audio, effect)
