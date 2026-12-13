@@ -14,12 +14,24 @@ from clipflow.contracts.audio_effects import (
     ParametricEQ,
     Reverb,
     ReverseReverb,
+    StereoWidth,
     Stutter,
     TapeStop,
 )
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_stereo_width_scales_only_the_side_signal():
+    audio = np.tile(np.array([[.5, -.25]], dtype=np.float32), (960, 1))
+    curve = dict(keys=[dict(at=0, value=0), dict(at=.5, value=2), dict(at=1, value=1)])
+    effect = StereoWidth(id="spread", kind="stereo_width", width=curve)
+    wet = apply_effects(audio, [effect])
+    np.testing.assert_allclose(wet.mean(axis=1), .125, atol=1e-7)
+    np.testing.assert_allclose(wet[0], [.125, .125])
+    np.testing.assert_allclose(wet[480], [.875, -.625])
+    assert apply_effects(audio, [StereoWidth(id="dry", kind="stereo_width")]) is audio
 
 
 def test_stutter_restarts_source_at_each_pitch_and_keeps_the_next_beat():

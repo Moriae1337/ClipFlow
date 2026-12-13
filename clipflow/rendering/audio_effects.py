@@ -19,6 +19,7 @@ from clipflow.contracts.audio_effects import (
     ParametricEQ,
     Reverb,
     ReverseReverb,
+    StereoWidth,
     Stutter,
     TapeStop,
 )
@@ -320,6 +321,19 @@ def _control_samples(value: Union[float, ScalarCurve], start: int, end: int, siz
     return np.interp(np.arange(start * factor, end * factor), xp, [points[i] for i in xp])[:, None]
 
 
+def stereo_width(audio: np.ndarray, effect: StereoWidth) -> np.ndarray:
+    """Scale the side signal while preserving the stereo pair's mono average."""
+    output = audio.copy()
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        width = _control_samples(effect.width, i, j, len(audio))
+        side = (audio[i:j, :1] - audio[i:j, 1:]) * 0.5
+        delta = side * (width - 1)
+        output[i:j, :1] += delta
+        output[i:j, 1:] -= delta
+    return output
+
+
 def drive(audio: np.ndarray, effect: Drive) -> np.ndarray:
     """Shape stereo peaks at four times the sample rate, bounding temporary buffer size."""
     output = np.empty_like(audio)
@@ -421,7 +435,11 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
         if isinstance(effect, ReverseReverb):
             audio = reverse_reverb(audio, effect)
             continue
-        if isinstance(effect, Stutter):
+        if isinstance(effect, StereoWidth):
+            if effect.width == 1:
+                continue
+            processed = stereo_width(audio, effect)
+        elif isinstance(effect, Stutter):
             processed = stutter(audio, effect)
         elif isinstance(effect, TapeStop):
             processed = tape_stop(audio, effect)
