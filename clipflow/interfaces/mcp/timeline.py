@@ -40,6 +40,8 @@ def register_timeline(server, jobs, read, write):
         """Rank local sounds. Auto prioritizes full filename token matches before local CLAP.
 
         Supply an English description of the sound, translating the user's intent if needed.
+        Hybrid reranks the ten best CLAP matches by distinct title words shared with the
+        query (3+ characters), keeping CLAP order on ties. Score remains cosine similarity.
         Use semantic for audio alone. Auto uses legacy filename search without a local model.
         """
         from clipflow.application.editing.cues import rank_sfx as rank

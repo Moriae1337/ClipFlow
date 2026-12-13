@@ -70,6 +70,14 @@ def test_sound_backend_and_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(sound_search, "semantic_search", lambda ws, q, rows, more, n: rows)
     assert rank_sfx(ws, "wind", ["."])[0]["path"] == "123.wav"
 
+    def candidates(ws, q, rows, more, n):
+        titles = ["a click", "camera B", "camera A", "camera camera"]
+        return dict(results=[dict(title=t) for t in titles[:n]])
+
+    monkeypatch.setattr(sound_search, "semantic_search", candidates)
+    report = rank_sfx(ws, "a camera shutter", ["."], method="hybrid", limit=1)
+    assert report["results"] == [dict(title="camera B", title_hits=1)]
+
     def embed(revision="r1"):
         return sound_search._embedding(ws, source, revision, 2, lambda _: [3, 4])
 
