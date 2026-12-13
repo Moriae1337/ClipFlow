@@ -83,9 +83,23 @@ want to keep when syncing an existing environment.
 | `bandit` | Source effects isolation | Bundled BandIt code and PyTorch |
 | `clap` | Audio similarity for sound effects | Transformers and PyTorch |
 
-These extras select packages. Model weights are separate. The Windows
-Python 3.12 lock can select a CUDA build of PyTorch even without the
-`cuda` extra. For text embedding search keep using `semantic`.
+These extras select packages. Model weights are separate. For text
+embedding search keep using `semantic`.
+
+With the current lock on Windows x64 (Python 3.12), features that need
+PyTorch default to CPU. To select a build explicitly, choose one command
+and include any other extras you want to keep in the environment.
+
+```powershell
+uv sync --locked --extra mcp --extra bandit --extra cpu
+uv sync --locked --extra mcp --extra bandit --extra cuda
+```
+
+The Windows `cpu` and `cuda` extras install PyTorch even on their own.
+Use `cuda` for the CUDA 12.8 build. Omit both for MCP or Whisper alone.
+These options select PyTorch wheels through uv, do not set Whisper's
+device and are mutually exclusive, so `uv sync --all-extras` fails.
+Plain pip does not apply uv's index rules.
 
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
