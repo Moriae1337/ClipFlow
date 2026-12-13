@@ -65,3 +65,40 @@ def test_invalid_inputs_do_not_reach_predictor(backend):
         with pytest.raises(ValueError, match="Invalid segmentation box"):
             segmenter.segment(frame, box)
     predictor.set_image.assert_not_called()
+
+
+def test_refinement_replaces_points_and_reuses_image(backend):
+    segmenter, _, predictor = backend
+    predictor.predict.return_value = np.zeros((1, 2, 3), dtype=bool), None, None
+    frame = np.zeros((2, 3, 3), dtype=np.uint8)
+    box = (0, 0, 3, 2)
+    segmenter.segment(frame, box, positive=((1, 1),))
+    np.testing.assert_array_equal(predictor.predict.call_args.kwargs["point_labels"], [1])
+
+    segmenter.refine(positive=((0, 0), (2, 1)), negative=((1, 0),))
+    args = predictor.predict.call_args.kwargs
+    np.testing.assert_array_equal(args["point_coords"], [[0, 0], [2, 1], [1, 0]])
+    np.testing.assert_array_equal(args["point_labels"], [1, 1, 0])
+    np.testing.assert_array_equal(args["box"], box)
+    segmenter.refine()
+    assert predictor.predict.call_args.kwargs["point_coords"] is None
+    assert predictor.predict.call_args.kwargs["point_labels"] is None
+    predictor.set_image.assert_called_once()
+
+
+def test_invalid_points_and_failed_frame_change(backend):
+    segmenter, _, predictor = backend
+    frame = np.zeros((2, 3, 3), dtype=np.uint8)
+    box = (0, 0, 3, 2)
+    with pytest.raises(RuntimeError, match="Segment a frame"):
+        segmenter.refine()
+    predictor.predict.return_value = np.zeros((1, 2, 3), dtype=bool), None, None
+    segmenter.segment(frame, box)
+    with pytest.raises(ValueError, match="Point outside frame"):
+        segmenter.refine(negative=((3, 0),))
+    with pytest.raises(ValueError, match="Point outside frame"):
+        segmenter.segment(frame, box, positive=((1, 2),))
+    predictor.set_image.assert_called_once()
+    predictor.predict.assert_called_once()
+    with pytest.raises(RuntimeError, match="Segment a frame"):
+        segmenter.refine()
