@@ -63,6 +63,17 @@ Use the same `CLIPFLOW_DATA_DIR` to share installed models. Catalogs and
 caches keep their existing per-workspace namespaces. Media and outputs
 remain project-local. Registration grants no new external media access.
 
+### Shared fonts
+
+Put trusted TTF or OTF files directly under `CLIPFLOW_DATA_DIR/fonts/`.
+Keep licenses and other files outside this folder. FFmpeg scans the whole
+directory, so links, subdirectories and non-font entries are rejected.
+No system font installation is needed. Use `list_fonts` and pass a returned
+`shared_files` reference such as `shared:fonts/Caption.otf` as the exact
+typography font. Existing project paths and installed filenames keep their
+meaning. In ASS, use the family name and check `preview_fonts` for substitution,
+especially if several files share a family. Keep the same fonts for replay.
+
 ### MCP source catalog
 
 By default MCP uses `.clipflow-library/catalog.sqlite3` in the workspace.

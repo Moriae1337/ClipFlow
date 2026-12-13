@@ -14,6 +14,7 @@ from typing import Optional
 from PIL import Image, ImageDraw, ImageFont
 
 from clipflow.rendering.font_diagnostics import font_diagnostics
+from clipflow.rendering.shared_fonts import PREFIX, ass_fonts, shared_directory
 
 
 def _font_dirs() -> list[Path]:
@@ -65,14 +66,37 @@ def _installed_names() -> dict[str, str]:
     return names
 
 
+def _shared_names() -> dict[str, list[str]]:
+    folder = shared_directory()
+    names = {}
+    if folder is not None:
+        for path in sorted(folder.iterdir()):
+            try:
+                family, style = ImageFont.FreeTypeFont(str(path), 16).getname()
+            except OSError:
+                continue
+            for name in [family, f"{family} {style}" if style and style != "Regular" else ""]:
+                if name and "," not in name and name.isprintable():
+                    names.setdefault(name, []).append(PREFIX + path.name)
+    return names
+
+
 def list_fonts(query: str = "", offset: int = 0, limit: int = 40) -> dict:
     """Page through candidate ASS names matching a case-insensitive substring."""
     if offset < 0 or not 1 <= limit <= 100:
         raise ValueError("Expected a non-negative offset and a limit from 1 to 100")
     needle = query.strip().casefold()
-    names = sorted((name for key, name in _installed_names().items() if needle in key), key=str.casefold)
+    catalog = _installed_names()
+    shared = _shared_names()
+    catalog.update({name.casefold(): name for name in shared})
+    names = sorted((name for key, name in catalog.items() if needle in key), key=str.casefold)
     end = offset + limit
-    return {"fonts": names[offset:end], "total": len(names), "next_offset": end if end < len(names) else None}
+    page = names[offset:end]
+    result = {"fonts": page, "total": len(names), "next_offset": end if end < len(names) else None}
+    files = {name: shared[name] for name in page if name in shared}
+    if files:
+        result["shared_files"] = files
+    return result
 
 
 def _selection(log: str) -> dict:
@@ -109,7 +133,7 @@ Dialogue: 0,0:00:00.00,0:00:01.00,Title,,0,0,0,,{spacing_tag}{text}
     result = subprocess.run(
         [
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info", "-f", "lavfi", "-i",
-            f"color=black:s={width}x{height}:r=1:d=1", "-vf", "ass=sample.ass",
+            f"color=black:s={width}x{height}:r=1:d=1", "-vf", "ass=sample.ass" + ass_fonts(),
             "-frames:v", "1", "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1",
         ],
         cwd=work, capture_output=True, timeout=15,
@@ -166,6 +190,7 @@ def _title_fonts(text: str, fonts: list[str]) -> list[str]:
     if not text.strip() or len(text) > 64 or not text.isprintable() or any(c in text for c in "{}\\"):
         raise ValueError("Expected 1 to 64 printable characters without ASS braces or backslashes")
     catalog = _installed_names()
+    catalog.update({name.casefold(): name for name in _shared_names()})
     names = []
     for font in fonts:
         name = catalog.get(font.strip().casefold())

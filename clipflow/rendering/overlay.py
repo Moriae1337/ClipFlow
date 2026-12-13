@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from clipflow.rendering.font_diagnostics import font_diagnostics
+from clipflow.rendering.shared_fonts import ass_fonts
 
 
 def build_overlay_filter(
@@ -34,7 +35,7 @@ def build_overlay_filter(
     if kind == "ass":
         graph = (
             f"[0:v:0]setpts=PTS+{start:.9f}/TB,"
-            "ass=overlay.ass,"
+            f"ass=overlay.ass{ass_fonts()},"
             f"setpts=PTS-{start:.9f}/TB"
         )
 
@@ -63,12 +64,13 @@ def _layer_filter(kind: str) -> str:
         )
     if kind != "ass":
         raise ValueError("Unsupported overlay type")
+    fonts = ass_fonts()
     # Direct ASS alpha can square partial opacity. White minus black gives
     # transmittance, even for black glyphs, shadows and overlapping events.
     return (
         "[0:v:0]format=gbrp,lutrgb=r=0:g=0:b=0,split[bg][inv];"
-        "[bg]ass=overlay.ass,split[rgb][dark];"
-        "[inv]negate,ass=overlay.ass,extractplanes=g[light];"
+        f"[bg]ass=overlay.ass{fonts},split[rgb][dark];"
+        f"[inv]negate,ass=overlay.ass{fonts},extractplanes=g[light];"
         "[dark]extractplanes=g[black];"
         "[light][black]blend=all_mode=difference,negate[mask];"
         "[rgb][mask]alphamerge,format=gbrap,setparams=alpha_mode=premultiplied,"

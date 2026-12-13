@@ -13,6 +13,34 @@ from clipflow.rendering import fonts
 from clipflow.rendering.font_diagnostics import font_diagnostics
 
 
+def test_shared_font_reference_and_ass_name(tmp_path, monkeypatch):
+    from clipflow.application.mcp.typography import _font
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.rendering.shared_fonts import ass_fonts
+
+    data = tmp_path / "shared [data], test"
+    folder = data / "fonts"
+    folder.mkdir(parents=True)
+    path = folder / "Caption.otf"
+    path.touch()
+    project = tmp_path / "project"
+    project.mkdir()
+    ws = Workspace(project)
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(data))
+    monkeypatch.setattr(fonts, "_font_dirs", lambda: [])
+    monkeypatch.setattr(fonts.ImageFont, "FreeTypeFont", lambda *a: SimpleNamespace(getname=lambda: ("Test", "Bold")))
+    result = fonts.list_fonts("test bold")
+    ref = result["shared_files"]["Test Bold"][0]
+    assert ref == "shared:fonts/Caption.otf"
+    assert _font(ws, ref) == path
+    assert ass_fonts().startswith(":fontsdir=")
+    with pytest.raises(ValueError):
+        _font(ws, "shared:fonts/../Caption.otf")
+    (folder / "notes.txt").touch()
+    with pytest.raises(ValueError, match="TTF or OTF"):
+        ass_fonts()
+
+
 def test_list_fonts_reads_collections_deduplicates_and_pages(tmp_path, monkeypatch):
     for file in ["titles.TTC", "regular.otf", "broken.ttf", "skip.txt"]:
         (tmp_path / file).touch()
