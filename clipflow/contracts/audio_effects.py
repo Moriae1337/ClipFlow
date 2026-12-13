@@ -150,6 +150,17 @@ class Modulation(BaseModel):
         return value
 
 
+class Doppler(Modulation):
+    """Simulate a straight flyby with closest audible passage at timeline time at_s."""
+
+    kind: Literal["doppler"]
+    at_s: float = Field(ge=0)
+    speed_mps: float = Field(default=60, ge=1, le=150)
+    distance_m: float = Field(default=10, ge=.5, le=500)
+    direction: Literal["left_to_right", "right_to_left"] = "left_to_right"
+    pan_amount: float = Field(default=.9, ge=0, le=1)
+
+
 class FrequencyShifter(Modulation):
     """Shift spectral components by a fixed signed offset in Hz."""
 
@@ -371,5 +382,5 @@ class ReverseReverb(BaseModel):
 
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
-    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter,
+    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter, Doppler,
 ]

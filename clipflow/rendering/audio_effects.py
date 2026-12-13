@@ -17,6 +17,7 @@ from clipflow.contracts.audio_effects import (
     Chorus,
     Compressor,
     Delay,
+    Doppler,
     Drive,
     Flanger,
     FrequencyShifter,
@@ -364,6 +365,32 @@ def _delayed_samples(audio: np.ndarray, position: np.ndarray) -> np.ndarray:
     return (1 - fraction) * a + fraction * b
 
 
+def doppler(audio: np.ndarray, effect: Doppler) -> np.ndarray:
+    """Retard stereo samples by travel time relative to the closest point of a flyby."""
+    c = 343.0
+    beta = effect.speed_mps / c
+    a = effect.distance_m / c
+    pan = effect.pan_amount if effect.direction == "left_to_right" else -effect.pan_amount
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for start in range(0, len(audio), RATE):
+        end = min(start + RATE, len(audio))
+        i = np.arange(start, end)
+        q = i / RATE - effect.at_s + a
+        # Solve for emission time relative to closest approach using the causal root.
+        u = (q - np.sqrt((beta * q) ** 2 + (1 - beta**2) * a**2)) / (1 - beta**2)
+        offset = effect.speed_mps * u
+        distance = np.hypot(offset, effect.distance_m)
+        position = np.clip((u + effect.at_s) * RATE, -1, i)
+        wet = _delayed_samples(audio, position)
+        balance = pan * offset / distance
+        wet *= (effect.distance_m / distance)[:, None]
+        wet *= np.sqrt(np.column_stack((1 - balance, 1 + balance)))
+        mix = _control_samples(effect.mix, start, end, len(audio))
+        output[start:end] = (1 - mix) * audio[start:end] + mix * (wet * gain)
+    return output
+
+
 def ring_modulation(audio: np.ndarray, effect: RingModulation) -> np.ndarray:
     """Apply a phase-continuous stereo carrier and blend on the full track clock."""
     gain = 10 ** (effect.output_db / 20)
@@ -581,6 +608,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, Doppler):
+            audio = doppler(audio, effect)
             continue
         if isinstance(effect, RingModulation):
             audio = ring_modulation(audio, effect)

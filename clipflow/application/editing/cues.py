@@ -123,9 +123,17 @@ def rank_sfx(ws, query, folders, limit=5, spectral=True, method="auto"):
     tokens = set(re.findall(r"[^\W_]+", query.casefold()))
     if not tokens or not 1 <= limit <= 10:
         raise ValueError("Use a query and a limit of 1–10.")
-    if method not in {"auto", "legacy", "semantic"}:
-        raise ValueError("Use auto, legacy or semantic.")
+    if method not in {"auto", "legacy", "semantic", "hybrid"}:
+        raise ValueError("Use auto, legacy, semantic or hybrid.")
     rows, more = local.search("", 1, 10000)
+    if method == "hybrid":
+        report = semantic_search(ws, query, rows, more, 10)
+        terms = {word for word in tokens if len(word) >= 3}
+        for row in report["results"]:
+            words = set(re.findall(r"[^\W_]+", row["title"].casefold()))
+            row["title_hits"] = len(terms & words)
+        ranked = sorted(report["results"], key=lambda row: -row["title_hits"])
+        return dict(report, method="hybrid", results=ranked[:limit])
     if method == "semantic" or (method == "auto" and model_directory(ws).is_dir()):
         if method == "auto":
             for row in rows:
