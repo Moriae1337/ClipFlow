@@ -71,6 +71,34 @@ class ParametricEQ(BaseModel):
         return value
 
 
+class DownwardDynamics(BaseModel):
+    """Attenuate quiet passages below a linked stereo RMS threshold in dBFS."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str = Field(min_length=1)
+    enabled: bool = True
+    threshold_db: float = Field(default=-30, ge=-90, le=0)
+    range_db: float = Field(default=30, ge=0, le=90)
+    attack_ms: float = Field(default=2, ge=.01, le=2000)
+    release_ms: float = Field(default=180, ge=.01, le=9000)
+    mix: float = Field(default=1, ge=0, le=1)
+
+
+class Expander(DownwardDynamics):
+    """Reduce quiet sounds with the FFmpeg agate RMS ratio, capped at range_db attenuation."""
+
+    kind: Literal["expander"]
+    ratio: float = Field(default=2, ge=1, le=100)
+
+
+class NoiseGate(DownwardDynamics):
+    """Suppress pauses with a high FFmpeg agate RMS ratio, capped at range_db attenuation."""
+
+    kind: Literal["noise_gate"]
+    ratio: float = Field(default=20, ge=1, le=100)
+
+
 class DeEsser(BaseModel):
     """Reduce high-band energy above a stereo-linked RMS threshold in dBFS."""
 
@@ -436,5 +464,5 @@ class ReverseReverb(BaseModel):
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
     ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter, Doppler,
-    ReverseDelay, DeEsser,
+    ReverseDelay, DeEsser, Expander, NoiseGate,
 ]
