@@ -63,9 +63,32 @@ Use the same `CLIPFLOW_DATA_DIR` to share installed models. Catalogs and
 caches keep their existing per-workspace namespaces. Media and outputs
 remain project-local. Registration grants no new external media access.
 
+### Shared asset directories
+
+With `CLIPFLOW_DATA_DIR` set, defaults are `sfxs/`, `fonts/` and `overlays/`
+below that root. Override any one for this OS user, even without a data root:
+
+~~~powershell
+clipflow assets list
+clipflow assets set overlays "E:\My Overlays"
+clipflow assets set sfx "D:\Sounds"
+clipflow assets set fonts "D:\Type"
+clipflow assets reset overlays
+~~~
+
+The local CLI saves paths in `~/.clipflow/assets.json`. It never moves or
+deletes assets. Only register trusted folders intended for all your projects.
+Missing custom directories do not fall back to defaults. Reset removes one
+override. Changing a binding affects future lookups, including saved plans.
+Use `shared:sfx/Hit.wav`, `shared:fonts/Caption.ttf` or
+`shared:overlays/Smoke/Title.png` in the corresponding tools. Shared
+overlays currently support PNG and ASS by explicit reference in
+`preview_overlay` and `render_overlay`, plus ASS for project subtitles.
+Project-relative paths and local search defaults are unchanged.
+
 ### Shared fonts
 
-Put trusted TTF or OTF files directly under `CLIPFLOW_DATA_DIR/fonts/`.
+Put trusted TTF or OTF files directly in the configured fonts folder.
 Keep licenses and other files outside this folder. FFmpeg scans the whole
 directory, so links, subdirectories and non-font entries are rejected.
 No system font installation is needed. Use `list_fonts` and pass a returned
