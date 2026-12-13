@@ -26,6 +26,7 @@ from clipflow.contracts.audio_effects import (
     StereoWidth,
     Stutter,
     TapeStop,
+    Tremolo,
 )
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
@@ -360,6 +361,20 @@ def _delayed_samples(audio: np.ndarray, position: np.ndarray) -> np.ndarray:
     return (1 - fraction) * a + fraction * b
 
 
+def tremolo(audio: np.ndarray, effect: Tremolo) -> np.ndarray:
+    """Pulse both channels in phase with a peak anchored to timeline seconds."""
+    hz = effect.speed_hz or effect.bpm / (60 * effect.beats)
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        phase = (np.arange(i, j) / RATE - effect.peak_at_s) * hz
+        mix = _control_samples(effect.mix, i, j, len(audio))
+        pulse = np.sin(np.pi * phase[:, None]) ** 2
+        output[i:j] = audio[i:j] * ((1 - mix) + mix * gain * (1 - pulse))
+    return output
+
+
 def chorus(audio: np.ndarray, effect: Chorus) -> np.ndarray:
     """Sweep delayed copies on the full track clock without extending the timeline."""
     output = np.empty_like(audio)
@@ -522,6 +537,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, Tremolo):
+            audio = tremolo(audio, effect)
             continue
         if isinstance(effect, Chorus):
             audio = chorus(audio, effect)

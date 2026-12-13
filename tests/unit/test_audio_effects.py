@@ -21,6 +21,7 @@ from clipflow.contracts.audio_effects import (
     StereoWidth,
     Stutter,
     TapeStop,
+    Tremolo,
 )
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
@@ -38,6 +39,14 @@ def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     np.testing.assert_array_equal(wet[:48000], audio[:48000])
     assert not wet[:, 1].any()
     assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
+
+
+def test_tremolo_anchors_beat_and_hz_modes_to_the_same_peak():
+    audio = np.ones((15001, 2), dtype=np.float32)
+    for timing in (dict(speed_hz=4), dict(bpm=120, beats=.5)):
+        effect = Tremolo(id="pulse", kind="tremolo", peak_at_s=.0625, **timing)
+        wet = apply_effects(audio, [effect])
+        np.testing.assert_allclose(wet[[3000, 9000, 15000]], [[1, 1], [0, 0], [1, 1]], atol=1e-7)
 
 
 def test_chorus_interpolates_stereo_delay_across_blocks():
