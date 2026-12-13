@@ -60,6 +60,59 @@ def test_despill_respects_object_and_matte_edges_before_fade():
     np.testing.assert_array_equal(result[..., 3], render_composition_frame(plain, 2, read, masks)[..., 3])
 
 
+def test_layer_corrections_precede_despill_opacity_and_matte():
+    layer = VisualLayer(
+        id="subject",
+        source_id="v",
+        start_frame=2,
+        duration_frames=1,
+        mask={"mask_id": "base"},
+        include_mask={"mask_id": "prop", "version": 3, "invert": True},
+        exclude_mask={"mask_id": "remove"},
+        despill={},
+        opacity={"value": 0.5},
+        track_matte={"layer_id": "gate"},
+    )
+    gate = VisualLayer(id="gate", source_id="g", duration_frames=4, matte_only=True)
+    plan = Composition.model_validate_json(scene(layer, gate).model_dump_json())
+
+    def masks(ref, frame):
+        assert frame == 2
+        if ref.mask_id == "prop":
+            assert ref.version == 3
+        return np.array([[{"base": 0.25, "prop": 0.25, "remove": 0.125}[ref.mask_id]]], np.float32)
+
+    def read(item, _):
+        return pixel(0, 1, 0, 1) if item.id == "subject" else pixel(0, 0, 0, 0.5)
+
+    result = render_composition_frame(plan, 2, read, masks)
+    np.testing.assert_array_equal(result, pixel(0, 0, 0, 0.625 * 0.5 * 0.5))
+
+
+def test_corrections_without_primary_mask_preserve_source_alpha():
+    layer = VisualLayer(
+        id="v",
+        source_id="v",
+        duration_frames=2,
+        include_mask={"mask_id": "add"},
+        exclude_mask={"mask_id": "cut", "invert": True},
+    )
+    plan = scene(layer)
+    source = pixel(0.5, 0, 0, 0.5)
+
+    def masks(ref, frame):
+        if ref.mask_id == "add":
+            return np.array([[255]], np.uint8)
+        return None if frame == 0 else np.array([[0]], np.uint8)
+
+    np.testing.assert_array_equal(render_composition_frame(plan, 0, lambda *_: source, masks), source)
+    np.testing.assert_array_equal(
+        render_composition_frame(plan, 1, lambda *_: source, masks), pixel(0, 0, 0, 0)
+    )
+    legacy = scene(VisualLayer(id="v", source_id="v", duration_frames=2)).model_dump_json()
+    assert "include_mask" not in legacy and "exclude_mask" not in legacy
+
+
 def test_order_local_time_and_no_inactive_reads():
     base = VisualLayer(id="base", source_id="a", duration_frames=4)
     overlay = VisualLayer(
