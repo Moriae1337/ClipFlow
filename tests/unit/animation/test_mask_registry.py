@@ -14,6 +14,7 @@ from clipflow.application.editing.masked_effects import (
 )
 from clipflow.contracts.mask_registry import MaskRegistry, ProjectMask
 from clipflow.rendering.animation import apply_animation
+from clipflow.segmentation.cleanup import MatteCleanup
 from clipflow.segmentation.edges import MaskEdges
 from clipflow.segmentation.revisions import MaskRevision
 
@@ -89,6 +90,31 @@ def test_refine_pinned_version_preserves_placement_and_undo(tmp_path):
     assert reopened.resolve("star") == third.track
     assert reopened.activate("star", 1) == first
     np.testing.assert_array_equal(store.storage.load(store.resolve("star")).masks, (pixels, 255 - pixels))
+
+
+def test_cleanup_from_pinned_version_reloads_and_rolls_back(tmp_path):
+    store = MaskRegistryStore(tmp_path)
+    mask = np.full((7, 7), 10, np.uint8)
+    mask[2:5, 2:5] = 240
+    mask[3, 3] = 10
+    first = store.storage.save(
+        MaskRevision((mask,)), source_id="plate", start_frame=8, fps=Fraction(24000, 1001)
+    )
+    store.register("subject", first, "chroma", {})
+    store.combine("subject", "subject", operation="invert")
+    settings = MatteCleanup(clip_black=0.05, clip_white=0.92, fill_holes_px=1)
+    result = store.clean_matte("subject", settings, version=1)
+    reopened = MaskRegistryStore(tmp_path)
+    assert result.recipe == {"source_version": 1, **settings.model_dump()}
+    assert reopened.resolve("subject") == result.track
+    result.track.validate_compatibility(
+        source_id="plate", width=7, height=7, fps=Fraction(24000, 1001), total_frames=9
+    )
+    expected = np.zeros_like(mask)
+    expected[2:5, 2:5] = 255
+    np.testing.assert_array_equal(reopened.storage.read_frame(result.track, 8), expected)
+    reopened.activate("subject", 1)
+    np.testing.assert_array_equal(store.storage.read_frame(store.resolve("subject"), 8), mask)
 
 
 def test_combination_pins_one_snapshot_and_can_be_undone(tmp_path):
