@@ -64,6 +64,7 @@ def _inspect(check):
 
 def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     """Report module discovery and local weight files separately from runtime probes."""
+    from clipflow.application.mcp.workspace import SHARED_SFX, shared_sfx_root
     from clipflow.bootstrap import create_effects_separator
     from clipflow.rendering.interpolation import _weights
     from clipflow.segmentation.sam2_backend import MODELS
@@ -82,6 +83,7 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     if probe_runtime and not whisper["missing_modules"]:
         whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
     return {
+        "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
         "inference_tested": False,
         "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
         "features": {

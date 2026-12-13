@@ -1,13 +1,13 @@
-"""Search user-selected sound folders inside the MCP workspace."""
+"""Search selected project and shared sound folders."""
 
 import os
 from pathlib import Path
 
-from clipflow.application.mcp.workspace import AUDIO_SUFFIXES, Workspace
+from clipflow.application.mcp.workspace import AUDIO_SUFFIXES, SHARED_SFX, Workspace, shared_sfx_path
 
 
 class LocalSFX:
-    """Match all query words against workspace-relative audio paths."""
+    """Match all query words against portable sound paths."""
 
     def __init__(self, workspace: Workspace, folders: list[str]):
         self.workspace = workspace
@@ -18,10 +18,14 @@ class LocalSFX:
         if not self.folders or any(not name.strip() for name in self.folders):
             raise ValueError("Select at least one sound folder")
         words = query.casefold().split()
-        root = self.workspace.root
         matches = set()
         for name in self.folders:
-            folder = self.workspace.contained(root / name)
+            shared = name == SHARED_SFX or name.startswith(SHARED_SFX + "/")
+            if shared:
+                root, folder = shared_sfx_path(name)
+            else:
+                root = self.workspace.root
+                folder = self.workspace.contained(root / name)
             if not folder.is_dir():
                 raise ValueError(f"Sound folder not found: {name}")
             for base, dirs, files in os.walk(folder):
@@ -33,7 +37,11 @@ class LocalSFX:
                         continue
                     relative = path.relative_to(root).as_posix()
                     if all(word in relative.casefold() for word in words) and path.is_file():
-                        matches.add(self.workspace.audio(str(path)).relative_to(root).as_posix())
+                        if shared:
+                            if path.resolve() == path:
+                                matches.add(f"{SHARED_SFX}/{relative}")
+                        else:
+                            matches.add(self.workspace.audio(str(path)).relative_to(root).as_posix())
         paths = sorted(matches, key=lambda p: (p.casefold(), p))
         start = (page - 1) * limit
         results = [

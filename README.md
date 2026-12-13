@@ -35,6 +35,34 @@ BandIt uses `models/bandit/` under that root, RIFE and FILM use
 priority for their respective models. An unset or empty data root preserves
 previous defaults. Workspace and output paths stay unchanged. No files are moved or downloaded.
 
+### Named workspaces
+
+Register each existing project directory once from the local CLI:
+
+~~~powershell
+clipflow workspace add toji "D:\Edits\Toji"
+clipflow workspace add travel "D:\Edits\Travel"
+clipflow workspace list
+clipflow-mcp --workspace-name toji
+~~~
+
+Each server selects one root at startup. Start another process for another
+project. There is no global active project or MCP operation for switching
+or editing registrations. Use separate, non-nested directories. Named
+registrations reject drive roots, the home directory, redirected paths
+and directories whose filesystem identity changed since registration.
+
+`clipflow workspace remove toji` forgets the name in
+`~/.clipflow/workspaces.json`. It leaves the project and running servers
+alone. Stop a running server to end its access. The existing explicit
+`--workspace PATH` mode remains available to the launcher. The registry
+is a convenience for trusted local users, not an OS sandbox. Processes
+with shell or configuration access can still launch servers directly.
+
+Use the same `CLIPFLOW_DATA_DIR` to share installed models. Catalogs and
+caches keep their existing per-workspace namespaces. Media and outputs
+remain project-local. Registration grants no new external media access.
+
 ### MCP source catalog
 
 By default MCP uses `.clipflow-library/catalog.sqlite3` in the workspace.

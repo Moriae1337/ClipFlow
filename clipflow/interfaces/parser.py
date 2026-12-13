@@ -162,6 +162,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.30,
         help="Provisional minimum cosine for semantic candidates; not confidence.",
     )
+    workspace = subparsers.add_parser("workspace", help="Manage local workspace registrations.")
+    actions = workspace.add_subparsers(dest="action", required=True)
+    add = actions.add_parser("add", help="Register an existing project directory.")
+    add.add_argument("name")
+    add.add_argument("path", type=Path)
+    actions.add_parser("list", help="List registered project directories.")
+    remove = actions.add_parser("remove", help="Forget a name without deleting files.")
+    remove.add_argument("name")
+
     models = subparsers.add_parser("models", help="Check local weights or explicitly fetch missing files.")
     models.add_argument("action", choices=["check", "fetch"])
     models.add_argument("profile", choices=list(get_args(ModelProfile)))

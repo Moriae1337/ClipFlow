@@ -11,17 +11,17 @@ from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.rendering.audio_timeline import render_mix, replace_sound
 
 
-def _media(workspace, path):
+def _media(workspace, path, *, sfx=False):
     if Path(path).suffix.lower() in VIDEO_SUFFIXES:
         return workspace.video(path, allow_generated=True)
-    return workspace.audio(path)
+    return workspace.sound_effect(path) if sfx else workspace.audio(path)
 
 
 def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = None) -> dict:
     """Export a stereo master and optionally replace a matching video's audio."""
-    paths = {event.path for track in plan.tracks for event in track.events}
-    paths.update(event.stem for track in plan.tracks for event in track.events if event.stem)
-    sources = {name: _media(workspace, name) for name in sorted(paths)}
+    paths = {(event.path, track.role == "sfx") for track in plan.tracks for event in track.events}
+    paths.update((event.stem, False) for track in plan.tracks for event in track.events if event.stem)
+    sources = {name: _media(workspace, name, sfx=sfx) for name, sfx in sorted(paths)}
     source = workspace.video(video, allow_generated=True) if video else None
     if source:
         from clipflow.rendering.animation_video import probe_video

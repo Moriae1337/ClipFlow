@@ -4,10 +4,40 @@ import re
 from pathlib import Path
 from typing import Optional, Union
 
-from clipflow.infrastructure.data_paths import cache_root, configured_catalog, workspace_id
+from clipflow.infrastructure.data_paths import cache_root, configured_catalog, data_root, workspace_id
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".opus"}
+
+
+SHARED_SFX = "shared:sfx"
+
+
+def shared_sfx_root() -> Optional[Path]:
+    """Find the operator's effects library without creating or following redirects."""
+    data = data_root()
+    if data is None:
+        return None
+    folder = data / "sfxs"
+    if folder.resolve() != folder or not folder.is_dir():
+        return None
+    return folder
+
+
+def shared_sfx_path(reference: str) -> tuple[Path, Path]:
+    """Resolve a portable sound reference within the shared effects library."""
+    root = shared_sfx_root()
+    if root is None:
+        raise ValueError("Shared SFX library unavailable")
+    parts = reference.split("/")
+    if parts[0] != SHARED_SFX or any(
+        part in {"", ".", ".."} or ":" in part or "\\" in part for part in parts[1:]
+    ):
+        raise ValueError("Invalid shared SFX reference")
+    path = root.joinpath(*parts[1:])
+    if not path.is_relative_to(root) or path.resolve() != path:
+        raise ValueError("Shared SFX paths must stay inside their library without redirects")
+    return root, path
 
 
 class Workspace:
@@ -83,6 +113,15 @@ class Workspace:
     def audio(self, path: str) -> Path:
         """Resolve a music source from the audio-file allowlist."""
         return self._media(path, AUDIO_SUFFIXES)
+
+    def sound_effect(self, path: str) -> Path:
+        """Read a local sound or a shared SFX reference without widening general audio access."""
+        if not path.startswith(SHARED_SFX + "/"):
+            return self.audio(path)
+        _, source = shared_sfx_path(path)
+        if source.suffix.lower() not in AUDIO_SUFFIXES or not source.is_file():
+            raise ValueError("Expected a shared sound effect file")
+        return source
 
     def overlay(self, path: str) -> Path:
         """Resolve a supported visual overlay inside the workspace."""

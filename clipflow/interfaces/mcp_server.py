@@ -13,9 +13,9 @@ from clipflow.interfaces.mcp.transport import run_stdio as run_stdio
 def main(argv=None) -> int:
     """Start a local MCP server with explicit workspace and optional dependencies."""
     parser = argparse.ArgumentParser(description="Control ClipFlow from a connected Codex agent.")
-    parser.add_argument(
-        "--workspace", type=Path, required=True, help="Root containing allowed source media and outputs."
-    )
+    root = parser.add_mutually_exclusive_group(required=True)
+    root.add_argument("--workspace", type=Path, help="Root containing allowed source media and outputs.")
+    root.add_argument("--workspace-name", help="Open one project registered with clipflow workspace add.")
     args = parser.parse_args(argv)
     if sys.version_info < (3, 10):
         parser.error("ClipFlow MCP requires Python 3.10+; core ClipFlow still supports Python 3.9")
@@ -29,8 +29,15 @@ def main(argv=None) -> int:
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     try:
-        jobs = EditJobs(Workspace(args.workspace))
-    except (OSError, ValueError) as error:
+        if args.workspace_name is not None:
+            from clipflow.application.workspaces import registered_workspace
+
+            args.workspace = registered_workspace(args.workspace_name)
+        workspace = Workspace(args.workspace)
+        if args.workspace_name is not None:
+            workspace.contained(args.workspace / "output" / "mcp" / "clipflow.server.lock")
+        jobs = EditJobs(workspace)
+    except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     with ExitStack() as stack:
         try:

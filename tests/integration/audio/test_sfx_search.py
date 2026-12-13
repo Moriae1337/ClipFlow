@@ -22,6 +22,33 @@ def jobs(tmp_path, monkeypatch):
         instance.close()
 
 
+def test_shared_sounds_are_explicit_and_scoped(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(data))
+    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
+    root = tmp_path / "edit"
+    sound = data / "sfxs" / "Hits" / "click.wav"
+    for path in (sound, root / "sfxs" / "click.wav", data / "private.wav", sound.with_suffix(".txt")):
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.touch()
+    jobs = EditJobs(Workspace(root))
+    try:
+        assert jobs.search_sfx("click", None, 1, 5)["results"][0]["path"] == "sfxs/click.wav"
+        rows = jobs.search_sfx("click", ["shared:sfx", "shared:sfx/Hits"], 1, 5)["results"]
+        assert [row["path"] for row in rows] == ["shared:sfx/Hits/click.wav"]
+        assert jobs.workspace.sound_effect(rows[0]["path"]) == sound
+        for ref in ("shared:sfx/../private.wav", "shared:sfx/Hits/click.txt", str(sound)):
+            with pytest.raises(ValueError):
+                jobs.workspace.sound_effect(ref)
+        with pytest.raises((ValueError, OSError)):
+            jobs.workspace.audio(rows[0]["path"])
+        monkeypatch.delenv("CLIPFLOW_DATA_DIR")
+        with pytest.raises(ValueError, match="unavailable"):
+            jobs.search_sfx("", ["shared:sfx"], 1, 5)
+    finally:
+        jobs.close()
+
+
 def test_local_library(jobs, tmp_path, monkeypatch):
     monkeypatch.setattr(openverse, "urlopen", lambda *a, **kw: pytest.fail("unexpected network"))
     for name in ["sfxs/Whoosh/Deep.WAV", "sfxs/Whoosh/Deep.txt", "pack/Deep Whoosh.ogg"]:

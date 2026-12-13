@@ -150,7 +150,7 @@ def rank_sfx(ws, query, folders, limit=5, spectral=True, method="auto"):
     pool, skipped = [], []
     for row in candidates[:24]:
         if spectral:
-            path = ws.audio(row["path"])
+            path = ws.sound_effect(row["path"])
             try:
                 x = _decode(path, 0, 2)
             except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
