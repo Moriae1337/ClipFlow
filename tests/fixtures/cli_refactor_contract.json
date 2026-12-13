@@ -818,6 +818,135 @@
               }
             ]
           },
+          "workspace": {
+            "prog": "clipflow workspace",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "action",
+                "option_strings": [],
+                "required": true,
+                "nargs": "A...",
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": {
+                  "add": {
+                    "prog": "clipflow workspace add",
+                    "description": null,
+                    "allow_abbrev": true,
+                    "actions": [
+                      {
+                        "dest": "help",
+                        "option_strings": [
+                          "-h",
+                          "--help"
+                        ],
+                        "required": false,
+                        "nargs": 0,
+                        "help": "show this help message and exit",
+                        "const": null,
+                        "default": "==SUPPRESS==",
+                        "type": null,
+                        "choices": null
+                      },
+                      {
+                        "dest": "name",
+                        "option_strings": [],
+                        "required": true,
+                        "nargs": null,
+                        "help": null,
+                        "const": null,
+                        "default": null,
+                        "type": null,
+                        "choices": null
+                      },
+                      {
+                        "dest": "path",
+                        "option_strings": [],
+                        "required": true,
+                        "nargs": null,
+                        "help": null,
+                        "const": null,
+                        "default": null,
+                        "type": "pathlib.Path",
+                        "choices": null
+                      }
+                    ]
+                  },
+                  "list": {
+                    "prog": "clipflow workspace list",
+                    "description": null,
+                    "allow_abbrev": true,
+                    "actions": [
+                      {
+                        "dest": "help",
+                        "option_strings": [
+                          "-h",
+                          "--help"
+                        ],
+                        "required": false,
+                        "nargs": 0,
+                        "help": "show this help message and exit",
+                        "const": null,
+                        "default": "==SUPPRESS==",
+                        "type": null,
+                        "choices": null
+                      }
+                    ]
+                  },
+                  "remove": {
+                    "prog": "clipflow workspace remove",
+                    "description": null,
+                    "allow_abbrev": true,
+                    "actions": [
+                      {
+                        "dest": "help",
+                        "option_strings": [
+                          "-h",
+                          "--help"
+                        ],
+                        "required": false,
+                        "nargs": 0,
+                        "help": "show this help message and exit",
+                        "const": null,
+                        "default": "==SUPPRESS==",
+                        "type": null,
+                        "choices": null
+                      },
+                      {
+                        "dest": "name",
+                        "option_strings": [],
+                        "required": true,
+                        "nargs": null,
+                        "help": null,
+                        "const": null,
+                        "default": null,
+                        "type": null,
+                        "choices": null
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
           "models": {
             "prog": "clipflow models",
             "description": null,

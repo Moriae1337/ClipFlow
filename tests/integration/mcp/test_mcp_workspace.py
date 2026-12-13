@@ -5,6 +5,38 @@ import pytest
 pytestmark = pytest.mark.core
 
 
+def test_named_workspaces_are_separate_and_removal_preserves_media(tmp_path, monkeypatch):
+    from clipflow.application import workspaces
+    from clipflow.application.mcp.workspace import Workspace
+
+    registry = tmp_path / "config" / "workspaces.json"
+    monkeypatch.setattr(workspaces, "_registry", lambda: registry)
+    a, b = tmp_path / "A", tmp_path / "B"
+    a.mkdir()
+    b.mkdir()
+    (b / "clip.mp4").touch()
+    workspaces.add_workspace("a", a)
+    workspaces.add_workspace("b", b)
+    with pytest.raises(ValueError):
+        workspaces.add_workspace("disk", tmp_path.parents[-1])
+    with pytest.raises(ValueError):
+        workspaces.add_workspace("a", b)
+    child = a / "child"
+    child.mkdir()
+    with pytest.raises(ValueError, match="overlap"):
+        workspaces.add_workspace("child", child)
+    with pytest.raises(ValueError):
+        Workspace(workspaces.registered_workspace("a")).video(str(b / "clip.mp4"))
+    workspaces.remove_workspace("b")
+    assert (b / "clip.mp4").is_file()
+    with pytest.raises(ValueError, match="Unknown"):
+        workspaces.registered_workspace("b")
+    a.rename(tmp_path / "old")
+    a.mkdir()
+    with pytest.raises(ValueError, match="changed"):
+        workspaces.registered_workspace("a")
+
+
 def test_media_paths_and_exclusive_runs(tmp_path):
     from clipflow.application.mcp.workspace import Workspace
 
