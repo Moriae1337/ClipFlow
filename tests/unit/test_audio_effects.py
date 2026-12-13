@@ -10,9 +10,11 @@ from clipflow.contracts.audio_effects import (
     Compressor,
     Delay,
     Drive,
+    Flanger,
     HighPass,
     LowPass,
     ParametricEQ,
+    Phaser,
     Reverb,
     ReverseReverb,
     StereoWidth,
@@ -22,6 +24,19 @@ from clipflow.contracts.audio_effects import (
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+@pytest.mark.parametrize("model,kind", [(Phaser, "phaser"), (Flanger, "flanger")])
+def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
+    audio = np.zeros((96000, 2), dtype=np.float32)
+    audio[:, 0] = .2 * np.sin(2 * np.pi * 440 * np.arange(len(audio)) / 48000)
+    mix = dict(keys=[dict(at=0, value=0, hold=True), dict(at=.5, value=1), dict(at=1, value=1)])
+    wet = apply_effects(audio, [model(id="sweep", kind=kind, mix=mix)])
+    assert wet.shape == audio.shape and np.isfinite(wet).all()
+    np.testing.assert_array_equal(wet[:48000], audio[:48000])
+    assert not wet[:, 1].any()
+    assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
 
 
 def test_bitcrusher_holds_stereo_across_blocks_and_preserves_dry_samples():
