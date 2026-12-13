@@ -33,10 +33,12 @@ class Composition(BaseModel):
 
     def walk(self):
         """Yield groups and descendants in depth-first order."""
+
         def visit(layers):
             for layer in layers:
                 yield layer
                 yield from visit(layer.children)
+
         yield from visit(self.layers)
 
     @model_validator(mode="after")

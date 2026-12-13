@@ -7,13 +7,12 @@ import av
 import numpy as np
 import pytest
 
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.application.mcp.overlay_layers import add_overlay, preview_composition
 from clipflow.application.editing.mask_registry import MaskRegistryStore
-from clipflow.segmentation.revisions import MaskRevision
-
+from clipflow.application.mcp.overlay_layers import add_overlay, preview_composition
+from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.effect_stack import EffectStack
 from clipflow.rendering.stack_cpu import render_stack
+from clipflow.segmentation.revisions import MaskRevision
 
 
 def test_clear_cutout_edges_preserve_default_reflection():
@@ -30,10 +29,21 @@ def test_clear_cutout_edges_preserve_default_reflection():
 @pytest.fixture
 def workspace(tmp_path):
     for name, color, count in [("base", "blue", 8), ("top", "red", 4)]:
-        subprocess.run([
-            "ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"color={color}:s=64x36:r=30000/1001",
-            "-frames:v", str(count), str(tmp_path / f"{name}.mp4"),
-        ], check=True)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                f"color={color}:s=64x36:r=30000/1001",
+                "-frames:v",
+                str(count),
+                str(tmp_path / f"{name}.mp4"),
+            ],
+            check=True,
+        )
     return Workspace(tmp_path)
 
 
@@ -45,31 +55,47 @@ def samples(ws, path, first=0, count=None):
 
 def test_source_mask_follows_trim_speed_reverse_and_loop(workspace):
     store = MaskRegistryStore(workspace.root)
-    track = store.storage.save(MaskRevision((np.full((36, 64), 255, np.uint8),)),
-                               source_id="top.mp4", start_frame=1, fps=Fraction(30000, 1001))
+    track = store.storage.save(
+        MaskRevision((np.full((36, 64), 255, np.uint8),)),
+        source_id="top.mp4",
+        start_frame=1,
+        fps=Fraction(30000, 1001),
+    )
     store.register("pulse", track, "manual", {})
-    for speed, reverse, expected in [(1, False, [1,4,7]), (1, True, [3,6]), (0.5, True, [5,6])]:
-        plan = add_overlay(workspace, video="base.mp4", layer_id="p", path="top.mp4",
-                           start_frame=1, duration_frames=7, source_start_seconds=1001 / 30000,
-                           loop=True, speed=speed, reverse=reverse,
-                           mask={"mask_id":"pulse","time_space":"source"})
+    for speed, reverse, expected in [(1, False, [1, 4, 7]), (1, True, [3, 6]), (0.5, True, [5, 6])]:
+        plan = add_overlay(
+            workspace,
+            video="base.mp4",
+            layer_id="p",
+            path="top.mp4",
+            start_frame=1,
+            duration_frames=7,
+            source_start_seconds=1001 / 30000,
+            loop=True,
+            speed=speed,
+            reverse=reverse,
+            mask={"mask_id": "pulse", "time_space": "source"},
+        )
         actual = samples(workspace, plan["composition"])
         assert [i for i, value in enumerate(actual) if value > 120] == expected
         assert samples(workspace, plan["composition"], expected[-1], 1)[0] > 120
 
 
 def test_group_roundtrip_child_edit_and_adjustment(workspace):
-    from clipflow.application.mcp.overlay_layers import precompose, update_layer, add_adjustment
-    p = add_overlay(workspace, video="base.mp4", layer_id="r", path="top.mp4",
-                    start_frame=1, duration_frames=4)["composition"]
-    p = add_overlay(workspace, composition=p, layer_id="s", path="top.mp4",
-                    start_frame=5, duration_frames=2)["composition"]
-    grouped = precompose(workspace, p, ["r","s"], "g")["composition"]
+    from clipflow.application.mcp.overlay_layers import add_adjustment, precompose, update_layer
+
+    p = add_overlay(
+        workspace, video="base.mp4", layer_id="r", path="top.mp4", start_frame=1, duration_frames=4
+    )["composition"]
+    p = add_overlay(workspace, composition=p, layer_id="s", path="top.mp4", start_frame=5, duration_frames=2)[
+        "composition"
+    ]
+    grouped = precompose(workspace, p, ["r", "s"], "g")["composition"]
     grouped = precompose(workspace, grouped, ["g"], "nested")["composition"]
     assert samples(workspace, p) == samples(workspace, grouped)
-    changed = update_layer(workspace, grouped, "r", {"opacity":0.5}, None)["composition"]
+    changed = update_layer(workspace, grouped, "r", {"opacity": 0.5}, None)["composition"]
     assert 110 < samples(workspace, changed, 1, 1)[0] < 140
-    op = EffectStack(effects=[{"kind":"opacity","value":0.5}])
+    op = EffectStack(effects=[{"kind": "opacity", "value": 0.5}])
     result = add_adjustment(workspace, grouped, "fade", op, 1, 1, None)
     assert 110 < samples(workspace, result["composition"], 1, 1)[0] < 140
     assert samples(workspace, result["composition"], 2, 1)[0] > 240
@@ -78,16 +104,32 @@ def test_group_roundtrip_child_edit_and_adjustment(workspace):
 def test_adjustment_is_interpolated_once():
     from clipflow.contracts.composition import Composition
     from clipflow.rendering.composition_renderer import render_composition_frame
-    plan = Composition(id="c", width=2, height=1, fps_num=30, duration_frames=1, layers=[
-        dict(id="base", source_id="x", duration_frames=1),
-        dict(id="a", source_id="@adjustment", duration_frames=1, adjustment=True,
-             effects={"effects":[{"kind":"opacity","value":0}]}, opacity={"value":0.5},
-             mask={"mask_id":"m"})])
-    image = np.ones((1,2,4),np.float32)
-    y = render_composition_frame(plan,0,lambda *_:image,lambda *_:np.array([[0.5,0]],np.float32),
-                                 render_stack=render_stack)
-    np.testing.assert_array_equal(y[0,:,0],[0.75,1])
-    assert image.min()==1
+
+    plan = Composition(
+        id="c",
+        width=2,
+        height=1,
+        fps_num=30,
+        duration_frames=1,
+        layers=[
+            dict(id="base", source_id="x", duration_frames=1),
+            dict(
+                id="a",
+                source_id="@adjustment",
+                duration_frames=1,
+                adjustment=True,
+                effects={"effects": [{"kind": "opacity", "value": 0}]},
+                opacity={"value": 0.5},
+                mask={"mask_id": "m"},
+            ),
+        ],
+    )
+    image = np.ones((1, 2, 4), np.float32)
+    y = render_composition_frame(
+        plan, 0, lambda *_: image, lambda *_: np.array([[0.5, 0]], np.float32), render_stack=render_stack
+    )
+    np.testing.assert_array_equal(y[0, :, 0], [0.75, 1])
+    assert image.min() == 1
 
 
 def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
@@ -109,28 +151,132 @@ def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
     monkeypatch.setattr(SamSegmenter, "__init__", lambda *_: None)
     monkeypatch.setattr(SamSegmenter, "segment", predict)
     monkeypatch.setattr(SamVideoTracker, "__init__", lambda *_: None)
-    monkeypatch.setattr(SamVideoTracker, "track", lambda self, path, seed, **kw: enumerate([seed,seed]))
-    correct(workspace,"m",2,(0,0,12,12),[(2,3)],[(7,9)],"fast",1)
+    monkeypatch.setattr(SamVideoTracker, "track", lambda self, path, seed, **kw: enumerate([seed, seed]))
+    correct(workspace, "m", 2, (0, 0, 12, 12), [(2, 3)], [(7, 9)], "fast", 1)
     changed = store.storage.load(store.resolve("m")).masks
-    assert [int(m[-1,0]) for m in changed] == [255,0,0]
-    assert store.activate("m",1) == first
-    assert store.resolve("m",2) != first
+    assert [int(m[-1, 0]) for m in changed] == [255, 0, 0]
+    assert store.activate("m", 1) == first
+    assert store.resolve("m", 2) != first
 
 
 def test_final_pins_active_mask_and_preserves_timing(workspace):
     from clipflow.application.mcp.overlay_layers import render_final
+
     store = MaskRegistryStore(workspace.root)
+
     def register(value):
-        revision = MaskRevision((np.full((36,64),value,np.uint8),))
-        track = store.storage.save(revision,source_id="base.mp4",start_frame=2,fps=Fraction(30000,1001))
-        store.register("selected",track,"manual",{})
+        revision = MaskRevision((np.full((36, 64), value, np.uint8),))
+        track = store.storage.save(revision, source_id="base.mp4", start_frame=2, fps=Fraction(30000, 1001))
+        store.register("selected", track, "manual", {})
+
     register(255)
-    path = add_overlay(workspace,video="base.mp4",path="top.mp4",layer_id="p",start_frame=1,
-                       duration_frames=3,mask={"mask_id":"selected"})["composition"]
-    final = render_final(workspace,path,"ffv1",False)
+    path = add_overlay(
+        workspace,
+        video="base.mp4",
+        path="top.mp4",
+        layer_id="p",
+        start_frame=1,
+        duration_frames=3,
+        mask={"mask_id": "selected"},
+    )["composition"]
+    final = render_final(workspace, path, "ffv1", False)
     register(0)
     with av.open(str(workspace.root / final["video"])) as video:
         frames = list(video.decode(video=0))
-        assert len(frames)==8 and frames[2].to_ndarray(format="rgb24")[18,32,0]>240
-    assert samples(workspace,path,2,1)[0]<20
-    assert samples(workspace,final["composition"],2,1)[0]>240
+        assert len(frames) == 8 and frames[2].to_ndarray(format="rgb24")[18, 32, 0] > 240
+    assert samples(workspace, path, 2, 1)[0] < 20
+    assert samples(workspace, final["composition"], 2, 1)[0] > 240
+
+
+def test_export_requires_approval_and_preserves_unsupported_recipe(workspace):
+    import json
+
+    from clipflow.application.mcp.composition_delivery import export
+    from clipflow.application.mcp.overlay_layers import update_layer
+
+    placement = {"kind": "motion_tile", "mode": "transparent", "transform": {"offset_x": 0.25}}
+    path = add_overlay(
+        workspace,
+        video="base.mp4",
+        path="top.mp4",
+        layer_id="fg",
+        start_frame=1,
+        duration_frames=3,
+        effects={"effects": [placement]},
+    )["composition"]
+    assert export(workspace, path, "after_effects", True, False, {})["status"] == "approximation_required"
+    jsx = export(workspace, path, "after_effects", True, True, {})
+    assert (workspace.root / jsx["path"]).is_file()
+    changed = update_layer(workspace, path, "fg", {"despill": {}}, None)["composition"]
+    assert export(workspace, changed, "after_effects", True, True, {})["status"] == "unsupported"
+    meta = export(workspace, changed, "otio", True, True, {})
+    doc = json.loads((workspace.root / meta["path"]).read_text())
+    assert doc["metadata"]["ClipFlow"] == json.loads((workspace.root / meta["composition"]).read_text())
+    assert "fg: despill" in meta["unsupported"] and not meta["baked"]
+
+
+def test_mcp_correction_fields_survive_both_writers(workspace):
+    pytest.importorskip("mcp")
+    import asyncio
+    import json
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.interfaces.mcp.tools import create_server
+
+    store = MaskRegistryStore(workspace.root)
+    track = store.storage.save(
+        MaskRevision((np.full((36, 64), 255, np.uint8),)),
+        source_id="base.mp4",
+        start_frame=1,
+        fps=Fraction(30000, 1001),
+    )
+    store.register("one", track, "manual", {})
+
+    async def check():
+        jobs = EditJobs(workspace)
+        try:
+            server = create_server(jobs)
+
+            async def call(name, **kwargs):
+                response = await server.call_tool(name, kwargs)
+                return response[1] if isinstance(response, tuple) else json.loads(response[0].text)
+
+            controls = dict(
+                mask_space="layer",
+                include_mask={"mask_id": "one", "version": 1},
+                exclude_mask={"mask_id": "one", "invert": True},
+                despill={"strength": 0.5},
+                blend_mode="screen",
+                blend_strength=0.75,
+            )
+            a = await call(
+                "add_overlay",
+                video="base.mp4",
+                path="top.mp4",
+                start_frame=1,
+                duration_frames=1,
+                layer_id="fg",
+                **controls,
+            )
+
+            def saved(entry):
+                return json.loads((workspace.root / entry["composition"]).read_text())["layers"][1]
+
+            assert all(k in saved(a) for k in controls)
+            b = await call(
+                "update_layer",
+                composition=a["composition"],
+                layer_id="fg",
+                clear_include_mask=True,
+                clear_exclude_mask=True,
+                clear_despill=True,
+                mask_space="canvas",
+                blend_strength=1.0,
+            )
+            assert not (set(controls) - {"blend_mode"}) & saved(b).keys()
+            c = await call("update_layer", composition=b["composition"], layer_id="fg", **controls)
+            assert saved(c) == saved(a)
+        finally:
+            jobs.close()
+
+    asyncio.run(check())

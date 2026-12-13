@@ -25,29 +25,29 @@ def create_server(jobs):
     """Bind MCP tools to application operations without starting a transport."""
     import anyio
     from mcp.server.fastmcp import Context, FastMCP
-    from pydantic import BaseModel
     from mcp.types import ImageContent, TextContent, ToolAnnotations
+    from pydantic import BaseModel
 
     from clipflow.application.editing.dialogue_sync import DialogueBinding
+    from clipflow.application.mcp import layer_masks
     from clipflow.contracts.compositing import BlendMode, LayerMatte
     from clipflow.contracts.despill import Despill
     from clipflow.contracts.effect_stack import EffectStack
     from clipflow.contracts.layer_mask import LayerMask
-    from clipflow.segmentation.keys import KeyRecipe
-    from clipflow.segmentation.cleanup import MatteCleanup
-    from clipflow.segmentation.edges import MaskEdges
-    from clipflow.application.mcp import layer_masks
     from clipflow.contracts.plan import EditPlan
     from clipflow.contracts.scalar_curve import ScalarCurve
     from clipflow.contracts.typography import TypographyPlan
-    from clipflow.rendering.composition import CompositeLayer
     from clipflow.rendering.bloom import Bloom
+    from clipflow.rendering.composition import CompositeLayer
     from clipflow.rendering.glow import Glow
     from clipflow.rendering.grain import FilmGrain
     from clipflow.rendering.luma import LumaMask
     from clipflow.rendering.selective import ColorMask, SelectiveColor
-    from clipflow.rendering.vignette import Vignette
     from clipflow.rendering.sfx import SoundCue
+    from clipflow.rendering.vignette import Vignette
+    from clipflow.segmentation.cleanup import MatteCleanup
+    from clipflow.segmentation.edges import MaskEdges
+    from clipflow.segmentation.keys import KeyRecipe
 
     server = FastMCP("ClipFlow", instructions=SERVER_INSTRUCTIONS)
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
@@ -489,6 +489,20 @@ def create_server(jobs):
         """
         from clipflow.application.mcp.overlay_layers import render_final
         return await anyio.to_thread.run_sync(render_final, jobs.workspace, composition, profile, include_audio)
+
+    @server.tool(annotations=write)
+    async def export_composition(composition: str, target: Literal["otio", "after_effects", "fusion", "capcut"],
+                                 write: bool = False, allow_approximation: bool = False,
+                                 media_uris: Optional[dict[str, str]] = None) -> dict:
+        """Preflight layer export. Review limitations before enabling write and allow_approximation.
+
+        OTIO keeps unsupported settings as metadata. JSX creates AE compositions. Fusion Lua
+        needs prepared named nodes. CapCut requires existing media URIs by layer ID.
+        No upload, host execution, automatic baking or verified native parity.
+        """
+        from clipflow.application.mcp.composition_delivery import export
+        return await anyio.to_thread.run_sync(export, jobs.workspace, composition, target, write,
+                                               allow_approximation, media_uris or {})
 
     @server.tool(annotations=read)
     async def inspect_composition(composition: str) -> dict:

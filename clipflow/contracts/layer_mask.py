@@ -2,7 +2,7 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer
 
 
 class LayerMask(BaseModel):
@@ -14,4 +14,12 @@ class LayerMask(BaseModel):
     version: Optional[StrictInt] = Field(default=None, ge=1)
     invert: StrictBool = False
 
-    time_space: Literal["composition", "source"] = Field(default="composition", exclude_if=lambda v: v == "composition")
+    time_space: Literal["composition", "source"] = "composition"
+
+    @model_serializer(mode="wrap")
+    def serialize_mask(self, handler):
+        """Keep composition-clock references byte-compatible with earlier recipes."""
+        data = handler(self)
+        if self.time_space == "composition":
+            data.pop("time_space", None)
+        return data

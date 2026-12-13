@@ -25,11 +25,11 @@ from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.rendering.overlay_sources import (
     base_composition,
+    fit_mask,
     overlay_metadata,
     preview_layers,
     source_cycle,
     source_mask_index,
-    fit_mask,
 )
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -72,9 +72,17 @@ def _load(ws: Workspace, name: str) -> Composition:
 
 def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int], np.ndarray | None] | None:
     """Resolve one registry snapshot and cache coverage only for the current output frame."""
-    refs = [(layer, ref) for layer in plan.walk()
-            for ref in (layer.mask, layer.include_mask, layer.exclude_mask,
-                        layer.despill.protection_mask if layer.despill else None) if ref is not None]
+    refs = [
+        (layer, ref)
+        for layer in plan.walk()
+        for ref in (
+            layer.mask,
+            layer.include_mask,
+            layer.exclude_mask,
+            layer.despill.protection_mask if layer.despill else None,
+        )
+        if ref is not None
+    ]
     if not refs:
         return None
     store = MaskRegistryStore(ws.root)
@@ -96,8 +104,13 @@ def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int],
                 cycle = source_cycle(layer, plan, meta, still=False)
                 clocks[layer.id] = grid, cycle, Fraction(meta["time_base"])
             grid = clocks[layer.id][0]
-        track.validate_compatibility(source_id=grid.layers[0].source_id, width=grid.width,
-                                     height=grid.height, fps=grid.fps, total_frames=grid.duration_frames)
+        track.validate_compatibility(
+            source_id=grid.layers[0].source_id,
+            width=grid.width,
+            height=grid.height,
+            fps=grid.fps,
+            total_frames=grid.duration_frames,
+        )
         if not ws.contained(ws.root / track.asset_path).is_file():
             raise ValueError(f"Missing archive for mask {name}")
         tracks[name, version] = track
@@ -131,10 +144,15 @@ def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int],
 
 
 def _describe(ws: Workspace, name: str, plan: Composition) -> dict:
-    return {"composition": ws.contained(ws.root / name).relative_to(ws.root).as_posix(),
-            "revision": digest_json(plan.model_dump(mode="json")),
-            "order": [layer.id for layer in plan.layers], "duration_frames": plan.duration_frames,
-            "width": plan.width, "height": plan.height, "fps": str(plan.fps)}
+    return {
+        "composition": ws.contained(ws.root / name).relative_to(ws.root).as_posix(),
+        "revision": digest_json(plan.model_dump(mode="json")),
+        "order": [layer.id for layer in plan.layers],
+        "duration_frames": plan.duration_frames,
+        "width": plan.width,
+        "height": plan.height,
+        "fps": str(plan.fps),
+    }
 
 
 def _save(ws: Workspace, plan: Composition, layers: list[VisualLayer]) -> dict:
@@ -148,15 +166,32 @@ def _save(ws: Workspace, plan: Composition, layers: list[VisualLayer]) -> dict:
     return _describe(ws, str(path), updated)
 
 
-def add_overlay(ws: Workspace, *, path: str, layer_id: str, start_frame: int, duration_frames: int,
-                video: str | None = None, composition: str | None = None, source_start_seconds: float = 0.0,
-                source_end_seconds: float | None = None, speed: float = 1.0, loop: bool = False, reverse: bool = False,
-                blend_mode: str = "normal", opacity: float | ScalarCurve = 1.0,
-                effects: EffectStack | None = None, mask: LayerMask | None = None,
-                include_mask: LayerMask | None = None, exclude_mask: LayerMask | None = None,
-                mask_space: Literal["canvas", "layer"] = "canvas", despill: Despill | None = None,
-                blend_strength: float | ScalarCurve = 1.0,
-                track_matte: LayerMatte | None = None, matte_only: bool = False) -> dict:
+def add_overlay(
+    ws: Workspace,
+    *,
+    path: str,
+    layer_id: str,
+    start_frame: int,
+    duration_frames: int,
+    video: str | None = None,
+    composition: str | None = None,
+    source_start_seconds: float = 0.0,
+    source_end_seconds: float | None = None,
+    speed: float = 1.0,
+    loop: bool = False,
+    reverse: bool = False,
+    blend_mode: str = "normal",
+    opacity: float | ScalarCurve = 1.0,
+    effects: EffectStack | None = None,
+    mask: LayerMask | None = None,
+    include_mask: LayerMask | None = None,
+    exclude_mask: LayerMask | None = None,
+    mask_space: Literal["canvas", "layer"] = "canvas",
+    despill: Despill | None = None,
+    blend_strength: float | ScalarCurve = 1.0,
+    track_matte: LayerMatte | None = None,
+    matte_only: bool = False,
+) -> dict:
     """Create a composition on first use or append to an existing revision."""
     if (video is None) == (composition is None):
         raise ValueError("Supply exactly one of video or composition")
@@ -166,14 +201,28 @@ def add_overlay(ws: Workspace, *, path: str, layer_id: str, start_frame: int, du
     else:
         plan = _load(ws, composition)
     source = _source(ws, path)
-    layer = VisualLayer(id=layer_id, source_id=source.relative_to(ws.root).as_posix(),
-                        start_frame=start_frame, duration_frames=duration_frames,
-                        source_start_seconds=source_start_seconds, source_end_seconds=source_end_seconds,
-                        speed=speed, loop=loop, reverse=reverse, blend_mode=blend_mode,
-                        opacity=Opacity(value=opacity), effects=EffectStack() if effects is None else effects,
-                        include_mask=include_mask, exclude_mask=exclude_mask, mask_space=mask_space,
-                        despill=despill, blend_strength=blend_strength,
-                        mask=mask, track_matte=track_matte, matte_only=matte_only)
+    layer = VisualLayer(
+        id=layer_id,
+        source_id=source.relative_to(ws.root).as_posix(),
+        start_frame=start_frame,
+        duration_frames=duration_frames,
+        source_start_seconds=source_start_seconds,
+        source_end_seconds=source_end_seconds,
+        speed=speed,
+        loop=loop,
+        reverse=reverse,
+        blend_mode=blend_mode,
+        opacity=Opacity(value=opacity),
+        effects=EffectStack() if effects is None else effects,
+        include_mask=include_mask,
+        exclude_mask=exclude_mask,
+        mask_space=mask_space,
+        despill=despill,
+        blend_strength=blend_strength,
+        mask=mask,
+        track_matte=track_matte,
+        matte_only=matte_only,
+    )
     _check_source(source, layer, plan)
     return _save(ws, plan, [*plan.layers, layer])
 
@@ -181,7 +230,7 @@ def add_overlay(ws: Workspace, *, path: str, layer_id: str, start_frame: int, du
 def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, index: int | None) -> dict:
     """Revise one placement, optionally moving it to a one-based overlay position."""
     plan = _load(ws, composition)
-    layers = list(plan.layers)
+
     def locate(items):
         for i, item in enumerate(items):
             if item.id == layer_id:
@@ -206,10 +255,27 @@ def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, 
             if key in patch:
                 raise ValueError(f"Cannot set and clear {key} together")
             patch[key] = None
-    if patch.keys() - {"start_frame", "duration_frames", "source_start_seconds", "enabled",
-                       "source_end_seconds", "speed", "loop", "reverse",
-                       "include_mask", "exclude_mask", "despill", "mask_space", "blend_strength",
-                       "opacity", "blend_mode", "effects", "mask", "track_matte", "matte_only"}:
+    if patch.keys() - {
+        "start_frame",
+        "duration_frames",
+        "source_start_seconds",
+        "enabled",
+        "source_end_seconds",
+        "speed",
+        "loop",
+        "reverse",
+        "include_mask",
+        "exclude_mask",
+        "despill",
+        "mask_space",
+        "blend_strength",
+        "opacity",
+        "blend_mode",
+        "effects",
+        "mask",
+        "track_matte",
+        "matte_only",
+    }:
         raise ValueError("Unknown or immutable layer property")
     if not patch and index is None:
         raise ValueError("Supply a layer change or index")
@@ -225,8 +291,10 @@ def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, 
     def rebuild(items):
         if items is siblings:
             return tuple(layers)
-        return tuple(item.model_copy(update={"children": rebuild(item.children)}) if item.children else item
-                     for item in items)
+        return tuple(
+            item.model_copy(update={"children": rebuild(item.children)}) if item.children else item
+            for item in items
+        )
 
     return _save(ws, plan, list(rebuild(plan.layers)))
 
@@ -237,7 +305,9 @@ def inspect_composition(ws: Workspace, composition: str) -> dict:
     return {**_describe(ws, composition, plan), "layers": plan.model_dump(mode="json")["layers"]}
 
 
-def preview_composition(ws: Workspace, composition: str, start_frame: int, duration_frames: int | None) -> dict:
+def preview_composition(
+    ws: Workspace, composition: str, start_frame: int, duration_frames: int | None
+) -> dict:
     """Preview a half-open frame interval without replacing its source revision."""
     plan = _load(ws, composition)
     count = plan.duration_frames - start_frame if duration_frames is None else duration_frames
@@ -248,8 +318,12 @@ def preview_composition(ws: Workspace, composition: str, start_frame: int, durat
     output = ws.create_run("preview_" + uuid4().hex) / "preview.mp4"
     result = preview_layers(plan, paths, start_frame, count, output, read_mask=read_mask)
     result.pop("video")
-    return {**result, "composition": composition, "start_frame": start_frame,
-            "preview": output.relative_to(ws.root).as_posix()}
+    return {
+        **result,
+        "composition": composition,
+        "start_frame": start_frame,
+        "preview": output.relative_to(ws.root).as_posix(),
+    }
 
 
 def resolve_files(ws: Workspace, plan: Composition) -> dict[str, Path]:
@@ -276,8 +350,12 @@ def snapshot(ws: Workspace, composition: str) -> Composition:
     registry = MaskRegistry(masks=store.list_masks())
 
     def pin(layer):
-        for ref in (layer.get("mask"), layer.get("include_mask"), layer.get("exclude_mask"),
-                    (layer.get("despill") or {}).get("protection_mask")):
+        for ref in (
+            layer.get("mask"),
+            layer.get("include_mask"),
+            layer.get("exclude_mask"),
+            (layer.get("despill") or {}).get("protection_mask"),
+        ):
             if ref and ref.get("version") is None:
                 ref["version"] = registry.get(ref["mask_id"]).active_version
         for child in layer.get("children", []):
@@ -303,11 +381,23 @@ def render_final(ws: Workspace, composition: str, profile: str, include_audio: b
     payload = plan.model_dump(mode="json")
     write_json_atomic(recipe, payload, overwrite=False)
     output = folder / ("composition" + suffix)
-    result = preview_layers(plan, paths, 0, plan.duration_frames, output, read_mask=reader,
-                            profile=codec, include_audio=include_audio)
-    return {**result, "composition": recipe.relative_to(ws.root).as_posix(),
-            "original": composition, "revision": digest_json(payload),
-            "video": output.relative_to(ws.root).as_posix()}
+    result = preview_layers(
+        plan,
+        paths,
+        0,
+        plan.duration_frames,
+        output,
+        read_mask=reader,
+        profile=codec,
+        include_audio=include_audio,
+    )
+    return {
+        **result,
+        "composition": recipe.relative_to(ws.root).as_posix(),
+        "original": composition,
+        "revision": digest_json(payload),
+        "video": output.relative_to(ws.root).as_posix(),
+    }
 
 
 def precompose(ws: Workspace, composition: str, layer_ids: list[str], group_id: str) -> dict:
@@ -320,16 +410,31 @@ def precompose(ws: Workspace, composition: str, layer_ids: list[str], group_id: 
     end = start + len(layer_ids)
     if ids[start:end] != layer_ids:
         raise ValueError("Select consecutive overlays in bottom-to-top order.")
-    group = VisualLayer(id=group_id, source_id="@group", duration_frames=plan.duration_frames,
-                        children=plan.layers[start:end])
+    group = VisualLayer(
+        id=group_id, source_id="@group", duration_frames=plan.duration_frames, children=plan.layers[start:end]
+    )
     return _save(ws, plan, [*plan.layers[:start], group, *plan.layers[end:]])
 
 
-def add_adjustment(ws: Workspace, composition: str, layer_id: str, effects: EffectStack,
-                   start_frame: int, duration_frames: int, mask: LayerMask | None) -> dict:
+def add_adjustment(
+    ws: Workspace,
+    composition: str,
+    layer_id: str,
+    effects: EffectStack,
+    start_frame: int,
+    duration_frames: int,
+    mask: LayerMask | None,
+) -> dict:
     """Apply an editable stack to the picture already composed below it."""
     plan = _load(ws, composition)
-    layer = VisualLayer(id=layer_id, source_id="@adjustment", adjustment=True, effects=effects,
-                        start_frame=start_frame, duration_frames=duration_frames, mask=mask)
+    layer = VisualLayer(
+        id=layer_id,
+        source_id="@adjustment",
+        adjustment=True,
+        effects=effects,
+        start_frame=start_frame,
+        duration_frames=duration_frames,
+        mask=mask,
+    )
     _check_stack(layer)
     return _save(ws, plan, [*plan.layers, layer])
