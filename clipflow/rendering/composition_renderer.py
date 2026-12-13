@@ -11,7 +11,7 @@ from clipflow.contracts.compositing import LayerMatte, sample_strength
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.effect_stack import EffectStack
 from clipflow.contracts.layer import LayerMask, VisualLayer
-from clipflow.rendering.blend import blend_source
+from clipflow.rendering.layer_merge import apply_matte, merge_layer
 
 
 class StackRenderer(Protocol):
@@ -40,15 +40,15 @@ def _coverage(mask: np.ndarray, shape: tuple[int, int], invert: bool) -> np.ndar
     return 1 - mask if invert else mask
 
 
-def _matte_factor(image: np.ndarray, matte: LayerMatte, strength: float) -> np.ndarray:
-    """Read premultiplied luma or alpha, then mix with the ungated layer."""
+def _matte_coverage(image: np.ndarray, matte: LayerMatte) -> np.ndarray:
+    """Read premultiplied luma or alpha with the requested polarity."""
     signal = image[..., 3]
     if matte.mode.startswith("luma"):
         # RGB already includes alpha. Multiplying by alpha again darkens soft edges.
         signal = np.clip(image[..., 0] * 0.2126 + image[..., 1] * 0.7152 + image[..., 2] * 0.0722, 0, 1)
     if matte.mode.endswith("_inverted"):
         signal = 1 - signal
-    return (1 - strength) + strength * signal
+    return signal
 
 
 def render_composition_frame(
@@ -69,7 +69,7 @@ def render_composition_frame(
     """
     layers = composition.active_layers(frame)
     shape = (composition.height, composition.width, 4)
-    output = np.zeros(shape, dtype=np.float32)
+    output = None
     active = {layer.id: layer for layer in layers}
     referenced = {layer.track_matte.layer_id for layer in layers if layer.track_matte}
     cache: dict[str, np.ndarray | None] = {}
@@ -110,7 +110,7 @@ def render_composition_frame(
                         return None
                     image = image * (1 - strength)
                 else:
-                    image = image * _matte_factor(source, matte, strength)[..., None]
+                    image = apply_matte(image, _matte_coverage(source, matte), strength)
         return image
 
     for layer in layers:
@@ -141,11 +141,13 @@ def render_composition_frame(
                 cache[layer.id] = image
         if image is None:
             continue
+        strength = 1.0
         if layer.blend_mode != "normal":
             progress = (frame - layer.start_frame) / layer.duration_frames
             strength = sample_strength(layer.blend_strength, progress)
-            if strength:
-                image = blend_source(output, image, layer.blend_mode, strength, "rgb")
-        output *= 1 - image[..., 3:]
-        output += image
-    return output
+        if output is None:
+            # No backdrop contributes to the first visible layer, even in a blend mode.
+            output = image.copy()
+        else:
+            merge_layer(output, image, blend_mode=layer.blend_mode, strength=strength)
+    return np.zeros(shape, dtype=np.float32) if output is None else output
