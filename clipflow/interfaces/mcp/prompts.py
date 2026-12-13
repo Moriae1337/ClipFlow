@@ -8,8 +8,12 @@ SERVER_INSTRUCTIONS = (
     "Call prepare_source for a new video and poll until done or failed. Use look_song for music windows "
     "and beats, look_source for indexed shots and find_lines for dialogue. Use look_shot on each chosen "
     "shot even after native playback. Inspect both ends and use inspect_frames for extra detail. "
-    "Consider whether a visible movement would read better stretched across a beat. For example, "
-    'try_cut ramps=[{"clip":2,"speed":0.75,"entry":1.5,"exit":0.5}] eases into slow motion. '
+    "Treat playback speed as a creative editing tool. "
+    "Consider slow motion and speed ramps to emphasize emotional reactions, "
+    "peaks of movement, musical accents and contrast between shots. "
+    "Choose timing that serves the story, rhythm and visual impact. "
+    'For example, try_cut ramps=[{"clip":2,"speed":0.75,"entry":1.5,"exit":0.5}] '
+    "eases into slow motion. "
     "Keep stills and synced dialogue at 1x. Use your judgment. "
     "Build plan_song from observed moments with shot, saw and role. Use one chapter and explain why "
     "for a short window. For a whole song use the chapter edges from look_song. Resolve problems and "

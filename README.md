@@ -1,6 +1,6 @@
 # ClipFlow
 
-AI-assisted first-cut generator for video editors.
+Editing tools for agents working with local video and music.
 
 ## Editing through MCP
 
@@ -16,6 +16,42 @@ if the client runs outside that environment.
 Keep media and outputs inside the workspace. ClipFlow sends model requests to
 the connected agent. It needs no provider API keys or `.env` file. The agent
 receives the requested context and scene cards.
+
+Agent Cut is the default for both short edits and whole songs. The agent
+chooses the shots and reviews the result. Use native playback when available
+to assess movement and sound. Verify indexed shots with the frame tools.
+
+1. Prepare new footage with `prepare_source`. Inspect `look_song`, `look_source`
+   and `find_lines` as needed. Review each chosen shot with `look_shot`.
+2. Build `plan_song` from observed moments. Use one chapter for a short edit
+   or the song's chapter windows for a full track.
+3. Call `try_cut` and `check_cut` for each chapter. Pass earlier chapter plans
+   in `previous` to `try_cut`. Revise mismatches before rendering.
+4. Call `apply_cut` with one plan or the ordered list of plans. Poll while
+   rendering, then use `look_final` to review the finished edit and respond.
+
+### Agent Cut settings and existing projects
+
+- If you already have the video, `look_source(include_frames=False)` returns
+  the shot list without overview images. Use `look_shot` for selected shots.
+- `plan_song` keeps separate drafts for each video revision using the same
+  song. Repeat `plan_song` for drafts saved in a shared `song-*/plan.json`
+  or after replacing the video. Existing `.edit_plan.json` files are retained.
+- For rapid cuts, set `"min_hold": 0.2` on a chapter to allow holds as short
+  as 0.2 seconds. The default is 0.5 seconds. Adding moments keeps the
+  chapter setting. Replacing the moments resets it unless supplied again.
+- For three clips in a chapter starting at song second 5, pass
+  `cut_times=[6.237, null]` to `try_cut` to fix the first cut and let the
+  planner choose the second. At 30 fps the first cut falls on frame 37
+  of the chapter preview, counting from zero.
+- `try_cut` reports unvoiced speech for review. Pass `own_lines=true` to
+  try adding whole lines automatically. Requested and planned dialogue
+  still applies by default. Pass `lines=[]` with `own_lines=false` to
+  skip both inherited lines and automatic additions.
+- Repeat the same ordered plans and mix options when polling `apply_cut`.
+  Changing the mix creates a separate render. Review it with `look_final`.
+
+### Optional automated catalog jobs
 
 | Previous workflow | Current entry point |
 | --- | --- |
@@ -33,15 +69,11 @@ Song jobs join chapters and render automatically. Batch jobs use their own
 `submit_batch_model_response` tools. Supply `model` only when the connected
 agent's identity is known so cached answers can be reused correctly.
 
-For Agent Cut, inspect footage and music with `prepare_source`, `look_source`,
-`look_shot` and `look_song`. Build and review a sequence with `try_cut` and
-`check_cut` before rendering with `apply_cut`.
-
-Song jobs optionally accept `vision_provider="local"` for a local Chat Completions
-server such as LM Studio, Ollama or llama.cpp. Set `local_url` and `local_model`
-if discovery is ambiguous. The default `model_scope="images"` keeps editorial
-requests with the agent. Use `model_scope="all"` to run all song model requests
-on that server.
+The primary supported agent is GPT-6.3 Astra. Claude Opus 5.5 and GPT-6.2 Sol
+use the same editing tools with labelled image sheets. Native video review
+depends on the client and access to the media. Song decisions come from
+the connected agent. Older clients should remove the retired provider
+options and refresh the MCP tool list.
 
 ### Sound libraries
 
@@ -153,6 +185,32 @@ a lookup for another font. `missing_glyph` reports that the lookup failed.
 The logged codepoints may cover only the first character that triggered a
 lookup. Empty selections mean no evidence. Check `truncated` for omitted
 entries. Warnings never change the styling or block export.
+
+### Combining titles and external effects
+
+For a single ASS or PNG, `render_overlay(video, overlay)` produces a new MP4.
+To keep the title separate, set `transparent=true` in the MCP request. Use
+the returned `output` as a layer path. Keep the original finished video as
+the base. For example, given a glow and a title in the workspace, call
+`composite_layers` with these arguments.
+
+```json
+{
+  "video": "edit.mp4",
+  "layers": [
+    {"path": "glow.mov", "opacity": 0.6},
+    {"path": "letters.mov"}
+  ]
+}
+```
+
+Layers run from bottom to top. Use 8-bit SDR and silent QTRLE/ARGB MOVs
+matching the base dimensions and every frame time. Export **straight alpha**
+from the authoring tool. Premultiplied RGB can darken translucent edges
+even when validation succeeds. Review `warnings` and pass the new MP4
+`output` to `inspect_frames` at an active title and a gap. See the
+[Text & Layers v1 guide](docs/text-and-layers-v1.md) for the full request
+sequence, expected results and troubleshooting.
 
 ### Offline CLI
 
