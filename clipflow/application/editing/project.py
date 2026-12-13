@@ -20,6 +20,7 @@ from clipflow.rendering.mapped_renderer import _validate_dialogue
 from clipflow.rendering.project_qa import inspect_output
 from clipflow.rendering.project_trace import trace_block
 from clipflow.rendering.renderer import render_preview
+from clipflow.rendering.shared_fonts import ass_fonts
 from clipflow.rendering.timeline import _timeline_video_parts
 
 
@@ -152,7 +153,7 @@ def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
             f"gamma={a.gamma}:enable='between(t,{a.start / fps - 0.000001},{(a.end or total) / fps - 0.000001})'"
         )
     if p.subtitles:
-        graph.append("ass=text.ass")
+        graph.append("ass=text.ass" + ass_fonts())
     mix = None
     if p.audio:
         mix = mix_audio(ws, p.audio)

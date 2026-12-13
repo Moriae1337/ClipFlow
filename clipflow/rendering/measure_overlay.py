@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 from clipflow.rendering.font_diagnostics import font_diagnostics
+from clipflow.rendering.shared_fonts import ass_fonts
 
 _RESOLUTION = re.compile(r"(?im)^[ \t]*PlayRes([XY]):[ \t]*(\d+)[ \t]*\r?$")
 _POSITION = re.compile(r"\\(pos|org|move|i?clip)\(([^()]*)\)")
@@ -87,7 +88,7 @@ def _probe(work: Path, name: str, times: list[int], width: int, height: int, pad
     for i in reversed(range(len(times) - 1)):
         pts = f"if(eq(N,{i}),{times[i]},{pts})"
     graph = (
-        f"trim=end_frame={len(times)},setpts='{pts}',ass={name}:alpha=1,"
+        f"trim=end_frame={len(times)},setpts='{pts}',ass={name}{ass_fonts()}:alpha=1,"
         f"alphaextract,bbox=min_val=0,crop={width}:{height}:{x}:{y}"
     )
     result = subprocess.run(

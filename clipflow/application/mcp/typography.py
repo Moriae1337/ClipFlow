@@ -13,12 +13,15 @@ from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.typography import TypographyPlan
 from clipflow.rendering.fonts import installed_font_file
 from clipflow.rendering.layer_compatibility import LayerMedia, check_layer, probe_layer_media
+from clipflow.rendering.shared_fonts import PREFIX, shared_file
 from clipflow.rendering.typography import analyze
 
 
 def _font(workspace: Workspace, value: str) -> Path:
     if Path(value).suffix.lower() not in {".ttf", ".otf"}:
         raise ValueError("Expected an exact TTF or OTF filename")
+    if value.startswith(PREFIX):
+        return shared_file(value)
     local = workspace.contained(workspace.root / value)
     if local.is_file():
         return local
