@@ -23,7 +23,7 @@ def test_configuration_errors_before_inference(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def backend(tmp_path, monkeypatch):
+def backend(tmp_path, monkeypatch, request):
     monkeypatch.setenv("CLIPFLOW_SAM_DIR", str(tmp_path))
     monkeypatch.setitem(
         sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
@@ -33,11 +33,14 @@ def backend(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "sam2.build_sam", SimpleNamespace(build_sam2=build))
     monkeypatch.setitem(sys.modules, "sam2.sam2_image_predictor", SimpleNamespace(SAM2ImagePredictor=predict))
     (tmp_path / "tiny.pt").touch()
-    return SamSegmenter(), build, predict.return_value
+    (tmp_path / "base_plus.pt").touch()
+    model = getattr(request, "param", None)
+    return SamSegmenter(model) if model else SamSegmenter(), build, predict.return_value
 
 
 def test_two_frames_share_one_model(backend):
     segmenter, build, predictor = backend
+    assert (segmenter.model_name, segmenter.resolution) == ("tiny", 1024)
     frame = np.zeros((2, 3, 3), dtype=np.uint8)
     frame[0, 0] = [10, 20, 30]
     box = (1, 0, 3, 2)
@@ -67,6 +70,30 @@ def test_invalid_inputs_do_not_reach_predictor(backend):
     predictor.set_image.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("backend", "model", "resolution"),
+    [
+        ("fast", "tiny", 512),
+        ("balanced", "tiny", 1024),
+        ("quality", "base_plus", 1024),
+        ("tiny", "tiny", 1024),
+        ("base_plus", "base_plus", 1024),
+    ],
+    indirect=["backend"],
+)
+def test_model_grid(backend, model, resolution, tmp_path):
+    segmenter, build, predictor = backend
+    assert (segmenter.model_name, segmenter.resolution) == (model, resolution)
+    assert build.call_args.args[1] == str(tmp_path / f"{model}.pt")
+    overrides = build.call_args.kwargs["hydra_overrides_extra"]
+    if resolution == 512:
+        assert "++model.image_size=512" in overrides
+        assert predictor._bb_feat_sizes == [(128, 128), (64, 64), (32, 32)]
+    else:
+        assert not overrides
+
+
+@pytest.mark.parametrize("backend", ["fast", "balanced", "quality"], indirect=True)
 def test_refinement_replaces_points_and_reuses_image(backend):
     segmenter, _, predictor = backend
     predictor.predict.return_value = np.zeros((1, 2, 3), dtype=bool), None, None

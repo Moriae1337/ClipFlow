@@ -14,6 +14,7 @@ from scipy import signal
 from clipflow.contracts.audio_effects import (
     AudioEffect,
     Bitcrusher,
+    Chorus,
     Compressor,
     Delay,
     Drive,
@@ -25,6 +26,7 @@ from clipflow.contracts.audio_effects import (
     StereoWidth,
     Stutter,
     TapeStop,
+    Tremolo,
 )
 from clipflow.contracts.scalar_curve import ScalarCurve
 from clipflow.rendering.sfx import RATE
@@ -350,6 +352,48 @@ def stereo_width(audio: np.ndarray, effect: StereoWidth) -> np.ndarray:
     return output
 
 
+def _delayed_samples(audio: np.ndarray, position: np.ndarray) -> np.ndarray:
+    """Interpolate causal stereo positions with silence before the track start."""
+    left = np.floor(position).astype(np.intp)
+    fraction = (position - left)[:, None]
+    a = audio[left.clip(min=0)] * (left >= 0)[:, None]
+    b = audio[(left + 1).clip(0, len(audio) - 1)] * (left >= -1)[:, None]
+    return (1 - fraction) * a + fraction * b
+
+
+def tremolo(audio: np.ndarray, effect: Tremolo) -> np.ndarray:
+    """Pulse both channels in phase with a peak anchored to timeline seconds."""
+    hz = effect.speed_hz or effect.bpm / (60 * effect.beats)
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        phase = (np.arange(i, j) / RATE - effect.peak_at_s) * hz
+        mix = _control_samples(effect.mix, i, j, len(audio))
+        pulse = np.sin(np.pi * phase[:, None]) ** 2
+        output[i:j] = audio[i:j] * ((1 - mix) + mix * gain * (1 - pulse))
+    return output
+
+
+def chorus(audio: np.ndarray, effect: Chorus) -> np.ndarray:
+    """Sweep delayed copies on the full track clock without extending the timeline."""
+    output = np.empty_like(audio)
+    weight = .7 + sum(voice.gain for voice in effect.voices)
+    gain = 10 ** (effect.output_db / 20)
+    for start in range(0, len(audio), RATE):
+        end = min(start + RATE, len(audio))
+        i = np.arange(start, end)
+        dry = audio[start:end]
+        wet = .7 * dry
+        for voice in effect.voices:
+            delay = voice.delay_ms + voice.depth_ms * np.sin(2 * np.pi * voice.speed_hz * i / RATE)
+            wet += voice.gain * _delayed_samples(audio, i - delay * RATE / 1000)
+        wet /= weight
+        mix = _control_samples(effect.mix, start, end, len(audio))
+        output[start:end] = (1 - mix) * dry + mix * (wet * gain)
+    return output
+
+
 def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger]) -> np.ndarray:
     """Run one continuous stereo sweep and blend it on the full track clock."""
     if isinstance(effect, Phaser):
@@ -493,6 +537,12 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, Tremolo):
+            audio = tremolo(audio, effect)
+            continue
+        if isinstance(effect, Chorus):
+            audio = chorus(audio, effect)
             continue
         if isinstance(effect, (Phaser, Flanger)):
             audio = modulate(audio, effect)

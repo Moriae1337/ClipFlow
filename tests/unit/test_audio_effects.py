@@ -7,6 +7,7 @@ import pytest
 
 from clipflow.contracts.audio_effects import (
     Bitcrusher,
+    Chorus,
     Compressor,
     Delay,
     Drive,
@@ -20,6 +21,7 @@ from clipflow.contracts.audio_effects import (
     StereoWidth,
     Stutter,
     TapeStop,
+    Tremolo,
 )
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
@@ -37,6 +39,25 @@ def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     np.testing.assert_array_equal(wet[:48000], audio[:48000])
     assert not wet[:, 1].any()
     assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
+
+
+def test_tremolo_anchors_beat_and_hz_modes_to_the_same_peak():
+    audio = np.ones((15001, 2), dtype=np.float32)
+    for timing in (dict(speed_hz=4), dict(bpm=120, beats=.5)):
+        effect = Tremolo(id="pulse", kind="tremolo", peak_at_s=.0625, **timing)
+        wet = apply_effects(audio, [effect])
+        np.testing.assert_allclose(wet[[3000, 9000, 15000]], [[1, 1], [0, 0], [1, 1]], atol=1e-7)
+
+
+def test_chorus_interpolates_stereo_delay_across_blocks():
+    audio = np.zeros((48032, 2), dtype=np.float32)
+    audio[47960, 0] = 1
+    voice = dict(delay_ms=1.03125, depth_ms=0, speed_hz=.5, gain=.7)
+    wet = apply_effects(audio, [Chorus(id="pair", kind="chorus", voices=[voice])])
+    expected = np.zeros_like(audio)
+    expected[47960, 0] = .5
+    expected[48009:48011, 0] = .25
+    np.testing.assert_allclose(wet, expected, atol=1e-7)
 
 
 def test_bitcrusher_holds_stereo_across_blocks_and_preserves_dry_samples():

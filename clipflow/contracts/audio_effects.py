@@ -150,6 +150,25 @@ class Modulation(BaseModel):
         return value
 
 
+class Tremolo(Modulation):
+    """Pulse track gain at speed_hz or every beats at fixed bpm, peaking at peak_at_s on the timeline."""
+
+    kind: Literal["tremolo"]
+    speed_hz: Optional[float] = Field(default=None, ge=.1, le=40)
+    bpm: Optional[float] = Field(default=None, ge=1, le=400)
+    beats: Optional[float] = Field(default=None, ge=1 / 32, le=16)
+    peak_at_s: float = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def timing(self):
+        if self.speed_hz is None:
+            if self.bpm is None or self.beats is None:
+                raise ValueError("Provide speed_hz or both bpm and beats.")
+        elif self.bpm is not None or self.beats is not None:
+            raise ValueError("Use either speed_hz or beat timing, never both.")
+        return self
+
+
 class Phaser(Modulation):
     """Apply a sinusoidal phaser sweep at a fixed rate in Hz."""
 
@@ -167,6 +186,30 @@ class Flanger(Modulation):
     delay_ms: float = Field(default=.5, ge=0, le=30)
     depth_ms: float = Field(default=5, ge=0, le=10)
     feedback: float = Field(default=.55, ge=-.95, le=.95)
+
+
+class ChorusVoice(BaseModel):
+    """Modulate one delayed stereo copy around delay_ms with linear gain."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    delay_ms: float = Field(ge=1, le=100)
+    depth_ms: float = Field(ge=0, le=15)
+    speed_hz: float = Field(ge=.1, le=5)
+    gain: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def valid_delay(self):
+        if self.depth_ms >= self.delay_ms:
+            raise ValueError("Chorus depth_ms must be less than delay_ms.")
+        return self
+
+
+class Chorus(Modulation):
+    """Blend up to eight modulated copies with the track using normalized mix keys."""
+
+    kind: Literal["chorus"]
+    voices: list[ChorusVoice] = Field(min_length=1, max_length=8)
 
 
 class Bitcrusher(BaseModel):
@@ -306,5 +349,5 @@ class ReverseReverb(BaseModel):
 
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
-    ReverseReverb, Bitcrusher, Phaser, Flanger,
+    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo,
 ]
