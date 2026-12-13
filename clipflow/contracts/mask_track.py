@@ -1,5 +1,6 @@
 """Describe reusable frame masks independently of their producer."""
 
+from fractions import Fraction
 from typing import Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
@@ -34,6 +35,31 @@ class MaskTrack(BaseModel):
         if not 0 <= index < self.frame_count:
             raise ValueError("Frame outside mask interval.")
         return index
+
+    def validate_compatibility(
+        self,
+        *,
+        source_id: str,
+        width: int,
+        height: int,
+        fps: Fraction,
+        total_frames: int,
+    ) -> None:
+        """Check the mask against the output video grid.
+
+        :raises ValueError: If the source, dimensions or rate differ, or the mask exceeds the video.
+        """
+        if self.source_id != source_id:
+            raise ValueError("Mask source mismatch.")
+
+        if (self.width, self.height) != (width, height):
+            raise ValueError("Mask resolution mismatch.")
+
+        if Fraction(self.fps_num, self.fps_den) != fps:
+            raise ValueError("Mask frame rate mismatch.")
+
+        if self.start_frame + self.frame_count > total_frames:
+            raise ValueError("Mask exceeds video duration.")
 
 
 class MaskReference(BaseModel):
