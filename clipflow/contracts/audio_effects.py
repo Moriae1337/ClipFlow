@@ -150,6 +150,20 @@ class Modulation(BaseModel):
         return value
 
 
+class FrequencyShifter(Modulation):
+    """Shift spectral components by a fixed signed offset in Hz."""
+
+    kind: Literal["frequency_shifter"]
+    shift_hz: float = Field(default=0, ge=-2000, le=2000)
+
+
+class RingModulation(Modulation):
+    """Multiply both channels by a cosine at a fixed carrier frequency in Hz."""
+
+    kind: Literal["ring_modulation"]
+    carrier_hz: float = Field(default=110, ge=1, le=2000)
+
+
 class Vibrato(Modulation):
     """Oscillate pitch at speed_hz with peak frequency deviation in percent at full mix."""
 
@@ -357,5 +371,5 @@ class ReverseReverb(BaseModel):
 
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
-    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato,
+    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter,
 ]

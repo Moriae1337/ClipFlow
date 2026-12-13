@@ -19,10 +19,12 @@ from clipflow.contracts.audio_effects import (
     Delay,
     Drive,
     Flanger,
+    FrequencyShifter,
     ParametricEQ,
     Phaser,
     Reverb,
     ReverseReverb,
+    RingModulation,
     StereoWidth,
     Stutter,
     TapeStop,
@@ -362,6 +364,19 @@ def _delayed_samples(audio: np.ndarray, position: np.ndarray) -> np.ndarray:
     return (1 - fraction) * a + fraction * b
 
 
+def ring_modulation(audio: np.ndarray, effect: RingModulation) -> np.ndarray:
+    """Apply a phase-continuous stereo carrier and blend on the full track clock."""
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for start in range(0, len(audio), RATE):
+        end = min(start + RATE, len(audio))
+        i = np.arange(start, end)
+        carrier = np.cos(2 * np.pi * effect.carrier_hz * i / RATE)[:, None]
+        mix = _control_samples(effect.mix, start, end, len(audio))
+        output[start:end] = audio[start:end] * ((1 - mix) + mix * gain * carrier)
+    return output
+
+
 def vibrato(audio: np.ndarray, effect: Vibrato) -> np.ndarray:
     """Apply a shared variable delay to both channels on the full track clock."""
     # The delay slope determines the fractional change in playback speed.
@@ -411,9 +426,15 @@ def chorus(audio: np.ndarray, effect: Chorus) -> np.ndarray:
     return output
 
 
-def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger]) -> np.ndarray:
-    """Run one continuous stereo sweep and blend it on the full track clock."""
-    if isinstance(effect, Phaser):
+def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger, FrequencyShifter]) -> np.ndarray:
+    """Process a continuous stereo signal and blend it on the full track clock."""
+    if isinstance(effect, FrequencyShifter):
+        if effect.shift_hz == 0:
+            if effect.output_db == 0:
+                return audio
+            return _blend_modulation(audio, audio, effect)
+        graph = f"afreqshift=shift={effect.shift_hz}:order=8"
+    elif isinstance(effect, Phaser):
         graph = (
             f"aphaser=in_gain=0.7:out_gain=1:delay={effect.delay_ms}:"
             f"decay={effect.feedback}:speed={effect.speed_hz}:type=s"
@@ -435,7 +456,13 @@ def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger]) -> np.ndarray:
     wet = np.frombuffer(result.stdout, dtype="<f4")
     if wet.size != audio.size:
         raise ValueError(f"FFmpeg {effect.kind} changed the track length.")
-    wet = wet.reshape(audio.shape)
+    return _blend_modulation(audio, wet.reshape(audio.shape), effect)
+
+
+def _blend_modulation(
+    audio: np.ndarray, wet: np.ndarray, effect: Union[Phaser, Flanger, FrequencyShifter]
+) -> np.ndarray:
+    """Apply wet trim before the track-relative mix envelope."""
     gain = 10 ** (effect.output_db / 20)
     output = np.empty_like(audio)
     for i in range(0, len(audio), RATE):
@@ -555,6 +582,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
+        if isinstance(effect, RingModulation):
+            audio = ring_modulation(audio, effect)
+            continue
         if isinstance(effect, Vibrato):
             if effect.depth_pct == 0 and effect.output_db == 0:
                 continue
@@ -566,7 +596,7 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
         if isinstance(effect, Chorus):
             audio = chorus(audio, effect)
             continue
-        if isinstance(effect, (Phaser, Flanger)):
+        if isinstance(effect, (Phaser, Flanger, FrequencyShifter)):
             audio = modulate(audio, effect)
             continue
         if isinstance(effect, Bitcrusher):
