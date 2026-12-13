@@ -11,6 +11,7 @@ import numpy as np
 from clipflow.contracts.mask_registry import MaskRegistry, MaskVersion, ProjectMask
 from clipflow.contracts.mask_track import MaskTrack
 from clipflow.infrastructure.json_io import canonical_json_dumps, write_json_atomic
+from clipflow.segmentation.combine import MaskOperation, combine_masks, validate_operands
 from clipflow.segmentation.edges import MaskEdges
 from clipflow.segmentation.edges import refine_edges as refine_mask_edges
 from clipflow.segmentation.keys import KeyRecipe, key_mask
@@ -91,6 +92,63 @@ class MaskRegistryStore:
         )
         recipe = {"source_version": source_version, **settings.model_dump(mode="json")}
         return self._append(mask_id, refined, "refine_edges", recipe)
+
+    def combine(
+        self,
+        output_id: str,
+        left_id: str,
+        right_id: str | None = None,
+        *,
+        operation: MaskOperation,
+        left_version: int | None = None,
+        right_version: int | None = None,
+    ) -> MaskVersion:
+        """Publish a combined mask using one snapshot of the input versions.
+
+        :raises ValueError: If the sources, frame grids or placement intervals differ.
+        """
+        validate_operands(operation, has_right=right_id is not None)
+        if not isinstance(output_id, str) or not output_id.strip():
+            raise ValueError("Expected a nonempty output mask ID.")
+        if right_id is None and right_version is not None:
+            raise ValueError("A right version requires a right mask.")
+        registry = self._read()
+        left = registry.get(left_id)
+        if left_version is None:
+            left_version = left.active_version
+        track = left.resolve(left_version)
+        fps = Fraction(track.fps_num, track.fps_den)
+        recipe = {"operation": operation, "left_id": left_id, "left_version": left_version}
+        other = None
+        if right_id is not None:
+            right = registry.get(right_id)
+            if right_version is None:
+                right_version = right.active_version
+            other = right.resolve(right_version)
+            if (other.start_frame, other.frame_count) != (track.start_frame, track.frame_count):
+                raise ValueError("Mask frame intervals must match.")
+            other.validate_compatibility(
+                source_id=track.source_id,
+                width=track.width,
+                height=track.height,
+                fps=fps,
+                total_frames=track.start_frame + track.frame_count,
+            )
+            recipe.update(right_id=right_id, right_version=right_version)
+
+        a = self.storage.load(track)
+        b = None
+        if other is not None:
+            b = a if other == track else self.storage.load(other)
+        combined = a.replace_tail(
+            0,
+            (
+                (i, combine_masks(frame, b.masks[i] if b is not None else None, operation=operation))
+                for i, frame in enumerate(a.masks)
+            ),
+        )
+        saved = self.storage.save(combined, source_id=track.source_id, start_frame=track.start_frame, fps=fps)
+        return self._append(output_id, saved, "combine", recipe)
 
     def register_key(
         self,

@@ -91,6 +91,54 @@ def test_refine_pinned_version_preserves_placement_and_undo(tmp_path):
     np.testing.assert_array_equal(store.storage.load(store.resolve("star")).masks, (pixels, 255 - pixels))
 
 
+def test_combination_pins_one_snapshot_and_can_be_undone(tmp_path):
+    store = MaskRegistryStore(tmp_path)
+    options = dict(source_id="v", start_frame=12, fps=Fraction(30000, 1001))
+    a = np.array([[0, 128]], np.uint8)
+    b = np.array([[255, 128]], np.uint8)
+    track = store.storage.save(MaskRevision((a, b)), **options)
+    store.register("a", track, "manual", {})
+    store.register("b", store.storage.save(MaskRevision((b, a)), **options), "manual", {})
+    store.combine("a", "a", operation="invert")
+    result = store.combine("mix", "a", "b", operation="multiply", left_version=1)
+    store.combine("b", "b", operation="invert")
+    reopened = MaskRegistryStore(tmp_path)
+    assert reopened.list_masks()[-1].versions[0].recipe == {
+        "operation": "multiply",
+        "left_id": "a",
+        "left_version": 1,
+        "right_id": "b",
+        "right_version": 1,
+    }
+    assert reopened.resolve("mix") == result.track
+    assert reopened.storage.read_frame(result.track, 13).tolist() == [[0, 64]]
+    assert Fraction(result.track.fps_num, result.track.fps_den) == options["fps"]
+    next_version = reopened.combine("mix", "mix", "b", operation="union", right_version=1)
+    assert next_version.version == 2
+    assert reopened.storage.read_frame(next_version.track, 12).tolist() == [[255, 128]]
+    assert store.activate("mix", 1) == result.track
+
+
+def test_incompatible_combinations_do_not_publish(tmp_path):
+    store = MaskRegistryStore(tmp_path)
+    opts = dict(source_id="v", start_frame=2, fps=Fraction(30))
+    one = MaskRevision((np.zeros((1, 2), np.uint8),))
+    source = store.storage.save(one, **opts)
+    store.register("a", source, "manual", {})
+    for change in (dict(source_id="other"), dict(start_frame=1), dict(fps=Fraction(24))):
+        store.register("b", store.storage.save(one, **(opts | change)), "manual", {})
+        with pytest.raises(ValueError):
+            store.combine("a", "a", "b", operation="subtract")
+    for frames in (one.masks * 2, (one.masks[0].T,)):
+        store.register("b", store.storage.save(MaskRevision(frames), **opts), "manual", {})
+        with pytest.raises(ValueError):
+            store.combine("a", "a", "b", operation="subtract")
+    with pytest.raises(ValueError):
+        store.combine("a", "a", operation="invert", right_version=1)
+    assert store.resolve("a") == source
+    assert len(store.list_masks()[0].versions) == 1
+
+
 def test_invalid_registry_and_failed_updates_preserve_selection(tmp_path):
     store = MaskRegistryStore(tmp_path)
     frame = np.array([[[0, 0, 0, 128]]], np.uint8)
