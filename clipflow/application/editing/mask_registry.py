@@ -1,7 +1,7 @@
 """Publish named mask versions and select revisions without rewriting pixels."""
 
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from fractions import Fraction
 from pathlib import Path
 from threading import RLock
@@ -11,6 +11,8 @@ import numpy as np
 from clipflow.contracts.mask_registry import MaskRegistry, MaskVersion, ProjectMask
 from clipflow.contracts.mask_track import MaskTrack
 from clipflow.infrastructure.json_io import canonical_json_dumps, write_json_atomic
+from clipflow.segmentation.cleanup import MatteCleanup
+from clipflow.segmentation.cleanup import clean_matte as clean_mask_frame
 from clipflow.segmentation.combine import MaskOperation, combine_masks, validate_operands
 from clipflow.segmentation.edges import MaskEdges
 from clipflow.segmentation.edges import refine_edges as refine_mask_edges
@@ -76,13 +78,39 @@ class MaskRegistryStore:
 
     def refine_edges(self, mask_id: str, settings: MaskEdges, version: int | None = None) -> MaskVersion:
         """Append a refinement of the selected version, defaulting to the active one."""
+        return self._filter(
+            mask_id,
+            version,
+            "refine_edges",
+            settings.model_dump(mode="json"),
+            lambda frame: refine_mask_edges(frame, settings),
+        )
+
+    def clean_matte(self, mask_id: str, settings: MatteCleanup, version: int | None = None) -> MaskVersion:
+        """Append and activate a cleaned copy of the selected or currently active version."""
+        return self._filter(
+            mask_id,
+            version,
+            "clean_matte",
+            settings.model_dump(mode="json"),
+            lambda frame: clean_mask_frame(frame, settings),
+        )
+
+    def _filter(
+        self,
+        mask_id: str,
+        version: int | None,
+        generator: str,
+        settings: dict,
+        process: Callable[[np.ndarray], np.ndarray],
+    ) -> MaskVersion:
         mask = self._read().get(mask_id)
         source_version = mask.active_version if version is None else version
         track = mask.resolve(source_version)
         original = self.storage.load(track)
         # Snapshot each result as it arrives rather than retaining a third full track.
         revision = original.replace_tail(
-            0, ((index, refine_mask_edges(frame, settings)) for index, frame in enumerate(original.masks))
+            0, ((index, process(frame)) for index, frame in enumerate(original.masks))
         )
         refined = self.storage.save(
             revision,
@@ -90,8 +118,8 @@ class MaskRegistryStore:
             start_frame=track.start_frame,
             fps=Fraction(track.fps_num, track.fps_den),
         )
-        recipe = {"source_version": source_version, **settings.model_dump(mode="json")}
-        return self._append(mask_id, refined, "refine_edges", recipe)
+        recipe = {"source_version": source_version, **settings}
+        return self._append(mask_id, refined, generator, recipe)
 
     def combine(
         self,
