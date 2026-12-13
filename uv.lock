@@ -798,8 +798,23 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+bandit = [
+    { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(python_full_version >= '3.10' and platform_machine != 'x86_64') or (python_full_version >= '3.10' and sys_platform != 'darwin')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+]
+clap = [
+    { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(python_full_version >= '3.10' and platform_machine != 'x86_64') or (python_full_version >= '3.10' and sys_platform != 'darwin')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10' and platform_machine == 'x86_64' and sys_platform == 'darwin'" },
+    { name = "transformers" },
+]
 cuda = [
     { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "python_full_version >= '3.10' and sys_platform == 'win32'" },
+]
+demucs = [
+    { name = "demucs", version = "4.0.1", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version < '3.10' and platform_machine != 'x86_64') or (python_full_version < '3.10' and sys_platform != 'darwin') or (platform_machine == 'x86_64' and sys_platform == 'darwin')" },
+    { name = "demucs", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.10' and platform_machine != 'x86_64') or (python_full_version >= '3.10' and sys_platform != 'darwin')" },
 ]
 dev = [
     { name = "mypy", version = "1.19.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
@@ -837,14 +852,19 @@ speakers = [
     { name = "sherpa-onnx" },
     { name = "sherpa-onnx-core" },
 ]
+whisper = [
+    { name = "ctranslate2" },
+    { name = "faster-whisper" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "anyio", marker = "python_full_version >= '3.10' and extra == 'mcp'", specifier = ">=4.5" },
     { name = "av", specifier = ">=15.1,<19" },
-    { name = "ctranslate2", marker = "extra == 'dialogue'", specifier = ">=4,<5" },
-    { name = "demucs", marker = "extra == 'dialogue'", specifier = ">=4.0.1" },
-    { name = "faster-whisper", marker = "extra == 'dialogue'", specifier = ">=1.1.0" },
+    { name = "clipflow", extras = ["whisper", "demucs"], marker = "extra == 'dialogue'" },
+    { name = "ctranslate2", marker = "extra == 'whisper'", specifier = ">=4,<5" },
+    { name = "demucs", marker = "extra == 'demucs'", specifier = ">=4.0.1" },
+    { name = "faster-whisper", marker = "extra == 'whisper'", specifier = ">=1.1.0" },
     { name = "librosa", specifier = ">=0.10.0" },
     { name = "mcp", marker = "python_full_version >= '3.10' and extra == 'mcp'", specifier = ">=1.28,<2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10.0" },
@@ -865,10 +885,13 @@ requires-dist = [
     { name = "soundfile", specifier = ">=0.12.1" },
     { name = "tomli", marker = "python_full_version < '3.11' and extra == 'mcp'", specifier = ">=2" },
     { name = "torch", marker = "python_full_version >= '3.10' and sys_platform == 'win32' and extra == 'cuda'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "clipflow", extra = "cuda" } },
+    { name = "torch", marker = "extra == 'bandit'", specifier = ">=2.5" },
+    { name = "torch", marker = "extra == 'clap'", specifier = ">=2.5" },
     { name = "torch", marker = "extra == 'interpolation'", specifier = ">=2.5" },
+    { name = "transformers", marker = "extra == 'clap'", specifier = ">=4.41,<5" },
     { name = "transformers", marker = "extra == 'semantic'", specifier = ">=4.41,<5" },
 ]
-provides-extras = ["interpolation", "retiming", "mcp", "dev", "semantic", "dialogue", "speakers", "cuda"]
+provides-extras = ["interpolation", "retiming", "mcp", "dev", "semantic", "whisper", "demucs", "dialogue", "bandit", "clap", "speakers", "cuda"]
 
 [[package]]
 name = "cloudpickle"
