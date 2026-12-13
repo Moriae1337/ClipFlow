@@ -33,8 +33,19 @@ BandIt uses `models/bandit/` under that root, RIFE and FILM use
 `CLIPFLOW_MODELS_DIR` overrides the entire `models/` directory.
 `CLIPFLOW_BANDIT_DIR`, `CLIPFLOW_VFI_DIR`, `CLIPFLOW_SAM_DIR` and `CLIPFLOW_CLAP_DIR` take
 priority for their respective models. An unset or empty data root preserves
-previous defaults. Workspace, catalog and output paths stay
-unchanged. No files are moved or downloaded.
+previous defaults. Workspace and output paths stay unchanged. No files are moved or downloaded.
+
+### MCP source catalog
+
+By default MCP uses `.clipflow-library/catalog.sqlite3` in the workspace.
+With `CLIPFLOW_DATA_DIR`, it uses `library/workspaces/<workspace hash>/catalog.sqlite3`
+under the data root. An absolute `CLIPFLOW_LIBRARY_DIR` overrides the library
+root. Use trusted local storage without redirected folders. The workspace
+hash matches the cache namespace. An existing catalog stays in place.
+To keep using it, pass its workspace path explicitly. Changing the root or
+moving the workspace selects a separate database and can require reindexing.
+CLI commands still use their own defaults. Pass the full database path with
+`--catalog` to target an MCP catalog. Batch databases stay with their jobs.
 
 ### Cache locations
 

@@ -223,7 +223,7 @@ class EditJobs:
             path = Path(value)
             return self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
 
-        catalog = contained_file(catalog_path or ".clipflow-library/catalog.sqlite3")
+        catalog = self.workspace.catalog(catalog_path)
         if type(dialogue) is not bool or (transcript_path is not None and not dialogue):
             raise ValueError("A transcript requires explicit dialogue=True")
         if type(dialogue_retrieval) is not bool or (dialogue_retrieval and not dialogue):
@@ -349,8 +349,7 @@ class EditJobs:
             raise ValueError("Scene workers must be an integer from 1 to 8")
         if type(description_workers) is not int or not 1 <= description_workers <= 8:
             raise ValueError("Description workers must be an integer from 1 to 8")
-        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
-        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        catalog = self.workspace.catalog(catalog_path)
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or catalog.is_dir():
             raise ValueError("Catalog path must identify a SQLite file")
         source, music = self.workspace.video(video), self.workspace.audio(audio)
@@ -573,7 +572,7 @@ class EditJobs:
             if key == "audio":
                 return self.workspace.audio(value)
             path = Path(value)
-            found = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+            found = self.workspace.catalog(path) if key == "catalog" else self.workspace.contained(self.workspace.root / path)
             if not found.is_file():
                 raise ValueError(f"{key}: no such file in the workspace: {value}")
             return found
@@ -583,6 +582,8 @@ class EditJobs:
                 resolved[key] = [workspace_file(key, v) for v in steps.split_list(key, inputs[key])]
             else:
                 resolved[key] = workspace_file(key, inputs[key])
+        if "catalog" in spec.optional and "catalog" not in inputs:
+            resolved["catalog"] = self.workspace.catalog()
         if not spec.model:
             directory = self.workspace.create_run("step-" + uuid4().hex)
             return steps.run_step(step, resolved, directory / (step + spec.suffix))
@@ -619,7 +620,7 @@ class EditJobs:
         :returns: ``state`` "preparing", "done" with ``sources.preparation.prepare_source``'s result, or
             "failed" with ``error``.
         """
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         source = self.workspace.video(video)
         key = (str(source), str(catalog))
         with self._condition:
@@ -651,7 +652,7 @@ class EditJobs:
         """See shots of a workspace source range; see ``agent_cut.look_source``."""
         from clipflow.application.editing.agent_cut import look_source
 
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         result = look_source(self.workspace.video(video), float(start), float(end), catalog=catalog, page=page,
                              include_frames=include_frames)
         self._journal("look_source", start=start, end=end, page=page, shots=len(result["shots"]),
@@ -902,7 +903,7 @@ class EditJobs:
         """Show one workspace shot or short range up close; see ``agent_cut.look_shot``."""
         from clipflow.application.editing.agent_cut import look_shot
 
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         source = self.workspace.video(video)
         revision = source_signature(source)
         result = look_shot(source, catalog=catalog, shot=shot, start=start, end=end,
@@ -946,7 +947,7 @@ class EditJobs:
         """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
         from clipflow.application.editing.agent_cut import find_lines
 
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         result = find_lines(self.workspace.video(video), float(start), float(end), catalog=catalog,
                             include_details=include_details, selections=selections)
         self._journal("find_lines", start=start, end=end, lines=len(result["lines"]))
@@ -1006,7 +1007,7 @@ class EditJobs:
 
         if not isinstance(brief, str) or not brief.strip() or len(brief) > MAX_BRIEF_CHARS:
             raise ValueError(f"Brief must contain 1-{MAX_BRIEF_CHARS} characters")
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         song = self.workspace.audio(audio)
         directory = self._song_dir(song)
         if not (directory / "song.json").is_file():
@@ -1068,7 +1069,7 @@ class EditJobs:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see ``agent_cut.try_cut``."""
         from clipflow.application.editing.agent_cut import try_cut
 
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         song = self.workspace.audio(audio)
         earlier = [self._cut_file("previous", p) for p in previous or []]
         music = self._song_dir(song) / "music.json"
@@ -1105,7 +1106,7 @@ class EditJobs:
 
         parent = self._cut_file("plan", plan)
         revision = _cut_revision(self.workspace, [parent])
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         directory = self.workspace.create_run("cut-" + uuid4().hex)
         result = revise_dialogue(parent, directory / "cut.edit_plan.json", lines, catalog, include_words)
         if revision != _cut_revision(self.workspace, [parent]):
@@ -1184,7 +1185,7 @@ class EditJobs:
         found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
         if len(found) != len(set(found)):
             raise ValueError("plans repeat a chapter")
-        catalog = self.workspace.contained(self.workspace.root / (catalog_path or ".clipflow-library/catalog.sqlite3"))
+        catalog = self.workspace.catalog(catalog_path)
         key = tuple(found)
         revision = _cut_revision(self.workspace, found)
         blocked = [f"chapter {i}: {issue}" for i, path in enumerate(found)
@@ -1301,8 +1302,7 @@ class EditJobs:
             raise ValueError("Block indexes must be a list of integers")
         if type(speech) is not bool:
             raise ValueError("Speech must be true or false")
-        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
-        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        catalog = self.workspace.catalog(catalog_path)
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
             raise ValueError("Catalog path must identify an existing SQLite file")
         source = self.workspace.video(video)
@@ -1377,8 +1377,7 @@ class EditJobs:
         source = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
         if source.suffix.lower() != ".json" or not source.is_file():
             raise ValueError("Block map must identify an existing JSON file")
-        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
-        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        catalog = self.workspace.catalog(catalog_path)
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
             raise ValueError("Catalog path must identify an existing SQLite file")
         music = self.workspace.audio(audio)
@@ -1413,8 +1412,7 @@ class EditJobs:
         blocks = json.loads(source.read_text(encoding="utf-8")).get("blocks")
         if not isinstance(blocks, list) or not blocks:
             raise ValueError("Block map must contain mapped blocks")
-        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
-        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        catalog = self.workspace.catalog(catalog_path)
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
             raise ValueError("Catalog path must identify an existing SQLite file")
         # Each page may need one repair.
@@ -1447,8 +1445,7 @@ class EditJobs:
         """Start detailed descriptions of the shots in blocks chosen for a brief."""
         if type(max_model_requests) is not int or not 1 <= max_model_requests <= 100:
             raise ValueError("Use 1-100 model requests")
-        path = Path(catalog_path or ".clipflow-library/catalog.sqlite3")
-        catalog = self.workspace.contained(path if path.is_absolute() else self.workspace.root / path)
+        catalog = self.workspace.catalog(catalog_path)
         if catalog.suffix.lower() not in (".sqlite3", ".sqlite", ".db") or not catalog.is_file():
             raise ValueError("Catalog path must identify an existing SQLite file")
         selection = Path(block_selection)

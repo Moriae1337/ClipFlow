@@ -53,6 +53,27 @@ def test_workspace_cache_locations(tmp_path, monkeypatch):
     assert not override.exists()
 
 
+def test_configured_catalog_is_scoped_to_one_workspace(tmp_path, monkeypatch):
+    from clipflow.application.mcp.workspace import Workspace
+
+    monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path))
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    ws = Workspace(a)
+    db = ws.catalog()
+    assert db.is_relative_to(tmp_path / "library" / "workspaces")
+    assert ws.catalog(db) == db
+    assert ws.catalog("local.db") == a / "local.db"
+    with pytest.raises(ValueError, match="workspace"):
+        Workspace(b).catalog(db)
+    with pytest.raises(ValueError, match="workspace"):
+        ws.contained(db)
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "custom"))
+    assert ws.catalog().is_relative_to(tmp_path / "custom")
+
+
 def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path, monkeypatch):
     from clipflow.application.mcp.workspace import Workspace
 
@@ -73,6 +94,9 @@ def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(root / "linked"))
     with pytest.raises(ValueError, match="cache"):
         workspace.cache_path("clap", "test.json")
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(root / "linked"))
+    with pytest.raises(ValueError, match="library"):
+        workspace.catalog()
 
 
 def _fake_resolution(monkeypatch, name, result):

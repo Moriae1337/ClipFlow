@@ -160,6 +160,11 @@ def test_mcp_steps_stay_inside_the_workspace(tmp_path, monkeypatch):
     try:
         ran = {}
         monkeypatch.setattr(steps, "run_step", lambda name, inputs, output: ran.update(inputs=inputs, output=output) or {})
+        monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
+        monkeypatch.delenv("CLIPFLOW_DATA_DIR", raising=False)
+        (root / "a.mp4").touch()
+        jobs.run_step("search", {"video": "a.mp4", "queries": "city"})
+        assert ran["inputs"]["catalog"] == root / ".clipflow-library" / "catalog.sqlite3"
         jobs.run_step("music", {"audio": "a.mp3"})
         assert ran["inputs"]["audio"] == (root / "a.mp3").resolve()
         assert ran["output"].name == "music.json" and ran["output"].parent.parent == (root / "output" / "mcp").resolve()
