@@ -44,6 +44,10 @@ def _snapshot(profile: str, local_only: bool) -> Path:
 
 def prepare_model(profile: str, *, fetch: bool = False) -> dict:
     """Check required files locally before allowing an explicit Hub request."""
+    if profile == "clap":
+        from clipflow.application.clap_setup import prepare_clap
+
+        return prepare_clap(fetch=fetch)
     files = _FILES[profile]
     for local_only in (True, False) if fetch else (True,):
         try:

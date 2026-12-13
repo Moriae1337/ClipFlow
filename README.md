@@ -114,6 +114,13 @@ uses the pinned MiniLM revision and respects `SENTENCE_TRANSFORMERS_HOME`.
 Both reuse the existing Hub cache by default, independently of
 `CLIPFLOW_MODELS_DIR`. A complete cache skips the network even for `fetch`.
 
+For [CLAP sound search](docs/project-review-workflow.md#local-sound-search),
+run `clipflow models check clap` or `clipflow models fetch clap` from the
+workspace root with the same model settings as MCP. CLAP verifies SHA-256
+for eight files. Fetch installs only into an absent target and leaves any
+existing directory untouched. Use a fresh absolute `CLIPFLOW_CLAP_DIR` for
+a separate installation if the configured snapshot is incomplete.
+
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
