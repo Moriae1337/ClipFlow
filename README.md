@@ -21,12 +21,20 @@ run this command from the checkout on Windows.
 ~~~
 
 Local CLAP weights belong under `.clipflow-models/clap/` in that workspace.
-To share installed weights across projects, set `CLIPFLOW_MODELS_DIR` to an
-absolute directory such as `D:\ClipFlowData\models` before starting MCP.
-BandIt uses its `bandit/` subdirectory, RIFE and FILM use `interpolation/`,
-and SAM uses `segmentation/`. The model-specific `CLIPFLOW_BANDIT_DIR`,
-`CLIPFLOW_VFI_DIR` and `CLIPFLOW_SAM_DIR` take priority. Leave the shared
-variable unset to keep previous defaults. No files are moved or downloaded.
+Set `CLIPFLOW_DATA_DIR` to an absolute path before starting MCP to share
+installed weights. For example, in PowerShell:
+
+~~~powershell
+$env:CLIPFLOW_DATA_DIR = 'C:\Projects\ClipFlowData'
+~~~
+
+BandIt uses `models/bandit/` under that root, RIFE and FILM use
+`models/interpolation/`, and SAM uses `models/segmentation/`.
+`CLIPFLOW_MODELS_DIR` overrides the entire `models/` directory.
+`CLIPFLOW_BANDIT_DIR`, `CLIPFLOW_VFI_DIR` and `CLIPFLOW_SAM_DIR` take
+priority for their respective models. An unset or empty data root preserves
+previous defaults. Workspace, CLAP, cache, catalog and output paths stay
+unchanged. No files are moved or downloaded.
 
 ## Editing through MCP
 
