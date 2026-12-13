@@ -87,6 +87,19 @@ def render_composition_frame(
             if raw is None:
                 return None
             coverage = _coverage(raw, shape[:2], layer.mask.invert)
+        for correction, subtract in ((layer.include_mask, False), (layer.exclude_mask, True)):
+            if correction is None:
+                continue
+            if read_mask is None:
+                raise ValueError(f"Missing mask reader for {correction.mask_id}.")
+            raw = read_mask(correction, frame)
+            if raw is None:
+                continue
+            signal = _coverage(raw, shape[:2], correction.invert)
+            if subtract:
+                coverage = np.clip((1.0 if coverage is None else coverage) - signal, 0, 1)
+            elif coverage is not None:
+                coverage = np.maximum(coverage, signal)
         if not opacity:
             return np.zeros(shape, dtype=np.float32) if layer.id in referenced else None
         image = read_source(layer, local)

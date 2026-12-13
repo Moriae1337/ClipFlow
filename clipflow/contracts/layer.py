@@ -29,6 +29,8 @@ class VisualLayer(BaseModel):
     opacity: Opacity = Opacity()
     effects: EffectStack = EffectStack()
     mask: Optional[LayerMask] = None
+    include_mask: Optional[LayerMask] = None
+    exclude_mask: Optional[LayerMask] = None
     despill: Optional[Despill] = None
     blend_mode: BlendMode = "normal"
     blend_strength: Strength = 1.0
@@ -45,7 +47,15 @@ class VisualLayer(BaseModel):
     def serialize_layer(self, handler):
         """Preserve the original layer JSON when compositing controls are unused."""
         data = handler(self)
-        for key in ("blend_mode", "blend_strength", "track_matte", "matte_only", "despill"):
+        for key in (
+            "blend_mode",
+            "blend_strength",
+            "track_matte",
+            "matte_only",
+            "despill",
+            "include_mask",
+            "exclude_mask",
+        ):
             if getattr(self, key) == type(self).model_fields[key].default:
                 data.pop(key, None)
         return data
