@@ -21,6 +21,28 @@ assert not any(name in sys.modules for name in ('cv2','librosa','faster_whisper'
     assert result.returncode == 0, result.stderr
 
 
+def test_model_fetch_is_explicit_and_reuses_complete_cache(tmp_path, monkeypatch, capsys):
+    from clipflow.application import model_setup
+    from clipflow.interfaces.cli import main
+
+    calls = []
+
+    def snapshot(profile, local_only):
+        calls.append(local_only)
+        if not local_only:
+            (tmp_path / "model.bin").write_bytes(b"weights")
+        return tmp_path
+
+    for name in ("config.json", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"):
+        (tmp_path / name).write_text("{}")
+    monkeypatch.setattr(model_setup, "_snapshot", snapshot)
+    assert main(["models", "check", "whisper"]) == 1
+    assert json.loads(capsys.readouterr().out)["missing_files"] == ["model.bin"]
+    assert main(["models", "fetch", "whisper"]) == 0
+    assert main(["models", "fetch", "whisper"]) == 0
+    assert calls == [True, True, False, True]
+
+
 def test_cache_command_dispatch_and_result(tmp_path, capsys):
     from clipflow.interfaces.commands.cache import handle_cache
     from clipflow.interfaces.parser import build_parser
