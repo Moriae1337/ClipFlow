@@ -65,6 +65,24 @@ def test_event_pitch_keys_follow_playback_at_changed_tempo():
         assert np.argmax(spectrum) * 2 == pytest.approx(hz, abs=2)
 
 
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_tempo_ramp_stretches_intervals_without_retuning():
+    if b"rubberband" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"]):
+        pytest.skip("Needs FFmpeg rubberband")
+    tone = 0.2 * np.sin(2 * np.pi * 440 * np.arange(4 * RATE) / RATE)
+    stereo = np.column_stack((tone, tone)).astype(np.float32)
+    stereo[2 * RATE:, :] = 0
+    tempo = dict(keys=[dict(at=0, value=.75), dict(at=1, value=1.5)])
+    music = track("music", "tone", at=0, duration=4, tempo=tempo)
+    audio, reports = mix_timeline(AudioTimeline(duration=4, tracks=[music]), lambda *_: stereo)
+    # Integral of 1 / (0.75 + 0.75 * t / 4) over the full clip and its first half.
+    assert reports[0]["end_exclusive"] == round(4 * RATE * np.log(2) / .75)
+    last = np.flatnonzero(np.abs(audio[:, 0]) > .05)[-1]
+    assert last == pytest.approx(4 * RATE * np.log(1.5) / .75, abs=.05 * RATE)
+    spectrum = np.abs(np.fft.rfft(audio[RATE:RATE + RATE // 2, 0]))
+    assert np.argmax(spectrum) * 2 == pytest.approx(440, abs=2)
+
+
 def test_peak_ablation():
     for anchor, expected in [("start", 36000), ("peak", 24000)]:
         bus = track("sfx", "impulse", at=0.5, duration=0.5, anchor=anchor)

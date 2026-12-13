@@ -36,6 +36,7 @@ def _event(event: AudioEvent, read):
             raise ValueError("Stem duration differs from the source excerpt by over 1 ms.")
         n = min(len(stem), len(x))
         x = x[:n] * (1 - event.blend) + stem[:n] * event.blend
+    source_short = len(x) < event.duration * RATE - 48
     if event.reverse:
         x = x[::-1]
     if event.rate != 1:
@@ -71,7 +72,7 @@ def _event(event: AudioEvent, read):
             energy = np.cumsum(np.r_[0, np.sum(x * x, axis=1)], dtype=np.float64)
             width = min(len(x), RATE // 100)
             anchor = int(np.argmax(energy[width:] - energy[:-width])) + width // 2
-    return x, anchor
+    return x, anchor, source_short
 
 
 def mix_timeline(plan: AudioTimeline, read):
@@ -93,7 +94,7 @@ def mix_timeline(plan: AudioTimeline, read):
             continue
         bus = np.zeros_like(music)
         for i, event in enumerate(track.events):
-            x, anchor = _event(event, read)
+            x, anchor, source_short = _event(event, read)
             start = round(event.at * RATE) - anchor
             left, right = max(0, start), min(size, start + len(x))
             if right <= left or (event.anchor != "start" and not 0 <= start + anchor < size):
@@ -119,7 +120,7 @@ def mix_timeline(plan: AudioTimeline, read):
                     anchor_sample=anchor,
                     timeline_anchor=start + anchor,
                     trimmed=right - left < len(x),
-                    source_short=len(x) * event.rate * event.tempo < event.duration * RATE - 48,
+                    source_short=source_short,
                 )
             )
         bus = apply_effects(bus, track.effects, sidechains=controls)

@@ -94,10 +94,11 @@ def register_timeline(server, jobs, read, write):
         Use preview seconds at 48 kHz. Event offset and duration are source seconds.
         at places the start, strongest sample (peak), or loudest 10 ms (energy).
         rate changes speed and pitch together. With FFmpeg rubberband, set pitch_semitones
-        (-12 to 12) and tempo (0.5 to 2) independently per event after rate. Pitch accepts a number
-        or keys with normalized at from 0 to 1 across the event and value in semitones. Linear,
-        Bezier and hold timing is approximate for rapid changes. Use preserve_formants
-        for voices. Playback lasts duration / (rate * tempo) and the fixed timeline trims overflow.
+        (-12 to 12) and tempo (0.5 to 2) independently per event after rate. Each accepts a number
+        or keys with at from 0 to 1 across the input after reverse and rate, before stretching.
+        Values are semitones and speed multipliers respectively. Each input interval plays for
+        its length divided by local tempo. Linear, Bezier and hold timing is approximate for rapid
+        changes. Use preserve_formants for voices. The fixed timeline trims overflow.
         Event gain keys use local playback seconds.
         Track and master keys use preview seconds. Non-music duck_db attenuates the music bus.
         For isolated voice use stem, stem_offset and blend from 0 to 1. Review true peaks after encoding.

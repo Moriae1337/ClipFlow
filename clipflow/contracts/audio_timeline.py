@@ -46,7 +46,7 @@ class AudioEvent(GainStage):
     blend: float = Field(default=0, ge=0, le=1)
     rate: float = Field(default=1, ge=0.125, le=8)
     pitch_semitones: Union[Annotated[float, Field(ge=-12, le=12)], ScalarCurve] = 0
-    tempo: float = Field(default=1, ge=0.5, le=2)
+    tempo: Union[Annotated[float, Field(ge=0.5, le=2)], ScalarCurve] = 1
     preserve_formants: bool = False
     reverse: bool = False
     anchor: Literal["start", "peak", "energy"] = "start"
@@ -59,6 +59,16 @@ class AudioEvent(GainStage):
     level_db: float = Field(default=-18, ge=-100, le=0)
     highpass: Optional[float] = Field(default=None, gt=0, lt=24000)
     lowpass: Optional[float] = Field(default=None, gt=0, lt=24000)
+
+    @field_validator("tempo")
+    @classmethod
+    def valid_tempo(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not 0.5 <= point.value <= 2:
+                        raise ValueError("Tempo keys and handles must be between 0.5 and 2.")
+        return value
 
     @field_validator("pitch_semitones")
     @classmethod
