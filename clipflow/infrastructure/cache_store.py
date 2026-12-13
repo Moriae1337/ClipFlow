@@ -7,6 +7,8 @@ from pathlib import Path
 from threading import RLock
 from typing import List, Optional
 
+from clipflow.infrastructure.data_paths import cache_root
+
 logger = logging.getLogger("clipflow.infrastructure.cache")
 DEFAULT_MAX_BYTES = 1024 * 1024 * 1024
 CACHE_ENTRY_FORMATS = {
@@ -22,9 +24,9 @@ CACHE_KEY_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRST
 
 def default_cache_dir() -> Path:
     """Resolve the shared cache directory from override or user-level defaults."""
-    override = os.environ.get("CLIPFLOW_CACHE_DIR")
-    if override:
-        return Path(override).expanduser()
+    configured = cache_root()
+    if configured is not None:
+        return configured
     if os.name == "nt":
         return Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "ClipFlow" / "Cache"
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "clipflow"

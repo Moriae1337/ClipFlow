@@ -1,6 +1,7 @@
 """Local audio/text retrieval with reusable, source-specific embeddings."""
 
 import json
+import os
 import subprocess
 from functools import lru_cache
 from threading import Lock
@@ -8,6 +9,7 @@ from threading import Lock
 import numpy as np
 
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
+from clipflow.infrastructure.model_paths import model_directory as resolve_model_directory
 from clipflow.infrastructure.source_identity import source_signature
 from clipflow.rendering.sfx import RATE, _decode
 
@@ -15,15 +17,24 @@ _LOCK = Lock()
 
 
 def model_directory(ws):
-    """Locate a workspace CLAP snapshot without contacting a model service."""
-    return ws.contained(ws.root / ".clipflow-models" / "clap")
+    """Resolve CLAP from server settings or the contained workspace default."""
+    default = ws.root / ".clipflow-models" / "clap"
+    folder = resolve_model_directory(os.environ.get("CLIPFLOW_CLAP_DIR") or None, default)
+    if folder == default:
+        return ws.contained(default)
+    if not folder.is_absolute() or folder.resolve() != folder:
+        raise ValueError("Use an absolute, direct CLAP directory without redirected paths.")
+    return folder
 
 
-def _model_key(ws, folder):
-    files = sorted(p for p in folder.iterdir() if p.suffix in {".json", ".bin", ".safetensors", ".txt"})
+def _model_key(folder):
+    entries = sorted(folder.iterdir())
+    if any(not p.resolve().is_relative_to(folder) for p in entries):
+        raise ValueError("CLAP entries must stay inside the model directory.")
+    files = [p for p in entries if p.suffix in {".json", ".bin", ".safetensors", ".txt"}]
     if not any(p.suffix in {".bin", ".safetensors"} for p in files):
-        raise ValueError("Install local CLAP weights under .clipflow-models/clap first.")
-    return digest_json([source_signature(ws.contained(p)) for p in files])
+        raise ValueError("Missing weights in the configured CLAP directory.")
+    return digest_json([source_signature(p.resolve()) for p in files])
 
 
 @lru_cache(maxsize=1)
@@ -50,7 +61,7 @@ def _unit(x):
 def _embedding(ws, path, revision, dim, encode):
     sig = source_signature(path)
     key = digest_json([1, revision, sig, RATE])
-    cache = ws.contained(ws.root / ".clipflow-cache" / "clap" / (key + ".json"))
+    cache = ws.cache_path("clap", key + ".json")
     if cache.is_file():
         try:
             saved = json.loads(cache.read_bytes())
@@ -69,8 +80,8 @@ def semantic_search(ws, query, rows, more, limit):
     """Compare a description with the first model window of each local recording."""
     folder = model_directory(ws)
     if not folder.is_dir():
-        raise ValueError("Install a local snapshot under .clipflow-models/clap first.")
-    revision = _model_key(ws, folder)
+        raise ValueError("Install a local snapshot in the configured CLAP directory first.")
+    revision = _model_key(folder)
     import torch
 
     with _LOCK, torch.inference_mode():

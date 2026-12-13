@@ -36,8 +36,14 @@ def test_persistence():
     assert full["pauses"][0] == dict(start=0, end=1)
 
 
+@pytest.fixture
+def local_models(monkeypatch):
+    for key in ("CLIPFLOW_CLAP_DIR", "CLIPFLOW_MODELS_DIR", "CLIPFLOW_DATA_DIR"):
+        monkeypatch.delenv(key, raising=False)
+
+
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-def test_synonyms(tmp_path, monkeypatch):
+def test_synonyms(tmp_path, monkeypatch, local_models):
     sf = pytest.importorskip("soundfile")
     monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
     ws = Workspace(tmp_path)
@@ -55,10 +61,31 @@ def test_synonyms(tmp_path, monkeypatch):
     assert rank_sfx(ws, q, ["sounds"], method="legacy")["skipped"][0]["path"] == "sounds/c_hit.wav"
 
 
-def test_sound_backend_and_cache(tmp_path, monkeypatch):
+def test_shared_clap_snapshot(tmp_path, monkeypatch, local_models):
+    from clipflow.application.editing import sound_search
+
+    root = tmp_path / "project"
+    root.mkdir()
+    ws = Workspace(root)
+    folder = tmp_path / "models" / "clap"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path))
+    assert sound_search.model_directory(ws) == folder
+    with pytest.raises(ValueError, match="CLAP"):
+        rank_sfx(ws, "wind", ["."], method="hybrid")
+    try:
+        (folder / "config.json").symlink_to(tmp_path / "outside.json")
+    except OSError:
+        pytest.skip("Creating symlinks is unavailable")
+    with pytest.raises(ValueError, match="inside the model directory"):
+        rank_sfx(ws, "wind", ["."], method="semantic")
+
+
+def test_sound_backend_and_cache(tmp_path, monkeypatch, local_models):
     from clipflow.application.editing import sound_search
 
     monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
+    monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
     ws = Workspace(tmp_path)
     source = tmp_path / "123.wav"
     source.write_bytes(b"a")

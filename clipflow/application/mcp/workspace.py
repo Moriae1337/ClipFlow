@@ -1,7 +1,11 @@
 """Constrain MCP media and output paths to an explicit local workspace."""
 
+import os
 import re
 from pathlib import Path
+
+from clipflow.infrastructure.data_paths import cache_root
+from clipflow.infrastructure.json_io import digest_json
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".opus"}
@@ -31,6 +35,19 @@ class Workspace:
         except ValueError:
             raise ValueError("Path must remain inside the configured workspace") from None
         return resolved
+
+    def cache_path(self, *parts: str) -> Path:
+        """Keep derived entries in a private namespace for this workspace."""
+        if not parts or any(not re.fullmatch(r"[a-zA-Z0-9_-]+(?:[.]json)?", p) for p in parts):
+            raise ValueError("Invalid cache path")
+        root = cache_root()
+        if root is None:
+            return self.contained(self.root.joinpath(".clipflow-cache", *parts))
+        identity = digest_json(os.path.normcase(str(self.root)))
+        path = root.joinpath("workspaces", identity, *parts)
+        if not root.is_absolute() or path.resolve() != path:
+            raise ValueError("Use an absolute cache path without redirected directories or files")
+        return path
 
     def _media(self, path: str, suffixes: set) -> Path:
         candidate = Path(path)

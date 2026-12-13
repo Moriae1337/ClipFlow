@@ -20,7 +20,7 @@ run this command from the checkout on Windows.
 .\.venv\Scripts\clipflow-mcp.exe --workspace D:\ClipFlowData\Projects\Demo
 ~~~
 
-Local CLAP weights belong under `.clipflow-models/clap/` in that workspace.
+By default CLAP reads `.clipflow-models/clap/` in that workspace.
 Set `CLIPFLOW_DATA_DIR` to an absolute path before starting MCP to share
 installed weights. For example, in PowerShell:
 
@@ -29,12 +29,23 @@ $env:CLIPFLOW_DATA_DIR = 'C:\Projects\ClipFlowData'
 ~~~
 
 BandIt uses `models/bandit/` under that root, RIFE and FILM use
-`models/interpolation/`, and SAM uses `models/segmentation/`.
+`models/interpolation/`, SAM uses `models/segmentation/`, and CLAP uses `models/clap/`.
 `CLIPFLOW_MODELS_DIR` overrides the entire `models/` directory.
-`CLIPFLOW_BANDIT_DIR`, `CLIPFLOW_VFI_DIR` and `CLIPFLOW_SAM_DIR` take
+`CLIPFLOW_BANDIT_DIR`, `CLIPFLOW_VFI_DIR`, `CLIPFLOW_SAM_DIR` and `CLIPFLOW_CLAP_DIR` take
 priority for their respective models. An unset or empty data root preserves
-previous defaults. Workspace, CLAP, cache, catalog and output paths stay
+previous defaults. Workspace, catalog and output paths stay
 unchanged. No files are moved or downloaded.
+
+### Cache locations
+
+Set `CLIPFLOW_CACHE_DIR` to override `CLIPFLOW_DATA_DIR/cache`. For MCP use
+a trusted absolute path without redirected directories. MCP stores analysis,
+CLAP vectors, picture references and review reel references under
+`workspaces/<hash of workspace path>/` in that directory. The CLI analysis
+cache uses the root directly. Its clear command does not clear MCP subfolders.
+With neither variable set, MCP keeps `.clipflow-cache/` in each workspace
+and the CLI keeps its OS default. Changing roots starts a separate cache.
+Catalog and job-specific caches remain with their owners.
 
 ## Editing through MCP
 
