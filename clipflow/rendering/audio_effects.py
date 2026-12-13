@@ -23,6 +23,7 @@ from clipflow.contracts.audio_effects import (
     Phaser,
     Reverb,
     ReverseReverb,
+    RingModulation,
     StereoWidth,
     Stutter,
     TapeStop,
@@ -362,6 +363,19 @@ def _delayed_samples(audio: np.ndarray, position: np.ndarray) -> np.ndarray:
     return (1 - fraction) * a + fraction * b
 
 
+def ring_modulation(audio: np.ndarray, effect: RingModulation) -> np.ndarray:
+    """Apply a phase-continuous stereo carrier and blend on the full track clock."""
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for start in range(0, len(audio), RATE):
+        end = min(start + RATE, len(audio))
+        i = np.arange(start, end)
+        carrier = np.cos(2 * np.pi * effect.carrier_hz * i / RATE)[:, None]
+        mix = _control_samples(effect.mix, start, end, len(audio))
+        output[start:end] = audio[start:end] * ((1 - mix) + mix * gain * carrier)
+    return output
+
+
 def vibrato(audio: np.ndarray, effect: Vibrato) -> np.ndarray:
     """Apply a shared variable delay to both channels on the full track clock."""
     # The delay slope determines the fractional change in playback speed.
@@ -554,6 +568,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, RingModulation):
+            audio = ring_modulation(audio, effect)
             continue
         if isinstance(effect, Vibrato):
             if effect.depth_pct == 0 and effect.output_db == 0:

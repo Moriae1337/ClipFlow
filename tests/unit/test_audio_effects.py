@@ -18,6 +18,7 @@ from clipflow.contracts.audio_effects import (
     Phaser,
     Reverb,
     ReverseReverb,
+    RingModulation,
     StereoWidth,
     Stutter,
     TapeStop,
@@ -40,6 +41,16 @@ def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     np.testing.assert_array_equal(wet[:48000], audio[:48000])
     assert not wet[:, 1].any()
     assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
+
+
+def test_ring_modulation_replaces_tone_with_two_equal_sidebands():
+    time = np.arange(4800) / 48000
+    tone = np.sin(2 * np.pi * 440 * time).astype(np.float32)
+    audio = np.column_stack((tone, tone))
+    wet = apply_effects(audio, [RingModulation(id="robot", kind="ring_modulation")])
+    spectrum = 2 * np.abs(np.fft.rfft(wet[:, 0])) / len(wet)
+    # A 100 ms window places 330, 440 and 550 Hz at bins 33, 44 and 55.
+    np.testing.assert_allclose(spectrum[[33, 44, 55]], [.5, 0, .5], atol=1e-6)
 
 
 def test_vibrato_preserves_phase_across_blocks_and_stereo_balance():
