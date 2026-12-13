@@ -95,3 +95,93 @@ def test_missing_or_bad_inputs_cannot_be_silently_bypassed():
     read.return_value = np.ones((1, 2, 4), np.float32)
     with pytest.raises(ValueError, match="canvas"):
         render_composition_frame(plan, 0, read, lambda *_: np.ones((1, 1), np.float32))
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        ("normal", 0.75),
+        ("screen", 0.8125),
+        ("add", 1),
+        ("multiply", 0.1875),
+        ("overlay", 0.375),
+        ("soft_light", 0.375),
+        ("difference", 0.5),
+        ("lighten", 0.75),
+        ("darken", 0.25),
+    ],
+)
+def test_blend_modes_on_partial_coverage(mode, expected):
+    base = VisualLayer(id="base", source_id="a", duration_frames=1)
+    top = VisualLayer(id="top", source_id="b", duration_frames=1, blend_mode=mode)
+
+    def read(layer, local):
+        return pixel(0.125, 0, 0, 0.5) if layer == base else pixel(0.375, 0, 0, 0.5)
+
+    actual = render_composition_frame(scene(base, top), 0, read)
+    np.testing.assert_allclose(actual, pixel(0.25 + 0.25 * expected, 0, 0, 0.75), atol=1e-6)
+
+
+def test_blend_strength_animates_color_independently_of_alpha():
+    bottom = VisualLayer(id="a", source_id="a", duration_frames=4)
+    curve = {"keys": [{"at": 0, "value": 0}, {"at": 1, "value": 1}]}
+    mid = VisualLayer(id="b", source_id="b", duration_frames=4, blend_mode="screen", blend_strength=curve)
+    top = VisualLayer(id="c", source_id="c", duration_frames=4, blend_mode="multiply")
+
+    def read(layer, local):
+        return pixel(0.5, 0, 0, 1)
+
+    for frame, red in [(0, 0.25), (2, 0.3125)]:
+        np.testing.assert_allclose(
+            render_composition_frame(scene(bottom, mid, top), frame, read), pixel(red, 0, 0, 1)
+        )
+
+
+@pytest.mark.parametrize(
+    "mode,value", [("alpha", 0.5), ("alpha_inverted", 0.5), ("luma", 0.1063), ("luma_inverted", 0.8937)]
+)
+def test_matte_uses_processed_source_and_consumer_clock(mode, value):
+    matte = VisualLayer(
+        id="m", source_id="m", start_frame=1, duration_frames=1, matte_only=True, opacity={"value": 0.5}
+    )
+    top = VisualLayer(
+        id="top",
+        source_id="v",
+        duration_frames=4,
+        track_matte={
+            "layer_id": "m",
+            "mode": mode,
+            "strength": {"keys": [{"at": 0, "value": 0}, {"at": 0.5, "value": 1}, {"at": 1, "value": 1}]},
+        },
+    )
+    plan = scene(top, matte)
+
+    def read(layer, local):
+        return pixel(1, 0, 0, 1) if layer.id == "m" else pixel(0, 0, 1, 1)
+
+    for frame, alpha in [(0, 1), (1, 0.5 + 0.5 * value), (2, 0)]:
+        np.testing.assert_allclose(
+            render_composition_frame(plan, frame, read), pixel(0, 0, alpha, alpha), atol=1e-6
+        )
+
+
+def test_shared_nested_matte_is_sampled_once_and_does_not_draw():
+    def make(name, source=None, only=False):
+        return VisualLayer(
+            id=name,
+            source_id=name,
+            duration_frames=1,
+            matte_only=only,
+            track_matte={"layer_id": source} if source else None,
+        )
+
+    plan = scene(make("a", "gate"), make("gate", "inner", True), make("b", "gate"), make("inner", only=True))
+    reads = []
+
+    def read(layer, local):
+        reads.append(layer.id)
+        return pixel(0.5, 0, 0, 0.5) if layer.matte_only else pixel(0, 1, 0, 1)
+
+    result = render_composition_frame(plan, 0, read)
+    assert sorted(reads) == ["a", "b", "gate", "inner"]
+    np.testing.assert_array_equal(result, pixel(0, 0.4375, 0, 0.4375))

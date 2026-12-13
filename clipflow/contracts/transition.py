@@ -5,6 +5,7 @@ from typing import Iterable, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from clipflow.contracts.compositing import BlendMode as BlendMode
 from clipflow.contracts.effect_stack import EffectStack
 
 
