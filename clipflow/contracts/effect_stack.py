@@ -1,5 +1,6 @@
 """Sample ordered layer operations without depending on a rendering engine."""
 
+from dataclasses import dataclass
 from typing import Annotated, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,6 +16,31 @@ class TransformEffect(Transform2D):
     kind: Literal["transform"] = "transform"
 
 
+TileMode = Literal["mirror", "repeat", "transparent"]
+
+
+@dataclass(frozen=True)
+class MotionTileSample:
+    """Transform a canvas-sized tile with an explicit edge policy."""
+
+    transform: TransformSample
+    mode: TileMode
+
+
+class MotionTileEffect(BaseModel):
+    """Move the input tile across a fixed canvas, mirroring, repeating or leaving clear edges."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["motion_tile"] = "motion_tile"
+    mode: TileMode = "mirror"
+    transform: Transform2D = Transform2D()
+
+    def sample(self, progress: float, *, width: int, height: int) -> MotionTileSample:
+        """Resolve the tile transform at a shutter sample."""
+        return MotionTileSample(self.transform.sample(progress, width=width, height=height), self.mode)
+
+
 class MaskEffect(Mask):
     kind: Literal["mask"] = "mask"
 
@@ -27,8 +53,8 @@ class OpacityEffect(Opacity):
     kind: Literal["opacity"] = "opacity"
 
 
-Effect = Annotated[Union[TransformEffect, MaskEffect, BlurEffect, OpacityEffect], Field(discriminator="kind")]
-LayerSample = Union[TransformSample, MaskSample, BlurSample, float]
+Effect = Annotated[Union[TransformEffect, MotionTileEffect, MaskEffect, BlurEffect, OpacityEffect], Field(discriminator="kind")]
+LayerSample = Union[TransformSample, MotionTileSample, MaskSample, BlurSample, float]
 
 
 class EffectStack(BaseModel):
@@ -58,7 +84,7 @@ class EffectStack(BaseModel):
             else:
                 t = (
                     transform_progress
-                    if isinstance(effect, TransformEffect) and transform_progress is not None
+                    if isinstance(effect, (TransformEffect, MotionTileEffect)) and transform_progress is not None
                     else progress
                 )
                 result.append(effect.sample(t, width=width, height=height))

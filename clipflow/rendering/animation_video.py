@@ -6,7 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
@@ -109,6 +109,17 @@ def frame_count(path: Path) -> int:
 def render_video(source: Path, destination: Path, plan: Animation, profile: str = "preview",
                  *, include_audio: bool = True) -> dict:
     """Render full-size square-pixel SDR, keeping the first audio track when present."""
+    return render_frames(
+        source, destination, plan, profile, include_audio=include_audio,
+        process=lambda image, frame: apply_animation(image, plan, frame),
+    )
+
+
+def render_frames(
+    source: Path, destination: Path, plan: Animation, profile: str, *,
+    process: Callable[[np.ndarray, int], np.ndarray], include_audio: bool = True,
+) -> dict:
+    """Use the supplied RGB frame processor on the existing CFR decode and encode path."""
     if profile not in PROFILES or destination.suffix.lower() != PROFILES[profile][0]:
         raise ValueError("Container does not match the requested animation profile.")
     stream = preview_stream(source)
@@ -138,7 +149,7 @@ def render_video(source: Path, destination: Path, plan: Animation, profile: str 
                     if len(data) != size:
                         raise ValueError(f"Source ended at output frame {frame} of {plan.frames}. Check trim and FPS.")
                     rgb = np.frombuffer(data, dtype=dtype).reshape(height, width, 3).astype(np.float32) / maximum
-                    result = apply_animation(rgb, plan, frame)
+                    result = process(rgb, frame)
                     writer.stdin.write(np.rint(result * maximum).clip(0, maximum).astype(dtype).tobytes())
                 writer.stdin.close()
                 if reader.wait(timeout=60) or writer.wait(timeout=120):

@@ -2,7 +2,7 @@
 
 import base64
 import json
-from typing import List, Optional, Union
+from typing import List, Literal, Optional, Union
 
 from pydantic import StrictFloat
 
@@ -29,7 +29,12 @@ def create_server(jobs):
     from mcp.types import ImageContent, TextContent, ToolAnnotations
 
     from clipflow.application.editing.dialogue_sync import DialogueBinding
+    from clipflow.contracts.compositing import BlendMode, LayerMatte
+    from clipflow.contracts.despill import Despill
+    from clipflow.contracts.effect_stack import EffectStack
+    from clipflow.contracts.layer_mask import LayerMask
     from clipflow.contracts.plan import EditPlan
+    from clipflow.contracts.scalar_curve import ScalarCurve
     from clipflow.contracts.typography import TypographyPlan
     from clipflow.rendering.composition import CompositeLayer
     from clipflow.rendering.bloom import Bloom
@@ -298,6 +303,100 @@ def create_server(jobs):
         across pages. Local ownership and licenses are unknown.
         """
         return await anyio.to_thread.run_sync(jobs.search_sfx, query, folders, page, limit)
+
+    @server.tool(annotations=write)
+    async def add_overlay(
+        path: str, layer_id: str, start_frame: int, duration_frames: int,
+        video: Optional[str] = None, composition: Optional[str] = None,
+        source_start_seconds: float = 0.0, blend_mode: BlendMode = "normal",
+        opacity: Union[float, ScalarCurve] = 1.0, effects: Optional[EffectStack] = None,
+        mask: Optional[LayerMask] = None, track_matte: Optional[LayerMatte] = None, matte_only: bool = False,
+        source_end_seconds: Optional[float] = None, speed: float = 1.0, loop: bool = False, reverse: bool = False,
+        include_mask: Optional[LayerMask] = None, exclude_mask: Optional[LayerMask] = None,
+        despill: Optional[Despill] = None,
+        mask_space: Literal["canvas", "layer"] = "canvas",
+        blend_strength: Union[float, ScalarCurve] = 1.0,
+    ) -> dict:
+        """Place a PNG or video on a new top layer. Supply video OR a returned composition path.
+
+        Start at a zero-based output frame. Use a unique ID other than base. PNG stays
+        centered without enlargement. Video fits the canvas and ignores overlay audio.
+        Video source seconds are [start, end), defaulting to the full video. Speed is positive.
+        Reverse the sampled range before looping. Duration stays in output frames.
+        Use straight alpha or Screen on black. Pass the new composition path to the next edit.
+        Opacity accepts a fraction or keys over local progress 0 to 1. Use effects.effects
+        for ordered operations. To move a cutout without reflected copies use
+        {"kind":"motion_tile","mode":"transparent","transform":{"offset_x":0.25}}.
+        A plain transform reflects the input at the edges.
+        For a registered base-video mask supply mask_id, optional version and invert.
+        For track_matte supply an existing layer_id, alpha or luma mode (also _inverted)
+        and optional strength. Set matte_only on the source to hide its own picture.
+        Include restores coverage before exclude subtracts it. Layer space moves the
+        cutout and despill with effects. Canvas keeps masks fixed after effects.
+        Blend strength controls non-normal blending, independently of opacity.
+        External displacement files are unavailable in this preview.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.add_overlay(
+            video=video, composition=composition, path=path, layer_id=layer_id, start_frame=start_frame,
+            duration_frames=duration_frames, source_start_seconds=source_start_seconds,
+            source_end_seconds=source_end_seconds, speed=speed, loop=loop, reverse=reverse,
+            include_mask=include_mask, exclude_mask=exclude_mask, mask_space=mask_space,
+            despill=despill, blend_strength=blend_strength,
+            blend_mode=blend_mode, opacity=opacity, effects=effects, mask=mask,
+            track_matte=track_matte, matte_only=matte_only))
+
+    @server.tool(annotations=write)
+    async def update_layer(
+        composition: str, layer_id: str, start_frame: Optional[int] = None,
+        duration_frames: Optional[int] = None, source_start_seconds: Optional[float] = None,
+        opacity: Optional[Union[float, ScalarCurve]] = None, enabled: Optional[bool] = None,
+        blend_mode: Optional[BlendMode] = None, index: Optional[int] = None,
+        effects: Optional[EffectStack] = None,
+        mask: Optional[LayerMask] = None, track_matte: Optional[LayerMatte] = None,
+        matte_only: Optional[bool] = None, clear_mask: bool = False, clear_track_matte: bool = False,
+        source_end_seconds: Optional[float] = None, speed: Optional[float] = None,
+        loop: Optional[bool] = None, reverse: Optional[bool] = None,
+        include_mask: Optional[LayerMask] = None, exclude_mask: Optional[LayerMask] = None,
+        despill: Optional[Despill] = None,
+        mask_space: Optional[Literal["canvas", "layer"]] = None,
+        blend_strength: Optional[Union[float, ScalarCurve]] = None,
+        clear_include_mask: bool = False, clear_exclude_mask: bool = False, clear_despill: bool = False,
+    ) -> dict:
+        """Save one overlay change as a new revision. Index 1 is directly above the fixed base.
+
+        Video trim uses an exclusive source end in seconds. Speed, loop and reverse affect
+        only the video samples. Omitted settings keep their values.
+        Omit effects to retain the stack, pass {} to clear or supply a complete replacement.
+        Opacity and effect keys use local frame divided by layer duration in frames.
+        Use clear_include_mask, clear_exclude_mask or clear_despill to remove corrections.
+        Omitted masks are retained. Use clear_mask or clear_track_matte to detach one.
+        A mask without a version follows the active registry version on each preview.
+        """
+        return await anyio.to_thread.run_sync(lambda: jobs.update_layer(
+            composition, layer_id, index=index, start_frame=start_frame, duration_frames=duration_frames,
+            source_start_seconds=source_start_seconds, opacity=opacity, enabled=enabled,
+            source_end_seconds=source_end_seconds, speed=speed, loop=loop, reverse=reverse,
+            include_mask=include_mask, exclude_mask=exclude_mask, mask_space=mask_space,
+            despill=despill, blend_strength=blend_strength,
+            blend_mode=blend_mode, effects=effects, mask=mask, track_matte=track_matte,
+            clear_include_mask=clear_include_mask, clear_exclude_mask=clear_exclude_mask,
+            clear_despill=clear_despill,
+            matte_only=matte_only, clear_mask=clear_mask, clear_track_matte=clear_track_matte))
+
+    @server.tool(annotations=read)
+    async def inspect_composition(composition: str) -> dict:
+        """List composition layers from bottom to top, including disabled overlays."""
+        return await anyio.to_thread.run_sync(jobs.inspect_composition, composition)
+
+    @server.tool(annotations=write)
+    async def preview_composition(
+        composition: str, start_frame: int = 0, duration_frames: Optional[int] = None,
+    ) -> dict:
+        """Render a fresh SDR MP4 starting at a zero-based frame. Omit duration for the remainder.
+
+        Only the first base audio stream is included. Inspect the returned preview from time zero.
+        """
+        return await anyio.to_thread.run_sync(jobs.preview_composition, composition, start_frame, duration_frames)
 
     @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
     async def search_openverse_sfx(query: str, page: int = 1, limit: int = 10) -> dict:
