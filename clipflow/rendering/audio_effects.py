@@ -10,12 +10,14 @@ from typing import Optional, Union
 
 import numpy as np
 from scipy import signal
+from scipy.ndimage import uniform_filter1d
 
 from clipflow.contracts.audio_effects import (
     AudioEffect,
     Bitcrusher,
     Chorus,
     Compressor,
+    DeEsser,
     Delay,
     Doppler,
     Drive,
@@ -218,6 +220,28 @@ def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     b = [1 + alpha * amplitude, middle, 1 - alpha * amplitude]
     a = [1 + alpha / amplitude, middle, 1 - alpha / amplitude]
     return signal.lfilter(b, a, audio, axis=0).astype(np.float32)
+
+
+def deess(audio: np.ndarray, effect: DeEsser) -> np.ndarray:
+    """Attenuate the high band without shifting the track or changing stereo balance."""
+    kernel = signal.firwin(129, effect.frequency_hz, pass_zero=False, fs=RATE)
+    # Include the radii of all three centered filters to avoid block-edge artifacts.
+    detector, smoothing = 385, 241
+    margin = len(kernel) // 2 + detector // 2 + smoothing // 2
+    output = np.empty_like(audio)
+    for start in range(0, len(audio), RATE):
+        end = min(start + RATE, len(audio))
+        left = max(0, start - margin)
+        block = audio[left:end + margin]
+        high = signal.oaconvolve(block, kernel[:, None], mode="same", axes=0)
+        power = uniform_filter1d(high**2, detector, axis=0, mode="constant").max(axis=1)
+        db = 10 * np.log10(np.maximum(power, 1e-15))
+        reduction = np.clip(.75 * (db - effect.threshold_db), 0, effect.reduction_db)
+        reduction = uniform_filter1d(reduction, smoothing, mode="constant")
+        core = slice(start - left, end - left)
+        delta = np.expm1(-reduction[core, None] * np.log(10) / 20)
+        output[start:end] = audio[start:end] + high[core] * delta
+    return output
 
 
 def compress(audio: np.ndarray, effect: Compressor, *, control: Optional[np.ndarray] = None) -> np.ndarray:
@@ -678,6 +702,10 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
             processed = delay(audio, effect)
         elif isinstance(effect, Reverb):
             processed = reverb(audio, effect)
+        elif isinstance(effect, DeEsser):
+            if effect.reduction_db == 0:
+                continue
+            processed = deess(audio, effect)
         elif isinstance(effect, Compressor):
             if effect.ratio == 1 and effect.makeup_db == 0:
                 continue

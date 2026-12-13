@@ -9,6 +9,7 @@ from clipflow.contracts.audio_effects import (
     Bitcrusher,
     Chorus,
     Compressor,
+    DeEsser,
     Delay,
     Doppler,
     Drive,
@@ -216,6 +217,15 @@ def test_compressor_links_channels_and_preserves_timing():
     assert wet.shape == audio.shape
     assert 20 * np.log10(wet[-1, 0]) == pytest.approx(-19.505, abs=.01)
     np.testing.assert_allclose(wet[:, 0], 4 * wet[:, 1])
+
+
+def test_deesser_reduces_loud_highs_and_preserves_simultaneous_low_tone():
+    time = np.arange(4800) / 48000
+    audio = (.3 * np.sin(2 * np.pi * time[:, None] * [8000, 500])).astype(np.float32)
+    wet = apply_effects(audio, [DeEsser(id="speech", kind="deesser")])
+    middle = slice(480, -480)
+    ratio = np.linalg.norm(wet[middle], axis=0) / np.linalg.norm(audio[middle], axis=0)
+    np.testing.assert_allclose(20 * np.log10(ratio), [-7, 0], atol=.1)
 
 
 def test_parametric_eq_center_gain_and_width():

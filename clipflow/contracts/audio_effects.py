@@ -71,6 +71,20 @@ class ParametricEQ(BaseModel):
         return value
 
 
+class DeEsser(BaseModel):
+    """Reduce high-band energy above a stereo-linked RMS threshold in dBFS."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str = Field(min_length=1)
+    kind: Literal["deesser"]
+    enabled: bool = True
+    frequency_hz: float = Field(default=5000, ge=2000, le=12000)
+    threshold_db: float = Field(default=-36, ge=-80, le=0)
+    reduction_db: float = Field(default=7, ge=0, le=24)
+    mix: float = Field(default=1, ge=0, le=1)
+
+
 class Compressor(BaseModel):
     """Reduce peaks above a dBFS threshold using one gain envelope for both channels."""
 
@@ -422,5 +436,5 @@ class ReverseReverb(BaseModel):
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
     ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus, Tremolo, Vibrato, RingModulation, FrequencyShifter, Doppler,
-    ReverseDelay,
+    ReverseDelay, DeEsser,
 ]
