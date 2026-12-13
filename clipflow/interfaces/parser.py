@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import cast, get_args
 
 from clipflow.application.model_setup import ModelProfile
+from clipflow.infrastructure.asset_paths import DEFAULTS
 from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 from clipflow.scenes.settings import DESCRIPTION_FRAME_LIMIT, MAX_DESCRIPTION_FRAMES, MIN_DESCRIPTION_FRAMES
 
@@ -162,6 +163,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0.30,
         help="Provisional minimum cosine for semantic candidates; not confidence.",
     )
+    assets = subparsers.add_parser("assets", help="Manage shared asset directories.")
+    libraries = assets.add_subparsers(dest="action", required=True)
+    libraries.add_parser("list", help="Show effective paths and availability.")
+    choose = libraries.add_parser("set", help="Use an existing directory for one library.")
+    choose.add_argument("kind", choices=list(DEFAULTS))
+    choose.add_argument("path", type=Path)
+    reset = libraries.add_parser("reset", help="Restore the default path without deleting files.")
+    reset.add_argument("kind", choices=list(DEFAULTS))
+
     workspace = subparsers.add_parser("workspace", help="Manage local workspace registrations.")
     actions = workspace.add_subparsers(dest="action", required=True)
     add = actions.add_parser("add", help="Register an existing project directory.")

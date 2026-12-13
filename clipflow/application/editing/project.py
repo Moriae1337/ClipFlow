@@ -63,7 +63,7 @@ def _prepare(ws, p, total):
     files = {}
     for name, value, suffix in [("grade.cube", p.lut, ".cube"), ("text.ass", p.subtitles, ".ass")]:
         if value:
-            path = ws.contained(ws.root / value)
+            path = ws.overlay(value) if suffix == ".ass" else ws.contained(ws.root / value)
             if path.suffix.lower() != suffix or not path.is_file():
                 raise ValueError(f"Expected local {suffix} file.")
             files[name] = path

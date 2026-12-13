@@ -41,6 +41,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "describe-source": ("sources", "handle_source_descriptions"),
         "review-source": ("sources", "handle_source_descriptions"),
         "search-source": ("search", "handle_source_search"),
+        "assets": ("assets", "handle_assets"),
         "workspace": ("workspace", "handle_workspace"),
         "models": ("models", "handle_models"),
         "cache": ("cache", "handle_cache"),

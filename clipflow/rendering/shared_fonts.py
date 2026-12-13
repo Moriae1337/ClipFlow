@@ -3,25 +3,27 @@
 from pathlib import Path
 from typing import Optional
 
-from clipflow.infrastructure.data_paths import data_root
+from clipflow.infrastructure.asset_paths import asset_directory
 
 PREFIX = "shared:fonts/"
 
 
 def shared_directory() -> Optional[Path]:
     """Allow a flat font-only directory because libass scans every entry."""
-    data = data_root()
-    if data is None:
+    folder = asset_directory("fonts")
+    if folder is None or not folder.is_dir():
         return None
-    folder = data / "fonts"
-    if not folder.is_dir():
-        return None
+    validate_font_directory(folder)
+    return folder
+
+
+def validate_font_directory(folder: Path) -> None:
+    """Check the same directory rules at configuration and render time."""
     if folder.resolve() != folder:
         raise ValueError("Use a direct shared fonts directory")
     for path in folder.iterdir():
         if path.suffix.lower() not in {".ttf", ".otf"} or not path.is_file() or path.resolve() != path:
             raise ValueError("Keep only direct TTF or OTF files in the shared fonts directory")
-    return folder
 
 
 def shared_file(reference: str) -> Path:

@@ -818,6 +818,143 @@
               }
             ]
           },
+          "assets": {
+            "prog": "clipflow assets",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "action",
+                "option_strings": [],
+                "required": true,
+                "nargs": "A...",
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": {
+                  "list": {
+                    "prog": "clipflow assets list",
+                    "description": null,
+                    "allow_abbrev": true,
+                    "actions": [
+                      {
+                        "dest": "help",
+                        "option_strings": [
+                          "-h",
+                          "--help"
+                        ],
+                        "required": false,
+                        "nargs": 0,
+                        "help": "show this help message and exit",
+                        "const": null,
+                        "default": "==SUPPRESS==",
+                        "type": null,
+                        "choices": null
+                      }
+                    ]
+                  },
+                  "set": {
+                    "prog": "clipflow assets set",
+                    "description": null,
+                    "allow_abbrev": true,
+                    "actions": [
+                      {
+                        "dest": "help",
+                        "option_strings": [
+                          "-h",
+                          "--help"
+                        ],
+                        "required": false,
+                        "nargs": 0,
+                        "help": "show this help message and exit",
+                        "const": null,
+                        "default": "==SUPPRESS==",
+                        "type": null,
+                        "choices": null
+                      },
+                      {
+                        "dest": "kind",
+                        "option_strings": [],
+                        "required": true,
+                        "nargs": null,
+                        "help": null,
+                        "const": null,
+                        "default": null,
+                        "type": null,
+                        "choices": [
+                          "sfx",
+                          "fonts",
+                          "overlays"
+                        ]
+                      },
+                      {
+                        "dest": "path",
+                        "option_strings": [],
+                        "required": true,
+                        "nargs": null,
+                        "help": null,
+                        "const": null,
+                        "default": null,
+                        "type": "pathlib.Path",
+                        "choices": null
+                      }
+                    ]
+                  },
+                  "reset": {
+                    "prog": "clipflow assets reset",
+                    "description": null,
+                    "allow_abbrev": true,
+                    "actions": [
+                      {
+                        "dest": "help",
+                        "option_strings": [
+                          "-h",
+                          "--help"
+                        ],
+                        "required": false,
+                        "nargs": 0,
+                        "help": "show this help message and exit",
+                        "const": null,
+                        "default": "==SUPPRESS==",
+                        "type": null,
+                        "choices": null
+                      },
+                      {
+                        "dest": "kind",
+                        "option_strings": [],
+                        "required": true,
+                        "nargs": null,
+                        "help": null,
+                        "const": null,
+                        "default": null,
+                        "type": null,
+                        "choices": [
+                          "sfx",
+                          "fonts",
+                          "overlays"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
           "workspace": {
             "prog": "clipflow workspace",
             "description": null,
