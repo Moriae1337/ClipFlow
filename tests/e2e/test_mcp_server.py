@@ -59,6 +59,7 @@ EXPECTED_TOOLS = {
     "review_reel",
     "separate_audio",
     "mix_audio",
+    "get_capabilities",
     "narration_capabilities",
     "list_elevenlabs_voices",
     "narrate",
@@ -102,6 +103,21 @@ EXPECTED_TOOLS = {
 }
 
 
+def test_capabilities_distinguish_packages_from_weights(tmp_path, monkeypatch):
+    from clipflow.application.mcp import capabilities
+    from clipflow.application.mcp.workspace import Workspace
+
+    monkeypatch.setenv("CLIPFLOW_VFI_DIR", str(tmp_path))
+    monkeypatch.setattr(capabilities, "find_spec", lambda name: None if name == "torch" else object())
+    (tmp_path / "rife46.bin").write_bytes(b"fixture")
+    report = capabilities.get_capabilities(Workspace(tmp_path))
+    assert report["cuda"] is None
+    assert report["features"]["interpolation"] == {
+        "missing_modules": ["torch"],
+        "weights": {"rife": "present", "film": "missing"},
+    }
+
+
 def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
@@ -113,6 +129,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             server = create_server(jobs)
             tools = {tool.name: tool for tool in await server.list_tools()}
             assert set(tools) == EXPECTED_TOOLS
+            assert tools["get_capabilities"].annotations.readOnlyHint is True
             assert tools["narration_capabilities"].annotations.openWorldHint is False
             assert all(tools[name].annotations.openWorldHint for name in ("narrate", "list_elevenlabs_voices"))
             song_fields = tools["start_song_edit"].inputSchema["properties"]

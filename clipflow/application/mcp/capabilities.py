@@ -1,0 +1,103 @@
+"""Inspect local prerequisites without opening model weights."""
+
+import os
+import shutil
+from importlib.util import find_spec
+from pathlib import Path
+
+from clipflow.dialogue.constants import DEFAULT_ASR_MODEL
+from clipflow.infrastructure.model_paths import model_directory
+
+
+def _file(path: Path) -> str:
+    if not path.is_file():
+        return "missing"
+    return "present" if path.stat().st_size else "empty"
+
+
+def _clap(ws) -> str:
+    from clipflow.application.editing.sound_search import model_directory as clap_directory
+
+    folder = clap_directory(ws)
+    if not folder.is_dir():
+        return "missing"
+    entries = list(folder.iterdir())
+    for path in entries:
+        if not path.resolve().is_relative_to(folder):
+            return "invalid_path"
+    return (
+        "present"
+        if any(_file(path) == "present" for path in entries if path.suffix in {".bin", ".safetensors"})
+        else "missing"
+    )
+
+
+def _whisper() -> str:
+    from faster_whisper.utils import download_model
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        folder = Path(download_model(DEFAULT_ASR_MODEL, local_files_only=True))
+    except LocalEntryNotFoundError:
+        return "missing"
+    return _file(folder / "model.bin")
+
+
+def _cuda(backend: str) -> dict:
+    if backend == "torch":
+        import torch
+
+        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
+        return {"device_count": count, "devices": [torch.cuda.get_device_name(i) for i in range(count)]}
+    import ctranslate2
+
+    return {"device_count": ctranslate2.get_cuda_device_count()}
+
+
+def _inspect(check):
+    try:
+        return check()
+    except Exception as exc:
+        # Native library errors can include local paths. Isolate each probe.
+        return {"error": type(exc).__name__}
+
+
+def get_capabilities(ws, probe_runtime: bool = False) -> dict:
+    """Report module discovery and local weight files separately from runtime probes."""
+    from clipflow.bootstrap import create_effects_separator
+    from clipflow.rendering.interpolation import _weights
+    from clipflow.segmentation.sam2_backend import MODELS
+
+    def sam(filename):
+        root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
+        return _file(root / filename)
+
+    def feature(modules, **files):
+        return {
+            "missing_modules": [name for name in modules if find_spec(name) is None],
+            "weights": {name: _inspect(check) for name, check in files.items()},
+        }
+
+    whisper = feature(("faster_whisper", "ctranslate2", "onnxruntime"))
+    if probe_runtime and not whisper["missing_modules"]:
+        whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
+    return {
+        "inference_tested": False,
+        "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
+        "features": {
+            "whisper": whisper,
+            "demucs": feature(("torch", "demucs")),
+            "bandit": feature(("torch",), bandit=lambda: _file(create_effects_separator().weights)),
+            "clap": feature(("torch", "transformers"), clap=lambda: _clap(ws)),
+            "interpolation": feature(
+                ("torch",), **{name: lambda n=name: _file(_weights(n)) for name in ("rife", "film")}
+            ),
+            "segmentation": feature(
+                ("torch", "torchvision", "sam2"),
+                **{name: lambda f=filename: sam(f) for name, (_, filename) in MODELS.items()},
+            ),
+        },
+        "cuda": {name: _inspect(lambda n=name: _cuda(n)) for name in ("torch", "ctranslate2")}
+        if probe_runtime
+        else None,
+    }

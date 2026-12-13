@@ -91,6 +91,17 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(separate, jobs.workspace, path, start, end)
 
     @server.tool(annotations=read)
+    async def get_capabilities(probe_runtime: bool = False) -> dict:
+        """Inspect local modules, weight files and FFmpeg. Empty weights means unchecked.
+
+        Set probe_runtime to import CUDA backends and inspect the local Whisper cache.
+        No model downloads or inference. File presence alone does not guarantee usability.
+        """
+        from clipflow.application.mcp.capabilities import get_capabilities as inspect_local
+
+        return await anyio.to_thread.run_sync(inspect_local, jobs.workspace, probe_runtime)
+
+    @server.tool(annotations=read)
     async def narration_capabilities() -> dict:
         """List offline voices, configured cloud defaults and timing support without network calls."""
         from clipflow.application.editing.narration import capabilities
