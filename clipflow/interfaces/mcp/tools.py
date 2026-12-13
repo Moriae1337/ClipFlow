@@ -479,6 +479,17 @@ def create_server(jobs):
             left_version=left_version, right_version=right_version))
         return {"mask_id": output_id, **result.model_dump(mode="json")}
 
+    @server.tool(annotations=write)
+    async def render_composition(composition: str, profile: Literal["mp4", "ffv1", "prores"] = "mp4",
+                                 include_audio: bool = True) -> dict:
+        """Render the entire SDR timeline with pinned mask versions and an editable recipe.
+
+        MP4 uses preview encoding. ProRes and FFV1 are flattened masters. Overlay samples
+        are 8-bit. Only the first base audio stream is eligible. No native project is built.
+        """
+        from clipflow.application.mcp.overlay_layers import render_final
+        return await anyio.to_thread.run_sync(render_final, jobs.workspace, composition, profile, include_audio)
+
     @server.tool(annotations=read)
     async def inspect_composition(composition: str) -> dict:
         """List composition layers from bottom to top, including disabled overlays."""

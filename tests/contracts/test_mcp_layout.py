@@ -108,6 +108,7 @@ def test_mcp_sdk_contract_matches_original():
                 "search_provider_sfx",
                 "search_sfx",
                 "add_overlay", "update_layer", "inspect_composition", "preview_composition",
+                "render_composition",
                 "combine_masks",
                 "refine_mask",
                 "inspect_mask",

@@ -85,6 +85,7 @@ EXPECTED_TOOLS = {
     "render_edit",
     "render_overlay",
     "add_overlay", "update_layer", "inspect_composition", "preview_composition",
+    "render_composition",
     "combine_masks",
     "refine_mask",
     "inspect_mask",

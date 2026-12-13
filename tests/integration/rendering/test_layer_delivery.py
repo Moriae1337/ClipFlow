@@ -115,3 +115,22 @@ def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
     assert [int(m[-1,0]) for m in changed] == [255,0,0]
     assert store.activate("m",1) == first
     assert store.resolve("m",2) != first
+
+
+def test_final_pins_active_mask_and_preserves_timing(workspace):
+    from clipflow.application.mcp.overlay_layers import render_final
+    store = MaskRegistryStore(workspace.root)
+    def register(value):
+        revision = MaskRevision((np.full((36,64),value,np.uint8),))
+        track = store.storage.save(revision,source_id="base.mp4",start_frame=2,fps=Fraction(30000,1001))
+        store.register("selected",track,"manual",{})
+    register(255)
+    path = add_overlay(workspace,video="base.mp4",path="top.mp4",layer_id="p",start_frame=1,
+                       duration_frames=3,mask={"mask_id":"selected"})["composition"]
+    final = render_final(workspace,path,"ffv1",False)
+    register(0)
+    with av.open(str(workspace.root / final["video"])) as video:
+        frames = list(video.decode(video=0))
+        assert len(frames)==8 and frames[2].to_ndarray(format="rgb24")[18,32,0]>240
+    assert samples(workspace,path,2,1)[0]<20
+    assert samples(workspace,final["composition"],2,1)[0]>240

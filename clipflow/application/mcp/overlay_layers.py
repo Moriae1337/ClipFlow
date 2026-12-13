@@ -243,6 +243,17 @@ def preview_composition(ws: Workspace, composition: str, start_frame: int, durat
     count = plan.duration_frames - start_frame if duration_frames is None else duration_frames
     if start_frame < 0 or count < 1 or start_frame + count > plan.duration_frames:
         raise ValueError("Preview range outside composition")
+    paths = resolve_files(ws, plan)
+    read_mask = _mask_reader(ws, plan)
+    output = ws.create_run("preview_" + uuid4().hex) / "preview.mp4"
+    result = preview_layers(plan, paths, start_frame, count, output, read_mask=read_mask)
+    result.pop("video")
+    return {**result, "composition": composition, "start_frame": start_frame,
+            "preview": output.relative_to(ws.root).as_posix()}
+
+
+def resolve_files(ws: Workspace, plan: Composition) -> dict[str, Path]:
+    """Validate the base clock and resolve all physical inputs before rendering."""
     paths = {"base": ws.video(plan.layers[0].source_id, allow_generated=True)}
     actual = base_composition(paths["base"], plan.layers[0].source_id, plan.id)
     if actual != plan.model_copy(update={"layers": plan.layers[:1]}):
@@ -254,12 +265,49 @@ def preview_composition(ws: Workspace, composition: str, start_frame: int, durat
         if layer.children or layer.adjustment:
             continue
         paths[layer.id] = _source(ws, layer.source_id)
-    read_mask = _mask_reader(ws, plan)
-    output = ws.create_run("preview_" + uuid4().hex) / "preview.mp4"
-    result = preview_layers(plan, paths, start_frame, count, output, read_mask=read_mask)
-    result.pop("video")
-    return {**result, "composition": composition, "start_frame": start_frame,
-            "preview": output.relative_to(ws.root).as_posix()}
+    return paths
+
+
+def snapshot(ws: Workspace, composition: str) -> Composition:
+    """Pin every live mask reference against one registry snapshot."""
+    plan = _load(ws, composition)
+    store = MaskRegistryStore(ws.root)
+    ws.contained(store.path)
+    registry = MaskRegistry(masks=store.list_masks())
+
+    def pin(layer):
+        for ref in (layer.get("mask"), layer.get("include_mask"), layer.get("exclude_mask"),
+                    (layer.get("despill") or {}).get("protection_mask")):
+            if ref and ref.get("version") is None:
+                ref["version"] = registry.get(ref["mask_id"]).active_version
+        for child in layer.get("children", []):
+            pin(child)
+
+    data = plan.model_dump(mode="json")
+    for layer in data["layers"]:
+        pin(layer)
+    result = Composition.model_validate(data)
+    _mask_reader(ws, result)
+    return result
+
+
+def render_final(ws: Workspace, composition: str, profile: str, include_audio: bool) -> dict:
+    """Render a complete composition and retain the original and pinned recipes."""
+    formats = {"mp4": ("preview", ".mp4"), "prores": ("prores", ".mov"), "ffv1": ("ffv1", ".mkv")}
+    codec, suffix = formats[profile]
+    plan = snapshot(ws, composition)
+    paths = resolve_files(ws, plan)
+    reader = _mask_reader(ws, plan)
+    folder = ws.create_run("final_" + uuid4().hex)
+    recipe = folder / "pinned.composition.json"
+    payload = plan.model_dump(mode="json")
+    write_json_atomic(recipe, payload, overwrite=False)
+    output = folder / ("composition" + suffix)
+    result = preview_layers(plan, paths, 0, plan.duration_frames, output, read_mask=reader,
+                            profile=codec, include_audio=include_audio)
+    return {**result, "composition": recipe.relative_to(ws.root).as_posix(),
+            "original": composition, "revision": digest_json(payload),
+            "video": output.relative_to(ws.root).as_posix()}
 
 
 def precompose(ws: Workspace, composition: str, layer_ids: list[str], group_id: str) -> dict:
