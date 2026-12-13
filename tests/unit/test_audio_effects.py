@@ -10,6 +10,7 @@ from clipflow.contracts.audio_effects import (
     Chorus,
     Compressor,
     Delay,
+    Doppler,
     Drive,
     Flanger,
     FrequencyShifter,
@@ -63,6 +64,18 @@ def test_ring_modulation_replaces_tone_with_two_equal_sidebands():
     spectrum = 2 * np.abs(np.fft.rfft(wet[:, 0])) / len(wet)
     # A 100 ms window places 330, 440 and 550 Hz at bins 33, 44 and 55.
     np.testing.assert_allclose(spectrum[[33, 44, 55]], [.5, 0, .5], atol=1e-6)
+
+
+def test_doppler_retards_off_center_impulses_and_reverses_pan():
+    audio = np.zeros((4000, 2), dtype=np.float32)
+    audio[[1200, 2400, 3600]] = 1
+    # At ±25 ms the distance is 5/4 of the minimum, adding 2.5 ms (120 frames).
+    effect = Doppler(id="pass", kind="doppler", at_s=.05, speed_mps=102.9, distance_m=3.43, pan_amount=1)
+    wet = apply_effects(audio, [effect])
+    levels = .8 * np.sqrt([1.6, .4])
+    np.testing.assert_allclose(wet[[1320, 2400, 3720]], [levels, [1, 1], levels[::-1]], atol=1e-6)
+    reverse = effect.model_copy(update={"direction": "right_to_left"})
+    np.testing.assert_array_equal(apply_effects(audio, [reverse]), wet[:, ::-1])
 
 
 def test_vibrato_preserves_phase_across_blocks_and_stereo_balance():
