@@ -70,6 +70,23 @@ for frame decoding and output checks. Keep FFmpeg and FFprobe on PATH.
 The `retiming` extra is retained for compatibility. Neural interpolation
 and semantic search still require separate extras and model weights.
 
+Choose audio extras in the same sync command. For example, in a fresh
+environment use `uv sync --locked --extra mcp --extra whisper` to add
+speech recognition without installing PyTorch. Include all extras you
+want to keep when syncing an existing environment.
+
+| Extra | Capability | Runtime |
+|---|---|---|
+| `whisper` | Speech recognition | faster-whisper and CTranslate2 |
+| `demucs` | Dialogue separation | Demucs and PyTorch |
+| `dialogue` | Recognition and separation | Both extras above |
+| `bandit` | Source effects isolation | Bundled BandIt code and PyTorch |
+| `clap` | Audio similarity for sound effects | Transformers and PyTorch |
+
+These extras select packages. Model weights are separate. The Windows
+Python 3.12 lock can select a CUDA build of PyTorch even without the
+`cuda` extra. For text embedding search keep using `semantic`.
+
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
