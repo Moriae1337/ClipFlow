@@ -160,6 +160,11 @@ def test_mcp_steps_stay_inside_the_workspace(tmp_path, monkeypatch):
     try:
         ran = {}
         monkeypatch.setattr(steps, "run_step", lambda name, inputs, output: ran.update(inputs=inputs, output=output) or {})
+        monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
+        monkeypatch.delenv("CLIPFLOW_DATA_DIR", raising=False)
+        (root / "a.mp4").touch()
+        jobs.run_step("search", {"video": "a.mp4", "queries": "city"})
+        assert ran["inputs"]["catalog"] == root / ".clipflow-library" / "catalog.sqlite3"
         jobs.run_step("music", {"audio": "a.mp3"})
         assert ran["inputs"]["audio"] == (root / "a.mp3").resolve()
         assert ran["output"].name == "music.json" and ran["output"].parent.parent == (root / "output" / "mcp").resolve()
@@ -380,8 +385,8 @@ def test_bad_free_shots_are_refused(shots, message):
 
 @pytest.fixture
 def cut_window(tmp_path, monkeypatch):
-    from contextlib import nullcontext
     from types import SimpleNamespace
+    from clipflow.catalog import SourceCatalog
 
     video, audio = tmp_path / "v.mp4", tmp_path / "s.mp3"
     video.write_bytes(b"v")
@@ -390,9 +395,8 @@ def cut_window(tmp_path, monkeypatch):
     snapshot.update(source_id=steps.fingerprint_source(video), source_path=str(video))
     for shot in snapshot["shots"]:
         shot["candidate"].update(asset_id="v", file_path=str(video))
-    catalog = SimpleNamespace(get_source_analysis=lambda *_: snapshot, descriptions_for=lambda _: [])
-    monkeypatch.setattr("clipflow.catalog.SourceCatalog", lambda _: nullcontext(catalog))
-    monkeypatch.setattr(timing, "SourceCatalog", lambda _: nullcontext(catalog))
+    monkeypatch.setattr(SourceCatalog, "get_source_analysis", lambda *_: snapshot)
+    monkeypatch.setattr(SourceCatalog, "descriptions_for", lambda *_: [])
     monkeypatch.setattr(timing, "cached_safe_spans", lambda *args, **kwargs: {
         str(i): [(i * 10, i * 10 + 5)] for i in range(3)
     })

@@ -1,11 +1,10 @@
 """Constrain MCP media and output paths to an explicit local workspace."""
 
-import os
 import re
 from pathlib import Path
+from typing import Optional, Union
 
-from clipflow.infrastructure.data_paths import cache_root
-from clipflow.infrastructure.json_io import digest_json
+from clipflow.infrastructure.data_paths import cache_root, configured_catalog, workspace_id
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".opus"}
@@ -36,6 +35,20 @@ class Workspace:
             raise ValueError("Path must remain inside the configured workspace") from None
         return resolved
 
+    def catalog(self, value: Optional[Union[str, Path]] = None) -> Path:
+        """Allow workspace files and only this workspace's configured external database."""
+        if value:
+            path = self.root / value
+            if path.is_relative_to(self.root):
+                return self.contained(path)
+            if path == configured_catalog(self.root):
+                return path
+            return self.contained(path)
+        configured = configured_catalog(self.root)
+        if configured is not None:
+            return configured
+        return self.contained(self.root / ".clipflow-library" / "catalog.sqlite3")
+
     def cache_path(self, *parts: str) -> Path:
         """Keep derived entries in a private namespace for this workspace."""
         if not parts or any(not re.fullmatch(r"[a-zA-Z0-9_-]+(?:[.]json)?", p) for p in parts):
@@ -43,7 +56,7 @@ class Workspace:
         root = cache_root()
         if root is None:
             return self.contained(self.root.joinpath(".clipflow-cache", *parts))
-        identity = digest_json(os.path.normcase(str(self.root)))
+        identity = workspace_id(self.root)
         path = root.joinpath("workspaces", identity, *parts)
         if not root.is_absolute() or path.resolve() != path:
             raise ValueError("Use an absolute cache path without redirected directories or files")

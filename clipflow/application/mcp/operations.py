@@ -38,7 +38,7 @@ class EditOperations:
             job.videos[0],
             job.audio,
             job.directory / "catalog.mp4",
-            catalog_path=job.workspace.contained(job.catalog_path),
+            catalog_path=job.workspace.catalog(job.catalog_path),
             theme=job.brief,
             provider=model,
             duration=job.duration,
@@ -85,7 +85,7 @@ class EditOperations:
                     job.videos[0],
                     job.audio,
                     job.directory,
-                    catalog_path=job.workspace.contained(job.catalog_path),
+                    catalog_path=job.workspace.catalog(job.catalog_path),
                     brief=job.brief,
                     provider=ModelRecording(job.model, job.directory / "model_requests"),
                     block_maps=sorted((job.workspace.root / "output" / "mcp").glob("*/block_map.json")),
@@ -132,7 +132,7 @@ class EditOperations:
         destination = job.directory / "block_map.json"
         map_source_blocks(
             job.videos[0],
-            job.workspace.contained(job.catalog_path),
+            job.workspace.catalog(job.catalog_path),
             provider=ModelRecording(job.model, job.directory / "model_requests"),
             output_path=destination,
             block_indexes=job.block_indexes,
@@ -162,7 +162,7 @@ class EditOperations:
         result = outline_map(
             job.workspace.contained(job.block_map_path),
             job.audio,
-            job.workspace.contained(job.catalog_path),
+            job.workspace.catalog(job.catalog_path),
             job.brief,
             provider=ModelRecording(job.model, job.directory / "model_requests"),
             output_dir=job.directory,
@@ -175,7 +175,7 @@ class EditOperations:
 
         result = map_episodes(
             job.workspace.contained(job.block_map_path),
-            job.workspace.contained(job.catalog_path),
+            job.workspace.catalog(job.catalog_path),
             provider=ModelRecording(job.model, job.directory / "model_requests"),
             output_dir=job.directory,
         )
@@ -188,7 +188,7 @@ class EditOperations:
         destination = job.directory / "block_descriptions.json"
         result = describe_selected_blocks(
             job.videos[0],
-            job.workspace.contained(job.catalog_path),
+            job.workspace.catalog(job.catalog_path),
             job.workspace.contained(job.block_selection_path),
             provider=ModelRecording(job.model, job.directory / "model_requests"),
         )
