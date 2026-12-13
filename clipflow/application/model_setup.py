@@ -48,6 +48,10 @@ def prepare_model(profile: str, *, fetch: bool = False) -> dict:
         from clipflow.application.clap_setup import prepare_clap
 
         return prepare_clap(fetch=fetch)
+    if profile == "rife":
+        from clipflow.application.rife_setup import prepare_rife
+
+        return prepare_rife(fetch=fetch)
     files = _FILES[profile]
     for local_only in (True, False) if fetch else (True,):
         try:

@@ -121,6 +121,11 @@ for eight files. Fetch installs only into an absent target and leaves any
 existing directory untouched. Use a fresh absolute `CLIPFLOW_CLAP_DIR` for
 a separate installation if the configured snapshot is incomplete.
 
+For [RIFE 4.6](docs/time-map-interpolation.md#local-setup), use
+`clipflow models check rife` or `clipflow models fetch rife`. Fetch requests
+only the compressed weights from the official ZIP and verifies SHA-256.
+It keeps existing files and does not fall back to downloading the full ZIP.
+
 For catalog generation, also follow the local search setup below.
 Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
