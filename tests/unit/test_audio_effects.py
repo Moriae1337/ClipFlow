@@ -12,6 +12,7 @@ from clipflow.contracts.audio_effects import (
     Delay,
     Drive,
     Flanger,
+    FrequencyShifter,
     HighPass,
     LowPass,
     ParametricEQ,
@@ -41,6 +42,17 @@ def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     np.testing.assert_array_equal(wet[:48000], audio[:48000])
     assert not wet[:, 1].any()
     assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_frequency_shifter_moves_both_channels_by_the_same_hz():
+    time = np.arange(48000)[:, None] / 48000
+    audio = (.2 * np.sin(2 * np.pi * time * [440, 880])).astype(np.float32)
+    for shift in (-80, 80):
+        effect = FrequencyShifter(id="shift", kind="frequency_shifter", shift_hz=shift)
+        wet = apply_effects(audio, [effect])
+        peaks = np.abs(np.fft.rfft(wet, axis=0)).argmax(axis=0)
+        np.testing.assert_array_equal(peaks, [440 + shift, 880 + shift])
 
 
 def test_ring_modulation_replaces_tone_with_two_equal_sidebands():

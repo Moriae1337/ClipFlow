@@ -19,6 +19,7 @@ from clipflow.contracts.audio_effects import (
     Delay,
     Drive,
     Flanger,
+    FrequencyShifter,
     ParametricEQ,
     Phaser,
     Reverb,
@@ -425,9 +426,15 @@ def chorus(audio: np.ndarray, effect: Chorus) -> np.ndarray:
     return output
 
 
-def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger]) -> np.ndarray:
-    """Run one continuous stereo sweep and blend it on the full track clock."""
-    if isinstance(effect, Phaser):
+def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger, FrequencyShifter]) -> np.ndarray:
+    """Process a continuous stereo signal and blend it on the full track clock."""
+    if isinstance(effect, FrequencyShifter):
+        if effect.shift_hz == 0:
+            if effect.output_db == 0:
+                return audio
+            return _blend_modulation(audio, audio, effect)
+        graph = f"afreqshift=shift={effect.shift_hz}:order=8"
+    elif isinstance(effect, Phaser):
         graph = (
             f"aphaser=in_gain=0.7:out_gain=1:delay={effect.delay_ms}:"
             f"decay={effect.feedback}:speed={effect.speed_hz}:type=s"
@@ -449,7 +456,13 @@ def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger]) -> np.ndarray:
     wet = np.frombuffer(result.stdout, dtype="<f4")
     if wet.size != audio.size:
         raise ValueError(f"FFmpeg {effect.kind} changed the track length.")
-    wet = wet.reshape(audio.shape)
+    return _blend_modulation(audio, wet.reshape(audio.shape), effect)
+
+
+def _blend_modulation(
+    audio: np.ndarray, wet: np.ndarray, effect: Union[Phaser, Flanger, FrequencyShifter]
+) -> np.ndarray:
+    """Apply wet trim before the track-relative mix envelope."""
     gain = 10 ** (effect.output_db / 20)
     output = np.empty_like(audio)
     for i in range(0, len(audio), RATE):
@@ -583,7 +596,7 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
         if isinstance(effect, Chorus):
             audio = chorus(audio, effect)
             continue
-        if isinstance(effect, (Phaser, Flanger)):
+        if isinstance(effect, (Phaser, Flanger, FrequencyShifter)):
             audio = modulate(audio, effect)
             continue
         if isinstance(effect, Bitcrusher):
