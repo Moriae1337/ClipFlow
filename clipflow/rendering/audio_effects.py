@@ -13,12 +13,14 @@ from scipy import signal
 
 from clipflow.contracts.audio_effects import (
     AudioEffect,
+    Bitcrusher,
     Compressor,
     Delay,
     Drive,
     ParametricEQ,
     Reverb,
     ReverseReverb,
+    StereoWidth,
     Stutter,
     TapeStop,
 )
@@ -320,6 +322,47 @@ def _control_samples(value: Union[float, ScalarCurve], start: int, end: int, siz
     return np.interp(np.arange(start * factor, end * factor), xp, [points[i] for i in xp])[:, None]
 
 
+def apply_pan(audio: np.ndarray, pan: Union[float, ScalarCurve]) -> None:
+    """Balance stereo channels in place over the event's full playback duration."""
+    if not isinstance(pan, ScalarCurve):
+        audio *= np.sqrt([1 - pan, 1 + pan])
+        return
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        p = _control_samples(pan, i, j, len(audio))
+        p = np.clip(p[:, 0], -1, 1)
+        audio[i:j, 0] *= np.sqrt(1 - p)
+        audio[i:j, 1] *= np.sqrt(1 + p)
+
+
+def stereo_width(audio: np.ndarray, effect: StereoWidth) -> np.ndarray:
+    """Scale the side signal while preserving the stereo pair's mono average."""
+    output = audio.copy()
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        width = _control_samples(effect.width, i, j, len(audio))
+        side = (audio[i:j, :1] - audio[i:j, 1:]) * 0.5
+        delta = side * (width - 1)
+        output[i:j, :1] += delta
+        output[i:j, 1:] -= delta
+    return output
+
+
+def bitcrusher(audio: np.ndarray, effect: Bitcrusher) -> np.ndarray:
+    """Hold and quantize stereo pairs with mix automation on the full track clock."""
+    output = np.empty_like(audio)
+    scale = 2 ** (effect.bits - 1)
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        # Global indices keep the hold phase continuous across processing blocks.
+        idx = np.arange(i, j)
+        wet = audio[idx - idx % effect.hold_samples]
+        wet = np.clip(np.rint(wet * scale), -scale, scale - 1) / scale
+        mix = _control_samples(effect.mix, i, j, len(audio))
+        output[i:j] = (1 - mix) * audio[i:j] + mix * wet
+    return output
+
+
 def drive(audio: np.ndarray, effect: Drive) -> np.ndarray:
     """Shape stereo peaks at four times the sample rate, bounding temporary buffer size."""
     output = np.empty_like(audio)
@@ -415,13 +458,20 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
             continue
+        if isinstance(effect, Bitcrusher):
+            audio = bitcrusher(audio, effect)
+            continue
         if isinstance(effect, Drive):
             audio = drive(audio, effect)
             continue
         if isinstance(effect, ReverseReverb):
             audio = reverse_reverb(audio, effect)
             continue
-        if isinstance(effect, Stutter):
+        if isinstance(effect, StereoWidth):
+            if effect.width == 1:
+                continue
+            processed = stereo_width(audio, effect)
+        elif isinstance(effect, Stutter):
             processed = stutter(audio, effect)
         elif isinstance(effect, TapeStop):
             processed = tape_stop(audio, effect)

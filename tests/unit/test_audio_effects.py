@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from clipflow.contracts.audio_effects import (
+    Bitcrusher,
     Compressor,
     Delay,
     Drive,
@@ -14,12 +15,36 @@ from clipflow.contracts.audio_effects import (
     ParametricEQ,
     Reverb,
     ReverseReverb,
+    StereoWidth,
     Stutter,
     TapeStop,
 )
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline
+
+
+def test_bitcrusher_holds_stereo_across_blocks_and_preserves_dry_samples():
+    audio = np.zeros((48012, 2), dtype=np.float32)
+    audio[0] = [.13, -.23]
+    audio[47997] = [.31, -.54]
+    mix = dict(keys=[dict(at=0, value=0, hold=True), dict(at=.5, value=1), dict(at=1, value=1)])
+    effect = Bitcrusher(id="glitch", kind="bitcrusher", bits=4, hold_samples=9, mix=mix)
+    wet = apply_effects(audio, [effect])
+    np.testing.assert_array_equal(wet[0], audio[0])
+    np.testing.assert_array_equal(wet[47997:48006], np.tile([.25, -.5], (9, 1)))
+    assert not wet[48006:].any()
+
+
+def test_stereo_width_scales_only_the_side_signal():
+    audio = np.tile(np.array([[.5, -.25]], dtype=np.float32), (960, 1))
+    curve = dict(keys=[dict(at=0, value=0), dict(at=.5, value=2), dict(at=1, value=1)])
+    effect = StereoWidth(id="spread", kind="stereo_width", width=curve)
+    wet = apply_effects(audio, [effect])
+    np.testing.assert_allclose(wet.mean(axis=1), .125, atol=1e-7)
+    np.testing.assert_allclose(wet[0], [.125, .125])
+    np.testing.assert_allclose(wet[480], [.875, -.625])
+    assert apply_effects(audio, [StereoWidth(id="dry", kind="stereo_width")]) is audio
 
 
 def test_stutter_restarts_source_at_each_pitch_and_keeps_the_next_beat():

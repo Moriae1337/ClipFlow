@@ -129,6 +129,29 @@ class Delay(BaseModel):
         return self
 
 
+class Bitcrusher(BaseModel):
+    """Quantize stereo samples and hold each pair for hold_samples frames at 48 kHz."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str = Field(min_length=1)
+    kind: Literal["bitcrusher"]
+    enabled: bool = True
+    bits: int = Field(default=8, ge=2, le=24, strict=True)
+    hold_samples: int = Field(default=4, ge=1, le=128, strict=True)
+    mix: Union[Annotated[float, Field(ge=0, le=1)], ScalarCurve] = 1
+
+    @field_validator("mix")
+    @classmethod
+    def valid_mix(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not 0 <= point.value <= 1:
+                        raise ValueError("Bitcrusher mix keys and handles must be between 0 and 1.")
+        return value
+
+
 class Drive(BaseModel):
     """Shape peaks with soft saturation or hard distortion, then trim the wet signal."""
 
@@ -150,6 +173,28 @@ class Drive(BaseModel):
                 for point in (key, key.incoming, key.outgoing):
                     if point is not None and not low <= point.value <= high:
                         raise ValueError(f"{info.field_name} keys and handles must be within [{low}, {high}].")
+        return value
+
+
+class StereoWidth(BaseModel):
+    """Scale stereo differences across the track from mono (0) through original (1) to double (2)."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
+
+    id: str = Field(min_length=1)
+    kind: Literal["stereo_width"]
+    enabled: bool = True
+    width: Union[Annotated[float, Field(ge=0, le=2)], ScalarCurve] = 1
+    mix: float = Field(default=1, ge=0, le=1)
+
+    @field_validator("width")
+    @classmethod
+    def valid_width(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not 0 <= point.value <= 2:
+                        raise ValueError("Stereo width keys and handles must be between 0 and 2.")
         return value
 
 
@@ -219,4 +264,7 @@ class ReverseReverb(BaseModel):
     mix: float = Field(default=.9, ge=0, le=1)
 
 
-AudioEffect = Union[LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, TapeStop, Stutter, ReverseReverb]
+AudioEffect = Union[
+    LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
+    ReverseReverb, Bitcrusher,
+]

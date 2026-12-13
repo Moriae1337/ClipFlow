@@ -99,6 +99,8 @@ def register_timeline(server, jobs, read, write):
         Values are semitones and speed multipliers respectively. Each input interval plays for
         its length divided by local tempo. Linear, Bezier and hold timing is approximate for rapid
         changes. Use preserve_formants for voices. The fixed timeline trims overflow.
+        Event pan balances existing channels (-1 left, 0 center, 1 right). Use a number or keys
+        with at from 0 to 1 over full playback after stretching and before timeline trimming.
         Event gain keys use local playback seconds.
         Track and master keys use preview seconds. Non-music duck_db attenuates the music bus.
         For isolated voice use stem, stem_offset and blend from 0 to 1. Review true peaks after encoding.
