@@ -14,6 +14,7 @@ from clipflow.application.editing.masked_effects import (
 )
 from clipflow.contracts.mask_registry import MaskRegistry, ProjectMask
 from clipflow.rendering.animation import apply_animation
+from clipflow.segmentation.edges import MaskEdges
 from clipflow.segmentation.revisions import MaskRevision
 
 
@@ -64,6 +65,30 @@ def test_shared_selection_and_pinned_render_after_undo(tmp_path):
     np.testing.assert_array_equal(render(resolve_mask_tracks(store, names)), render({"sign": first}))
     assert store.register("sign", first, "manual", {}).version == 3
     assert store.resolve("sign", 2) == second.track
+
+
+def test_refine_pinned_version_preserves_placement_and_undo(tmp_path):
+    store = MaskRegistryStore(tmp_path)
+    placement = dict(source_id="clip", start_frame=17, fps=Fraction(30000, 1001))
+    pixels = np.zeros((5, 5), np.uint8)
+    pixels[2, 2] = 255
+    first = store.storage.save(MaskRevision((pixels, 255 - pixels)), **placement)
+    store.register("star", first, "manual", {})
+    store.refine_edges("star", MaskEdges(expansion_px=-1))
+    third = store.refine_edges("star", MaskEdges(expansion_px=1), version=1)
+    reopened = MaskRegistryStore(tmp_path)
+    assert reopened.resolve("star") == third.track
+    assert third.recipe == {"source_version": 1, "expansion_px": 1, "feather_px": 0.0, "smooth_px": 0}
+    third.track.validate_compatibility(
+        source_id="clip", width=5, height=5, fps=placement["fps"], total_frames=19
+    )
+    assert third.track.start_frame == 17 and third.track.frame_count == 2
+    assert np.count_nonzero(reopened.storage.read_frame(third.track, 17)) == 5
+    with pytest.raises(ValueError, match="Unknown mask version"):
+        reopened.refine_edges("star", MaskEdges(), version=99)
+    assert reopened.resolve("star") == third.track
+    assert reopened.activate("star", 1) == first
+    np.testing.assert_array_equal(store.storage.load(store.resolve("star")).masks, (pixels, 255 - pixels))
 
 
 def test_invalid_registry_and_failed_updates_preserve_selection(tmp_path):

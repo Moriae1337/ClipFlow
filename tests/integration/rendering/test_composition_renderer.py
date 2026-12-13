@@ -185,3 +185,25 @@ def test_shared_nested_matte_is_sampled_once_and_does_not_draw():
     result = render_composition_frame(plan, 0, read)
     assert sorted(reads) == ["a", "b", "gate", "inner"]
     np.testing.assert_array_equal(result, pixel(0, 0.4375, 0, 0.4375))
+
+
+def test_matte_then_screen_matches_prepared_layer_merge():
+    from clipflow.rendering.compositor import composite_frame
+
+    base = VisualLayer(id="base", source_id="base", duration_frames=1)
+    top = VisualLayer(
+        id="top",
+        source_id="top",
+        duration_frames=1,
+        blend_mode="screen",
+        track_matte={"layer_id": "gate", "strength": 0.5},
+    )
+    gate = VisualLayer(id="gate", source_id="gate", duration_frames=1, matte_only=True)
+    inputs = {"base": pixel(0.25, 0, 0, 1), "top": pixel(0.5, 0, 0, 0.5), "gate": pixel(0, 0, 0, 0.5)}
+    for image in inputs.values():
+        image.setflags(write=False)
+    actual = render_composition_frame(scene(base, top, gate), 0, lambda layer, _: inputs[layer.id])
+    # A half-strength matte with alpha 0.5 retains 75% of the incoming layer.
+    prepared = composite_frame([inputs["base"], inputs["top"] * 0.75], blend_mode="screen")
+    np.testing.assert_array_equal(actual, prepared)
+    np.testing.assert_array_equal(actual, pixel(0.53125, 0, 0, 1))

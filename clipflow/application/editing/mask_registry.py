@@ -11,6 +11,8 @@ import numpy as np
 from clipflow.contracts.mask_registry import MaskRegistry, MaskVersion, ProjectMask
 from clipflow.contracts.mask_track import MaskTrack
 from clipflow.infrastructure.json_io import canonical_json_dumps, write_json_atomic
+from clipflow.segmentation.edges import MaskEdges
+from clipflow.segmentation.edges import refine_edges as refine_mask_edges
 from clipflow.segmentation.keys import KeyRecipe, key_mask
 from clipflow.segmentation.revisions import MaskRevision
 from clipflow.segmentation.storage import MaskStorage
@@ -70,6 +72,25 @@ class MaskRegistryStore:
             self.storage.load(track)
             self._publish(current, ProjectMask(id=mask_id, versions=mask.versions, active_version=version))
             return track
+
+    def refine_edges(self, mask_id: str, settings: MaskEdges, version: int | None = None) -> MaskVersion:
+        """Append a refinement of the selected version, defaulting to the active one."""
+        mask = self._read().get(mask_id)
+        source_version = mask.active_version if version is None else version
+        track = mask.resolve(source_version)
+        original = self.storage.load(track)
+        # Snapshot each result as it arrives rather than retaining a third full track.
+        revision = original.replace_tail(
+            0, ((index, refine_mask_edges(frame, settings)) for index, frame in enumerate(original.masks))
+        )
+        refined = self.storage.save(
+            revision,
+            source_id=track.source_id,
+            start_frame=track.start_frame,
+            fps=Fraction(track.fps_num, track.fps_den),
+        )
+        recipe = {"source_version": source_version, **settings.model_dump(mode="json")}
+        return self._append(mask_id, refined, "refine_edges", recipe)
 
     def register_key(
         self,
