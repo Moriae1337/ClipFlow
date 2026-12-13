@@ -12,6 +12,23 @@ def chart():
     return img
 
 
+def test_tracked_mask_intersects_geometry_and_mix():
+    effect = Effect(id="paint", kind="invert", mix=.5, mask_ref={"track_id": "panel"},
+                    mask={"shape": "rectangle", "center_x": .25, "width": .5})
+    plan = Animation(video="object.mp4", frames=1, effects=(effect,))
+    restored = Animation.model_validate_json(plan.model_dump_json())
+    assert restored == plan
+    assert "mask_ref" not in Effect(id="plain", kind="invert").model_dump()
+    image = np.zeros((1, 4, 3), np.float32)
+    with pytest.raises(ValueError, match="Missing mask track"):
+        apply_animation(image, restored, 0)
+    with pytest.raises(ValueError, match="uint8"):
+        apply_animation(image, restored, 0, tracked_masks={"panel": np.zeros((1, 3), np.uint8)})
+    masks = {"panel": np.array([[255, 128, 255, 0]], np.uint8)}
+    result = apply_animation(image, restored, 0, tracked_masks=masks)
+    np.testing.assert_allclose(result[0, :, 0], [.5, 64 / 255, 0, 0])
+
+
 @pytest.mark.parametrize("kind", catalog())
 def test_operation(kind):
     params = {"opacity": {"value": .5}, "transform": {"rotation_deg": 10}, "grade": {"exposure": -1},

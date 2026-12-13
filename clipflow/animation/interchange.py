@@ -96,6 +96,8 @@ def capcut_layout(plan: Animation, effect: Effect) -> tuple[dict, dict]:
 
 
 def _problem(plan: Animation, e: Effect, target: Target, seen: set[str]) -> str:
+    if e.mask_ref is not None and target != "otio":
+        return "Tracked masks require prepared frames in the Python renderer."
     if e.kind not in SUPPORT[target]:
         return "No editable mapping for this operation."
     if target in ("preview", "otio"):
@@ -219,7 +221,7 @@ def preflight(plan: Animation, target: Target) -> dict:
 def _lost_controls(effect: Effect, target: Editor, blocked: bool) -> list[str]:
     """Report controls without an independent native counterpart."""
     if blocked:
-        options = [k for k in ("mask", "tint", "seed", "gradient", "curves") if getattr(effect, k) is not None]
+        options = [k for k in ("mask", "mask_ref", "tint", "seed", "gradient", "curves") if getattr(effect, k) is not None]
         return ["mix", *CONTROLS[effect.kind], *options]
     if target == "capcut":
         return ["mix"] if effect.kind == "opacity" and effect.mix != 1 else []
@@ -242,7 +244,7 @@ def compatibility() -> dict:
 def lut_option(plan: Animation) -> dict:
     """Allow one RGB lookup only when the entire active stack is pointwise and constant."""
     active = [e for e in plan.effects if e.enabled]
-    blocked = [e.id for e in active if e.kind not in LUT_KINDS or e.start or e.mask
+    blocked = [e.id for e in active if e.kind not in LUT_KINDS or e.start or e.mask or e.mask_ref
                or (e.end or plan.frames) != plan.frames
                or any(isinstance(v, ScalarCurve) for v in (e.mix, *e.params.values()))]
     return {"supported": bool(active) and not blocked, "blocked_ids": blocked,

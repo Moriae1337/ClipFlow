@@ -11,6 +11,7 @@ from typing import Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
 from clipflow.contracts.mask import Mask
+from clipflow.contracts.mask_track import MaskReference
 from clipflow.contracts.scalar_curve import ScalarCurve
 
 
@@ -111,6 +112,7 @@ class Effect(Record):
     mix: Union[StrictFloat, ScalarCurve] = 1.0
     params: dict[str, Union[StrictFloat, ScalarCurve]] = Field(default_factory=dict)
     mask: Optional[Mask] = None
+    mask_ref: Optional[MaskReference] = Field(default=None, exclude_if=lambda v: v is None)
     tint: Optional[str] = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     seed: Optional[StrictInt] = Field(default=None, ge=0, le=2147483647)
     gradient: Optional[tuple[str, ...]] = Field(default=None, min_length=2, max_length=8)

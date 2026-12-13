@@ -142,7 +142,38 @@ def _mask(effect: Effect, progress: float, width: int, height: int) -> np.ndarra
     return (1 - weight if m.invert else weight).astype(np.float32)[..., None]
 
 
-def apply_animation(image: np.ndarray, plan: Animation, frame: int) -> np.ndarray:
+def apply_timed_effect(
+    image: np.ndarray, effect: Effect, row: dict, frame: int, *,
+    tracked_masks: dict[str, np.ndarray | None] | None = None,
+) -> np.ndarray:
+    """Mix one active operation at its own progress on straight RGB."""
+    coverage = None
+    if effect.mask_ref is not None:
+        ref = effect.mask_ref
+        if tracked_masks is None or ref.track_id not in tracked_masks:
+            raise ValueError(f"Missing mask track: {ref.track_id}")
+        mask_frame = tracked_masks[ref.track_id]
+        # Outside the interval even an inverted track contributes nothing.
+        if mask_frame is None:
+            return image
+        if mask_frame.dtype != np.uint8 or mask_frame.shape != image.shape[:2]:
+            raise ValueError("Expected a matching uint8 mask frame.")
+        coverage = mask_frame.astype(np.float32) / 255.0
+        if ref.invert:
+            coverage = 1.0 - coverage
+    processed = np.clip(_process(image, effect, row["params"], frame), 0, 1)
+    weight = row["mix"]
+    if effect.mask:
+        weight = weight * _mask(effect, row["progress"], image.shape[1], image.shape[0])
+    if coverage is not None:
+        weight = weight * coverage[..., None]
+    return image + (processed - image) * weight
+
+
+def apply_animation(
+    image: np.ndarray, plan: Animation, frame: int, *,
+    tracked_masks: dict[str, np.ndarray | None] | None = None,
+) -> np.ndarray:
     """Process normalized float RGB in order, previewing opacity over black."""
     if image.dtype != np.float32 or image.ndim != 3 or image.shape[2] != 3 or not image.size:
         raise ValueError("Expected a nonempty float32 RGB frame.")
@@ -152,9 +183,5 @@ def apply_animation(image: np.ndarray, plan: Animation, frame: int) -> np.ndarra
         row = effect.sample(frame, plan.frames)
         if not row or not row["mix"]:
             continue
-        processed = np.clip(_process(image, effect, row["params"], frame), 0, 1)
-        weight = row["mix"]
-        if effect.mask:
-            weight = weight * _mask(effect, row["progress"], image.shape[1], image.shape[0])
-        image = image + (processed - image) * weight
+        image = apply_timed_effect(image, effect, row, frame, tracked_masks=tracked_masks)
     return image
