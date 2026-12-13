@@ -113,6 +113,7 @@ def test_mcp_sdk_contract_matches_original():
                 "combine_masks",
                 "refine_mask",
                 "inspect_mask",
+                "inspect_mask_sequence",
                 "activate_mask",
                 "list_masks",
                 "key_mask",

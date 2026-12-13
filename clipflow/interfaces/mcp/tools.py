@@ -323,6 +323,9 @@ def create_server(jobs):
     ) -> dict:
         """Place a PNG or video on a new top layer. Supply video OR a returned composition path.
 
+        Whole-frame treatments need no mask. For subject-only or background-only changes,
+        reuse a verified registry mask, inverting it for the background.
+
         Start at a zero-based output frame. Use a unique ID other than base. PNG stays
         centered without enlargement. Video fits the canvas and ignores overlay audio.
         Video source seconds are [start, end), defaulting to the full video. Speed is positive.
@@ -415,7 +418,9 @@ def create_server(jobs):
         """Track one object with local SAM 2.1 on a CFR shot. No download.
 
         Frame indices are absolute, zero-based. Box is left, top, right, bottom in pixels.
+        Use only for subject isolation. Check list_masks for existing work first.
         Supply positive and negative xy points. Reusing the name creates a new version.
+        Review with inspect_mask_sequence, then inspect_mask for uncertain edge pixels.
         """
         return await anyio.to_thread.run_sync(layer_masks.segment, jobs.workspace, video, mask_id,
                                                start_frame, duration_frames, seed_frame, box,
@@ -427,7 +432,11 @@ def create_server(jobs):
                            negative: Optional[list[tuple[float, float]]] = None,
                            model: Literal["fast", "balanced", "quality"] = "balanced",
                            version: Optional[int] = None) -> dict:
-        """Replace prompts at an absolute frame and retrack the tail into a new version."""
+        """Replace prompts at an absolute frame and retrack the tail into a new version.
+
+        Compare with the previous version via inspect_mask_sequence before choosing.
+        Use activate_mask to undo if another part of the object was lost.
+        """
         return await anyio.to_thread.run_sync(layer_masks.correct, jobs.workspace, mask_id, frame,
                                                box, positive or [], negative or [], model, version)
 
@@ -439,7 +448,11 @@ def create_server(jobs):
 
     @server.tool(annotations=read)
     async def list_masks() -> dict:
-        """List active versions, source clocks, prompts and saved mask histories."""
+        """List active versions, source clocks, prompts and saved mask histories.
+
+        Use inspect_mask_sequence to review a track and compare_to to check for regressions.
+        Use activate_mask for rollback or pin a version on a layer.
+        """
         records = await anyio.to_thread.run_sync(layer_masks.registry(jobs.workspace).list_masks)
         return {"masks": [m.model_dump(mode="json") for m in records]}
 
@@ -448,6 +461,24 @@ def create_server(jobs):
         """Undo or redo by selecting an existing verified version without deleting history."""
         track = await anyio.to_thread.run_sync(layer_masks.registry(jobs.workspace).activate, mask_id, version)
         return {"mask_id": mask_id, "version": version, "track": track.model_dump(mode="json")}
+
+    @server.tool(annotations=read, structured_output=False)
+    async def inspect_mask_sequence(
+        mask_id: str, version: Optional[int] = None, compare_to: Optional[int] = None,
+        frames: Optional[List[int]] = None, count: int = 5,
+    ):
+        """Review a mask or compare versions on a single compact JPEG with frame numbers.
+
+        Omit frames for 1-8 automatic picks using coverage changes and timeline anchors.
+        Motion can trigger a pick. Supply 1-8 absolute frames to override. With compare_to,
+        rows show the earlier selection, requested version and changes (red loss, green gain).
+        Use inspect_mask for original-size detail. No mask is changed.
+        """
+        info, data = await anyio.to_thread.run_sync(
+            layer_masks.inspect_sequence, jobs.workspace, mask_id, version, compare_to, frames, count
+        )
+        return [TextContent(type="text", text=json.dumps(info)),
+                ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/jpeg")]
 
     @server.tool(annotations=read, structured_output=False)
     async def inspect_mask(mask_id: str, frame: int, version: Optional[int] = None):

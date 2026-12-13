@@ -127,6 +127,12 @@ class MaskStorage:
         with self._open(track) as (archive, hashes):
             return MaskRevision(tuple(_decode(archive, track, i, h) for i, h in enumerate(hashes)))
 
+    def iter_frames(self, track: MaskTrack):
+        """Verify and stream one frame at a time from a single open archive."""
+        with self._open(track) as (archive, hashes):
+            for index, digest in enumerate(hashes):
+                yield _decode(archive, track, index, digest)
+
     def read_frame(self, track: MaskTrack, frame: int) -> np.ndarray:
         """Read only the requested mask using the absolute output frame number."""
         if type(frame) is not int:
