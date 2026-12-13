@@ -46,8 +46,12 @@ def key_video(ws, video, mask_id, start, count, key):
     """Generate a keyed revision from straight RGBA frames."""
     path, grid = _source(ws, video, start, count)
     result = registry(ws).register_key(
-        mask_id, _frames(path, start, count, "rgba"), source_id=grid.layers[0].source_id,
-        start_frame=start, fps=grid.fps, **key.model_dump()
+        mask_id,
+        _frames(path, start, count, "rgba"),
+        source_id=grid.layers[0].source_id,
+        start_frame=start,
+        fps=grid.fps,
+        **key.model_dump(),
     )
     return {"mask_id": mask_id, **result.model_dump(mode="json")}
 
@@ -64,13 +68,20 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
         raise ValueError("Seed must fall inside the selected interval.")
     source = grid.layers[0].source_id
     if previous:
-        previous.track.validate_compatibility(source_id=source, width=grid.width, height=grid.height,
-                                              fps=grid.fps, total_frames=grid.duration_frames)
+        previous.track.validate_compatibility(
+            source_id=source,
+            width=grid.width,
+            height=grid.height,
+            fps=grid.fps,
+            total_frames=grid.duration_frames,
+        )
     with _sam_lock, TemporaryDirectory() as folder:
         first = index if previous else 0
         for i, frame in enumerate(_frames(path, start + first, count - first, "bgr24")):
             if i == index - first:
-                seed = SamSegmenter(model).segment(frame, box, positive=tuple(positive), negative=tuple(negative))
+                seed = SamSegmenter(model).segment(
+                    frame, box, positive=tuple(positive), negative=tuple(negative)
+                )
                 if not seed.any():
                     raise ValueError("Empty prediction. Revise the box or points.")
             if not cv2.imwrite(str(Path(folder) / f"{i:06}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 98]):
@@ -82,8 +93,11 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
             masks = tuple(mask for _, mask in seq)
         if len(masks) != count - first:
             raise ValueError("Incomplete SAM track.")
-        revision = (store.storage.load(previous.track).replace_tail(first, enumerate(masks, first))
-                    if previous else MaskRevision(masks))
+        revision = (
+            store.storage.load(previous.track).replace_tail(first, enumerate(masks, first))
+            if previous
+            else MaskRevision(masks)
+        )
     track = store.storage.save(revision, source_id=source, start_frame=start, fps=grid.fps)
     recipe = dict(seed_frame=seed_frame, box=box, positive=positive, negative=negative, model=model)
     if previous:
@@ -99,8 +113,19 @@ def correct(ws, mask_id, frame, box, positive, negative, model, version):
     number = record.active_version if version is None else version
     track = record.resolve(number)
     entry = next(v for v in record.versions if v.version == number)
-    return segment(ws, track.source_id, mask_id, track.start_frame, track.frame_count, frame,
-                   box, positive, negative, model, entry)
+    return segment(
+        ws,
+        track.source_id,
+        mask_id,
+        track.start_frame,
+        track.frame_count,
+        frame,
+        box,
+        positive,
+        negative,
+        model,
+        entry,
+    )
 
 
 def inspect_frame(ws, mask_id, frame, version):

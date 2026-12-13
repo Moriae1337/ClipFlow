@@ -29,9 +29,15 @@ def base_composition(path: Path, source_id: str, identifier: str) -> Composition
     if rate != Fraction(meta["r_frame_rate"]) or not 1 <= rate <= 240:
         raise ValueError("Use a constant-rate base video between 1 and 240 fps")
     count = frame_count(path)
-    return Composition(id=identifier, width=meta["width"], height=meta["height"],
-                       fps_num=rate.numerator, fps_den=rate.denominator, duration_frames=count,
-                       layers=(VisualLayer(id="base", source_id=source_id, duration_frames=count),))
+    return Composition(
+        id=identifier,
+        width=meta["width"],
+        height=meta["height"],
+        fps_num=rate.numerator,
+        fps_den=rate.denominator,
+        duration_frames=count,
+        layers=(VisualLayer(id="base", source_id=source_id, duration_frames=count),),
+    )
 
 
 def _fit(width: int, height: int, plan: Composition, still: bool) -> tuple[int, int]:
@@ -46,7 +52,7 @@ def _canvas(pixels: np.ndarray, plan: Composition) -> np.ndarray:
     height, width = pixels.shape[:2]
     left, top = (plan.width - width) // 2, (plan.height - height) // 2
     result = np.zeros((plan.height, plan.width, 4), dtype=np.float32)
-    region = result[top:top + height, left:left + width]
+    region = result[top : top + height, left : left + width]
     np.multiply(pixels, np.float32(1 / 255), out=region)
     region[..., :3] *= region[..., 3:]
     return result
@@ -79,14 +85,23 @@ def overlay_metadata(path: Path) -> dict:
 def source_cycle(layer: VisualLayer, plan: Composition, meta: dict, *, still: bool) -> int | None:
     """Validate source bounds and count output samples in one half-open video cycle."""
     if still:
-        if (layer.source_start_seconds or layer.source_end_seconds is not None
-                or layer.speed != 1 or layer.loop or layer.reverse):
+        if (
+            layer.source_start_seconds
+            or layer.source_end_seconds is not None
+            or layer.speed != 1
+            or layer.loop
+            or layer.reverse
+        ):
             raise ValueError("A static PNG must start at source time zero and use default timing")
         return None
     duration = None
     if meta.get("duration_ts") is not None:
         duration = Fraction(meta["duration_ts"]) * Fraction(meta["time_base"])
-    end = duration if layer.source_end_seconds is None else Fraction(layer.source_end_seconds).limit_denominator(10**9)
+    end = (
+        duration
+        if layer.source_end_seconds is None
+        else Fraction(layer.source_end_seconds).limit_denominator(10**9)
+    )
     if end is None:
         if layer.loop or layer.reverse:
             raise ValueError("Specify source_end_seconds for looping or reversing an unknown duration")
@@ -117,7 +132,7 @@ def fit_mask(mask, plan):
     w, h = _fit(w, h, plan, False)
     result = np.zeros((plan.height, plan.width), dtype=np.uint8)
     x, y = (plan.width - w) // 2, (plan.height - h) // 2
-    result[y:y+h, x:x+w] = np.asarray(Image.fromarray(mask).resize((w, h), Image.Resampling.BILINEAR))
+    result[y : y + h, x : x + w] = np.asarray(Image.fromarray(mask).resize((w, h), Image.Resampling.BILINEAR))
     return result
 
 
@@ -178,9 +193,12 @@ def _decode(path, layer, plan, meta, w, h, begin, size, skip, take):
     """Sample one forward interval, then reverse or repeat its fitted pixels."""
     rate = plan.fps / Fraction(str(layer.speed))
     # Never advance to the next input tick when the trim falls between timestamps.
-    filters = [f"setpts=PTS-STARTPTS-floor({layer.source_start_seconds:.15g}/TB+1e-8)",
-               f"fps={rate}:start_time=0:round=up:eof_action=pass",
-               f"trim=start_frame={begin}:end_frame={begin + size}", "setpts=PTS-STARTPTS"]
+    filters = [
+        f"setpts=PTS-STARTPTS-floor({layer.source_start_seconds:.15g}/TB+1e-8)",
+        f"fps={rate}:start_time=0:round=up:eof_action=pass",
+        f"trim=start_frame={begin}:end_frame={begin + size}",
+        "setpts=PTS-STARTPTS",
+    ]
     if meta.get("color_primaries") == "bt2020":
         filters.append("colorspace=all=bt709:format=yuv444p")
     filters += [f"scale={w}:{h}", "format=rgba"]
@@ -188,32 +206,66 @@ def _decode(path, layer, plan, meta, w, h, begin, size, skip, take):
         filters.append("reverse")
     if take + skip > size:
         filters += [f"loop=loop=-1:size={size}:start=0", f"trim=start_frame={skip}:end_frame={skip + take}"]
-    command = ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-i", str(path),
-               "-map", "0:V:0", "-an", "-vf", ",".join(filters), "-fps_mode", "passthrough",
-               "-frames:v", str(take), "-f", "rawvideo", "pipe:1"]
+    command = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-xerror",
+        "-i",
+        str(path),
+        "-map",
+        "0:V:0",
+        "-an",
+        "-vf",
+        ",".join(filters),
+        "-fps_mode",
+        "passthrough",
+        "-frames:v",
+        str(take),
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]
     with TemporaryFile() as log, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log) as proc:
         try:
             for _ in range(take):
                 raw = proc.stdout.read(w * h * 4)
                 if len(raw) != w * h * 4:
                     log.seek(0)
-                    raise ValueError(f"Layer {layer.id} ended early or failed to decode: "
-                                     + log.read(600).decode(errors="replace"))
+                    raise ValueError(
+                        f"Layer {layer.id} ended early or failed to decode: "
+                        + log.read(600).decode(errors="replace")
+                    )
                 yield raw
         finally:
             if proc.poll() is None:
                 proc.kill()
 
 
-def preview_layers(plan: Composition, paths: dict[str, Path], start: int, count: int, output: Path,
-                   *, read_mask=None, profile="preview", include_audio=True) -> dict:
+def preview_layers(
+    plan: Composition,
+    paths: dict[str, Path],
+    start: int,
+    count: int,
+    output: Path,
+    *,
+    read_mask=None,
+    profile="preview",
+    include_audio=True,
+) -> dict:
     """Render a frame range with the first base audio stream, ignoring overlay audio."""
     base = paths["base"]
-    clock = Animation(video=str(base), source_start=float(start / plan.fps), frames=count,
-                      rate=Rate(numerator=plan.fps_num, denominator=plan.fps_den))
+    clock = Animation(
+        video=str(base),
+        source_start=float(start / plan.fps),
+        frames=count,
+        rate=Rate(numerator=plan.fps_num, denominator=plan.fps_den),
+    )
     readers = {}
     warnings = []
     with ExitStack() as stack:
+
         def process(rgb, offset):
             def read_source(layer, local_frame):
                 if layer.id == "base":
@@ -231,7 +283,9 @@ def preview_layers(plan: Composition, paths: dict[str, Path], start: int, count:
                 return read(local_frame)
 
             frame = start + offset
-            image = render_composition_frame(plan, frame, read_source, read_mask=read_mask, render_stack=render_stack)
+            image = render_composition_frame(
+                plan, frame, read_source, read_mask=read_mask, render_stack=render_stack
+            )
             for layer in plan.walk():
                 if layer.id in readers and frame + 1 == layer.start_frame + layer.duration_frames:
                     lifetime, _ = readers.pop(layer.id)
@@ -239,5 +293,8 @@ def preview_layers(plan: Composition, paths: dict[str, Path], start: int, count:
             return image[..., :3]
 
         result = render_frames(base, output, clock, profile, process=process, include_audio=include_audio)
-    return {**result, "warnings": warnings,
-            "audio": "first base stream only, if present" if include_audio else "disabled"}
+    return {
+        **result,
+        "warnings": warnings,
+        "audio": "first base stream only, if present" if include_audio else "disabled",
+    }
