@@ -90,6 +90,7 @@ EXPECTED_TOOLS = {
     "combine_masks",
     "refine_mask",
     "inspect_mask",
+    "inspect_mask_sequence",
     "activate_mask",
     "list_masks",
     "key_mask",

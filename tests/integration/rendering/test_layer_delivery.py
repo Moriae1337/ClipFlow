@@ -148,11 +148,18 @@ def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
         mask[:5] = 255
         return mask
 
+    from clipflow.application.mcp import layer_masks
+
+    monkeypatch.setattr(layer_masks, "_predictors", layer_masks._Predictors())
+    monkeypatch.setattr(layer_masks, "_model_key", lambda model: model)
+    resets = []
+    monkeypatch.setattr(SamSegmenter, "reset", lambda *_: resets.append(True))
     monkeypatch.setattr(SamSegmenter, "__init__", lambda *_: None)
     monkeypatch.setattr(SamSegmenter, "segment", predict)
     monkeypatch.setattr(SamVideoTracker, "__init__", lambda *_: None)
     monkeypatch.setattr(SamVideoTracker, "track", lambda self, path, seed, **kw: enumerate([seed, seed]))
     correct(workspace, "m", 2, (0, 0, 12, 12), [(2, 3)], [(7, 9)], "fast", 1)
+    assert resets == [True]
     changed = store.storage.load(store.resolve("m")).masks
     assert [int(m[-1, 0]) for m in changed] == [255, 0, 0]
     assert store.activate("m", 1) == first
@@ -241,6 +248,9 @@ def test_mcp_correction_fields_survive_both_writers(workspace):
                 response = await server.call_tool(name, kwargs)
                 return response[1] if isinstance(response, tuple) else json.loads(response[0].text)
 
+            overview = await server.call_tool("inspect_mask_sequence", {"mask_id": "one"})
+            assert json.loads(overview[0].text)["frames"] == [{"frame": 1, "coverage": 1.0}]
+            assert overview[1].mimeType == "image/jpeg"
             controls = dict(
                 mask_space="layer",
                 include_mask={"mask_id": "one", "version": 1},
@@ -280,3 +290,72 @@ def test_mcp_correction_fields_survive_both_writers(workspace):
             jobs.close()
 
     asyncio.run(check())
+
+
+def test_compare_masks_on_absolute_grid(workspace):
+    from clipflow.application.mcp.layer_masks import inspect_sequence
+
+    store = MaskRegistryStore(workspace.root)
+    original = np.zeros((36, 64), np.uint8)
+    original[:, :24] = 255
+    changed = original.copy()
+    changed[:, :8] = 200
+    changed[:, 28:30] = 127
+    for start, seq in [(1, (original,) * 3), (1, (original, changed, original)), (0, (original,))]:
+        entry = store.storage.save(
+            MaskRevision(seq), source_id="base.mp4", start_frame=start, fps=Fraction(30000, 1001)
+        )
+        store.register("subject", entry, "manual", {})
+    info, data = inspect_sequence(workspace, "subject", 2, 1, frames=[3, 2])
+    assert data.startswith(bytes.fromhex("ffd8"))
+    assert [x["frame"] for x in info["frames"]] == [2, 3]
+    assert info["frames"][0]["lost_px"] == 288
+    assert info["frames"][0]["added_px"] == 72
+    assert info["frames"][1]["lost_px"] == 0
+    with pytest.raises(ValueError):
+        inspect_sequence(workspace, "subject", 3, 1)
+    with pytest.raises(ValueError):
+        inspect_sequence(workspace, "subject", 1, frames=[0])
+    assert store.resolve("subject") == entry
+
+
+def test_auto_review_spots_transient_mask_changes():
+    from clipflow.segmentation.review import select_frames
+
+    m = np.zeros((90, 160), np.uint8)
+    m[10:80, 20:110] = 255
+    seq = [m] * 16
+    seq[3] = np.zeros_like(m)
+    seq[11] = m.copy()
+    seq[11][3:6, 122:125] = 255
+    assert select_frames(iter(seq), 5) == [0, 3, 8, 11, 15]
+    assert select_frames([m], 5) == [0]
+    assert select_frames([m] * 4, 1, comparison=[m, m, m, seq[3]]) == [3]
+
+
+def test_predictor_reuse_is_bounded_and_failure_discards_state(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from clipflow.application.mcp import layer_masks as lm
+    from clipflow.segmentation import sam2_backend as backend
+
+    weights = tmp_path / "tiny.pt"
+    weights.write_bytes(b"A")
+    monkeypatch.delenv("CLIPFLOW_SAM_CACHE", raising=False)
+    monkeypatch.setattr(lm, "_predictors", lm._Predictors())
+    monkeypatch.setattr(backend, "resolve_model", lambda model: ("config", weights, "cpu", []))
+    construct = Mock(side_effect=lambda model: object())
+    monkeypatch.setattr(backend, "SamSegmenter", construct)
+    for preset in ("fast", "fast", "balanced"):
+        with lm._session(preset) as pair:
+            assert pair.video is None
+    assert construct.call_count == 2
+    weights.write_bytes(b"BB")
+    with pytest.raises(RuntimeError):
+        with lm._session("balanced"):
+            raise RuntimeError("Failed inference")
+    assert construct.call_count == 3 and lm._predictors.image is None
+    monkeypatch.setenv("CLIPFLOW_SAM_CACHE", "0")
+    with lm._session("fast"):
+        pass
+    assert lm._predictors.image is None

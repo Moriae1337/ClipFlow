@@ -94,6 +94,11 @@ class SamSegmenter:
         self._box: Optional[np.ndarray] = None
         self._size: Optional[tuple[int, int]] = None
 
+    def reset(self) -> None:
+        """Release image embeddings and prompt state without unloading model weights."""
+        self._box = self._size = None
+        self.predictor.reset_predictor()
+
     def segment(
         self,
         frame: np.ndarray,

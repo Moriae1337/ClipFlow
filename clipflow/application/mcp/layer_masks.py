@@ -1,5 +1,8 @@
 """Create and revise workspace masks on an explicit video frame grid."""
 
+import os
+from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -14,6 +17,66 @@ from clipflow.rendering.overlay_sources import base_composition
 from clipflow.segmentation.revisions import MaskRevision
 
 _sam_lock = Lock()
+
+
+class _Predictors:
+    """Keep only the current local image network and its lazily loaded tracker."""
+
+    def __init__(self):
+        self.reuse = False
+        self.clear()
+
+    def clear(self):
+        self.key = self.image = self.video = None
+
+    def tracker(self, model):
+        from clipflow.segmentation.sam2_video import SamVideoTracker
+
+        if self.video is None:
+            self.video = SamVideoTracker(model)
+        return self.video
+
+
+_predictors = _Predictors()
+
+
+def _model_key(model):
+    from clipflow.segmentation.sam2_backend import resolve_model
+
+    config, weights, device, overrides = resolve_model(model)
+    stat = weights.stat()
+    return (
+        model,
+        config,
+        weights.resolve(),
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        device,
+        tuple(overrides),
+    )
+
+
+@contextmanager
+def _session(model):
+    """Serialize use, drop failed predictors and never share shot state."""
+    from clipflow.segmentation.sam2_backend import SamSegmenter
+
+    with _sam_lock:
+        try:
+            reuse = os.environ.get("CLIPFLOW_SAM_CACHE") != "0"
+            key = _model_key(model)
+            if key != _predictors.key or not reuse:
+                _predictors.clear()
+                _predictors.image = SamSegmenter(model)
+                _predictors.key = key
+            _predictors.reuse = reuse
+            yield _predictors
+            if not reuse:
+                _predictors.clear()
+        except BaseException:
+            _predictors.clear()
+            raise
 
 
 def registry(ws):
@@ -58,9 +121,6 @@ def key_video(ws, video, mask_id, start, count, key):
 
 def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negative, model, previous=None):
     """Track from a prompt or replace only the tail of an existing revision."""
-    from clipflow.segmentation.sam2_backend import SamSegmenter
-    from clipflow.segmentation.sam2_video import SamVideoTracker
-
     store = registry(ws)
     path, grid = _source(ws, video, start, count)
     index = seed_frame - start
@@ -75,13 +135,18 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
             fps=grid.fps,
             total_frames=grid.duration_frames,
         )
-    with _sam_lock, TemporaryDirectory() as folder:
+    with _session(model) as predictors, TemporaryDirectory() as folder:
         first = index if previous else 0
         for i, frame in enumerate(_frames(path, start + first, count - first, "bgr24")):
             if i == index - first:
-                seed = SamSegmenter(model).segment(
-                    frame, box, positive=tuple(positive), negative=tuple(negative)
-                )
+                try:
+                    seed = predictors.image.segment(
+                        frame, box, positive=tuple(positive), negative=tuple(negative)
+                    )
+                finally:
+                    predictors.image.reset()
+                    if not predictors.reuse:
+                        predictors.image = None
                 if not seed.any():
                     raise ValueError("Empty prediction. Revise the box or points.")
             if not cv2.imwrite(str(Path(folder) / f"{i:06}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 98]):
@@ -89,7 +154,7 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
         if count - first == 1:
             masks = (seed,)
         else:
-            seq = SamVideoTracker(model).track(folder, seed, start_frame=index - first)
+            seq = predictors.tracker(model).track(folder, seed, start_frame=index - first)
             masks = tuple(mask for _, mask in seq)
         if len(masks) != count - first:
             raise ValueError("Incomplete SAM track.")
@@ -138,3 +203,59 @@ def inspect_frame(ws, mask_id, frame, version):
     weight = mask[..., None].astype(np.float32) / 510
     preview = image * (1 - weight) + weight * np.array([240, 200, 12])
     return [cv2.imencode(".png", item)[1].tobytes() for item in (mask, preview.astype(np.uint8))]
+
+
+def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, count=5):
+    """Review up to eight absolute frame indices from a single registry snapshot."""
+    from clipflow.segmentation.review import review_column, select_frames
+
+    store = registry(ws)
+    item = MaskRegistry(masks=store.list_masks()).get(mask_id)
+    number = item.active_version if version is None else version
+    track = item.resolve(number)
+    prior = item.resolve(compare_to) if compare_to is not None else None
+    if prior:
+        prior.validate_compatibility(
+            source_id=track.source_id,
+            width=track.width,
+            height=track.height,
+            fps=Fraction(track.fps_num, track.fps_den),
+            total_frames=track.start_frame + track.frame_count,
+        )
+        if (prior.start_frame, prior.frame_count) != (track.start_frame, track.frame_count):
+            raise ValueError("Versions must cover identical intervals.")
+    if not 1 <= count <= 8:
+        raise ValueError("Choose 1 to 8 frames.")
+    if frames is None:
+        indices = select_frames(
+            store.storage.iter_frames(track),
+            count,
+            comparison=store.storage.iter_frames(prior) if prior else None,
+        )
+        chosen = [track.start_frame + i for i in indices]
+    else:
+        if not 1 <= len(frames) <= 8 or len(set(frames)) != len(frames):
+            raise ValueError("Supply 1 to 8 distinct absolute frames.")
+        for index in frames:
+            track.frame_at(index)
+        chosen = sorted(frames)
+    path = ws.video(track.source_id, allow_generated=True)
+    columns, stats = [], []
+    for i, image in enumerate(_frames(path, chosen[0], chosen[-1] - chosen[0] + 1, "bgr24"), chosen[0]):
+        if i not in chosen:
+            continue
+        mask = store.storage.read_frame(track, i)
+        before = store.storage.read_frame(prior, i) if prior else None
+        column, info = review_column(image, mask, i, number, before, compare_to)
+        columns.append(column)
+        stats.append(info)
+    ok, encoded = cv2.imencode(".jpg", np.hstack(columns), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    if not ok:
+        raise ValueError("Could not encode mask review.")
+    return {
+        "mask_id": mask_id,
+        "version": number,
+        "compare_to": compare_to,
+        "selection": "change and coverage" if frames is None else "explicit",
+        "frames": stats,
+    }, encoded.tobytes()
