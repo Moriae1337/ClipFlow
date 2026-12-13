@@ -52,13 +52,23 @@ class AudioEvent(GainStage):
     anchor: Literal["start", "peak", "energy"] = "start"
     fade_in: float = Field(default=0, ge=0)
     fade_out: float = Field(default=0, ge=0)
-    pan: float = Field(default=0, ge=-1, le=1)
+    pan: Union[Annotated[float, Field(ge=-1, le=1)], ScalarCurve] = 0
     duck_db: float = Field(default=0, ge=-60, le=0)
     duck_ramp: float = Field(default=0.08, ge=0)
     normalize: Optional[Literal["peak", "rms"]] = None
     level_db: float = Field(default=-18, ge=-100, le=0)
     highpass: Optional[float] = Field(default=None, gt=0, lt=24000)
     lowpass: Optional[float] = Field(default=None, gt=0, lt=24000)
+
+    @field_validator("pan")
+    @classmethod
+    def valid_pan(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not -1 <= point.value <= 1:
+                        raise ValueError("Pan keys and handles must be between -1 and 1.")
+        return value
 
     @field_validator("tempo")
     @classmethod

@@ -83,6 +83,18 @@ def test_tempo_ramp_stretches_intervals_without_retuning():
     assert np.argmax(spectrum) * 2 == pytest.approx(440, abs=2)
 
 
+def test_pan_follows_full_event_even_when_timeline_trims_it():
+    pan = dict(keys=[dict(at=0, value=-1), dict(at=.5, value=0), dict(at=.75, value=1), dict(at=1, value=1)])
+    bus = track("sfx", "sweep", at=.25, duration=1, pan=pan)
+    stereo = np.full((RATE, 2), .25, dtype=np.float32)
+    audio, _ = mix_timeline(AudioTimeline(duration=1, tracks=[bus]), lambda *_: stereo)
+    sweep = audio[RATE // 4:]
+    np.testing.assert_allclose(sweep[0], [.25 * np.sqrt(2), 0])
+    np.testing.assert_allclose(sweep[RATE // 2], [.25, .25])
+    assert sweep[-1, 1] > sweep[-1, 0]
+    np.testing.assert_allclose(np.sum(sweep**2, axis=1), .125, atol=1e-7)
+
+
 def test_peak_ablation():
     for anchor, expected in [("start", 36000), ("peak", 24000)]:
         bus = track("sfx", "impulse", at=0.5, duration=0.5, anchor=anchor)

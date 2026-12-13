@@ -321,6 +321,19 @@ def _control_samples(value: Union[float, ScalarCurve], start: int, end: int, siz
     return np.interp(np.arange(start * factor, end * factor), xp, [points[i] for i in xp])[:, None]
 
 
+def apply_pan(audio: np.ndarray, pan: Union[float, ScalarCurve]) -> None:
+    """Balance stereo channels in place over the event's full playback duration."""
+    if not isinstance(pan, ScalarCurve):
+        audio *= np.sqrt([1 - pan, 1 + pan])
+        return
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        p = _control_samples(pan, i, j, len(audio))
+        p = np.clip(p[:, 0], -1, 1)
+        audio[i:j, 0] *= np.sqrt(1 - p)
+        audio[i:j, 1] *= np.sqrt(1 + p)
+
+
 def stereo_width(audio: np.ndarray, effect: StereoWidth) -> np.ndarray:
     """Scale the side signal while preserving the stereo pair's mono average."""
     output = audio.copy()

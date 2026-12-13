@@ -9,7 +9,7 @@ from scipy import signal
 
 from clipflow.contracts.audio_effects import Delay, Reverb
 from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
-from clipflow.rendering.audio_effects import apply_effects, delay_offsets, lowpass, pitch_tempo
+from clipflow.rendering.audio_effects import apply_effects, apply_pan, delay_offsets, lowpass, pitch_tempo
 from clipflow.rendering.sfx import RATE, _decode
 
 
@@ -50,7 +50,7 @@ def _event(event: AudioEvent, read):
         x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
     if event.lowpass:
         x = lowpass(x, event.lowpass)
-    x *= np.sqrt([1 - event.pan, 1 + event.pan])
+    apply_pan(x, event.pan)
     if event.normalize:
         norm = np.max(np.abs(x)) if event.normalize == "peak" else np.sqrt(np.mean(x * x))
         if norm <= 1e-7:
