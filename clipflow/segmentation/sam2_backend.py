@@ -1,4 +1,4 @@
-"""Run optional SAM 2.1 image segmentation with local checkpoints."""
+"""Load local SAM 2.1 predictors and segment individual frames."""
 
 import os
 from pathlib import Path
@@ -22,49 +22,73 @@ PRESETS = {
 }
 
 
+def _preset(model: str) -> tuple[str, int]:
+    if model in PRESETS:
+        return PRESETS[model]
+    if model in MODELS:
+        return model, 1024
+    raise ValueError(f"Unknown SAM model: {model}")
+
+
+def resolve_model(model: str) -> tuple[str, Path, str, list[str]]:
+    """Resolve a shared image or video configuration without downloading weights."""
+    name, resolution = _preset(model)
+    config, filename = MODELS[name]
+    root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
+    weights = root / filename
+    if not weights.is_file():
+        raise FileNotFoundError(f"Missing SAM weights: {weights}")
+
+    try:
+        import torch
+    except ImportError as exc:
+        raise RuntimeError("SAM 2.1 dependencies are unavailable.") from exc
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    overrides = []
+    if resolution == 512:
+        overrides = [
+            "++model.image_size=512",
+            "++model.memory_attention.layer.self_attention.feat_sizes=[32,32]",
+            "++model.memory_attention.layer.cross_attention.feat_sizes=[32,32]",
+        ]
+    return f"configs/sam2.1/{config}", weights, device, overrides
+
+
+def build_video_predictor(model: str):
+    """Build a forward tracker using the same local checkpoints as image segmentation."""
+    config, weights, device, overrides = resolve_model(model)
+    try:
+        from sam2.build_sam import build_sam2_video_predictor
+    except ImportError as exc:
+        raise RuntimeError("SAM 2.1 dependencies are unavailable.") from exc
+
+    return build_sam2_video_predictor(
+        config, str(weights), device=device, hydra_overrides_extra=overrides, apply_postprocessing=False
+    )
+
+
 class SamSegmenter:
     """Generate foreground masks using local SAM 2.1 weights."""
 
     def __init__(self, model: str = "balanced"):
-        if model in PRESETS:
-            model, resolution = PRESETS[model]
-        elif model in MODELS:
-            resolution = 1024
-        else:
-            raise ValueError(f"Unknown SAM model: {model}")
-
-        self.model_name = model
-        self.resolution = resolution
-        config, filename = MODELS[model]
-        root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
-        weights = root / filename
-        if not weights.is_file():
-            raise FileNotFoundError(f"Missing SAM weights: {weights}")
-
+        config, weights, self.device, overrides = resolve_model(model)
+        self.model_name, self.resolution = _preset(model)
         try:
-            import torch
             from sam2.build_sam import build_sam2
             from sam2.sam2_image_predictor import SAM2ImagePredictor
         except ImportError as exc:
             raise RuntimeError("SAM 2.1 dependencies are unavailable.") from exc
 
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        overrides = []
-        if resolution == 512:
-            overrides = [
-                "++model.image_size=512",
-                "++model.memory_attention.layer.self_attention.feat_sizes=[32,32]",
-                "++model.memory_attention.layer.cross_attention.feat_sizes=[32,32]",
-            ]
         network = build_sam2(
-            f"configs/sam2.1/{config}",
+            config,
             str(weights),
             device=self.device,
             hydra_overrides_extra=overrides,
             apply_postprocessing=False,
         )
         self.predictor = SAM2ImagePredictor(network)
-        if resolution == 512:
+        if self.resolution == 512:
             # SAM 2.1 hardcodes the three feature grids for 1024-pixel inputs.
             self.predictor._bb_feat_sizes = [(128, 128), (64, 64), (32, 32)]
         self._box: Optional[np.ndarray] = None
