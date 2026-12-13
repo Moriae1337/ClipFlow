@@ -61,7 +61,7 @@ def _unit(x):
 def _embedding(ws, path, revision, dim, encode):
     sig = source_signature(path)
     key = digest_json([1, revision, sig, RATE])
-    cache = ws.contained(ws.root / ".clipflow-cache" / "clap" / (key + ".json"))
+    cache = ws.cache_path("clap", key + ".json")
     if cache.is_file():
         try:
             saved = json.loads(cache.read_bytes())

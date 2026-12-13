@@ -87,7 +87,7 @@ def _piece(ws, folder, p, edit, index, length, linked, reuse):
         and not getattr(cut.clips[0], "effect_stack", None)
     )
     key = digest_json([1, cut.model_dump(mode="json"), sources, p.width, p.height, p.fps])
-    cache = ws.contained(ws.root / ".clipflow-cache" / "picture" / (key + ".json"))
+    cache = ws.cache_path("picture", key + ".json")
     if reuse and cache.is_file():
         try:
             saved = json.loads(cache.read_bytes())

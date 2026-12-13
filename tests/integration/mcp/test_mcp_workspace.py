@@ -31,7 +31,29 @@ def test_media_paths_and_exclusive_runs(tmp_path):
         workspace.create_run("../escape")
 
 
-def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path):
+def test_workspace_cache_locations(tmp_path, monkeypatch):
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.infrastructure.cache_store import default_cache_dir
+
+    monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
+    monkeypatch.delenv("CLIPFLOW_DATA_DIR", raising=False)
+    roots = [tmp_path / name / "project" for name in ("a", "b")]
+    for root in roots:
+        root.mkdir(parents=True)
+    a, b = map(Workspace, roots)
+    assert a.cache_path("mcp") == roots[0] / ".clipflow-cache" / "mcp"
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path))
+    first = a.cache_path("mcp")
+    assert first.is_relative_to(tmp_path / "cache" / "workspaces")
+    assert first == Workspace(roots[0]).cache_path("mcp") != b.cache_path("mcp")
+    override = tmp_path / "custom"
+    monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(override))
+    assert default_cache_dir() == override
+    assert a.cache_path("mcp").is_relative_to(override)
+    assert not override.exists()
+
+
+def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path, monkeypatch):
     from clipflow.application.mcp.workspace import Workspace
 
     root, outside = tmp_path / "workspace", tmp_path / "outside"
@@ -48,6 +70,9 @@ def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path):
     (root / "output").symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="workspace"):
         workspace.create_run("abc123")
+    monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(root / "linked"))
+    with pytest.raises(ValueError, match="cache"):
+        workspace.cache_path("clap", "test.json")
 
 
 def _fake_resolution(monkeypatch, name, result):

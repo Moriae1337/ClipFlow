@@ -196,7 +196,7 @@ class EditOperations:
         return destination
 
     def _cache(self, job):
-        return VideoAnalysisCache(job.workspace.contained(job.workspace.root / ".clipflow-cache" / "mcp"))
+        return VideoAnalysisCache(job.workspace.cache_path("mcp"))
 
     def publish(self, job, result) -> dict:
         """Publish validated plans only at the job's synchronized completion boundary."""

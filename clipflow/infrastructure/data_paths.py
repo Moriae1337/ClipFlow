@@ -14,3 +14,12 @@ def data_root() -> Optional[Path]:
     if not root.is_absolute():
         raise ValueError("CLIPFLOW_DATA_DIR must be an absolute path")
     return root
+
+
+def cache_root() -> Optional[Path]:
+    """Use an explicit cache directory before the data root's cache folder."""
+    override = os.environ.get("CLIPFLOW_CACHE_DIR")
+    if override:
+        return Path(override).expanduser()
+    root = data_root()
+    return root / "cache" if root else None

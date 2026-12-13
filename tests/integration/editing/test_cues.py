@@ -85,6 +85,7 @@ def test_sound_backend_and_cache(tmp_path, monkeypatch, local_models):
     from clipflow.application.editing import sound_search
 
     monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
+    monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
     ws = Workspace(tmp_path)
     source = tmp_path / "123.wav"
     source.write_bytes(b"a")

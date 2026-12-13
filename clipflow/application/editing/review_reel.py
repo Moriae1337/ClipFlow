@@ -59,7 +59,7 @@ def review_reel(
     paths = {r.video: workspace.video(r.video, allow_generated=True) for r in ranges}
     identities = {k: source_signature(v) for k, v in paths.items()}
     key = digest_json([1, identities, [r.model_dump() for r in ranges], height, fps])
-    cache = workspace.contained(workspace.root / ".clipflow-cache" / "review-reels" / (key + ".json"))
+    cache = workspace.cache_path("review-reels", key + ".json")
     if reuse and cache.is_file():
         try:
             entry = json.loads(cache.read_bytes())
