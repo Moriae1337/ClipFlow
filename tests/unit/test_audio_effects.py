@@ -19,6 +19,7 @@ from clipflow.contracts.audio_effects import (
     ParametricEQ,
     Phaser,
     Reverb,
+    ReverseDelay,
     ReverseReverb,
     RingModulation,
     StereoWidth,
@@ -174,6 +175,17 @@ def test_delay_rounds_each_repeat_from_the_source():
     np.testing.assert_array_equal(np.flatnonzero(wet[:, 0]), expected)
     np.testing.assert_allclose(wet[expected, 0], [1, .5, .25, .125])
     assert not wet[:, 1].any()
+
+
+def test_reverse_delay_reverses_before_anchor_and_builds_toward_source():
+    audio = np.zeros((4800, 2), dtype=np.float32)
+    audio[3840 + 300, 0] = 1
+    effect = ReverseDelay(id="lead", kind="reverse_delay", at_s=.08, source_s=.02,
+                          delay_ms=30, repeats=3, feedback=.5, mix=1)
+    wet = apply_effects(audio, [effect])
+    expected = audio.copy()
+    expected[[659, 2099, 3539], 0] = [.25, .5, 1]
+    np.testing.assert_array_equal(wet, expected)
 
 
 def test_reverse_reverb_only_adds_audio_before_the_anchor():
