@@ -67,7 +67,7 @@ def render_composition_frame(
         accounting for the source in-point and composition rate.
     :param read_mask: Supply uninverted canvas coverage at the absolute frame.
         Return None only outside a known track and raise for missing assets.
-    :param render_stack: Required for nonempty effect stacks, before masking.
+    :param render_stack: Apply effects after layer masks and before canvas masks.
     """
     layers = composition.active_layers(frame)
     shape = (composition.height, composition.width, 4)
@@ -75,6 +75,40 @@ def render_composition_frame(
     active = {layer.id: layer for layer in layers}
     referenced = {layer.track_matte.layer_id for layer in layers if layer.track_matte}
     cache: dict[str, np.ndarray | None] = {}
+
+    def apply_layer_despill(
+        layer: VisualLayer,
+        local: int,
+        image: np.ndarray,
+        coverage: np.ndarray | None,
+        matte_signal: np.ndarray | None = None,
+        strength: float = 0.0,
+    ) -> np.ndarray:
+        spill = layer.despill
+        if spill is not None:
+            amount = sample_strength(spill.strength, local / layer.duration_frames)
+            if amount:
+                protection = None
+                ref = spill.protection_mask
+                if ref is not None:
+                    if read_mask is None:
+                        raise ValueError(f"Missing mask reader for {ref.mask_id}.")
+                    raw = read_mask(ref, frame)
+                    if raw is not None:
+                        protection = _coverage(raw, shape[:2], ref.invert)
+                # A layer fade must not turn the opaque interior into an edge.
+                alpha = image[..., 3]
+                if spill.scope == "edge":
+                    if coverage is not None:
+                        alpha = alpha * coverage
+                    if matte_signal is not None:
+                        alpha = apply_matte(alpha[..., None], matte_signal, strength)[..., 0]
+                    elif strength:
+                        alpha = alpha * (1 - strength)
+                image = apply_despill(
+                    image, spill, strength=amount, object_alpha=alpha, protection=protection
+                )
+        return image
 
     def prepare(layer: VisualLayer) -> np.ndarray | None:
         local = frame - layer.start_frame
@@ -104,6 +138,11 @@ def render_composition_frame(
             return np.zeros(shape, dtype=np.float32) if layer.id in referenced else None
         image = read_source(layer, local)
         _check_image(image, shape)
+        if layer.mask_space == "layer":
+            image = apply_layer_despill(layer, local, image, coverage)
+            if coverage is not None:
+                image = image * coverage[..., None]
+                coverage = None
         if layer.effects.effects:
             if render_stack is None:
                 raise ValueError(f"Missing effect stack renderer for {layer.id}.")
@@ -123,30 +162,8 @@ def render_composition_frame(
                 else:
                     matte_signal = _matte_coverage(source, matte)
 
-        spill = layer.despill
-        if spill is not None:
-            amount = sample_strength(spill.strength, local / layer.duration_frames)
-            if amount:
-                protection = None
-                ref = spill.protection_mask
-                if ref is not None:
-                    if read_mask is None:
-                        raise ValueError(f"Missing mask reader for {ref.mask_id}.")
-                    raw = read_mask(ref, frame)
-                    if raw is not None:
-                        protection = _coverage(raw, shape[:2], ref.invert)
-                # A layer fade must not turn the opaque interior into an edge.
-                alpha = image[..., 3]
-                if spill.scope == "edge":
-                    if coverage is not None:
-                        alpha = alpha * coverage
-                    if matte_signal is not None:
-                        alpha = apply_matte(alpha[..., None], matte_signal, strength)[..., 0]
-                    elif strength:
-                        alpha = alpha * (1 - strength)
-                image = apply_despill(
-                    image, spill, strength=amount, object_alpha=alpha, protection=protection
-                )
+        if layer.mask_space == "canvas":
+            image = apply_layer_despill(layer, local, image, coverage, matte_signal, strength)
 
         # Preserve the original multiplication order, including at fractional opacity.
         if coverage is not None:

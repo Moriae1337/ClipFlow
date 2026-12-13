@@ -20,6 +20,52 @@ def pixel(*rgba):
     return np.array([[rgba]], np.float32)
 
 
+def test_mask_space_moves_corrected_alpha_and_despill_protection_before_canvas_matte():
+    layer = VisualLayer(
+        id="subject",
+        source_id="v",
+        start_frame=1,
+        duration_frames=2,
+        mask={"mask_id": "shape"},
+        include_mask={"mask_id": "add"},
+        exclude_mask={"mask_id": "cut"},
+        despill={"scope": "global", "protection_mask": {"mask_id": "safe"}},
+        track_matte={"layer_id": "gate"},
+        effects={"effects": [{"kind": "transform", "offset_x": 0.25, "scale": 2}]},
+        opacity={"value": 0.5},
+    )
+    gate = VisualLayer(id="gate", source_id="m", duration_frames=4, matte_only=True)
+    plan = Composition(
+        id="test", width=4, height=1, fps_num=30000, fps_den=1001, duration_frames=4, layers=(layer, gate)
+    )
+    assert "mask_space" not in plan.model_dump_json()
+    source = np.tile(pixel(0, 1, 0, 1), (1, 4, 1))
+    matte = source.copy()
+    matte[:, -1] = 0
+    masks = {"shape": [0, 0, 1, 0], "add": [0, 0.75, 0, 0], "cut": [0, 0.25, 0, 0], "safe": [0, 1, 0, 0]}
+
+    def read_mask(ref, frame):
+        assert frame in (1, 2)
+        return np.array([masks[ref.mask_id]], np.float32)
+
+    def transform(image, stack, frame, *, frame_count):
+        assert frame_count == 2 and frame in (0, 1)
+        return image[:, [0, 1, 1, 2]]
+
+    def read(item, _):
+        return source if item.id == "subject" else matte
+
+    moved = plan.model_copy(update={"layers": (layer.model_copy(update={"mask_space": "layer"}), gate)})
+    moved = Composition.model_validate_json(moved.model_dump_json())
+    for frame in (1, 2):
+        canvas = render_composition_frame(plan, frame, read, read_mask, render_stack=transform)
+        local = render_composition_frame(moved, frame, read, read_mask, render_stack=transform)
+        np.testing.assert_array_equal(canvas[0, :, 3], [0, 0.25, 0.5, 0])
+        np.testing.assert_array_equal(canvas[0, :, 1], [0, 0.25, 0, 0])
+        np.testing.assert_array_equal(local[0, :, 3], [0, 0.25, 0.25, 0])
+        np.testing.assert_array_equal(local[0, :, 1], [0, 0.25, 0.25, 0])
+
+
 def test_despill_respects_object_and_matte_edges_before_fade():
     layer = VisualLayer(
         id="subject",
