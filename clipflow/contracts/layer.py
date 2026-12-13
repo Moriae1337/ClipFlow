@@ -1,6 +1,6 @@
 """Describe a visual layer independently of its composition and renderer."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_serializer, model_validator
 
@@ -31,6 +31,7 @@ class VisualLayer(BaseModel):
     mask: Optional[LayerMask] = None
     include_mask: Optional[LayerMask] = None
     exclude_mask: Optional[LayerMask] = None
+    mask_space: Literal["canvas", "layer"] = "canvas"
     despill: Optional[Despill] = None
     blend_mode: BlendMode = "normal"
     blend_strength: Strength = 1.0
@@ -55,6 +56,7 @@ class VisualLayer(BaseModel):
             "despill",
             "include_mask",
             "exclude_mask",
+            "mask_space",
         ):
             if getattr(self, key) == type(self).model_fields[key].default:
                 data.pop(key, None)
