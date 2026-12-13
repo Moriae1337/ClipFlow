@@ -4,40 +4,47 @@ import re
 from pathlib import Path
 from typing import Optional, Union
 
-from clipflow.infrastructure.data_paths import cache_root, configured_catalog, data_root, workspace_id
+from clipflow.infrastructure.asset_paths import asset_directory
+from clipflow.infrastructure.data_paths import cache_root, configured_catalog, workspace_id
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v"}
 AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".opus"}
 
 
 SHARED_SFX = "shared:sfx"
+SHARED_OVERLAYS = "shared:overlays"
 
 
-def shared_sfx_root() -> Optional[Path]:
-    """Find the operator's effects library without creating or following redirects."""
-    data = data_root()
-    if data is None:
-        return None
-    folder = data / "sfxs"
-    if folder.resolve() != folder or not folder.is_dir():
+def _library(kind: str) -> Optional[Path]:
+    folder = asset_directory(kind)
+    if folder is None or folder.resolve() != folder or not folder.is_dir():
         return None
     return folder
 
 
-def shared_sfx_path(reference: str) -> tuple[Path, Path]:
-    """Resolve a portable sound reference within the shared effects library."""
-    root = shared_sfx_root()
+def shared_sfx_root() -> Optional[Path]:
+    """Find the configured sound library without creating directories."""
+    return _library("sfx")
+
+
+def _shared_path(reference: str, kind: str) -> tuple[Path, Path]:
+    root = _library(kind)
     if root is None:
-        raise ValueError("Shared SFX library unavailable")
+        raise ValueError(f"Shared {kind} library unavailable")
     parts = reference.split("/")
-    if parts[0] != SHARED_SFX or any(
+    if parts[0] != f"shared:{kind}" or any(
         part in {"", ".", ".."} or ":" in part or "\\" in part for part in parts[1:]
     ):
-        raise ValueError("Invalid shared SFX reference")
+        raise ValueError("Invalid shared asset reference")
     path = root.joinpath(*parts[1:])
     if not path.is_relative_to(root) or path.resolve() != path:
-        raise ValueError("Shared SFX paths must stay inside their library without redirects")
+        raise ValueError("Shared assets must stay inside their library without redirects")
     return root, path
+
+
+def shared_sfx_path(reference: str) -> tuple[Path, Path]:
+    """Resolve a portable sound reference within the shared effects library."""
+    return _shared_path(reference, "sfx")
 
 
 class Workspace:
@@ -124,7 +131,12 @@ class Workspace:
         return source
 
     def overlay(self, path: str) -> Path:
-        """Resolve a supported visual overlay inside the workspace."""
+        """Resolve local or explicitly shared PNG and ASS inputs."""
+        if path.startswith(SHARED_OVERLAYS + "/"):
+            _, source = _shared_path(path, "overlays")
+            if source.suffix.lower() not in {".ass", ".png"} or not source.is_file():
+                raise ValueError("Expected a shared PNG or ASS overlay")
+            return source
         return self._media(path, {".ass", ".png"})
 
     def create_run(self, job_id: str) -> Path:

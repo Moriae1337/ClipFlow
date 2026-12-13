@@ -21,6 +21,40 @@ assert not any(name in sys.modules for name in ('cv2','librosa','faster_whisper'
     assert result.returncode == 0, result.stderr
 
 
+def test_asset_override_and_reset(tmp_path, monkeypatch, capsys):
+    import pytest
+
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.cli import main
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
+    original = tmp_path / "data" / "overlays"
+    custom = tmp_path / "custom pack"
+    project = tmp_path / "project"
+    for folder in (original, custom, project):
+        folder.mkdir(parents=True)
+        (folder / "title.png").touch()
+    ws = Workspace(project)
+    ref = "shared:overlays/title.png"
+    assert ws.overlay(ref) == original / "title.png"
+    assert main(["assets", "set", "overlays", str(custom)]) == 0
+    assert ws.overlay(ref) == custom / "title.png"
+    assert ws.overlay("title.png") == project / "title.png"
+    for path in ("shared:overlays/../title.png", str(custom / "title.png")):
+        with pytest.raises(ValueError):
+            ws.overlay(path)
+    custom.rename(tmp_path / "offline")
+    with pytest.raises(ValueError, match="unavailable"):
+        ws.overlay(ref)
+    capsys.readouterr()
+    assert main(["assets", "list"]) == 0
+    assert not json.loads(capsys.readouterr().out)["overlays"]["available"]
+    assert main(["assets", "reset", "overlays"]) == 0
+    assert ws.overlay(ref) == original / "title.png"
+    assert (tmp_path / "offline" / "title.png").is_file()
+
+
 def test_model_fetch_is_explicit_and_reuses_complete_cache(tmp_path, monkeypatch, capsys):
     from clipflow.application import model_setup
     from clipflow.interfaces.cli import main
