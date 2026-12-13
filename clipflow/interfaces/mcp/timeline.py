@@ -9,6 +9,7 @@ def register_timeline(server, jobs, read, write):
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.contracts.audio_timeline import AudioTimeline
+    from clipflow.contracts.narration import Narration
     from clipflow.contracts.project import ProjectPlan
     from clipflow.contracts.review_policy import ReviewPolicy
 
@@ -86,6 +87,34 @@ def register_timeline(server, jobs, read, write):
         from clipflow.application.editing.audio_timeline import separate_audio as separate
 
         return await anyio.to_thread.run_sync(separate, jobs.workspace, path, start, end)
+
+    @server.tool(annotations=read)
+    async def narration_capabilities() -> dict:
+        """List offline voices, configured cloud defaults and timing support without network calls."""
+        from clipflow.application.editing.narration import capabilities
+
+        return await anyio.to_thread.run_sync(capabilities)
+
+    @server.tool(annotations=read.model_copy(update={"openWorldHint": True}))
+    async def list_elevenlabs_voices() -> dict:
+        """Query the first 100 ElevenLabs voices online with the server key. No synthesis."""
+        from clipflow.narration.cloud import eleven_voices
+
+        return await anyio.to_thread.run_sync(eleven_voices)
+
+    @server.tool(annotations=write.model_copy(update={"openWorldHint": True}))
+    async def narrate(request: Narration) -> dict:
+        """Create one WAV per phrase and a replayable audio plan for mix_audio or render_project.
+
+        Use provider wav for workspace WAV paths, windows for offline text. Preview one short phrase
+        with preview=true. Resubmit changed text with reuse=true to keep unchanged WAVs.
+        Only set allow_cloud to the exact provider after explicit user approval for that service.
+        Each cloud cache miss sends text and may incur charges, including previews.
+        Phrase start/end are playback seconds including source silence. Words use source seconds.
+        """
+        from clipflow.application.editing.narration import narrate as make
+
+        return await anyio.to_thread.run_sync(make, jobs.workspace, request)
 
     @server.tool(annotations=write)
     async def mix_audio(plan: AudioTimeline, video: Optional[str] = None) -> dict:

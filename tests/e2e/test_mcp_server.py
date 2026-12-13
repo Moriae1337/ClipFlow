@@ -59,6 +59,9 @@ EXPECTED_TOOLS = {
     "review_reel",
     "separate_audio",
     "mix_audio",
+    "narration_capabilities",
+    "list_elevenlabs_voices",
+    "narrate",
     "list_batch_jobs",
     "list_fonts",
     "list_sfx_providers",
@@ -110,6 +113,8 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             server = create_server(jobs)
             tools = {tool.name: tool for tool in await server.list_tools()}
             assert set(tools) == EXPECTED_TOOLS
+            assert tools["narration_capabilities"].annotations.openWorldHint is False
+            assert all(tools[name].annotations.openWorldHint for name in ("narrate", "list_elevenlabs_voices"))
             song_fields = tools["start_song_edit"].inputSchema["properties"]
             assert {"model", "video", "audio", "brief"} <= song_fields.keys()
             assert {"vision_provider", "model_scope", "local_url", "local_model"}.isdisjoint(song_fields)
