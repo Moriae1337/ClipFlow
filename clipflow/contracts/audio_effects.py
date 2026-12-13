@@ -169,6 +169,30 @@ class Flanger(Modulation):
     feedback: float = Field(default=.55, ge=-.95, le=.95)
 
 
+class ChorusVoice(BaseModel):
+    """Modulate one delayed stereo copy around delay_ms with linear gain."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    delay_ms: float = Field(ge=1, le=100)
+    depth_ms: float = Field(ge=0, le=15)
+    speed_hz: float = Field(ge=.1, le=5)
+    gain: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def valid_delay(self):
+        if self.depth_ms >= self.delay_ms:
+            raise ValueError("Chorus depth_ms must be less than delay_ms.")
+        return self
+
+
+class Chorus(Modulation):
+    """Blend up to eight modulated copies with the track using normalized mix keys."""
+
+    kind: Literal["chorus"]
+    voices: list[ChorusVoice] = Field(min_length=1, max_length=8)
+
+
 class Bitcrusher(BaseModel):
     """Quantize stereo samples and hold each pair for hold_samples frames at 48 kHz."""
 
@@ -306,5 +330,5 @@ class ReverseReverb(BaseModel):
 
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
-    ReverseReverb, Bitcrusher, Phaser, Flanger,
+    ReverseReverb, Bitcrusher, Phaser, Flanger, Chorus,
 ]
