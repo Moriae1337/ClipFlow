@@ -2,6 +2,28 @@
 
 Editing tools for agents working with local video and music.
 
+## Repository and workspaces
+
+- `clipflow/` contains the Python package and the CLI and MCP entry points.
+- `scripts/` and `tests/` contain development checks and benchmarks.
+- `docs/` and `article/` contain documentation and research records.
+
+A workspace is an existing directory selected with `--workspace`. It can be
+separate from the checkout. Put inputs under it, for example in `media/`.
+MCP creates new runs in `output/mcp/`. Paths that resolve outside the
+workspace are rejected for media inputs. Existing workspaces can stay in place.
+
+For example, with an existing workspace and the project environment installed,
+run this command from the checkout on Windows.
+
+~~~powershell
+.\.venv\Scripts\clipflow-mcp.exe --workspace D:\ClipFlowData\Projects\Demo
+~~~
+
+Local CLAP weights belong under `.clipflow-models/clap/` in that workspace.
+For a separate model store, set absolute paths in `CLIPFLOW_BANDIT_DIR`,
+`CLIPFLOW_VFI_DIR` and `CLIPFLOW_SAM_DIR` for the respective optional models.
+
 ## Editing through MCP
 
 Use Python 3.10+ for the MCP server. Install the extras below, prepare the local

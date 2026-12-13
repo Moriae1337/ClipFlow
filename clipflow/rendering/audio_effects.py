@@ -17,7 +17,9 @@ from clipflow.contracts.audio_effects import (
     Compressor,
     Delay,
     Drive,
+    Flanger,
     ParametricEQ,
+    Phaser,
     Reverb,
     ReverseReverb,
     StereoWidth,
@@ -348,6 +350,40 @@ def stereo_width(audio: np.ndarray, effect: StereoWidth) -> np.ndarray:
     return output
 
 
+def modulate(audio: np.ndarray, effect: Union[Phaser, Flanger]) -> np.ndarray:
+    """Run one continuous stereo sweep and blend it on the full track clock."""
+    if isinstance(effect, Phaser):
+        graph = (
+            f"aphaser=in_gain=0.7:out_gain=1:delay={effect.delay_ms}:"
+            f"decay={effect.feedback}:speed={effect.speed_hz}:type=s"
+        )
+    else:
+        graph = (
+            f"flanger=delay={effect.delay_ms}:depth={effect.depth_ms}:"
+            f"regen={effect.feedback * 100}:speed={effect.speed_hz}:"
+            "width=100:phase=25:interp=quadratic"
+        )
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "2",
+         "-i", "pipe:0", "-af", graph, "-f", "f32le", "pipe:1"],
+        input=audio.astype("<f4", copy=False).tobytes(), capture_output=True, timeout=300,
+    )
+    if result.returncode:
+        error = result.stderr.decode(errors="replace").strip()
+        raise ValueError(f"FFmpeg {effect.kind} failed: {error}")
+    wet = np.frombuffer(result.stdout, dtype="<f4")
+    if wet.size != audio.size:
+        raise ValueError(f"FFmpeg {effect.kind} changed the track length.")
+    wet = wet.reshape(audio.shape)
+    gain = 10 ** (effect.output_db / 20)
+    output = np.empty_like(audio)
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        mix = _control_samples(effect.mix, i, j, len(audio))
+        output[i:j] = (1 - mix) * audio[i:j] + mix * (wet[i:j] * gain)
+    return output
+
+
 def bitcrusher(audio: np.ndarray, effect: Bitcrusher) -> np.ndarray:
     """Hold and quantize stereo pairs with mix automation on the full track clock."""
     output = np.empty_like(audio)
@@ -457,6 +493,9 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
     """Return the original buffer on bypass and a separate buffer otherwise."""
     for effect in effects:
         if not effect.enabled or effect.mix == 0:
+            continue
+        if isinstance(effect, (Phaser, Flanger)):
+            audio = modulate(audio, effect)
             continue
         if isinstance(effect, Bitcrusher):
             audio = bitcrusher(audio, effect)

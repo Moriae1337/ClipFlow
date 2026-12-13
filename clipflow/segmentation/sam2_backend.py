@@ -2,8 +2,11 @@
 
 import os
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
+
+Points = tuple[tuple[float, float], ...]
 
 MODELS = {
     "tiny": ("sam2.1_hiera_t.yaml", "tiny.pt"),
@@ -39,13 +42,25 @@ class SamSegmenter:
             apply_postprocessing=False,
         )
         self.predictor = SAM2ImagePredictor(network)
+        self._box: Optional[np.ndarray] = None
+        self._size: Optional[tuple[int, int]] = None
 
-    def segment(self, frame: np.ndarray, box: tuple[float, float, float, float]) -> np.ndarray:
+    def segment(
+        self,
+        frame: np.ndarray,
+        box: tuple[float, float, float, float],
+        *,
+        positive: Points = (),
+        negative: Points = (),
+    ) -> np.ndarray:
         """Segment one object on a uint8 BGR frame.
 
         :param box: Left, top, right and bottom edges in input pixels.
+        :param positive: Foreground points in input pixel coordinates (x, y).
+        :param negative: Background points in the same coordinates.
         :returns: A uint8 mask at input resolution with foreground 255 and background 0.
         """
+        self._box = self._size = None
         if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
             raise ValueError("Expected a uint8 BGR frame.")
 
@@ -54,10 +69,37 @@ class SamSegmenter:
         if not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h):
             raise ValueError("Invalid segmentation box.")
 
+        self._validate_points(positive, negative, w, h)
         rgb = np.ascontiguousarray(frame[:, :, ::-1])
         self.predictor.set_image(rgb)
+        self._box = np.array(box, dtype=np.float32)
+        self._size = (w, h)
+        return self._predict(positive, negative)
+
+    @staticmethod
+    def _validate_points(positive: Points, negative: Points, w: int, h: int) -> None:
+        for x, y in (*positive, *negative):
+            if not (0 <= x < w and 0 <= y < h):
+                raise ValueError("Point outside frame.")
+
+    def refine(self, *, positive: Points = (), negative: Points = ()) -> np.ndarray:
+        """Replace all point prompts on the current frame, retaining its box.
+
+        Pass no points to restore the box-only prediction.
+        :raises RuntimeError: If no frame has been prepared.
+        """
+        if self._box is None or self._size is None:
+            raise RuntimeError("Segment a frame before refinement.")
+        self._validate_points(positive, negative, *self._size)
+        return self._predict(positive, negative)
+
+    def _predict(self, positive: Points, negative: Points) -> np.ndarray:
+        points = (*positive, *negative)
+        labels = [1] * len(positive) + [0] * len(negative)
         masks, _, _ = self.predictor.predict(
-            box=np.asarray(box, dtype=np.float32),
+            box=self._box,
+            point_coords=np.asarray(points, dtype=np.float32) if points else None,
+            point_labels=np.asarray(labels, dtype=np.int32) if points else None,
             multimask_output=False,
         )
         return masks[0].astype(np.uint8) * 255

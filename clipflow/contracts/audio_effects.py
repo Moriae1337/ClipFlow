@@ -129,6 +129,46 @@ class Delay(BaseModel):
         return self
 
 
+class Modulation(BaseModel):
+    """Trim the processed signal in dB before blending it with the original track."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    id: str = Field(min_length=1)
+    enabled: bool = True
+    output_db: float = Field(default=0, ge=-24, le=12)
+    mix: Union[Annotated[float, Field(ge=0, le=1)], ScalarCurve] = 1
+
+    @field_validator("mix")
+    @classmethod
+    def valid_mix(cls, value: Union[float, ScalarCurve]) -> Union[float, ScalarCurve]:
+        if isinstance(value, ScalarCurve):
+            for key in value.keys:
+                for point in (key, key.incoming, key.outgoing):
+                    if point is not None and not 0 <= point.value <= 1:
+                        raise ValueError("Modulation mix keys and handles must be between 0 and 1.")
+        return value
+
+
+class Phaser(Modulation):
+    """Apply a sinusoidal phaser sweep at a fixed rate in Hz."""
+
+    kind: Literal["phaser"]
+    speed_hz: float = Field(default=.65, ge=.1, le=2)
+    delay_ms: float = Field(default=2.5, ge=.1, le=5)
+    feedback: float = Field(default=.65, ge=0, le=.95)
+
+
+class Flanger(Modulation):
+    """Sweep a stereo delay over depth_ms with signed feedback."""
+
+    kind: Literal["flanger"]
+    speed_hz: float = Field(default=.65, ge=.1, le=10)
+    delay_ms: float = Field(default=.5, ge=0, le=30)
+    depth_ms: float = Field(default=5, ge=0, le=10)
+    feedback: float = Field(default=.55, ge=-.95, le=.95)
+
+
 class Bitcrusher(BaseModel):
     """Quantize stereo samples and hold each pair for hold_samples frames at 48 kHz."""
 
@@ -266,5 +306,5 @@ class ReverseReverb(BaseModel):
 
 AudioEffect = Union[
     LowPass, HighPass, ParametricEQ, Compressor, Reverb, Delay, Drive, StereoWidth, TapeStop, Stutter,
-    ReverseReverb, Bitcrusher,
+    ReverseReverb, Bitcrusher, Phaser, Flanger,
 ]
