@@ -1,83 +1,34 @@
 ---
 name: clipflow-motion-design
-description: Design, animate and refine editable motion graphics for ClipFlow. Use for animated typography, titles, graphic overlays, logo animation, visual effects and procedural animation.
+description: Design, animate, revise and review editable motion graphics in ClipFlow, including kinetic type, graphic overlays, logos, procedural effects and their timing against picture or sound. Use for visual design decisions. Leave audio-only changes and routine cuts to their own workflows.
 ---
 
 # Motion Design
 
-## Understand the scene
+Start with what the viewer should notice and when. Respect the brief, delivery
+format and existing edit. If the shot already communicates the point, keep it
+clean. Do not add a graphic to solve an audio-only problem.
 
-- Identify the intended emotion, narrative purpose and visual focus.
-- Review the available footage, surrounding edits and timing.
-- Respect the requested visual direction and delivery format.
-- Preserve intentional stillness and negative space.
-- Consider whether additional motion improves the scene.
+## Choose the intervention
 
-## Design the motion
+- For a new look or an unclear focal point, read [Direction](references/direction.md).
+  For moving words, localized copy or a logo lockup, use [Typography](references/typography.md).
+- For a cue, trim, speed change or perceived lag, read [Synchronization](references/synchronization.md).
+  Identify the event that must land before changing the animation.
+- Keep placement, masks, blend and editorial timing in ClipFlow. Change internal
+  motion in the source scene. For revisable controls or an existing layer,
+  read [Editability](references/editability.md).
+- For HTML, SVG, Canvas or GSAP work in HyperFrames, read
+  [HyperFrames](references/hyperframes.md). Check the connected tools before
+  choosing a renderer. Preserve the user's chosen workflow.
+- For particles, fields or simulations, read [Procedural motion](references/procedural.md).
 
-- Establish visual hierarchy, composition and readability.
-- Consider scale, depth, perspective, lighting and material.
-- Match movement to the intended weight, energy and character.
-- Use anticipation, acceleration, easing and follow-through
-  where appropriate.
-- Coordinate secondary motion with the primary action.
-- Allow sufficient time to recognize and read important elements.
-- Avoid competing accents and unnecessary visual complexity.
+## Hand back a usable revision
 
-## Choose the implementation
+Use [Review](references/review.md) when evaluating a render or diagnosing
+a discrepancy. Compare the candidate with the original at the same project
+time. Keep editable source, dependencies and earlier revisions. Separate
+rendering from changing the edit. Respect confirmation for trusted code.
 
-- Choose techniques according to the creative requirements
-  and available rendering capabilities.
-- Use ClipFlow for editorial placement, layer transforms,
-  masks, blending and timeline operations.
-- Use the graphics engine for internal scene animation.
-- Check available capabilities before selecting an integration.
-- Read [HyperFrames Integration](references/hyperframes.md)
-  when creating, rendering or revising HyperFrames graphics.
-- Combine techniques when they improve the result.
-- Preserve the user's requested tools and workflow.
-
-## Build editable graphics
-
-- Read [Editability](references/editability.md)
-  when designing reusable controls, revising graphics
-  or preserving editable source projects.
-- Keep editable source files separate from rendered media.
-- Expose meaningful creative controls as scene parameters.
-- Connect each exposed parameter to actual scene behavior.
-- Preserve local assets and declared dependencies.
-- Keep animation reproducible at a requested frame.
-- Use deterministic randomness for procedural animation
-  when reproducibility is required.
-- Preserve previous revisions for comparison and recovery.
-- Execute only trusted scene code with required confirmation.
-
-## Synchronize
-
-- Identify meaningful visual and editorial events.
-- Distinguish scene-local time from project timeline time.
-- Respect the exact frame rate, duration and timing anchors.
-- Coordinate visual accents with existing picture and audio.
-- Preserve existing audio and editorial decisions unless
-  the requested change requires modifying them.
-
-## Integrate
-
-- Inspect existing graphics sources before revising them.
-- Reuse existing parameters when they support the requested edit.
-- Identify changes that require editing the source scene.
-- Preserve layer identity, masks, keyframes and composition.
-- Review a new render before replacing an existing layer source.
-- Keep editable project data available after delivery.
-- Flatten graphics only when requested.
-
-## Review
-
-- Inspect relevant entrance, action, hold and exit frames.
-- Review playback when available.
-- Check readability, motion continuity and synchronization.
-- Check transparency and edge quality where applicable.
-- Verify frame count, timing and relevant render properties.
-- Compare revisions against the original creative intent.
-- Distinguish measured results from visual observations.
-- Report anything that could not be verified.
+Say what changed, what can still be edited and what was actually checked.
+Distinguish file measurements, visual observations and unverified judgments.

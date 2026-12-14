@@ -1,68 +1,37 @@
-# Editable Motion Graphics
+# Editable graphics
 
-## Choose the smallest sufficient edit
+## Locate the change
 
-- Edit placement, layer transforms, masks and blending
-  through ClipFlow when appropriate.
-- Use existing scene parameters for supported creative changes.
-- Edit the source scene when the requested behavior is
-  unavailable through existing controls.
-- Preserve unrelated creative and editorial decisions.
+Inspect the saved source and requesting layer. A graphics source ID and
+a layer ID can differ. Check which document the operation accepts.
+For placement, stacking, masks or overall opacity, edit the layer when
+supported. For the path of a spark inside the artwork, edit its scene.
+Leave an approved shot alone if the request affects only audio.
 
-## Design reusable controls
+Use an existing control only if it drives the requested behavior. A new
+name in JSON cannot create a missing simulation. For a source change,
+copy the editable scene and its dependencies, preserve the published
+revision and change the smallest relevant part. Keep the source, assets,
+engine version, parameter values and output associated.
 
-- Expose controls that support meaningful creative revisions.
-- Consider content, typography, appearance, motion, timing,
-  camera, lighting and simulation where relevant.
-- Give controls clear names, sensible defaults and units.
-- Define useful value ranges and dependencies where applicable.
-- Connect every exposed control to actual scene behavior.
-- Avoid exposing implementation details without a creative use.
-- Preserve existing parameter names and semantics across
-  compatible revisions.
+## Design controls around likely revisions
 
-## Preserve procedural behavior
+Expose meaningful choices such as copy, palette, event time or seed.
+Indicate units, ranges and what moves together. Preserve compatible
+names across revisions. Avoid one control per implementation detail.
+Change one control at a time and verify its visible effect and invariants.
 
-- Make procedural animation reproducible when revisiting a frame.
-- Preserve random seeds across unrelated revisions.
-- Allow intentional variation when requested.
-- Avoid changing unrelated motion when editing appearance.
-- Check simulation behavior after timing or geometry changes.
+For a color-only revision compare trajectories and timing. For new text
+check layout, reading time and any stagger. When updating a nested value,
+check whether the operation replaces the entire parent object. Merge
+unchanged siblings before sending a complete replacement.
 
-## Preserve the source
+## Return to the edit
 
-- Keep editable source files, local assets and dependencies
-  alongside the graphics revision.
-- Preserve the engine and version information.
-- Keep the rendered media and its source record associated.
-- Preserve the previous revision before changing source files.
-- Avoid modifying published revision files in place.
-
-## Revise existing graphics
-
-- Inspect the graphics source and available parameters first.
-- Distinguish graphics source identity from layer identity.
-- Apply only the requested parameter changes.
-- Preserve omitted parameters and unrelated nested values.
-- Check the active renderer's parameter update semantics.
-- Create a separate working copy for source-level changes.
-- Explain when a requested change requires new source logic.
-
-## Preserve the edit
-
-- Retain layer identity, timing, masks, keyframes, effects,
-  blending and composition structure.
-- Check source dimensions, frame rate, duration and alpha.
-- Review the candidate before replacing the layer source.
-- Preserve prior media and project revisions for recovery.
-- Allow alpha loss only for an intentional opaque replacement.
-
-## Verify the revision
-
-- Compare the original and revised graphics at matching times.
-- Confirm the requested change is visible.
-- Check that unrelated controls retain their intended behavior.
-- Check text layout, clipping and alignment after content changes.
-- Check timing and synchronization after motion changes.
-- Verify that the saved source remains available for editing.
-- Report remaining limitations and unverified behavior.
+Review the candidate before changing the layer. Check duration, size,
+rate and transparency against the original. Preserve layer identity,
+masks, keyframes, effects, timing and blend. A retained mask can still be
+misaligned with new artwork. Check it over moving frames. Accept alpha
+loss only for an intentional opaque replacement. Keep the earlier media
+and project so a rollback can restore both. Explain what remains editable
+when handing off a flattened file.

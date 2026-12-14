@@ -1,65 +1,44 @@
-# HyperFrames Integration
+# HyperFrames in ClipFlow
 
-## Choose the technique
+## Prepare the scene
 
-- Use HTML and CSS for layout and typography.
-- Use GSAP for coordinated animation and timing.
-- Use SVG for vector artwork and path animation.
-- Use Canvas for procedural graphics and particle systems.
-- Combine techniques according to the creative requirements.
-- Use native sub-compositions when they improve reuse or editing.
-- Consult technical references matching the installed
-  HyperFrames version when needed.
+Inspect the connected MCP tools, schemas and graphics capabilities.
+Configured paths alone do not prove Chrome can render. Use the installed
+version's references for runtime details. Report unavailable operations.
+Keep a trusted index.html and its local dependencies in a dedicated scene
+folder. Declare scripts, fonts, images and child files relative to it.
+Do not serve the workspace root. Confirm execution of trusted code through
+the client. Input verification does not sandbox JavaScript.
 
-## Author the scene
+Use DOM and CSS for shaped text and layout, SVG for paths, Canvas for
+fields and GSAP for timed properties. Combine them where useful. Use native
+sub-compositions when reuse helps. Test variable forwarding at the child
+rather than assuming a root edit reaches every instance.
 
-- Keep index.html and local dependencies in a dedicated
-  scene directory.
-- Match the requested dimensions, frame rate and duration.
-- Declare editable composition variables.
-- Keep assets and dependencies local where practical.
-- Preserve editable scene-specific source code.
-- Use the existing ClipFlow graphics workflow for integration.
+## Drive one scene clock
 
-## Animate
+Match the composition ID to its paused timeline registry key. Set initial
+states explicitly. Register after building the timeline and resolving
+required assets. For a Canvas draw from the requested time. If using
+hf-seek, check whether the installed validator also requires timeline
+registration. Avoid competing writers on the same property. Register
+child timelines independently when the runtime already drives them.
 
-- Register seekable timelines using the composition ID.
-- Derive animation state from the requested scene time.
-- Use deterministic randomness for reproducible effects.
-- Initialize animation states explicitly.
-- Avoid independent playback clocks during rendering.
-- Verify asynchronous assets are ready before capture.
-- Check compatibility with the installed runtime.
+Bind editable inputs to declared variables and use them in the drawing
+logic. Wait for the actual font before fitting text. Check the structured
+result of check --json, including ok and findings. Inspect warnings in
+context. A full-bleed field may legitimately touch a frame edge.
 
-## Render
+## Publish a revision
 
-- Check the connected server's graphics capabilities.
-- Use render_graphics for new transparent overlays.
-- Use inspect_graphics_source before revising existing graphics.
-- Use rerender_graphics for supported parameter changes.
-- Preserve complete nested values when updating parameters.
-- Use the lossless profile by default for transparent graphics.
-- Keep overlay renders silent.
-- Require confirmation before executing trusted scene code.
+Use render_graphics for a new silent transparent overlay. Match the actual
+scene dimensions, rational rate and frame count. Pass all controls intended
+for later edits. Prefer lossless for exact overlay comparisons. Full-frame
+opaque video belongs in the normal clip workflow.
 
-## Validate
-
-- Run available composition checks before delivery.
-- Evaluate warnings in the context of the intended composition.
-- Inspect representative frames and the rendered result.
-- Check seeking when animation depends on procedural state.
-- Verify exact frame count and presentation timing.
-- Inspect transparent edges against light and dark backgrounds.
-- Distinguish animation onset from perceptible visual accents.
-- Report differences between preview and final output.
-
-## Integrate with ClipFlow
-
-- Preserve the existing layer and its editorial settings.
-- Review revised media before using replace_layer_source.
-- Keep full-scene video and transparent overlay workflows distinct.
-- Follow the existing ClipFlow graphics contract.
-- Inspect available MCP tools and their input schemas.
-- Use the connected server's advertised capabilities.
-- Verify renderer availability before planning a render.
-- Report unsupported operations explicitly.
+Use inspect_graphics_source before a revision. For rerender_graphics,
+send existing top-level keys only. Omitted keys stay unchanged and nested
+objects are replaced in full. If a new control requires source edits,
+render the working copy as a new source. Honor cancellation. A render
+does not change the timeline. After review use replace_layer_source on
+the intended layer when requested. Check the final integrated picture.
