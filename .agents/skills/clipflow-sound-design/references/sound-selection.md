@@ -1,56 +1,31 @@
 # Sound Selection
 
-## Define the purpose
-
-Identify what the audience should feel or notice.
-Consider whether the existing sound already achieves it.
-
-Choose the sound's role:
-- Foley — physical movement and interaction.
-- Impact — contact, force and weight.
-- Whoosh — movement and direction.
-- Ambience — environment and spatial continuity.
-- Texture — material and surface detail.
-- Transition — connection between scenes.
-
-## Match the event
-
-Consider material, mass, speed, distance, environment
-and emotional intent.
-
-A closing door may need a subtle latch, a heavy wooden
-impact or no additional sound at all.
-
 ## Search
 
-Use search_sfx with local libraries first.
-Use concise English descriptions for ranked searches.
-Simplify unsuccessful queries and try alternative terms.
+Local filename search requires ALL query words
+in the file path. Start with 1–2 distinctive keywords.
 
-Examples:
-- wooden door slam
-- subtle metal latch
-- heavy fabric movement
-- distant footsteps concrete
+Expand vocabulary before abandoning a search:
+- fabric → cloth → rustle
+- latch → click → mechanism
+- whoosh → swish → air
 
-Use external providers only when explicitly requested.
+Use legacy for offline synonyms and semantic
+for descriptive queries when available.
 
-## Evaluate candidates
+External search requires explicit user intent.
 
-Listen for attack, body, decay, background noise,
-perspective and compatibility with existing audio.
+## Selection
 
-A high search score does not guarantee a good fit.
+Audition candidates against the scene.
+Reject conflicting acoustics, background noise
+and unintended secondary hits.
+
+Search by acoustic character when literal matches fail.
+
+## Layering
+
+Add layers to address specific deficiencies.
+Mute each addition to evaluate its contribution.
+
 Without playback, treat selections as provisional.
-
-## Layer selectively
-
-Combine sounds when they add distinct information.
-
-- Attack establishes contact.
-- Body conveys weight.
-- Texture identifies material.
-- Tail establishes space.
-
-A single convincing recording may be sufficient.
-Avoid stacking similar sounds merely to increase loudness.
