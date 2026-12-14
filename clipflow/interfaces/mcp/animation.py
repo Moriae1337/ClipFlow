@@ -217,14 +217,20 @@ def register_animation(server, jobs, read, write):
         return await anyio.to_thread.run_sync(api.update_animation, jobs.workspace, path, changes, revision)
 
     @server.tool(annotations=write)
-    async def render_animation(path: str, profile: Literal["prores", "ffv1"]) -> dict[str, Any]:
-        """Bake a high-bit-depth SDR output plus a separate editable recipe in a new directory.
+    async def render_animation(
+        path: str,
+        profile: Literal["preview", "prores", "ffv1"],
+    ) -> dict[str, Any]:
+        """Render an animation or effect program with an editable snapshot.
 
-        Accepts .animation.json or .effects.json. Alpha is flattened over black.
-        ProRes 422 HQ MOV uses 10-bit YUV. FFV1 MKV uses lossless 16-bit RGB after processing.
-        Both convert the first audio track to PCM. Use preview_animation for a smaller MP4.
+        Use preview for a compact H.264 MP4 with optional AAC audio.
+        Use prores for 10-bit ProRes 422 HQ or ffv1 for lossless
+        16-bit RGB after processing. Masters use PCM audio.
+        SDR BT.709. Alpha is flattened over black.
         """
-        return await anyio.to_thread.run_sync(api.preview_animation, jobs.workspace, path, profile)
+        return await anyio.to_thread.run_sync(
+            api.preview_animation, jobs.workspace, path, profile
+        )
 
     @server.tool(annotations=write)
     async def preview_animation(path: str) -> dict[str, Any]:
