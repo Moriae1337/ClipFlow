@@ -319,7 +319,7 @@ def create_server(jobs):
         page: int = 1,
         limit: int = 10,
         method: Optional[Literal[
-            "filename", "auto", "semantic", "hybrid"
+            "filename", "auto", "semantic", "hybrid", "legacy"
         ]] = None,
         provider: str = "local",
     ) -> dict:
@@ -327,6 +327,7 @@ def create_server(jobs):
 
         Local defaults to filename search. Use auto, semantic or
         hybrid for ranked English queries on page 1.
+        Use legacy for offline synonym and spectral ranking.
         External providers support auto only. Send only sound
         descriptions, never private paths or secrets.
         Verify usage rights before using returned assets.

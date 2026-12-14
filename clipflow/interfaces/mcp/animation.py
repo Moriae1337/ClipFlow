@@ -88,7 +88,7 @@ def register_animation(server, jobs, read, write):
                 frames, path=path, start=start, prefix=prefix
             )
 
-        if start or prefix:
+        if start or prefix or recipe_id.startswith("animation:"):
             if not recipe_id.startswith("animation:"):
                 raise ValueError("Only animations support start and prefix.")
 
@@ -99,6 +99,9 @@ def register_animation(server, jobs, read, write):
                 frames, preset=recipe_id.removeprefix("animation:"),
                 start=start, prefix=prefix
             )
+            if not start and not prefix:
+                return {**fitted, **result}
+
             return {**result, **fitted}
 
         if recipe_id.startswith("custom:"):
