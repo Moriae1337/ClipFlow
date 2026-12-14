@@ -66,15 +66,19 @@ def preview_stream(source: Path) -> dict:
 
 
 def decode_command(source: Path, plan: Animation, frames: Optional[list[int]] = None,
-                   pixel_format: str = "rgb24") -> list[str]:
+                   pixel_format: str = "rgb24", *, ranges: Optional[list[tuple[int, int]]] = None) -> list[str]:
     """Use one presentation clock for full previews and sparse review."""
     filters = [f"fps={plan.rate.fps}:start_time=0"]
-    if frames:
+    count = len(frames) if frames else plan.frames
+    if ranges:
+        count = sum(end - start + 1 for start, end in ranges)
+        filters.append("select='" + "+".join(f"between(n,{a},{b})" for a, b in ranges) + "'")
+    elif frames:
         filters.append("select='" + "+".join(f"eq(n,{i})" for i in frames) + "'")
     filters.extend(["scale=in_color_matrix=bt709:out_range=full", "format=" + pixel_format])
     return ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n",
             "-ss", str(plan.source_start), "-i", str(source), "-map", "0:V:0", "-vf", ",".join(filters),
-            "-fps_mode", "passthrough", "-frames:v", str(len(frames) if frames else plan.frames),
+            "-fps_mode", "passthrough", "-frames:v", str(count),
             "-f", "rawvideo", "pipe:1"]
 
 

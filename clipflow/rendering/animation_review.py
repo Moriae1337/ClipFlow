@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryFile
+from typing import Callable
 
 import numpy as np
 
@@ -40,12 +41,33 @@ def compare(image: np.ndarray, plan: Animation, frame: int, omit: list[str]) -> 
 
 def review(source: Path, plan: Animation, frames: list[int], omit: list[str]) -> dict:
     """Measure full and leave-one-out results at distinct frame indices."""
+    _check_frames(plan, frames)
+    if len(omit) > 4 or len(set(omit)) != len(omit) or set(omit) - {e.id for e in plan.effects if e.enabled}:
+        raise ValueError("Ablate up to four distinct enabled effect IDs.")
+    rows = _decode_rows(source, plan, frames, lambda rgb, frame: compare(rgb, plan, frame, omit))
+    return {"frames": rows, "suggested_bypass": [
+        {"op": "update", "id": name, "fields": {"enabled": False}} for name in omit],
+        "note": "Compare one bypass at a time. Endpoint percentages describe pre-encode pixels, not visual quality."}
+
+
+def _check_frames(plan: Animation, frames: list[int]) -> None:
     if not 1 <= len(frames) <= 12 or len(set(frames)) != len(frames):
         raise ValueError("Choose 1 to 12 distinct output frames.")
     if any(type(i) is not int or not 0 <= i < plan.frames for i in frames):
         raise ValueError("Frame outside the animation.")
-    if len(omit) > 4 or len(set(omit)) != len(omit) or set(omit) - {e.id for e in plan.effects if e.enabled}:
-        raise ValueError("Ablate up to four distinct enabled effect IDs.")
+
+
+def review_frames(
+    source: Path, plan: Animation, frames: list[int], compare_frame: Callable[[np.ndarray, int], dict]
+) -> list[dict]:
+    """Use the same validated sparse decode clock for mixed programs."""
+    _check_frames(plan, frames)
+    return _decode_rows(source, plan, frames, compare_frame)
+
+
+def _decode_rows(
+    source: Path, plan: Animation, frames: list[int], compare_frame: Callable[[np.ndarray, int], dict]
+) -> list[dict]:
     stream = preview_stream(source)
     width, height = stream["width"], stream["height"]
     size = width * height * 3
@@ -60,7 +82,50 @@ def review(source: Path, plan: Animation, frames: list[int], omit: list[str]) ->
         pixels.seek(0)
         for frame in frames:
             rgb = np.frombuffer(pixels.read(size), np.uint8).reshape(height, width, 3).astype(np.float32) / 255
-            rows.append(compare(rgb, plan, frame, omit))
-    return {"frames": rows, "suggested_bypass": [
-        {"op": "update", "id": name, "fields": {"enabled": False}} for name in omit],
-        "note": "Compare one bypass at a time. Endpoint percentages describe pre-encode pixels, not visual quality."}
+            rows.append(compare_frame(rgb, frame))
+    return rows
+
+
+def review_sequence(
+    source: Path, plan: Animation, frames: list[int], required: set[int], compare_frame: Callable
+) -> list[dict]:
+    """Stream warm-up frames in order, reporting only requested outputs."""
+    _check_frames(plan, frames)
+    if not set(frames) <= required or min(required) < 0 or max(required) >= plan.frames:
+        raise ValueError("Invalid review dependencies.")
+    stream = preview_stream(source)
+    w, h = stream["width"], stream["height"]
+    size = w * h * 3
+    rows = []
+    # Coalesce all dependencies preceding each requested frame into one decode interval.
+    selected = sorted(required)
+    ranges = []
+    begin = selected[0]
+    for i, frame in enumerate(selected):
+        if frame in frames:
+            ranges.append((begin, frame))
+            if i + 1 < len(selected):
+                begin = selected[i + 1]
+    with TemporaryFile() as log:
+        process = subprocess.Popen(
+            decode_command(source, plan, ranges=ranges), stdout=subprocess.PIPE, stderr=log
+        )
+        try:
+            for start, end in ranges:
+                for frame in range(start, end + 1):
+                    data = process.stdout.read(size)
+                    if len(data) != size:
+                        raise ValueError("Source ended during temporal review.")
+                    if frame in required:
+                        rgb = np.frombuffer(data, np.uint8).reshape(h, w, 3).astype(np.float32) / 255
+                        row = compare_frame(rgb, frame)
+                        if frame in frames:
+                            rows.append(row)
+            if process.wait(timeout=60):
+                raise ValueError("Unable to decode temporal review.")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+    return rows

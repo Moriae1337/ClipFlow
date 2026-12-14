@@ -669,6 +669,56 @@ class EditJobs:
         """Search local folders without contacting external providers."""
         return self.sfx_registry().search("local", query, page, limit, folders=folders)
 
+    def search_overlays(self, query: str, folders: Optional[list[str]], page: int, limit: int,
+                        providers: Optional[list[str]] = None) -> dict:
+        """Browse local overlay candidates without opening media."""
+        from clipflow.application.mcp.overlay_providers import registry
+
+        libraries = registry(self.workspace, folders)
+        selected = ["local"] if providers is None else providers
+        if len(selected) != 1 or selected[0] not in libraries:
+            raise ValueError("Select one registered overlay provider: local")
+        return libraries[selected[0]].search(query, page, limit)
+
+    def search_provider_overlays(self, provider: str, query: str, page: int = 1, limit: int = 5) -> dict:
+        """Search one explicitly selected online video library."""
+        from clipflow.application.mcp.overlay_providers import search_online
+
+        return search_online(self.workspace, provider, query, page, limit)
+
+    def inspect_provider_overlay(self, asset_id: str, frames: int = 6) -> dict:
+        """Preview a single online candidate."""
+        from clipflow.application.mcp.overlay_providers import online_asset
+
+        provider, key = online_asset(self.workspace, asset_id)
+        return provider.inspect(key, frames)
+
+    def import_provider_overlay(self, asset_id: str, quality: str) -> dict:
+        """Acquire the chosen size and return a workspace path."""
+        from clipflow.application.mcp.overlay_providers import online_asset
+
+        provider, key = online_asset(self.workspace, asset_id)
+        return provider.import_asset(key, quality)
+
+    def inspect_overlay(self, path: Optional[str] = None, frames: int = 6, asset_id: Optional[str] = None) -> dict:
+        """Sample a local overlay independently of its placement."""
+        from clipflow.application.mcp.local_overlays import inspect_overlay
+        from clipflow.application.mcp.overlay_providers import registry, resolve
+
+        if (path is None) == (asset_id is None):
+            raise ValueError("Supply exactly one of path or asset_id")
+        if asset_id is not None:
+            provider, key = resolve(registry(self.workspace), asset_id)
+            return provider.inspect(key, frames)
+        return inspect_overlay(self.workspace, path, frames)
+
+    def import_overlay(self, asset_id: str) -> dict:
+        """Return a workspace path and the provider's provenance record."""
+        from clipflow.application.mcp.overlay_providers import registry, resolve
+
+        provider, key = resolve(registry(self.workspace), asset_id)
+        return provider.import_asset(key)
+
     def add_overlay(self, **placement) -> dict:
         """Append an overlay to a fresh or saved composition."""
         from clipflow.application.mcp.overlay_layers import add_overlay

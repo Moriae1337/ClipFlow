@@ -346,3 +346,96 @@ def test_matte_then_screen_matches_prepared_layer_merge():
     prepared = composite_frame([inputs["base"], inputs["top"] * 0.75], blend_mode="screen")
     np.testing.assert_array_equal(actual, prepared)
     np.testing.assert_array_equal(actual, pixel(0.53125, 0, 0, 1))
+
+
+def test_workspace_overlay_revisions_and_frame_range(tmp_path):
+    import subprocess
+    from fractions import Fraction
+
+    import av
+    from PIL import Image
+
+    from clipflow.application.editing.mask_registry import MaskRegistryStore
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.segmentation.revisions import MaskRevision
+
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=blue:s=64x36:r=30000/1001",
+        "-f", "lavfi", "-i", "anullsrc=r=48000", "-t", "0.267", "-c:v", "libx264",
+        "-c:a", "aac", str(tmp_path / "base.mp4"),
+    ], check=True)
+    Image.new("RGBA", (16, 16), (255, 0, 0, 255)).save(tmp_path / "dot.png")
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        args = dict(path="dot.png", duration_frames=1)
+        first = jobs.add_overlay(video="base.mp4", layer_id="a", start_frame=0, **args)
+        both = jobs.add_overlay(composition=first["composition"], layer_id="b", start_frame=7, **args)
+        path = both["composition"]
+        original = (tmp_path / path).read_bytes()
+        changed = jobs.update_layer(path, "a", enabled=False, start_frame=2, index=2)
+        assert changed["order"] == ["base", "b", "a"]
+        assert (tmp_path / path).read_bytes() == original
+        assert jobs.inspect_composition(changed["composition"])["layers"][1] == jobs.inspect_composition(path)["layers"][2]
+        for name, expected in ((path, [0, 7]), (changed["composition"], [7])):
+            result = jobs.preview_composition(name)
+            with av.open(str(tmp_path / result["preview"])) as output:
+                assert output.streams.audio
+                red = [int(f.to_ndarray(format="rgb24")[18, 32, 0]) for f in output.decode(video=0)]
+                assert len(red) == 8
+                assert [i for i, r in enumerate(red) if r > 120] == expected
+        with pytest.raises(ValueError, match="exactly one"):
+            jobs.add_overlay(video="base.mp4", composition=path, layer_id="c", start_frame=0, **args)
+        with pytest.raises(ValueError, match="beyond"):
+            jobs.update_layer(path, "b", start_frame=8)
+
+        store = MaskRegistryStore(tmp_path)
+        coverage = np.zeros((36, 64), np.uint8)
+        coverage[:, :32] = 255
+        track = store.storage.save(MaskRevision((coverage,)),
+                                   source_id="base.mp4", start_frame=7, fps=Fraction(30000, 1001))
+        store.register("subject", track, "manual", {})
+        masked = jobs.update_layer(path, "b", mask={"mask_id": "subject", "invert": True, "version": 1},
+                                   track_matte={"layer_id": "base", "mode": "alpha"})
+        preview = jobs.preview_composition(masked["composition"], 7, 1)
+        with av.open(str(tmp_path / preview["preview"])) as output:
+            frame = next(output.decode(video=0)).to_ndarray(format="rgb24")
+            assert frame[18, 28, 0] < 50 and frame[18, 36, 0] > 150
+        cleared = jobs.update_layer(masked["composition"], "b", clear_mask=True, clear_track_matte=True)
+        assert cleared["revision"] == both["revision"]
+
+        # A single pulse after a fully hidden interval must stay on the same source frame.
+        subprocess.run([
+            "ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+            "color=black:s=64x36:r=30000/1001,drawbox=x=4:y=8:w=16:h=20:c=red:t=fill:enable='eq(n,4)'",
+            "-frames:v", "8", str(tmp_path / "pulse.mp4"),
+        ], check=True)
+        pulse = jobs.add_overlay(
+            video="base.mp4", path="pulse.mp4", layer_id="pulse", start_frame=1, duration_frames=6,
+            source_start_seconds=1001 / 30000,
+            effects={"effects": [{"kind": "motion_tile", "mode": "transparent",
+                                  "transform": {"offset_x": 0.3125}}]},
+        )
+        curve = {"keys": [{"at": 0, "value": 1}, {"at": 0.15, "value": 0},
+                          {"at": 0.35, "value": 0}, {"at": 0.5, "value": 1}, {"at": 1, "value": 1}]}
+        keyed = jobs.update_layer(pulse["composition"], "pulse", opacity=curve)
+        for revision, start, count in ((pulse, 0, 8), (keyed, 0, 8), (keyed, 4, 1)):
+            preview = jobs.preview_composition(revision["composition"], start, count)
+            with av.open(str(tmp_path / preview["preview"])) as output:
+                rgb = [f.to_ndarray(format="rgb24")[18, 32] for f in output.decode(video=0)]
+            assert [i + start for i, pixel in enumerate(rgb) if pixel[0] > 120] == [4]
+            if start == 0:
+                assert (int(rgb[2][2]) > 120) == (revision is keyed)
+
+        # Source frames 3 and 4 repeat twice each at half speed.
+        timed = jobs.update_layer(pulse["composition"], "pulse", source_start_seconds=3 * 1001 / 30000,
+                                  source_end_seconds=5 * 1001 / 30000, speed=0.5, loop=True, reverse=True)
+        with pytest.raises(ValueError, match="exceeds"):
+            jobs.update_layer(timed["composition"], "pulse", loop=False)
+        for start, count, expected in ((0, 8, [1, 2, 5, 6]), (5, 1, [5]), (4, 3, [5, 6])):
+            preview = jobs.preview_composition(timed["composition"], start, count)
+            with av.open(str(tmp_path / preview["preview"])) as output:
+                red = [f.to_ndarray(format="rgb24")[18, 32, 0] for f in output.decode(video=0)]
+            assert [i + start for i, value in enumerate(red) if value > 120] == expected
+    finally:
+        jobs.close()

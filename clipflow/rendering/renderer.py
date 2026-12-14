@@ -6,12 +6,13 @@ import subprocess
 import tempfile
 from typing import Optional
 
+from clipflow.contracts.effect_stack import DisplacementEffect
 from clipflow.contracts.plan import EditPlan
 from clipflow.rendering.commands import _assemble_preview_command
 from clipflow.rendering.commands import build_preview_command as build_preview_command
 from clipflow.rendering.mapped_renderer import _mapped_size, _render_mapped_preview, _validate_dialogue
 from clipflow.rendering.source_clock import SourceVideoClock
-from clipflow.rendering.timeline import _preview_video_parts
+from clipflow.rendering.timeline import _has_effects, _preview_video_parts
 from clipflow.tracing import annotate_trace, traced
 
 logger = logging.getLogger(__name__)
@@ -72,12 +73,20 @@ def render_reviewed_preview(edit_plan: EditPlan, output_path: str, observations:
 def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips):
     """Use the same preview and audio pipeline for both review modes."""
     mapped = any(clip.time_map is not None for clip in edit_plan.clips)
-    video_parts, total_frames = _preview_video_parts(edit_plan, scale_width, scale_height, fps)
-    if mapped:
+    effects = _has_effects(edit_plan)
+    video_parts, total_frames = _preview_video_parts(
+        edit_plan, scale_width, scale_height, fps, allow_effects=True
+    )
+    if mapped or effects:
         _validate_dialogue(edit_plan, reviewed_clips)
     destination = os.path.abspath(output_path)
+    stacks = [clip.effect_stack for clip in edit_plan.clips if clip.effect_stack]
+    stacks.extend(stack for step in edit_plan.transitions for stack in (step.outgoing, step.incoming))
+    stacks.extend(step.post for step in edit_plan.transitions if step.post is not None)
     inputs = (
         [clip.asset_path for clip in edit_plan.clips]
+        + [step.track_matte.asset_path for step in edit_plan.transitions if step.track_matte is not None and step.track_matte.asset_path]
+        + [op.asset_path for stack in stacks for op in stack.effects if isinstance(op, DisplacementEffect) and op.asset_path]
         + [edit_plan.music_path]
         + [overlay.asset_path for overlay in edit_plan.dialogue_overlays]
     )
@@ -101,7 +110,10 @@ def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_cli
 
     clocks: dict[str, SourceVideoClock] = {}
     seek_timestamps = _resolve_seek_timestamps(edit_plan, clocks)
-    pipe_size = _mapped_size(edit_plan) if mapped else None
+    if effects:
+        pipe_size = (scale_width, scale_height)
+    else:
+        pipe_size = _mapped_size(edit_plan) if mapped else None
     descriptor, temporary = tempfile.mkstemp(
         prefix=".clipflow-preview-", suffix=os.path.splitext(destination)[1] or ".mp4", dir=out_dir
     )
@@ -118,7 +130,11 @@ def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_cli
             handle.write(cmd[graph + 1])
         cmd[graph : graph + 2] = ["-/filter_complex", script]
         # Inside the stdio MCP server stdin is the protocol pipe; FFmpeg must not read it.
-        if pipe_size:
+        if effects:
+            from clipflow.rendering.effect_preview import render_effect_preview
+
+            result = render_effect_preview(cmd, edit_plan, clocks, scale_width, scale_height, fps)
+        elif pipe_size:
             result = _render_mapped_preview(cmd, edit_plan, video_parts, clocks, pipe_size)
         else:
             result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

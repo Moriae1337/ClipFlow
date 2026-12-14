@@ -60,6 +60,18 @@ PRESETS = {
 }
 
 
+def fit_interval(begin: int, end: int, duration: int, frames: int, label: str) -> tuple[int, int]:
+    """Map validated frame boundaries, preserving single-frame events."""
+    left = round(Fraction(begin * frames, duration))
+    right = round(Fraction(end * frames, duration))
+    if end - begin == 1:
+        left = min(left, frames - 1)
+        right = left + 1
+    if not 0 <= left < right <= frames:
+        raise ValueError(f"{label} collapses on the destination clock. Choose a longer window.")
+    return left, right
+
+
 def transfer(effects: tuple[Effect, ...], duration: int, start: int, frames: int, prefix: str) -> list[Effect]:
     """Fit windows once using exact rational rounding, retaining normalized curves."""
     if type(duration) is not int or duration <= 0 or type(start) is not int or start < 0:
@@ -69,13 +81,7 @@ def transfer(effects: tuple[Effect, ...], duration: int, start: int, frames: int
     result = []
     for effect in effects:
         end = effect.end or duration
-        left = round(Fraction(effect.start * frames, duration))
-        right = round(Fraction(end * frames, duration))
-        if end - effect.start == 1:
-            left = min(left, frames - 1)
-            right = left + 1
-        if not 0 <= left < right <= frames:
-            raise ValueError(f"{effect.id} collapses on the destination clock. Choose a longer window.")
+        left, right = fit_interval(effect.start, end, duration, frames, effect.id)
         result.append(Effect.model_validate({**effect.model_dump(), "id": prefix + effect.id,
                                              "start": start + left, "end": start + right}))
     if len({e.id for e in result}) != len(result):

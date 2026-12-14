@@ -19,6 +19,9 @@ from mcp.client.stdio import stdio_client
 LEGACY_WITHOUT_DOCS = {
     "animation_catalog",
     "animation_recipe",
+    "visual_recipe",
+    "save_visual_recipe",
+    "list_visual_recipes",
     "animate_cut",
     "check_animation",
     "review_animation",
@@ -26,6 +29,9 @@ LEGACY_WITHOUT_DOCS = {
     "import_animation",
     "build_ae_project",
     "build_capcut_draft",
+    "save_effect_program",
+    "save_effect_preset",
+    "apply_effect_preset",
     "create_animation",
     "inspect_animation",
     "revise_animation",
@@ -82,7 +88,24 @@ LEGACY_WITHOUT_DOCS = {
     "preview_overlay",
     "render_edit",
     "render_overlay",
-    "add_overlay", "update_layer", "inspect_composition", "preview_composition",
+    "render_typography",
+    "resume_batch",
+    "revise_chapter",
+    "revise_dialogue",
+    "run_step",
+    "search_openverse_sfx",
+    "search_provider_sfx",
+    "search_sfx",
+    "search_overlays",
+    "search_provider_overlays",
+    "inspect_provider_overlay",
+    "import_provider_overlay",
+    "inspect_overlay",
+    "import_overlay",
+    "add_overlay",
+    "update_layer",
+    "inspect_composition",
+    "preview_composition",
     "export_composition",
     "render_composition",
     "combine_masks",
@@ -96,14 +119,6 @@ LEGACY_WITHOUT_DOCS = {
     "segment_mask",
     "add_adjustment",
     "precompose",
-    "render_typography",
-    "resume_batch",
-    "revise_chapter",
-    "revise_dialogue",
-    "run_step",
-    "search_openverse_sfx",
-    "search_provider_sfx",
-    "search_sfx",
     "start_batch",
     "start_block_map",
     "start_edit",
@@ -207,6 +222,109 @@ def test_capabilities_distinguish_packages_from_weights(tmp_path, monkeypatch):
     }
 
 
+def test_pixabay_search_is_explicit_cached_and_redacted(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from clipflow.application.mcp import pixabay_overlays
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    connection = MagicMock()
+    monkeypatch.setattr(pixabay_overlays, "HTTPSConnection", connection)
+    response = connection.return_value.getresponse.return_value
+    response.status = 200
+    response.read.return_value = json.dumps({"totalHits": 7, "hits": [{
+        "id": 125, "tags": "glass", "user": "artist", "duration": 4,
+        "videos": {"large": {"url": "", "size": 0},
+                   "small": {"url": "https://cdn.pixabay.com/video/sample.mp4",
+                             "width": 640, "height": 360, "size": 1024}},
+    }]}).encode()
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        search = jobs.search_provider_overlays
+        monkeypatch.delenv("PIXABAY_API_KEY", raising=False)
+        with pytest.raises(ValueError, match="PIXABAY_API_KEY"):
+            search("pixabay", "glass")
+        secret = "fixture-private-key"
+        monkeypatch.setenv("PIXABAY_API_KEY", secret)
+        with pytest.raises(ValueError):
+            search("pixabay", r"C:\clips\glass.mp4")
+        with pytest.raises(ValueError):
+            jobs.search_overlays("glass", None, 1, 5, ["pixabay"])
+        connection.assert_not_called()
+        cold = search("pixabay", "glass")
+        item = cold["results"][0]
+        assert cold["next_page"] == 2 and item["asset_id"] == "pixabay:125"
+        assert item["source_url"].endswith("/id-125/") and set(item["variants"]) == {"small"}
+        assert search("pixabay", "glass") == cold
+        assert connection.return_value.request.call_count == 1
+        cache, = tmp_path.rglob("*.json")
+        assert secret not in cache.read_text(encoding="utf-8")
+        monkeypatch.setattr(pixabay_overlays, "time", lambda: cache.stat().st_mtime + 86400)
+        response.status = 429
+        with pytest.raises(RuntimeError, match="rate limit") as error:
+            search("pixabay", "glass")
+        assert secret not in str(error.value)
+        assert connection.return_value.request.call_count == 2
+    finally:
+        jobs.close()
+
+
+def test_pixabay_media_preview_import_and_reuse(tmp_path, monkeypatch):
+    import subprocess
+    from io import BytesIO
+    from unittest.mock import MagicMock
+
+    from clipflow.application.mcp import pixabay_overlays
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    monkeypatch.setenv("PIXABAY_API_KEY", "fixture-private-key")
+    variants, clips = {}, {}
+    for name, width in (("tiny", 64), ("medium", 160)):
+        path = tmp_path / f"{name}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                        f"testsrc2=s={width}x{width // 2}:r=6:d=1", "-c:v", "libx264", str(path)], check=True)
+        clips[name] = path.read_bytes()
+        variants[name] = {"width": width, "height": width // 2, "size": len(clips[name]),
+                          "url": f"https://cdn.pixabay.com/video/{name}.mp4"}
+    connection = MagicMock()
+    monkeypatch.setattr(pixabay_overlays, "HTTPSConnection", connection)
+    response = connection.return_value.getresponse.return_value
+    response.status = 200
+    requests = []
+
+    def serve(method, url):
+        if url.startswith("/api/"):
+            response.read.side_effect = BytesIO(json.dumps({"hits": [{
+                "id": 125, "user": "artist", "tags": "glass", "duration": 1, "videos": variants,
+            }], "totalHits": 1}).encode()).read
+        else:
+            requests.append(url)
+            response.read.side_effect = BytesIO(clips[Path(url).stem]).read
+
+    connection.return_value.request.side_effect = serve
+    jobs = EditJobs(Workspace(tmp_path))
+    try:
+        asset = "pixabay:125"
+        preview = jobs.inspect_provider_overlay(asset)
+        local = jobs.inspect_overlay("tiny.mp4")
+        assert preview["sampled_times"] == local["sampled_times"] and preview["sheets"] == local["sheets"]
+        assert requests == ["/video/tiny.mp4"]
+        with pytest.raises(ValueError, match="Available sizes"):
+            jobs.import_provider_overlay(asset, "large")
+        jobs.import_provider_overlay(asset, "tiny")
+        imported = jobs.import_provider_overlay(asset, "medium")
+        assert requests == ["/video/tiny.mp4", "/video/medium.mp4"]
+        assert (tmp_path / imported["path"]).read_bytes() == clips["medium"]
+        connection.reset_mock()
+        monkeypatch.delenv("PIXABAY_API_KEY")
+        assert jobs.import_provider_overlay(asset, "medium") == imported
+        connection.assert_not_called()
+    finally:
+        jobs.close()
+
+
 def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
@@ -247,7 +365,12 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert search.annotations.openWorldHint is True
             assert set(search.inputSchema["properties"]) == {"provider", "query", "page", "limit"}
             assert tools["search_sfx"].annotations.openWorldHint is False
-            assert tools["search_openverse_sfx"].annotations.openWorldHint is True
+            assert tools["search_overlays"].annotations.openWorldHint is False
+            assert tools["search_provider_overlays"].annotations.openWorldHint is True
+            for name in ("inspect_provider_overlay", "import_provider_overlay"):
+                assert tools[name].annotations.openWorldHint and not tools[name].annotations.readOnlyHint
+            assert tools["inspect_overlay"].annotations.readOnlyHint is True
+            assert tools["import_overlay"].annotations.readOnlyHint is False
             for operation in ("add_overlay", "update_layer"):
                 controls = set(tools[operation].inputSchema["properties"])
                 assert {"include_mask", "exclude_mask", "despill", "mask_space", "blend_strength"} <= controls
@@ -311,6 +434,35 @@ def test_stdio_client_can_answer_request_despite_native_stdout_chatter(tmp_path)
                     await session.initialize()
                     names = [tool.name for tool in (await session.list_tools()).tools]
                     assert sorted(names) == sorted(EXPECTED_TOOLS)
+                    pack = tmp_path / "overlays" / "Particles"
+                    pack.mkdir(parents=True)
+                    for name in ("Red.MOV", "Red.png", "Red.wav", "Blue.png"):
+                        (pack / name).touch()
+                    args = {"query": "RED particles", "limit": 1}
+                    first = payload(await session.call_tool("search_overlays", args))
+                    assert payload(await session.call_tool("search_overlays", {**args, "providers": ["local"]})) == first
+                    assert first["results"][0]["path"] == "overlays/Particles/Red.MOV"
+                    args["page"] = first["next_page"]
+                    second = payload(await session.call_tool("search_overlays", args))
+                    assert second["results"][0]["kind"] == "image"
+                    assert second["next_page"] is None
+                    from PIL import Image
+
+                    Image.new("RGBA", (16, 8), (255, 0, 0, 100)).save(pack / "Red.png")
+                    preview = await session.call_tool("inspect_overlay", {"path": second["results"][0]["path"]})
+                    assert json.loads(preview.content[0].text)["sampled_transparency"] is True
+                    assert preview.content[-1].mimeType == "image/jpeg"
+                    selected = {"asset_id": second["results"][0]["asset_id"]}
+                    by_id = await session.call_tool("inspect_overlay", selected)
+                    assert by_id.content[-1].data == preview.content[-1].data
+                    before = set(tmp_path.rglob("*.*"))
+                    imported = payload(await session.call_tool("import_overlay", selected))
+                    assert imported["path"] == second["results"][0]["path"]
+                    assert imported["license"] is None
+                    assert payload(await session.call_tool("import_overlay", selected)) == imported
+                    assert set(tmp_path.rglob("*.*")) - before == {tmp_path / imported["metadata_path"]}
+                    for invalid in ("unknown:clip", "local:../outside.png"):
+                        assert (await session.call_tool("import_overlay", {"asset_id": invalid})).isError
                     started = payload(await session.call_tool("start_edit", {"videos": ["source.mp4"], "audio": "music.wav"}))
                     job_id = started["job_id"]
                     for _ in range(100):

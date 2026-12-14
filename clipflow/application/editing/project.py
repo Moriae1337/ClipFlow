@@ -11,6 +11,8 @@ from uuid import uuid4
 from clipflow.application.editing.audio_timeline import _media, mix_audio
 from clipflow.application.mcp.typography import _font, typography
 from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.composition import Composition
+from clipflow.contracts.layer import VisualLayer
 from clipflow.contracts.project import ProjectPlan
 from clipflow.contracts.review_policy import ReviewPolicy
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
@@ -136,7 +138,7 @@ def _piece(ws, folder, p, edit, index, length, linked, reuse):
     return picture, False, trace
 
 
-def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
+def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total, binding=None):
     fps = p.fps
     for name, path in files.items():
         shutil.copyfile(path, folder / name)
@@ -152,6 +154,14 @@ def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
             f"eq=contrast={a.contrast}:brightness={a.brightness}:saturation={a.saturation}:"
             f"gamma={a.gamma}:enable='between(t,{a.start / fps - 0.000001},{(a.end or total) / fps - 0.000001})'"
         )
+    if binding:
+        # Grade on the absolute project clock, then pipe only the requested frames.
+        graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS")
+        picture_inputs, graded = args, graph
+        args, labels = [], ["[0:v]"]
+        graph = [f"[0:v]settb=1/{fps},setpts=N+{start}",
+                 "scale=flags=area:out_color_matrix=bt709:out_range=tv", "format=yuv420p"]
+        origin = start
     if p.subtitles:
         graph.append("ass=text.ass" + ass_fonts())
     mix = None
@@ -199,34 +209,21 @@ def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total):
         graph[-1] += f"[base];[base][{len(labels) + 1}:v]overlay=shortest=1"
     graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS[v]")
     audio = f"[{len(labels)}:a]apad,atrim=start={start / fps}:end={end / fps},asetpts=PTS-STARTPTS[a]"
-    _run(
-        folder,
-        args
-        + [
-            "-filter_complex",
-            ",".join(graph) + ";" + audio,
-            "-map",
-            "[v]",
-            "-map",
-            "[a]",
-            "-r",
-            str(fps),
-            "-pix_fmt",
-            "yuv420p",
-            "-c:v",
-            "libx264",
-            "-crf",
-            str(p.crf),
-            "-c:a",
-            "aac",
-            "-b:a",
-            "320k",
-            "-movflags",
-            "+faststart",
-            "preview.mp4",
-        ],
-    )
-    return mix, titles
+    output = args + [
+        "-filter_complex", ",".join(graph) + ";" + audio,
+        "-map", "[v]", "-map", "[a]", "-r", str(fps), "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-crf", str(p.crf), "-c:a", "aac", "-b:a", "320k",
+        "-movflags", "+faststart",
+    ]
+    warnings = []
+    if binding:
+        from clipflow.rendering.project_layers import render_project_layers
+
+        output += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+        warnings = render_project_layers(folder, binding, start, end, picture_inputs, graded, output)
+    else:
+        _run(folder, [*output, "preview.mp4"])
+    return mix, titles, warnings
 
 
 def _animate(ws, folder, pieces, animation):
@@ -314,6 +311,31 @@ def render_project(
         report["compatibility"].append("Animation renders the full picture clock even for a range.")
         if render and not report["animation_targets"]["preview"]["supported"]:
             raise ValueError("Unsupported animation. Inspect preflight before rendering.")
+    binding = None
+    if p.layers:
+        from clipflow.application.mcp.overlay_layers import prepare_project_layers
+
+        # A timeline mask must not follow different cuts or changed source media.
+        sources = {path: source_signature(Path(path)) for path in {c.asset_path for c in edit.clips}}
+        identity = digest_json([p.edit.model_dump(mode="json"), p.animation, sources, p.width, p.height, p.fps])
+        base = VisualLayer(id="base", source_id="@edit:" + identity, duration_frames=total)
+        scene = Composition(
+            id="project", width=p.width, height=p.height,
+            fps_num=p.fps, duration_frames=total, layers=(base, *p.layers),
+        )
+        binding = prepare_project_layers(ws, scene)
+        scene = binding[0]
+        p = p.model_copy(update={"layers": scene.layers[1:]})
+        report["layers"] = {
+            "order": [layer.id for layer in scene.layers],
+            "validation": "sources_and_masks",
+            "render_supported": True,
+            "mask_source_id": base.source_id,
+        }
+        report["compatibility"].append(
+            "Project layers use 8-bit SDR BT.709 after grading, before subtitles and typography. "
+            "Untagged inputs are interpreted as BT.709. Layer audio is ignored. No native project layer export."
+        )
     if not render:
         return report
     folder = ws.create_run("project-" + uuid4().hex)
@@ -347,7 +369,8 @@ def render_project(
     if p.animation:
         animated, report["animation"] = _animate(ws, folder, pieces, animation)
         pieces = [animated]
-    mix, titles = _finish(ws, folder, p, edit, files, pieces, blocks[0][0], start, end, total)
+    mix, titles, warnings = _finish(ws, folder, p, edit, files, pieces, blocks[0][0], start, end, total, binding)
+    report["compatibility"].extend(warnings)
     output = folder / "preview.mp4"
     qa = inspect_output(output, start, end, p.fps, anchors, qa_policy or ReviewPolicy())
     report.update(

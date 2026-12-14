@@ -70,8 +70,10 @@ def register_timeline(server, jobs, read, write):
         """Preflight an editable project. Inspect compatibility before setting render=true.
 
         Pass an object or workspace JSON path. Start and end are output frames, end exclusive.
+        Optional layers stack above the implicit base in project frames. Preflight checks
+        sources and masks. Render pins mask versions and ignores layer audio.
         Audio replaces legacy audio. Optional qa_policy changes advisory image thresholds only.
-        Order: edit, animation effects, LUT, adjustments, ASS, typography. Reuse independent picture segments.
+        Order: edit, animation effects, LUT, adjustments, layers, ASS, typography. Reuse independent picture segments.
         """
         from clipflow.application.editing.project import render_project as make
 

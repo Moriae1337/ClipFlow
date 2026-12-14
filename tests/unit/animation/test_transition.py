@@ -3,6 +3,8 @@
 import pytest
 from pydantic import ValidationError
 
+from clipflow.application.editing.transition_fit import shorten_transition
+from clipflow.contracts.plan import EditPlan
 from clipflow.contracts.transition import Transition, validate_windows
 
 
@@ -100,3 +102,55 @@ def test_touching_is_allowed_but_overlap_fails():
 def test_nested_stack_json():
     step = make(incoming={"effects": [{"kind": "mask", "shape": "linear"}, {"kind": "blur", "sigma": 0.05}]})
     assert Transition.model_validate_json(step.model_dump_json()) == step
+
+
+def _plan(**options):
+    return EditPlan(
+        music_path="silence.wav",
+        music_end=2,
+        transition_fps=30,
+        clips=[
+            dict(
+                asset_path="input.mp4", source_start=i, source_end=i + 1, timeline_start=i, timeline_end=i + 1
+            )
+            for i in (0, 1)
+        ],
+        transitions=[dict(after_clip=0, duration_frames=12, **options)],
+    )
+
+
+def test_shortened_shake_preserves_peak_and_shutter_edges():
+    amplitude = dict(keys=[dict(at=t, value=v) for t, v in [(0, 0), (0.5, 0.1), (1, 0)]])
+    original = _plan(
+        post=dict(
+            effects=[dict(kind="camera_shake", amplitude=amplitude)],
+            motion_blur=dict(samples=4),
+        )
+    )
+    snapshot = original.model_dump_json()
+    out = shorten_transition(original, 0, 6)
+    post = out.transitions[0].post
+    curve = post.effects[0].amplitude
+    assert curve.value_at(3 / 6) == 0.1
+    for f in (0, 5):
+        assert all(curve.value_at(t / 6) == 0 for t in post.motion_blur.sample_frames(f, frame_count=6))
+    assert EditPlan.model_validate_json(out.model_dump_json()) == out
+    assert original.model_dump_json() == snapshot
+
+
+def test_shortened_reverse_sweep_and_cut_fallback():
+    original = _plan(
+        mode="over",
+        left_tail=6,
+        right_head=6,
+        wipe=dict(kind="linear_wipe", feather=0.2, reverse=True),
+        post=dict(effects=[dict(kind="light_sweep")]),
+    )
+    fitted = shorten_transition(original, 0, 5, follow_wipe=True)
+    sweep = fitted.transitions[0].post.effects[0]
+    assert sweep.position.value_at(1 / 5) == pytest.approx(0.8)
+    single = shorten_transition(original, 0, 1)
+    assert single.transitions[0].post is None
+    assert single.transition_windows()[0].sources(30) == (None, 30)
+    with pytest.raises(ValueError, match="touch the cut"):
+        shorten_transition(_plan(beat_time=1.1), 0, 3)

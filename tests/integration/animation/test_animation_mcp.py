@@ -14,6 +14,89 @@ from clipflow.application.mcp.workspace import Workspace
 from clipflow.interfaces.mcp.tools import create_server
 
 
+def test_visual_recipe_contexts(tmp_path):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+
+    async def run():
+        async def call(name, **kwargs):
+            return (await server.call_tool(name, kwargs))[1]
+
+        catalog = (await call("animation_catalog"))["unified"]["recipes"]
+        recipe = "transition:impact"
+        revision = catalog["shake"][recipe]["revision"]
+        stack = await call("visual_recipe", recipe_id=recipe, revision=revision, frames=5, as_stack=True)
+        cut = await call("visual_recipe", recipe_id=recipe, frames=5, after_clip=2)
+        assert stack["stack"] == cut["transition"]["post"]
+        assert cut["transition"]["after_clip"] == 2
+        assert "effects" in await call("visual_recipe", recipe_id="animation:impact", frames=5)
+        assert "program" in await call("visual_recipe", recipe_id="builtin:bad_tv", frames=5)
+        over = await call("visual_recipe", recipe_id="transition:push", frames=5, after_clip=0)
+        assert over["required_at_cut"] == {"left_tail": 3, "right_head": 2}
+        assert "left_tail" not in over["transition"]
+        with pytest.raises(ToolError, match="revision"):
+            await call("visual_recipe", recipe_id=recipe, frames=5, revision="stale", after_clip=0)
+        with pytest.raises(ToolError, match="post-only"):
+            await call("visual_recipe", recipe_id="transition:push", frames=5, as_stack=True)
+
+    anyio.run(run)
+
+
+def test_recipe_timing_warnings(tmp_path):
+    server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+
+    async def run():
+        async def call(tool, **kwargs):
+            return (await server.call_tool(tool, kwargs))[1]
+
+        curve = dict(keys=[dict(at=0, value=0), dict(at=0.5, value=1), dict(at=1, value=0)])
+        graph = dict(
+            kind="effect_graph", controllers={"pulse": curve},
+            nodes=[dict(kind="apply", id="fade", effect=dict(kind="opacity"))],
+            links=[dict(controller="pulse", node="fade", parameter="value", offset_frames=3)],
+        )
+        stack = dict(effects=[graph, dict(kind="camera_shake", cycles=4)])
+        saved = await call("save_visual_recipe", name="Pulse", fps=60, frames=24, stack=stack)
+        args = dict(recipe_id=saved["id"], frames=5)
+        result = await call("visual_recipe", **args, as_stack=True)
+        cut = await call("visual_recipe", **args, after_clip=0)
+        assert result["timing_warnings"] == cut["timing_warnings"]
+        assert [w["code"] for w in result["timing_warnings"]] == ["peak_clipped", "edge_changed", "sampling_risk"]
+        assert result["timing_warnings"][0]["peak_frame"] == 5
+        assert result["stack"]["effects"][0]["links"][0]["offset_frames"] == 3
+
+    anyio.run(run)
+
+
+def test_custom_recipe_versions(tmp_path):
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+
+    async def run():
+        async def call(tool, **kwargs):
+            return (await server.call_tool(tool, kwargs))[1]
+
+        stack = {"effects": [{"kind": "camera_shake", "seed": 7}]}
+        args = dict(name="Impact", stack=stack, fps=60, frames=12)
+        first = await call("save_visual_recipe", **args)
+        assert first == await call("save_visual_recipe", **args)
+        stack["effects"].append({"kind": "rgb_split"})
+        second = await call("save_visual_recipe", parent=first["id"], **args)
+        assert second["parent"] == first["id"] != second["id"]
+        assert len((await call("list_visual_recipes"))["recipes"]) == 2
+        old = await call("visual_recipe", recipe_id=first["id"], frames=5, as_stack=True)
+        assert len(old["stack"]["effects"]) == 1
+        with pytest.raises(ToolError, match="revision"):
+            await call("visual_recipe", recipe_id=second["id"], frames=5, after_clip=1, revision=first["revision"])
+        (tmp_path / second["path"]).write_bytes(b"{}")
+        with pytest.raises(ToolError, match="Modified"):
+            await call("visual_recipe", recipe_id=second["id"], frames=5, after_clip=1)
+
+    anyio.run(run)
+
+
 def test_roundtrip(tmp_path):
     (tmp_path / "in.mp4").touch()
     server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))

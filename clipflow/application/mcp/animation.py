@@ -17,6 +17,7 @@ from clipflow.animation.interchange import (
     preflight,
 )
 from clipflow.animation.model import Animation
+from clipflow.application.mcp import effect_program
 from clipflow.application.mcp.animation_cut import Placement, bind_cut, verify_cut
 from clipflow.application.mcp.workspace import Workspace
 
@@ -73,6 +74,8 @@ def recipe(workspace: Workspace, frames: int, preset: str, path: str, start: int
 
 
 def update_animation(workspace: Workspace, path: str, changes: list[Change], expected: str) -> dict:
+    if path.endswith(".effects.json"):
+        return effect_program.update(workspace, path, changes, expected)
     plan = load_animation(workspace, path)
     if revision(plan) != expected:
         raise ValueError("Revision mismatch. Inspect the animation before editing.")
@@ -83,6 +86,8 @@ def update_animation(workspace: Workspace, path: str, changes: list[Change], exp
 
 
 def inspect_animation(workspace: Workspace, path: str, frames: list[int]) -> dict:
+    if path.endswith(".effects.json"):
+        return effect_program.inspect(workspace, path, frames)
     plan = load_animation(workspace, path)
     if len(frames) > 64:
         raise ValueError("Inspect up to 64 output frames at once.")
@@ -94,6 +99,8 @@ def inspect_animation(workspace: Workspace, path: str, frames: list[int]) -> dic
 def preview_animation(workspace: Workspace, path: str, profile: str = "preview") -> dict:
     from clipflow.rendering.animation_video import PROFILES, render_video
 
+    if path.endswith(".effects.json"):
+        return effect_program.render(workspace, path, profile)
     plan = load_animation(workspace, path)
     source = workspace.video(plan.video, allow_generated=True)
     if profile not in PROFILES:
@@ -106,6 +113,8 @@ def preview_animation(workspace: Workspace, path: str, profile: str = "preview")
 def review_animation(workspace: Workspace, path: str, frames: list[int], omit: list[str]) -> dict:
     from clipflow.rendering.animation_review import review
 
+    if path.endswith(".effects.json"):
+        return effect_program.review(workspace, path, frames, omit)
     plan = load_animation(workspace, path)
     source = workspace.video(plan.video, allow_generated=True)
     return {**review(source, plan, frames, omit), "revision": revision(plan)}
@@ -113,6 +122,8 @@ def review_animation(workspace: Workspace, path: str, frames: list[int], omit: l
 
 def check_animation(workspace: Workspace, path: str) -> dict:
     """Check frame samples and every registered export before saving anything."""
+    if path.endswith(".effects.json"):
+        return effect_program.check(workspace, path)
     plan = load_animation(workspace, path)
     check_samples(plan)
     options = []
