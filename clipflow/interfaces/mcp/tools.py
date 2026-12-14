@@ -419,14 +419,26 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(jobs.import_provider_overlay, asset_id, quality)
 
-    @server.tool(annotations=read, structured_output=False)
+    @server.tool(
+        annotations=ToolAnnotations(
+            readOnlyHint=False,
+            destructiveHint=False,
+            openWorldHint=True,
+        ),
+        structured_output=False,
+    )
     async def inspect_overlay(path: Optional[str] = None, frames: int = 6, asset_id: Optional[str] = None):
-        """Inspect a local visual overlay before placement.
+        """Inspect a local overlay or cache a Pixabay preview on explicit online request.
 
         Supply either path or asset_id from search_overlays and 1–16 samples. PNG returns one still.
         ASS times use the script clock. Checkerboard shows sampled transparency.
         Screen is a visual suggestion for dark backgrounds, never applied to the project.
         """
+        if asset_id and asset_id.startswith("pixabay:"):
+            if path is not None:
+                raise ValueError("Supply either path or asset_id.")
+            return await inspect_provider_overlay(asset_id, frames)
+
         result = await anyio.to_thread.run_sync(jobs.inspect_overlay, path, frames, asset_id)
         return with_sheets(result, "overlay", "sampled frames")
 

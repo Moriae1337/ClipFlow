@@ -369,7 +369,8 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert tools["search_provider_overlays"].annotations.openWorldHint is True
             for name in ("inspect_provider_overlay", "import_provider_overlay"):
                 assert tools[name].annotations.openWorldHint and not tools[name].annotations.readOnlyHint
-            assert tools["inspect_overlay"].annotations.readOnlyHint is True
+            assert tools["inspect_overlay"].annotations.readOnlyHint is False
+            assert tools["inspect_overlay"].annotations.openWorldHint is True
             assert tools["import_overlay"].annotations.readOnlyHint is False
             for operation in ("add_overlay", "update_layer"):
                 controls = set(tools[operation].inputSchema["properties"])
