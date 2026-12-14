@@ -43,6 +43,8 @@ description: Design and refine sound effects for video in ClipFlow. Use for Fole
 
 ## Review
 
+- Read [Review](references/review.md) when evaluating
+  a mix, diagnosing problems or deciding whether to revise.
 - Compare the original and candidate at matched loudness.
 - Check synchronization, balance and distracting artifacts.
 - Remove additions that do not improve the scene.
