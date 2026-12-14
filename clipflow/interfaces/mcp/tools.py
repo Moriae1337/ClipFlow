@@ -319,7 +319,7 @@ def create_server(jobs):
         page: int = 1,
         limit: int = 10,
         method: Optional[Literal[
-            "filename", "auto", "semantic", "hybrid"
+            "filename", "auto", "semantic", "hybrid", "legacy"
         ]] = None,
         provider: str = "local",
     ) -> dict:
@@ -327,6 +327,7 @@ def create_server(jobs):
 
         Local defaults to filename search. Use auto, semantic or
         hybrid for ranked English queries on page 1.
+        Use legacy for offline synonym and spectral ranking.
         External providers support auto only. Send only sound
         descriptions, never private paths or secrets.
         Verify usage rights before using returned assets.
@@ -705,14 +706,34 @@ def create_server(jobs):
             left_version=left_version, right_version=right_version))
         return {"mask_id": output_id, **result.model_dump(mode="json")}
 
+    class CompositionPreview(BaseModel):
+        start_frame: int = 0
+        duration_frames: Optional[int] = None
+
     @server.tool(annotations=write)
-    async def render_composition(composition: str, profile: Literal["mp4", "ffv1", "prores"] = "mp4",
-                                 include_audio: bool = True) -> dict:
+    async def render_composition(
+        composition: str,
+        profile: Literal["mp4", "ffv1", "prores"] = "mp4",
+        include_audio: bool = True,
+        preview: Optional[CompositionPreview] = None,
+    ) -> dict:
         """Render the entire SDR timeline with pinned mask versions and an editable recipe.
 
+        Supply preview for a frame-range MP4 without pinning masks.
+        Preview returns preview instead of video.
+        Omit preview for a full render with pinned mask versions.
         MP4 uses preview encoding. ProRes and FFV1 are flattened masters. Overlay samples
         are 8-bit. Only the first base audio stream is eligible. No native project is built.
         """
+        if preview is not None:
+            if profile != "mp4" or not include_audio:
+                raise ValueError("Preview requires MP4 and default audio.")
+            return await preview_composition(
+                composition,
+                preview.start_frame,
+                preview.duration_frames,
+            )
+
         from clipflow.application.mcp.overlay_layers import render_final
         return await anyio.to_thread.run_sync(render_final, jobs.workspace, composition, profile, include_audio)
 
@@ -844,10 +865,23 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(jobs.composite_layers, video, layers)
 
+    class OverlayPreview(BaseModel):
+        start: float
+        end: float
+        height: Optional[int] = 540
+
     @server.tool(annotations=write)
-    async def render_overlay(video: str, overlay: str, transparent: bool = False) -> dict:
+    async def render_overlay(
+        video: str,
+        overlay: str,
+        transparent: bool = False,
+        preview: Optional[OverlayPreview] = None,
+    ) -> dict:
         """Export the complete workspace video with ASS titles or a centered PNG.
 
+        Supply preview with start and end in source seconds for an MP4
+        excerpt. Height defaults to 540, null preserves original resolution.
+        Preview returns preview instead of output.
         Use the original video and overlay paths, even after preview_overlay.
         Returns a new full-resolution MP4 path in output and measured media metadata by default.
         Set transparent=true for a silent QuickTime Animation MOV with straight alpha.
@@ -856,6 +890,14 @@ def create_server(jobs):
         Review ASS font_diagnostics for fallback, missing glyphs and possible
         name mismatches. Warnings do not block export or change the styling.
         """
+        if preview is not None:
+            if transparent:
+                raise ValueError("Transparent export requires full duration.")
+            return await preview_overlay(
+                video, overlay, preview.start,
+                preview.end, preview.height
+            )
+
         if transparent:
             return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay, True)
         return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay)
