@@ -62,6 +62,47 @@ def _inspect(check):
         return {"error": type(exc).__name__}
 
 
+def _blender_status() -> dict:
+    """Check local Blender configuration without invoking the renderer."""
+    from clipflow.infrastructure.blender_path import blender_path
+
+    try:
+        blender_path()
+    except (OSError, ValueError):
+        configured = False
+    else:
+        configured = True
+    return {
+        "configured": configured,
+        "configuration": "CLIPFLOW_BLENDER_EXE",
+        "runtime_verified": False,
+        "mcp_render_available": configured and all(shutil.which(cmd) for cmd in ("ffmpeg", "ffprobe")),
+        "preview_available": configured,
+        "operations": ["preview_graphics", "render_graphics", "rerender_graphics"],
+        "entrypoint": "scene.py",
+        "profiles": ["lossless"],
+        "requires_confirmation": True,
+        "sandboxed": False,
+        "preview_frame_limit": 16,
+        "first_frame": 1,
+    }
+
+
+def _hyperframes_status() -> dict:
+    """Report graphics configuration without executing scripts."""
+    from clipflow.infrastructure.graphics_paths import hyperframes_paths
+
+    try:
+        hyperframes_paths()
+    except (ValueError, OSError) as error:
+        return {
+            "configured": False,
+            "reason": type(error).__name__ if getattr(error, "filename", None) else str(error),
+            "runtime_verified": False,
+        }
+    return {"configured": True, "runtime_verified": False}
+
+
 def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     """Report module discovery and local weight files separately from runtime probes."""
     from clipflow.application.mcp.workspace import SHARED_SFX, shared_sfx_root
@@ -83,11 +124,49 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     if probe_runtime and not whisper["missing_modules"]:
         whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
     whisper["weights_checked"] = bool(whisper["weights"])
+    hyperframes = _hyperframes_status()
     return {
         "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
         "inference_tested": False,
         "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
         "features": {
+            "blender": _blender_status(),
+            "hyperframes": {
+                **hyperframes,
+                "operation": "rerender_graphics",
+                "operations": ["render_graphics", "rerender_graphics"],
+                "profiles": ["lossless", "prores"],
+                "requires_confirmation": True,
+                "supports_parameters": True,
+                "mcp_render_available": hyperframes["configured"],
+            },
+            "graphics_sources": {
+                "operation": "inspect_graphics_source",
+                "nested_layers": True,
+                "schema": "clipflow.graphics/1",
+                "metadata_suffix": ".graphics.json",
+                "media_hash_verified": True,
+                "dependency_checks": "existence",
+                "executes_scripts": False,
+                "render_supported": False,
+            },
+            "editable_sources": {
+                "operation": "replace_layer_source",
+                "nested_layers": True,
+                "preserves_layer_controls": True,
+                "pins_mask_versions": True,
+                "new_revision": True,
+                "renders_media": False,
+                "archives_media": False,
+                "alpha_loss_checked": True,
+                "alpha_sampling": {
+                    "video_max_frames": 8,
+                    "png_frames": 1,
+                    "mode": "sampled",
+                    "override": "allow_alpha_loss",
+                    "override_default": False,
+                },
+            },
             "project_layers": {
                 "operation": "render_project", "validation": "sources_and_masks",
                 "implicit_base": "base", "render_supported": True,

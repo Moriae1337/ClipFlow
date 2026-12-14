@@ -3,12 +3,14 @@
 import json
 import math
 import os
+import signal
 import subprocess
+import time
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional
 from uuid import uuid4
 
 from PIL import Image
@@ -115,6 +117,7 @@ def probe_blender(executable: Path) -> str:
 
     result = subprocess.run(
         command,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -130,6 +133,42 @@ def probe_blender(executable: Path) -> str:
     raise RuntimeError("Blender did not report its version")
 
 
+def _monitored_render(command, *, cwd, stdout, timeout, progress, **kwargs):
+    """Report observed frame files and stop the render tree on interruption."""
+    frames = Path(command[command.index("--output") + 1]) / "frames"
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, cwd=cwd, stdout=stdout, start_new_session=os.name != "nt", **kwargs) as proc:
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(command, timeout)
+                try:
+                    status = proc.wait(timeout=min(1, remaining))
+                except subprocess.TimeoutExpired:
+                    progress(sum(1 for _ in frames.glob("frame_*.png")))
+                else:
+                    return subprocess.CompletedProcess(command, status)
+        except BaseException:
+            if proc.poll() is None:
+                try:
+                    if os.name == "nt":
+                        taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
+                        subprocess.run(
+                            [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
+                        )
+                    else:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            raise
+
+
 def render_blender(
     *,
     executable: Path,
@@ -142,6 +181,7 @@ def render_blender(
     scale_percent: Optional[int] = None,
     trusted: bool = False,
     timeout: int = 1800,
+    progress: Optional[Callable[[int], None]] = None,
 ) -> Path:
     """Run a trusted Blender script in a fresh output directory.
 
@@ -189,18 +229,14 @@ def render_blender(
 
     with TemporaryFile() as log:
         try:
-            result = subprocess.run(
-                command,
-                cwd=script.parent,
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=timeout,
-                creationflags=(
-                    subprocess.CREATE_NO_WINDOW
-                    if os.name == "nt" else 0
-                ),
+            options = dict(
+                cwd=script.parent, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
             )
+            if progress is None:
+                result = subprocess.run(command, **options)
+            else:
+                result = _monitored_render(command, progress=progress, **options)
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError(
                 f"Blender exceeded {timeout} seconds"
@@ -334,6 +370,8 @@ scene = bpy.context.scene
 render = scene.render
 
 data = {
+    "engine_version": bpy.app.version_string,
+    "absolute_assets": [p for p in bpy.utils.blend_paths(packed=False) if not p.startswith("//")],
     "filepath": bpy.data.filepath,
     "camera": scene.camera.name if scene.camera else None,
     "camera_type": scene.camera.type if scene.camera else None,
@@ -372,6 +410,7 @@ def probe_blender_scene(
 
     result = subprocess.run(
         command,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -460,7 +499,19 @@ def assemble_blender_video(
     timeout: int = 300,
 ) -> Path:
     """Validate Blender frames and assemble a silent graphics layer."""
-    validate_blender_frames(
+    movie, _ = _assemble_blender_video(
+        output, width=width, height=height, fps=fps, duration_frames=duration_frames,
+        require_transparency=require_transparency, timeout=timeout,
+    )
+    return movie
+
+
+def _assemble_blender_video(
+    output: Path, *, width: int, height: int, fps: Fraction, duration_frames: int,
+    require_transparency: bool, timeout: int,
+) -> tuple[Path, bool]:
+    """Keep the observed PNG transparency for revision metadata."""
+    report = validate_blender_frames(
         output,
         width=width,
         height=height,
@@ -496,7 +547,7 @@ def assemble_blender_video(
     if media.end * media.tick != duration_frames / fps:
         raise ValueError("Unexpected rendered video duration")
 
-    return movie
+    return movie, report["transparent"]
 
 
 @dataclass(frozen=True)
@@ -511,6 +562,7 @@ class BlenderRenderResult:
     fps: Fraction
     duration_frames: int
     external_assets: tuple[str, ...]
+    transparent: bool = False
 
 
 def render_blender_graphics(
@@ -527,6 +579,7 @@ def render_blender_graphics(
     trusted: bool = False,
     timeout: int = 1800,
     assembly_timeout: int = 300,
+    progress: Optional[Callable[[int], None]] = None,
 ) -> BlenderRenderResult:
     """Render and validate an editable Blender graphics scene.
 
@@ -554,6 +607,7 @@ def render_blender_graphics(
         output_root=output_root,
         trusted=trusted,
         timeout=timeout,
+        progress=progress,
     )
 
     scene = work / "scene.blend"
@@ -571,7 +625,7 @@ def render_blender_graphics(
         duration_frames=duration_frames,
     )
 
-    movie = assemble_blender_video(
+    movie, transparent = _assemble_blender_video(
         work,
         width=width,
         height=height,
@@ -590,6 +644,7 @@ def render_blender_graphics(
         fps=fps,
         duration_frames=duration_frames,
         external_assets=tuple(validated["external_assets"]),
+        transparent=transparent,
     )
 
 
@@ -619,6 +674,7 @@ def preview_blender_graphics(
     require_transparency: bool = False,
     trusted: bool = False,
     timeout: int = 300,
+    progress: Optional[Callable[[int], None]] = None,
 ) -> BlenderPreviewResult:
     """Render selected scene frames in one Blender process.
 
@@ -664,6 +720,7 @@ def preview_blender_graphics(
         scale_percent=scale_percent,
         trusted=trusted,
         timeout=timeout,
+        progress=progress,
     )
 
     validate_blender_frames(

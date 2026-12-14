@@ -189,8 +189,41 @@ def _reader(path: Path, layer: VisualLayer, plan: Composition, first: int, count
         stream.close()
 
 
-def _decode(path, layer, plan, meta, w, h, begin, size, skip, take):
-    """Sample one forward interval, then reverse or repeat its fitted pixels."""
+def sample_source_alpha(path: Path, layer: VisualLayer, plan: Composition) -> tuple[int, ...]:
+    """Sample minimum source alpha on the layer's local frame grid.
+
+    :returns: Minimum alpha per sampled frame, from 0 to 255.
+    """
+    meta = overlay_metadata(path)
+    still = path.suffix.lower() == ".png"
+    width, height = _fit(meta["width"], meta["height"], plan, still)
+    if still:
+        left = (plan.width - width) // 2
+        top = (plan.height - height) // 2
+        with _reader(path, layer, plan, 0, 1, meta) as read:
+            alpha = read(0)[top : top + height, left : left + width, 3]
+            return (int(round(float(alpha.min()) * 255)),)
+
+    cycle = source_cycle(layer, plan, meta, still=False)
+    count = min(8, layer.duration_frames)
+    indices = np.linspace(0, layer.duration_frames - 1, count, dtype=int).tolist()
+    if layer.loop:
+        indices = [i % cycle for i in indices]
+    if layer.reverse:
+        indices = [cycle - 1 - i for i in indices]
+
+    # Decode each selected position once, then restore playback order and repeats.
+    selected = sorted(set(indices))
+    planes = _decode(
+        path, layer, plan, meta, width, height, 0, selected[-1] + 1, 0, len(selected),
+        alpha_frames=selected,
+    )
+    minima = {i: int(np.frombuffer(raw, np.uint8).min()) for i, raw in zip(selected, planes, strict=True)}
+    return tuple(minima[i] for i in indices)
+
+
+def _decode(path, layer, plan, meta, w, h, begin, size, skip, take, *, alpha_frames=None):
+    """Read selected alpha planes in forward order or fitted RGBA frames in playback order."""
     rate = plan.fps / Fraction(str(layer.speed))
     # Never advance to the next input tick when the trim falls between timestamps.
     filters = [
@@ -199,12 +232,18 @@ def _decode(path, layer, plan, meta, w, h, begin, size, skip, take):
         f"trim=start_frame={begin}:end_frame={begin + size}",
         "setpts=PTS-STARTPTS",
     ]
+    if alpha_frames is not None:
+        filters.append("select='" + "+".join(f"eq(n,{i})" for i in alpha_frames) + "'")
     if meta.get("color_primaries") == "bt2020":
         filters.append("colorspace=all=bt709:format=yuv444p")
     filters += [f"scale={w}:{h}", "format=rgba"]
-    if layer.reverse:
+    frame_bytes = w * h * 4
+    if alpha_frames is not None:
+        filters.append("alphaextract")
+        frame_bytes = w * h
+    elif layer.reverse:
         filters.append("reverse")
-    if take + skip > size:
+    if alpha_frames is None and take + skip > size:
         filters += [f"loop=loop=-1:size={size}:start=0", f"trim=start_frame={skip}:end_frame={skip + take}"]
     command = [
         "ffmpeg",
@@ -230,8 +269,8 @@ def _decode(path, layer, plan, meta, w, h, begin, size, skip, take):
     with TemporaryFile() as log, subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log) as proc:
         try:
             for _ in range(take):
-                raw = proc.stdout.read(w * h * 4)
-                if len(raw) != w * h * 4:
+                raw = proc.stdout.read(frame_bytes)
+                if len(raw) != frame_bytes:
                     log.seek(0)
                     raise ValueError(
                         f"Layer {layer.id} ended early or failed to decode: "

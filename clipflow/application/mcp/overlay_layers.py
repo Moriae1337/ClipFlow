@@ -11,6 +11,7 @@ from uuid import uuid4
 
 import numpy as np
 
+from clipflow.application.editing.layer_edit import replace_layer_source
 from clipflow.application.editing.mask_registry import MaskRegistryStore
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.compositing import LayerMatte
@@ -28,6 +29,7 @@ from clipflow.rendering.overlay_sources import (
     fit_mask,
     overlay_metadata,
     preview_layers,
+    sample_source_alpha,
     source_cycle,
     source_mask_index,
 )
@@ -53,11 +55,16 @@ def _check_source(path: Path, layer: VisualLayer, plan: Composition) -> None:
     source_cycle(layer, plan, meta, still=path.suffix.lower() == ".png")
 
 
-def _load(ws: Workspace, name: str) -> Composition:
+def load_composition_plan(ws: Workspace, name: str) -> Composition:
+    """Load a composition document without resolving its media."""
     path = ws.contained(ws.root / name)
     if not path.name.endswith(".composition.json") or not path.is_file() or path.stat().st_size > _MAX_BYTES:
         raise ValueError("Expected a workspace .composition.json file up to 8 MiB")
-    plan = Composition.model_validate_json(path.read_bytes())
+    return Composition.model_validate_json(path.read_bytes())
+
+
+def _load(ws: Workspace, name: str) -> Composition:
+    plan = load_composition_plan(ws, name)
     if not plan.layers or plan.layers[0].id != "base":
         raise ValueError("Expected a base video at the bottom of the composition")
     base = plan.layers[0]
@@ -155,9 +162,18 @@ def _describe(ws: Workspace, name: str, plan: Composition) -> dict:
     }
 
 
-def _save(ws: Workspace, plan: Composition, layers: list[VisualLayer]) -> dict:
+def _save(
+    ws: Workspace,
+    plan: Composition,
+    layers: list[VisualLayer],
+    *,
+    replacement: tuple[Composition, str, bool] | None = None,
+) -> dict:
     updated = Composition.model_validate({**plan.model_dump(), "layers": layers})
     _mask_reader(ws, updated)
+    if replacement is not None:
+        previous, layer_id, allow_alpha_loss = replacement
+        check_alpha_replacement(ws, previous, updated, layer_id, allow_alpha_loss)
     payload = updated.model_dump(mode="json")
     if len(json.dumps(payload, indent=2)) > _MAX_BYTES:
         raise ValueError("Composition JSON exceeds 8 MiB")
@@ -225,6 +241,67 @@ def add_overlay(
     )
     _check_source(source, layer, plan)
     return _save(ws, plan, [*plan.layers, layer])
+
+
+def prepare_source_replacement(
+    ws: Workspace,
+    scene: Composition,
+    layer_id: str,
+    source: str,
+) -> Composition:
+    """Validate a local replacement and preserve layer controls."""
+    path = _source(ws, source)
+    source_id = path.relative_to(ws.root).as_posix()
+
+    updated = replace_layer_source(scene, layer_id, source_id)
+
+    previous = next(layer for layer in scene.walk() if layer.id == layer_id)
+    if path.samefile(_source(ws, previous.source_id)):
+        raise ValueError("Use a different file for a new source revision")
+
+    layer = next(layer for layer in updated.walk() if layer.id == layer_id)
+    _check_source(path, layer, updated)
+
+    return updated
+
+
+def check_alpha_replacement(
+    ws: Workspace,
+    previous: Composition,
+    updated: Composition,
+    layer_id: str,
+    allow_alpha_loss: bool = False,
+) -> None:
+    """Reject sampled transparency loss unless explicitly allowed."""
+    old = next(layer for layer in previous.walk() if layer.id == layer_id)
+    new = next(layer for layer in updated.walk() if layer.id == layer_id)
+    old_alpha = sample_source_alpha(_source(ws, old.source_id), old, previous)
+    if min(old_alpha) == 255:
+        return
+
+    new_alpha = sample_source_alpha(_source(ws, new.source_id), new, updated)
+    if min(new_alpha) == 255 and not allow_alpha_loss:
+        raise ValueError(
+            f"Layer {layer_id}: replacement may lose transparency. "
+            "The previous source contains sampled transparency, "
+            "but all sampled replacement frames are opaque. "
+            "Set allow_alpha_loss=True to accept this change."
+        )
+
+
+def replace_composition_source(
+    ws: Workspace,
+    composition: str,
+    layer_id: str,
+    source: str,
+    allow_alpha_loss: bool = False,
+) -> dict:
+    """Save a source replacement with pinned mask versions."""
+    scene = _load(ws, composition)
+    updated = prepare_source_replacement(ws, scene, layer_id, source)
+    pinned = _pin_masks(ws, updated)
+
+    return _save(ws, pinned, list(pinned.layers), replacement=(scene, layer_id, allow_alpha_loss))
 
 
 def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, index: int | None) -> dict:

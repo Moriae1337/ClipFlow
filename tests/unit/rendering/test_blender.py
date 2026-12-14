@@ -406,7 +406,7 @@ def graphics_request(blender_scene):
     }
 
 
-@patch("clipflow.rendering.blender.assemble_blender_video")
+@patch("clipflow.rendering.blender._assemble_blender_video")
 @patch("clipflow.rendering.blender.probe_blender_scene")
 @patch("clipflow.rendering.blender.render_blender")
 def test_complete_blender_render(
@@ -420,12 +420,13 @@ def test_complete_blender_render(
 
     render.return_value = work
     probe.return_value = scene_metadata
-    assemble.return_value = work / "render.mov"
+    assemble.return_value = work / "render.mov", True
 
     result = render_blender_graphics(**graphics_request)
 
     assert result.scene == scene
     assert result.movie == work / "render.mov"
+    assert result.transparent
     assert result.duration_frames == 120
     assert result.fps == Fraction(24)
 
@@ -452,7 +453,7 @@ def test_missing_rendered_scene(render, graphics_request, tmp_path):
         render_blender_graphics(**graphics_request)
 
 
-@patch("clipflow.rendering.blender.assemble_blender_video")
+@patch("clipflow.rendering.blender._assemble_blender_video")
 @patch("clipflow.rendering.blender.probe_blender_scene")
 @patch("clipflow.rendering.blender.render_blender")
 def test_invalid_scene_stops_assembly(

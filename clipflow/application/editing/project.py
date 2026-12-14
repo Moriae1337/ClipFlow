@@ -1,6 +1,7 @@
 """Validate and render an editable project with independent picture and sound."""
 
 import json
+import os
 import shutil
 import subprocess
 import wave
@@ -268,17 +269,41 @@ def render_project(
     qa_policy: Optional[ReviewPolicy] = None,
 ):
     """Validate first. Explicit rendering publishes a snapshot and a frame-range preview."""
-    if isinstance(plan, str):
-        source = ws.contained(ws.root / plan)
-        if (
-            source.suffix.lower() != ".json"
-            or not source.is_file()
-            or source.stat().st_size > 16 * 1024 * 1024
-        ):
-            raise ValueError("Expected a workspace project JSON up to 16 MiB.")
-        p = ProjectPlan.model_validate_json(source.read_bytes())
-    else:
-        p = plan
+    return _process_project(ws, plan, render, start, end, reuse, qa_policy)
+
+
+def replace_project_source(
+    ws: Workspace,
+    plan: Union[ProjectPlan, str],
+    layer_id: str,
+    source: str,
+    allow_alpha_loss: bool = False,
+) -> dict:
+    """Save a validated project revision without rendering media."""
+    return _process_project(ws, plan, replacement=(layer_id, source, allow_alpha_loss))
+
+
+def load_project_plan(ws: Workspace, name: str) -> ProjectPlan:
+    """Load a project document without resolving its media."""
+    source = ws.contained(ws.root / name)
+    if source.suffix.lower() != ".json" or not source.is_file() or source.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError("Expected a workspace project JSON up to 16 MiB.")
+    return ProjectPlan.model_validate_json(source.read_bytes())
+
+
+def _process_project(
+    ws: Workspace,
+    plan: Union[ProjectPlan, str],
+    render=False,
+    start=0,
+    end=None,
+    reuse=True,
+    qa_policy: Optional[ReviewPolicy] = None,
+    *,
+    replacement: tuple[str, str, bool] | None = None,
+):
+    """Share project validation across inspection, revision and rendering."""
+    p = load_project_plan(ws, plan) if isinstance(plan, str) else plan
     parts, total = _timeline_video_parts(p.edit, p.fps)
     end = total if end is None else end
     if not p.edit.clips or not 0 <= start < end <= total:
@@ -312,8 +337,14 @@ def render_project(
         if render and not report["animation_targets"]["preview"]["supported"]:
             raise ValueError("Unsupported animation. Inspect preflight before rendering.")
     binding = None
+    if replacement is not None and not p.layers:
+        raise ValueError("Project has no visual layers")
     if p.layers:
-        from clipflow.application.mcp.overlay_layers import prepare_project_layers
+        from clipflow.application.mcp.overlay_layers import (
+            check_alpha_replacement,
+            prepare_project_layers,
+            prepare_source_replacement,
+        )
 
         # A timeline mask must not follow different cuts or changed source media.
         sources = {path: source_signature(Path(path)) for path in {c.asset_path for c in edit.clips}}
@@ -323,8 +354,14 @@ def render_project(
             id="project", width=p.width, height=p.height,
             fps_num=p.fps, duration_frames=total, layers=(base, *p.layers),
         )
+        if replacement is not None:
+            layer_id, source, allow_alpha_loss = replacement
+            previous = scene
+            scene = prepare_source_replacement(ws, scene, layer_id, source)
         binding = prepare_project_layers(ws, scene)
         scene = binding[0]
+        if replacement is not None:
+            check_alpha_replacement(ws, previous, scene, layer_id, allow_alpha_loss)
         p = p.model_copy(update={"layers": scene.layers[1:]})
         report["layers"] = {
             "order": [layer.id for layer in scene.layers],
@@ -336,6 +373,21 @@ def render_project(
             "Project layers use 8-bit SDR BT.709 after grading, before subtitles and typography. "
             "Untagged inputs are interpreted as BT.709. Layer audio is ignored. No native project layer export."
         )
+    if replacement is not None:
+        payload = p.model_dump(mode="json")
+        encoded = json.dumps(payload, indent=2, allow_nan=False).replace("\n", os.linesep).encode("utf-8")
+        if len(encoded) > 16 * 1024 * 1024:
+            raise ValueError("Project JSON exceeds 16 MiB")
+
+        folder = ws.create_run("project-" + uuid4().hex)
+        path = folder / "project.json"
+        write_json_atomic(path, payload, overwrite=False)
+        return {
+            **report,
+            "plan": path.relative_to(ws.root).as_posix(),
+            "revision": digest_json(payload),
+            "layer_id": replacement[0],
+        }
     if not render:
         return report
     folder = ws.create_run("project-" + uuid4().hex)

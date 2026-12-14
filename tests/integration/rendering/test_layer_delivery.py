@@ -6,11 +6,15 @@ from fractions import Fraction
 import av
 import numpy as np
 import pytest
+from PIL import Image
 
 from clipflow.application.editing.mask_registry import MaskRegistryStore
 from clipflow.application.mcp.overlay_layers import add_overlay, preview_composition
 from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.composition import Composition
 from clipflow.contracts.effect_stack import EffectStack
+from clipflow.contracts.layer import VisualLayer
+from clipflow.rendering.overlay_sources import sample_source_alpha
 from clipflow.rendering.stack_cpu import render_stack
 from clipflow.segmentation.revisions import MaskRevision
 
@@ -51,6 +55,48 @@ def samples(ws, path, first=0, count=None):
     out = preview_composition(ws, path, first, count)
     with av.open(str(ws.root / out["preview"])) as video:
         return [int(frame.to_ndarray(format="rgb24")[18, 32, 0]) for frame in video.decode(video=0)]
+
+
+def test_source_alpha_excludes_canvas_padding(tmp_path):
+    path = tmp_path / "logo.png"
+    layer = VisualLayer(id="logo", source_id=path.name, duration_frames=24)
+    plan = Composition(id="scene", width=64, height=36, fps_num=24, duration_frames=24, layers=(layer,))
+    image = Image.new("RGBA", (7, 5), "white")
+    image.save(path)
+    assert sample_source_alpha(path, layer, plan) == (255,)
+    image.putpixel((6, 4), (255, 255, 255, 0))
+    image.save(path)
+    assert sample_source_alpha(path, layer, plan) == (0,)
+
+
+def test_source_alpha_samples_playback_order(tmp_path):
+    path = tmp_path / "title.mov"
+    pixels = np.full((24, 18, 32, 4), 255, np.uint8)
+    pixels[8:16, :, :, 3] = 0
+    pixels[16:, :, :, 3] = np.arange(10, 81, 10)[:, None, None]
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", "32x18",
+            "-r", "8", "-i", "pipe:0", "-c:v", "qtrle", "-pix_fmt", "argb", str(path),
+        ],
+        input=pixels.tobytes(),
+        check=True,
+    )
+
+    def sample(duration, **timing):
+        layer = VisualLayer(id="title", source_id=path.name, duration_frames=duration, **timing)
+        plan = Composition(id="scene", width=32, height=18, fps_num=8, duration_frames=24, layers=(layer,))
+        return sample_source_alpha(path, layer, plan)
+
+    assert sample(8) == (255,) * 8
+    assert sample(8, source_start_seconds=1) == (0,) * 8
+    assert sample(1, source_start_seconds=2) == (10,)
+    assert sample(12, reverse=True) == (80, 70, 50, 40, 20, 10, 0, 0)
+    assert sample(4, source_start_seconds=2, speed=2) == (10, 30, 50, 70)
+    assert sample(24) == (255, 255, 255, 0, 0, 10, 40, 80)
+    assert sample(
+        8, source_start_seconds=2, source_end_seconds=2.375, speed=0.5, reverse=True, loop=True
+    ) == (30, 30, 20, 20, 10, 10, 30, 30)
 
 
 def test_source_mask_follows_trim_speed_reverse_and_loop(workspace):
@@ -102,7 +148,6 @@ def test_group_roundtrip_child_edit_and_adjustment(workspace):
 
 
 def test_adjustment_is_interpolated_once():
-    from clipflow.contracts.composition import Composition
     from clipflow.rendering.composition_renderer import render_composition_frame
 
     plan = Composition(
@@ -226,6 +271,9 @@ def test_mcp_correction_fields_survive_both_writers(workspace):
     pytest.importorskip("mcp")
     import asyncio
     import json
+    import wave
+
+    from mcp.server.fastmcp.exceptions import ToolError
 
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.interfaces.mcp.tools import create_server
@@ -286,6 +334,65 @@ def test_mcp_correction_fields_survive_both_writers(workspace):
             assert not (set(controls) - {"blend_mode"}) & saved(b).keys()
             c = await call("update_layer", composition=b["composition"], layer_id="fg", **controls)
             assert saved(c) == saved(a)
+
+            args = {"layer_id": "fg", "source": "base.mp4"}
+            replaced = await call("replace_layer_source", composition=c["composition"], **args)
+            assert saved(replaced)["source_id"] == "base.mp4"
+            assert saved(c)["source_id"] == "top.mp4"
+            assert replaced["revision"] != c["revision"]
+
+            with wave.open(str(workspace.root / "silence.wav"), "wb") as audio:
+                audio.setparams((1, 2, 8000, 0, "NONE", ""))
+                audio.writeframes(bytes(4000))
+            project = {
+                "width": 64,
+                "height": 36,
+                "edit": {
+                    "music_path": "silence.wav",
+                    "music_start": 0,
+                    "music_end": 0.25,
+                    "clips": [dict(asset_path="base.mp4", source_start=0, source_end=0.25,
+                                   timeline_start=0, timeline_end=0.25)],
+                },
+                "layers": [saved(b)],
+            }
+            original = workspace.root / "project.json"
+            original.write_text(json.dumps(project), encoding="utf-8")
+            revision = await call("replace_layer_source", plan=original.name, **args)
+            updated = json.loads((workspace.root / revision["plan"]).read_bytes())
+            assert updated["layers"] == [{**saved(b), "source_id": "base.mp4"}]
+            assert json.loads(original.read_bytes()) == project
+
+            runs = workspace.root / "output" / "mcp"
+            before = set(runs.iterdir())
+            for targets in ({}, {"plan": original.name, "composition": c["composition"]}):
+                with pytest.raises(ToolError, match="exactly one of composition and plan"):
+                    await call("replace_layer_source", **targets, **args)
+            assert set(runs.iterdir()) == before
+
+            Image.new("RGBA", (16, 16), (255, 0, 0, 128)).save(workspace.root / "half.png")
+            for key, path in (("composition", b["composition"]), ("plan", original.name)):
+                half = await call("replace_layer_source", layer_id="fg", source="half.png", **{key: path})
+                target = {key: half[key], **args}
+                before = set(runs.iterdir())
+                with pytest.raises(ToolError, match="lose transparency"):
+                    await call("replace_layer_source", **target)
+                with pytest.raises(ToolError, match="allow_alpha_loss"):
+                    await call("replace_layer_source", allow_alpha_loss="true", **target)
+                assert set(runs.iterdir()) == before
+                accepted = await call("replace_layer_source", allow_alpha_loss=True, **target)
+                assert accepted[key] != half[key]
+                assert json.loads((workspace.root / half[key]).read_bytes())["layers"][-1]["source_id"] == "half.png"
+
+            tracked = await call(
+                "update_layer", composition=replaced["composition"], layer_id="fg",
+                mask={"mask_id": "one", "time_space": "source"},
+            )
+            with pytest.raises(ToolError, match="Mask source mismatch"):
+                await call(
+                    "replace_layer_source", composition=tracked["composition"], layer_id="fg",
+                    source="top.mp4", allow_alpha_loss=True,
+                )
         finally:
             jobs.close()
 
