@@ -1,51 +1,34 @@
 # Sound Synchronization
 
-## Identify the event
+## Choose the event
 
-Locate the meaningful visual moment.
-Distinguish preparation, movement, contact and aftermath.
+Distinguish physical contact, movement, reaction
+and editorial cuts.
 
-Use surrounding frames to verify timing.
-Treat motion analysis as supporting evidence.
+When multiple events compete for one accent,
+compare their narrative importance.
 
-## Choose the anchor
+Test alternative placements while keeping
+sound, gain and pan unchanged.
 
-- Contact sounds: align the audible impact.
-- Whooshes: follow movement and perceived speed.
-- Footsteps: follow contact, weight and gait.
-- Mechanical sounds: distinguish movement from locking.
-- Ambience: maintain spatial continuity across cuts.
+## Choose the audible anchor
+
+Inspect the actual recording.
+The loudest moment may be a secondary impact
+or a reflection.
+
+Align contact sounds with contact.
+Align movement sounds with perceived motion.
+Allow preparation and decay around the event.
 
 ## ClipFlow timing
 
-Use seconds relative to the target video or preview.
-Convert source timestamps before placing effects.
+Convert source timestamps to preview time.
 
-mix_sfx aligns the strongest 10 ms energy window.
+mix_sfx uses the strongest energy window.
+mix_audio defaults to excerpt start.
 
-mix_audio supports:
-- start: beginning of the excerpt.
-- peak: strongest individual sample.
-- energy: strongest 10 ms energy window.
+Compensate for leading silence and verify
+the intended anchor after processing.
 
-Verify that the chosen anchor represents the intended event.
-
-## Creative timing
-
-Use anticipation to prepare attention.
-Allow natural decay beyond the visual event.
-Use J-cuts and L-cuts when they improve continuity.
-
-Avoid fixed timing offsets and artificial randomization.
-
-## Layer synchronization
-
-Align each layer with its physical or narrative purpose.
-Separate preparation, contact, resonance and decay.
-Preserve meaningful timing relationships.
-
-## Verification
-
-Check event placement and trimmed boundaries.
-Review playback at normal speed when available.
-Report unverified synchronization honestly.
+Check trimmed boundaries and review at normal speed.

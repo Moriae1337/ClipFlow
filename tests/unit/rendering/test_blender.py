@@ -5,11 +5,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 
 from clipflow.rendering.blender import (
     blender_command,
     blender_render_command,
     probe_blender,
+    render_blender,
+    validate_blender_frames,
 )
 
 
@@ -113,3 +116,174 @@ def test_invalid_blender_render_options(options):
             Path("output"),
             **options,
         )
+
+
+@pytest.fixture
+def blender_scene(tmp_path):
+    scene = tmp_path / "scene"
+    scene.mkdir()
+
+    executable = tmp_path / "blender.exe"
+    script = scene / "scene.py"
+    parameters = scene / "parameters.json"
+    output = tmp_path / "renders"
+
+    executable.touch()
+    script.touch()
+    parameters.write_text("{}", encoding="utf-8")
+    output.mkdir()
+
+    return {
+        "executable": executable,
+        "script": script,
+        "parameters": parameters,
+        "output_root": output,
+    }
+
+
+def test_untrusted_blender_scene(blender_scene):
+    with pytest.raises(PermissionError):
+        render_blender(**blender_scene)
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_blender_render(run, blender_scene):
+    run.return_value.returncode = 0
+
+    first = render_blender(**blender_scene, trusted=True)
+    second = render_blender(**blender_scene, trusted=True)
+
+    assert first.is_dir()
+    assert second.is_dir()
+    assert first != second
+    assert run.call_count == 2
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_blender_timeout(run, blender_scene):
+    run.side_effect = subprocess.TimeoutExpired("blender", 10)
+
+    with pytest.raises(TimeoutError, match="10 seconds"):
+        render_blender(
+            **blender_scene, trusted=True, timeout=10,
+        )
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_blender_script_error(run, blender_scene):
+    def fail(command, **kwargs):
+        kwargs["stdout"].write(b"AttributeError: invalid property")
+        return subprocess.CompletedProcess(command, 1)
+
+    run.side_effect = fail
+
+    with pytest.raises(RuntimeError, match="invalid property"):
+        render_blender(**blender_scene, trusted=True)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, 1.5])
+def test_invalid_blender_timeout(blender_scene, timeout):
+    with pytest.raises(ValueError):
+        render_blender(
+            **blender_scene, trusted=True, timeout=timeout,
+        )
+
+
+def test_blender_output_inside_scene(blender_scene):
+    blender_scene["output_root"] = blender_scene["script"].parent
+
+    with pytest.raises(ValueError, match="outside"):
+        render_blender(**blender_scene, trusted=True)
+
+
+@pytest.fixture
+def rendered_frames(tmp_path):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+
+    for index in range(1, 4):
+        image = Image.new("RGBA", (64, 36), (255, 200, 0, 128))
+        image.save(frames / f"frame_{index:06d}.png")
+
+    return tmp_path
+
+
+def test_valid_blender_frames(rendered_frames):
+    result = validate_blender_frames(
+        rendered_frames,
+        width=64,
+        height=36,
+        duration_frames=3,
+        require_transparency=True,
+    )
+
+    assert result["frame_count"] == 3
+    assert result["transparent"] is True
+    assert result["visible"] is True
+
+
+def test_missing_blender_frame(rendered_frames):
+    (rendered_frames / "frames/frame_000002.png").unlink()
+
+    with pytest.raises(ValueError, match="Missing frame"):
+        validate_blender_frames(
+            rendered_frames, width=64, height=36, duration_frames=3,
+        )
+
+
+def test_corrupted_blender_frame(rendered_frames):
+    path = rendered_frames / "frames/frame_000002.png"
+    path.write_bytes(b"invalid PNG")
+
+    with pytest.raises(ValueError, match="Unreadable frame"):
+        validate_blender_frames(
+            rendered_frames, width=64, height=36, duration_frames=3,
+        )
+
+
+def test_unexpected_blender_frame_size(rendered_frames):
+    with pytest.raises(ValueError, match="Unexpected size"):
+        validate_blender_frames(
+            rendered_frames, width=128, height=72, duration_frames=3,
+        )
+
+
+def test_extra_blender_frame(rendered_frames):
+    with pytest.raises(ValueError, match="Unexpected frame"):
+        validate_blender_frames(
+            rendered_frames, width=64, height=36, duration_frames=2,
+        )
+
+
+@pytest.mark.parametrize(
+    "alpha, error",
+    [
+        (0, "invisible"),
+        (255, "No transparency"),
+    ],
+)
+def test_blender_alpha(rendered_frames, alpha, error):
+    for path in (rendered_frames / "frames").glob("*.png"):
+        Image.new("RGBA", (64, 36), (255, 200, 0, alpha)).save(path)
+
+    with pytest.raises(ValueError, match=error):
+        validate_blender_frames(
+            rendered_frames,
+            width=64,
+            height=36,
+            duration_frames=3,
+            require_transparency=True,
+        )
+
+
+def test_blender_single_preview(tmp_path):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+
+    Image.new("RGB", (64, 36)).save(frames / "frame_000052.png")
+
+    result = validate_blender_frames(
+        tmp_path, width=64, height=36, duration_frames=120, frame=52,
+    )
+
+    assert result["frame_count"] == 1
