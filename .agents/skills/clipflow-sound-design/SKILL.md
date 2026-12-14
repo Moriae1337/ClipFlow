@@ -35,6 +35,8 @@ description: Design and refine sound effects for video in ClipFlow. Use for Fole
 - Use mix_sfx for finished videos where appropriate.
 - Use mix_audio for editable audio timelines.
 - Account for differences in timing anchors.
+- Read [Synchronization](references/synchronization.md)
+  when timing sound effects against picture or other layers.
 - Preserve the original version for comparison.
 
 ## Review
