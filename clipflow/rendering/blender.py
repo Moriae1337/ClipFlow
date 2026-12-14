@@ -4,6 +4,7 @@ import json
 import math
 import os
 import subprocess
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -433,3 +434,97 @@ def assemble_blender_video(
         raise ValueError("Unexpected rendered video duration")
 
     return movie
+
+
+@dataclass(frozen=True)
+class BlenderRenderResult:
+    """Describe a validated Blender render and its editable scene."""
+
+    directory: Path
+    scene: Path
+    movie: Path
+    width: int
+    height: int
+    fps: Fraction
+    duration_frames: int
+    external_assets: tuple[str, ...]
+
+
+def render_blender_graphics(
+    *,
+    executable: Path,
+    script: Path,
+    parameters: Path,
+    output_root: Path,
+    width: int,
+    height: int,
+    fps: Fraction,
+    duration_frames: int,
+    require_transparency: bool = False,
+    trusted: bool = False,
+    timeout: int = 1800,
+    assembly_timeout: int = 300,
+) -> BlenderRenderResult:
+    """Render and validate an editable Blender graphics scene.
+
+    :param timeout: Maximum Blender render time in seconds.
+    :param assembly_timeout: Maximum FFmpeg time in seconds.
+    :returns: Validated scene, video and external dependencies.
+    """
+    if trusted is not True:
+        raise PermissionError("Only render trusted Blender scripts")
+
+    for value in (width, height, duration_frames):
+        if type(value) is not int or value < 1:
+            raise ValueError("Expected positive dimensions and duration")
+
+    if not 1 <= fps <= 240:
+        raise ValueError("Expected a frame rate from 1 to 240")
+
+    if type(assembly_timeout) is not int or assembly_timeout < 1:
+        raise ValueError("Expected a positive assembly timeout")
+
+    work = render_blender(
+        executable=executable,
+        script=script,
+        parameters=parameters,
+        output_root=output_root,
+        trusted=trusted,
+        timeout=timeout,
+    )
+
+    scene = work / "scene.blend"
+
+    if not scene.is_file() or scene.stat().st_size == 0:
+        raise RuntimeError("Missing or empty Blender scene")
+
+    metadata = probe_blender_scene(executable, scene)
+
+    validated = validate_blender_scene(
+        metadata,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_frames=duration_frames,
+    )
+
+    movie = assemble_blender_video(
+        work,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_frames=duration_frames,
+        require_transparency=require_transparency,
+        timeout=assembly_timeout,
+    )
+
+    return BlenderRenderResult(
+        directory=work,
+        scene=scene,
+        movie=movie,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_frames=duration_frames,
+        external_assets=tuple(validated["external_assets"]),
+    )

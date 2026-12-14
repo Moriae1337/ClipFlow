@@ -15,6 +15,7 @@ from clipflow.rendering.blender import (
     probe_blender,
     probe_blender_scene,
     render_blender,
+    render_blender_graphics,
     validate_blender_frames,
     validate_blender_scene,
 )
@@ -390,3 +391,96 @@ def test_probe_blender_scene(run, tmp_path, scene_metadata):
     result = probe_blender_scene(Path("blender.exe"), scene)
 
     assert result == payload
+
+
+@pytest.fixture
+def graphics_request(blender_scene):
+    return {
+        **blender_scene,
+        "width": 1920,
+        "height": 1080,
+        "fps": Fraction(24),
+        "duration_frames": 120,
+        "trusted": True,
+    }
+
+
+@patch("clipflow.rendering.blender.assemble_blender_video")
+@patch("clipflow.rendering.blender.probe_blender_scene")
+@patch("clipflow.rendering.blender.render_blender")
+def test_complete_blender_render(
+    render, probe, assemble, graphics_request, scene_metadata, tmp_path,
+):
+    work = tmp_path / "work"
+    work.mkdir()
+
+    scene = work / "scene.blend"
+    scene.write_bytes(b"scene")
+
+    render.return_value = work
+    probe.return_value = scene_metadata
+    assemble.return_value = work / "render.mov"
+
+    result = render_blender_graphics(**graphics_request)
+
+    assert result.scene == scene
+    assert result.movie == work / "render.mov"
+    assert result.duration_frames == 120
+    assert result.fps == Fraction(24)
+
+    render.assert_called_once()
+    probe.assert_called_once()
+    assemble.assert_called_once()
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_complete_render_requires_trust(render, graphics_request):
+    graphics_request["trusted"] = False
+
+    with pytest.raises(PermissionError):
+        render_blender_graphics(**graphics_request)
+
+    render.assert_not_called()
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_missing_rendered_scene(render, graphics_request, tmp_path):
+    render.return_value = tmp_path
+
+    with pytest.raises(RuntimeError, match="Blender scene"):
+        render_blender_graphics(**graphics_request)
+
+
+@patch("clipflow.rendering.blender.assemble_blender_video")
+@patch("clipflow.rendering.blender.probe_blender_scene")
+@patch("clipflow.rendering.blender.render_blender")
+def test_invalid_scene_stops_assembly(
+    render, probe, assemble, graphics_request, scene_metadata, tmp_path,
+):
+    (tmp_path / "scene.blend").write_bytes(b"scene")
+    render.return_value = tmp_path
+    probe.return_value = {**scene_metadata, "camera": None}
+
+    with pytest.raises(ValueError, match="camera"):
+        render_blender_graphics(**graphics_request)
+
+    assemble.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"width": 0},
+        {"height": -1},
+        {"duration_frames": 0},
+        {"fps": Fraction(0)},
+        {"fps": Fraction(241)},
+        {"assembly_timeout": 0},
+    ],
+)
+@patch("clipflow.rendering.blender.render_blender")
+def test_invalid_graphics_request(render, graphics_request, change):
+    with pytest.raises(ValueError):
+        render_blender_graphics(**{**graphics_request, **change})
+
+    render.assert_not_called()
