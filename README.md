@@ -7,6 +7,7 @@ Editing tools for agents working with local video and music.
 - `clipflow/` contains the Python package and the CLI and MCP entry points.
 - `scripts/` and `tests/` contain development checks and benchmarks.
 - `docs/` and `article/` contain documentation and research records.
+- `.agents/skills/` contains project skills. See [how to write and evaluate a skill](docs/skill-authoring.md).
 
 A workspace is an existing directory selected with `--workspace`. It can be
 separate from the checkout. Put inputs under it, for example in `media/`.

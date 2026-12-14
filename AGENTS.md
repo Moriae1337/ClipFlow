@@ -17,6 +17,12 @@
 - Preserve schema JSON, prompt literals, cache keys/versions, time axes and failure ordering during refactors. Prefer prepared evidence and pure decision/command helpers to hidden I/O.
 - See README.md for offline checks and supported-import policy.
 
+# ClipFlow skills
+
+- For any new or revised skill, follow the [skill authoring and evaluation guide](docs/skill-authoring.md). Identify a decision the agent misses or handles inconsistently without the skill. State how to recognize a better result.
+- Prefer concrete observations, techniques, trade-offs and exceptions. Cut generic advice and duplicated MCP schemas. Keep the entry point short and load detailed references only when relevant.
+- Test creative changes against a no-skill baseline on the same brief and inputs. Compare with the previous version when revising. Record blind preferences separately from technical checks, including ties, losses and missing evidence. Treat a single preference as a hypothesis to retest.
+
 # Collaboration workflow
 
 - Work in small, reviewable steps. Before changing product code, show the user the proposed code snippets and exact file paths, explain the purpose with a concise example, and describe the focused verification.
