@@ -297,16 +297,67 @@ def create_server(jobs):
             lambda: registry.search(provider, query, page, limit, confirmed=confirm)
         )
 
-    @server.tool(annotations=read)
-    async def search_sfx(
-        query: str = "", folders: Optional[list[str]] = None, page: int = 1, limit: int = 10,
-    ) -> dict:
-        """Search local sound paths by words in any order. Default folder is sfxs unless configured.
+    def search_result(data: dict, provider: str, method: str) -> dict:
+        """Normalize successful sound searches without losing ranking details."""
+        if data.get("cancelled"):
+            return data
 
-        Choose workspace folders, leave query empty to browse, keep limit 1-10
-        across pages. Local ownership and licenses are unknown.
+        return {
+            **data,
+            "provider": provider,
+            "search_method": method,
+            "next_page": data.get("next_page"),
+        }
+
+    @server.tool(annotations=ToolAnnotations(
+        readOnlyHint=True, destructiveHint=False, openWorldHint=True
+    ))
+    async def search_sfx(
+        ctx: Context,
+        query: str = "",
+        folders: Optional[list[str]] = None,
+        page: int = 1,
+        limit: int = 10,
+        method: Optional[Literal[
+            "filename", "auto", "semantic", "hybrid"
+        ]] = None,
+        provider: str = "local",
+    ) -> dict:
+        """Search local or explicitly requested external sound libraries.
+
+        Local defaults to filename search. Use auto, semantic or
+        hybrid for ranked English queries on page 1.
+        External providers support auto only. Send only sound
+        descriptions, never private paths or secrets.
+        Verify usage rights before using returned assets.
         """
-        return await anyio.to_thread.run_sync(jobs.search_sfx, query, folders, page, limit)
+        if provider != "local":
+            if folders is not None or method not in (None, "auto"):
+                raise ValueError(
+                    "External providers require auto and no folders."
+                )
+            data = await search_provider_sfx(
+                provider, query, ctx, page, limit
+            )
+            return search_result(data, provider, "auto")
+
+        method = method or "filename"
+        if method == "filename":
+            data = await anyio.to_thread.run_sync(
+                jobs.search_sfx, query, folders, page, limit
+            )
+            return search_result(data, provider, method)
+
+        if page != 1:
+            raise ValueError("Ranked search supports page 1 only.")
+
+        from clipflow.application.editing.cues import rank_sfx
+
+        data = await anyio.to_thread.run_sync(
+            rank_sfx, jobs.workspace, query,
+            folders, limit, True, method
+        )
+        return search_result(data, provider, method)
 
     @server.tool(annotations=read)
     async def search_overlays(

@@ -364,7 +364,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             search = tools["search_provider_sfx"]
             assert search.annotations.openWorldHint is True
             assert set(search.inputSchema["properties"]) == {"provider", "query", "page", "limit"}
-            assert tools["search_sfx"].annotations.openWorldHint is False
+            assert tools["search_sfx"].annotations.openWorldHint is True
             assert tools["search_overlays"].annotations.openWorldHint is False
             assert tools["search_provider_overlays"].annotations.openWorldHint is True
             for name in ("inspect_provider_overlay", "import_provider_overlay"):
