@@ -642,11 +642,45 @@ def create_server(jobs):
                 ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/jpeg")]
 
     @server.tool(annotations=read, structured_output=False)
-    async def inspect_mask(mask_id: str, frame: int, version: Optional[int] = None):
-        """Return coverage and tinted source as PNGs at an absolute frame."""
-        images = await anyio.to_thread.run_sync(layer_masks.inspect_frame, jobs.workspace, mask_id, frame, version)
-        return [ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/png")
-                for data in images]
+    async def inspect_mask(
+        mask_id: str,
+        frame: Optional[int] = None,
+        version: Optional[int] = None,
+        mode: Literal["detail", "overview", "compare"] = "detail",
+        frames: Optional[List[int]] = None,
+        compare_to: Optional[int] = None,
+        count: int = 5,
+    ):
+        """Inspect a mask without modifying it.
+
+        Detail returns original-size PNGs for one absolute frame.
+        Overview returns a JPEG sheet for 1–8 frames.
+        Compare shows changes against another version.
+        """
+        if mode == "detail":
+            if frame is None or frames is not None or compare_to is not None:
+                raise ValueError("Detail requires one frame.")
+            images = await anyio.to_thread.run_sync(
+                layer_masks.inspect_frame,
+                jobs.workspace, mask_id, frame, version
+            )
+            return [
+                ImageContent(
+                    type="image",
+                    data=base64.b64encode(data).decode(),
+                    mimeType="image/png",
+                )
+                for data in images
+            ]
+
+        if frame is not None:
+            raise ValueError("Use frames for overview or compare.")
+        if (mode == "compare") != (compare_to is not None):
+            raise ValueError("Only compare requires compare_to.")
+
+        return await inspect_mask_sequence(
+            mask_id, version, compare_to, frames, count
+        )
 
     @server.tool(annotations=write)
     async def refine_mask(mask_id: str, version: Optional[int] = None,
