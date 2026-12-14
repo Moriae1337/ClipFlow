@@ -82,6 +82,7 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     whisper = feature(("faster_whisper", "ctranslate2", "onnxruntime"))
     if probe_runtime and not whisper["missing_modules"]:
         whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
+    whisper["weights_checked"] = bool(whisper["weights"])
     return {
         "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
         "inference_tested": False,
@@ -99,11 +100,13 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                 "import": "metadata only, existing workspace path", "license_verified": False,
             },
             "online_overlay_search": {
-                "operation": "search_provider_overlays", "network": True,
+                "operation": "search_overlays",
+                "provider": "pixabay",
+                "network": True,
                 "pixabay": {"configured": bool(os.getenv("PIXABAY_API_KEY", "").strip()),
-                            "limit": {"min": 3, "max": 10, "default": 5}, "cache_hours": 24,
+                            "limit": {"min": 3, "max": 10, "default": 10}, "cache_hours": 24,
                             "preview": True, "import": True, "max_bytes": 1024**3,
-                            "operations": ["inspect_provider_overlay", "import_provider_overlay"],
+                            "operations": ["inspect_overlay", "import_overlay"],
                             "quality": ["tiny", "small", "medium", "large"]},
             },
             "overlay_inspection": {
@@ -132,10 +135,16 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                                        "preflight": True, "native_verified": False, "auto_bake": False},
                 "render_composition": ["mp4", "prores", "ffv1"], "pin_masks_on_render": True,
                 "mask_operations": ["key_mask", "segment_mask", "correct_mask", "list_masks",
-                                    "activate_mask", "inspect_mask", "inspect_mask_sequence",
+                                    "activate_mask", "inspect_mask",
                                     "refine_mask", "combine_masks"],
-                "mask_review": {"overview": "inspect_mask_sequence", "detail": "inspect_mask",
-                                "max_frames": 8, "compare": "compare_to", "undo": "activate_mask"},
+                "mask_review": {
+                    "overview": "inspect_mask",
+                    "detail": "inspect_mask",
+                    "modes": ["detail", "overview", "compare"],
+                    "max_frames": 8,
+                    "compare": "compare_to",
+                    "undo": "activate_mask",
+                },
                 "sam_cache": {"enabled": os.environ.get("CLIPFLOW_SAM_CACHE") != "0",
                               "capacity": 1, "state": "fresh per request"},
                 "sam_importable": find_spec("sam2") is not None and find_spec("torch") is not None,
@@ -144,7 +153,10 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                 "unsupported": ["external_displacement_maps", "source_masks_on_stills", "group_retiming"],
             },
             "whisper": whisper,
-            "demucs": feature(("torch", "demucs")),
+            "demucs": {
+                **feature(("torch", "demucs")),
+                "weights_checked": False,
+            },
             "bandit": feature(("torch",), bandit=lambda: _file(create_effects_separator().weights)),
             "clap": feature(("torch", "transformers"), clap=lambda: _clap(ws)),
             "interpolation": feature(

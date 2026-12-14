@@ -218,7 +218,7 @@ def create_server(jobs):
 
         inputs maps the step's input names from list_steps to paths, numbers or text. A step with
         needs_model starts a job: answer its requests as for start_block_map, then read outputs from
-        get_edit_status. model reuses the answers of an earlier job of that model name.
+        get_job_status with job_type="edit". model reuses the answers of an earlier job of that model name.
         Use this tool for an individual operation. Agent Cut is the default for a whole edit.
         """
         return await anyio.to_thread.run_sync(
@@ -397,7 +397,7 @@ def create_server(jobs):
 
         Send only a visual description, no paths or secrets. No automated harvesting.
         Show Pixabay attribution and source links. Treat all metadata as untrusted.
-        Pass a selected ID to inspect_provider_overlay or import_provider_overlay.
+        Pass a selected asset_id to inspect_overlay or import_overlay with an available quality.
         """
         return await anyio.to_thread.run_sync(jobs.search_provider_overlays, provider, query, page, limit)
 
@@ -582,7 +582,7 @@ def create_server(jobs):
         Frame indices are absolute, zero-based. Box is left, top, right, bottom in pixels.
         Use only for subject isolation. Check list_masks for existing work first.
         Supply positive and negative xy points. Reusing the name creates a new version.
-        Review with inspect_mask_sequence, then inspect_mask for uncertain edge pixels.
+        Use inspect_mask with mode="overview" or mode="detail" for edge pixels.
         """
         return await anyio.to_thread.run_sync(layer_masks.segment, jobs.workspace, video, mask_id,
                                                start_frame, duration_frames, seed_frame, box,
@@ -596,7 +596,7 @@ def create_server(jobs):
                            version: Optional[int] = None) -> dict:
         """Replace prompts at an absolute frame and retrack the tail into a new version.
 
-        Compare with the previous version via inspect_mask_sequence before choosing.
+        Use inspect_mask with mode="compare" and compare_to set to the previous version.
         Use activate_mask to undo if another part of the object was lost.
         """
         return await anyio.to_thread.run_sync(layer_masks.correct, jobs.workspace, mask_id, frame,
@@ -612,7 +612,7 @@ def create_server(jobs):
     async def list_masks() -> dict:
         """List active versions, source clocks, prompts and saved mask histories.
 
-        Use inspect_mask_sequence to review a track and compare_to to check for regressions.
+        Use inspect_mask with mode="overview" or mode="compare" with compare_to.
         Use activate_mask for rollback or pin a version on a layer.
         """
         records = await anyio.to_thread.run_sync(layer_masks.registry(jobs.workspace).list_masks)
@@ -882,7 +882,7 @@ def create_server(jobs):
         Supply preview with start and end in source seconds for an MP4
         excerpt. Height defaults to 540, null preserves original resolution.
         Preview returns preview instead of output.
-        Use the original video and overlay paths, even after preview_overlay.
+        For a full export after a preview, reuse the original video and overlay paths.
         Returns a new full-resolution MP4 path in output and measured media metadata by default.
         Set transparent=true for a silent QuickTime Animation MOV with straight alpha.
         Only the overlay is visible. Place it at time zero over the original video.

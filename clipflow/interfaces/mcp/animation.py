@@ -137,9 +137,10 @@ def register_animation(server, jobs, read, write):
         uses field linear or luma, sampling earlier frames only. No automatic cut detection.
         Stack windows optionally select an index, start, end, enabled, mix and geometric mask.
         See animation_catalog.unified. For a new immutable revision pass the complete edited
-        plan, prior path and revision from inspect_animation. Use preview_animation,
-        review_animation and render_animation on the result. Final output is opaque over
-        black with first audio if available. Native project export is unsupported.
+        plan, prior path and revision from inspect_animation.
+        Use review_animation or render_animation with profile="preview".
+        Final output is opaque over black with first audio if available.
+        Native project export is unsupported.
         """
         return await anyio.to_thread.run_sync(save, jobs.workspace, plan, path, revision)
 
