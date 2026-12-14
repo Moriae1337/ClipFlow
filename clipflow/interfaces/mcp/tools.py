@@ -1396,9 +1396,16 @@ def create_server(jobs):
 
     @server.tool(annotations=read, structured_output=False)
     def get_model_requests(
-        job_id: str, max_requests: int = 1, layout: str = "sheet", include_schema: bool = True
+        job_id: str,
+        max_requests: int = 1,
+        layout: str = "sheet",
+        include_schema: bool = True,
+        request_id: Optional[str] = None,
     ):
         """Read pending requests with their scene evidence inline.
+
+        Supply request_id to read one specific pending request.
+        Otherwise read up to max_requests in publication order.
 
         layout="sheet" sends labelled images of up to 16 cards each (SCENE <scene_id> headers);
         layout="cards" sends each scene card separately. include_schema=False keeps only
@@ -1412,7 +1419,12 @@ def create_server(jobs):
         content: List[Union[TextContent, ImageContent]] = []
         included: dict[str, list[int]] = {}
         inline = text_size = image_size = 0
-        pending = jobs.pending_ids(job_id)[:max_requests]
+        if request_id is not None:
+            if max_requests != 1:
+                raise ValueError("Use max_requests=1 with request_id.")
+            pending = [request_id]
+        else:
+            pending = jobs.pending_ids(job_id)[:max_requests]
         for count, request_id in enumerate(pending):
             request = jobs.request(job_id, request_id)
             if not include_schema:
