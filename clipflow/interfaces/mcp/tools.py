@@ -297,23 +297,38 @@ def create_server(jobs):
             lambda: registry.search(provider, query, page, limit, confirmed=confirm)
         )
 
-    @server.tool(annotations=read)
+    @server.tool(annotations=ToolAnnotations(
+        readOnlyHint=True, destructiveHint=False, openWorldHint=True
+    ))
     async def search_sfx(
+        ctx: Context,
         query: str = "",
         folders: Optional[list[str]] = None,
         page: int = 1,
         limit: int = 10,
-        method: Literal[
+        method: Optional[Literal[
             "filename", "auto", "semantic", "hybrid"
-        ] = "filename",
+        ]] = None,
+        provider: str = "local",
     ) -> dict:
-        """Search or rank local sound effects.
+        """Search local or explicitly requested external sound libraries.
 
-        Use filename to browse folders or match words.
-        Use auto, semantic or hybrid to rank an English
-        sound description. Ranked results use page 1 only.
-        Local ownership and licenses are unknown.
+        Local defaults to filename search. Use auto, semantic or
+        hybrid for ranked English queries on page 1.
+        External providers support auto only. Send only sound
+        descriptions, never private paths or secrets.
+        Verify usage rights before using returned assets.
         """
+        if provider != "local":
+            if folders is not None or method not in (None, "auto"):
+                raise ValueError(
+                    "External providers require auto and no folders."
+                )
+            return await search_provider_sfx(
+                provider, query, ctx, page, limit
+            )
+
+        method = method or "filename"
         if method == "filename":
             return await anyio.to_thread.run_sync(
                 jobs.search_sfx, query, folders, page, limit
