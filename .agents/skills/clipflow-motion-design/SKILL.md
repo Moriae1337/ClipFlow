@@ -37,6 +37,9 @@ description: Design, animate and refine editable motion graphics for ClipFlow. U
 
 ## Build editable graphics
 
+- Read [Editability](references/editability.md)
+  when designing reusable controls, revising graphics
+  or preserving editable source projects.
 - Keep editable source files separate from rendered media.
 - Expose meaningful creative controls as scene parameters.
 - Connect each exposed parameter to actual scene behavior.
