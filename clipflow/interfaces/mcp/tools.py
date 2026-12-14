@@ -705,14 +705,34 @@ def create_server(jobs):
             left_version=left_version, right_version=right_version))
         return {"mask_id": output_id, **result.model_dump(mode="json")}
 
+    class CompositionPreview(BaseModel):
+        start_frame: int = 0
+        duration_frames: Optional[int] = None
+
     @server.tool(annotations=write)
-    async def render_composition(composition: str, profile: Literal["mp4", "ffv1", "prores"] = "mp4",
-                                 include_audio: bool = True) -> dict:
+    async def render_composition(
+        composition: str,
+        profile: Literal["mp4", "ffv1", "prores"] = "mp4",
+        include_audio: bool = True,
+        preview: Optional[CompositionPreview] = None,
+    ) -> dict:
         """Render the entire SDR timeline with pinned mask versions and an editable recipe.
 
+        Supply preview for a frame-range MP4 without pinning masks.
+        Preview returns preview instead of video.
+        Omit preview for a full render with pinned mask versions.
         MP4 uses preview encoding. ProRes and FFV1 are flattened masters. Overlay samples
         are 8-bit. Only the first base audio stream is eligible. No native project is built.
         """
+        if preview is not None:
+            if profile != "mp4" or not include_audio:
+                raise ValueError("Preview requires MP4 and default audio.")
+            return await preview_composition(
+                composition,
+                preview.start_frame,
+                preview.duration_frames,
+            )
+
         from clipflow.application.mcp.overlay_layers import render_final
         return await anyio.to_thread.run_sync(render_final, jobs.workspace, composition, profile, include_audio)
 
