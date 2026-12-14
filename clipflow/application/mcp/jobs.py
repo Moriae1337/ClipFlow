@@ -164,11 +164,13 @@ class EditJobs:
     def _require_idle(self):
         if self._closed:
             raise RuntimeError("Edit server is closed")
-        if self._active is not None or self.batches.active:
+        job_id = self._active or self.batches.active_job_id
+        if job_id is not None:
+            job_type = "edit" if self._active is not None else "batch"
             raise RuntimeError(
-                f"Another media operation is still computing (job {self._active}). If the user asked to "
-                "stop it, call cancel_edit for that job and start again once get_edit_status shows it "
-                "stopped; otherwise wait for it with get_edit_status."
+                f"Another media operation is still computing "
+                f"(job_id={job_id}, job_type={job_type}). "
+                "Check get_job_status. Use cancel_job only if requested."
             )
 
     def _replace_waiting(self) -> None:
@@ -1650,8 +1652,9 @@ class EditJobs:
         pending_id = next(iter(pending_ids), None)
         waiting = job.model.waiting_seconds() if pending_id and job.state == "running" else 0.0
         hint = (
-            {"hint": f"No answer for {waiting / 60:.0f} min: keep answering this job's requests; "
-                     "cancel_edit stops it."}
+            {"hint": f"No answer for {waiting / 60:.0f} min. "
+                     "Continue answering requests or use cancel_job "
+                     'with job_type="edit" if requested.'}
             if waiting >= WAITING_HINT_SECONDS else {}
         )
         return {

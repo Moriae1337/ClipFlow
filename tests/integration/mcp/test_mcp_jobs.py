@@ -146,7 +146,7 @@ def test_cancelled_native_work_retains_slot_and_never_publishes(tmp_path):
         started = jobs.start_edit(["source.mp4"], "music.wav", brief="Fight")
         assert operations.entered.wait(2)
         jobs.cancel(started["job_id"])
-        with pytest.raises(RuntimeError, match="still computing"):
+        with pytest.raises(RuntimeError, match=f"job_id={started['job_id']}, job_type=edit"):
             jobs.start_edit(["source.mp4"], "music.wav", brief="Other")
         operations.block.set()
         cancelled = until(jobs, started["job_id"], lambda status: status["state"] == "cancelled")
