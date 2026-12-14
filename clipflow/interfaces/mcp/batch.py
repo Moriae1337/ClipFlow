@@ -1,7 +1,7 @@
 """Connected-agent control of durable multi-video jobs; all paths remain workspace scoped."""
 
 import base64
-from typing import Optional
+from typing import Literal, Optional
 
 from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS
 
@@ -18,6 +18,44 @@ def register_batch_tools(server, jobs):
         if result is None:
             raise ValueError("No configured batch workspace")
         return result
+
+    def manager(job_type: str):
+        return jobs if job_type == "edit" else batches()
+
+    meta = {"clipflow/category": "jobs"}
+
+    @server.tool(annotations=read, structured_output=False, meta=meta)
+    async def get_job_status(
+        job_id: str,
+        job_type: Literal["edit", "batch"],
+        wait_seconds: float = 0,
+    ) -> dict:
+        """Read edit or batch progress, errors and outputs. Wait up to 20 seconds."""
+        return await anyio.to_thread.run_sync(
+            manager(job_type).status, job_id, wait_seconds
+        )
+
+    @server.tool(annotations=write, structured_output=False, meta=meta)
+    def cancel_job(
+        job_id: str,
+        job_type: Literal["edit", "batch"],
+    ) -> dict:
+        """Request cooperative cancellation of an edit or batch job."""
+        return manager(job_type).cancel(job_id)
+
+    @server.tool(annotations=read, structured_output=False, meta=meta)
+    def get_job_scene_card(
+        job_id: str,
+        job_type: Literal["edit", "batch"],
+        request_id: str,
+        scene_id: int,
+    ):
+        """Return visual evidence for a pending edit or batch request."""
+        card = manager(job_type).card(job_id, request_id, scene_id)
+        return [ImageContent(
+            type="image", data=base64.b64encode(card.image_bytes).decode("ascii"),
+            mimeType=card.mime_type,
+        )]
 
     @server.tool(annotations=write, structured_output=False)
     def start_batch(
