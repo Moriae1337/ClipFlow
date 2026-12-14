@@ -442,14 +442,32 @@ def create_server(jobs):
         result = await anyio.to_thread.run_sync(jobs.inspect_overlay, path, frames, asset_id)
         return with_sheets(result, "overlay", "sampled frames")
 
-    @server.tool(annotations=write)
-    async def import_overlay(asset_id: str) -> dict:
-        """Record a local overlay's origin and return its existing workspace path.
+    @server.tool(annotations=ToolAnnotations(
+        readOnlyHint=False, destructiveHint=False, openWorldHint=True
+    ))
+    async def import_overlay(
+        asset_id: str,
+        quality: Optional[Literal[
+            "tiny", "small", "medium", "large"
+        ]] = None,
+    ) -> dict:
+        """Register a local overlay or import a requested Pixabay video.
 
-        Use an asset_id from search_overlays. No download or media copy.
-        A null license means usage rights are unknown. ASS requires rendering before placement.
+        Local assets retain their existing path.
+        Pixabay requires explicit approval and available quality.
+        Show creator and source URL. Verify usage rights.
         """
-        return await anyio.to_thread.run_sync(jobs.import_overlay, asset_id)
+        if asset_id.startswith("pixabay:"):
+            if quality is None:
+                raise ValueError("Pixabay requires quality.")
+            return await import_provider_overlay(asset_id, quality)
+
+        if quality is not None:
+            raise ValueError("Local imports do not accept quality.")
+
+        return await anyio.to_thread.run_sync(
+            jobs.import_overlay, asset_id
+        )
 
     @server.tool(annotations=write)
     async def add_overlay(

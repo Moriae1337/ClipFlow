@@ -372,6 +372,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert tools["inspect_overlay"].annotations.readOnlyHint is False
             assert tools["inspect_overlay"].annotations.openWorldHint is True
             assert tools["import_overlay"].annotations.readOnlyHint is False
+            assert tools["import_overlay"].annotations.openWorldHint is True
             for operation in ("add_overlay", "update_layer"):
                 controls = set(tools[operation].inputSchema["properties"])
                 assert {"include_mask", "exclude_mask", "despill", "mask_space", "blend_strength"} <= controls
