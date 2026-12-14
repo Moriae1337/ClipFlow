@@ -3,7 +3,6 @@
 import json
 import math
 import os
-import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from uuid import uuid4
 
 from PIL import Image
 
+from clipflow.rendering.graphics_process import stop_render
 from clipflow.rendering.graphics_video import assemble_graphics_video
 from clipflow.rendering.layer_compatibility import probe_layer_media
 
@@ -133,11 +133,10 @@ def probe_blender(executable: Path) -> str:
     raise RuntimeError("Blender did not report its version")
 
 
-def _monitored_render(command, *, cwd, stdout, timeout, progress, **kwargs):
+def _monitored_render(command, *, frames: Path, timeout: int, progress: Callable[[int], None], **kwargs):
     """Report observed frame files and stop the render tree on interruption."""
-    frames = Path(command[command.index("--output") + 1]) / "frames"
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(command, cwd=cwd, stdout=stdout, start_new_session=os.name != "nt", **kwargs) as proc:
+    with subprocess.Popen(command, start_new_session=os.name != "nt", **kwargs) as proc:
         try:
             while True:
                 remaining = deadline - time.monotonic()
@@ -150,22 +149,7 @@ def _monitored_render(command, *, cwd, stdout, timeout, progress, **kwargs):
                 else:
                     return subprocess.CompletedProcess(command, status)
         except BaseException:
-            if proc.poll() is None:
-                try:
-                    if os.name == "nt":
-                        taskkill = Path(os.environ["SystemRoot"]) / "System32/taskkill.exe"
-                        subprocess.run(
-                            [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            timeout=10, creationflags=subprocess.CREATE_NO_WINDOW,
-                        )
-                    else:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
+            stop_render(proc)
             raise
 
 
@@ -236,7 +220,7 @@ def render_blender(
             if progress is None:
                 result = subprocess.run(command, **options)
             else:
-                result = _monitored_render(command, progress=progress, **options)
+                result = _monitored_render(command, frames=work / "frames", progress=progress, **options)
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError(
                 f"Blender exceeded {timeout} seconds"

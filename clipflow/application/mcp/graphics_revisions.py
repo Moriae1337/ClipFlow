@@ -30,9 +30,11 @@ def prepare_graphics_rerender(
     """
     info = inspect_graphics_source(ws, media=media, composition=composition, plan=plan, layer_id=layer_id)
     source = GraphicsSource.model_validate(info["source"])
-    blender = source.engine == "blender" and source.entrypoint == "scene/scene.py"
+    blender = source.engine == "blender"
+    if blender and source.entrypoint != "scene/scene.py":
+        raise ValueError("Expected a Blender scene/scene.py entrypoint")
     if not blender and source.engine != "hyperframes":
-        raise ValueError("Expected a HyperFrames graphics source")
+        raise ValueError("Unsupported graphics engine")
     if not blender and source.entrypoint != "scene/index.html":
         raise ValueError("Expected a HyperFrames scene/index.html entrypoint")
 

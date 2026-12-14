@@ -1,7 +1,6 @@
 """Build commands for rendering editable HyperFrames graphics."""
 
 import os
-import signal
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -11,6 +10,8 @@ from uuid import uuid4
 
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.layer import VisualLayer
+from clipflow.rendering.graphics_process import stop_render as _stop_render
+from clipflow.rendering.graphics_video import assemble_graphics_command
 from clipflow.rendering.layer_compatibility import probe_layer_media
 from clipflow.rendering.overlay_sources import sample_source_alpha
 
@@ -53,60 +54,6 @@ def hyperframes_command(
         "--output",
         str(output),
     ]
-
-
-def assemble_graphics_command(
-    frames: Path,
-    output: Path,
-    fps: Fraction,
-) -> list[str]:
-    """Assemble numbered PNG frames into a silent QTRLE MOV."""
-    if not 1 <= fps <= 240:
-        raise ValueError("Expected a frame rate from 1 to 240")
-
-    return [
-        "ffmpeg",
-        "-v",
-        "error",
-        "-nostdin",
-        "-n",
-        "-framerate",
-        str(fps),
-        "-start_number",
-        "1",
-        "-i",
-        str(frames / "frame_%06d.png"),
-        "-an",
-        "-c:v",
-        "qtrle",
-        "-pix_fmt",
-        "argb",
-        str(output),
-    ]
-
-
-def _stop_render(proc: subprocess.Popen) -> None:
-    """Attempt to stop the spawned render tree and reap its parent."""
-    if proc.poll() is not None:
-        return
-    try:
-        if os.name == "nt":
-            taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
-            subprocess.run(
-                [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW,
-            )
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-        proc.wait()
 
 
 def _run_render(stage: str, command: list[str], cwd: Path, env: dict[str, str], timeout: int) -> None:
