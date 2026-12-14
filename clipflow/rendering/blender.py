@@ -12,6 +12,9 @@ from uuid import uuid4
 
 from PIL import Image
 
+from clipflow.rendering.graphics_video import assemble_graphics_video
+from clipflow.rendering.layer_compatibility import probe_layer_media
+
 
 def blender_command(executable: Path) -> list[str]:
     """Build a background Blender command."""
@@ -380,3 +383,53 @@ def validate_blender_scene(
         "duration_frames": duration_frames,
         "external_assets": data["assets"],
     }
+
+
+def assemble_blender_video(
+    output: Path,
+    *,
+    width: int,
+    height: int,
+    fps: Fraction,
+    duration_frames: int,
+    require_transparency: bool = False,
+    timeout: int = 300,
+) -> Path:
+    """Validate Blender frames and assemble a silent graphics layer."""
+    validate_blender_frames(
+        output,
+        width=width,
+        height=height,
+        duration_frames=duration_frames,
+        require_transparency=require_transparency,
+    )
+
+    movie = assemble_graphics_video(
+        output / "frames",
+        output / "render.mov",
+        fps,
+        timeout=timeout,
+    )
+
+    media = probe_layer_media(movie)
+
+    if media.size != (width, height):
+        raise ValueError("Unexpected rendered video dimensions")
+
+    if len(media.pts) != duration_frames:
+        raise ValueError("Unexpected rendered video frame count")
+
+    if media.has_audio:
+        raise ValueError("Graphics layer must be silent")
+
+    if (media.codec, media.pixel_format) != ("qtrle", "argb"):
+        raise ValueError("Expected QTRLE with ARGB")
+
+    for index, pts in enumerate(media.pts):
+        if pts * media.tick != Fraction(index, 1) / fps:
+            raise ValueError(f"Unexpected timing at frame {index}")
+
+    if media.end * media.tick != duration_frames / fps:
+        raise ValueError("Unexpected rendered video duration")
+
+    return movie
