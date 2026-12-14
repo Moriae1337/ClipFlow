@@ -82,6 +82,7 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     whisper = feature(("faster_whisper", "ctranslate2", "onnxruntime"))
     if probe_runtime and not whisper["missing_modules"]:
         whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
+    whisper["weights_checked"] = bool(whisper["weights"])
     return {
         "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
         "inference_tested": False,
@@ -152,7 +153,10 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                 "unsupported": ["external_displacement_maps", "source_masks_on_stills", "group_retiming"],
             },
             "whisper": whisper,
-            "demucs": feature(("torch", "demucs")),
+            "demucs": {
+                **feature(("torch", "demucs")),
+                "weights_checked": False,
+            },
             "bandit": feature(("torch",), bandit=lambda: _file(create_effects_separator().weights)),
             "clap": feature(("torch", "transformers"), clap=lambda: _clap(ws)),
             "interpolation": feature(
