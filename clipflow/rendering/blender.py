@@ -4,6 +4,7 @@ import json
 import math
 import os
 import subprocess
+from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -36,6 +37,9 @@ def blender_render_command(
     output: Path,
     mode: Literal["preview", "final"] = "final",
     frame: Optional[int] = None,
+    *,
+    preview_frames: Optional[tuple[int, ...]] = None,
+    scale_percent: Optional[int] = None,
 ) -> list[str]:
     """Build a Blender scene render command without executing it.
 
@@ -49,6 +53,29 @@ def blender_render_command(
             raise ValueError("Expected a positive frame number")
         if mode != "preview":
             raise ValueError("Single frames require preview mode")
+
+    if preview_frames is not None:
+        if mode != "preview":
+            raise ValueError("Multiple frames require preview mode")
+
+        if frame is not None:
+            raise ValueError("Choose frame or preview_frames")
+
+        if not 1 <= len(preview_frames) <= 16:
+            raise ValueError("Expected 1 to 16 preview frames")
+
+        if any(type(i) is not int or i < 1 for i in preview_frames):
+            raise ValueError("Expected positive frame numbers")
+
+        if len(set(preview_frames)) != len(preview_frames):
+            raise ValueError("Duplicate preview frames")
+
+    if scale_percent is not None:
+        if mode != "preview":
+            raise ValueError("Scaling requires preview mode")
+
+        if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
+            raise ValueError("Expected preview scale from 1 to 100")
 
     command = [
         *blender_command(executable),
@@ -65,6 +92,15 @@ def blender_render_command(
 
     if frame is not None:
         command.extend(["--frame", str(frame)])
+
+    if preview_frames is not None:
+        command.extend([
+            "--frames",
+            ",".join(str(i) for i in preview_frames),
+        ])
+
+    if scale_percent is not None:
+        command.extend(["--scale-percent", str(scale_percent)])
 
     return command
 
@@ -102,6 +138,8 @@ def render_blender(
     output_root: Path,
     mode: Literal["preview", "final"] = "final",
     frame: Optional[int] = None,
+    preview_frames: Optional[tuple[int, ...]] = None,
+    scale_percent: Optional[int] = None,
     trusted: bool = False,
     timeout: int = 1800,
 ) -> Path:
@@ -137,7 +175,14 @@ def render_blender(
     work = output_root / ("blender-" + uuid4().hex)
 
     command = blender_render_command(
-        executable, script, parameters, work, mode, frame,
+        executable,
+        script,
+        parameters,
+        work,
+        mode,
+        frame,
+        preview_frames=preview_frames,
+        scale_percent=scale_percent,
     )
 
     work.mkdir()
@@ -179,6 +224,7 @@ def validate_blender_frames(
     duration_frames: int,
     frame: Optional[int] = None,
     require_transparency: bool = False,
+    preview_frames: Optional[tuple[int, ...]] = None,
 ) -> dict:
     """Validate Blender PNG frames against the requested canvas.
 
@@ -193,15 +239,33 @@ def validate_blender_frames(
         if type(frame) is not int or not 1 <= frame <= duration_frames:
             raise ValueError("Preview frame outside scene duration")
 
+    if preview_frames is not None:
+        if frame is not None:
+            raise ValueError("Choose frame or preview_frames")
+
+        if not 1 <= len(preview_frames) <= 16:
+            raise ValueError("Expected 1 to 16 preview frames")
+
+        if any(
+            type(i) is not int or not 1 <= i <= duration_frames
+            for i in preview_frames
+        ):
+            raise ValueError("Preview frame outside scene duration")
+
+        if len(set(preview_frames)) != len(preview_frames):
+            raise ValueError("Duplicate preview frames")
+
     frames = output / "frames"
 
     if not frames.is_dir():
         raise FileNotFoundError(frames)
 
-    indices = (
-        [frame] if frame is not None
-        else range(1, duration_frames + 1)
-    )
+    if preview_frames is not None:
+        indices = preview_frames
+    elif frame is not None:
+        indices = (frame,)
+    else:
+        indices = range(1, duration_frames + 1)
 
     expected = {f"frame_{i:06d}.png" for i in indices}
     actual = {
@@ -433,3 +497,194 @@ def assemble_blender_video(
         raise ValueError("Unexpected rendered video duration")
 
     return movie
+
+
+@dataclass(frozen=True)
+class BlenderRenderResult:
+    """Describe a validated Blender render and its editable scene."""
+
+    directory: Path
+    scene: Path
+    movie: Path
+    width: int
+    height: int
+    fps: Fraction
+    duration_frames: int
+    external_assets: tuple[str, ...]
+
+
+def render_blender_graphics(
+    *,
+    executable: Path,
+    script: Path,
+    parameters: Path,
+    output_root: Path,
+    width: int,
+    height: int,
+    fps: Fraction,
+    duration_frames: int,
+    require_transparency: bool = False,
+    trusted: bool = False,
+    timeout: int = 1800,
+    assembly_timeout: int = 300,
+) -> BlenderRenderResult:
+    """Render and validate an editable Blender graphics scene.
+
+    :param timeout: Maximum Blender render time in seconds.
+    :param assembly_timeout: Maximum FFmpeg time in seconds.
+    :returns: Validated scene, video and external dependencies.
+    """
+    if trusted is not True:
+        raise PermissionError("Only render trusted Blender scripts")
+
+    for value in (width, height, duration_frames):
+        if type(value) is not int or value < 1:
+            raise ValueError("Expected positive dimensions and duration")
+
+    if not 1 <= fps <= 240:
+        raise ValueError("Expected a frame rate from 1 to 240")
+
+    if type(assembly_timeout) is not int or assembly_timeout < 1:
+        raise ValueError("Expected a positive assembly timeout")
+
+    work = render_blender(
+        executable=executable,
+        script=script,
+        parameters=parameters,
+        output_root=output_root,
+        trusted=trusted,
+        timeout=timeout,
+    )
+
+    scene = work / "scene.blend"
+
+    if not scene.is_file() or scene.stat().st_size == 0:
+        raise RuntimeError("Missing or empty Blender scene")
+
+    metadata = probe_blender_scene(executable, scene)
+
+    validated = validate_blender_scene(
+        metadata,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_frames=duration_frames,
+    )
+
+    movie = assemble_blender_video(
+        work,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_frames=duration_frames,
+        require_transparency=require_transparency,
+        timeout=assembly_timeout,
+    )
+
+    return BlenderRenderResult(
+        directory=work,
+        scene=scene,
+        movie=movie,
+        width=width,
+        height=height,
+        fps=fps,
+        duration_frames=duration_frames,
+        external_assets=tuple(validated["external_assets"]),
+    )
+
+
+@dataclass(frozen=True)
+class BlenderPreviewResult:
+    """Describe validated preview images in request order."""
+
+    directory: Path
+    images: tuple[Path, ...]
+    frames: tuple[int, ...]
+    width: int
+    height: int
+    scale_percent: int
+
+
+def preview_blender_graphics(
+    *,
+    executable: Path,
+    script: Path,
+    parameters: Path,
+    output_root: Path,
+    width: int,
+    height: int,
+    duration_frames: int,
+    frames: tuple[int, ...],
+    scale_percent: int = 50,
+    require_transparency: bool = False,
+    trusted: bool = False,
+    timeout: int = 300,
+) -> BlenderPreviewResult:
+    """Render selected scene frames in one Blender process.
+
+    :param frames: One-based scene frames in requested order.
+    :param scale_percent: Percentage of the final canvas dimensions.
+    :param timeout: Maximum execution time in seconds.
+    """
+    if trusted is not True:
+        raise PermissionError("Only render trusted Blender scripts")
+
+    for value in (width, height, duration_frames):
+        if type(value) is not int or value < 1:
+            raise ValueError("Expected positive dimensions and duration")
+
+    if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
+        raise ValueError("Expected preview scale from 1 to 100")
+
+    if not 1 <= len(frames) <= 16:
+        raise ValueError("Expected 1 to 16 preview frames")
+
+    if any(
+        type(i) is not int or not 1 <= i <= duration_frames
+        for i in frames
+    ):
+        raise ValueError("Preview frame outside scene duration")
+
+    if len(set(frames)) != len(frames):
+        raise ValueError("Duplicate preview frames")
+
+    preview_width = width * scale_percent // 100
+    preview_height = height * scale_percent // 100
+
+    if min(preview_width, preview_height) < 1:
+        raise ValueError("Preview dimensions are too small")
+
+    work = render_blender(
+        executable=executable,
+        script=script,
+        parameters=parameters,
+        output_root=output_root,
+        mode="preview",
+        preview_frames=frames,
+        scale_percent=scale_percent,
+        trusted=trusted,
+        timeout=timeout,
+    )
+
+    validate_blender_frames(
+        work,
+        width=preview_width,
+        height=preview_height,
+        duration_frames=duration_frames,
+        preview_frames=frames,
+        require_transparency=require_transparency,
+    )
+
+    images = tuple(
+        work / "frames" / f"frame_{i:06d}.png"
+        for i in frames
+    )
+
+    return BlenderPreviewResult(
+        directory=work,
+        images=images,
+        frames=frames,
+        width=preview_width,
+        height=preview_height,
+        scale_percent=scale_percent,
+    )

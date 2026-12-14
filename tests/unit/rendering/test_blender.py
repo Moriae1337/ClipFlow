@@ -12,9 +12,11 @@ from PIL import Image
 from clipflow.rendering.blender import (
     blender_command,
     blender_render_command,
+    preview_blender_graphics,
     probe_blender,
     probe_blender_scene,
     render_blender,
+    render_blender_graphics,
     validate_blender_frames,
     validate_blender_scene,
 )
@@ -390,3 +392,284 @@ def test_probe_blender_scene(run, tmp_path, scene_metadata):
     result = probe_blender_scene(Path("blender.exe"), scene)
 
     assert result == payload
+
+
+@pytest.fixture
+def graphics_request(blender_scene):
+    return {
+        **blender_scene,
+        "width": 1920,
+        "height": 1080,
+        "fps": Fraction(24),
+        "duration_frames": 120,
+        "trusted": True,
+    }
+
+
+@patch("clipflow.rendering.blender.assemble_blender_video")
+@patch("clipflow.rendering.blender.probe_blender_scene")
+@patch("clipflow.rendering.blender.render_blender")
+def test_complete_blender_render(
+    render, probe, assemble, graphics_request, scene_metadata, tmp_path,
+):
+    work = tmp_path / "work"
+    work.mkdir()
+
+    scene = work / "scene.blend"
+    scene.write_bytes(b"scene")
+
+    render.return_value = work
+    probe.return_value = scene_metadata
+    assemble.return_value = work / "render.mov"
+
+    result = render_blender_graphics(**graphics_request)
+
+    assert result.scene == scene
+    assert result.movie == work / "render.mov"
+    assert result.duration_frames == 120
+    assert result.fps == Fraction(24)
+
+    render.assert_called_once()
+    probe.assert_called_once()
+    assemble.assert_called_once()
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_complete_render_requires_trust(render, graphics_request):
+    graphics_request["trusted"] = False
+
+    with pytest.raises(PermissionError):
+        render_blender_graphics(**graphics_request)
+
+    render.assert_not_called()
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_missing_rendered_scene(render, graphics_request, tmp_path):
+    render.return_value = tmp_path
+
+    with pytest.raises(RuntimeError, match="Blender scene"):
+        render_blender_graphics(**graphics_request)
+
+
+@patch("clipflow.rendering.blender.assemble_blender_video")
+@patch("clipflow.rendering.blender.probe_blender_scene")
+@patch("clipflow.rendering.blender.render_blender")
+def test_invalid_scene_stops_assembly(
+    render, probe, assemble, graphics_request, scene_metadata, tmp_path,
+):
+    (tmp_path / "scene.blend").write_bytes(b"scene")
+    render.return_value = tmp_path
+    probe.return_value = {**scene_metadata, "camera": None}
+
+    with pytest.raises(ValueError, match="camera"):
+        render_blender_graphics(**graphics_request)
+
+    assemble.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"width": 0},
+        {"height": -1},
+        {"duration_frames": 0},
+        {"fps": Fraction(0)},
+        {"fps": Fraction(241)},
+        {"assembly_timeout": 0},
+    ],
+)
+@patch("clipflow.rendering.blender.render_blender")
+def test_invalid_graphics_request(render, graphics_request, change):
+    with pytest.raises(ValueError):
+        render_blender_graphics(**{**graphics_request, **change})
+
+    render.assert_not_called()
+
+
+def test_multiple_blender_preview_frames():
+    command = blender_render_command(
+        Path("blender.exe"),
+        Path("scene.py"),
+        Path("parameters.json"),
+        Path("output"),
+        mode="preview",
+        preview_frames=(1, 52, 120),
+        scale_percent=50,
+    )
+
+    assert command[-4:] == [
+        "--frames", "1,52,120",
+        "--scale-percent", "50",
+    ]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"preview_frames": ()},
+        {"preview_frames": (0, 1)},
+        {"preview_frames": (1, 1)},
+        {"preview_frames": (True, 2)},
+        {"preview_frames": tuple(range(1, 18))},
+        {"frame": 1, "preview_frames": (2, 3)},
+        {"scale_percent": 0},
+        {"scale_percent": 101},
+        {"scale_percent": True},
+        {"scale_percent": 0.5},
+    ],
+)
+def test_invalid_multiple_preview_options(options):
+    with pytest.raises(ValueError):
+        blender_render_command(
+            Path("blender.exe"),
+            Path("scene.py"),
+            Path("parameters.json"),
+            Path("output"),
+            mode="preview",
+            **options,
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"preview_frames": (1, 52, 120)},
+        {"scale_percent": 50},
+    ],
+)
+def test_final_rejects_preview_options(options):
+    with pytest.raises(ValueError):
+        blender_render_command(
+            Path("blender.exe"),
+            Path("scene.py"),
+            Path("parameters.json"),
+            Path("output"),
+            mode="final",
+            **options,
+        )
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_render_forwards_preview_options(run, blender_scene):
+    run.return_value.returncode = 0
+
+    render_blender(
+        **blender_scene,
+        trusted=True,
+        mode="preview",
+        preview_frames=(1, 52, 120),
+        scale_percent=50,
+    )
+
+    command = run.call_args.args[0]
+
+    assert command[-4:] == [
+        "--frames", "1,52,120",
+        "--scale-percent", "50",
+    ]
+
+
+@pytest.fixture
+def preview_request(blender_scene):
+    return {
+        **blender_scene,
+        "width": 1920,
+        "height": 1080,
+        "duration_frames": 120,
+        "frames": (1, 52, 120),
+        "scale_percent": 50,
+        "trusted": True,
+    }
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_blender_graphics_preview(render, preview_request, tmp_path):
+    directory = tmp_path / "frames"
+    directory.mkdir()
+
+    for index in (1, 52, 120):
+        image = Image.new("RGB", (960, 540))
+        image.save(directory / f"frame_{index:06d}.png")
+
+    render.return_value = tmp_path
+
+    result = preview_blender_graphics(**preview_request)
+
+    assert result.width == 960
+    assert result.height == 540
+    assert result.frames == (1, 52, 120)
+    assert len(result.images) == 3
+    assert all(path.is_file() for path in result.images)
+
+    render.assert_called_once()
+    assert render.call_args.kwargs["mode"] == "preview"
+    assert render.call_args.kwargs["scale_percent"] == 50
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_preview_preserves_order(render, preview_request, tmp_path):
+    directory = tmp_path / "frames"
+    directory.mkdir()
+
+    for index in (120, 1, 52):
+        Image.new("RGB", (960, 540)).save(
+            directory / f"frame_{index:06d}.png"
+        )
+
+    render.return_value = tmp_path
+    preview_request["frames"] = (120, 1, 52)
+
+    result = preview_blender_graphics(**preview_request)
+
+    assert result.frames == (120, 1, 52)
+    assert result.images[0].name == "frame_000120.png"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"frames": ()},
+        {"frames": (121,)},
+        {"frames": (1, 1)},
+        {"frames": (0,)},
+        {"frames": (True,)},
+        {"frames": tuple(range(1, 18))},
+        {"scale_percent": 0},
+        {"scale_percent": 101},
+        {"width": 1, "scale_percent": 10},
+    ],
+)
+@patch("clipflow.rendering.blender.render_blender")
+def test_invalid_graphics_preview(render, preview_request, change):
+    with pytest.raises(ValueError):
+        preview_blender_graphics(**{**preview_request, **change})
+
+    render.assert_not_called()
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_preview_rejects_missing_frame(
+    render, preview_request, tmp_path,
+):
+    directory = tmp_path / "frames"
+    directory.mkdir()
+
+    Image.new("RGB", (960, 540)).save(
+        directory / "frame_000001.png"
+    )
+
+    render.return_value = tmp_path
+
+    with pytest.raises(ValueError, match="Missing frame"):
+        preview_blender_graphics(**preview_request)
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_preview_requires_trust(render, preview_request):
+    preview_request["trusted"] = False
+
+    with pytest.raises(PermissionError):
+        preview_blender_graphics(**preview_request)
+
+    render.assert_not_called()
