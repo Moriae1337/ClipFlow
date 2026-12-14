@@ -297,6 +297,18 @@ def create_server(jobs):
             lambda: registry.search(provider, query, page, limit, confirmed=confirm)
         )
 
+    def search_result(data: dict, provider: str, method: str) -> dict:
+        """Normalize successful sound searches without losing ranking details."""
+        if data.get("cancelled"):
+            return data
+
+        return {
+            **data,
+            "provider": provider,
+            "search_method": method,
+            "next_page": data.get("next_page"),
+        }
+
     @server.tool(annotations=ToolAnnotations(
         readOnlyHint=True, destructiveHint=False, openWorldHint=True
     ))
@@ -324,25 +336,28 @@ def create_server(jobs):
                 raise ValueError(
                     "External providers require auto and no folders."
                 )
-            return await search_provider_sfx(
+            data = await search_provider_sfx(
                 provider, query, ctx, page, limit
             )
+            return search_result(data, provider, "auto")
 
         method = method or "filename"
         if method == "filename":
-            return await anyio.to_thread.run_sync(
+            data = await anyio.to_thread.run_sync(
                 jobs.search_sfx, query, folders, page, limit
             )
+            return search_result(data, provider, method)
 
         if page != 1:
             raise ValueError("Ranked search supports page 1 only.")
 
         from clipflow.application.editing.cues import rank_sfx
 
-        return await anyio.to_thread.run_sync(
+        data = await anyio.to_thread.run_sync(
             rank_sfx, jobs.workspace, query,
             folders, limit, True, method
         )
+        return search_result(data, provider, method)
 
     @server.tool(annotations=read)
     async def search_overlays(
