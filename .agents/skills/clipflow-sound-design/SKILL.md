@@ -37,6 +37,8 @@ description: Design and refine sound effects for video in ClipFlow. Use for Fole
 - Account for differences in timing anchors.
 - Read [Synchronization](references/synchronization.md)
   when timing sound effects against picture or other layers.
+- Read [Mixing](references/mixing.md) when balancing
+  layers, adjusting dynamics or preserving existing audio.
 - Preserve the original version for comparison.
 
 ## Review
