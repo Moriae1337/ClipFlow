@@ -357,6 +357,7 @@ def test_workspace_overlay_revisions_and_frame_range(tmp_path):
 
     from clipflow.application.editing.mask_registry import MaskRegistryStore
     from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.overlay_layers import replace_composition_source
     from clipflow.application.mcp.workspace import Workspace
     from clipflow.segmentation.revisions import MaskRevision
 
@@ -373,6 +374,17 @@ def test_workspace_overlay_revisions_and_frame_range(tmp_path):
         both = jobs.add_overlay(composition=first["composition"], layer_id="b", start_frame=7, **args)
         path = both["composition"]
         original = (tmp_path / path).read_bytes()
+        original_media = (tmp_path / "dot.png").read_bytes()
+        Image.new("RGBA", (16, 16), (0, 255, 0, 255)).save(tmp_path / "green.png")
+        replaced = replace_composition_source(jobs.workspace, path, "a", "green.png")
+        assert replaced["revision"] != both["revision"]
+        assert replaced["order"] == both["order"]
+        assert (tmp_path / path).read_bytes() == original
+        assert (tmp_path / "dot.png").read_bytes() == original_media
+        expected = jobs.inspect_composition(path)["layers"]
+        expected[1]["source_id"] = "green.png"
+        assert jobs.inspect_composition(replaced["composition"])["layers"] == expected
+
         changed = jobs.update_layer(path, "a", enabled=False, start_frame=2, index=2)
         assert changed["order"] == ["base", "b", "a"]
         assert (tmp_path / path).read_bytes() == original
@@ -395,6 +407,10 @@ def test_workspace_overlay_revisions_and_frame_range(tmp_path):
         track = store.storage.save(MaskRevision((coverage,)),
                                    source_id="base.mp4", start_frame=7, fps=Fraction(30000, 1001))
         store.register("subject", track, "manual", {})
+        live = jobs.update_layer(path, "b", mask={"mask_id": "subject"})
+        pinned = replace_composition_source(jobs.workspace, live["composition"], "b", "green.png")
+        assert jobs.inspect_composition(pinned["composition"])["layers"][2]["mask"]["version"] == 1
+        assert jobs.inspect_composition(live["composition"])["layers"][2]["mask"]["version"] is None
         masked = jobs.update_layer(path, "b", mask={"mask_id": "subject", "invert": True, "version": 1},
                                    track_matte={"layer_id": "base", "mode": "alpha"})
         preview = jobs.preview_composition(masked["composition"], 7, 1)
@@ -430,6 +446,27 @@ def test_workspace_overlay_revisions_and_frame_range(tmp_path):
         # Source frames 3 and 4 repeat twice each at half speed.
         timed = jobs.update_layer(pulse["composition"], "pulse", source_start_seconds=3 * 1001 / 30000,
                                   source_end_seconds=5 * 1001 / 30000, speed=0.5, loop=True, reverse=True)
+        pulse_track = store.storage.save(
+            MaskRevision((coverage,)), source_id="pulse.mp4", start_frame=4, fps=Fraction(30000, 1001)
+        )
+        store.register("pulse_mask", pulse_track, "manual", {})
+        tracked = jobs.update_layer(
+            timed["composition"], "pulse", mask={"mask_id": "pulse_mask", "time_space": "source"}
+        )
+        runs = tmp_path / "output" / "mcp"
+        before = set(runs.iterdir())
+        with pytest.raises(FileNotFoundError, match="missing.png"):
+            replace_composition_source(jobs.workspace, path, "a", "missing.png")
+        with pytest.raises(ValueError, match="different file"):
+            replace_composition_source(jobs.workspace, path, "a", "./dot.png")
+        with pytest.raises(ValueError, match="inside the configured workspace"):
+            replace_composition_source(jobs.workspace, path, "a", "../outside.png")
+        with pytest.raises(ValueError, match="static PNG"):
+            replace_composition_source(jobs.workspace, timed["composition"], "pulse", "dot.png")
+        with pytest.raises(ValueError, match="Mask source mismatch"):
+            replace_composition_source(jobs.workspace, tracked["composition"], "pulse", "base.mp4")
+        assert set(runs.iterdir()) == before
+
         with pytest.raises(ValueError, match="exceeds"):
             jobs.update_layer(timed["composition"], "pulse", loop=False)
         for start, count, expected in ((0, 8, [1, 2, 5, 6]), (5, 1, [5]), (4, 3, [5, 6])):

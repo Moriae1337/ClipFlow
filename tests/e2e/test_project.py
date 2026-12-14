@@ -8,7 +8,7 @@ from time import perf_counter
 import numpy as np
 import pytest
 
-from clipflow.application.editing.project import render_project
+from clipflow.application.editing.project import render_project, replace_project_source
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.project import Adjustment, ProjectPlan
 from clipflow.contracts.review_policy import ReviewPolicy
@@ -81,7 +81,31 @@ def test_project(tmp_path):
     Image.new("RGBA", (160, 90), "white").save(tmp_path / "title.png")
     info = render_project(ws, restored, start=23, end=24)["layers"]
     assert info["order"] == ["base", "title"] and info["render_supported"]
+    with pytest.raises(ValueError, match="no visual layers"):
+        replace_project_source(ws, plan, "title", "title.png")
+    with pytest.raises(FileNotFoundError, match="missing.png"):
+        replace_project_source(ws, restored, "title", "missing.png")
     assert not (tmp_path / "output").exists()
+
+    Image.new("RGBA", (160, 90), (0, 255, 0, 128)).save(tmp_path / "title_v2.png")
+    original = restored.model_dump(mode="json")
+    revised = replace_project_source(ws, restored, "title", "title_v2.png")
+    revision_path = tmp_path / revised["plan"]
+    revision_bytes = revision_path.read_bytes()
+    saved = ProjectPlan.model_validate_json(revision_bytes)
+    expected = restored.model_dump(mode="json")
+    expected["layers"][0]["source_id"] = "title_v2.png"
+    assert saved.model_dump(mode="json") == expected
+    assert restored.model_dump(mode="json") == original
+    assert render_project(ws, revised["plan"])["layers"] == info
+
+    with pytest.raises(ValueError, match="lose transparency"):
+        replace_project_source(ws, revised["plan"], "title", "title.png")
+    reverted = replace_project_source(ws, revised["plan"], "title", "title.png", allow_alpha_loss=True)
+    assert reverted["revision"] != revised["revision"]
+    assert ProjectPlan.model_validate_json((tmp_path / reverted["plan"]).read_bytes()) == restored
+    assert revision_path.read_bytes() == revision_bytes
+    assert not list((tmp_path / "output").rglob("*.mp4"))
 
     def run(**kwargs):
         result = render_project(ws, plan, True, **kwargs)

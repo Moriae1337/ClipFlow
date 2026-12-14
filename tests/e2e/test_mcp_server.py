@@ -133,7 +133,11 @@ LEGACY_WITHOUT_DOCS = {
 
 
 EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
-    "rank_sfx", "review_reel", "fetch_model_weights",
+    "preview_graphics",
+    "inspect_graphics_source",
+    "render_graphics",
+    "rerender_graphics",
+    "rank_sfx", "review_reel", "fetch_model_weights", "replace_layer_source",
     "get_job_status", "cancel_job", "get_job_scene_card",
 }
 
@@ -219,10 +223,48 @@ def test_capabilities_distinguish_packages_from_weights(tmp_path, monkeypatch):
     (tmp_path / "rife46.bin").write_bytes(b"fixture")
     report = capabilities.get_capabilities(Workspace(tmp_path))
     assert report["cuda"] is None
+    graphics = report["features"]["graphics_sources"]
+    assert graphics["operation"] == "inspect_graphics_source"
+    assert "lookup" not in graphics
+    assert graphics["nested_layers"] is True
+    assert graphics["media_hash_verified"] and graphics["dependency_checks"] == "existence"
+    assert not graphics["executes_scripts"] and not graphics["render_supported"]
+    replacement = report["features"]["editable_sources"]
+    assert replacement["operation"] == "replace_layer_source"
+    assert "targets" not in replacement and "sources" not in replacement
+    assert not replacement["renders_media"] and not replacement["archives_media"]
+    assert replacement["alpha_loss_checked"] is True
+    assert replacement["alpha_sampling"]["override_default"] is False
     assert report["features"]["interpolation"] == {
         "missing_modules": ["torch"],
         "weights": {"rife": "present", "film": "missing"},
     }
+
+
+def test_hyperframes_capabilities_do_not_launch_programs(tmp_path, monkeypatch):
+    from clipflow.application.mcp.capabilities import get_capabilities
+    from clipflow.application.mcp.workspace import Workspace
+
+    ws = Workspace(tmp_path)
+    monkeypatch.delenv("CLIPFLOW_NODE_EXE", raising=False)
+    monkeypatch.delenv("CLIPFLOW_HYPERFRAMES_CLI", raising=False)
+    monkeypatch.setattr("subprocess.Popen", lambda *args, **kwargs: pytest.fail("Unexpected process"))
+    features = get_capabilities(ws)["features"]
+    missing = features["hyperframes"]
+    assert not missing["configured"] and "CLIPFLOW_NODE_EXE" in missing["reason"]
+    assert features["graphics_sources"]["operation"] == "inspect_graphics_source"
+
+    for name, filename in (("CLIPFLOW_NODE_EXE", "node.exe"), ("CLIPFLOW_HYPERFRAMES_CLI", "cli.mjs")):
+        path = tmp_path / filename
+        path.touch()
+        monkeypatch.setenv(name, str(path))
+    configured = get_capabilities(ws)["features"]["hyperframes"]
+    assert configured["configured"] and not configured["runtime_verified"]
+    assert configured["profiles"] == ["lossless", "prores"]
+    assert configured["requires_confirmation"] and configured["supports_parameters"]
+    assert not missing["mcp_render_available"]
+    assert configured["operations"] == ["render_graphics", "rerender_graphics"]
+    assert configured["mcp_render_available"] and configured["operation"] == "rerender_graphics"
 
 
 def test_pixabay_search_is_explicit_cached_and_redacted(tmp_path, monkeypatch):
@@ -391,6 +433,35 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert tools["inspect_overlay"].annotations.openWorldHint is True
             assert tools["import_overlay"].annotations.readOnlyHint is False
             assert tools["import_overlay"].annotations.openWorldHint is True
+            first = tools["render_graphics"]
+            assert first.annotations.openWorldHint and not first.annotations.readOnlyHint
+            assert set(first.inputSchema["required"]) == {
+                "scene", "source_id", "width", "height", "fps_num", "duration_frames",
+            }
+            fields = first.inputSchema["properties"]
+            assert {"trusted", "node", "cli", "revision", "approved_fingerprint"}.isdisjoint(fields)
+            assert fields["fps_den"]["default"] == 1 and fields["profile"]["default"] == "lossless"
+            rerender = tools["rerender_graphics"]
+            assert rerender.annotations.openWorldHint and not rerender.annotations.readOnlyHint
+            assert set(rerender.inputSchema["properties"]) == {
+                "media", "composition", "plan", "layer_id", "parameters", "profile",
+            }
+            assert rerender.inputSchema["required"] == ["parameters"]
+            assert rerender.inputSchema["properties"]["profile"]["default"] == "lossless"
+            graphics = tools["inspect_graphics_source"]
+            assert graphics.annotations.readOnlyHint is True
+            assert graphics.annotations.openWorldHint is False
+            assert not graphics.inputSchema.get("required")
+            assert set(graphics.inputSchema["properties"]) == {"media", "composition", "plan", "layer_id"}
+            replace = tools["replace_layer_source"]
+            assert replace.annotations.readOnlyHint is False
+            assert replace.annotations.destructiveHint is False
+            assert replace.annotations.openWorldHint is False
+            assert set(replace.inputSchema["required"]) == {"layer_id", "source"}
+            fields = replace.inputSchema["properties"]
+            assert set(fields) == {"layer_id", "source", "composition", "plan", "allow_alpha_loss"}
+            assert fields["allow_alpha_loss"]["default"] is False
+            assert fields["allow_alpha_loss"]["type"] == "boolean"
             for operation in ("add_overlay", "update_layer"):
                 controls = set(tools[operation].inputSchema["properties"])
                 assert {"include_mask", "exclude_mask", "despill", "mask_space", "blend_strength"} <= controls
