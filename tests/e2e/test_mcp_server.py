@@ -15,7 +15,8 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-EXPECTED_TOOLS = {
+# Frozen migration baseline. Add new names to EXPECTED_TOOLS below.
+LEGACY_WITHOUT_DOCS = {
     "animation_catalog",
     "animation_recipe",
     "animate_cut",
@@ -54,14 +55,11 @@ EXPECTED_TOOLS = {
     "align_dialogue",
     "music_cues",
     "shot_cues",
-    "rank_sfx",
     "render_project",
-    "review_reel",
     "separate_audio",
     "mix_audio",
     "get_capabilities",
     "check_model_weights",
-    "fetch_model_weights",
     "narration_capabilities",
     "list_elevenlabs_voices",
     "narrate",
@@ -117,6 +115,42 @@ EXPECTED_TOOLS = {
     "text_preflight",
     "try_cut",
 }
+
+
+EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {"rank_sfx", "review_reel", "fetch_model_weights"}
+
+
+def _check_tool_docs(tools):
+    """Check published examples without invoking potentially mutating operations."""
+    from jsonschema import Draft202012Validator
+
+    for name, tool in tools.items():
+        meta = tool.meta or {}
+        if name in LEGACY_WITHOUT_DOCS and not any(key.startswith("clipflow/") for key in meta):
+            continue
+        assert (tool.description or "").strip(), f"{name}: add a tool description"
+        category = meta.get("clipflow/category")
+        assert isinstance(category, str) and category.strip(), f"{name}: add clipflow/category"
+
+        links = meta.get("clipflow/related", [])
+        assert isinstance(links, list), f"{name}: clipflow/related must be a list"
+        for link in links:
+            assert isinstance(link, str) and link in tools, f"{name}: unknown related tool {link!r}"
+            assert link != name, f"{name}: remove the self link"
+        assert len(links) == len(set(links)), f"{name}: duplicate related tool"
+
+        examples = meta.get("clipflow/examples", [])
+        assert isinstance(examples, list), f"{name}: clipflow/examples must be a list"
+        schema = tool.inputSchema
+        for index, args in enumerate(examples):
+            label = f"{name} clipflow/examples[{index}]"
+            assert isinstance(args, dict), f"{label}: expected an argument object"
+            if "properties" in schema and "additionalProperties" not in schema and "patternProperties" not in schema:
+                unknown = args.keys() - schema["properties"].keys()
+                assert not unknown, f"{label}: unknown arguments {sorted(unknown)}"
+            error = next(Draft202012Validator(schema).iter_errors(args), None)
+            if error:
+                pytest.fail(f"{label} {error.json_path}: {error.message}")
 
 
 def test_model_download_needs_client_confirmation(tmp_path, monkeypatch):
@@ -183,6 +217,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
         try:
             server = create_server(jobs)
             tools = {tool.name: tool for tool in await server.list_tools()}
+            _check_tool_docs(tools)
             assert set(tools) == EXPECTED_TOOLS
             assert tools["get_capabilities"].annotations.readOnlyHint is True
             assert tools["check_model_weights"].annotations.readOnlyHint is True
