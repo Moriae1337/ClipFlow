@@ -299,14 +299,35 @@ def create_server(jobs):
 
     @server.tool(annotations=read)
     async def search_sfx(
-        query: str = "", folders: Optional[list[str]] = None, page: int = 1, limit: int = 10,
+        query: str = "",
+        folders: Optional[list[str]] = None,
+        page: int = 1,
+        limit: int = 10,
+        method: Literal[
+            "filename", "auto", "semantic", "hybrid"
+        ] = "filename",
     ) -> dict:
-        """Search local sound paths by words in any order. Default folder is sfxs unless configured.
+        """Search or rank local sound effects.
 
-        Choose workspace folders, leave query empty to browse, keep limit 1-10
-        across pages. Local ownership and licenses are unknown.
+        Use filename to browse folders or match words.
+        Use auto, semantic or hybrid to rank an English
+        sound description. Ranked results use page 1 only.
+        Local ownership and licenses are unknown.
         """
-        return await anyio.to_thread.run_sync(jobs.search_sfx, query, folders, page, limit)
+        if method == "filename":
+            return await anyio.to_thread.run_sync(
+                jobs.search_sfx, query, folders, page, limit
+            )
+
+        if page != 1:
+            raise ValueError("Ranked search supports page 1 only.")
+
+        from clipflow.application.editing.cues import rank_sfx
+
+        return await anyio.to_thread.run_sync(
+            rank_sfx, jobs.workspace, query,
+            folders, limit, True, method
+        )
 
     @server.tool(annotations=read)
     async def search_overlays(
