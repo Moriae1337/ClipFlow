@@ -844,10 +844,23 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(jobs.composite_layers, video, layers)
 
+    class OverlayPreview(BaseModel):
+        start: float
+        end: float
+        height: Optional[int] = 540
+
     @server.tool(annotations=write)
-    async def render_overlay(video: str, overlay: str, transparent: bool = False) -> dict:
+    async def render_overlay(
+        video: str,
+        overlay: str,
+        transparent: bool = False,
+        preview: Optional[OverlayPreview] = None,
+    ) -> dict:
         """Export the complete workspace video with ASS titles or a centered PNG.
 
+        Supply preview with start and end in source seconds for an MP4
+        excerpt. Height defaults to 540, null preserves original resolution.
+        Preview returns preview instead of output.
         Use the original video and overlay paths, even after preview_overlay.
         Returns a new full-resolution MP4 path in output and measured media metadata by default.
         Set transparent=true for a silent QuickTime Animation MOV with straight alpha.
@@ -856,6 +869,14 @@ def create_server(jobs):
         Review ASS font_diagnostics for fallback, missing glyphs and possible
         name mismatches. Warnings do not block export or change the styling.
         """
+        if preview is not None:
+            if transparent:
+                raise ValueError("Transparent export requires full duration.")
+            return await preview_overlay(
+                video, overlay, preview.start,
+                preview.end, preview.height
+            )
+
         if transparent:
             return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay, True)
         return await anyio.to_thread.run_sync(jobs.render_overlay, video, overlay)
