@@ -5,47 +5,32 @@ description: Design and refine sound effects for video in ClipFlow. Use for Fole
 
 # Sound Design
 
-## Understand the scene
+Preserve existing tracks and editorial decisions.
+Leave intentional silence intact.
 
-- Identify the intended emotion and narrative focus.
-- Review the picture and existing audio when available.
-- Identify meaningful movement, contact and environmental events.
-- Preserve intentional silence.
+## Decisions
 
-## Choose sounds
+- [Selection](references/sound-selection.md)
+  Choose candidates and complementary layers.
+- [Synchronization](references/synchronization.md)
+  Align effects with visual events.
+- [Mixing](references/mixing.md)
+  Balance layers and protect dialogue.
+- [Review](references/review.md)
+  Diagnose problems and evaluate revisions.
 
-- Consider material, weight, speed, distance and environment.
-- Match the sound to the scene's perspective and creative intent.
-- Search local libraries with search_sfx.
-- Treat search scores as candidate rankings.
-- Audition candidates when playback is available.
-- Read [Sound Selection](references/sound-selection.md)
-  when choosing, evaluating or layering sound effects.
+Read only references relevant to the current task.
 
-## Build the sound
+## ClipFlow constraints
 
-- Give each layer a distinct purpose.
-- Consider attack, body, texture and decay.
-- Avoid unnecessary layers and repetitive accents.
-- Protect dialogue intelligibility.
+Use mix_sfx for finished videos and mix_audio for
+editable timelines.
 
-## Integrate
+mix_audio replaces video audio on export.
+Include all required original tracks.
 
-- Preserve existing tracks, timing and editorial decisions.
-- Use mix_sfx for finished videos where appropriate.
-- Use mix_audio for editable audio timelines.
-- Account for differences in timing anchors.
-- Read [Synchronization](references/synchronization.md)
-  when timing sound effects against picture or other layers.
-- Read [Mixing](references/mixing.md) when balancing
-  layers, adjusting dynamics or preserving existing audio.
-- Preserve the original version for comparison.
+Check timing anchors before transferring placements
+between tools.
 
-## Review
-
-- Read [Review](references/review.md) when evaluating
-  a mix, diagnosing problems or deciding whether to revise.
-- Compare the original and candidate at matched loudness.
-- Check synchronization, balance and distracting artifacts.
-- Remove additions that do not improve the scene.
-- Report anything that could not be verified.
+Preserve the original for comparison.
+Report unverified visual or audio judgments.
