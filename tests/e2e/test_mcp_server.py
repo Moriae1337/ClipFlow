@@ -132,7 +132,10 @@ LEGACY_WITHOUT_DOCS = {
 }
 
 
-EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {"rank_sfx", "review_reel", "fetch_model_weights"}
+EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
+    "rank_sfx", "review_reel", "fetch_model_weights",
+    "get_job_status", "cancel_job", "get_job_scene_card",
+}
 
 
 def _check_tool_docs(tools):

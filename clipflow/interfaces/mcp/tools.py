@@ -642,11 +642,45 @@ def create_server(jobs):
                 ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/jpeg")]
 
     @server.tool(annotations=read, structured_output=False)
-    async def inspect_mask(mask_id: str, frame: int, version: Optional[int] = None):
-        """Return coverage and tinted source as PNGs at an absolute frame."""
-        images = await anyio.to_thread.run_sync(layer_masks.inspect_frame, jobs.workspace, mask_id, frame, version)
-        return [ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/png")
-                for data in images]
+    async def inspect_mask(
+        mask_id: str,
+        frame: Optional[int] = None,
+        version: Optional[int] = None,
+        mode: Literal["detail", "overview", "compare"] = "detail",
+        frames: Optional[List[int]] = None,
+        compare_to: Optional[int] = None,
+        count: int = 5,
+    ):
+        """Inspect a mask without modifying it.
+
+        Detail returns original-size PNGs for one absolute frame.
+        Overview returns a JPEG sheet for 1–8 frames.
+        Compare shows changes against another version.
+        """
+        if mode == "detail":
+            if frame is None or frames is not None or compare_to is not None:
+                raise ValueError("Detail requires one frame.")
+            images = await anyio.to_thread.run_sync(
+                layer_masks.inspect_frame,
+                jobs.workspace, mask_id, frame, version
+            )
+            return [
+                ImageContent(
+                    type="image",
+                    data=base64.b64encode(data).decode(),
+                    mimeType="image/png",
+                )
+                for data in images
+            ]
+
+        if frame is not None:
+            raise ValueError("Use frames for overview or compare.")
+        if (mode == "compare") != (compare_to is not None):
+            raise ValueError("Only compare requires compare_to.")
+
+        return await inspect_mask_sequence(
+            mask_id, version, compare_to, frames, count
+        )
 
     @server.tool(annotations=write)
     async def refine_mask(mask_id: str, version: Optional[int] = None,
@@ -1396,9 +1430,16 @@ def create_server(jobs):
 
     @server.tool(annotations=read, structured_output=False)
     def get_model_requests(
-        job_id: str, max_requests: int = 1, layout: str = "sheet", include_schema: bool = True
+        job_id: str,
+        max_requests: int = 1,
+        layout: str = "sheet",
+        include_schema: bool = True,
+        request_id: Optional[str] = None,
     ):
         """Read pending requests with their scene evidence inline.
+
+        Supply request_id to read one specific pending request.
+        Otherwise read up to max_requests in publication order.
 
         layout="sheet" sends labelled images of up to 16 cards each (SCENE <scene_id> headers);
         layout="cards" sends each scene card separately. include_schema=False keeps only
@@ -1412,7 +1453,12 @@ def create_server(jobs):
         content: List[Union[TextContent, ImageContent]] = []
         included: dict[str, list[int]] = {}
         inline = text_size = image_size = 0
-        pending = jobs.pending_ids(job_id)[:max_requests]
+        if request_id is not None:
+            if max_requests != 1:
+                raise ValueError("Use max_requests=1 with request_id.")
+            pending = [request_id]
+        else:
+            pending = jobs.pending_ids(job_id)[:max_requests]
         for count, request_id in enumerate(pending):
             request = jobs.request(job_id, request_id)
             if not include_schema:
