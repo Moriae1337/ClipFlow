@@ -12,6 +12,7 @@ from PIL import Image
 from clipflow.rendering.blender import (
     blender_command,
     blender_render_command,
+    preview_blender_graphics,
     probe_blender,
     probe_blender_scene,
     render_blender,
@@ -567,3 +568,108 @@ def test_render_forwards_preview_options(run, blender_scene):
         "--frames", "1,52,120",
         "--scale-percent", "50",
     ]
+
+
+@pytest.fixture
+def preview_request(blender_scene):
+    return {
+        **blender_scene,
+        "width": 1920,
+        "height": 1080,
+        "duration_frames": 120,
+        "frames": (1, 52, 120),
+        "scale_percent": 50,
+        "trusted": True,
+    }
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_blender_graphics_preview(render, preview_request, tmp_path):
+    directory = tmp_path / "frames"
+    directory.mkdir()
+
+    for index in (1, 52, 120):
+        image = Image.new("RGB", (960, 540))
+        image.save(directory / f"frame_{index:06d}.png")
+
+    render.return_value = tmp_path
+
+    result = preview_blender_graphics(**preview_request)
+
+    assert result.width == 960
+    assert result.height == 540
+    assert result.frames == (1, 52, 120)
+    assert len(result.images) == 3
+    assert all(path.is_file() for path in result.images)
+
+    render.assert_called_once()
+    assert render.call_args.kwargs["mode"] == "preview"
+    assert render.call_args.kwargs["scale_percent"] == 50
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_preview_preserves_order(render, preview_request, tmp_path):
+    directory = tmp_path / "frames"
+    directory.mkdir()
+
+    for index in (120, 1, 52):
+        Image.new("RGB", (960, 540)).save(
+            directory / f"frame_{index:06d}.png"
+        )
+
+    render.return_value = tmp_path
+    preview_request["frames"] = (120, 1, 52)
+
+    result = preview_blender_graphics(**preview_request)
+
+    assert result.frames == (120, 1, 52)
+    assert result.images[0].name == "frame_000120.png"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"frames": ()},
+        {"frames": (121,)},
+        {"frames": (1, 1)},
+        {"frames": (0,)},
+        {"frames": (True,)},
+        {"frames": tuple(range(1, 18))},
+        {"scale_percent": 0},
+        {"scale_percent": 101},
+        {"width": 1, "scale_percent": 10},
+    ],
+)
+@patch("clipflow.rendering.blender.render_blender")
+def test_invalid_graphics_preview(render, preview_request, change):
+    with pytest.raises(ValueError):
+        preview_blender_graphics(**{**preview_request, **change})
+
+    render.assert_not_called()
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_preview_rejects_missing_frame(
+    render, preview_request, tmp_path,
+):
+    directory = tmp_path / "frames"
+    directory.mkdir()
+
+    Image.new("RGB", (960, 540)).save(
+        directory / "frame_000001.png"
+    )
+
+    render.return_value = tmp_path
+
+    with pytest.raises(ValueError, match="Missing frame"):
+        preview_blender_graphics(**preview_request)
+
+
+@patch("clipflow.rendering.blender.render_blender")
+def test_preview_requires_trust(render, preview_request):
+    preview_request["trusted"] = False
+
+    with pytest.raises(PermissionError):
+        preview_blender_graphics(**preview_request)
+
+    render.assert_not_called()

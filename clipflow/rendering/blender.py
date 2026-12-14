@@ -224,6 +224,7 @@ def validate_blender_frames(
     duration_frames: int,
     frame: Optional[int] = None,
     require_transparency: bool = False,
+    preview_frames: Optional[tuple[int, ...]] = None,
 ) -> dict:
     """Validate Blender PNG frames against the requested canvas.
 
@@ -238,15 +239,33 @@ def validate_blender_frames(
         if type(frame) is not int or not 1 <= frame <= duration_frames:
             raise ValueError("Preview frame outside scene duration")
 
+    if preview_frames is not None:
+        if frame is not None:
+            raise ValueError("Choose frame or preview_frames")
+
+        if not 1 <= len(preview_frames) <= 16:
+            raise ValueError("Expected 1 to 16 preview frames")
+
+        if any(
+            type(i) is not int or not 1 <= i <= duration_frames
+            for i in preview_frames
+        ):
+            raise ValueError("Preview frame outside scene duration")
+
+        if len(set(preview_frames)) != len(preview_frames):
+            raise ValueError("Duplicate preview frames")
+
     frames = output / "frames"
 
     if not frames.is_dir():
         raise FileNotFoundError(frames)
 
-    indices = (
-        [frame] if frame is not None
-        else range(1, duration_frames + 1)
-    )
+    if preview_frames is not None:
+        indices = preview_frames
+    elif frame is not None:
+        indices = (frame,)
+    else:
+        indices = range(1, duration_frames + 1)
 
     expected = {f"frame_{i:06d}.png" for i in indices}
     actual = {
@@ -571,4 +590,101 @@ def render_blender_graphics(
         fps=fps,
         duration_frames=duration_frames,
         external_assets=tuple(validated["external_assets"]),
+    )
+
+
+@dataclass(frozen=True)
+class BlenderPreviewResult:
+    """Describe validated preview images in request order."""
+
+    directory: Path
+    images: tuple[Path, ...]
+    frames: tuple[int, ...]
+    width: int
+    height: int
+    scale_percent: int
+
+
+def preview_blender_graphics(
+    *,
+    executable: Path,
+    script: Path,
+    parameters: Path,
+    output_root: Path,
+    width: int,
+    height: int,
+    duration_frames: int,
+    frames: tuple[int, ...],
+    scale_percent: int = 50,
+    require_transparency: bool = False,
+    trusted: bool = False,
+    timeout: int = 300,
+) -> BlenderPreviewResult:
+    """Render selected scene frames in one Blender process.
+
+    :param frames: One-based scene frames in requested order.
+    :param scale_percent: Percentage of the final canvas dimensions.
+    :param timeout: Maximum execution time in seconds.
+    """
+    if trusted is not True:
+        raise PermissionError("Only render trusted Blender scripts")
+
+    for value in (width, height, duration_frames):
+        if type(value) is not int or value < 1:
+            raise ValueError("Expected positive dimensions and duration")
+
+    if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
+        raise ValueError("Expected preview scale from 1 to 100")
+
+    if not 1 <= len(frames) <= 16:
+        raise ValueError("Expected 1 to 16 preview frames")
+
+    if any(
+        type(i) is not int or not 1 <= i <= duration_frames
+        for i in frames
+    ):
+        raise ValueError("Preview frame outside scene duration")
+
+    if len(set(frames)) != len(frames):
+        raise ValueError("Duplicate preview frames")
+
+    preview_width = width * scale_percent // 100
+    preview_height = height * scale_percent // 100
+
+    if min(preview_width, preview_height) < 1:
+        raise ValueError("Preview dimensions are too small")
+
+    work = render_blender(
+        executable=executable,
+        script=script,
+        parameters=parameters,
+        output_root=output_root,
+        mode="preview",
+        preview_frames=frames,
+        scale_percent=scale_percent,
+        trusted=trusted,
+        timeout=timeout,
+    )
+
+    validate_blender_frames(
+        work,
+        width=preview_width,
+        height=preview_height,
+        duration_frames=duration_frames,
+        preview_frames=frames,
+        require_transparency=require_transparency,
+    )
+
+    images = tuple(
+        work / "frames" / f"frame_{i:06d}.png"
+        for i in frames
+    )
+
+    return BlenderPreviewResult(
+        directory=work,
+        images=images,
+        frames=frames,
+        width=preview_width,
+        height=preview_height,
+        scale_percent=scale_percent,
     )
