@@ -262,6 +262,21 @@ def preview_layers(
         frames=count,
         rate=Rate(numerator=plan.fps_num, denominator=plan.fps_den),
     )
+    with layer_processor(plan, paths, start, count, read_mask) as (process, warnings):
+        result = render_frames(base, output, clock, profile, process=process, include_audio=include_audio)
+    return {
+        **result,
+        "warnings": warnings,
+        "audio": "first base stream only, if present" if include_audio else "disabled",
+    }
+
+
+@contextmanager
+def layer_processor(plan: Composition, paths: dict[str, Path], start: int, count: int, read_mask=None):
+    """Bind streaming layer readers to an RGB callback and a live list of warnings.
+
+    :param start: Absolute composition frame corresponding to callback offset zero.
+    """
     readers = {}
     warnings = []
     with ExitStack() as stack:
@@ -292,9 +307,4 @@ def preview_layers(
                     lifetime.close()
             return image[..., :3]
 
-        result = render_frames(base, output, clock, profile, process=process, include_audio=include_audio)
-    return {
-        **result,
-        "warnings": warnings,
-        "audio": "first base stream only, if present" if include_audio else "disabled",
-    }
+        yield process, warnings

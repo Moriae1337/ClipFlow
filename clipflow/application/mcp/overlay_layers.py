@@ -344,7 +344,12 @@ def resolve_files(ws: Workspace, plan: Composition) -> dict[str, Path]:
 
 def snapshot(ws: Workspace, composition: str) -> Composition:
     """Pin every live mask reference against one registry snapshot."""
-    plan = _load(ws, composition)
+    result = _pin_masks(ws, _load(ws, composition))
+    _mask_reader(ws, result)
+    return result
+
+
+def _pin_masks(ws: Workspace, plan: Composition) -> Composition:
     store = MaskRegistryStore(ws.root)
     ws.contained(store.path)
     registry = MaskRegistry(masks=store.list_masks())
@@ -364,9 +369,23 @@ def snapshot(ws: Workspace, composition: str) -> Composition:
     data = plan.model_dump(mode="json")
     for layer in data["layers"]:
         pin(layer)
-    result = Composition.model_validate(data)
-    _mask_reader(ws, result)
-    return result
+    return Composition.model_validate(data)
+
+
+def prepare_project_layers(ws: Workspace, scene: Composition):
+    """Validate file-backed layers above the project frame supplied in memory."""
+    paths = {}
+    for layer in scene.walk():
+        if layer.id == "base":
+            continue
+        if layer.children or layer.adjustment:
+            _check_stack(layer)
+            continue
+        path = _source(ws, layer.source_id)
+        _check_source(path, layer, scene)
+        paths[layer.id] = path
+    pinned = _pin_masks(ws, scene)
+    return pinned, paths, _mask_reader(ws, pinned)
 
 
 def render_final(ws: Workspace, composition: str, profile: str, include_audio: bool) -> dict:

@@ -64,6 +64,23 @@ def test_project(tmp_path):
         ),
     )
     assert render_project(ws, plan)["total"] == 24
+    legacy = plan.model_dump(mode="json")
+    assert "layers" not in legacy
+    assert ProjectPlan(**legacy, layers=[]).model_dump_json() == plan.model_dump_json()
+    title = dict(id="title", source_id="title.png", start_frame=23, duration_frames=1)
+    layered = ProjectPlan(**legacy, layers=[title])
+    restored = ProjectPlan.model_validate_json(layered.model_dump_json())
+    assert restored == layered
+    for change, message in (({"duration_frames": 2}, "extends beyond"), ({"id": "base"}, "Duplicate layer")):
+        with pytest.raises(ValueError, match=message):
+            render_project(ws, ProjectPlan(**legacy, layers=[{**title, **change}]))
+    with pytest.raises(FileNotFoundError, match="title.png"):
+        render_project(ws, restored, render=True)
+    from PIL import Image
+
+    Image.new("RGBA", (160, 90), "white").save(tmp_path / "title.png")
+    info = render_project(ws, restored, start=23, end=24)["layers"]
+    assert info["order"] == ["base", "title"] and info["render_supported"]
     assert not (tmp_path / "output").exists()
 
     def run(**kwargs):
@@ -72,6 +89,11 @@ def test_project(tmp_path):
         return result, _luma(tmp_path / result["output"])
 
     result, reference = run()
+    full = render_project(ws, restored, True)
+    assert all(block["cached"] for block in full["blocks"])
+    assert np.flatnonzero(_luma(tmp_path / full["output"]) > 240).tolist() == [23]
+    last = render_project(ws, full["plan"], True, start=23, end=24)
+    assert (_luma(tmp_path / last["output"]) > 240).tolist() == [True]
     print(result["qa"])
     assert "qa_policy" not in result
     policy = ReviewPolicy(still_seconds=0.75)

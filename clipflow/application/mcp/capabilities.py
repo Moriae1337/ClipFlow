@@ -87,6 +87,31 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
         "inference_tested": False,
         "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
         "features": {
+            "project_layers": {
+                "operation": "render_project", "validation": "sources_and_masks",
+                "implicit_base": "base", "render_supported": True,
+                "placement": "after adjustments, before ASS and typography",
+                "color": "8-bit SDR BT.709", "audio": "project mix only",
+            },
+            "overlay_providers": {
+                "available": ["local"], "default": "local", "network": False,
+                "operations": ["search_overlays", "inspect_overlay", "import_overlay"],
+                "import": "metadata only, existing workspace path", "license_verified": False,
+            },
+            "online_overlay_search": {
+                "operation": "search_provider_overlays", "network": True,
+                "pixabay": {"configured": bool(os.getenv("PIXABAY_API_KEY", "").strip()),
+                            "limit": {"min": 3, "max": 10, "default": 5}, "cache_hours": 24,
+                            "preview": True, "import": True, "max_bytes": 1024**3,
+                            "operations": ["inspect_provider_overlay", "import_provider_overlay"],
+                            "quality": ["tiny", "small", "medium", "large"]},
+            },
+            "overlay_inspection": {
+                **feature(("PIL", "av")),
+                "frames": {"default": 6, "min": 1, "max": 16},
+                "ass_requires": "ffmpeg with libass",
+                "screen_preview_only": True,
+            },
             "overlay_layers": {
                 **feature(("PIL", "numpy", "cv2")),
                 "sources": ["png", "video"], "requires": ["ffmpeg", "ffprobe"],

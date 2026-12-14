@@ -2,35 +2,22 @@
 
 from __future__ import annotations
 
-import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from fractions import Fraction
 from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
+from clipflow.contracts.light_controls import LIGHT_CONTROLS, TINTED, Control, center, check, strength
+from clipflow.contracts.light_controls import light as light
+from clipflow.contracts.light_controls import radius as radius
 from clipflow.contracts.mask import Mask
 from clipflow.contracts.mask_track import MaskReference
 from clipflow.contracts.scalar_curve import ScalarCurve
 
-
-@dataclass(frozen=True)
-class Control:
-    """Store scalar bounds in editorial units, independent of adapters."""
-
-    default: float
-    low: float
-    high: float
-    unit: str = "fraction"
-
-
-strength = Control(1, 0, 1)
-center = Control(.5, 0, 1)
 angle = Control(0, -3600, 3600, "degrees clockwise")
-radius = Control(.015, .0001, .25, "fraction of short side")
 offset = Control(0, -4, 4, "fraction of axis")
-light = {"radius": radius, "intensity": Control(.35, 0, 1)}
 CONTROLS = {
     "opacity": {"value": strength},
     "transform": {"scale": Control(1, .001, 32, "ratio"), "rotation_deg": angle,
@@ -40,16 +27,13 @@ CONTROLS = {
               "saturation": Control(1, 0, 2, "ratio")},
     "hue": {"degrees": Control(0, -3600, 3600, "degrees around HSV wheel")},
     "invert": {},
-    "flash": {},
-    "bloom": {**light, "threshold": Control(.46, 0, .999), "softness": Control(.18, .001, 1)},
-    "glow": {**light, "hue": Control(0, 0, 360, "degrees"), "hue_radius": Control(7, 0, 180, "degrees"),
-             "feather": Control(8, .01, 180, "degrees"), "min_chroma": Control(.18, 0, .999)},
-    "vignette": {"center_x": center, "center_y": center, "intensity": Control(.45, 0, 1),
-                 "radius": Control(.45, 0, 2, "half axis"), "feather": Control(.8, .001, 2, "half axis")},
+    "flash": LIGHT_CONTROLS["flash"],
+    "bloom": LIGHT_CONTROLS["bloom"],
+    "glow": LIGHT_CONTROLS["glow"],
+    "vignette": LIGHT_CONTROLS["vignette"],
     "grain": {"amount": Control(.025, 0, .25, "RGB standard deviation"),
               "size": Control(1, 1, 16, "output pixels")},
-    "rgb_split": {"offset_x": Control(.004, -.25, .25, "fraction of width"),
-                  "offset_y": Control(0, -.25, .25, "fraction of height")},
+    "rgb_split": LIGHT_CONTROLS["rgb_split"],
     "sharpen": {"radius": Control(.002, .0001, .05, "fraction of short side"),
                 "amount": Control(.5, 0, 4, "ratio")},
     "pixelate": {"size": Control(12, 1, 1024, "output pixels")},
@@ -58,12 +42,11 @@ CONTROLS = {
                   "feather": Control(8, .01, 180, "degrees"), "min_chroma": Control(.08, 0, .999),
                   "hue_shift": Control(0, -180, 180, "degrees"), "saturation": Control(1, 0, 2, "ratio"),
                   "lightness": Control(0, -1, 1, "HSL lightness offset")},
-    "halation": {**light, "threshold": Control(.6, 0, .999), "softness": Control(.2, .001, 1)},
+    "halation": LIGHT_CONTROLS["halation"],
     "directional_blur": {"length": Control(.04, 0, .5, "fraction of short side"), "angle_deg": angle},
     "zoom_blur": {"amount": Control(.08, 0, .75, "radial scale change"), "center_x": center, "center_y": center},
     "posterize": {"levels": Control(6, 2, 256, "rounded levels per channel")},
 }
-TINTED = {"bloom", "glow", "flash", "halation"}
 DEFAULT_GRADIENT = ("#081223", "#437C96", "#DBF8FF")
 
 
@@ -74,12 +57,6 @@ def catalog() -> dict:
                                {"tint": "#FF541F" if kind == "halation" else "#FFFFFF"} if kind in TINTED else
                                {"seed": 43} if kind == "grain" else {})}
             for kind, fields in CONTROLS.items()}
-
-
-def check(name: str, value: float, spec: Control) -> float:
-    if not math.isfinite(value) or not spec.low - 1e-12 <= value <= spec.high + 1e-12:
-        raise ValueError(f"{name} must stay within [{spec.low}, {spec.high}], received {value}.")
-    return min(spec.high, max(spec.low, value))
 
 
 def scalar(value, progress: float) -> float:

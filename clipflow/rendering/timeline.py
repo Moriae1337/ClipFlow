@@ -59,11 +59,20 @@ def _timeline_video_parts(edit_plan: EditPlan, fps: int) -> tuple[list[_VideoPar
     return parts, total_frames
 
 
+def _has_effects(plan: EditPlan) -> bool:
+    """Return whether preview needs the editable effect frame pipe."""
+    return bool(plan.transitions) or any(
+        clip.effect_stack and clip.effect_stack.effects for clip in plan.clips
+    )
+
+
 def _preview_video_parts(
     edit_plan: EditPlan,
     scale_width: int,
     scale_height: int,
     fps: int,
+    *,
+    allow_effects: bool = False,
 ) -> tuple[list[_VideoPart], int]:
     """Validate preview bounds and return the quantized timeline."""
     if not edit_plan.clips:
@@ -71,4 +80,12 @@ def _preview_video_parts(
     if scale_width <= 0 or scale_height <= 0:
         raise ValueError("Preview dimensions must be positive.")
 
-    return _timeline_video_parts(edit_plan, fps)
+    parts = _timeline_video_parts(edit_plan, fps)
+    if _has_effects(edit_plan):
+        if not allow_effects:
+            raise ValueError("Use render_preview for clip effects or transitions.")
+        if edit_plan.transitions and edit_plan.transition_fps != fps:
+            raise ValueError("Output fps differs from transition_fps.")
+        if scale_width % 2 or scale_height % 2:
+            raise ValueError("Effects require even preview dimensions.")
+    return parts

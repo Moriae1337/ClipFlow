@@ -63,5 +63,98 @@ def test_sdk_render_report_and_replayable_snapshot(media, monkeypatch):
         assert report["frame_count"] == 40
         assert report["mapped_decisions"]["rife"] == 19
         assert report["mapped_decisions"]["boundary"] == 1
+        assert "effect_review" not in report
 
     anyio.run(run)
+
+
+def test_sdk_effects_without_time_map(media):
+    pytest.importorskip("mcp")
+    import anyio
+
+    from clipflow.interfaces.mcp.tools import create_server
+
+    workspace = Workspace(Path(media[0]).parent)
+    server = create_server(SimpleNamespace(workspace=workspace))
+    clips = [
+        dict(
+            asset_path="input.mkv", source_start=i, source_end=i + 1, timeline_start=i + 1, timeline_end=i + 2
+        )
+        for i in (0, 1)
+    ]
+    stack = {"effects": [{"kind": "opacity", "value": 0.5}]}
+
+    async def run():
+        for edit in (
+            EditPlan(
+                music_path="music.wav",
+                music_start=1,
+                music_end=3,
+                clips=[dict(clips[0], effect_stack=stack), clips[1]],
+            ),
+            EditPlan(
+                music_path="music.wav",
+                music_start=1,
+                music_end=3,
+                clips=clips,
+                transition_fps=20,
+                transitions=[
+                    dict(
+                        after_clip=0,
+                        duration_frames=6,
+                        beat_time=2.05,
+                        mode="over",
+                        shortage="hold",
+                        incoming=stack,
+                    )
+                ],
+            ),
+        ):
+            request = dict(plan=edit.model_dump(mode="json"), width=160, height=90, fps=20)
+            result = await server.call_tool("render_time_map", request)
+            report = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+            assert report["frame_count"] == 40
+            assert "mapped_decisions" not in report
+            assert (workspace.root / report["output"]).stat().st_size > 0
+            assert EditPlan.model_validate_json((workspace.root / report["plan"]).read_text()) == edit
+            review = report["effect_review"]
+            if edit.transitions:
+                assert review["transitions"] == [
+                    dict(
+                        after_clip=0,
+                        mode="over",
+                        start_frame=18,
+                        cut_frame=20,
+                        end_frame_exclusive=24,
+                        beat_frame=21,
+                        held_tail=4,
+                        held_head=2,
+                        review_seconds=[0.9, 1, 1.15],
+                    )
+                ]
+            else:
+                assert review == {"clips": [{"clip": 0, "effects": ["opacity"]}], "transitions": []}
+
+    anyio.run(run)
+
+
+def test_effect_validation_before_run_creation(tmp_path):
+    workspace = Workspace(tmp_path)
+    clips = [
+        dict(asset_path="missing.mp4", source_start=i, source_end=i + 1, timeline_start=i, timeline_end=i + 1)
+        for i in (0, 1)
+    ]
+    fields = dict(music_path="missing.wav", music_end=2, clips=clips)
+    for stack in (None, {"effects": []}):
+        clips[0]["effect_stack"] = stack
+        with pytest.raises(ValueError, match="time_map"):
+            render_time_map(workspace, EditPlan(**fields), 160, 90, 20)
+    edit = EditPlan(**fields, transition_fps=30, transitions=[dict(after_clip=0, duration_frames=6)])
+    with pytest.raises(ValueError, match="transition_fps"):
+        render_time_map(workspace, edit, 160, 90, 20)
+    clips[0].update(
+        asset_path="../outside.mp4", effect_stack={"effects": [{"kind": "opacity", "value": 0.5}]}
+    )
+    with pytest.raises(ValueError, match="inside"):
+        render_time_map(workspace, EditPlan(**fields), 160, 90, 20)
+    assert not (tmp_path / "output").exists()

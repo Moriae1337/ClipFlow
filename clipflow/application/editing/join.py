@@ -48,10 +48,22 @@ def join_edit_plans(plans: Sequence[EditPlan]) -> EditPlan:
         if abs(b.music_start - a.music_end) > JOIN_TOLERANCE_SECONDS:
             kind = "gap" if b.music_start > a.music_end else "overlap"
             raise ValueError(f"Chapters {i} and {i + 1} have a {kind}: {a.music_end:g} s then {b.music_start:g} s")
+    rates = {plan.transition_fps for plan in ordered if plan.transition_fps is not None}
+    if len(rates) > 1:
+        raise ValueError("Joined chapters must use the same transition_fps.")
+    transitions = []
+    offset = 0
+    for chapter in ordered:
+        transitions.extend(
+            step.model_copy(update={"after_clip": step.after_clip + offset}) for step in chapter.transitions
+        )
+        offset += len(chapter.clips)
     return EditPlan(
         music_path=ordered[0].music_path,
         music_start=ordered[0].music_start,
         music_end=ordered[-1].music_end,
         clips=[c for p in ordered for c in p.clips],
         dialogue_overlays=[d for p in ordered for d in p.dialogue_overlays],
+        transition_fps=next(iter(rates), None),
+        transitions=tuple(transitions),
     )

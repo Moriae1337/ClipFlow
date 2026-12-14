@@ -1,7 +1,8 @@
 """Shared numeric rules for normalized visual effects."""
 
-from math import isfinite
-from typing import Union
+from hashlib import sha256
+from math import floor, isfinite
+from typing import Tuple, Union
 
 from pydantic import StrictFloat
 
@@ -30,6 +31,21 @@ def resolve(parameter: Animated, progress: float, unit: int = 1) -> float:
     if not isfinite(value):
         raise ValueError("Sampled parameter must be finite.")
     return value
+
+
+def noise_channels(seed: int, position: float) -> Tuple[float, float, float]:
+    """Interpolate three stateless signed channels between integer knots."""
+    index = floor(position)
+    t = position - index
+    weight = t * t * (3 - 2 * t)
+    a, b = (sha256(f"{seed}:{i}".encode("ascii")).digest() for i in (index, index + 1))
+
+    def channel(start: int) -> float:
+        x = int.from_bytes(a[start:start + 4], "big")
+        y = int.from_bytes(b[start:start + 4], "big")
+        return (x + weight * (y - x)) * (2 / 4294967295) - 1
+
+    return channel(0), channel(4), channel(8)
 
 
 def nonnegative_keys(parameter: Animated) -> Animated:

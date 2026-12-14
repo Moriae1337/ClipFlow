@@ -2,9 +2,10 @@
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from clipflow.contracts.audio_timeline import AudioTimeline
+from clipflow.contracts.layer import VisualLayer
 from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.contracts.typography import TypographyPlan
 
@@ -49,6 +50,15 @@ class ProjectPlan(_Record):
     height: int = Field(default=720, ge=2, le=7680, multiple_of=2)
     fps: int = Field(default=24, ge=1, le=120)
     crf: int = Field(default=17, ge=0, le=51)
+    layers: tuple[VisualLayer, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def serialize_project(self, handler):
+        """Preserve legacy project JSON when there are no visual layers."""
+        data = handler(self)
+        if not self.layers:
+            data.pop("layers", None)
+        return data
 
     @field_validator("edit", mode="before")
     @classmethod

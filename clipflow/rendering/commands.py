@@ -5,7 +5,7 @@ from typing import Mapping, Optional
 from clipflow.contracts.plan import EditPlan
 from clipflow.rendering.frame_pipe import raw_video_input
 from clipflow.rendering.source_clock import SourceVideoClock
-from clipflow.rendering.timeline import _preview_video_parts, _VideoPart
+from clipflow.rendering.timeline import _has_effects, _preview_video_parts, _VideoPart
 
 
 def build_preview_command(
@@ -270,17 +270,23 @@ def _assemble_preview_command(
 ) -> list[str]:
     """Assemble inputs and filters from a validated timeline and source seeks."""
     pipe_input = raw_video_input(*pipe_size, fps) if pipe_size else None
-    cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, seek_timestamps, pipe_input)
-    prefix, inputs = _mapped_inputs(edit_plan, video_parts) if pipe_size else ([], None)
-    video_filters = _build_video_filtergraph(
-        video_parts,
-        scale_width,
-        scale_height,
-        fps,
-        total_frames,
-        speeds=[clip.speed for clip in edit_plan.clips],
-        inputs=inputs,
-    )
+    if _has_effects(edit_plan):
+        if not pipe_input:
+            raise ValueError("Missing effect frame pipe.")
+        cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, [], pipe_input)
+        prefix, video_filters = [], ["[0:v]setsar=1[outv];"]
+    else:
+        cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, seek_timestamps, pipe_input)
+        prefix, inputs = _mapped_inputs(edit_plan, video_parts) if pipe_size else ([], None)
+        video_filters = _build_video_filtergraph(
+            video_parts,
+            scale_width,
+            scale_height,
+            fps,
+            total_frames,
+            speeds=[clip.speed for clip in edit_plan.clips],
+            inputs=inputs,
+        )
     audio_filters = _build_audio_filtergraph(edit_plan, music_idx, dialogue_start)
     filtergraph = "".join(prefix + video_filters + audio_filters)
 

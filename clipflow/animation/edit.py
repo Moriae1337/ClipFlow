@@ -67,6 +67,16 @@ def _edit_key(effect: Effect, key: KeyEdit, frames: int, remove: bool) -> Effect
         old = effect.params.get(name, CONTROLS[effect.kind][name].default)
     else:
         raise ValueError(f"Unknown animated parameter {name}.")
+    target[name] = edit_curve(old, key, length, remove)
+    return Effect.model_validate(data)
+
+
+def edit_curve(old: float | ScalarCurve, key: KeyEdit, length: int, remove: bool) -> dict:
+    """Apply one local-frame edit to a scalar or curve, including the end boundary."""
+    if length <= 0 or key.frame > length:
+        raise ValueError("Key outside the local effect interval.")
+    if type(old) not in (int, float) and not isinstance(old, ScalarCurve):
+        raise ValueError("Choose an animated scalar control.")
     at = key.frame / length
     points = ([k.model_dump() for k in old.keys] if isinstance(old, ScalarCurve)
               else [{"at": 0, "value": old}, {"at": 1, "value": old}])
@@ -94,8 +104,7 @@ def _edit_key(effect: Effect, key: KeyEdit, frames: int, remove: bool) -> Effect
             left["hold"] = key.ease == "hold"
             left["outgoing"] = {"value": left["value"]} if key.ease in ("smooth", "ease_in") else None
             right["incoming"] = {"value": right["value"]} if key.ease in ("smooth", "ease_out") else None
-    target[name] = {"keys": points}
-    return Effect.model_validate(data)
+    return {"keys": points}
 
 
 def revision(plan: Animation) -> str:

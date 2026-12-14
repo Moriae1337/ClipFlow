@@ -2,12 +2,15 @@
 Edit plan schemas.
 """
 
-from typing import List, Literal, Optional
+from math import isfinite
+from typing import List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field, model_serializer, model_validator
 
+from clipflow.contracts.effect_stack import EffectStack
 from clipflow.contracts.retiming import playback_duration
 from clipflow.contracts.time_map import TimeMap
+from clipflow.contracts.transition import Transition, TransitionWindow, validate_windows
 
 
 class TimelineClip(BaseModel):
@@ -41,6 +44,10 @@ class TimelineClip(BaseModel):
         description="Optional clip-local playback time mapping",
     )
     interpolation: Literal["off", "rife", "film", "auto"] = "off"
+    effect_stack: Optional[EffectStack] = Field(
+        default=None,
+        description="Ordered layer effects over clip-local playback progress, before transitions.",
+    )
 
     @model_serializer(mode="wrap")
     def serialize_clip(self, handler):
@@ -50,6 +57,8 @@ class TimelineClip(BaseModel):
             data.pop("time_map", None)
         if self.interpolation == "off":
             data.pop("interpolation", None)
+        if self.effect_stack is None:
+            data.pop("effect_stack", None)
         return data
 
     @property
@@ -133,6 +142,26 @@ class DialogueOverlay(BaseModel):
         return self
 
 
+class PlanTransition(Transition):
+    """Bind a transition to music seconds and declared post-retiming handles.
+
+    Clip indices are zero-based. Handles count available output frames beyond
+    each trim at the plan's transition FPS. Media availability needs a separate check.
+    """
+
+    beat_time: Optional[float] = Field(
+        default=None, strict=True, ge=0, allow_inf_nan=False, description="Anchor in original song seconds."
+    )
+    left_tail: int = Field(default=0, strict=True, ge=0)
+    right_head: int = Field(default=0, strict=True, ge=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def from_recipe(cls, value):
+        """Accept a standalone transition with default placement at the cut."""
+        return value.model_dump() if type(value) is Transition else value
+
+
 class EditPlan(BaseModel):
     """
     Main EditPlan artifact.
@@ -152,6 +181,86 @@ class EditPlan(BaseModel):
     dialogue_overlays: List[DialogueOverlay] = Field(
         default_factory=list, description="Isolated dialogue phrases mixed over music"
     )
+    transition_fps: Optional[int] = Field(
+        default=None, strict=True, gt=0, description="Output frame rate for transition durations and handles."
+    )
+    transitions: Tuple[PlanTransition, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def serialize_plan(self, handler):
+        """Keep legacy plan snapshots unchanged when no new fields are used."""
+        data = handler(self)
+        if self.transition_fps is None:
+            data.pop("transition_fps", None)
+        if not self.transitions:
+            data.pop("transitions", None)
+        return data
+
+    @model_validator(mode="after")
+    def validate_transitions(self) -> "EditPlan":
+        """Check transition placement during construction and JSON reload."""
+        self.transition_windows()
+        return self
+
+    def transition_windows(self) -> Tuple[TransitionWindow, ...]:
+        """Resolve windows in recipe order without moving clips or changing music.
+
+        Frame zero is the music in-point. Both boundaries round independently
+        on this clock. Transition indices address adjacent entries in clip order.
+        """
+        if not self.transitions:
+            return ()
+        fps = self.transition_fps
+        if fps is None:
+            raise ValueError("Transitions require transition_fps.")
+
+        def frame(seconds: float) -> int:
+            position = (seconds - self.music_start) * fps
+            if not isfinite(position):
+                raise ValueError("Transition timing must be finite.")
+            return round(position)
+
+        total = frame(self.music_end)
+        spans = []
+        previous = self.music_start
+        cursor = 0
+        for clip in self.clips:
+            start, end = frame(clip.timeline_start), frame(clip.timeline_end)
+            if (
+                clip.timeline_start < previous - 1e-3
+                or clip.timeline_end > self.music_end + 1e-3
+                or not cursor <= start < end <= total
+            ):
+                raise ValueError(
+                    "Transitions require ordered, non-overlapping clips inside the music window."
+                )
+            spans.append((start, end))
+            previous, cursor = clip.timeline_end, end
+
+        windows = []
+        seen = set()
+        for step in self.transitions:
+            i = step.after_clip
+            if i + 1 >= len(spans) or i in seen:
+                raise ValueError(f"Invalid or duplicate transition after clip {i}.")
+            seen.add(i)
+            if abs(self.clips[i].timeline_end - self.clips[i + 1].timeline_start) > 1e-3:
+                raise ValueError(f"Transition after clip {i} crosses a gap.")
+            if step.beat_time is not None and not self.music_start <= step.beat_time <= self.music_end:
+                raise ValueError("Transition beat lies outside the music window.")
+            windows.append(
+                step.window(
+                    left_start=spans[i][0],
+                    left_end=spans[i][1],
+                    right_start=spans[i + 1][0],
+                    right_end=spans[i + 1][1],
+                    beat_frame=None if step.beat_time is None else frame(step.beat_time),
+                    left_tail=step.left_tail,
+                    right_head=step.right_head,
+                )
+            )
+        validate_windows(windows)
+        return tuple(windows)
 
     @property
     def total_visual_duration(self) -> float:
