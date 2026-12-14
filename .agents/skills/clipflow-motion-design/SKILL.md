@@ -32,6 +32,8 @@ description: Design, animate and refine editable motion graphics for ClipFlow. U
   masks, blending and timeline operations.
 - Use the graphics engine for internal scene animation.
 - Check available capabilities before selecting an integration.
+- Read [HyperFrames Integration](references/hyperframes.md)
+  when creating, rendering or revising HyperFrames graphics.
 - Combine techniques when they improve the result.
 - Preserve the user's requested tools and workflow.
 

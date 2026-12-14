@@ -1,45 +1,35 @@
 # Sound Design Review
 
-## Technical review
+## Diagnose
 
-For mix_audio, inspect:
-- trimmed and source_short events.
-- premaster_over_fs and excess_intervals.
-- Processing warnings and truncated effect tails.
-- Loudness and true peaks before and after encoding.
+- trimmed: check whether the removed portion matters.
+- source_short: verify the requested source range.
+- premaster_over_fs: inspect affected intervals and
+  output peaks before assuming audible distortion.
+- Tail warnings: check whether decay ends abruptly.
 
-For mix_sfx, inspect cue placement and trimming.
-A dry run verifies placement only.
+For video exports, compare encoded measurements
+with the audio master.
 
-Evaluate measurements against delivery requirements.
+mix_sfx dry runs verify placement only.
 
-## Perceptual review
+## Listen
 
-Listen at normal playback speed.
-Check synchronization, dialogue clarity and balance.
-Listen for distortion, masking, clicks and repetition.
-Review transitions in their surrounding context.
+Compare identical ranges at matched loudness.
+Listen in context before isolating individual layers.
 
-## Creative review
+If an event feels wrong, distinguish timing,
+sound selection and balance before revising.
 
-Compare the original and candidate at matched loudness.
+Mute questionable additions to test their value.
 
-- Does the sound support the intended emotion?
-- Is attention directed toward the right event?
-- Does each added layer contribute something useful?
-- Would silence work better?
+## Decide
 
-## Revision
-
-Identify the specific problem before changing the mix.
 Preserve successful decisions.
-Recheck affected sections after adjustments.
+Recheck affected sections after changes.
 
-## Completion
+Stop when the brief is satisfied and further
+changes offer no clear improvement.
 
-Stop when the brief is satisfied and further changes
-offer no clear improvement.
-
-Preserve the selected version and editable plan.
-Distinguish measured results from listening observations.
+Separate measured findings from listening judgments.
 Report unresolved issues and unavailable checks.

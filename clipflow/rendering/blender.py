@@ -1,13 +1,19 @@
 """Run trusted Blender operations in background mode."""
 
+import json
+import math
 import os
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Literal, Optional
 from uuid import uuid4
 
 from PIL import Image
+
+from clipflow.rendering.graphics_video import assemble_graphics_video
+from clipflow.rendering.layer_compatibility import probe_layer_media
 
 
 def blender_command(executable: Path) -> list[str]:
@@ -254,3 +260,176 @@ def validate_blender_frames(
         "transparent": transparent,
         "visible": visible,
     }
+
+
+_SCENE_PROBE = """
+import bpy
+import json
+
+scene = bpy.context.scene
+render = scene.render
+
+data = {
+    "filepath": bpy.data.filepath,
+    "camera": scene.camera.name if scene.camera else None,
+    "camera_type": scene.camera.type if scene.camera else None,
+    "frame_start": scene.frame_start,
+    "frame_end": scene.frame_end,
+    "frame_step": scene.frame_step,
+    "fps": render.fps,
+    "fps_base": render.fps_base,
+    "width": render.resolution_x * render.resolution_percentage // 100,
+    "height": render.resolution_y * render.resolution_percentage // 100,
+    "assets": sorted(set(bpy.utils.blend_paths(
+        absolute=True, packed=False,
+    ))),
+}
+
+print("CLIPFLOW_SCENE=" + json.dumps(data))
+"""
+
+
+def probe_blender_scene(
+    executable: Path,
+    scene: Path,
+) -> dict:
+    """Read scene metadata without rendering or saving the file."""
+    scene = scene.resolve(strict=True)
+
+    if scene.suffix.lower() != ".blend" or not scene.is_file():
+        raise ValueError("Expected a Blender scene file")
+
+    command = [
+        *blender_command(executable),
+        str(scene),
+        "--python-expr",
+        _SCENE_PROBE,
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=True,
+        creationflags=(
+            subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        ),
+    )
+
+    for line in result.stdout.splitlines():
+        if line.startswith("CLIPFLOW_SCENE="):
+            data = json.loads(line.split("=", 1)[1])
+
+            if Path(data["filepath"]).resolve() != scene:
+                raise RuntimeError("Unexpected Blender scene loaded")
+
+            return data
+
+    raise RuntimeError("Blender did not report scene metadata")
+
+
+def validate_blender_scene(
+    data: dict,
+    *,
+    width: int,
+    height: int,
+    fps: Fraction,
+    duration_frames: int,
+) -> dict:
+    """Validate a Blender scene against the requested frame grid."""
+    if not data["camera"] or data["camera_type"] != "CAMERA":
+        raise ValueError("Missing active camera")
+
+    if (data["width"], data["height"]) != (width, height):
+        raise ValueError("Unexpected Blender scene resolution")
+
+    if data["frame_start"] != 1:
+        raise ValueError("Expected Blender scene to start at frame 1")
+
+    if data["frame_end"] != duration_frames:
+        raise ValueError("Unexpected Blender scene duration")
+
+    if data["frame_step"] != 1:
+        raise ValueError("Expected consecutive Blender frames")
+
+    if data["fps_base"] <= 0:
+        raise ValueError("Invalid Blender FPS base")
+
+    actual_fps = data["fps"] / data["fps_base"]
+
+    if not math.isclose(
+        actual_fps, float(fps), rel_tol=1e-7, abs_tol=1e-6,
+    ):
+        raise ValueError("Unexpected Blender frame rate")
+
+    missing = [
+        path for path in data["assets"]
+        if not Path(path).is_file()
+    ]
+
+    if missing:
+        raise FileNotFoundError(
+            f"Missing Blender asset: {missing[0]}"
+        )
+
+    return {
+        "camera": data["camera"],
+        "width": width,
+        "height": height,
+        "fps": str(fps),
+        "duration_frames": duration_frames,
+        "external_assets": data["assets"],
+    }
+
+
+def assemble_blender_video(
+    output: Path,
+    *,
+    width: int,
+    height: int,
+    fps: Fraction,
+    duration_frames: int,
+    require_transparency: bool = False,
+    timeout: int = 300,
+) -> Path:
+    """Validate Blender frames and assemble a silent graphics layer."""
+    validate_blender_frames(
+        output,
+        width=width,
+        height=height,
+        duration_frames=duration_frames,
+        require_transparency=require_transparency,
+    )
+
+    movie = assemble_graphics_video(
+        output / "frames",
+        output / "render.mov",
+        fps,
+        timeout=timeout,
+    )
+
+    media = probe_layer_media(movie)
+
+    if media.size != (width, height):
+        raise ValueError("Unexpected rendered video dimensions")
+
+    if len(media.pts) != duration_frames:
+        raise ValueError("Unexpected rendered video frame count")
+
+    if media.has_audio:
+        raise ValueError("Graphics layer must be silent")
+
+    if (media.codec, media.pixel_format) != ("qtrle", "argb"):
+        raise ValueError("Expected QTRLE with ARGB")
+
+    for index, pts in enumerate(media.pts):
+        if pts * media.tick != Fraction(index, 1) / fps:
+            raise ValueError(f"Unexpected timing at frame {index}")
+
+    if media.end * media.tick != duration_frames / fps:
+        raise ValueError("Unexpected rendered video duration")
+
+    return movie

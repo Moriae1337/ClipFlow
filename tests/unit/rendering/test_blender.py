@@ -1,6 +1,8 @@
 """Check Blender command construction and version detection."""
 
+import json
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,8 +13,10 @@ from clipflow.rendering.blender import (
     blender_command,
     blender_render_command,
     probe_blender,
+    probe_blender_scene,
     render_blender,
     validate_blender_frames,
+    validate_blender_scene,
 )
 
 
@@ -287,3 +291,102 @@ def test_blender_single_preview(tmp_path):
     )
 
     assert result["frame_count"] == 1
+
+
+@pytest.fixture
+def scene_metadata():
+    return {
+        "camera": "Camera",
+        "camera_type": "CAMERA",
+        "frame_start": 1,
+        "frame_end": 120,
+        "frame_step": 1,
+        "fps": 24,
+        "fps_base": 1.0,
+        "width": 1920,
+        "height": 1080,
+        "assets": [],
+    }
+
+
+def test_valid_blender_scene(scene_metadata):
+    result = validate_blender_scene(
+        scene_metadata,
+        width=1920,
+        height=1080,
+        fps=Fraction(24),
+        duration_frames=120,
+    )
+
+    assert result["camera"] == "Camera"
+    assert result["duration_frames"] == 120
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"camera": None},
+        {"camera_type": "MESH"},
+        {"width": 1280},
+        {"height": 720},
+        {"fps": 30},
+        {"fps_base": 0},
+        {"frame_start": 0},
+        {"frame_end": 119},
+        {"frame_step": 2},
+    ],
+)
+def test_invalid_blender_scene(scene_metadata, change):
+    with pytest.raises(ValueError):
+        validate_blender_scene(
+            {**scene_metadata, **change},
+            width=1920,
+            height=1080,
+            fps=Fraction(24),
+            duration_frames=120,
+        )
+
+
+def test_blender_fractional_fps(scene_metadata):
+    scene_metadata.update(
+        fps=30,
+        fps_base=1.0010000467300415,
+    )
+
+    result = validate_blender_scene(
+        scene_metadata,
+        width=1920,
+        height=1080,
+        fps=Fraction(30000, 1001),
+        duration_frames=120,
+    )
+
+    assert result["fps"] == "30000/1001"
+
+
+def test_missing_blender_asset(scene_metadata, tmp_path):
+    scene_metadata["assets"] = [str(tmp_path / "missing.ttf")]
+
+    with pytest.raises(FileNotFoundError):
+        validate_blender_scene(
+            scene_metadata,
+            width=1920,
+            height=1080,
+            fps=Fraction(24),
+            duration_frames=120,
+        )
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_probe_blender_scene(run, tmp_path, scene_metadata):
+    scene = tmp_path / "scene.blend"
+    scene.touch()
+
+    payload = {**scene_metadata, "filepath": str(scene)}
+    run.return_value.stdout = (
+        "CLIPFLOW_SCENE=" + json.dumps(payload)
+    )
+
+    result = probe_blender_scene(Path("blender.exe"), scene)
+
+    assert result == payload
