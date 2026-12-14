@@ -37,6 +37,9 @@ def blender_render_command(
     output: Path,
     mode: Literal["preview", "final"] = "final",
     frame: Optional[int] = None,
+    *,
+    preview_frames: Optional[tuple[int, ...]] = None,
+    scale_percent: Optional[int] = None,
 ) -> list[str]:
     """Build a Blender scene render command without executing it.
 
@@ -50,6 +53,29 @@ def blender_render_command(
             raise ValueError("Expected a positive frame number")
         if mode != "preview":
             raise ValueError("Single frames require preview mode")
+
+    if preview_frames is not None:
+        if mode != "preview":
+            raise ValueError("Multiple frames require preview mode")
+
+        if frame is not None:
+            raise ValueError("Choose frame or preview_frames")
+
+        if not 1 <= len(preview_frames) <= 16:
+            raise ValueError("Expected 1 to 16 preview frames")
+
+        if any(type(i) is not int or i < 1 for i in preview_frames):
+            raise ValueError("Expected positive frame numbers")
+
+        if len(set(preview_frames)) != len(preview_frames):
+            raise ValueError("Duplicate preview frames")
+
+    if scale_percent is not None:
+        if mode != "preview":
+            raise ValueError("Scaling requires preview mode")
+
+        if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
+            raise ValueError("Expected preview scale from 1 to 100")
 
     command = [
         *blender_command(executable),
@@ -66,6 +92,15 @@ def blender_render_command(
 
     if frame is not None:
         command.extend(["--frame", str(frame)])
+
+    if preview_frames is not None:
+        command.extend([
+            "--frames",
+            ",".join(str(i) for i in preview_frames),
+        ])
+
+    if scale_percent is not None:
+        command.extend(["--scale-percent", str(scale_percent)])
 
     return command
 
@@ -103,6 +138,8 @@ def render_blender(
     output_root: Path,
     mode: Literal["preview", "final"] = "final",
     frame: Optional[int] = None,
+    preview_frames: Optional[tuple[int, ...]] = None,
+    scale_percent: Optional[int] = None,
     trusted: bool = False,
     timeout: int = 1800,
 ) -> Path:
@@ -138,7 +175,14 @@ def render_blender(
     work = output_root / ("blender-" + uuid4().hex)
 
     command = blender_render_command(
-        executable, script, parameters, work, mode, frame,
+        executable,
+        script,
+        parameters,
+        work,
+        mode,
+        frame,
+        preview_frames=preview_frames,
+        scale_percent=scale_percent,
     )
 
     work.mkdir()

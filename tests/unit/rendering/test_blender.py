@@ -484,3 +484,86 @@ def test_invalid_graphics_request(render, graphics_request, change):
         render_blender_graphics(**{**graphics_request, **change})
 
     render.assert_not_called()
+
+
+def test_multiple_blender_preview_frames():
+    command = blender_render_command(
+        Path("blender.exe"),
+        Path("scene.py"),
+        Path("parameters.json"),
+        Path("output"),
+        mode="preview",
+        preview_frames=(1, 52, 120),
+        scale_percent=50,
+    )
+
+    assert command[-4:] == [
+        "--frames", "1,52,120",
+        "--scale-percent", "50",
+    ]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"preview_frames": ()},
+        {"preview_frames": (0, 1)},
+        {"preview_frames": (1, 1)},
+        {"preview_frames": (True, 2)},
+        {"preview_frames": tuple(range(1, 18))},
+        {"frame": 1, "preview_frames": (2, 3)},
+        {"scale_percent": 0},
+        {"scale_percent": 101},
+        {"scale_percent": True},
+        {"scale_percent": 0.5},
+    ],
+)
+def test_invalid_multiple_preview_options(options):
+    with pytest.raises(ValueError):
+        blender_render_command(
+            Path("blender.exe"),
+            Path("scene.py"),
+            Path("parameters.json"),
+            Path("output"),
+            mode="preview",
+            **options,
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"preview_frames": (1, 52, 120)},
+        {"scale_percent": 50},
+    ],
+)
+def test_final_rejects_preview_options(options):
+    with pytest.raises(ValueError):
+        blender_render_command(
+            Path("blender.exe"),
+            Path("scene.py"),
+            Path("parameters.json"),
+            Path("output"),
+            mode="final",
+            **options,
+        )
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_render_forwards_preview_options(run, blender_scene):
+    run.return_value.returncode = 0
+
+    render_blender(
+        **blender_scene,
+        trusted=True,
+        mode="preview",
+        preview_frames=(1, 52, 120),
+        scale_percent=50,
+    )
+
+    command = run.call_args.args[0]
+
+    assert command[-4:] == [
+        "--frames", "1,52,120",
+        "--scale-percent", "50",
+    ]
