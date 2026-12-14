@@ -5,12 +5,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from PIL import Image
 
 from clipflow.rendering.blender import (
     blender_command,
     blender_render_command,
     probe_blender,
     render_blender,
+    validate_blender_frames,
 )
 
 
@@ -192,3 +194,96 @@ def test_blender_output_inside_scene(blender_scene):
 
     with pytest.raises(ValueError, match="outside"):
         render_blender(**blender_scene, trusted=True)
+
+
+@pytest.fixture
+def rendered_frames(tmp_path):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+
+    for index in range(1, 4):
+        image = Image.new("RGBA", (64, 36), (255, 200, 0, 128))
+        image.save(frames / f"frame_{index:06d}.png")
+
+    return tmp_path
+
+
+def test_valid_blender_frames(rendered_frames):
+    result = validate_blender_frames(
+        rendered_frames,
+        width=64,
+        height=36,
+        duration_frames=3,
+        require_transparency=True,
+    )
+
+    assert result["frame_count"] == 3
+    assert result["transparent"] is True
+    assert result["visible"] is True
+
+
+def test_missing_blender_frame(rendered_frames):
+    (rendered_frames / "frames/frame_000002.png").unlink()
+
+    with pytest.raises(ValueError, match="Missing frame"):
+        validate_blender_frames(
+            rendered_frames, width=64, height=36, duration_frames=3,
+        )
+
+
+def test_corrupted_blender_frame(rendered_frames):
+    path = rendered_frames / "frames/frame_000002.png"
+    path.write_bytes(b"invalid PNG")
+
+    with pytest.raises(ValueError, match="Unreadable frame"):
+        validate_blender_frames(
+            rendered_frames, width=64, height=36, duration_frames=3,
+        )
+
+
+def test_unexpected_blender_frame_size(rendered_frames):
+    with pytest.raises(ValueError, match="Unexpected size"):
+        validate_blender_frames(
+            rendered_frames, width=128, height=72, duration_frames=3,
+        )
+
+
+def test_extra_blender_frame(rendered_frames):
+    with pytest.raises(ValueError, match="Unexpected frame"):
+        validate_blender_frames(
+            rendered_frames, width=64, height=36, duration_frames=2,
+        )
+
+
+@pytest.mark.parametrize(
+    "alpha, error",
+    [
+        (0, "invisible"),
+        (255, "No transparency"),
+    ],
+)
+def test_blender_alpha(rendered_frames, alpha, error):
+    for path in (rendered_frames / "frames").glob("*.png"):
+        Image.new("RGBA", (64, 36), (255, 200, 0, alpha)).save(path)
+
+    with pytest.raises(ValueError, match=error):
+        validate_blender_frames(
+            rendered_frames,
+            width=64,
+            height=36,
+            duration_frames=3,
+            require_transparency=True,
+        )
+
+
+def test_blender_single_preview(tmp_path):
+    frames = tmp_path / "frames"
+    frames.mkdir()
+
+    Image.new("RGB", (64, 36)).save(frames / "frame_000052.png")
+
+    result = validate_blender_frames(
+        tmp_path, width=64, height=36, duration_frames=120, frame=52,
+    )
+
+    assert result["frame_count"] == 1

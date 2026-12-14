@@ -7,6 +7,8 @@ from tempfile import TemporaryFile
 from typing import Literal, Optional
 from uuid import uuid4
 
+from PIL import Image
+
 
 def blender_command(executable: Path) -> list[str]:
     """Build a background Blender command."""
@@ -161,3 +163,94 @@ def render_blender(
             )
 
     return work
+
+
+def validate_blender_frames(
+    output: Path,
+    *,
+    width: int,
+    height: int,
+    duration_frames: int,
+    frame: Optional[int] = None,
+    require_transparency: bool = False,
+) -> dict:
+    """Validate Blender PNG frames against the requested canvas.
+
+    :param frame: One-based frame for a single-frame preview.
+    :returns: Verified frame count and observed alpha properties.
+    """
+    for value in (width, height, duration_frames):
+        if type(value) is not int or value < 1:
+            raise ValueError("Expected positive dimensions and duration")
+
+    if frame is not None:
+        if type(frame) is not int or not 1 <= frame <= duration_frames:
+            raise ValueError("Preview frame outside scene duration")
+
+    frames = output / "frames"
+
+    if not frames.is_dir():
+        raise FileNotFoundError(frames)
+
+    indices = (
+        [frame] if frame is not None
+        else range(1, duration_frames + 1)
+    )
+
+    expected = {f"frame_{i:06d}.png" for i in indices}
+    actual = {
+        path.name for path in frames.iterdir()
+        if path.suffix.lower() == ".png"
+    }
+
+    missing = expected - actual
+    if missing:
+        raise ValueError(f"Missing frame: {min(missing)}")
+
+    extra = actual - expected
+    if extra:
+        raise ValueError(f"Unexpected frame: {min(extra)}")
+
+    transparent = False
+    visible = False
+
+    for name in sorted(expected):
+        path = frames / name
+
+        try:
+            with Image.open(path, formats=("PNG",)) as image:
+                if image.is_animated:
+                    raise ValueError(f"Animated PNG: {name}")
+
+                if image.size != (width, height):
+                    raise ValueError(
+                        f"Unexpected size in {name}: {image.size}"
+                    )
+
+                image.load()
+
+                if require_transparency and image.mode != "RGBA":
+                    raise ValueError(f"Missing RGBA channel: {name}")
+
+                alpha = image.convert("RGBA").getchannel("A")
+                low, high = alpha.getextrema()
+
+                transparent |= low < 255
+                visible |= high > 0
+
+        except OSError as exc:
+            raise ValueError(f"Unreadable frame: {name}") from exc
+
+    if require_transparency and not transparent:
+        raise ValueError("No transparency detected")
+
+    if not visible:
+        raise ValueError("All rendered frames are invisible")
+
+    return {
+        "width": width,
+        "height": height,
+        "frame_count": len(expected),
+        "transparent": transparent,
+        "visible": visible,
+    }
