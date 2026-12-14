@@ -2,6 +2,7 @@
 
 import subprocess
 from pathlib import Path
+from typing import Literal, Optional
 
 
 def blender_command(executable: Path) -> list[str]:
@@ -15,6 +16,46 @@ def blender_command(executable: Path) -> list[str]:
         "--python-exit-code",
         "1",
     ]
+
+
+def blender_render_command(
+    executable: Path,
+    script: Path,
+    parameters: Path,
+    output: Path,
+    mode: Literal["preview", "final"] = "final",
+    frame: Optional[int] = None,
+) -> list[str]:
+    """Build a Blender scene render command without executing it.
+
+    :param frame: One-based scene frame for a single-frame preview.
+    """
+    if mode not in ("preview", "final"):
+        raise ValueError("Unsupported Blender render mode")
+
+    if frame is not None:
+        if type(frame) is not int or frame < 1:
+            raise ValueError("Expected a positive frame number")
+        if mode != "preview":
+            raise ValueError("Single frames require preview mode")
+
+    command = [
+        *blender_command(executable),
+        "--python",
+        str(script),
+        "--",
+        "--parameters",
+        str(parameters),
+        "--output",
+        str(output),
+        "--mode",
+        mode,
+    ]
+
+    if frame is not None:
+        command.extend(["--frame", str(frame)])
+
+    return command
 
 
 def probe_blender(executable: Path) -> str:

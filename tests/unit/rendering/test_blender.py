@@ -8,6 +8,7 @@ import pytest
 
 from clipflow.rendering.blender import (
     blender_command,
+    blender_render_command,
     probe_blender,
 )
 
@@ -51,3 +52,64 @@ def test_blender_failure(run):
 
     with pytest.raises(subprocess.CalledProcessError):
         probe_blender(Path("blender.exe"))
+
+
+def test_blender_final_command():
+    executable = Path("Blender 5.1/blender.exe")
+
+    command = blender_render_command(
+        executable,
+        Path("scene.py"),
+        Path("parameters.json"),
+        Path("output"),
+    )
+
+    assert command == [
+        *blender_command(executable),
+        "--python",
+        "scene.py",
+        "--",
+        "--parameters",
+        "parameters.json",
+        "--output",
+        "output",
+        "--mode",
+        "final",
+    ]
+
+
+def test_blender_preview_frame():
+    command = blender_render_command(
+        Path("blender.exe"),
+        Path("scene.py"),
+        Path("parameters.json"),
+        Path("output"),
+        mode="preview",
+        frame=52,
+    )
+
+    assert command[-4:] == [
+        "--mode", "preview", "--frame", "52",
+    ]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"mode": "invalid"},
+        {"mode": "final", "frame": 52},
+        {"mode": "preview", "frame": 0},
+        {"mode": "preview", "frame": -1},
+        {"mode": "preview", "frame": True},
+        {"mode": "preview", "frame": 1.5},
+    ],
+)
+def test_invalid_blender_render_options(options):
+    with pytest.raises(ValueError):
+        blender_render_command(
+            Path("blender.exe"),
+            Path("scene.py"),
+            Path("parameters.json"),
+            Path("output"),
+            **options,
+        )
