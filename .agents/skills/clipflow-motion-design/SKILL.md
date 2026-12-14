@@ -22,6 +22,10 @@ clean. Do not add a graphic to solve an audio-only problem.
   [HyperFrames](references/hyperframes.md). Check the connected tools before
   choosing a renderer. Preserve the user's chosen workflow.
 - For particles, fields or simulations, read [Procedural motion](references/procedural.md).
+- For Blender, check the [scene handoff](../../../docs/blender.md) before
+  rendering. If a working file was edited by hand, preserve that file as
+  an input before regenerating from a script. Compare the same frames
+  across revisions and use the final render to judge fine edges.
 
 ## Hand back a usable revision
 

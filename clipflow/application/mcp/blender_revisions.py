@@ -2,7 +2,7 @@
 
 import json
 import shutil
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from typing import Callable, Optional
 from uuid import uuid4
@@ -23,6 +23,8 @@ from clipflow.rendering.blender import (
 def blender_fingerprint(ws: Workspace, request: dict) -> str:
     """Bind approval to the script, declared assets, parameters and render settings."""
     scene, assets = request["scene"], request["assets"]
+    if len({PureWindowsPath(name) for name in ("scene.py", *assets)}) != len(assets) + 1:
+        raise ValueError("List each asset once and omit scene.py")
     inputs = graphics_fingerprint(ws, scene, assets, request["parameters"], "scene.py")
     settings = {k: v for k, v in request.items() if k not in ("scene", "assets", "parameters", "fps")}
     return digest_json(["blender", inputs, str(request.get("fps")), settings])

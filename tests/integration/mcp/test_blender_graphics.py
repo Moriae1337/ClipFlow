@@ -75,6 +75,8 @@ def test_bad_inputs_never_request_approval(scene):
         _final(server, args, profile="prores")
     with pytest.raises(ToolError):
         _final(server, dict(args, assets=["../other"]))
+    with pytest.raises(ToolError, match="omit scene.py"):
+        _final(server, dict(args, assets=["scene.py"]))
     assert not approvals and not (ws.root / "output").exists()
 
 
@@ -162,3 +164,48 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent)
     with pytest.raises(ToolError, match="Unknown graphics parameters"):
         _call(server, "rerender_graphics", media=first["media"], parameters={"oops": 1})
     assert len(approvals) == 2 and approvals[0] != approvals[1]
+
+
+def test_preview_cancellation_prevents_publication(scene, monkeypatch):
+    ws, _, args, _ = scene
+    request = dict(args, assets=tuple(args["assets"]), frames=(2,), scale_percent=50, require_transparency=False)
+
+    def preview(*, output_root, **kwargs):
+        path = output_root / "frame_000002.png"
+        path.write_bytes(b"preview")
+        return SimpleNamespace(images=[path])
+
+    def cancel(count):
+        assert count == 1
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
+    with pytest.raises(asyncio.CancelledError):
+        revisions.run_blender_revision(
+            ws, blender_path(), request, approved_fingerprint=revisions.blender_fingerprint(ws, request),
+            trusted=True, progress=cancel,
+        )
+    assert not list(ws.root.rglob("frame_*.png"))
+
+
+def test_reject_scene_with_absolute_links_to_temporary_files(scene, monkeypatch):
+    ws, server, args, _ = scene
+
+    def render(*, output_root, **kwargs):
+        work = output_root / "generated"
+        work.mkdir()
+        (work / "scene.blend").write_bytes(b"scene")
+        (work / "render.mov").write_bytes(b"movie")
+        return SimpleNamespace(directory=work, scene=work / "scene.blend", movie=work / "render.mov")
+
+    def probe(executable, path):
+        texture = str(path.parent.parent / "scene/texture.png")
+        return dict(camera="Main", camera_type="CAMERA", frame_start=1, frame_end=4, frame_step=1,
+                    width=64, height=36, fps=24, fps_base=1, engine_version="5.1.2",
+                    assets=[texture], absolute_assets=[texture])
+
+    monkeypatch.setattr(revisions, "render_blender_graphics", render)
+    monkeypatch.setattr(revisions, "probe_blender_scene", probe)
+    with pytest.raises(ToolError, match="Pack temporary"):
+        _final(server, args)
+    assert not list(ws.root.rglob("v001"))

@@ -127,7 +127,7 @@ def test_prepare_rejects_another_engine(saved_title):
     source = json.loads(metadata.read_bytes())
     source["engine"] = "blender"
     metadata.write_text(json.dumps(source), encoding="utf-8")
-    with pytest.raises(ValueError, match="Expected a HyperFrames graphics source"):
+    with pytest.raises(ValueError, match="Expected a Blender scene/scene.py entrypoint"):
         revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "VECTOR"})
 
 
