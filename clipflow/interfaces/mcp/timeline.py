@@ -36,7 +36,14 @@ def register_timeline(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
 
-    @server.tool(annotations=read)
+    @server.tool(
+        annotations=read,
+        meta={
+            "clipflow/category": "audio",
+            "clipflow/related": ["search_sfx", "mix_sfx"],
+            "clipflow/examples": [{"query": "engine", "method": "legacy", "limit": 3}],
+        },
+    )
     async def rank_sfx(
         query: str, folders: Optional[list[str]] = None, limit: int = 5, method: str = "auto"
     ) -> dict:
@@ -72,7 +79,21 @@ def register_timeline(server, jobs, read, write):
             make, jobs.workspace, plan, render, start, end, reuse, qa_policy
         )
 
-    @server.tool(annotations=write)
+    @server.tool(
+        annotations=write,
+        meta={
+            "clipflow/category": "review",
+            "clipflow/related": ["inspect_frames"],
+            "clipflow/examples": [
+                {
+                    "ranges": [
+                        {"video": "media/a.mp4", "start": 1, "end": 2.5},
+                        {"video": "media/b.mp4", "start": 0, "end": 1.5},
+                    ]
+                }
+            ],
+        },
+    )
     async def review_reel(
         ranges: list[ReviewRange], height: int = 360, fps: int = 24, reuse: bool = True
     ) -> dict:
@@ -114,7 +135,14 @@ def register_timeline(server, jobs, read, write):
         """Check one local weight profile offline. This does not run inference or install packages."""
         return await anyio.to_thread.run_sync(lambda: model_report(profile, workspace=jobs.workspace))
 
-    @server.tool(annotations=write.model_copy(update={"openWorldHint": True}))
+    @server.tool(
+        annotations=write.model_copy(update={"openWorldHint": True}),
+        meta={
+            "clipflow/category": "setup",
+            "clipflow/related": ["check_model_weights"],
+            "clipflow/examples": [{"profile": "rife"}],
+        },
+    )
     async def fetch_model_weights(profile: ModelProfile, ctx: Context) -> dict:
         """Reuse local weights or request user confirmation before fetching one missing profile.
 
