@@ -1,7 +1,10 @@
 """Run trusted Blender operations in background mode."""
 
+import json
+import math
 import os
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Literal, Optional
@@ -253,4 +256,127 @@ def validate_blender_frames(
         "frame_count": len(expected),
         "transparent": transparent,
         "visible": visible,
+    }
+
+
+_SCENE_PROBE = """
+import bpy
+import json
+
+scene = bpy.context.scene
+render = scene.render
+
+data = {
+    "filepath": bpy.data.filepath,
+    "camera": scene.camera.name if scene.camera else None,
+    "camera_type": scene.camera.type if scene.camera else None,
+    "frame_start": scene.frame_start,
+    "frame_end": scene.frame_end,
+    "frame_step": scene.frame_step,
+    "fps": render.fps,
+    "fps_base": render.fps_base,
+    "width": render.resolution_x * render.resolution_percentage // 100,
+    "height": render.resolution_y * render.resolution_percentage // 100,
+    "assets": sorted(set(bpy.utils.blend_paths(
+        absolute=True, packed=False,
+    ))),
+}
+
+print("CLIPFLOW_SCENE=" + json.dumps(data))
+"""
+
+
+def probe_blender_scene(
+    executable: Path,
+    scene: Path,
+) -> dict:
+    """Read scene metadata without rendering or saving the file."""
+    scene = scene.resolve(strict=True)
+
+    if scene.suffix.lower() != ".blend" or not scene.is_file():
+        raise ValueError("Expected a Blender scene file")
+
+    command = [
+        *blender_command(executable),
+        str(scene),
+        "--python-expr",
+        _SCENE_PROBE,
+    ]
+
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        check=True,
+        creationflags=(
+            subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        ),
+    )
+
+    for line in result.stdout.splitlines():
+        if line.startswith("CLIPFLOW_SCENE="):
+            data = json.loads(line.split("=", 1)[1])
+
+            if Path(data["filepath"]).resolve() != scene:
+                raise RuntimeError("Unexpected Blender scene loaded")
+
+            return data
+
+    raise RuntimeError("Blender did not report scene metadata")
+
+
+def validate_blender_scene(
+    data: dict,
+    *,
+    width: int,
+    height: int,
+    fps: Fraction,
+    duration_frames: int,
+) -> dict:
+    """Validate a Blender scene against the requested frame grid."""
+    if not data["camera"] or data["camera_type"] != "CAMERA":
+        raise ValueError("Missing active camera")
+
+    if (data["width"], data["height"]) != (width, height):
+        raise ValueError("Unexpected Blender scene resolution")
+
+    if data["frame_start"] != 1:
+        raise ValueError("Expected Blender scene to start at frame 1")
+
+    if data["frame_end"] != duration_frames:
+        raise ValueError("Unexpected Blender scene duration")
+
+    if data["frame_step"] != 1:
+        raise ValueError("Expected consecutive Blender frames")
+
+    if data["fps_base"] <= 0:
+        raise ValueError("Invalid Blender FPS base")
+
+    actual_fps = data["fps"] / data["fps_base"]
+
+    if not math.isclose(
+        actual_fps, float(fps), rel_tol=1e-7, abs_tol=1e-6,
+    ):
+        raise ValueError("Unexpected Blender frame rate")
+
+    missing = [
+        path for path in data["assets"]
+        if not Path(path).is_file()
+    ]
+
+    if missing:
+        raise FileNotFoundError(
+            f"Missing Blender asset: {missing[0]}"
+        )
+
+    return {
+        "camera": data["camera"],
+        "width": width,
+        "height": height,
+        "fps": str(fps),
+        "duration_frames": duration_frames,
+        "external_assets": data["assets"],
     }
