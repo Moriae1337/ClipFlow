@@ -145,11 +145,17 @@ def test_cards_beyond_the_inline_budget_point_to_get_scene_card(monkeypatch):
     blocks = content_blocks(call(server, "get_model_requests", {"job_id": "job", "layout": "cards"}))
     assert [kind for kind, _ in blocks].count("image") == 2
     (deferred,) = [json.loads(text) for kind, text in blocks if kind == "text" and '"inline": false' in text]
-    assert deferred["scene_id"] == 2 and deferred["fetch_with"] == "get_scene_card"
+    assert deferred["scene_id"] == 2
+    assert deferred["fetch_with"] == "get_job_scene_card"
+    assert deferred["job_type"] == "edit"
+    assert deferred["job_id"] == "job"
     request_id = deferred["request_id"]
     with pytest.raises(ValueError, match="1 scene cards you have not viewed"):
         model.submit(request_id, answer(3))
-    call(server, "get_scene_card", dict(job_id="job", request_id=request_id, scene_id=2))
+    call(server, deferred["fetch_with"], {
+        key: deferred[key]
+        for key in ("job_id", "job_type", "request_id", "scene_id")
+    })
     model.submit(request_id, answer(3))
     for thread in threads:
         thread.join(5)

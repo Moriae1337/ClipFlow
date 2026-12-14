@@ -329,6 +329,7 @@ def test_pixabay_media_preview_import_and_reuse(tmp_path, monkeypatch):
 
 
 def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
+    from clipflow.application.mcp.capabilities import get_capabilities
     from clipflow.application.mcp.jobs import EditJobs
     from clipflow.application.mcp.workspace import Workspace
     from clipflow.interfaces.mcp.tools import create_server
@@ -341,6 +342,20 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             _check_tool_docs(tools)
             assert set(tools) == EXPECTED_TOOLS
             assert tools["get_capabilities"].annotations.readOnlyHint is True
+            features = get_capabilities(jobs.workspace)["features"]
+            online = features["online_overlay_search"]
+            layers = features["overlay_layers"]
+
+            assert online["operation"] == "search_overlays"
+            assert online["provider"] == "pixabay"
+            assert online["pixabay"]["operations"] == [
+                "inspect_overlay", "import_overlay",
+            ]
+
+            assert layers["mask_review"]["overview"] == "inspect_mask"
+            assert set(layers["mask_operations"]) <= tools.keys()
+            assert "inspect_mask_sequence" not in layers["mask_operations"]
+
             assert tools["check_model_weights"].annotations.readOnlyHint is True
             assert tools["fetch_model_weights"].annotations.openWorldHint is True
             assert tools["fetch_model_weights"].annotations.readOnlyHint is False

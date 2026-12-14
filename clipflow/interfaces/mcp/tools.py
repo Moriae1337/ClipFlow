@@ -1518,7 +1518,9 @@ def create_server(jobs):
                     if inline + len(image.image_bytes) > MAX_INLINE_CARD_BYTES:
                         parts.append(TextContent(type="text", text=json.dumps(
                             {"request_id": request_id, "scene_id": scene_id, "inline": False,
-                             "fetch_with": "get_scene_card"})))
+                             "fetch_with": "get_job_scene_card",
+                             "job_type": "edit",
+                             "job_id": job_id})))
                         continue
                     ids.append(scene_id)
                     inline += len(image.image_bytes)

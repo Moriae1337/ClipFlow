@@ -40,6 +40,10 @@ class BatchJobs:
     def active(self):
         return self._active is not None
 
+    @property
+    def active_job_id(self):
+        return self._active
+
     def _contained(self, path):
         return self.workspace.contained(Path(path))
 

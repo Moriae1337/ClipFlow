@@ -343,7 +343,7 @@ def test_batch_and_existing_edit_jobs_share_one_native_gate(batch_media):
     try:
         job_id = start(owner.batches, folder, audio, render=False)
         wait_state(owner.batches, job_id, {"awaiting_model"})
-        with pytest.raises(RuntimeError, match="still computing"):
+        with pytest.raises(RuntimeError, match=f"job_id={job_id}, job_type=batch"):
             owner.start_edit([str(folder / "red.mp4")], str(audio), duration=2)
     finally:
         owner.close()

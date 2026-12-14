@@ -195,8 +195,8 @@ class ConnectedModel:
             if unseen:
                 # Live 583d: three outlines answered by scripts from text alone; no card was ever opened.
                 raise ValueError(
-                    f"This request has {len(unseen)} scene cards you have not viewed. Call get_model_request "
-                    "or get_model_requests for it, look at them, then submit again."
+                    f"This request has {len(unseen)} scene cards you have not viewed. "
+                    "Use get_model_requests with request_id before submitting again."
                 )
             check = item.request.answer_check if item.rejections < MAX_SUBMIT_REJECTIONS else None
         # Live 2ab98f79, a3b67f56: semantic errors surfaced only after submit, costing a new request each.
