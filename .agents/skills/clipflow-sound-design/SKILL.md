@@ -19,6 +19,8 @@ description: Design and refine sound effects for video in ClipFlow. Use for Fole
 - Search local libraries with search_sfx.
 - Treat search scores as candidate rankings.
 - Audition candidates when playback is available.
+- Read [Sound Selection](references/sound-selection.md)
+  when choosing, evaluating or layering sound effects.
 
 ## Build the sound
 
