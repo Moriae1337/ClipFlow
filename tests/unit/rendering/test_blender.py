@@ -10,6 +10,7 @@ from clipflow.rendering.blender import (
     blender_command,
     blender_render_command,
     probe_blender,
+    render_blender,
 )
 
 
@@ -113,3 +114,81 @@ def test_invalid_blender_render_options(options):
             Path("output"),
             **options,
         )
+
+
+@pytest.fixture
+def blender_scene(tmp_path):
+    scene = tmp_path / "scene"
+    scene.mkdir()
+
+    executable = tmp_path / "blender.exe"
+    script = scene / "scene.py"
+    parameters = scene / "parameters.json"
+    output = tmp_path / "renders"
+
+    executable.touch()
+    script.touch()
+    parameters.write_text("{}", encoding="utf-8")
+    output.mkdir()
+
+    return {
+        "executable": executable,
+        "script": script,
+        "parameters": parameters,
+        "output_root": output,
+    }
+
+
+def test_untrusted_blender_scene(blender_scene):
+    with pytest.raises(PermissionError):
+        render_blender(**blender_scene)
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_blender_render(run, blender_scene):
+    run.return_value.returncode = 0
+
+    first = render_blender(**blender_scene, trusted=True)
+    second = render_blender(**blender_scene, trusted=True)
+
+    assert first.is_dir()
+    assert second.is_dir()
+    assert first != second
+    assert run.call_count == 2
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_blender_timeout(run, blender_scene):
+    run.side_effect = subprocess.TimeoutExpired("blender", 10)
+
+    with pytest.raises(TimeoutError, match="10 seconds"):
+        render_blender(
+            **blender_scene, trusted=True, timeout=10,
+        )
+
+
+@patch("clipflow.rendering.blender.subprocess.run")
+def test_blender_script_error(run, blender_scene):
+    def fail(command, **kwargs):
+        kwargs["stdout"].write(b"AttributeError: invalid property")
+        return subprocess.CompletedProcess(command, 1)
+
+    run.side_effect = fail
+
+    with pytest.raises(RuntimeError, match="invalid property"):
+        render_blender(**blender_scene, trusted=True)
+
+
+@pytest.mark.parametrize("timeout", [0, -1, True, 1.5])
+def test_invalid_blender_timeout(blender_scene, timeout):
+    with pytest.raises(ValueError):
+        render_blender(
+            **blender_scene, trusted=True, timeout=timeout,
+        )
+
+
+def test_blender_output_inside_scene(blender_scene):
+    blender_scene["output_root"] = blender_scene["script"].parent
+
+    with pytest.raises(ValueError, match="outside"):
+        render_blender(**blender_scene, trusted=True)
