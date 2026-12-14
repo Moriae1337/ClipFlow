@@ -55,11 +55,19 @@ def register_animation(server, jobs, read, write):
 
     @server.tool(annotations=read)
     async def visual_recipe(
-        recipe_id: str, frames: int, revision: str = "", after_clip: Optional[int] = None,
+        frames: int,
+        recipe_id: str = "",
+        revision: str = "",
+        after_clip: Optional[int] = None,
         as_stack: bool = False,
+        path: str = "",
+        start: int = 0,
+        prefix: str = "",
     ) -> dict[str, Any]:
         """Expand a saved custom ID or animation_catalog.unified.recipes ID to editable JSON without rendering.
 
+        Supply either recipe_id or a workspace .animation.json path.
+        Use start and prefix to place animations and avoid ID conflicts.
         Pass revision to reject stale definitions. For transition IDs supply after_clip and
         at most the authored frame count. One or two frames give a plain cut. Check real
         output handles before setting left_tail and right_head. A moved beat changes needs.
@@ -70,6 +78,29 @@ def register_animation(server, jobs, read, write):
         endpoint. sampling_risk flags fast shake or simple sine/noise rates. These are
         zero-based frame samples, not pixel visibility. analysis_incomplete means partial checks.
         """
+        if bool(recipe_id) == bool(path):
+            raise ValueError("Supply either recipe_id or path.")
+
+        if path:
+            if revision or after_clip is not None or as_stack:
+                raise ValueError("Unsupported options for animation files.")
+            return await animation_recipe(
+                frames, path=path, start=start, prefix=prefix
+            )
+
+        if start or prefix:
+            if not recipe_id.startswith("animation:"):
+                raise ValueError("Only animations support start and prefix.")
+
+            result = expand_visual_recipe(
+                recipe_id, frames, revision, after_clip=after_clip, as_stack=as_stack
+            )
+            fitted = await animation_recipe(
+                frames, preset=recipe_id.removeprefix("animation:"),
+                start=start, prefix=prefix
+            )
+            return {**result, **fitted}
+
         if recipe_id.startswith("custom:"):
             return await anyio.to_thread.run_sync(
                 load_custom, jobs.workspace, recipe_id, frames, revision, after_clip, as_stack
