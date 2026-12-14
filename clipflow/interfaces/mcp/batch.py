@@ -75,8 +75,10 @@ def register_batch_tools(server, jobs):
         """Start a durable multi-video first cut from a dedicated workspace video folder.
 
         Runs fair indexing, bounded descriptions, global fusion, preview and sampled
-        trim/cut audit. No external model API is called: poll get_batch_status; when
-        awaiting_model read the request and EVERY scene card, then submit matching JSON.
+        trim/cut audit. No external model API is called.
+        Poll get_job_status with job_type="batch".
+        When awaiting_model, read the request and EVERY scene card,
+        then submit matching JSON.
         Native cancellation is cooperative. Completed means ready for human review,
         never automatic editorial approval. A private catalog excludes unrelated libraries.
         """
