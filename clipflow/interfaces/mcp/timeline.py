@@ -286,8 +286,62 @@ def register_timeline(server, jobs, read, write):
         """
         return await anyio.to_thread.run_sync(jobs.cut_audio_plan, plan, plans)
 
+    @server.tool(annotations=write, meta={
+        "clipflow/category": "audio", "clipflow/related": ["inspect_audio_plan", "list_audio_presets"],
+    })
+    async def save_audio_preset(name: Optional[str] = None, path: Optional[str] = None,
+                                expected_version: Optional[str] = None, track: Optional[str] = None,
+                                recipe: Optional[dict] = None) -> dict:
+        """Save a named track chain using path and expected_version from inspect_audio_plan.
+
+        Include name and track. Excludes events and media. Remove sidechain references first.
+        To import from another workspace, pass only recipe from inspect_audio_preset.
+        Equal ordered settings reuse the first local name and effect IDs (reused=true).
+        Inspect the returned preset_id before editing or applying it.
+        """
+        from clipflow.application.editing.audio_presets import save_audio_preset as save
+
+        return await anyio.to_thread.run_sync(save, jobs.workspace, name, path, expected_version, track, recipe)
+
     @server.tool(annotations=read, meta={
-        "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect"],
+        "clipflow/category": "audio", "clipflow/related": ["inspect_audio_preset", "save_audio_preset"],
+        "clipflow/examples": [{"query": "echo"}],
+    })
+    async def list_audio_presets(query: str = "") -> dict:
+        """Find workspace track presets by case-insensitive name fragment or list all."""
+        from clipflow.application.editing.audio_presets import list_audio_presets as find
+
+        return await anyio.to_thread.run_sync(find, jobs.workspace, query)
+
+    @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["list_audio_presets", "apply_audio_preset"],
+    })
+    async def inspect_audio_preset(preset_id: str) -> dict:
+        """Read the ordered recipe and preset_version for an ID from list_audio_presets."""
+        from clipflow.application.editing.audio_presets import inspect_audio_preset as inspect
+
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, preset_id)
+
+    @server.tool(annotations=write, meta={
+        "clipflow/category": "audio",
+        "clipflow/related": ["inspect_audio_preset", "inspect_audio_plan", "revise_audio_effect", "mix_audio"],
+    })
+    async def apply_audio_preset(path: str, expected_version: str, track: str,
+                                 preset_id: str, preset_version: str, prefix: str = "") -> dict:
+        """Append a preset to a track in a new audio.json using both inspected versions.
+
+        Supply a unique prefix on ID conflicts. Seconds stay fixed and normalized curves
+        follow the destination clock. Pass the returned plan to mix_audio to check tails.
+        """
+        from clipflow.application.editing.audio_presets import apply_audio_preset as apply
+
+        return await anyio.to_thread.run_sync(
+            apply, jobs.workspace, path, expected_version, track, preset_id, preset_version, prefix
+        )
+
+    @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect",
+                                                         "save_audio_preset", "apply_audio_preset"],
         "clipflow/examples": [{"path": "output/mcp/audio-example/audio.json"}],
     })
     async def inspect_audio_plan(path: str, include_plan: bool = False) -> dict:

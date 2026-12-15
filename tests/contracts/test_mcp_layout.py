@@ -61,6 +61,9 @@ def test_mcp_sdk_contract_matches_original():
             if tool.name
             not in (
                 "get_model_requests",
++                "save_audio_dsp",
++                "inspect_audio_dsp",
++                "apply_audio_dsp",
                 "submit_model_responses",
                 "start_song_edit",
                 "revise_chapter",
@@ -89,6 +92,10 @@ def test_mcp_sdk_contract_matches_original():
                 "revise_audio_gain",
                 "inspect_audio_plan",
                 "revise_audio_effect",
+                "save_audio_preset",
+                "list_audio_presets",
+                "inspect_audio_preset",
+                "apply_audio_preset",
                 "get_capabilities",
                 "check_model_weights",
                 "fetch_model_weights",
