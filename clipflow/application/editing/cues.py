@@ -101,12 +101,31 @@ def music_cues(ws, audio, start, end, adaptive=False):
     return _events(_decode(ws.audio(audio), start, end - start), start, adaptive=adaptive)
 
 
+def _local_library(ws, folders):
+    cfg = SFXRegistry(ws).select("local")
+    return LocalSFX(ws, (cfg.folders or ["sfxs"]) if folders is None else folders)
+
+
+def index_sfx(ws, folders, action):
+    """Manage background indexing for explicitly selected or configured folders."""
+    from clipflow.application.editing.sound_search import ClapBackend, service
+
+    local = _local_library(ws, folders)
+    return service(ws).control(local, ClapBackend(ws), action)
+
+
+def resume_sfx(ws):
+    """Recheck provider configuration and bindings before restarting an interrupted job."""
+    from clipflow.application.editing.sound_search import ClapBackend, service
+
+    service(ws).resume(lambda folders: (_local_library(ws, folders), ClapBackend(ws)))
+
+
 def rank_sfx(ws, query, folders, limit=5, refresh=False):
     """Rank local audio with CLAP and title evidence from the same ten candidates."""
     from clipflow.application.editing.sound_search import search_index
 
-    cfg = SFXRegistry(ws).select("local")
-    local = LocalSFX(ws, (cfg.folders or ["sfxs"]) if folders is None else folders)
+    local = _local_library(ws, folders)
     if not re.search(r"[^\W_]", query) or not 1 <= limit <= 10:
         raise ValueError("Use a query and a limit of 1–10.")
     return search_index(local, query, limit, refresh)

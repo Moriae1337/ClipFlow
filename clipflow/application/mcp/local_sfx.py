@@ -35,15 +35,19 @@ class LocalSFX:
             roots.add((shared, root, folder))
         return sorted(roots)
 
-    def _matching_paths(self, query: str) -> list[str]:
+    def _matching_paths(self, query: str, check=None) -> list[str]:
         """Collect unique matching sound paths in stable order."""
         words = query.casefold().split()
         matches = set()
         for shared, root, folder in self.roots():
             for base, dirs, files in os.walk(folder, onerror=_scan_error):
+                if check:
+                    check()
                 parent = Path(base)
                 dirs[:] = [d for d in dirs if (parent / d).resolve() == parent / d]
                 for filename in files:
+                    if check:
+                        check()
                     path = parent / filename
                     if path.suffix.lower() not in AUDIO_SUFFIXES or path.is_symlink():
                         continue
@@ -80,6 +84,6 @@ class LocalSFX:
             start + limit < len(paths),
         )
 
-    def candidates(self) -> list[dict]:
+    def candidates(self, *, check=None) -> list[dict]:
         """Return every eligible sound for local ranking."""
-        return self._rows(self._matching_paths(""))
+        return self._rows(self._matching_paths("", check))

@@ -7,14 +7,15 @@ from threading import Lock
 
 import numpy as np
 
-from clipflow.application.editing.sfx_retrieval import SoundIndex, retrieve
+from clipflow.application.editing.sfx_background import BackgroundIndex
+from clipflow.application.editing.sfx_windows import SHORT, analyse
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.infrastructure.model_paths import model_directory as resolve_model_directory
 from clipflow.infrastructure.source_identity import source_signature
-from clipflow.rendering.sfx import RATE, _decode
+from clipflow.rendering.sfx import RATE
 
 _LOCK = Lock()
-_INDEX = SoundIndex()
+_SERVICES = Lock()
 
 
 def model_directory(ws):
@@ -59,8 +60,8 @@ def _unit(x):
     return vector / norm
 
 
-def _embedding(ws, path, revision, dim, encode):
-    sig = source_signature(path)
+def _embedding(ws, path, revision, dim, encode, *, signature=None):
+    sig = signature if signature is not None else source_signature(path)
     key = digest_json([1, revision, sig, RATE])
     cache = ws.cache_path("clap", key + ".json")
     if cache.is_file():
@@ -77,52 +78,88 @@ def _embedding(ws, path, revision, dim, encode):
     return vector, False
 
 
-def search_index(local, query, limit, refresh):
-    """Encode a query and search the workspace's persistent CLAP index."""
-    ws = local.workspace
-    folder = model_directory(ws)
-    if not folder.is_dir():
-        raise ValueError(
-            "CLAP is required for rank_sfx. Check CLIPFLOW_CLAP_DIR or run "
-            "'clipflow models check clap' and 'clipflow models fetch clap'. "
-            "Use search_sfx to browse without ranking."
-        )
-    revision = _model_key(folder)
-    try:
-        import torch
-    except ImportError as exc:
-        raise ValueError("Install the ClipFlow clap extra to use rank_sfx.") from exc
+class ClapBackend:
+    """Share one local model, releasing the inference lock between audio batches."""
 
-    with _LOCK, torch.inference_mode():
-        try:
-            processor, model = _model(folder, revision)
-        except (ImportError, OSError, ValueError) as exc:
+    def __init__(self, ws):
+        self.ws = ws
+        self.folder = model_directory(ws)
+        if not self.folder.is_dir():
             raise ValueError(
-                "Cannot load CLAP. Check the clap extra and run 'clipflow models check clap'."
-            ) from exc
-        window = processor.feature_extractor.nb_max_samples
-        tokens = processor(
-            text=[query],
-            truncation=True,
-            max_length=model.config.text_config.max_position_embeddings - 2,
-            return_tensors="pt",
-        ).to(model.device)
-        text_vector = _unit(model.get_text_features(**tokens)[0].cpu().numpy())
+                "CLAP is required for rank_sfx. Check CLIPFLOW_CLAP_DIR or run "
+                "'clipflow models check clap' and 'clipflow models fetch clap'. "
+                "Use search_sfx to browse without ranking."
+            )
+        self.revision = _model_key(self.folder)
+        try:
+            config = json.loads((self.folder / "config.json").read_bytes())
+            self.dim = int(config.get("projection_dim", 512))
+        except (AttributeError, OSError, TypeError, ValueError) as exc:
+            raise ValueError("Invalid CLAP configuration. Run 'clipflow models check clap'.") from exc
+        if not 0 < self.dim <= 65536:
+            raise ValueError("Invalid CLAP projection dimension.")
 
-        def encode(path):
-            pcm = _decode(path, 0, window / RATE)[:window].mean(axis=1)
-            inputs = processor(audio=[pcm], sampling_rate=RATE, return_tensors="pt").to(model.device)
-            return model.get_audio_features(**inputs)[0].cpu().numpy()
+    def current(self):
+        return model_directory(self.ws) == self.folder and _model_key(self.folder) == self.revision
 
-        def embed(path):
-            return _embedding(ws, path, revision, len(text_vector), encode)
+    def _encode(self, *, audio=None, query=None):
+        try:
+            import torch
+        except ImportError as exc:
+            raise RuntimeError("Install the ClipFlow clap extra to use rank_sfx.") from exc
+        with _LOCK, torch.inference_mode():
+            try:
+                processor, model = _model(self.folder, self.revision)
+            except (ImportError, OSError, ValueError) as exc:
+                raise RuntimeError(
+                    "Cannot load CLAP. Check the clap extra and 'clipflow models check clap'."
+                ) from exc
+            if processor.feature_extractor.nb_max_samples != SHORT:
+                raise RuntimeError("Timed SFX search requires a 10-second CLAP processor.")
+            if query is not None:
+                tokens = processor(
+                    text=[query],
+                    truncation=True,
+                    max_length=model.config.text_config.max_position_embeddings - 2,
+                    return_tensors="pt",
+                ).to(model.device)
+                output = model.get_text_features(**tokens)
+            else:
+                inputs = processor(audio=audio, sampling_rate=RATE, return_tensors="pt").to(model.device)
+                output = model.get_audio_features(**inputs)
+            if output.shape[-1] != self.dim:
+                raise RuntimeError("CLAP output dimension differs from the model configuration.")
+            return np.stack([_unit(x) for x in output.cpu().numpy()])
 
-        report = retrieve(_INDEX, local, (revision, RATE, window), text_vector, embed, query, limit, refresh)
-        return dict(
-            report,
-            window_seconds=window / RATE,
-            note=(
-                "CLAP compares only the first window of each file. Later sounds can be missed. "
-                "Scores are similarities, not probabilities. Audition before placement."
-            ),
-        )
+    def text(self, query):
+        return self._encode(query=query)[0]
+
+    def audio(self, path, check):
+        # Bind cached vectors to the bytes before decoding, even if the source changes mid-read.
+        signature = source_signature(path)
+
+        def short(pcm):
+            return _embedding(
+                self.ws,
+                path,
+                self.revision,
+                self.dim,
+                lambda _: self._encode(audio=[pcm])[0],
+                signature=signature,
+            )
+
+        return analyse(path, lambda batch: self._encode(audio=batch), check, short)
+
+
+def service(ws):
+    """Create one lazy index worker per workspace session."""
+    with _SERVICES:
+        if getattr(ws, "_sfx_service", None) is None:
+            ws._sfx_service = BackgroundIndex(ws)
+        return ws._sfx_service
+
+
+def search_index(local, query, limit, refresh):
+    """Start indexing if necessary and rank the files already available."""
+    ws = local.workspace
+    return service(ws).search(local, ClapBackend(ws), query, limit, refresh)

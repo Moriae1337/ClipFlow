@@ -913,8 +913,8 @@ class EditJobs:
         """Render a color preview into a fresh workspace directory."""
         from clipflow.application.sources.inventory import probe_color_metadata, probe_video
         from clipflow.rendering.bloom import Bloom
-        from clipflow.rendering.grade import NEUTRAL, PrimaryGrade, render_grade_preview, validate_grade
         from clipflow.rendering.glow import Glow
+        from clipflow.rendering.grade import NEUTRAL, PrimaryGrade, render_grade_preview, validate_grade
         from clipflow.rendering.grain import FilmGrain
         from clipflow.rendering.luma import LumaMask
         from clipflow.rendering.selective import ColorMask, SelectiveColor
@@ -1795,3 +1795,6 @@ class EditJobs:
             if self._active is not None:
                 self.cancel(self._active)
         self.batches.close()
+        index = getattr(self.workspace, "_sfx_service", None)
+        if index is not None:
+            index.close()
