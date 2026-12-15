@@ -1306,6 +1306,21 @@ class EditJobs:
             Thread(target=self._render_cut, args=(found, request, output), daemon=True).start()
             return _with_next(dict(task))
 
+    def _scene_digest(self, result: dict) -> Optional[str]:
+        """Hash the separate scene audio when available."""
+        scene = result.get("scene_audio") or {}
+        if scene.get("status") != "included" or not scene.get("path"):
+            return None
+        try:
+            path = self.workspace.contained(Path(scene["path"]))
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+            return digest.hexdigest()
+        except (OSError, ValueError):
+            return None
+
     def _render_identity(self, result: dict) -> Optional[str]:
         """Identify the final plan by content and its preview by bounded file samples."""
         plan = self.workspace.contained(Path(result["plan"]))
@@ -1331,7 +1346,17 @@ class EditJobs:
         identity = record.get("output_identity")
         if not identity or self._render_identity(record["result"]) != identity:
             return None
-        return record["result"]
+        result = record["result"]
+        if result.get("source_effects"):
+            expected = record.get("scene_digest")
+            if not expected or self._scene_digest(result) != expected:
+                result = dict(result, scene_audio=dict(
+                    status="unverified",
+                    path=None,
+                    warning="Scene WAV is missing, changed or unverified. "
+                            "The rendered preview retains its original mix.",
+                ))
+        return result
 
     def _cut_result_file(self, found: list) -> Path:
         """Return the file that keeps a finished apply_cut result for these plans across server restarts."""
@@ -1353,6 +1378,7 @@ class EditJobs:
             if identity is None:
                 raise ValueError("Missing render output")
             receipt = dict(request=request, result=result, output_identity=identity)
+            receipt["scene_digest"] = self._scene_digest(result)
             write_json_atomic(self._cut_result_file(plans), receipt, ensure_ascii=False)
         except Exception as error:
             result = dict(state="failed", error=f"{type(error).__name__}: {error}", plans=[str(p) for p in plans])
