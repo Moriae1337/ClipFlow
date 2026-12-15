@@ -2,6 +2,15 @@
 
 ## Pick the source of truth
 
+- **Repeated native edits or motion review.** If the connected server offers
+  `open_blender_session`, open the trusted working copy. Reuse its ID with
+  `blender_session_step` for inspection, edits, PNGs and silent MP4 drafts.
+  Compare matching frames and watch the interval before publishing. Keep the
+  latest edit's checkpoint and render arguments. Call `close_blender_session`
+  when done. A new recipe can [save a full-size preview checkpoint](../../../../docs/blender.md#iterate-in-one-live-process)
+  to start this workflow before rendering a movie. For a placement-only
+  change, leave the scene alone.
+
 - **Saved parameter.** Inspect the graphics source. Pass the same media or
   layer locator and proposed changes to `preview_graphics`. The server
   inherits dimensions, duration and assets. After review, send the same

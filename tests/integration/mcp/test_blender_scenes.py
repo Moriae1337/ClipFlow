@@ -186,7 +186,9 @@ def test_preview_cache_invalidation_and_order(workspace, monkeypatch):
         paths = [output_root / f"frame_{i:06d}.png" for i in frames]
         for p in paths:
             Image.new("RGB", (32, 18)).save(p)
-        return SimpleNamespace(images=paths, frames=frames, width=32, height=18, scale_percent=scale_percent)
+        (output_root / "scene.blend").write_bytes(b"packed")
+        return SimpleNamespace(directory=output_root, images=paths, frames=frames, width=32, height=18,
+                               scale_percent=scale_percent)
 
     monkeypatch.setattr(blender_revisions, "preview_blender_graphics", render)
     args = dict(scene="scene", width=64, height=36, duration_frames=10, assets=["asset.png"], use_cache=True)
@@ -197,6 +199,11 @@ def test_preview_cache_invalidation_and_order(workspace, monkeypatch):
     first = preview()
     assert first["frames"] == [1, 5, 10] and not first["cache_hit"]
     assert preview(include_images=False)["cache_hit"] and len(calls) == 1
+    checkpoint = ws.root / first["blend"]
+    assert checkpoint.read_bytes() == b"packed"
+    checkpoint.write_bytes(b"modified")
+    first = preview()
+    assert not first["cache_hit"]
     assert not preview(frames=[10, 1])["cache_hit"]
     assert not preview(parameters={"seed": 42})["cache_hit"]
     (ws.root / first["images"][0]).write_bytes(b"tampered")
@@ -206,7 +213,7 @@ def test_preview_cache_invalidation_and_order(workspace, monkeypatch):
     asset.write_bytes(b"updated")
     assert not preview()["cache_hit"]
     assert "cache_hit" not in preview(use_cache=False)
-    assert len(calls) == 7 and len(messages) == 8
+    assert len(calls) == 8 and len(messages) == 9
 
 
 def test_cache_eviction_and_external_dependencies(workspace):

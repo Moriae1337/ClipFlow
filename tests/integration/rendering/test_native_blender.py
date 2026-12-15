@@ -9,6 +9,12 @@ from fractions import Fraction
 
 import pytest
 
+from clipflow.application.mcp.blender_live import LiveSession, LiveStep
+from clipflow.application.mcp.blender_revisions import (
+    blender_fingerprint,
+    prepare_blender_preview,
+    run_blender_revision,
+)
 from clipflow.application.mcp.blender_scenes import (
     BlenderAsset,
     BlenderChange,
@@ -23,6 +29,49 @@ from clipflow.rendering.blender import blender_command, preview_blender_graphics
 pytestmark = pytest.mark.skipif(
     not os.environ.get("CLIPFLOW_BLENDER_EXE"), reason="Set CLIPFLOW_BLENDER_EXE for native Blender tests"
 )
+
+
+def test_script_preview_to_live_draft(tmp_path):
+    ws = Workspace(tmp_path)
+    scene = tmp_path / "source"
+    scene.mkdir()
+    (scene / "scene.py").write_text("""
+import bpy, sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("--output") + 1])
+s = bpy.context.scene
+s.frame_end = 8
+s.render.engine = "CYCLES"
+s.cycles.samples = 1
+s.cycles.use_denoising = False
+s.render.resolution_x, s.render.resolution_y = 128, 72
+s.render.resolution_percentage = 100
+s.render.fps = 24
+bpy.ops.wm.save_as_mainfile(filepath=str(out / "scene.blend"))
+s.render.resolution_percentage = 50
+s.render.filepath = str(out / "frames" / "frame_000001.png")
+bpy.ops.render.render(write_still=True)
+""", encoding="utf-8")
+    prepared = prepare_blender_preview(ws, scene="source", width=128, height=72, duration_frames=8, frames=[1])
+    preview = run_blender_revision(ws, blender_path(), prepared, trusted=True,
+                                   approved_fingerprint=blender_fingerprint(ws, prepared))
+    request = prepare_scene(ws, blend=preview["blend"])
+    session = LiveSession(ws)
+    try:
+        opened = session.open(request, scene_fingerprint(ws, request))
+        sid = opened["session_id"]
+        pid = session.worker.process.pid
+        assert opened["inspection"]["width"] == 128
+        if shutil.which("ffmpeg") and shutil.which("ffprobe"):
+            video = session.run(sid, LiveStep(action="draft"))
+            assert video["frames"] == [1, 3, 5, 7] and video["fps_num"] == 12
+            assert (tmp_path / video["media"]).stat().st_size > 0
+        edit = session.run(sid, LiveStep(action="edit", changes=[BlenderChange(object="Camera", lens_mm=35)]))
+        assert edit["render_args"]["width"] == 128 and edit["render_args"]["duration_frames"] == 8
+        assert session.worker.process.pid == pid and session.worker.process.poll() is None
+        assert not list(tmp_path.rglob("*.mov"))
+    finally:
+        session.close()
 
 
 def test_real_blender_draft_and_replay(tmp_path):

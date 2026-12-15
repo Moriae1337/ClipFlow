@@ -24,6 +24,8 @@ SHEET_CARDS = 16
 
 def create_server(jobs):
     """Bind MCP tools to application operations without starting a transport."""
+    from contextlib import asynccontextmanager
+
     import anyio
     from mcp.server.fastmcp import Context, FastMCP
     from mcp.types import ImageContent, TextContent, ToolAnnotations
@@ -33,6 +35,7 @@ def create_server(jobs):
     from clipflow.application.editing.line_search import LineSearch
     from clipflow.application.mcp import layer_masks
     from clipflow.application.mcp.blender_cache import BlenderRenderCache
+    from clipflow.application.mcp.blender_live import LiveSession, LiveStep
     from clipflow.application.mcp.blender_scenes import BlenderAsset, BlenderChange
     from clipflow.contracts.compositing import BlendMode, LayerMatte
     from clipflow.contracts.despill import Despill
@@ -66,7 +69,16 @@ def create_server(jobs):
                 raise ValueError("Remove method and spectral. rank_sfx always uses hybrid CLAP search.")
             return await super().call_tool(name, arguments)
 
-    server = ClipFlowServer("ClipFlow", instructions=SERVER_INSTRUCTIONS)
+    live = LiveSession(getattr(jobs, "workspace", None))
+
+    @asynccontextmanager
+    async def lifespan(server):
+        try:
+            yield {}
+        finally:
+            live.close()
+
+    server = ClipFlowServer("ClipFlow", instructions=SERVER_INSTRUCTIONS, lifespan=lifespan)
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
@@ -966,6 +978,64 @@ def create_server(jobs):
             changes=changes or [], imports=imports or [],
         )
 
+    live_write = write.model_copy(update={"openWorldHint": True})
+
+    @server.tool(annotations=live_write, meta={
+        "clipflow/category": "editing",
+        "clipflow/related": ["blender_session_step", "close_blender_session"],
+        "clipflow/examples": [{"blend": "graphics/orbit.blend"}],
+    })
+    async def open_blender_session(ctx: Context, blend: str) -> dict:
+        """Open one trusted workspace .blend for live edits and silent drafts after confirmation.
+
+        Use the returned session_id with blender_session_step. Close before switching files.
+        """
+        from clipflow.application.mcp.blender_scenes import prepare_scene, scene_fingerprint
+
+        ws = jobs.workspace
+        request = await anyio.to_thread.run_sync(lambda: prepare_scene(ws, blend=blend))
+        digest = await anyio.to_thread.run_sync(scene_fingerprint, ws, request)
+        try:
+            answer = await ctx.elicit(
+                message=(
+                    f"Open trusted scene {blend!r} (SHA-256 {digest}) for inspection, object edits "
+                    "to new copies, PNG frames and silent MP4 drafts until closed or idle for 10 minutes? "
+                    "Automatic scripts disabled. External dependencies are not covered by this digest."
+                ),
+                schema=GraphicsApproval,
+            )
+        except Exception:
+            return {"status": "cancelled", "reason": "confirmation_unavailable"}
+        decision = graphics_decision(answer)
+        if decision != "approved":
+            return {"status": "cancelled", "reason": decision}
+        return await anyio.to_thread.run_sync(live.open, request, digest, anyio.from_thread.check_cancelled)
+
+    @server.tool(annotations=live_write, meta={
+        "clipflow/category": "editing",
+        "clipflow/related": ["open_blender_session", "close_blender_session", "render_graphics"],
+        "clipflow/examples": [
+            {"session_id": "from-open", "step": {"action": "draft", "height": 480, "fps": 12}},
+            {"session_id": "from-open", "step": {"action": "frame", "frame": 24}},
+        ],
+    })
+    async def blender_session_step(session_id: str, step: LiveStep) -> dict:
+        """Inspect, edit, render a frame or make a draft in the same Blender process.
+
+        Edit saves a fresh copy with render_args. Use action=frame with frame for PNG.
+        Draft returns a silent MP4, default 480p at up to 12 fps, maximum 360 samples.
+        Frame and end_frame are inclusive. Failures in Blender close the session.
+        """
+        return await anyio.to_thread.run_sync(live.run, session_id, step, anyio.from_thread.check_cancelled)
+
+    @server.tool(annotations=write, meta={
+        "clipflow/category": "editing",
+        "clipflow/related": ["open_blender_session", "blender_session_step"],
+    })
+    async def close_blender_session(session_id: str) -> dict:
+        """Release the live Blender process and keep its published copies and previews."""
+        return await anyio.to_thread.run_sync(live.close, session_id)
+
     blender_cache = BlenderRenderCache()
 
     async def run_blender(ctx: Context, prepared: dict, use_cache: bool = False) -> dict:
@@ -1034,7 +1104,8 @@ def create_server(jobs):
         Supply scene.py's directory, full dimensions, duration and assets, or use saved media
         or a composition/plan with layer_id and just the top-level parameters to change.
         Omit frames for first, middle and last. For markers use inspect_blender_scene suggestions.
-        Returns PNG paths and optional inline images. No MOV or edit changes. Use the session cache
+        Returns PNG paths and optional inline images. If the script saves a packed scene.blend,
+        open the returned blend with open_blender_session. No MOV or edit changes. Use the session cache
         only for deterministic scripts with all inputs declared.
         """
         from clipflow.application.mcp.blender_revisions import prepare_blender_preview
