@@ -262,10 +262,14 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(make, jobs.workspace, request)
 
     @server.tool(annotations=write)
-    async def mix_audio(plan: AudioTimeline, video: Optional[str] = None) -> dict:
+    async def mix_audio(plan: AudioTimeline, video: Optional[str] = None,
+                        timing: Optional[dict] = None) -> dict:
         """Write an editable mix and WAV. Optional video copies picture packets into a new MP4.
 
         Use preview seconds at 48 kHz. Event offset and duration are source seconds.
+        timeline_anchor is placement before track effects in stereo frames.
+        Optional timing={"track":"Contact","start_s":0.5,"end_s":1.2} compares absolute peaks
+        before and after track effects, before track gain. Check uncertainty and window boundaries.
         at places the start, strongest sample (peak), or loudest 10 ms (energy).
         rate changes speed and pitch together. With FFmpeg rubberband, set pitch_semitones
         (-12 to 12) and tempo (0.5 to 2) independently per event after rate. Each accepts a number
@@ -281,4 +285,4 @@ def register_timeline(server, jobs, read, write):
         """
         from clipflow.application.editing.audio_timeline import mix_audio as mix
 
-        return await anyio.to_thread.run_sync(mix, jobs.workspace, plan, video)
+        return await anyio.to_thread.run_sync(mix, jobs.workspace, plan, video, timing)
