@@ -9,9 +9,11 @@ from pathlib import Path
 from typing import Optional, Union
 from uuid import uuid4
 
+from clipflow.application.editing.audio_revision import read_audio_version
 from clipflow.application.editing.audio_timeline import _media, mix_audio
 from clipflow.application.mcp.typography import _font, typography
 from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.audio_timeline import AudioLock
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.layer import VisualLayer
 from clipflow.contracts.project import ProjectPlan
@@ -33,6 +35,27 @@ def _run(folder, args):
     )
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace")[-1500:])
+
+
+def _audio_warnings(p, total):
+    """Flag possible omissions and predictable boundary crossings without decoding."""
+    active = [track for track in p.audio.tracks if not track.muted]
+    if not active:
+        yield "All audio tracks are muted."
+    roles = {track.role for track in active}
+    if "music" not in roles:
+        yield "Legacy music is replaced and no music track is active. Check any flattened mix."
+    if p.edit.dialogue_overlays and "voice" not in roles:
+        yield "Legacy dialogue is replaced and no voice track is active. Check any flattened mix."
+    if p.audio.duration > total / p.fps:
+        yield "Audio extends beyond the last picture frame and will be trimmed."
+    for track in active:
+        for index, event in enumerate(track.events):
+            if event.anchor != "start" or not isinstance(event.tempo, (int, float)):
+                continue
+            end = event.at + event.duration / event.rate / event.tempo
+            if event.at < 0 or end > p.audio.duration + 1 / 48000:
+                yield f"Event {index} on {track.name} may be trimmed. Check the mix report."
 
 
 def _prepare(ws, p, total):
@@ -168,6 +191,8 @@ def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total, bindi
     mix = None
     if p.audio:
         mix = mix_audio(ws, p.audio)
+        if p.audio_lock and mix["audio_lock"]["master_sha256"] != p.audio_lock.master_sha256:
+            raise ValueError("Rendered WAV differs from the checked master. Review sources and mix again.")
         master = ws.audio(mix["master"])
     else:
         master = folder / "legacy.wav"
@@ -267,9 +292,10 @@ def _animate(ws, folder, pieces, animation):
 def render_project(
     ws: Workspace, plan: Union[ProjectPlan, str], render=False, start=0, end=None, reuse=True,
     qa_policy: Optional[ReviewPolicy] = None,
+    audio_lock: Optional[AudioLock] = None,
 ):
     """Validate first. Explicit rendering publishes a snapshot and a frame-range preview."""
-    return _process_project(ws, plan, render, start, end, reuse, qa_policy)
+    return _process_project(ws, plan, render, start, end, reuse, qa_policy, audio_lock=audio_lock)
 
 
 def replace_project_source(
@@ -301,9 +327,18 @@ def _process_project(
     qa_policy: Optional[ReviewPolicy] = None,
     *,
     replacement: tuple[str, str, bool] | None = None,
+    audio_lock: Optional[AudioLock] = None,
 ):
     """Share project validation across inspection, revision and rendering."""
     p = load_project_plan(ws, plan) if isinstance(plan, str) else plan
+    if audio_lock and p.audio_lock and audio_lock != p.audio_lock:
+        raise ValueError("Project already pins a different audio version.")
+    lock = audio_lock or p.audio_lock
+    if lock:
+        _, checked = read_audio_version(ws, lock.path, lock.version)
+        if p.audio is not None and p.audio != checked:
+            raise ValueError("Project audio differs from the checked plan.")
+        p = p.model_copy(update={"audio": checked, "audio_lock": lock})
     parts, total = _timeline_video_parts(p.edit, p.fps)
     end = total if end is None else end
     if not p.edit.clips or not 0 <= start < end <= total:
@@ -323,6 +358,16 @@ def _process_project(
             "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
         ],
     )
+    if p.audio:
+        report["audio_tracks"] = [
+            dict(name=t.name, role=t.role, muted=t.muted, events=len(t.events))
+            for t in p.audio.tracks
+        ]
+        report["replaced_audio"] = dict(music=p.edit.music_path,
+                                        dialogue_events=len(p.edit.dialogue_overlays))
+        report["compatibility"].extend(_audio_warnings(p, total))
+    if lock:
+        report["audio_lock"] = lock.model_dump(mode="json")
     if qa_policy is not None:
         report["qa_policy"] = qa_policy.model_dump(mode="json")
     if p.animation:

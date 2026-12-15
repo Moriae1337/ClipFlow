@@ -4,7 +4,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
-from clipflow.contracts.audio_timeline import AudioTimeline
+from clipflow.contracts.audio_timeline import AudioLock, AudioTimeline
 from clipflow.contracts.layer import VisualLayer
 from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.contracts.typography import TypographyPlan
@@ -41,6 +41,7 @@ class ProjectPlan(_Record):
         description="Ordered Animation effects in project frames, applied before the LUT.",
     )
     audio: Optional[AudioTimeline] = None
+    audio_lock: Optional[AudioLock] = None
     typography: Optional[TypographyPlan] = None
     subtitles: Optional[str] = None
     lut: Optional[str] = None
@@ -54,8 +55,10 @@ class ProjectPlan(_Record):
 
     @model_serializer(mode="wrap")
     def serialize_project(self, handler):
-        """Preserve legacy project JSON when there are no visual layers."""
+        """Preserve legacy project JSON without layers or a checked mix."""
         data = handler(self)
+        if self.audio_lock is None:
+            data.pop("audio_lock", None)
         if not self.layers:
             data.pop("layers", None)
         return data

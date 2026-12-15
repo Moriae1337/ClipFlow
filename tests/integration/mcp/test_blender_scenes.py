@@ -114,7 +114,9 @@ def test_native_scope_and_confirmation(workspace, monkeypatch):
         return SimpleNamespace(action="decline", data=None)
 
     monkeypatch.setattr(Context, "elicit", deny)
-    assert call("inspect_blender_scene", blend="manual.blend") == {"status": "cancelled"}
+    assert call("inspect_blender_scene", blend="manual.blend") == {
+        "status": "cancelled", "reason": "confirmation_declined",
+    }
 
     async def mutate(self, message, schema):
         (ws.root / "box.obj").write_bytes(b"other")

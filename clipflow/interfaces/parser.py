@@ -29,6 +29,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    blender = subparsers.add_parser("blender", help="Review or run a trusted Blender scene.")
+    blender.add_argument("action", choices=["preview", "render"])
+    blender.add_argument("--request", type=Path, required=True, help="Workspace JSON request.")
+    blender.add_argument("--approve-sha256", help="Execute only the reviewed input digest.")
+
     inspect_parser = subparsers.add_parser(
         "inspect-plan", help="Review the exact source frames used by an existing edit plan."
     )

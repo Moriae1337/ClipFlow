@@ -1,6 +1,7 @@
 """Prepare workspace audio inputs and publish independently replayable mixes."""
 
 from fractions import Fraction
+from hashlib import sha256
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -9,6 +10,15 @@ from clipflow.application.mcp.workspace import VIDEO_SUFFIXES, Workspace
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.rendering.audio_timeline import render_mix, replace_sound
+
+
+def audio_digest(path: Path) -> str:
+    """Hash the complete file in bounded chunks."""
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def _media(workspace, path, *, sfx=False):
@@ -46,6 +56,8 @@ def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = 
     report = render_mix(plan, sources, master, timing=timing)
     report["master"] = master.relative_to(workspace.root).as_posix()
     report["plan"] = snapshot.relative_to(workspace.root).as_posix()
+    report["audio_lock"] = dict(path=report["plan"], version=audio_digest(snapshot),
+                                master_sha256=audio_digest(master))
     if source:
         target = folder / "remix.mp4"
         report["encoded"] = replace_sound(source, master, target)

@@ -28,6 +28,67 @@
         "default": null,
         "type": null,
         "choices": {
+          "blender": {
+            "prog": "clipflow blender",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "action",
+                "option_strings": [],
+                "required": true,
+                "nargs": null,
+                "help": null,
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": [
+                  "preview",
+                  "render"
+                ]
+              },
+              {
+                "dest": "request",
+                "option_strings": [
+                  "--request"
+                ],
+                "required": true,
+                "nargs": null,
+                "help": "Workspace JSON request.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "approve_sha256",
+                "option_strings": [
+                  "--approve-sha256"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Execute only the reviewed input digest.",
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": null
+              }
+            ]
+          },
           "inspect-plan": {
             "prog": "clipflow inspect-plan",
             "description": null,
