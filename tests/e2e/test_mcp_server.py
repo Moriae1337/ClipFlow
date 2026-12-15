@@ -139,6 +139,7 @@ EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
     "cut_audio_plan",
     "revise_audio_gain",
     "inspect_audio_plan", "revise_audio_effect",
+    "save_audio_preset", "list_audio_presets", "inspect_audio_preset", "apply_audio_preset",
     "select_source_audio",
     "review_speakers",
     "preview_graphics",
