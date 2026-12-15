@@ -326,10 +326,17 @@ def create_server(jobs):
 
         approve: StrictBool
 
+    def graphics_decision(answer) -> str:
+        if answer.action == "cancel":
+            return "confirmation_cancelled"
+        if answer.action != "accept" or answer.data is None or not answer.data.approve:
+            return "confirmation_declined"
+        return "approved"
+
     async def confirm_graphics_render(
         ctx: Context, scene: str, revision: int, profile: str, fingerprint: str,
         *, blender: bool = False,
-    ) -> bool:
+    ) -> str:
         """Request confirmation before executing scene scripts."""
         try:
             answer = await ctx.elicit(
@@ -346,8 +353,8 @@ def create_server(jobs):
                 schema=GraphicsApproval,
             )
         except Exception:
-            return False
-        return answer.action == "accept" and answer.data is not None and answer.data.approve
+            return "confirmation_unavailable"
+        return graphics_decision(answer)
 
     class SearchApproval(BaseModel):
         """Allow one request to the selected sound provider."""
@@ -902,9 +909,10 @@ def create_server(jobs):
                 schema=GraphicsApproval,
             )
         except Exception:
-            return {"status": "cancelled"}
-        if answer.action != "accept" or not answer.data or not answer.data.approve:
-            return {"status": "cancelled"}
+            return {"status": "cancelled", "reason": "confirmation_unavailable"}
+        decision = graphics_decision(answer)
+        if decision != "approved":
+            return {"status": "cancelled", "reason": decision}
         return await anyio.to_thread.run_sync(execute_scene, ws, executable, request, fingerprint)
 
     @server.tool(
@@ -970,10 +978,11 @@ def create_server(jobs):
         action = "final MOV"
         if "frames" in prepared:
             action = f"preview frames {prepared['frames']} at {prepared['scale_percent']}%"
-        if not await confirm_graphics_render(
+        decision = await confirm_graphics_render(
             ctx, prepared["scene"], prepared.get("revision", 1), action, fingerprint, blender=True,
-        ):
-            return {"status": "cancelled"}
+        )
+        if decision != "approved":
+            return {"status": "cancelled", "reason": decision}
 
         total = len(prepared["frames"]) if "frames" in prepared else prepared["duration_frames"]
         last = -1
@@ -1074,8 +1083,9 @@ def create_server(jobs):
         fingerprint = await anyio.to_thread.run_sync(
             graphics_fingerprint, ws, prepared["scene"], prepared["assets"], prepared["parameters"]
         )
-        if not await confirm_graphics_render(ctx, prepared["scene"], prepared["revision"], profile, fingerprint):
-            return {"status": "cancelled"}
+        decision = await confirm_graphics_render(ctx, prepared["scene"], prepared["revision"], profile, fingerprint)
+        if decision != "approved":
+            return {"status": "cancelled", "reason": decision}
 
         result = await anyio.to_thread.run_sync(
             lambda: render_graphics_revision(

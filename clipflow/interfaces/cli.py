@@ -29,6 +29,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             print(json.dumps({"status": "error", "message": str(error)}))
             return 1
     handlers = {
+        "blender": ("blender", "handle_blender"),
         "audit-library-cut": ("cut_audit", "handle_cut_audit"),
         "generate-library": ("library", "handle_generate_library"),
         "attribute-speakers": ("speakers", "handle_attribute_speakers"),

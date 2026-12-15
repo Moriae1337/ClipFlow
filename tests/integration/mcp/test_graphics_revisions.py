@@ -173,8 +173,8 @@ def test_mcp_rerender_requires_matching_approval(saved_title, monkeypatch):
         with pytest.raises(ToolError, match="Unknown graphics parameters"):
             await run(titel="VECTOR")
         assert not messages
-        assert await run(title="VECTOR") == {"status": "cancelled"}
-        assert await run(title="VECTOR") == {"status": "cancelled"}
+        assert await run(title="VECTOR") == {"status": "cancelled", "reason": "confirmation_declined"}
+        assert await run(title="VECTOR") == {"status": "cancelled", "reason": "confirmation_unavailable"}
         assert set((ws.root / "output/mcp").iterdir()) == before
         with pytest.raises(ToolError, match="inputs changed"):
             await run(title="VECTOR")
@@ -237,7 +237,7 @@ def test_mcp_first_render_validates_before_approval(request_data, monkeypatch):
             with pytest.raises(ToolError):
                 await run(**change)
         assert not messages
-        assert await run() == {"status": "cancelled"}
+        assert await run() == {"status": "cancelled", "reason": "confirmation_declined"}
         assert not (ws.root / "output").exists()
         result = await run()
         assert result["status"] == "rendered" and result["revision"] == 1

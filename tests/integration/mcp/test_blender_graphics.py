@@ -80,22 +80,26 @@ def test_bad_inputs_never_request_approval(scene):
     assert not approvals and not (ws.root / "output").exists()
 
 
-@pytest.mark.parametrize("action", ["decline", "unavailable", "scene.py", "texture.png"])
+@pytest.mark.parametrize("action", ["decline", "cancel", "unavailable", "scene.py", "texture.png"])
 def test_approval_is_required_and_bound_to_staged_inputs(scene, monkeypatch, action):
     ws, server, args, _ = scene
 
     async def confirm(self, message, schema):
         if action == "unavailable":
             raise RuntimeError
-        if action == "decline":
-            return SimpleNamespace(action="decline", data=None)
+        if action in ("decline", "cancel"):
+            return SimpleNamespace(action=action, data=None)
         (ws.root / "input" / action).write_bytes(b"changed")
         return SimpleNamespace(action="accept", data=schema(approve=True))
 
     monkeypatch.setattr(Context, "elicit", confirm)
     monkeypatch.setattr(revisions, "render_blender_graphics", lambda **kw: pytest.fail("Unexpected execution"))
-    if action in ("decline", "unavailable"):
-        assert _final(server, args) == {"status": "cancelled"}
+    reasons = {"decline": "confirmation_declined", "cancel": "confirmation_cancelled",
+               "unavailable": "confirmation_unavailable"}
+    if action in reasons:
+        expected = {"status": "cancelled", "reason": reasons[action]}
+        assert _final(server, args) == expected
+        assert _call(server, "preview_graphics", **args) == expected
         assert not (ws.root / "output").exists()
     else:
         with pytest.raises(ToolError, match="inputs changed"):
