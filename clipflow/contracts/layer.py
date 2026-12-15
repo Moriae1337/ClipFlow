@@ -7,8 +7,27 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 from clipflow.contracts.compositing import BlendMode, LayerMatte, Strength
 from clipflow.contracts.despill import Despill
 from clipflow.contracts.effect_stack import EffectStack
+from clipflow.contracts.grade import validate_curves
 from clipflow.contracts.layer_effects import Opacity
 from clipflow.contracts.layer_mask import LayerMask as LayerMask
+
+
+class LayerGrade(BaseModel):
+    """Correct exposure in stops, contrast and saturation before adjustment effects."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True, allow_inf_nan=False)
+
+    exposure: float = Field(default=0, ge=-3, le=3)
+    contrast: float = Field(default=1, ge=0, le=2)
+    saturation: float = Field(default=1, ge=0, le=2)
+    curves: dict[str, list[list[float]]] | None = None
+
+    @model_validator(mode="after")
+    def check_grade(self) -> "LayerGrade":
+        validate_curves(self.curves or {})
+        if not self.curves and (self.exposure, self.contrast, self.saturation) == (0, 1, 1):
+            raise ValueError("Supply a correction or use clear_grade to remove it.")
+        return self
 
 
 class VisualLayer(BaseModel):
@@ -31,6 +50,7 @@ class VisualLayer(BaseModel):
     reverse: StrictBool = False
     children: tuple["VisualLayer", ...] = ()
     adjustment: StrictBool = False
+    grade: LayerGrade | None = None
     enabled: StrictBool = True
     opacity: Opacity = Opacity()
     effects: EffectStack = EffectStack()
@@ -52,6 +72,8 @@ class VisualLayer(BaseModel):
 
     @model_validator(mode="after")
     def check_blend(self) -> "VisualLayer":
+        if self.grade is not None and not self.adjustment:
+            raise ValueError("Color grades require an adjustment layer.")
         if self.children or self.adjustment:
             if (
                 self.source_start_seconds
@@ -100,6 +122,7 @@ class VisualLayer(BaseModel):
             "mask_space",
             "children",
             "adjustment",
+            "grade",
         ):
             if getattr(self, key) == type(self).model_fields[key].default:
                 data.pop(key, None)

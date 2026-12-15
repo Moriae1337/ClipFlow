@@ -18,7 +18,7 @@ from clipflow.contracts.compositing import LayerMatte
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.despill import Despill
 from clipflow.contracts.effect_stack import EffectStack
-from clipflow.contracts.layer import VisualLayer
+from clipflow.contracts.layer import LayerGrade, VisualLayer
 from clipflow.contracts.layer_effects import Opacity
 from clipflow.contracts.layer_mask import LayerMask
 from clipflow.contracts.mask_registry import MaskRegistry
@@ -182,6 +182,15 @@ def _save(
     return _describe(ws, str(path), updated)
 
 
+def _base_plan(ws: Workspace, video: str | None, composition: str | None) -> Composition:
+    if (video is None) == (composition is None):
+        raise ValueError("Supply exactly one of video or composition")
+    if video is None:
+        return _load(ws, composition)
+    base = ws.video(video, allow_generated=True)
+    return base_composition(base, base.relative_to(ws.root).as_posix(), uuid4().hex)
+
+
 def add_overlay(
     ws: Workspace,
     *,
@@ -209,13 +218,7 @@ def add_overlay(
     matte_only: bool = False,
 ) -> dict:
     """Create a composition on first use or append to an existing revision."""
-    if (video is None) == (composition is None):
-        raise ValueError("Supply exactly one of video or composition")
-    if video is not None:
-        base = ws.video(video, allow_generated=True)
-        plan = base_composition(base, base.relative_to(ws.root).as_posix(), uuid4().hex)
-    else:
-        plan = _load(ws, composition)
+    plan = _base_plan(ws, video, composition)
     source = _source(ws, path)
     layer = VisualLayer(
         id=layer_id,
@@ -327,7 +330,7 @@ def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, 
     if index is not None and not 1 <= index <= len(layers) - int(not nested):
         raise ValueError("Overlay index must be between 1 and the overlay count")
     patch = {key: value for key, value in changes.items() if value is not None}
-    for key in ("mask", "track_matte", "include_mask", "exclude_mask", "despill"):
+    for key in ("mask", "track_matte", "include_mask", "exclude_mask", "despill", "grade"):
         if patch.pop(f"clear_{key}", False):
             if key in patch:
                 raise ValueError(f"Cannot set and clear {key} together")
@@ -349,6 +352,7 @@ def update_layer(ws: Workspace, composition: str, layer_id: str, changes: dict, 
         "opacity",
         "blend_mode",
         "effects",
+        "grade",
         "mask",
         "track_matte",
         "matte_only",
@@ -514,20 +518,26 @@ def precompose(ws: Workspace, composition: str, layer_ids: list[str], group_id: 
 
 def add_adjustment(
     ws: Workspace,
-    composition: str,
+    composition: str | None,
     layer_id: str,
-    effects: EffectStack,
+    effects: EffectStack | None,
     start_frame: int,
     duration_frames: int,
     mask: LayerMask | None,
+    *,
+    video: str | None = None,
+    grade: LayerGrade | None = None,
 ) -> dict:
     """Apply an editable stack to the picture already composed below it."""
-    plan = _load(ws, composition)
+    if effects is None and grade is None:
+        raise ValueError("Supply an effect stack or a color grade.")
+    plan = _base_plan(ws, video, composition)
     layer = VisualLayer(
         id=layer_id,
         source_id="@adjustment",
         adjustment=True,
-        effects=effects,
+        effects=effects if effects is not None else EffectStack(),
+        grade=grade,
         start_frame=start_frame,
         duration_frames=duration_frames,
         mask=mask,

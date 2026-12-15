@@ -1,31 +1,35 @@
 ---
 name: clipflow-shot-emphasis
-description: Use ClipFlow MCP when an action passes too quickly, a viewer should follow one moving subject in a busy shot, or a background treatment must spare the subject. Skip routine cuts, global looks and audio-only edits.
+description: Use during ClipFlow montage planning and picture review for rushed or uneven action, competing subjects, lost shadow detail, distracting color shifts or a background treatment. Skip audio-only edits.
 ---
 
-# Direct attention within a shot
+# Review what draws the eye
 
-Find the moment in `inspect_frames`. Check the approach, overlap and exit.
-If the action already reads or the brief locks natural timing, keep the pace.
-If the background explains the action, keep it legible.
+Use the brief and pictures at the approach, overlap and exit. Treat
+`picture_review` as leads. Keep deliberate holds, intentional lighting
+and natural pace when the action reads clearly.
 
-- **Give movement time.** Split at cuts and keep synced dialogue at 1×.
-  Use `shot_cues` to flag risky pairs. Compare `render_time_map` with the
-  same keys and clip interpolation off versus rife when available. Map
-  clip-local seconds to source seconds. Check `mapped_decisions.rife` for
-  frames used, then `motion_review` and adjacent pictures for bent lines,
-  doubled faces or a held last step. Shorten the stretch or keep the
-  originals if the new frames damage the action.
-- **Separate a subject.** Check `list_masks` and `get_capabilities`. Seed
-  `segment_mask` on a clear silhouette inside one shot. Check `inspect_mask`
-  overview and detail where another person crosses. Correct drift from the
-  first bad frame with `correct_mask`. For background blur, use `add_overlay`
-  with a synchronized copy, blur and an inverted source-time mask applied
-  in canvas space after blur. Reduce blur if the silhouette grows a halo.
-- **Both.** Approve timing first. Track the returned MP4 from its own
-  frame zero, using the shot's actual output interval. Reuse that file
-  for base and overlay. A mask from the original misses intermediate frames.
-  Keep the time-map plan and the pinned `render_composition` recipe.
+- **A step jumps.** Inspect consecutive frames and check `shot_cues` on
+  the source. Trim stray frames and split hard cuts first. Keep synced
+  speech at 1×. For continuous action in a chapter, compare `try_cut`
+  retiming with explicit rife at the chosen speed, retaining other
+  overrides. For a separate `render_time_map` compare off and rife with
+  identical keys. Check `mapped_decisions.rife`, then `motion_review` and
+  adjacent pictures for doubled faces, bent lines or a held last step.
+- **The whole shot feels off.** Compare `analyze_color` and pictures on
+  both sides. For buried detail lift the lower master curve while anchoring
+  black and bright tones. Compare `preview_grade` on tagged material.
+  Keep the correction editable with `add_adjustment` grade on the affected
+  frames. Report assumed BT.709. Skip tracking for a whole-shot correction.
+- **One subject gets lost.** Check `list_masks` and `get_capabilities`.
+  Seed `segment_mask` on a clear silhouette. Review `inspect_mask` where
+  fingers, hair or another person cross. Use `correct_mask` at first drift.
+  Use one `add_adjustment` on the base video with the composition-clock
+  mask. For a busy background invert the mask and try reducing saturation.
+  This needs no duplicate overlay. Keep contextual details readable.
+- **Combined edit.** Set timing first. Track the rendered file on its new
+  frame grid, using the actual shot interval. A source mask misses
+  intermediate frames. Keep the timing plan and pinned composition.
 
-Compare the same interval and first unaffected frame. Preserve intended
-audio. Report unobserved playback, edges or sync when evidence is limited.
+Check the same interval and first unaffected frame in `render_composition`.
+Preserve audio. Report any unverified playback, edge or sync checks.

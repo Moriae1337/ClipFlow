@@ -209,6 +209,11 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                 },
                 "cutout_transform": {"kind": "motion_tile", "mode": "transparent"},
                 "groups": "isolated, absolute child clocks", "adjustments": "canvas",
+                "color_grade": {
+                    "operation": "add_adjustment", "revise": "update_layer",
+                    "controls": ["exposure", "contrast", "saturation", "curves"],
+                    "mask": "optional composition-clock mask, invert for background",
+                },
                 "export_composition": {
                     "preflight": True, "native_verified": False, "auto_bake": False,
                 },

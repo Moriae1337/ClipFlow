@@ -10,10 +10,21 @@ import numpy as np
 from clipflow.contracts.compositing import LayerMatte, sample_strength
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.effect_stack import EffectStack
-from clipflow.contracts.layer import VisualLayer
+from clipflow.contracts.layer import LayerGrade, VisualLayer
 from clipflow.contracts.layer_mask import LayerMask
 from clipflow.rendering.despill import apply_despill
+from clipflow.rendering.grade import PrimaryGrade, map_rgb
 from clipflow.rendering.layer_merge import apply_matte, merge_layer
+
+
+def _grade(image: np.ndarray, grade: LayerGrade) -> None:
+    """Correct straight SDR RGB in a private adjustment buffer and preserve coverage."""
+    alpha = image[..., 3:]
+    rgb = image[..., :3]
+    straight = np.divide(rgb, alpha, out=np.zeros_like(rgb), where=alpha > 0)
+    primary = PrimaryGrade(grade.exposure, grade.contrast, grade.saturation)
+    corrected = map_rgb(straight.reshape(-1, 3), None, 0, curves=grade.curves, primary=primary)
+    rgb[:] = corrected.reshape(rgb.shape) * alpha
 
 
 class StackRenderer(Protocol):
@@ -144,9 +155,11 @@ def render_composition_frame(
             child = composition.model_copy(update={"layers": layer.children})
             image = render_composition_frame(child, frame, read_source, read_mask, render_stack=render_stack)
         elif layer.adjustment:
-            if output is None or not layer.effects.effects:
+            if output is None or (not layer.effects.effects and layer.grade is None):
                 return None
             image = output.copy()
+            if layer.grade is not None:
+                _grade(image, layer.grade)
         else:
             image = read_source(layer, local)
         _check_image(image, shape)

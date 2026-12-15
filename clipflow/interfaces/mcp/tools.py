@@ -40,6 +40,7 @@ def create_server(jobs):
     from clipflow.contracts.compositing import BlendMode, LayerMatte
     from clipflow.contracts.despill import Despill
     from clipflow.contracts.effect_stack import EffectStack
+    from clipflow.contracts.layer import LayerGrade
     from clipflow.contracts.layer_mask import LayerMask
     from clipflow.contracts.plan import EditPlan
     from clipflow.contracts.scalar_curve import ScalarCurve
@@ -652,12 +653,14 @@ def create_server(jobs):
         mask_space: Optional[Literal["canvas", "layer"]] = None,
         blend_strength: Optional[Union[float, ScalarCurve]] = None,
         clear_include_mask: bool = False, clear_exclude_mask: bool = False, clear_despill: bool = False,
+        grade: Optional[LayerGrade] = None, clear_grade: bool = False,
     ) -> dict:
         """Save one overlay change as a new revision. Index 1 is directly above the fixed base.
 
         Video trim uses an exclusive source end in seconds. Speed, loop and reverse affect
         video samples and source-time masks. Omitted settings keep their values.
         Omit effects to retain the stack, pass {} to clear or supply a complete replacement.
+        For adjustments, replace the whole grade or use clear_grade to remove it.
         Opacity and effect keys use local frame divided by layer duration in frames.
         Use clear_include_mask, clear_exclude_mask or clear_despill to remove corrections.
         Omitted masks are retained. Use clear_mask or clear_track_matte to detach one.
@@ -672,6 +675,7 @@ def create_server(jobs):
             blend_mode=blend_mode, effects=effects, mask=mask, track_matte=track_matte,
             clear_include_mask=clear_include_mask, clear_exclude_mask=clear_exclude_mask,
             clear_despill=clear_despill,
+            grade=grade, clear_grade=clear_grade,
             matte_only=matte_only, clear_mask=clear_mask, clear_track_matte=clear_track_matte))
 
     @server.tool(annotations=write)
@@ -685,12 +689,23 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(group, jobs.workspace, composition, layer_ids, group_id)
 
     @server.tool(annotations=write)
-    async def add_adjustment(composition: str, layer_id: str, effects: EffectStack,
-                             start_frame: int, duration_frames: int, mask: Optional[LayerMask] = None) -> dict:
-        """Filter lower layers. Use update_layer for opacity, canvas mask, track matte or order."""
+    async def add_adjustment(layer_id: str, start_frame: int, duration_frames: int,
+                             composition: Optional[str] = None, effects: Optional[EffectStack] = None,
+                             mask: Optional[LayerMask] = None, video: Optional[str] = None,
+                             grade: Optional[LayerGrade] = None) -> dict:
+        """Grade a shot, subject or background directly with an optional mask. Start from video or composition.
+
+        For SDR use grade with exposure in stops, contrast, saturation and optional curves as in preview_grade.
+        The grade precedes optional effects. No duplicate overlay is needed.
+        To isolate a moving subject, use segment_mask on the base video, then pass its mask_id in
+        mask on the composition clock. Set invert=true for the background. Check assumed_bt709
+        in render_composition. Use update_layer for revisions, opacity, mask, track matte or order.
+        """
         from clipflow.application.mcp.overlay_layers import add_adjustment as adjust
-        return await anyio.to_thread.run_sync(adjust, jobs.workspace, composition, layer_id,
-                                               effects, start_frame, duration_frames, mask)
+        return await anyio.to_thread.run_sync(lambda: adjust(
+            jobs.workspace, composition, layer_id, effects, start_frame, duration_frames, mask,
+            video=video, grade=grade,
+        ))
 
     @server.tool(annotations=write)
     async def segment_mask(video: str, mask_id: str, start_frame: int, duration_frames: int,
@@ -1876,7 +1891,9 @@ def create_server(jobs):
         Omitted clips play at 1x even with planned rates. Omit the field to inherit planned rates.
         Use retiming alone. Legacy callers can instead supply speeds and/or ramps.
         Zero-based clip. Entry and exit multiply mean speed. Curves default to 1x or the legacy speeds value.
-        Optional interpolation auto (default), off, rife or film. Use events to land motion peaks.
+        Speed alone repeats frames when slowed. For continuous movement within a single shot,
+        try {"clip": 1, "speed": 0.5, "interpolation": "rife"}. Curves default to auto.
+        Interpolation choices are auto, off, rife or film. Use events to land motion peaks.
         speeds: optional positive playback multipliers in shot or planned moment order, e.g. [null, 0.5, 1.5].
         Omit speeds to inherit planned rates when using moments. A null entry means 1x.
         Trims use source seconds and holds use playback seconds. A shot containing its own

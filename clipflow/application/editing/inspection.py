@@ -3,6 +3,8 @@
 import math
 from pathlib import Path
 
+from clipflow.application.editing.picture_review import sample_review
+
 
 def inspect_frames(video: Path, timestamps: list[float]) -> dict:
     """Return labelled frame sheets at requested video-relative seconds.
@@ -41,5 +43,6 @@ def inspect_frames(video: Path, timestamps: list[float]) -> dict:
         "frame_indices": frames,
         "sampled_times": times,
         "visual": stats,
+        **sample_review(stats, times, adjacent=all(b == a + 1 for a, b in zip(frames, frames[1:]))),
         "sheets": sheets,
     }

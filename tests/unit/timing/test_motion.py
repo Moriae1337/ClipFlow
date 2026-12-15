@@ -64,6 +64,19 @@ def test_catalog_ramps_preserve_draft_and_dialogue():
     assert apply_ramps(voiced, [need.ramp]) == voiced
 
 
+@pytest.mark.parametrize("mode", ["off", "auto", "rife", "film"])
+def test_constant_interpolation_preserves_linear_timing(mode):
+    from clipflow.application.editing.retiming import expand_retiming
+
+    row = dict(clip=0, speed=0.5, interpolation=mode)
+    rates, ramps = expand_retiming([row], 1)
+    assert rates == [0.5] and "entry" not in row
+    _, curves = resolve_ramps(ramps, rates, 1)
+    item = TimelineClip.model_validate(attach_ramp(clip(), curves[0]))
+    assert item.interpolation == mode and item.speed == 1
+    assert item.time_map.sample_frames(4) == pytest.approx([4, 4.25, 4.5, 4.75])
+
+
 def test_sparse_retiming_matches_legacy_rates_and_curves():
     from clipflow.application.editing.retiming import expand_retiming
 
@@ -78,7 +91,9 @@ def test_sparse_retiming_matches_legacy_rates_and_curves():
     [dict(clip=1, speed=1.5)],
     [dict(clip=0, speed=0.5, entry=1.5)],
     [dict(clip=0, speed=False)],
-    [dict(clip=0, speed=0.5, interpolation="auto")],
+    [dict(clip=0, interpolation="auto")],
+    [dict(clip=0, speed=None, interpolation="rife")],
+    [dict(clip=0, speed=0.5, interpolation="unknown")],
 ])
 def test_sparse_retiming_rejects_invalid_entries(rows):
     from clipflow.application.editing.retiming import expand_retiming
