@@ -125,7 +125,8 @@ def rank_sfx(ws, query, folders, limit=5, spectral=True, method="auto"):
         raise ValueError("Use a query and a limit of 1–10.")
     if method not in {"auto", "legacy", "semantic", "hybrid"}:
         raise ValueError("Use auto, legacy, semantic or hybrid.")
-    rows, more = local.search("", 1, 10000)
+    rows = local.candidates()
+    more = False
     if method == "hybrid":
         report = semantic_search(ws, query, rows, more, 10)
         terms = {word for word in tokens if len(word) >= 3}

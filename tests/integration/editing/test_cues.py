@@ -61,6 +61,38 @@ def test_synonyms(tmp_path, monkeypatch, local_models):
     assert rank_sfx(ws, q, ["sounds"], method="legacy")["skipped"][0]["path"] == "sounds/c_hit.wav"
 
 
+def test_hybrid_ranks_beyond_10000(tmp_path, monkeypatch):
+    from clipflow.application.editing import sound_search
+
+    paths = [f"sfxs/{i:05}.wav" for i in range(10230)]
+    paths.append("sfxs/target.wav")
+
+    monkeypatch.setattr(
+        LocalSFX, "_matching_paths", lambda self, query: paths
+    )
+
+    def score(ws, query, rows, more, limit):
+        assert len(rows) == 10231
+        assert not more
+        assert limit == 10
+        return {
+            "results": [rows[-1]],
+            "matched": len(rows),
+            "truncated": more,
+        }
+
+    monkeypatch.setattr(sound_search, "semantic_search", score)
+
+    report = rank_sfx(
+        Workspace(tmp_path), "target", ["sfxs"],
+        limit=1, method="hybrid",
+    )
+
+    assert report["results"][0]["path"] == "sfxs/target.wav"
+    assert report["matched"] == 10231
+    assert not report["truncated"]
+
+
 def test_shared_clap_snapshot(tmp_path, monkeypatch, local_models):
     from clipflow.application.editing import sound_search
 
