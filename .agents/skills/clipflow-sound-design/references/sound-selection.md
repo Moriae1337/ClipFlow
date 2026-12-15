@@ -9,7 +9,10 @@ acoustic character. Leave the user's editing instructions intact.
 
 When CLAP is unavailable, report the missing model. You can still
 browse and audition files. Refresh the index after library changes.
-The first model window can miss a later event in a long recording.
+An incomplete search can change. Check index_sfx for the same
+folders before treating an empty list as evidence of missing audio.
+For a long file, audition the suggested window. Its local peak can
+belong to another sound. Keep source seconds separate from timeline time.
 
 Expand vocabulary before abandoning a search:
 - fabric → cloth → rustle
