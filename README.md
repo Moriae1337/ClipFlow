@@ -281,7 +281,10 @@ options and refresh the MCP tool list.
 
 Use `list_sfx_providers()` to inspect registered sources. Browse a local folder
 with `search_sfx(folders=["sfxs"])` or use `rank_sfx(query="a deep whoosh")` for
-hybrid CLAP and title ranking. The default folder is `sfxs`. Pass `refresh=true`
+hybrid CLAP and title ranking. The default folder is `sfxs`. Start background work with
+`index_sfx(folders=["shared:sfx"])` or use the first ranking request. Check
+`index_sfx(action="status", folders=["shared:sfx"])` for the same folders.
+Results marked `partial` cover only published files. Use `refresh=true` on rank_sfx
 after library changes. See [SFX retrieval and migration](docs/sfx.md).
 Request online metadata explicitly with `search_openverse_sfx("whoosh")`.
 Verify rights at the original listing.
