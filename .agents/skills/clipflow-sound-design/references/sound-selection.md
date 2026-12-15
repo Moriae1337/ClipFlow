@@ -2,16 +2,19 @@
 
 ## Search
 
-Local filename search requires ALL query words
-in the file path. Start with 1–2 distinctive keywords.
+Use search_sfx to browse a known folder. For a sound description,
+use rank_sfx with an English phrase and the intended folders.
+If the user describes a sound in another language, translate its
+acoustic character. Leave the user's editing instructions intact.
+
+When CLAP is unavailable, report the missing model. You can still
+browse and audition files. Refresh the index after library changes.
+The first model window can miss a later event in a long recording.
 
 Expand vocabulary before abandoning a search:
 - fabric → cloth → rustle
 - latch → click → mechanism
 - whoosh → swish → air
-
-Use legacy for offline synonyms and semantic
-for descriptive queries when available.
 
 External search requires explicit user intent.
 
