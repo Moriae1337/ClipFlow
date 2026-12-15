@@ -20,6 +20,14 @@ class _AudioModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+class AudioLock(_AudioModel):
+    """Identify a checked audio.json and its rendered WAV by SHA-256."""
+
+    path: str = Field(min_length=1)
+    version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    master_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class GainPoint(_AudioModel):
     """A gain in dB at a local playback time in seconds."""
 

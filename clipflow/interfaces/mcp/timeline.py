@@ -11,7 +11,7 @@ def register_timeline(server, jobs, read, write):
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.application.model_setup import ModelProfile, model_report
-    from clipflow.contracts.audio_timeline import AudioTimeline
+    from clipflow.contracts.audio_timeline import AudioLock, AudioTimeline
     from clipflow.contracts.narration import Narration
     from clipflow.contracts.project import ProjectPlan
     from clipflow.contracts.review_policy import ReviewPolicy
@@ -122,6 +122,7 @@ def register_timeline(server, jobs, read, write):
         end: Optional[int] = None,
         reuse: bool = True,
         qa_policy: Optional[ReviewPolicy] = None,
+        audio_lock: Optional[AudioLock] = None,
     ) -> dict:
         """Preflight an editable project. Inspect compatibility before setting render=true.
 
@@ -129,12 +130,14 @@ def register_timeline(server, jobs, read, write):
         Optional layers stack above the implicit base in project frames. Preflight checks
         sources and masks. Render pins mask versions and ignores layer audio.
         Audio replaces legacy audio. Optional qa_policy changes advisory image thresholds only.
+        Pass mix_audio.audio_lock to pin the checked plan and verify the WAV before encoding.
+        Repeat it for render=true. The rendered project JSON retains this lock on reopen.
         Order: edit, animation effects, LUT, adjustments, layers, ASS, typography. Reuse independent picture segments.
         """
         from clipflow.application.editing.project import render_project as make
 
         return await anyio.to_thread.run_sync(
-            make, jobs.workspace, plan, render, start, end, reuse, qa_policy
+            make, jobs.workspace, plan, render, start, end, reuse, qa_policy, audio_lock
         )
 
     @server.tool(
@@ -430,7 +433,9 @@ def register_timeline(server, jobs, read, write):
                         timing: Optional[dict] = None) -> dict:
         """Write an editable mix and WAV. Optional video copies picture packets into a new MP4.
 
-        Pass the returned plan path to inspect_audio_plan before revise_audio_effect.
+        This replaces all video audio. Start from cut_audio_plan for a completed cut.
+        Pass the returned plan path to inspect_audio_plan before revise_audio_effect or revise_audio_gain.
+        Pass audio_lock to render_project to check this plan and WAV during rendering.
         Find ordered track effects with audio_effect_catalog. Example plan with a workspace WAV:
         {"duration":2,"tracks":[{"name":"Contact","role":"sfx","events":[{"path":"click.wav","at":0.8,
         "duration":0.1}],"effects":[{"id":"d","kind":"delay","delay_ms":180,"repeats":1,"mix":0.35}]}]}
