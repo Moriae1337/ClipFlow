@@ -275,6 +275,18 @@ def register_timeline(server, jobs, read, write):
         return catalog(query, kind)
 
     @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["apply_cut", "mix_audio", "render_project"],
+        "clipflow/examples": [{"plan": "output/mcp/cut-example/cut.edit_plan.json"}],
+    })
+    async def cut_audio_plan(plan: Optional[str] = None, plans: Optional[list[str]] = None) -> dict:
+        """Build an approximate editable mix from the latest matching completed apply_cut.
+
+        Supply the original chapter plan or plans. Review warnings and scene_status.
+        Pass the full returned plan to mix_audio and edit to the project edit field.
+        """
+        return await anyio.to_thread.run_sync(jobs.cut_audio_plan, plan, plans)
+
+    @server.tool(annotations=read, meta={
         "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect"],
         "clipflow/examples": [{"path": "output/mcp/audio-example/audio.json"}],
     })

@@ -1222,6 +1222,13 @@ class EditJobs:
             raise ValueError("apply_cut has not finished for these plans; call apply_cut until state is done")
         return rendered
 
+    def cut_audio_plan(self, plan=None, plans=None):
+        """Prepare editable audio from the latest matching completed cut."""
+        from clipflow.application.editing.audio_handoff import cut_audio_plan
+
+        result = self._finished_cut(self._review_inputs(plan, plans))
+        return cut_audio_plan(self.workspace, result)
+
     def look_final(self, plan: Optional[str] = None, plans: Optional[list] = None,
                    answer: Optional[dict] = None) -> dict:
         """Show frames of a finished apply_cut render around its cuts and lines; see ``agent_cut.look_final``.
