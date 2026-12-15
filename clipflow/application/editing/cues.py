@@ -2,7 +2,6 @@
 
 import math
 import re
-import subprocess
 from itertools import groupby
 
 import numpy as np
@@ -102,73 +101,15 @@ def music_cues(ws, audio, start, end, adaptive=False):
     return _events(_decode(ws.audio(audio), start, end - start), start, adaptive=adaptive)
 
 
-_GROUPS = [
-    ("удар", "impact", "hit", "slam", "punch", "boom", "thud"),
-    ("свист", "проліт", "whoosh", "whip", "flyby", "swoosh", "swish"),
-    ("грім", "thunder", "rumble"),
-    ("підйом", "riser", "rise", "build"),
-    ("вибух", "explosion", "blast"),
-    ("крок", "footstep", "step"),
-]
-_LOW = {"низький", "бас", "deep", "low", "bass", "heavy"}
-_HIGH = {"високий", "bright", "sharp", "high"}
-
-
-def rank_sfx(ws, query, folders, limit=5, spectral=True, method="auto"):
-    """Prefer audio embeddings when installed, keeping offline lexical compatibility."""
-    from clipflow.application.editing.sound_search import model_directory, semantic_search
+def rank_sfx(ws, query, folders, limit=5, refresh=False):
+    """Rank local audio with CLAP and title evidence from the same ten candidates."""
+    from clipflow.application.editing.sound_search import search_index
 
     cfg = SFXRegistry(ws).select("local")
     local = LocalSFX(ws, (cfg.folders or ["sfxs"]) if folders is None else folders)
-    tokens = set(re.findall(r"[^\W_]+", query.casefold()))
-    if not tokens or not 1 <= limit <= 10:
+    if not re.search(r"[^\W_]", query) or not 1 <= limit <= 10:
         raise ValueError("Use a query and a limit of 1–10.")
-    if method not in {"auto", "legacy", "semantic", "hybrid"}:
-        raise ValueError("Use auto, legacy, semantic or hybrid.")
-    rows = local.candidates()
-    more = False
-    if method == "hybrid":
-        report = semantic_search(ws, query, rows, more, 10)
-        terms = {word for word in tokens if len(word) >= 3}
-        for row in report["results"]:
-            words = set(re.findall(r"[^\W_]+", row["title"].casefold()))
-            row["title_hits"] = len(terms & words)
-        ranked = sorted(report["results"], key=lambda row: -row["title_hits"])
-        return dict(report, method="hybrid", results=ranked[:limit])
-    if method == "semantic" or (method == "auto" and model_directory(ws).is_dir()):
-        if method == "auto":
-            for row in rows:
-                row["filename_match"] = tokens.issubset(re.findall(r"[^\W_]+", row["title"].casefold()))
-        return semantic_search(ws, query, rows, more, limit)
-    terms = sorted(tokens - _LOW - _HIGH)
-    groups = [next((g for g in _GROUPS if term in g), (term,)) for term in terms]
-    candidates = []
-    for row in rows:
-        words = set(re.findall(r"[^\W_]+", row["path"].casefold()))
-        if all(words.intersection(group) for group in groups):
-            candidates.append(dict(**row, score=len(words.intersection(terms))))
-    candidates.sort(key=lambda r: -r["score"])
-    pool, skipped = [], []
-    for row in candidates[:24]:
-        if spectral:
-            path = ws.sound_effect(row["path"])
-            try:
-                x = _decode(path, 0, 2)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
-                skipped.append(dict(path=row["path"], reason=type(exc).__name__))
-                continue
-            low, high = _bands(x)
-            row.update(bass=low, treble=high, peak_s=int(abs(x).max(axis=1).argmax()) / RATE)
-            row["score"] += (low if tokens & _LOW else 0) + (high if tokens & _HIGH else 0)
-        pool.append(row)
-    pool.sort(key=lambda r: -r["score"])
-    return dict(
-        results=pool[:limit],
-        **({"skipped": skipped} if skipped else {}),
-        matched=len(candidates),
-        truncated=more or len(candidates) > 24,
-        method="Local synonym groups and optional stereo band fractions, first two seconds.",
-    )
+    return search_index(local, query, limit, refresh)
 
 
 def _motion(samples, mouth, adaptive=False):

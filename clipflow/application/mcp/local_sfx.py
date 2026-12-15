@@ -6,6 +6,11 @@ from pathlib import Path
 from clipflow.application.mcp.workspace import AUDIO_SUFFIXES, SHARED_SFX, Workspace, shared_sfx_path
 
 
+def _scan_error(error):
+    """Prevent an incomplete scan from removing valid index entries."""
+    raise error
+
+
 class LocalSFX:
     """Match all query words against portable sound paths."""
 
@@ -13,12 +18,11 @@ class LocalSFX:
         self.workspace = workspace
         self.folders = folders
 
-    def _matching_paths(self, query: str) -> list[str]:
-        """Collect unique matching sound paths in stable order."""
+    def roots(self):
+        """Resolve selected folders on each lookup, including shared library rebindings."""
         if not self.folders or any(not name.strip() for name in self.folders):
             raise ValueError("Select at least one sound folder")
-        words = query.casefold().split()
-        matches = set()
+        roots = set()
         for name in self.folders:
             shared = name == SHARED_SFX or name.startswith(SHARED_SFX + "/")
             if shared:
@@ -28,7 +32,15 @@ class LocalSFX:
                 folder = self.workspace.contained(root / name)
             if not folder.is_dir():
                 raise ValueError(f"Sound folder not found: {name}")
-            for base, dirs, files in os.walk(folder):
+            roots.add((shared, root, folder))
+        return sorted(roots)
+
+    def _matching_paths(self, query: str) -> list[str]:
+        """Collect unique matching sound paths in stable order."""
+        words = query.casefold().split()
+        matches = set()
+        for shared, root, folder in self.roots():
+            for base, dirs, files in os.walk(folder, onerror=_scan_error):
                 parent = Path(base)
                 dirs[:] = [d for d in dirs if (parent / d).resolve() == parent / d]
                 for filename in files:

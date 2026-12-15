@@ -424,7 +424,13 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             search = tools["search_provider_sfx"]
             assert search.annotations.openWorldHint is True
             assert set(search.inputSchema["properties"]) == {"provider", "query", "page", "limit"}
-            assert tools["search_sfx"].annotations.openWorldHint is True
+            assert tools["search_sfx"].annotations.openWorldHint is False
+            assert set(tools["search_sfx"].inputSchema["properties"]) == {"folders", "page", "limit"}
+            assert set(tools["rank_sfx"].inputSchema["properties"]) == {"query", "folders", "limit", "refresh"}
+            with pytest.raises(ValueError, match="always uses hybrid"):
+                await server.call_tool("rank_sfx", {"method": "legacy", "query": "tap"})
+            with pytest.raises(ValueError, match="only browses"):
+                await server.call_tool("search_sfx", {"query": "tap"})
             assert tools["search_overlays"].annotations.openWorldHint is True
             assert tools["search_provider_overlays"].annotations.openWorldHint is True
             for name in ("inspect_provider_overlay", "import_provider_overlay"):
@@ -596,3 +602,45 @@ def test_a_second_server_in_the_same_workspace_warns_in_every_status(tmp_path, m
     with catalog_lock(tmp_path / "output" / "mcp" / "clipflow", "server"):
         assert mcp_server.main(["--workspace", str(tmp_path)]) == 0
     assert "Another ClipFlow MCP server" in seen[1]
+
+
+def test_sfx_browse_and_hybrid_handoff(tmp_path, monkeypatch):
+    from clipflow.application.editing import sound_search
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.mcp.tools import create_server
+
+    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
+    monkeypatch.setenv("CLIPFLOW_CLAP_DIR", str(tmp_path / "missing"))
+    folder = tmp_path / "sounds"
+    folder.mkdir()
+    (folder / "click.wav").touch()
+    jobs = EditJobs(Workspace(tmp_path))
+
+    def search(local, query, limit, refresh):
+        assert (query, limit, refresh) == ("a click", 1, True)
+        return {"method": "hybrid", "results": local.candidates()}
+
+    async def check():
+        server = create_server(jobs)
+        args = {"folders": ["sounds"], "limit": 1}
+        result = await server.call_tool("search_sfx", args)
+        browse = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+        assert browse["results"][0]["path"] == "sounds/click.wav"
+        with pytest.raises(ValueError, match="rank_sfx"):
+            await server.call_tool("search_sfx", {"method": "auto"})
+        from mcp.server.fastmcp.exceptions import ToolError
+
+        with pytest.raises(ToolError, match="models check clap"):
+            await server.call_tool("rank_sfx", dict(args, query="a click"))
+        with pytest.raises(ToolError, match="rank_sfx"):
+            await server.call_tool("search_provider_sfx", {"provider": "local", "query": "click"})
+        monkeypatch.setattr(sound_search, "search_index", search)
+        result = await server.call_tool("rank_sfx", dict(args, query="a click", refresh=True))
+        ranked = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
+        assert ranked["results"] == browse["results"]
+
+    try:
+        anyio.run(check)
+    finally:
+        jobs.close()

@@ -40,23 +40,24 @@ def register_timeline(server, jobs, read, write):
         annotations=read,
         meta={
             "clipflow/category": "audio",
-            "clipflow/related": ["search_sfx", "mix_sfx"],
-            "clipflow/examples": [{"query": "engine", "method": "legacy", "limit": 3}],
+            "clipflow/related": ["search_sfx", "mix_audio", "mix_sfx", "check_model_weights"],
+            "clipflow/examples": [{"query": "a car engine idling", "limit": 3}],
         },
     )
     async def rank_sfx(
-        query: str, folders: Optional[list[str]] = None, limit: int = 5, method: str = "auto"
+        query: str, folders: Optional[list[str]] = None, limit: int = 5, refresh: bool = False
     ) -> dict:
-        """Rank local sounds. Auto prioritizes full filename token matches before local CLAP.
+        """Rank local SFX by an English sound description. Requires local CLAP.
 
-        Supply an English description of the sound, translating the user's intent if needed.
-        Hybrid reranks the ten best CLAP matches by distinct title words shared with the
-        query (3+ characters), keeping CLAP order on ties. Score remains cosine similarity.
-        Use semantic for audio alone. Auto uses legacy filename search without a local model.
+        Choose workspace folders or shared:sfx subfolders. First use indexes the selected
+        recordings. Set refresh=true after changes or to retry skipped audio. Otherwise
+        snapshots expire after five minutes. Hybrid reranks the ten best audio matches by
+        distinct title words of 3+ characters, preserving CLAP order on ties. Limit 1–10.
+        Audition before using a returned path on an sfx track in mix_audio.
         """
         from clipflow.application.editing.cues import rank_sfx as rank
 
-        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, True, method)
+        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, refresh)
 
     @server.tool(annotations=write)
     async def render_project(
