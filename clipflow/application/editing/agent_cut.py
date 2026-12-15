@@ -373,10 +373,12 @@ def manual_audio(video, selections):
 
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
-               include_details: bool = False, selections: Optional[List[dict]] = None) -> Dict[str, Any]:
+               include_details: bool = False, selections: Optional[List[dict]] = None,
+               search=None) -> Dict[str, Any]:
     """List transcript lines of a source range: index, spoken time, text and whether its timing is reliable.
 
     :param selections: Optional exact excerpts to measure independently of a cut.
+    :param search: Optional filters and ranking applied before returning word evidence.
     :raises ValueError: The range is empty or a transcript selection cannot be resolved.
     """
     from clipflow.application.editing.voice_selection import measure
@@ -386,7 +388,8 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
     if not end > start:
         raise ValueError("end must be after start")
     with SourceCatalog(Path(catalog)) as database:
-        revision, analysis = transcript_snapshot(database, fingerprint_source(video))
+        source_id = fingerprint_source(video)
+        revision, analysis = transcript_snapshot(database, source_id)
     if analysis is None:
         analysis = manual_audio(video, selections)
     broken = unreliable_segments(analysis)
@@ -398,6 +401,11 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
             lines.append(dict(line=index, start=round(a, 2), end=round(b, 2), text=segment.text.strip(),
                               reliable=index not in broken))
     result = dict(range=[start, end], lines=lines)
+    if search is not None:
+        from clipflow.application.editing.line_search import rank_lines
+
+        rank_lines(result, search, analysis, revision, source_id, catalog, LINE_TAIL_SECONDS, NEXT_WORD_GAP)
+        lines = result["lines"]
     if selections is not None:
         result.update(transcript_id=revision, selections=measure(analysis, selections, LINE_TAIL_SECONDS, NEXT_WORD_GAP))
     if include_details:

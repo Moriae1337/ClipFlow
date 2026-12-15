@@ -30,6 +30,7 @@ def create_server(jobs):
     from pydantic import BaseModel
 
     from clipflow.application.editing.dialogue_sync import DialogueBinding
+    from clipflow.application.editing.line_search import LineSearch
     from clipflow.application.mcp import layer_masks
     from clipflow.contracts.compositing import BlendMode, LayerMatte
     from clipflow.contracts.despill import Despill
@@ -1565,9 +1566,15 @@ def create_server(jobs):
 
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
-                         include_details: bool = False, selections: Optional[list[dict]] = None) -> dict:
+                         include_details: bool = False, selections: Optional[list[dict]] = None,
+                         search: Optional[LineSearch] = None) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
+        Optional search={"query":"wait","max_duration":3,"context":true} matches any keyword.
+        max_duration includes default single-line padding in seconds. Context may extend beyond the range.
+        Use mode="semantic" for offline English similarity ranking. Optional min_similarity filters weak matches.
+        Pass speaker_transcript (workspace JSON) and speaker_id for exclusively assigned lines.
+        Page with offset=next_offset and the returned transcript_id in search. Limit 1-50, default 12.
         Optional selections measure exact source spans before timing a cut. Use [{"segments":[0,2]}]
         or a single segment with word_range=[first,stop) and optional padding=[before,after] in seconds.
         Set include_details=true for word timestamps, transcript_id, timing_basis, unreliable_reason and single_line
@@ -1579,7 +1586,8 @@ def create_server(jobs):
         talking there.
         """
         return await anyio.to_thread.run_sync(
-            lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details, selections=selections)
+            lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details,
+                                    selections=selections, search=search)
         )
 
     @server.tool(annotations=write, structured_output=False)
