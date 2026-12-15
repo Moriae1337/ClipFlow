@@ -1,44 +1,38 @@
-# HyperFrames in ClipFlow
+# HyperFrames through ClipFlow MCP
 
-## Prepare the scene
+## Check the environment
 
-Inspect the connected MCP tools, schemas and graphics capabilities.
-Configured paths alone do not prove Chrome can render. Use the installed
-version's references for runtime details. Report unavailable operations.
-Keep a trusted index.html and its local dependencies in a dedicated scene
-folder. Declare scripts, fonts, images and child files relative to it.
-Do not serve the workspace root. Confirm execution of trusted code through
-the client. Input verification does not sandbox JavaScript.
+Check `get_capabilities` for HyperFrames. If configuration is missing,
+report the named server setting. The server needs both Node and the CLI.
+See [local setup and revision examples](../../../../docs/hyperframes.md).
+Configured paths alone do not verify browser startup.
 
-Use DOM and CSS for shaped text and layout, SVG for paths, Canvas for
-fields and GSAP for timed properties. Combine them where useful. Use native
-sub-compositions when reuse helps. Test variable forwarding at the child
-rather than assuming a root edit reaches every instance.
+## Prepare a source
 
-## Drive one scene clock
+Use a dedicated workspace folder with a trusted `index.html`. Declare
+local scripts, fonts, images and nested scenes relative to that folder.
+Only declared files are staged. Keep the workspace root private. Client
+confirmation and input hashing do not isolate JavaScript or cover remote files.
 
-Match the composition ID to its paused timeline registry key. Set initial
-states explicitly. Register after building the timeline and resolving
-required assets. For a Canvas draw from the requested time. If using
-hf-seek, check whether the installed validator also requires timeline
-registration. Avoid competing writers on the same property. Register
-child timelines independently when the runtime already drives them.
+Bind each editable parameter to a scene variable. Check that the intended
+child receives the value. Match the composition ID and registered timeline
+key so a seek evaluates the right scene. Check the installed CLI's structured
+validation findings before requesting a costly render.
 
-Bind editable inputs to declared variables and use them in the drawing
-logic. Wait for the actual font before fitting text. Check the structured
-result of check --json, including ok and findings. Inspect warnings in
-context. A full-bleed field may legitimately touch a frame edge.
+## Render or revise
 
-## Publish a revision
-
-Use render_graphics for a new silent transparent overlay. Match the actual
-scene dimensions, rational rate and frame count. Pass all controls intended
-for later edits. Prefer lossless for exact overlay comparisons. Full-frame
-opaque video belongs in the normal clip workflow.
-
-Use inspect_graphics_source before a revision. For rerender_graphics,
-send existing top-level keys only. Omitted keys stay unchanged and nested
-objects are replaced in full. If a new control requires source edits,
-render the working copy as a new source. Honor cancellation. A render
-does not change the timeline. After review use replace_layer_source on
-the intended layer when requested. Check the final integrated picture.
+- **First render.** Call `render_graphics` for a transparent overlay using
+  the actual dimensions, rational frame rate, frame count and all editable
+  controls. Use lossless for exact overlay comparisons.
+- **Parameter change.** Call `inspect_graphics_source`, then
+  `rerender_graphics` with the same locator and changed top-level keys.
+  Send a complete nested value when changing one of its fields.
+- **New control or broken binding.** Copy the source and dependencies,
+  fix the scene and publish a new source. Adding a JSON key alone cannot
+  change the drawing.
+- **Review.** The current `preview_graphics` tool accepts Blender scenes.
+  For a HyperFrames preview-only request, use an available local preview
+  workflow or report the limitation. For an approved MOV render, inspect
+  the returned media with `inspect_frames` before changing the layer.
+  If the result is opaque, check the scene background and export settings.
+  Keep the original layer until the candidate passes review.
