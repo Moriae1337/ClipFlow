@@ -441,6 +441,44 @@ def _wait_for_cut(jobs, plan, **options):
     pytest.fail("apply_cut did not publish its result")
 
 
+@pytest.mark.parametrize("change", ["changed", "missing", "legacy"])
+def test_cut_scene_audio_reuse(monkeypatch, tmp_path, change):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    plan = tmp_path / "cut.edit_plan.json"
+    plan.write_text("{}")
+    (tmp_path / "cut.seen.json").write_text('{"problems":[]}')
+    bed = tmp_path / "scene.wav"
+    bed.write_bytes(b"original")
+
+    def render(path, **kw):
+        return dict(_render_fixture(kw["output_dir"]), source_effects=True,
+                    scene_audio=dict(status="included", path=str(bed), warning=None))
+
+    monkeypatch.setattr(agent_cut, "apply_cut", render)
+    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    original = _wait_for_cut(jobs, plan)
+    assert original["scene_audio"]["status"] == "included"
+    assert jobs.apply_cut(str(plan)) == original
+    if change == "changed":
+        bed.write_bytes(b"modified")
+    elif change == "missing":
+        bed.rename(tmp_path / "moved.wav")
+    else:
+        receipt = jobs._cut_result_file([plan.resolve()])
+        data = json.loads(receipt.read_bytes())
+        del data["scene_digest"]
+        del data["result"]["scene_audio"]
+        receipt.write_text(json.dumps(data))
+    restored = EditJobs(Workspace(tmp_path), operations=object()).apply_cut(str(plan))
+    assert restored["state"] == "done"
+    assert restored["preview"] == original["preview"]
+    assert restored["scene_audio"]["status"] == "unverified"
+    assert restored["scene_audio"]["path"] is None
+    assert restored["scene_audio"]["warning"]
+
+
 @pytest.mark.parametrize("restart", [False, True])
 def test_cut_reuse_checks_inputs_options_and_outputs(monkeypatch, tmp_path, restart):
     from pathlib import Path

@@ -1,38 +1,52 @@
-# Native scenes and revisions
+# Blender through ClipFlow MCP
 
-## Choose what to edit
+## Pick the source of truth
 
-- For placement, overall opacity or duration on the timeline, keep the
-  rendered layer. If the brief only changes another track, leave the
-  Blender scene alone.
-- If the saved recipe already controls the change, inspect its parameters.
-  Try the change by media or layer in a preview. Preserve nested siblings
-  when replacing a whole list or dictionary. Compare identical frames
-  before publishing a new revision and explicitly swapping the layer.
-- If the user changed a file in Blender, use that file as the starting
-  point. Regenerating from the old script can discard manual work.
-  Inspect the object and its material by name, then edit a separate draft.
-  Confirm that the expected object changed and that the camera, unrelated
-  materials and timing survived. Keep the original available.
-- For an imported asset, inspect names after import. Blender may have
-  renamed duplicates. A linked texture controls the visible color even
-  when the underlying base color value changes. Inspect the node connection
-  before choosing a material edit. Keep external dependencies available.
+- **Saved parameter.** Inspect the graphics source. Pass the same media or
+  layer locator and proposed changes to `preview_graphics`. The server
+  inherits dimensions, duration and assets. After review, send the same
+  changes to `rerender_graphics` if a new MOV is wanted. Both run the saved
+  recipe. Only existing top-level keys can change. Preserve omitted siblings
+  inside any replacement list or object, including the draft's `changes` list.
+- **Manual edits or a control missing from the recipe.** Inspect the actual
+  working file with `inspect_blender_scene`. Using the old layer locator
+  opens its published scene and can miss later work. Search by name or type,
+  follow `next_offset` and use exact object names. Use `edit_blender_scene`
+  for a separate draft. Supply a frame for keyed changes. Pass the returned
+  `preview_args` to `preview_graphics` and `render_args` to `render_graphics`.
+  This creates a new source. Retain the working file and old layer.
+- **Imports.** Use workspace paths for models, textures and environments.
+  Imports precede changes. Inspect the draft for renamed objects and missing
+  links. Keep dependent files available even when the main asset is present.
 
-## Choose evidence
+## Write a recipe only when needed
 
-For a moving highlight, the middle of the shot can miss its crossing.
-Look for a light action or timeline marker and sample the middle of that
-action with neighboring frames. Confirm the crossing visually. A keyframe
-can mark a setup or recovery instead of the desired peak. If the event
-is tied to a project cue, convert to local time first.
+Use the [scene.py delivery example](../../../../docs/blender.md#prepare-a-scene).
+Keep the script in a dedicated workspace folder. Declare its other inputs
+relative to that folder. ClipFlow stages only declared files. Read controls
+from the supplied JSON, resolve assets beside the staged script and write
+to the supplied output directory. Expose only controls the script reads.
 
-Use camera bounds as a warning. A projected box inside the frame can
-still be hidden behind another object. Judge visibility in the composited
-view and inspect fine edges at delivery resolution. For motion with
-history, follow [Procedural motion](procedural.md) before comparing
-directly sampled frames with a continuous render.
+Preview must honor requested frame numbers and scale. Frame 52 writes
+`frames/frame_000052.png` even when it is the only sample. Final writes
+`scene.blend` and consecutive PNGs starting at 1. Keep the same scene logic,
+seed, camera and exact frame rate. Select Blender explicitly for the first
+render. For a full-frame opaque scene disable the transparency requirement.
 
-Use cached previews only for repeatable scenes with declared inputs.
-Check the connected server's tools and [Blender handoff](../../../../docs/blender.md)
-for the current workflow and limits.
+## Choose frames and recover
+
+For matching rates, untrimmed forward 1× playback, Blender frame =
+project frame − layer start + 1. A layer starting at 48 reaches Blender
+frame 25 at project frame 72. Account for trims and remapping before adding
+one. Use inspection's suggested frames for markers and short actions.
+Confirm visibility in the composition. Bounds alone cannot prove it.
+
+- **No draft shortcuts.** Read inspection warnings. Check the camera,
+  missing files, frame range, step, rate, border and multiview settings.
+- **No visible pixels.** Include a visible frame if the selection falls
+  entirely inside a transparent hold. Keep intentional blank frames.
+- **Missing inline image.** Match `inline_frames` to the returned paths.
+  A path or a successful validation alone cannot establish the visual result.
+- **Repeated request.** Opt into `use_cache` from the first call only for
+  deterministic, fully declared inputs. Confirmation still applies. Restart
+  clears the session index. Bypass reuse after external changes.
