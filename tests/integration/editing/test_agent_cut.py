@@ -1537,7 +1537,8 @@ def test_moment_findings_take_only_shots_the_agent_looked_at():
     assert todo == []
     assert notes == [
         "chapter 0 moment 1: compare shot00002 with one more shot of the same idea and add it to over",
-        "chapter 0: strong hits with no moment: 12.00 (8); give a moment hit=<time> where a shot should land on one"]
+        "chapter 0: strong hits with no moment: 12.00 (8); hit=<time> marks intent only. "
+        "In try_cut, use cut_times for a cut or events for a source action"]
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3, 16, 17, 64, 65])

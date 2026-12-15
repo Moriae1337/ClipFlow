@@ -1066,7 +1066,8 @@ def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict
     if open_hits:
         notes.append(f"chapter {k}: strong hits with no moment: "
                      + ", ".join(f"{h['time']:.2f} ({h['strength']})" for h in open_hits[:LISTED_HITS])
-                     + "; give a moment hit=<time> where a shot should land on one")
+                     + "; hit=<time> marks intent only. In try_cut, use cut_times for a cut"
+                       " or events for a source action")
     return problems, todo, notes
 
 

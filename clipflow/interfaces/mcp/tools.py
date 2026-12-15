@@ -1519,8 +1519,10 @@ def create_server(jobs):
         A moment is a shot you looked at with look_shot: saw is what its first and last frame show, starting
         with close, medium or wide (who, a face or a back), role what happens in it, e.g. "he draws his
         sword", not a mood; line (a find_lines index or
-        [first, last]) plays that line over it, hit is a song time it should land on, trim [in, out] keeps a
-        part of it, over lists shots you compared it with. Optional speed sets playback rate, e.g. 0.5
+        [first, last]) plays that line over it. Optional hit marks an intended accent in song seconds
+        for planning feedback only. In try_cut, use cut_times to fix a cut or events to align a source
+        action without moving cuts. trim [in, out] keeps a part of it, over lists shots you compared it with.
+        Optional speed sets playback rate, e.g. 0.5
         for half speed. Timing checks dialogue again in try_cut. Moments are in edit order; the last chapter's last
         moment is the ending. Optional chapter min_hold sets the minimum playback seconds per shot
         (default 0.5, at least one planning frame). For rapid cuts use e.g. "min_hold": 0.2.
