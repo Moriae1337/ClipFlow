@@ -646,6 +646,18 @@ def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tup
             line = dict(line, at_music=clips[k]["timeline_start"] + line["offset"])
         if "at_music" in line:
             at = line["at_music"]
+            if "word_sync" in line:
+                origin, stop = clips[0]["timeline_start"], clips[-1]["timeline_end"]
+                if at < origin - 1e-9 or at + line["duration"] > stop + 1e-9:
+                    raise ValueError(f"line {line['line']}: word_sync would trim the selection. "
+                                     "Change the target, padding or word_range.")
+                at = max(origin, at)
+                sync = line["word_sync"]
+                # Match the mixer's millisecond delay without changing the requested picture timing.
+                predicted = origin + round((at - origin) * 1000) / 1000 + sync["source_time"] - line["source_start"]
+                line = dict(line, at_music=at, word_sync=dict(
+                    sync, predicted_song_time=round(predicted, 9),
+                    delay_error_ms=round((predicted - sync["at_music"]) * 1000, 6)))
             # The covering clip provides review context only. It never drives this voice's timing.
             index = next((i for i, c in enumerate(clips) if c["timeline_start"] <= at < c["timeline_end"]), None)
             if index is None:
@@ -1663,7 +1675,7 @@ def list_voices(voices: List[dict]) -> List[dict]:
         row = dict(line=v["line"], text=v["text"], at=v["at"] if "at_music" in v else round(v["at"], 2),
                    duration=round(v["duration"], 2), at_clip=v["at_clip"], source_start=v["source_start"],
                    source_end=v["source_end"], song_start=v["at"], song_end=v["at"] + v["duration"])
-        row.update({key: v[key] for key in ("at_music", "offset", "relative_clip", "gain", "duck_db", "audio")
+        row.update({key: v[key] for key in ("at_music", "offset", "relative_clip", "gain", "duck_db", "audio", "word_sync")
                     if key in v})
         listed.append(row)
     return listed

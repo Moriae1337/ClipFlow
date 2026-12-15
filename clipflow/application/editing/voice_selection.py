@@ -16,6 +16,12 @@ def _pair(value, name):
 
 
 def _anchor(line):
+    if "word_sync" in line:
+        if any(k in line for k in ("at_music", "at_clip", "offset", "source")):
+            raise ValueError("word_sync requires segments and replaces at_music, at_clip and offset")
+        if not isinstance(line.get("transcript_id"), str) or not line["transcript_id"].strip():
+            raise ValueError("word_sync requires transcript_id from find_lines")
+        return {}
     if "at_music" in line:
         if "at_clip" in line or "offset" in line:
             raise ValueError("choose either at_music or at_clip with optional offset")
@@ -30,6 +36,30 @@ def _anchor(line):
             raise ValueError("offset must be seconds relative to the clip start")
         return dict(relative_clip=line["at_clip"], offset=line["offset"])
     return dict(at_clip=line["at_clip"])
+
+
+def _word_anchor(analysis, line, start, end):
+    """Solve the excerpt start from one original word and an absolute song target."""
+    sync = line["word_sync"]
+    if not isinstance(sync, dict) or set(sync) - {"segment", "index", "at_music", "source_time"}:
+        raise ValueError("word_sync expects segment, index, at_music and optional source_time")
+    segment, index, target = sync.get("segment"), sync.get("index"), sync.get("at_music")
+    selected = line["segments"]
+    if type(segment) is not int or not selected[0] <= segment <= selected[-1]:
+        raise ValueError("word_sync segment must be inside the selected segments")
+    words = analysis.segments[segment].words
+    first, stop = line.get("word_range", (0, len(words)))
+    if type(index) is not int or not first <= index < stop:
+        raise ValueError("word_sync index must identify a selected timed word")
+    word = words[index]
+    mark = sync.get("source_time", word.start)
+    if not word.word.strip() or not _finite(mark) or not start <= word.start <= mark < word.end <= end:
+        raise ValueError("word_sync needs a nonempty timed word and a source_time inside it")
+    if not _finite(target) or target < 0:
+        raise ValueError("word_sync at_music must be finite nonnegative song seconds")
+    return dict(at_music=target - (mark - start),
+                word_sync=dict(segment=segment, index=index, word=word.word, source_time=mark,
+                               at_music=target, basis="source_time" if "source_time" in sync else "word_start"))
 
 
 def _source(analysis, line, tail, gap):
@@ -90,7 +120,7 @@ def measure(analysis, selections, tail, gap):
 def resolve(analysis, lines, tail, gap):
     """Return exact voice spans, placement instructions and explicit mix overrides."""
     allowed = {"at_music", "at_clip", "offset", "source", "segments", "word_range", "padding", "gain", "duck_db",
-               "transcript_id", "audio"}
+               "transcript_id", "audio", "word_sync"}
     result = []
     for i, line in enumerate(lines):
         try:
@@ -105,6 +135,8 @@ def resolve(analysis, lines, tail, gap):
                     raise ValueError("audio must be original or isolated")
                 anchor["audio"] = line["audio"]
             text, a, b = _source(analysis, line, tail, gap)
+            if "word_sync" in line:
+                anchor.update(_word_anchor(analysis, line, a, b))
             for key, low, high in (("gain", 0, 4), ("duck_db", -12, 0)):
                 if key in line:
                     value = line[key]

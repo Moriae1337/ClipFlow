@@ -1632,6 +1632,9 @@ def create_server(jobs):
         for that interval. Account for embedded effects before enabling additional source effects.
         Optional gain is linear (0,4], and duck_db from -12 to 0 overrides the global dip for this line.
         Pass transcript_id from find_lines on a selection to reject a stale transcript revision.
+        To land a word on a music_cues event, give transcript_id and word_sync instead of at_clip or at_music.
+        Example: {"segment":0,"index":4,"at_music":15.237} inside word_sync uses the original word index.
+        Optional source_time inside that word targets a reviewed syllable. The entire selection must fit.
         Inspect dialogue_diagnostics and review actual visible speech in motion.
         Read problems and the
         sheets of the cut (start, middle and end frame of each clip), fix them and try again until status is "ok".
