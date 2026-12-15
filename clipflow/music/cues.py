@@ -45,9 +45,9 @@ def pulse_evidence(attacks, song, tolerance_ms):
 
 
 def context_bounds(start: float, end: float, rate: int) -> tuple[int, int]:
-    """Return sample bounds covering the 2 s buildup, centered gate and peak neighborhoods."""
+    """Cover the two-second preparation and recovery searches plus their boundary frames."""
     hop = rate // 50
-    return max(0, math.floor(start * 50) - 110) * hop, (math.ceil(end * 50) + 60) * hop
+    return max(0, math.floor(start * 50) - 110) * hop, (math.ceil(end * 50) + 110) * hop
 
 
 def _anchor(pcm, index, hop):
@@ -142,8 +142,49 @@ def _switches(shares, energy):
         yield j + 10, left[j], right[j]
 
 
-def _windows(energy, shares, first, stop, duration, origin, rate, changes):
-    """Compare distinct placements of the requested length, with no automatic editing."""
+def _examples(changes):
+    """Keep the strongest change per kind and a second time with the same direction."""
+    def direction(row):
+        return int(np.argmax(row["before_bands"])), int(np.argmax(row["after_bands"]))
+
+    def contrast(row):
+        if row["kind"] == "band_switch":
+            return math.dist(row["before_bands"], row["after_bands"])
+        return abs(row["delta"])
+
+    for kind in ("band_switch", "rise", "fall"):
+        ranked = sorted((r for r in changes if r["kind"] == kind), key=contrast, reverse=True)
+        if not ranked:
+            continue
+        example = ranked[0].copy()
+        for other in ranked[1:]:
+            if kind == "band_switch" and (direction(other) != direction(example)
+                                          or abs(other["at"] - example["at"]) < 0.4 - 1e-9):
+                continue
+            example["alternative_at"] = other["at"]
+            break
+        yield example
+
+
+def _trends(energy, gate, origin, rate, start, end):
+    """Describe sustained monotonic RMS runs without assigning a percussive anchor."""
+    signs = np.sign(np.diff(energy))
+    bounds = np.r_[0, np.flatnonzero(np.diff(signs)) + 1, len(signs)]
+    for left, right in zip(bounds[:-1], bounds[1:]):
+        if right - left < 10 or not signs[left]:
+            continue
+        a, b = (origin / rate + int(index) / 50 for index in (left, right))
+        if a >= end or b <= start:
+            continue
+        delta = float(energy[right] - energy[left])
+        threshold = gate if np.isscalar(gate) else np.max(gate[left:right + 1])
+        if abs(delta) >= threshold:
+            yield dict(start=a, end=b, delta=delta, open_left=bool(left == 0),
+                       open_right=bool(right == len(signs)))
+
+
+def _windows(energy, shares, first, stop, duration, origin, rate, changes, vocals):
+    """Compare placements and retain complete quiet alternatives even when they overlap."""
     length = math.ceil(duration * 50)
     if stop - first < length:
         return dict(options=[], reason="Insufficient complete 20 ms frames for this duration.")
@@ -154,26 +195,65 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes):
     prefix = np.r_[0.0, np.cumsum(middle)]
     costs = prefix[length:] - prefix[:-length]
     options = []
+    base = origin / rate + first / 50
+    if vocals:
+        starts = base + np.arange(len(costs)) / 50
+        overlaps = np.zeros_like(starts)
+        for left, right in vocals:
+            overlaps += np.maximum(0, np.minimum(starts + duration, right) - np.maximum(starts, left))
+        overlaps = np.round(overlaps, 9)
 
-    def add(i, basis):
+    def add(i, basis, *, allow_overlap=False):
         start = (origin + (first + i) * (rate // 50)) / rate
-        if any(start < w["end"] and start + duration > w["start"] for w in options):
+        if not allow_overlap and any(start < w["end"] and start + duration > w["start"] for w in options):
             return
         options.append(dict(start=start, end=start + duration, basis=basis,
                             mid_power=float(costs[i] / length)))
+        if vocals:
+            options[-1]["marked_vocal_overlap_s"] = float(overlaps[i])
 
     if changes:
-        center = round((changes[0]["at"] - origin / rate) * 50) - first
-        add(max(0, min(len(costs) - 1, center - length // 2)), "center_change")
-    for i in np.argsort(costs, kind="stable"):
+        focus = changes[0]
+        center = round((focus["at"] - base) * 50)
+        position = max(0, min(len(costs) - 1, center - length // 2))
+        prep = focus.get("rise_start", focus["at"])
+        recovery = focus.get("return_at")
+        earliest = max(0, math.floor((focus["at"] - duration - base) * 50 + 1e-9) + 1)
+        if recovery is not None:
+            earliest = max(earliest, math.ceil((recovery - duration - base) * 50 - 1e-9))
+        latest = min(len(costs) - 1, math.floor((prep - base) * 50 + 1e-9))
+        if earliest <= latest:
+            position = max(earliest, min(latest, position))
+        add(position, "level_trend" if focus["kind"] == "trend" else "center_change")
+        if focus["kind"] != "trend":
+            options[0]["change_at"] = focus["at"]
+        options[0].update(cuts_preparation=options[0]["start"] > prep + 1e-9,
+                          cuts_recovery=None if recovery is None else options[0]["end"] + 1e-9 < recovery)
+
+    # An entire quiet interval can be lost if the centered candidate claims part of it.
+    active = np.r_[0, np.cumsum(energy[first:stop] > 1 / 32768)]
+    quiet = np.flatnonzero(active[length:] == active[:-length])
+    if vocals:
+        quiet = quiet[overlaps[quiet] == 0]
+    if quiet.size:
+        separate = quiet[abs(quiet - position) >= length] if changes else quiet
+        add(int(separate[0] if separate.size else quiet[0]), "low_mid_power", allow_overlap=True)
+        options[-1]["quiet"] = True
+        return dict(options=options, reason="Full quiet placement available. Alternatives may overlap.")
+    order = np.lexsort((costs, overlaps)) if vocals else np.argsort(costs, kind="stable")
+    for i in order:
         previous = len(options)
-        add(int(i), "low_mid_power")
+        better = bool(vocals and options and overlaps[i] < options[0]["marked_vocal_overlap_s"])
+        add(int(i), "low_vocal_overlap" if vocals else "low_mid_power", allow_overlap=better)
         if len(options) > previous:
             break
+    if vocals:
+        return dict(options=options, reason="Prefer less marked vocal overlap, then lower mid-band power. "
+                                            "Unmarked intervals remain unknown.")
     return dict(options=options, reason="Non-overlapping windows. Mid-band power does not identify vocals.")
 
 
-def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None):
+def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None, vocals=()):
     """Add acoustic alternatives and their measured local support to a fresh cue response."""
     hop = rate // 50
     frames = pcm[:len(pcm) // hop * hop].reshape(-1, hop, 2)
@@ -193,11 +273,17 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
             before = energy[max(0, i - 10):i]
             after = energy[i:i + 10]
             if kind == "rise":
-                tail = energy[i:i + 100]
+                # Follow consecutive rising frames, stopping at the first plateau or reversal.
+                prior = rises[max(1, i - 100):i]
+                breaks = np.flatnonzero(prior <= 0)
+                lead = len(prior) - int(breaks[-1]) - 1 if breaks.size else len(prior)
+                tail = energy[i:i + 101]
                 back = np.flatnonzero(tail <= energy[i - 1])
                 length = int(back[0]) if back.size else len(tail)
                 peak = int(i) + int(tail[:length].argmax())
-                fields.update(peak_frame_start_s=(origin + peak * hop) / rate,
+                fields.update(rise_start=min(at, (origin + (int(i) - lead) * hop) / rate),
+                              peak_frame_start_s=(origin + peak * hop) / rate,
+                              recovery_checked_until=(origin + (int(i) + min(length, len(tail) - 1)) * hop) / rate,
                               return_at=(origin + (int(i) + length) * hop) / rate if back.size else None)
             changes.append(dict(at=at, kind=kind, before_rms=float(np.median(before)),
                                 after_rms=float(np.median(after)), comparison_frames=[len(before), len(after)],
@@ -214,23 +300,26 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
         if rises[i] > 0:
             record(i, "rise", delta=float(rises[i]))
     changes.sort(key=lambda row: row["at"])
-    best = []
-    for kind in ("band_switch", "rise", "fall"):
-        rows = [row for row in changes if row["kind"] == kind]
-        if rows:
-            if kind == "band_switch":
-                best.append(max(rows, key=lambda row: math.dist(row["before_bands"], row["after_bands"])))
-            else:
-                best.append(max(rows, key=lambda row: abs(row["delta"])))
+    best = list(_examples(changes)) if compact or window_seconds is not None else []
+    trends = list(_trends(energy, gate, origin, rate, start, end))
+    if trends:
+        strongest = max(trends, key=lambda row: abs(row["delta"]))
+        result["level_trends"] = [strongest] if compact else trends
+        if not best and window_seconds is not None:
+            middle = (max(start, strongest["start"]) + min(end, strongest["end"])) / 2
+            best = [dict(kind="trend", at=middle, rise_start=strongest["start"], return_at=strongest["end"])]
     result["context"].update(bands_hz=[180, 3000], comparison_s=0.2, changes=len(changes),
                              vocal_activity="unknown")
+    if vocals:
+        result["context"]["vocal_activity"] = dict(source="music_interpretation", intervals=vocals,
+                                                   elsewhere="unknown")
     if window_seconds is not None:
-        result["windows"] = _windows(energy, shares, first, stop, window_seconds, origin, rate, best)
+        result["windows"] = _windows(energy, shares, first, stop, window_seconds, origin, rate, best, vocals)
     if compact:
         result["context"].update(attacks=len(result["attacks"]), pauses=len(result["pauses"]),
                                  omitted_drops=result["context"]["omitted_drops"] + max(0, len(result["drops"]) - 1))
         result["attacks"] = sorted(result["attacks"], key=lambda r: -r["rise"])[:1]
         result["drops"] = result["drops"][:1]
         result["pauses"] = sorted(result["pauses"], key=lambda r: r["start"] - r["end"])[:1]
-    result["changes"] = best if compact else changes
+    result["changes"] = [row for row in best if row["kind"] != "trend"] if compact else changes
     return result

@@ -131,7 +131,24 @@ def test_detail_keeps_close_pair_and_recovery(step):
     assert rises[0]["return_at"] == 2.02
     assert rises[0]["peak_frame_start_s"] == 2
     assert any(c["kind"] == "fall" for c in result["changes"])
+    compact = inspect(0, 5, view="summary")
+    assert compact["changes"][0]["alternative_at"] == 2.08
     assert not inspect(0, 5, view="summary", window_seconds=6)["windows"]["options"]
+
+
+def test_alternative_switch_requires_a_matching_direction(step):
+    rng = np.random.default_rng(91500)
+    step[:] = rng.choice([-0.1, 0.1], step.shape)
+    for at in (0, 3):
+        section = step[at * RATE:(at + 1) * RATE]
+        section[:] = np.repeat(section[::120], 120, axis=0)
+    result = inspect(0, 5, view="summary")
+    switch = result["changes"][0]
+    assert switch["kind"] == "band_switch"
+    if switch["at"] == 3:
+        assert "alternative_at" not in switch
+    else:
+        assert {switch["at"], switch["alternative_at"]} == {1, 4}
 
 
 @pytest.mark.parametrize("tolerance,offset,ambiguous", [(20, None, False), (40, 40, False), (80, None, True)])
@@ -172,6 +189,59 @@ def test_room_for_a_complete_line_and_no_automatic_change(step):
     np.testing.assert_array_equal(step, before)
 
 
+def test_quiet_span_can_overlap_the_centered_alternative(step):
+    step[:2 * RATE] = 0.03
+    step[round(3.6 * RATE):] = 0.3
+    result = inspect(0, 5, view="summary", window_seconds=1.6)
+    center, quiet = result["windows"]["options"]
+    assert quiet["quiet"] and quiet["start"] == 2 and quiet["end"] == 3.6
+    assert center["start"] < quiet["end"]
+
+
+def test_short_zoom_and_wide_query_see_same_recovery(step):
+    step[2 * RATE:round(3.6 * RATE)] = 0.2
+    for end in (2.1, 5):
+        rise = inspect(1, end, view="summary")["changes"][0]
+        assert rise["return_at"] == rise["recovery_checked_until"] == 3.6
+    window = inspect(0, 5, view="summary", window_seconds=2)["windows"]["options"][0]
+    assert window["end"] == 3.6 and not window["cuts_recovery"]
+
+
+def test_window_includes_the_measured_rise_and_flags_an_impossible_fit(step):
+    step[:] = 0.01
+    step[RATE:3 * RATE] = np.repeat(np.linspace(0.01, 0.09, 100), 960)[:, None]
+    step[3 * RATE:round(3.8 * RATE)] = 0.25
+    result = inspect(0, 5, view="summary", window_seconds=3)
+    window = result["windows"]["options"][0]
+    assert window["start"] <= result["changes"][0]["rise_start"] == 1.02
+    assert not window["cuts_preparation"] and not window["cuts_recovery"]
+    short = inspect(0, 5, view="summary", window_seconds=1)["windows"]["options"][0]
+    assert short["cuts_preparation"] and short["cuts_recovery"]
+    assert short["start"] <= short["change_at"] < short["end"]
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_continuous_change_is_an_interval_without_an_invented_hit(step, direction):
+    values = np.r_[np.zeros(50), np.linspace(0, 0.2, 101), np.full(99, 0.2)]
+    if direction < 0:
+        values = 0.2 - values
+    step[:] = np.repeat(values, 960)[:, None]
+    report = inspect(0, 5, view="summary", window_seconds=2.5)
+    assert report["attacks"] == report["changes"] == []
+    trend, = report["level_trends"]
+    assert [trend["start"], trend["end"]] == [1, 3]
+    assert trend["delta"] == pytest.approx(direction * 0.2)
+    window = report["windows"]["options"][0]
+    assert window["basis"] == "level_trend" and "change_at" not in window
+    assert window["start"] <= 1 and window["end"] >= 3
+
+
+def test_constant_and_single_step_are_not_gradual_changes(step):
+    for value in (0.0, 0.1):
+        step[2 * RATE:] = value
+        assert "level_trends" not in inspect(0, 5, view="context")
+
+
 def test_mcp_noise_probe_keeps_legacy_and_exposes_optional_comparison(tmp_path):
     pytest.importorskip("mcp")
     import json
@@ -208,8 +278,39 @@ def test_mcp_noise_probe_keeps_legacy_and_exposes_optional_comparison(tmp_path):
             assert summary["changes"][0]["kind"] == "band_switch"
             assert summary["pulse"]["matched_beats"] == 0
             assert summary["windows"]["options"][0]["start"] == 1.5
+            from clipflow.music import interpret_music
+            from clipflow.music.models import AudioInterpretationResponse
+
+            def local_fixture(request):
+                return AudioInterpretationResponse(payload=dict(
+                    character="fixture",
+                    lyrics=[dict(start=a, end=b, text="redaction sentinel", intelligibility="recognizable")
+                            for a, b in [(0, 2.2), (2.1, 3.1)]],
+                ))
+
+            cache = tmp_path / "cache"
+            interpret_music(path, 0, 5, model="test", dispatch=local_fixture, cache_dir=cache)
+            reference = str(next(cache.glob("*.json")).relative_to(tmp_path))
+            checked = await request(view="summary", window_seconds=1, music_interpretation_path=reference)
+            assert "sentinel" not in json.dumps(checked)
+            assert checked["context"]["vocal_activity"]["intervals"] == [[0, 3.1]]
+            focus, other = checked["windows"]["options"]
+            assert focus["marked_vocal_overlap_s"] == 1
+            assert other["start"] >= 3.1 and other["marked_vocal_overlap_s"] == 0
+            assert checked["context"]["vocal_activity"]["elsewhere"] == "unknown"
             assert await request() == original
         finally:
             jobs.close()
 
     anyio.run(check)
+
+
+def test_vocal_cache_must_match_audio_and_workspace(tmp_path):
+    from clipflow.application.mcp.workspace import Workspace
+
+    ws = Workspace(tmp_path)
+    (tmp_path / "x.wav").write_bytes(b"fixture")
+    (tmp_path / "bad.json").write_text('{"identity":{"content_sha256":"different"}}')
+    for path, message in [("bad.json", "different audio"), ("../bad.json", "workspace")]:
+        with pytest.raises(ValueError, match=message):
+            cues.music_cues(ws, "x.wav", 0, 4, view="summary", music_interpretation_path=path)
