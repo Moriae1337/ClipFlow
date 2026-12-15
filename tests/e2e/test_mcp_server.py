@@ -138,6 +138,8 @@ EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
     "select_source_audio",
     "review_speakers",
     "preview_graphics",
+    "inspect_blender_scene",
+    "edit_blender_scene",
     "inspect_graphics_source",
     "render_graphics",
     "rerender_graphics",
@@ -456,7 +458,7 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             rerender = tools["rerender_graphics"]
             assert rerender.annotations.openWorldHint and not rerender.annotations.readOnlyHint
             assert set(rerender.inputSchema["properties"]) == {
-                "media", "composition", "plan", "layer_id", "parameters", "profile",
+                "media", "composition", "plan", "layer_id", "parameters", "profile", "use_cache",
             }
             assert rerender.inputSchema["required"] == ["parameters"]
             assert rerender.inputSchema["properties"]["profile"]["default"] == "lossless"

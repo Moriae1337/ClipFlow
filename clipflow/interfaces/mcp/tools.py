@@ -32,6 +32,8 @@ def create_server(jobs):
     from clipflow.application.editing.dialogue_sync import DialogueBinding
     from clipflow.application.editing.line_search import LineSearch
     from clipflow.application.mcp import layer_masks
+    from clipflow.application.mcp.blender_cache import BlenderRenderCache
+    from clipflow.application.mcp.blender_scenes import BlenderAsset, BlenderChange
     from clipflow.contracts.compositing import BlendMode, LayerMatte
     from clipflow.contracts.despill import Despill
     from clipflow.contracts.effect_stack import EffectStack
@@ -878,7 +880,86 @@ def create_server(jobs):
 
         return await anyio.to_thread.run_sync(inspect_source, jobs.workspace, media, composition, plan, layer_id)
 
-    async def run_blender(ctx: Context, prepared: dict) -> dict:
+    async def native_scene(ctx: Context, **options) -> dict:
+        """Confirm a specific native scene operation before opening any Blender file."""
+        from clipflow.application.mcp.blender_scenes import execute_scene, prepare_scene, scene_fingerprint
+        from clipflow.infrastructure.blender_path import blender_path
+
+        ws = jobs.workspace
+        request = await anyio.to_thread.run_sync(lambda: prepare_scene(ws, **options))
+        executable = await anyio.to_thread.run_sync(blender_path)
+        fingerprint = await anyio.to_thread.run_sync(scene_fingerprint, ws, request)
+        action = "Inspect"
+        if "changes" in request:
+            action = f"Copy and edit ({len(request['changes'])} changes, {len(request['imports'])} imports)"
+        try:
+            answer = await ctx.elicit(
+                message=(
+                    f"{action} trusted Blender scene {request['blend']!r}? "
+                    f"Input SHA-256 {fingerprint}. Blender runs ClipFlow's Python helper with automatic "
+                    "scripts disabled. Files can reference external resources. Open only trusted inputs."
+                ),
+                schema=GraphicsApproval,
+            )
+        except Exception:
+            return {"status": "cancelled"}
+        if answer.action != "accept" or not answer.data or not answer.data.approve:
+            return {"status": "cancelled"}
+        return await anyio.to_thread.run_sync(execute_scene, ws, executable, request, fingerprint)
+
+    @server.tool(
+        annotations=read.model_copy(update={"openWorldHint": True}),
+        meta={
+            "clipflow/category": "editing",
+            "clipflow/related": ["inspect_graphics_source", "edit_blender_scene", "preview_graphics"],
+            "clipflow/examples": [{"blend": "graphics/title.blend", "object_type": "FONT", "limit": 5}],
+        },
+    )
+    async def inspect_blender_scene(
+        ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
+        composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
+        query: str = "", object_type: str = "", frame: Optional[StrictInt] = None,
+        offset: StrictInt = 0, limit: StrictInt = 16,
+    ) -> dict:
+        """Inspect a trusted .blend, rendered media or plan/composition layer without saving or rendering.
+
+        Confirm opening in Blender. Search object and material names, filter by Blender type,
+        and page 1–32 objects at a time. Includes camera, lights, diagnostics and suggested frames.
+        Frame numbers refer to the native scene. Animation flags cover direct object and data animation.
+        """
+        return await native_scene(
+            ctx, blend=blend, media=media, composition=composition, plan=plan, layer_id=layer_id,
+            query=query, object_type=object_type, frame=frame, offset=offset, limit=limit,
+        )
+
+    @server.tool(
+        annotations=write.model_copy(update={"openWorldHint": True}),
+        meta={
+            "clipflow/category": "editing",
+            "clipflow/related": ["inspect_blender_scene", "preview_graphics", "render_graphics"],
+            "clipflow/examples": [{"blend": "graphics/title.blend",
+                                   "changes": [{"object": "Title", "extrusion": 0.2}]}],
+        },
+    )
+    async def edit_blender_scene(
+        ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
+        composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
+        changes: Optional[List[BlenderChange]] = None, imports: Optional[List[BlenderAsset]] = None,
+    ) -> dict:
+        """Save a separate editable Blender draft after confirmation. The original and edit stay unchanged.
+
+        Supply a .blend, media or a composition/plan plus layer_id. Import workspace models,
+        textures or environments, then edit exact object names. Supply frame for animated properties.
+        Use the returned preview_args and render_args when available. Review warnings first.
+        """
+        return await native_scene(
+            ctx, blend=blend, media=media, composition=composition, plan=plan, layer_id=layer_id,
+            changes=changes or [], imports=imports or [],
+        )
+
+    blender_cache = BlenderRenderCache()
+
+    async def run_blender(ctx: Context, prepared: dict, use_cache: bool = False) -> dict:
         """Confirm one preview or render before starting Blender."""
         from clipflow.application.mcp.blender_revisions import blender_fingerprint, run_blender_revision
         from clipflow.infrastructure.blender_path import blender_path
@@ -912,6 +993,7 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(
             lambda: run_blender_revision(
                 ws, executable, prepared, approved_fingerprint=fingerprint, trusted=True, progress=progress,
+                cache=blender_cache if use_cache else None,
             )
         )
 
@@ -920,43 +1002,48 @@ def create_server(jobs):
         structured_output=False,
         meta={
             "clipflow/category": "editing",
-            "clipflow/related": ["render_graphics", "inspect_graphics_source"],
+            "clipflow/related": ["render_graphics", "inspect_graphics_source", "inspect_blender_scene", "rerender_graphics"],
             "clipflow/examples": [{
                 "scene": "graphics/title/scene", "frames": [1, 52, 120],
                 "width": 1920, "height": 1080, "duration_frames": 120, "scale_percent": 50,
+            }, {
+                "composition": "edit.composition.json", "layer_id": "title", "parameters": {"text": "AURORA"},
             }],
         },
     )
     async def preview_graphics(
-        ctx: Context, scene: str, frames: List[StrictInt], width: StrictInt, height: StrictInt,
-        duration_frames: StrictInt, scale_percent: StrictInt = 50, assets: Optional[List[str]] = None,
+        ctx: Context, scene: Optional[str] = None, frames: Optional[List[StrictInt]] = None,
+        width: Optional[StrictInt] = None, height: Optional[StrictInt] = None,
+        duration_frames: Optional[StrictInt] = None, scale_percent: StrictInt = 50, assets: Optional[List[str]] = None,
         parameters: Optional[dict] = None, require_transparency: StrictBool = False,
-        include_images: StrictBool = True,
+        include_images: StrictBool = True, media: Optional[str] = None, composition: Optional[str] = None,
+        plan: Optional[str] = None, layer_id: Optional[str] = None, use_cache: StrictBool = False,
     ):
         """Preview 1–16 unique one-based Blender frames in request order after confirmation.
 
-        Supply a trusted workspace scene directory containing scene.py and list its other files.
-        Pass full dimensions. The script receives --mode preview, --frames and --scale-percent.
-        Returns PNG paths and optionally inline PNGs within the image budget. No edit changes.
+        Supply scene.py's directory, full dimensions, duration and assets, or use saved media
+        or a composition/plan with layer_id and just the top-level parameters to change.
+        Omit frames for first, middle and last. For markers use inspect_blender_scene suggestions.
+        Returns PNG paths and optional inline images. No MOV or edit changes. Use the session cache
+        only for deterministic scripts with all inputs declared.
         """
-        if not scene.strip() or min(width, height, duration_frames) < 1:
-            raise ValueError("Expected a scene and positive dimensions and duration")
-        if not 1 <= scale_percent <= 100 or min(width, height) * scale_percent < 100:
-            raise ValueError("Invalid preview scale or dimensions")
-        if (not 1 <= len(frames) <= 16 or len(set(frames)) != len(frames)
-                or any(not 1 <= i <= duration_frames for i in frames)):
-            raise ValueError("Expected 1 to 16 distinct frames inside the scene")
-        result = await run_blender(ctx, dict(
-            scene=scene, assets=tuple(assets or ()), parameters=parameters or {}, frames=tuple(frames),
-            width=width, height=height, duration_frames=duration_frames, scale_percent=scale_percent,
-            require_transparency=require_transparency,
-        ))
+        from clipflow.application.mcp.blender_revisions import prepare_blender_preview
+
+        prepared = await anyio.to_thread.run_sync(
+            lambda: prepare_blender_preview(
+                jobs.workspace, scene=scene, assets=assets, parameters=parameters, frames=frames,
+                width=width, height=height, duration_frames=duration_frames, scale_percent=scale_percent,
+                require_transparency=require_transparency, media=media, composition=composition,
+                plan=plan, layer_id=layer_id,
+            )
+        )
+        result = await run_blender(ctx, prepared, use_cache)
         parts = []
         if result["status"] == "preview":
             result["inline_frames"] = []
             if include_images:
                 remaining = MAX_BATCH_IMAGE_BYTES
-                for index, name in zip(frames, result["images"]):
+                for index, name in zip(result["frames"], result["images"]):
                     path = jobs.workspace.contained(jobs.workspace.root / name)
                     if 4 * ((path.stat().st_size + 2) // 3) > remaining:
                         continue
@@ -967,7 +1054,7 @@ def create_server(jobs):
                     parts.append(ImageContent(type="image", mimeType="image/png", data=data))
         return [TextContent(type="text", text=json.dumps(result)), *parts]
 
-    async def render_prepared_graphics(ctx: Context, prepared: dict, profile: str) -> dict:
+    async def render_prepared_graphics(ctx: Context, prepared: dict, profile: str, use_cache: bool) -> dict:
         """Confirm and publish one new or revised graphics scene."""
         from clipflow.application.mcp.graphics_revisions import (
             graphics_fingerprint,
@@ -978,7 +1065,9 @@ def create_server(jobs):
         if prepared.get("engine") == "blender":
             if profile != "lossless":
                 raise ValueError("Blender requires the lossless profile")
-            return await run_blender(ctx, prepared)
+            return await run_blender(ctx, prepared, use_cache)
+        if use_cache:
+            raise ValueError("Only Blender renders support use_cache")
 
         ws = jobs.workspace
         node, cli = await anyio.to_thread.run_sync(hyperframes_paths)
@@ -1026,12 +1115,14 @@ def create_server(jobs):
         profile: Literal["lossless", "prores"] = "lossless",
         engine: Literal["hyperframes", "blender"] = "hyperframes",
         require_transparency: StrictBool = True,
+        use_cache: StrictBool = False,
     ) -> dict:
         """Render a trusted HyperFrames or Blender scene as a new editable MOV revision.
 
         Supply a workspace directory with index.html or Blender scene.py and list other files relative to it.
         Blender requires lossless, scene.blend and frames/frame_000001.png onward.
         For an opaque Blender scene set require_transparency=false. Use straight alpha for overlays.
+        use_cache reuses a matching verified Blender result in this session for deterministic inputs.
         Pass all editable top-level parameters. The dimensions, rate and frame count must
         match the scene. Client confirmation is required. The edit stays unchanged.
         """
@@ -1050,7 +1141,7 @@ def create_server(jobs):
             prepared.update(engine=engine, require_transparency=require_transparency)
         elif not require_transparency:
             raise ValueError("HyperFrames requires a transparent overlay")
-        return await render_prepared_graphics(ctx, prepared, profile)
+        return await render_prepared_graphics(ctx, prepared, profile, use_cache)
 
     @server.tool(
         annotations=write.model_copy(update={"openWorldHint": True}),
@@ -1071,11 +1162,14 @@ def create_server(jobs):
         plan: Optional[str] = None,
         layer_id: Optional[str] = None,
         profile: Literal["lossless", "prores"] = "lossless",
+        use_cache: StrictBool = False,
     ) -> dict:
         """Render a new HyperFrames or Blender revision after client confirmation.
 
         Supply media alone or a composition or plan path with layer_id.
         Blender regenerates from the saved scene.py. Manual .blend changes are not replayed.
+        Preview parameters with preview_graphics first. Use edit_blender_scene for hand edits.
+        use_cache permits reuse of a verified Blender revision for identical deterministic inputs.
         Replace existing top-level parameters. Use replace_layer_source separately
         with the returned media path to update the edit.
         """
@@ -1087,7 +1181,7 @@ def create_server(jobs):
                 ws, parameters=parameters, media=media, composition=composition, plan=plan, layer_id=layer_id,
             )
         )
-        return await render_prepared_graphics(ctx, prepared, profile)
+        return await render_prepared_graphics(ctx, prepared, profile, use_cache)
 
     @server.tool(annotations=read)
     async def inspect_composition(composition: str) -> dict:
