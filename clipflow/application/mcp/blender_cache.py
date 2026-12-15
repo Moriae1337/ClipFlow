@@ -47,6 +47,8 @@ class BlenderRenderCache:
         """Record verified published files, leaving revisions on disk after eviction."""
         if "images" in result:
             paths = [ws.root / name for name in result["images"]]
+            if "blend" in result:
+                paths.append(ws.root / result["blend"])
         else:
             root = (ws.root / result["media"]).parent
             paths = [p for p in root.rglob("*") if p.is_file()]

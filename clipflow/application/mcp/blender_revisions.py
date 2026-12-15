@@ -135,11 +135,18 @@ def run_blender_revision(
                 paths.append((final / image.name).relative_to(ws.root).as_posix())
             if progress:
                 progress(len(paths))
+            checkpoint = result.directory / "scene.blend"
+            extra = {}
+            if checkpoint.exists():
+                if not _local_file(ws, bundle, checkpoint).stat().st_size:
+                    raise ValueError("Empty Blender preview checkpoint")
+                checkpoint.rename(images / "scene.blend")
+                extra["blend"] = (final / "scene.blend").relative_to(ws.root).as_posix()
             images.rename(final)
             return publish({
                 "status": "preview", "engine": "blender", "frames": list(result.frames),
                 "images": paths, "width": result.width, "height": result.height,
-                "scale_percent": result.scale_percent,
+                "scale_percent": result.scale_percent, **extra,
             })
 
         fps = request["fps"]

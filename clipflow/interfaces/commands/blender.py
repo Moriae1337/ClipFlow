@@ -8,11 +8,13 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from clipflow.application.mcp.blender_live import LiveSession, LiveStep
 from clipflow.application.mcp.blender_revisions import (
     blender_fingerprint,
     prepare_blender_preview,
     run_blender_revision,
 )
+from clipflow.application.mcp.blender_scenes import prepare_scene, scene_fingerprint
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.infrastructure.blender_path import blender_path
 
@@ -56,13 +58,38 @@ def _prepare(ws: Workspace, action: str, data: bytes) -> dict:
     return dict(request, engine="blender", revision=1, fps=fps)
 
 
+class LiveRequest(BaseModel):
+    """Bind a reviewed sequence of operations to one native scene."""
+
+    model_config = ConfigDict(extra="forbid")
+    blend: str
+    steps: list[LiveStep] = Field(min_length=1, max_length=32)
+
+
+def _live(ws, request, fingerprint):
+    session = LiveSession(ws)
+    try:
+        opened = session.open(request, fingerprint)
+        results = [session.run(opened["session_id"], LiveStep.model_validate(step))
+                   for step in request["steps"]]
+        return dict(status="completed", results=results)
+    finally:
+        session.close()
+
+
 def handle_blender(args) -> int:
     """Return 2 for pending approval, 1 for errors and 0 for completed work."""
     try:
         ws = Workspace(Path.cwd())
         data = ws.contained(ws.root / args.request).read_bytes()
-        request = _prepare(ws, args.action, data)
-        fingerprint = blender_fingerprint(ws, request)
+        if args.action == "live":
+            batch = LiveRequest.model_validate_json(data)
+            request = prepare_scene(ws, blend=batch.blend)
+            request["steps"] = batch.model_dump(mode="json", exclude_unset=True)["steps"]
+            fingerprint = scene_fingerprint(ws, request)
+        else:
+            request = _prepare(ws, args.action, data)
+            fingerprint = blender_fingerprint(ws, request)
         if args.approve_sha256 != fingerprint:
             print(json.dumps({
                 "status": "confirmation_required", "action": args.action,
@@ -71,9 +98,12 @@ def handle_blender(args) -> int:
                 "warning": "Blender runs unsandboxed Python with file and network access.",
             }, default=str))
             return 2
-        result = run_blender_revision(
-            ws, blender_path(), request, approved_fingerprint=fingerprint, trusted=True,
-        )
+        if args.action == "live":
+            result = _live(ws, request, fingerprint)
+        else:
+            result = run_blender_revision(
+                ws, blender_path(), request, approved_fingerprint=fingerprint, trusted=True,
+            )
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(json.dumps({"status": "error", "message": str(error)}))
         return 1

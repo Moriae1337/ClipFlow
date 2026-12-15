@@ -58,7 +58,8 @@
                 "type": null,
                 "choices": [
                   "preview",
-                  "render"
+                  "render",
+                  "live"
                 ]
               },
               {

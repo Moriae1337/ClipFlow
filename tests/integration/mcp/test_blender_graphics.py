@@ -117,7 +117,7 @@ def test_preview_order_and_text_only_client(scene, monkeypatch):
         images = [root / f"frame_{i:06d}.png" for i in frames]
         for path in images:
             Image.new("RGBA", (32, 18), (20, 40, 60, 128)).save(path)
-        return SimpleNamespace(images=images, frames=frames, width=32, height=18, scale_percent=50)
+        return SimpleNamespace(directory=root, images=images, frames=frames, width=32, height=18, scale_percent=50)
 
     monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
     args["frames"] = [4, 1]
@@ -175,7 +175,8 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent)
         images = [output_root / f"frame_{i:06d}.png" for i in frames]
         for path in images:
             Image.new("RGBA", (32, 18), (255, 0, 0, 128)).save(path)
-        return SimpleNamespace(images=images, frames=frames, width=32, height=18, scale_percent=scale_percent)
+        return SimpleNamespace(directory=output_root, images=images, frames=frames, width=32, height=18,
+                               scale_percent=scale_percent)
 
     monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
     saved = {"media": first["media"], "parameters": {"text": "Draft"}}

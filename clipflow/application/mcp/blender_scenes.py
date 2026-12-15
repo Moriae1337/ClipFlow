@@ -137,6 +137,11 @@ def execute_scene(ws: Workspace, executable: Path, request: dict, approved: str)
         shutil.copyfile(SCENE_RUNTIME, draft / "scene.py")
         draft.rename(target)
 
+    return draft_result(ws, target, relative, report)
+
+
+def draft_result(ws: Workspace, target: Path, relative: str, report: dict) -> dict:
+    """Describe an independent native copy and its compatible rendering commands."""
     folder = target.relative_to(ws.root).as_posix()
     fps = Fraction(report["fps"], 1) / Fraction(report["fps_base"]).limit_denominator(10000)
     args = dict(
@@ -161,7 +166,7 @@ def execute_scene(ws: Workspace, executable: Path, request: dict, approved: str)
         result["render_args"] = dict(
             args,
             engine="blender",
-            source_id=run.name,
+            source_id=target.parent.name,
             fps_num=fps.numerator,
             fps_den=fps.denominator,
             require_transparency=report["transparent_film"],
