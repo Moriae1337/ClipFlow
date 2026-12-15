@@ -17,11 +17,22 @@ def register_timeline(server, jobs, read, write):
     from clipflow.contracts.review_policy import ReviewPolicy
 
     @server.tool(annotations=read)
-    async def music_cues(audio: str, start: float, end: float, adaptive: bool = False) -> dict:
-        """Inspect up to 120 song seconds. Set adaptive for local attack and buildup thresholds."""
+    async def music_cues(audio: str, start: float, end: float, adaptive: bool = False,
+                         view: Literal["legacy", "context", "summary"] = "legacy",
+                         window_seconds: Optional[float] = None) -> dict:
+        """Inspect up to 120 song seconds. Set adaptive for local attack and buildup thresholds.
+
+        Use context for a song-aligned 20 ms grid with neighboring evidence. Points belong
+        to [start, end). Pauses retain overlapping bounds. Compare sample within the same
+        recording and detector. Thresholds and ranks may change across requests.
+        Summary selects one example per type. Context lists all changes, including close peaks.
+        Band shares are low, middle and high power fractions. Optional window_seconds compares
+        non-overlapping placements in summary or context. Low mid-band power cannot verify speech.
+        """
         from clipflow.application.editing.cues import music_cues as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive)
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive,
+                                              view, window_seconds)
 
     @server.tool(annotations=read)
     async def shot_cues(
