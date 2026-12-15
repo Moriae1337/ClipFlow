@@ -41,17 +41,28 @@ def test_report_on_preview_clock(monkeypatch, mode):
     assert report["motion_review"][0]["samples"][0]["preview_seconds"] == 1
 
 
+def test_half_speed_holds_surface_a_comparison():
+    clip = SimpleNamespace(time_map=True, timeline_start=0, interpolation="off")
+    with motion_review(SimpleNamespace(music_start=0, clips=[clip])) as report:
+        session = interpolation.InterpolationSession()
+        session.begin_clip(0, 0)
+        for stamp in (0, 0, 1, 1):
+            session.observe(DecodedFrame(stamp, None))
+    assert "rife" in report["motion_review"][0]["notes"][0]
+
+
 def test_no_mapped_overhead():
     with motion_review(SimpleNamespace(clips=[SimpleNamespace(time_map=None)])) as report:
         assert report == {}
 
 
-def test_rounded_in_point_keeps_first_picture_instead_of_previous_scene():
+@pytest.mark.parametrize("mode", ["auto", "rife", "film"])
+def test_rounded_in_point_keeps_first_picture_instead_of_previous_scene(mode):
     before = DecodedFrame(6.7, None)
     kept = DecodedFrame(6.733333333, None)
     session = interpolation.InterpolationSession()
-    assert session.select("auto", before, kept, 6.733333, 6.733333, 7) is kept
-    assert session.select("auto", before, kept, 6.733333, 6.733333, kept.timestamp) is before
+    assert session.select(mode, before, kept, 6.733333, 6.733333, 7) is kept
+    assert session.select(mode, before, kept, 6.733333, 6.733333, kept.timestamp) is before
 
 
 def test_blend_warning_does_not_discard_motion():

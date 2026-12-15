@@ -2,7 +2,7 @@
 
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
-from math import isfinite, sqrt
+from math import isfinite, sqrt, ulp
 from typing import Literal, Optional, Sequence, Tuple
 
 from clipflow.contracts.bezier import cubic_bezier as _bezier
@@ -21,6 +21,11 @@ class FrameSelection:
     left: int
     right: int
     alpha: float
+
+
+def reaches_frame(target: float, timestamp: float) -> bool:
+    """Allow two floating-point steps of rounding from curve sampling in seconds."""
+    return timestamp <= target or timestamp - target <= 2 * ulp(timestamp)
 
 
 def select_frame(timestamps: Sequence[float], target_time: float) -> FrameSelection:
@@ -42,7 +47,7 @@ def select_frame(timestamps: Sequence[float], target_time: float) -> FrameSelect
     right = bisect_left(timestamps, target_time)
     if right == len(timestamps):
         return FrameSelection(right - 1, right - 1, 0.0)
-    if right == 0 or timestamps[right] == target_time:
+    if right == 0 or reaches_frame(target_time, timestamps[right]):
         return FrameSelection(right, right, 0.0)
 
     left = right - 1

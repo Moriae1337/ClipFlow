@@ -2,13 +2,13 @@ from contextlib import closing
 from fractions import Fraction
 
 import pytest
-from tests.integration.rendering import test_frame_decoder
 
 from clipflow.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap, select_frame
 from clipflow.rendering import frame_selector
 from clipflow.rendering.frame_decoder import DecodedFrame
 from clipflow.rendering.frame_selector import select_mapped_frames
 from clipflow.rendering.source_clock import SourceVideoClock
+from tests.integration.rendering import test_frame_decoder
 
 source = test_frame_decoder.source
 
@@ -68,6 +68,18 @@ def test_holds_skips_and_exact_boundaries(stream, stamps, expected):
     frames, events = stream(stamps)
     assert [item.timestamp for item in frames] == expected
     assert events[-1] == "closed"
+
+
+def test_half_speed_preserves_exact_source_frames(monkeypatch):
+    times = [i / 24 for i in range(9, 28)]
+    mapping = TimeMap((TimeKeyframe(0, 0.375), TimeKeyframe(1.5, 1.125)))
+    frames = (DecodedFrame(t, object()) for t in times)
+    monkeypatch.setattr(frame_selector, "decode_frames", lambda *args: frames)
+    selected = select_mapped_frames("clip", mapping, 36, SourceVideoClock(Fraction(0)))
+    expected = [t for t in times[:-1] for _ in range(2)]
+    assert [frame.timestamp for frame in selected] == expected
+    assert [times[select_frame(times, t).left] for t in mapping.sample_frames(36)] == expected
+    assert select_frame(times, times[8] - 1e-8).left == 7
 
 
 def test_empty_stream_fails(stream):

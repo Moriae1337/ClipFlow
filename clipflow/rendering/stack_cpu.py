@@ -123,7 +123,10 @@ def _blur(layer: np.ndarray, blur: BlurSample) -> np.ndarray:
         elif angle != 0:
             raise ValueError("Directional CPU blur requires a horizontal or vertical axis.")
     size = (2 * ceil(3 * a) + 1, 2 * ceil(3 * b) + 1)
-    return cv2.GaussianBlur(layer, size, sigmaX=a, sigmaY=b)
+    result = cv2.GaussianBlur(layer, size, sigmaX=a, sigmaY=b)
+    # Float32 kernel sums can push opaque pixels just above one.
+    np.clip(result[..., 3], 0, 1, out=result[..., 3])
+    return result
 
 
 def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, rgb_luma: bool) -> np.ndarray:

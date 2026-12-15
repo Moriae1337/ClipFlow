@@ -117,7 +117,7 @@ class InterpolationSession:
         if left.timestamp < start or right.timestamp >= end:
             self.record("boundary")
             # Rounded source in-points can leave the previous shot just before the first kept PTS.
-            if mode == "auto" and left.timestamp < start <= right.timestamp < end:
+            if left.timestamp < start <= right.timestamp < end:
                 if right.timestamp - target < target - left.timestamp:
                     return right
             return left

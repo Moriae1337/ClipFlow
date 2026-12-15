@@ -31,8 +31,12 @@ def motion_review(plan, fps: int = 30, *, targets=None):
                                     offset_ms=round(delta, 3), source_error_ms=round(row.pop("distance") * 1000, 3))
                 if abs(delta) > 1000 / fps + 1e-6:
                     notes.append("Nearest emitted source timestamp misses the beat by over one frame. Review the trim.")
-        if row["duplicates"] * 2 > row["frames"]:
-            notes.append("Check for stutter. Try a faster curve or a more active source interval.")
+        if row["frames"] and row["duplicates"] * 2 >= row["frames"]:
+            if getattr(clip, "interpolation", None) == "off":
+                notes.append("Repeated timestamps. For continuous motion within one shot, compare interpolation "
+                             "'rife' on the same time map. Keep intentional holds.")
+            else:
+                notes.append("Check for stutter. Try a faster curve or a more active source interval.")
         elif row["decisions"]["repeat"] * 2 > row["frames"]:
             notes.append("Many source pairs look alike. Check motion before slowing further.")
         if row["issues"]["local_warp"]:
