@@ -72,7 +72,9 @@ def rank_lines(result, search: LineSearch, analysis, revision, source_id, catalo
         raise ValueError("Local semantic ranking supports English transcripts. Use lexical search.")
     if search.mode == "semantic" and rows:
         vectors = LocalTextEncoder().encode([search.query, *(r["text"] for r in rows)])
-        for row, similarity in zip(rows, vectors[1:] @ vectors[0], strict=True):
+        if len(vectors) != len(rows) + 1:
+            raise ValueError("Semantic encoder returned incomplete line evidence")
+        for row, similarity in zip(rows, vectors[1:] @ vectors[0]):
             row["similarity"] = float(similarity)
         if search.min_similarity is not None:
             rows = [r for r in rows if r["similarity"] >= search.min_similarity]

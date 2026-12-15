@@ -374,11 +374,12 @@ def manual_audio(video, selections):
 
 def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
                include_details: bool = False, selections: Optional[List[dict]] = None,
-               search=None) -> Dict[str, Any]:
+               search=None, inspect_audio: bool = False) -> Dict[str, Any]:
     """List transcript lines of a source range: index, spoken time, text and whether its timing is reliable.
 
     :param selections: Optional exact excerpts to measure independently of a cut.
     :param search: Optional filters and ranking applied before returning word evidence.
+    :param inspect_audio: Measure speech activity and word levels for short selections.
     :raises ValueError: The range is empty or a transcript selection cannot be resolved.
     """
     from clipflow.application.editing.voice_selection import measure
@@ -408,6 +409,14 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
         lines = result["lines"]
     if selections is not None:
         result.update(transcript_id=revision, selections=measure(analysis, selections, LINE_TAIL_SECONDS, NEXT_WORD_GAP))
+    if inspect_audio:
+        from clipflow.dialogue.delivery import inspect_delivery
+
+        reports = inspect_delivery(Path(video), analysis, selections or [], result.get("selections", []))
+        if fingerprint_source(video) != source_id:
+            raise ValueError("Source changed during audio inspection")
+        for span, report in zip(result["selections"], reports):
+            span["delivery"] = report
     if include_details:
         result["transcript_id"] = revision
         singles = [dict(segments=[row["line"]]) for row in lines]

@@ -1567,7 +1567,7 @@ def create_server(jobs):
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
                          include_details: bool = False, selections: Optional[list[dict]] = None,
-                         search: Optional[LineSearch] = None) -> dict:
+                         search: Optional[LineSearch] = None, inspect_audio: bool = False) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
         Optional search={"query":"wait","max_duration":3,"context":true} matches any keyword.
@@ -1577,6 +1577,9 @@ def create_server(jobs):
         Page with offset=next_offset and the returned transcript_id in search. Limit 1-50, default 12.
         Optional selections measure exact source spans before timing a cut. Use [{"segments":[0,2]}]
         or a single segment with word_range=[first,stop) and optional padding=[before,after] in seconds.
+        inspect_audio=true measures 1-4 selections up to 30 seconds each with local Silero VAD.
+        delivery reports source-time speech spans, gaps and word levels in the source mix. Verify by ear.
+        These estimates do not move words, identify emotion or prove a clean cut.
         Set include_details=true for word timestamps, transcript_id, timing_basis, unreliable_reason and single_line
         (padded source_start, source_end and duration in seconds for that segment alone in try_cut).
         Never add durations for a merged range. Compare transcript_id with try_cut(include_words=true).
@@ -1587,7 +1590,7 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(
             lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details,
-                                    selections=selections, search=search)
+                                    selections=selections, search=search, inspect_audio=inspect_audio)
         )
 
     @server.tool(annotations=write, structured_output=False)
@@ -1691,7 +1694,8 @@ def create_server(jobs):
                               include_words: bool = False):
         """Replace all voices in a new copy of a single-source try_cut chapter with picture timing locked.
 
-        Use try_cut line fields. at_music is absolute song time. Here at_clip defaults to offset=0
+        Use try_cut line fields, including transcript_id with word_sync to place a word at a cue.
+        at_music is absolute song time. Here at_clip defaults to offset=0
         and never moves picture or voice for lip sync. Use [] for silence. Example:
         [{"segments":[0],"at_clip":1,"offset":-0.21,"gain":1.2,"duck_db":-8}].
         Returns the new plan, exact placements and review diagnostics. Run check_cut again.
