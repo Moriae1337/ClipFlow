@@ -142,7 +142,7 @@ def _switches(shares, energy):
         yield j + 10, left[j], right[j]
 
 
-def _windows(energy, shares, first, stop, duration, origin, rate, changes):
+def _windows(energy, shares, first, stop, duration, origin, rate, changes, vocals):
     """Compare placements and retain complete quiet alternatives even when they overlap."""
     length = math.ceil(duration * 50)
     if stop - first < length:
@@ -154,6 +154,13 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes):
     prefix = np.r_[0.0, np.cumsum(middle)]
     costs = prefix[length:] - prefix[:-length]
     options = []
+    base = origin / rate + first / 50
+    if vocals:
+        starts = base + np.arange(len(costs)) / 50
+        overlaps = np.zeros_like(starts)
+        for left, right in vocals:
+            overlaps += np.maximum(0, np.minimum(starts + duration, right) - np.maximum(starts, left))
+        overlaps = np.round(overlaps, 9)
 
     def add(i, basis, *, allow_overlap=False):
         start = (origin + (first + i) * (rate // 50)) / rate
@@ -161,10 +168,11 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes):
             return
         options.append(dict(start=start, end=start + duration, basis=basis,
                             mid_power=float(costs[i] / length)))
+        if vocals:
+            options[-1]["marked_vocal_overlap_s"] = float(overlaps[i])
 
     if changes:
         focus = changes[0]
-        base = origin / rate + first / 50
         center = round((focus["at"] - base) * 50)
         position = max(0, min(len(costs) - 1, center - length // 2))
         prep = focus.get("rise_start", focus["at"])
@@ -182,20 +190,27 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes):
     # An entire quiet interval can be lost if the centered candidate claims part of it.
     active = np.r_[0, np.cumsum(energy[first:stop] > 1 / 32768)]
     quiet = np.flatnonzero(active[length:] == active[:-length])
+    if vocals:
+        quiet = quiet[overlaps[quiet] == 0]
     if quiet.size:
         separate = quiet[abs(quiet - position) >= length] if changes else quiet
         add(int(separate[0] if separate.size else quiet[0]), "low_mid_power", allow_overlap=True)
         options[-1]["quiet"] = True
         return dict(options=options, reason="Full quiet placement available. Alternatives may overlap.")
-    for i in np.argsort(costs, kind="stable"):
+    order = np.lexsort((costs, overlaps)) if vocals else np.argsort(costs, kind="stable")
+    for i in order:
         previous = len(options)
-        add(int(i), "low_mid_power")
+        better = bool(vocals and options and overlaps[i] < options[0]["marked_vocal_overlap_s"])
+        add(int(i), "low_vocal_overlap" if vocals else "low_mid_power", allow_overlap=better)
         if len(options) > previous:
             break
+    if vocals:
+        return dict(options=options, reason="Prefer less marked vocal overlap, then lower mid-band power. "
+                                            "Unmarked intervals remain unknown.")
     return dict(options=options, reason="Non-overlapping windows. Mid-band power does not identify vocals.")
 
 
-def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None):
+def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None, vocals=()):
     """Add acoustic alternatives and their measured local support to a fresh cue response."""
     hop = rate // 50
     frames = pcm[:len(pcm) // hop * hop].reshape(-1, hop, 2)
@@ -252,8 +267,11 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
                 best.append(max(rows, key=lambda row: abs(row["delta"])))
     result["context"].update(bands_hz=[180, 3000], comparison_s=0.2, changes=len(changes),
                              vocal_activity="unknown")
+    if vocals:
+        result["context"]["vocal_activity"] = dict(source="music_interpretation", intervals=vocals,
+                                                   elsewhere="unknown")
     if window_seconds is not None:
-        result["windows"] = _windows(energy, shares, first, stop, window_seconds, origin, rate, best)
+        result["windows"] = _windows(energy, shares, first, stop, window_seconds, origin, rate, best, vocals)
     if compact:
         result["context"].update(attacks=len(result["attacks"]), pauses=len(result["pauses"]),
                                  omitted_drops=result["context"]["omitted_drops"] + max(0, len(result["drops"]) - 1))

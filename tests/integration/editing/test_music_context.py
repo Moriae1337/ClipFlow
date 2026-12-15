@@ -239,8 +239,39 @@ def test_mcp_noise_probe_keeps_legacy_and_exposes_optional_comparison(tmp_path):
             assert summary["changes"][0]["kind"] == "band_switch"
             assert summary["pulse"]["matched_beats"] == 0
             assert summary["windows"]["options"][0]["start"] == 1.5
+            from clipflow.music import interpret_music
+            from clipflow.music.models import AudioInterpretationResponse
+
+            def local_fixture(request):
+                return AudioInterpretationResponse(payload=dict(
+                    character="fixture",
+                    lyrics=[dict(start=a, end=b, text="redaction sentinel", intelligibility="recognizable")
+                            for a, b in [(0, 2.2), (2.1, 3.1)]],
+                ))
+
+            cache = tmp_path / "cache"
+            interpret_music(path, 0, 5, model="test", dispatch=local_fixture, cache_dir=cache)
+            reference = str(next(cache.glob("*.json")).relative_to(tmp_path))
+            checked = await request(view="summary", window_seconds=1, music_interpretation_path=reference)
+            assert "sentinel" not in json.dumps(checked)
+            assert checked["context"]["vocal_activity"]["intervals"] == [[0, 3.1]]
+            focus, other = checked["windows"]["options"]
+            assert focus["marked_vocal_overlap_s"] == 1
+            assert other["start"] >= 3.1 and other["marked_vocal_overlap_s"] == 0
+            assert checked["context"]["vocal_activity"]["elsewhere"] == "unknown"
             assert await request() == original
         finally:
             jobs.close()
 
     anyio.run(check)
+
+
+def test_vocal_cache_must_match_audio_and_workspace(tmp_path):
+    from clipflow.application.mcp.workspace import Workspace
+
+    ws = Workspace(tmp_path)
+    (tmp_path / "x.wav").write_bytes(b"fixture")
+    (tmp_path / "bad.json").write_text('{"identity":{"content_sha256":"different"}}')
+    for path, message in [("bad.json", "different audio"), ("../bad.json", "workspace")]:
+        with pytest.raises(ValueError, match=message):
+            cues.music_cues(ws, "x.wav", 0, 4, view="summary", music_interpretation_path=path)

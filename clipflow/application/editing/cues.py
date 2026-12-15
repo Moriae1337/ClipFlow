@@ -95,8 +95,33 @@ def _events(pcm, start, persistence=True, adaptive=False, *, gate_only=False, al
     )
 
 
+def _vocal_intervals(ws, audio, path, start, end):
+    """Keep only verified, overlapping vocal times and merge duplicates on the song clock."""
+    from clipflow.application.dialogue_music_reviews import music_fit_evidence
+
+    cache = ws.contained(ws.root / path)
+    if not cache.is_file() or cache.suffix.lower() != ".json":
+        raise ValueError("Music interpretation must be an existing workspace JSON cache")
+    try:
+        evidence = music_fit_evidence(audio, start, end, interpretation_path=cache)
+    except (KeyError, AttributeError, TypeError) as error:
+        raise ValueError("Invalid music interpretation cache") from error
+    if evidence["provenance"]["source"] != "audio_model":
+        raise ValueError("Expected an observed audio interpretation")
+    intervals = []
+    for item in sorted(evidence["lyrics"], key=lambda row: row["start"]):
+        a, b = max(start, item["start"]), min(end, item["end"])
+        if a >= b:
+            continue
+        if intervals and intervals[-1][1] >= a:
+            intervals[-1][1] = max(intervals[-1][1], b)
+        else:
+            intervals.append([a, b])
+    return intervals
+
+
 def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seconds=None,
-               pulse_tolerance_ms=None, song_reader=None):
+               pulse_tolerance_ms=None, song_reader=None, music_interpretation_path=None):
     """Return candidate changes on the song clock."""
     if not 0 <= start < end or end - start > 120:
         raise ValueError("Use a range of at most 120 seconds.")
@@ -107,13 +132,18 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
     if window_seconds is not None and (view == "legacy" or not 0 < window_seconds <= 120):
         raise ValueError("Use window_seconds in (0, 120] with context or summary.")
     if view == "legacy":
+        if music_interpretation_path is not None:
+            raise ValueError("Use a music interpretation with context or summary.")
         return _events(_decode(ws.audio(audio), start, end - start), start, adaptive=adaptive)
     if view not in ("context", "summary"):
         raise ValueError("Choose legacy, context or summary.")
     from clipflow.music.cues import context_bounds, describe_context, pulse_evidence, select_context
 
+    source = ws.audio(audio)
+    vocals = (_vocal_intervals(ws, source, music_interpretation_path, start, end)
+              if music_interpretation_path is not None else [])
     first, stop = context_bounds(start, end, RATE)
-    pcm = _decode(ws.audio(audio), first / RATE, (stop - first) / RATE)
+    pcm = _decode(source, first / RATE, (stop - first) / RATE)
     raw = _events(pcm, 0, adaptive=adaptive, all_drops=True)
     result = select_context(raw, pcm, first, RATE, start, end)
     if pulse_tolerance_ms is not None:
@@ -124,7 +154,7 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
             pulse["rows"] = [row for row in pulse["rows"] if row[0] == strongest]
         result["pulse"] = pulse
     return describe_context(result, pcm, first, RATE, raw["gate"], compact=view == "summary",
-                            window_seconds=window_seconds)
+                            window_seconds=window_seconds, vocals=vocals)
 
 
 def _local_library(ws, folders):
