@@ -402,10 +402,11 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
             lines.append(dict(line=index, start=round(a, 2), end=round(b, 2), text=segment.text.strip(),
                               reliable=index not in broken))
     result = dict(range=[start, end], lines=lines)
+    speakers = None
     if search is not None:
         from clipflow.application.editing.line_search import rank_lines
 
-        rank_lines(result, search, analysis, revision, source_id, catalog, LINE_TAIL_SECONDS, NEXT_WORD_GAP)
+        speakers = rank_lines(result, search, analysis, revision, source_id, catalog, LINE_TAIL_SECONDS, NEXT_WORD_GAP)
         lines = result["lines"]
     if selections is not None:
         result.update(transcript_id=revision, selections=measure(analysis, selections, LINE_TAIL_SECONDS, NEXT_WORD_GAP))
@@ -424,6 +425,10 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
             index = row["line"]
             row["words"] = [dict(index=i, word=w.word, start=w.start, end=w.end)
                             for i, w in enumerate(analysis.segments[index].words)]
+            if speakers is not None:
+                for word, assignment in zip(row["words"], speakers.segments[index].words):
+                    word.update(speaker_ids=assignment.speaker_ids, speaker_status=assignment.status,
+                                speaker_coverage=assignment.coverage)
             row.update(
                 timing_basis="words" if analysis.segments[index].words else "segment",
                 unreliable_reason=broken.get(index),

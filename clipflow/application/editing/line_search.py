@@ -1,6 +1,7 @@
 """Optional ranked transcript browsing on one immutable source revision."""
 
 import json
+import unicodedata
 from pathlib import Path
 from typing import Literal, Optional
 
@@ -19,7 +20,7 @@ class LineSearch(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False, str_strip_whitespace=True)
     query: Optional[str] = Field(default=None, min_length=1, max_length=512)
-    mode: Literal["lexical", "semantic"] = "lexical"
+    mode: Literal["lexical", "literal", "semantic"] = "lexical"
     min_similarity: Optional[float] = Field(default=None, ge=-1, le=1)
     max_duration: Optional[float] = Field(default=None, gt=0)
     speaker_transcript: Optional[str] = Field(default=None, min_length=1)
@@ -31,8 +32,8 @@ class LineSearch(BaseModel):
 
     @model_validator(mode="after")
     def check_options(self):
-        if self.mode == "semantic" and not self.query:
-            raise ValueError("Semantic ranking requires query")
+        if self.mode in ("literal", "semantic") and not self.query:
+            raise ValueError(f"{self.mode} search requires query")
         if self.mode != "semantic" and self.min_similarity is not None:
             raise ValueError("min_similarity requires semantic ranking")
         if self.speaker_id and not self.speaker_transcript:
@@ -40,11 +41,18 @@ class LineSearch(BaseModel):
         return self
 
 
+def _literal(text):
+    """Compare contiguous text without relying on language-specific token boundaries."""
+    folded = unicodedata.normalize("NFKC", text).casefold().replace("’", "'").replace("ʼ", "'")
+    return " ".join(folded.split())
+
+
 def rank_lines(result, search: LineSearch, analysis, revision, source_id, catalog, tail, gap):
     """Filter in source time before paging and attach only the returned hits' context."""
     if not revision or (search.transcript_id and search.transcript_id != revision):
         raise ValueError("Missing or changed transcript_id. Refresh find_lines.")
     rows = result["lines"]
+    speakers = None
     if search.speaker_transcript:
         doc = json.loads(Path(search.speaker_transcript).read_text(encoding="utf-8"))
         if not isinstance(doc, dict) or not isinstance(doc.get("speaker_attribution"), dict):
@@ -59,6 +67,9 @@ def rank_lines(result, search: LineSearch, analysis, revision, source_id, catalo
         if search.speaker_id:
             rows = [r for r in rows if r["speaker_status"] == "assigned"
                     and r["speaker_ids"] == [search.speaker_id]]
+    if search.mode == "literal":
+        needle = _literal(search.query)
+        rows = [r for r in rows if needle in _literal(r["text"])]
     if search.query and search.mode == "lexical":
         match = compile_keyword_query(search.query)
         with SourceCatalog(Path(catalog)) as db:
@@ -87,3 +98,4 @@ def rank_lines(result, search: LineSearch, analysis, revision, source_id, catalo
                 row["context"] = get_context_window(db.connection, revision, row["line"])
     result.update(lines=page, transcript_id=revision, total=len(rows),
                   next_offset=stop if stop < len(rows) else None)
+    return speakers

@@ -112,3 +112,39 @@ def test_mcp_paging_and_speaker_scope(source, tmp_path):
         anyio.run(run)
     finally:
         jobs.close()
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("пам'ятаю", [0]), ("Я   ПАМʼЯТАЮ", [0]), ("開けて", [1]), ("do not go", [2]),
+    ("do go", []), ("go not do", []), ("missing", []),
+])
+def test_literal_search_preserves_negation_and_unspaced_text(source, query, expected):
+    video, catalog, analysis, _ = source
+    for segment, text in zip(analysis.segments, ["Я пам’ятаю", "ドアを開けてください", "Do not go."]):
+        segment.text = text
+    with SourceCatalog(catalog) as db:
+        save_transcript(db.connection, fingerprint_source(video), analysis)
+    result = find_lines(video, 0, 10, catalog=catalog, search=LineSearch(query=query, mode="literal"))
+    assert [r["line"] for r in result["lines"]] == expected
+
+
+def test_mixed_speaker_word_evidence_preserves_overlap(source, tmp_path):
+    video, catalog, analysis, _ = source
+    from clipflow.contracts.speech import WordTimestamp
+
+    analysis.segments[0].words = [
+        WordTimestamp(word="Wait", start=.5, end=.7), WordTimestamp(word="here", start=.75, end=1),
+    ]
+    key = fingerprint_source(video)
+    with SourceCatalog(catalog) as db:
+        save_transcript(db.connection, key, analysis)
+    speakers = attribute_speech(analysis, key, [
+        dict(start=.5, end=.9, speaker_id="a"), dict(start=.75, end=1, speaker_id="b"),
+    ], method="fixture")
+    path = tmp_path / "voice-turns.json"
+    path.write_text(json.dumps(dict(speaker_attribution=speakers.model_dump(mode="json"))))
+    search = LineSearch(speaker_transcript=str(path))
+    row, = find_lines(video, 0, 1, catalog=catalog, search=search, include_details=True)["lines"]
+    assert row["speaker_status"] == "overlap"
+    assert [w["speaker_status"] for w in row["words"]] == ["assigned", "overlap"]
+    assert row["words"][1]["speaker_ids"] == ["a", "b"]

@@ -1571,9 +1571,12 @@ def create_server(jobs):
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
         Optional search={"query":"wait","max_duration":3,"context":true} matches any keyword.
+        Use mode="literal" for a contiguous phrase within one segment, including unspaced text.
+        It folds case, whitespace and apostrophe variants, preserves word order and can return zero hits.
         max_duration includes default single-line padding in seconds. Context may extend beyond the range.
         Use mode="semantic" for offline English similarity ranking. Optional min_similarity filters weak matches.
         Pass speaker_transcript (workspace JSON) and speaker_id for exclusively assigned lines.
+        To inspect overlapping or mixed voices omit speaker_id and request include_details for word assignments.
         Page with offset=next_offset and the returned transcript_id in search. Limit 1-50, default 12.
         Optional selections measure exact source spans before timing a cut. Use [{"segments":[0,2]}]
         or a single segment with word_range=[first,stop) and optional padding=[before,after] in seconds.
