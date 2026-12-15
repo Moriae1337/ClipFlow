@@ -51,6 +51,19 @@ def test_energy_levels_span_0_to_9_and_mark_beatless_windows():
     assert energy_profile(activity("silent"), 12.0) == []
 
 
+@pytest.mark.parametrize("frames,levels", [([], [0, 0]), ([3], [0, 9])])
+def test_energy_without_a_pulse_retains_levels_but_marks_no_coverage(frames, levels):
+    from clipflow.music.analysis import prepare_music_activity
+
+    values = [1.0] * 5 + [2.0] * 5
+    evidence = prepare_music_activity(values, values, values, [], frames, sr=512, duration=10)
+    assert not evidence.unreliable_ranges
+    profile = energy_profile(evidence, 10)
+    # Without a beat boundary the activity sample spans the entire recording.
+    assert [row["level"] for row in profile] == levels
+    assert [row["beats"] for row in profile] == [False, False]
+
+
 def test_request_is_text_only_with_usable_shots_and_song_shape():
     music = dict(song_seconds=45.0, bpm=128.04, chapter_count=2, energy=[dict(start=0, end=5, level=3, beats=True)])
     request = prepare_map_outline_request(MAP, USABLE, " Night city ", music)

@@ -1333,6 +1333,24 @@ def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch)
         assert len(calls) == count
 
 
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_old_song_summary_checks_pulse_without_reanalysis_or_rewriting(tmp_path, count):
+    summary = tmp_path / "song.json"
+    old = dict(energy=[dict(start=0, end=5, level=4, beats=True)])
+    summary.write_text(json.dumps(old))
+    (tmp_path / "music.json").write_text(json.dumps(dict(music=dict(beats=[{}] * count))))
+    result = agent_cut.look_song("unavailable.wav", tmp_path)
+    assert result["energy"] == [dict(start=0, end=5, level=4, beats=count >= 2)]
+    assert json.loads(summary.read_text()) == old
+
+
+def test_old_summary_remains_readable_when_detail_is_damaged(tmp_path):
+    summary = dict(energy=[dict(start=0, end=5, level=4, beats=True)])
+    (tmp_path / "song.json").write_text(json.dumps(summary))
+    (tmp_path / "music.json").write_text("{")
+    assert agent_cut.look_song("unavailable.wav", tmp_path) == summary
+
+
 def test_song_range_keeps_weak_and_coincident_onsets(monkeypatch, tmp_path):
     import clipflow.application.steps as steps
 
