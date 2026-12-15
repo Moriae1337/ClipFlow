@@ -40,6 +40,7 @@ def create_server(jobs):
     from clipflow.contracts.layer_mask import LayerMask
     from clipflow.contracts.plan import EditPlan
     from clipflow.contracts.scalar_curve import ScalarCurve
+    from clipflow.contracts.sfx_synthesis import SfxRecipe
     from clipflow.contracts.typography import TypographyPlan
     from clipflow.rendering.bloom import Bloom
     from clipflow.rendering.composition import CompositeLayer
@@ -2087,6 +2088,26 @@ def create_server(jobs):
         from clipflow.application.mcp.typography import typography
 
         return await anyio.to_thread.run_sync(typography, jobs.workspace, video, plan, True)
+
+    @server.tool(
+        annotations=write,
+        meta={
+            "clipflow/category": "audio",
+            "clipflow/related": ["mix_audio", "search_sfx"],
+            "clipflow/examples": [{"recipe": {"kind": "whoosh", "duration": 0.45, "seed": 42}}],
+        },
+    )
+    async def synthesize_sfx(recipe: SfxRecipe) -> dict:
+        """Create one nonmusical noise effect locally as a fresh 48 kHz mono WAV.
+
+        Duration starts at 0.01 s. Maximum seconds by kind are ui_click 0.2, impact 1,
+        glitch 2, whoosh 4, wind and crackle 10. Adjust brightness, seed and peak_db.
+        Replay with the returned recipe or place event on a mix_audio sfx track at the
+        desired preview second. The sample peak applies to this source alone.
+        """
+        from clipflow.application.editing.sfx_synthesis import synthesize_sfx as publish
+
+        return await anyio.to_thread.run_sync(publish, jobs.workspace, recipe)
 
     from clipflow.interfaces.mcp.animation import register_animation
 +    from clipflow.interfaces.mcp.audio_dsp import register_audio_dsp

@@ -149,6 +149,7 @@ EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
     "render_graphics",
     "rerender_graphics",
     "rank_sfx", "index_sfx", "review_reel", "fetch_model_weights", "replace_layer_source",
+    "synthesize_sfx",
     "get_job_status", "cancel_job", "get_job_scene_card",
 }
 

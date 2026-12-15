@@ -80,6 +80,7 @@ def test_mcp_sdk_contract_matches_original():
                 "music_cues",
                 "shot_cues",
                 "rank_sfx",
+                "synthesize_sfx",
                 "index_sfx",
                 "render_project",
                 "review_reel",
