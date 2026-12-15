@@ -165,6 +165,24 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent)
         _call(server, "rerender_graphics", media=first["media"], parameters={"oops": 1})
     assert len(approvals) == 2 and approvals[0] != approvals[1]
 
+    def preview(*, parameters, script, output_root, frames, scale_percent, **kwargs):
+        assert json.loads(parameters.read_bytes()) == {"text": "Draft", "seed": 42}
+        assert script.read_bytes() == b"original"
+        images = [output_root / f"frame_{i:06d}.png" for i in frames]
+        for path in images:
+            Image.new("RGBA", (32, 18), (255, 0, 0, 128)).save(path)
+        return SimpleNamespace(images=images, frames=frames, width=32, height=18, scale_percent=scale_percent)
+
+    monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
+    saved = {"media": first["media"], "parameters": {"text": "Draft"}}
+    draft = _call(server, "preview_graphics", **saved)
+    assert draft["frames"] == [1, 2, 4]
+    assert len(list(ws.root.rglob("*.graphics.json"))) == 2
+    with pytest.raises(ToolError, match="inherit"):
+        _call(server, "preview_graphics", **saved, width=128)
+    with pytest.raises(ToolError, match="Choose"):
+        _call(server, "preview_graphics", **saved, scene="input")
+
 
 def test_preview_cancellation_prevents_publication(scene, monkeypatch):
     ws, _, args, _ = scene

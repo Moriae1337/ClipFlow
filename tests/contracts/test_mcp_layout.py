@@ -130,6 +130,8 @@ def test_mcp_sdk_contract_matches_original():
                 "replace_layer_source",
                 "inspect_graphics_source",
                 "preview_graphics",
+                "inspect_blender_scene",
+                "edit_blender_scene",
                 "render_graphics",
                 "rerender_graphics",
                 "inspect_composition",

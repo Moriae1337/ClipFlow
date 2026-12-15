@@ -23,6 +23,7 @@ def prepare_graphics_rerender(
     composition: Optional[str] = None,
     plan: Optional[str] = None,
     layer_id: Optional[str] = None,
+    preview: bool = False,
 ) -> dict:
     """Prepare a new graphics revision without executing scripts.
 
@@ -42,7 +43,9 @@ def prepare_graphics_rerender(
     if unknown:
         raise ValueError(f"Unknown graphics parameters: {sorted(unknown)}")
     merged = {**source.parameters, **parameters}
-    if merged == source.parameters:
+    if preview and not blender:
+        raise ValueError("Saved previews require a Blender revision")
+    if not preview and merged == source.parameters:
         raise ValueError("No graphics parameters changed")
 
     scene = Path(info["entrypoint"]).parent
