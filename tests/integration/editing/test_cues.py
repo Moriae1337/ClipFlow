@@ -1,12 +1,9 @@
 """Controlled comparisons for local editorial diagnostics."""
 
-import shutil
-
 import numpy as np
 import pytest
 
 from clipflow.application.editing.cues import _events, _motion, rank_sfx
-from clipflow.application.mcp.local_sfx import LocalSFX
 from clipflow.application.mcp.workspace import Workspace
 
 
@@ -42,55 +39,27 @@ def local_models(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-def test_synonyms(tmp_path, monkeypatch, local_models):
-    sf = pytest.importorskip("soundfile")
+def test_rank_requires_clap_and_valid_query(tmp_path, monkeypatch, local_models):
     monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
     ws = Workspace(tmp_path)
-    folder = tmp_path / "sounds"
-    folder.mkdir()
-    for label, hz in [("a_hit", 4000), ("b_impact", 80)]:
-        sf.write(folder / (label + ".wav"), 0.5 * np.sin(2 * np.pi * np.arange(48000) * hz / 48000), 48000)
-    q = "низький удар"
-    assert not LocalSFX(ws, ["sounds"]).search(q, 1, 10)[0]
-    plain, ranked = [rank_sfx(ws, q, ["sounds"], spectral=s) for s in (False, True)]
-    print(plain, ranked)
-    assert plain["matched"] == 2 and plain["results"][0]["title"] == "a_hit"
-    assert ranked["results"][0]["title"] == "b_impact"
-    (folder / "c_hit.wav").write_bytes(b"not audio")
-    assert rank_sfx(ws, q, ["sounds"], method="legacy")["skipped"][0]["path"] == "sounds/c_hit.wav"
+    with pytest.raises(ValueError, match="models check clap"):
+        rank_sfx(ws, "wind", ["."])
+    for query, limit in [("", 1), ("___", 1), ("wind", 0), ("wind", 11)]:
+        with pytest.raises(ValueError, match="limit"):
+            rank_sfx(ws, query, ["."], limit)
 
 
-def test_hybrid_ranks_beyond_10000(tmp_path, monkeypatch):
-    from clipflow.application.editing import sound_search
+def test_hybrid_ranks_beyond_10000():
+    from clipflow.application.editing.sfx_retrieval import Snapshot, hybrid_top
 
-    paths = [f"sfxs/{i:05}.wav" for i in range(10230)]
-    paths.append("sfxs/target.wav")
-
-    monkeypatch.setattr(
-        LocalSFX, "_matching_paths", lambda self, query: paths
-    )
-
-    def score(ws, query, rows, more, limit):
-        assert len(rows) == 10231
-        assert not more
-        assert limit == 10
-        return {
-            "results": [rows[-1]],
-            "matched": len(rows),
-            "truncated": more,
-        }
-
-    monkeypatch.setattr(sound_search, "semantic_search", score)
-
-    report = rank_sfx(
-        Workspace(tmp_path), "target", ["sfxs"],
-        limit=1, method="hybrid",
-    )
-
-    assert report["results"][0]["path"] == "sfxs/target.wav"
-    assert report["matched"] == 10231
-    assert not report["truncated"]
+    paths = tuple(f"sfxs/{i:05}.wav" for i in range(10230)) + ("sfxs/target.wav",)
+    vectors = np.zeros((10231, 2), dtype=np.float32)
+    vectors[:-1, 1] = 1
+    vectors[-1, 0] = 1
+    snapshot = Snapshot(paths, ("sig",) * len(paths), vectors, (), (1, 0))
+    ranked = hybrid_top(snapshot, vectors[-1], "target", 1)
+    assert len(ranked) == 1
+    assert ranked[0][0]["path"] == "sfxs/target.wav"
 
 
 def test_shared_clap_snapshot(tmp_path, monkeypatch, local_models):
@@ -104,13 +73,13 @@ def test_shared_clap_snapshot(tmp_path, monkeypatch, local_models):
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path))
     assert sound_search.model_directory(ws) == folder
     with pytest.raises(ValueError, match="CLAP"):
-        rank_sfx(ws, "wind", ["."], method="hybrid")
+        rank_sfx(ws, "wind", ["."])
     try:
         (folder / "config.json").symlink_to(tmp_path / "outside.json")
     except OSError:
         pytest.skip("Creating symlinks is unavailable")
     with pytest.raises(ValueError, match="inside the model directory"):
-        rank_sfx(ws, "wind", ["."], method="semantic")
+        rank_sfx(ws, "wind", ["."])
 
 
 def test_sound_backend_and_cache(tmp_path, monkeypatch, local_models):
@@ -121,21 +90,6 @@ def test_sound_backend_and_cache(tmp_path, monkeypatch, local_models):
     ws = Workspace(tmp_path)
     source = tmp_path / "123.wav"
     source.write_bytes(b"a")
-    with pytest.raises(ValueError, match="CLAP|clap"):
-        rank_sfx(ws, "wind", ["."], method="semantic")
-    with pytest.raises(ValueError, match="auto"):
-        rank_sfx(ws, "wind", ["."], method="bogus")
-    sound_search.model_directory(ws).mkdir(parents=True)
-    monkeypatch.setattr(sound_search, "semantic_search", lambda ws, q, rows, more, n: rows)
-    assert rank_sfx(ws, "wind", ["."])[0]["path"] == "123.wav"
-
-    def candidates(ws, q, rows, more, n):
-        titles = ["a click", "camera B", "camera A", "camera camera"]
-        return dict(results=[dict(title=t) for t in titles[:n]])
-
-    monkeypatch.setattr(sound_search, "semantic_search", candidates)
-    report = rank_sfx(ws, "a camera shutter", ["."], method="hybrid", limit=1)
-    assert report["results"] == [dict(title="camera B", title_hits=1)]
 
     def embed(revision="r1"):
         return sound_search._embedding(ws, source, revision, 2, lambda _: [3, 4])

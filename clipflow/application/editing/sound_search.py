@@ -2,18 +2,19 @@
 
 import json
 import os
-import subprocess
 from functools import lru_cache
 from threading import Lock
 
 import numpy as np
 
+from clipflow.application.editing.sfx_retrieval import SoundIndex, retrieve
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.infrastructure.model_paths import model_directory as resolve_model_directory
 from clipflow.infrastructure.source_identity import source_signature
 from clipflow.rendering.sfx import RATE, _decode
 
 _LOCK = Lock()
+_INDEX = SoundIndex()
 
 
 def model_directory(ws):
@@ -76,16 +77,29 @@ def _embedding(ws, path, revision, dim, encode):
     return vector, False
 
 
-def semantic_search(ws, query, rows, more, limit):
-    """Compare a description with the first model window of each local recording."""
+def search_index(local, query, limit, refresh):
+    """Encode a query and search the workspace's persistent CLAP index."""
+    ws = local.workspace
     folder = model_directory(ws)
     if not folder.is_dir():
-        raise ValueError("Install a local snapshot in the configured CLAP directory first.")
+        raise ValueError(
+            "CLAP is required for rank_sfx. Check CLIPFLOW_CLAP_DIR or run "
+            "'clipflow models check clap' and 'clipflow models fetch clap'. "
+            "Use search_sfx to browse without ranking."
+        )
     revision = _model_key(folder)
-    import torch
+    try:
+        import torch
+    except ImportError as exc:
+        raise ValueError("Install the ClipFlow clap extra to use rank_sfx.") from exc
 
     with _LOCK, torch.inference_mode():
-        processor, model = _model(folder, revision)
+        try:
+            processor, model = _model(folder, revision)
+        except (ImportError, OSError, ValueError) as exc:
+            raise ValueError(
+                "Cannot load CLAP. Check the clap extra and run 'clipflow models check clap'."
+            ) from exc
         window = processor.feature_extractor.nb_max_samples
         tokens = processor(
             text=[query],
@@ -100,26 +114,15 @@ def semantic_search(ws, query, rows, more, limit):
             inputs = processor(audio=[pcm], sampling_rate=RATE, return_tensors="pt").to(model.device)
             return model.get_audio_features(**inputs)[0].cpu().numpy()
 
-        scored, skipped = [], []
-        hits = 0
-        for row in rows:
-            path = ws.sound_effect(row["path"])
-            try:
-                vec, hit = _embedding(ws, path, revision, len(text_vector), encode)
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
-                skipped.append(dict(path=row["path"], reason=type(exc).__name__))
-                continue
-            hits += hit
-            scored.append(dict(**row, score=float(vec @ text_vector)))
-        hybrid = bool(rows and "filename_match" in rows[0])
-        scored.sort(key=lambda r: (not r.get("filename_match", False), -r["score"]))
+        def embed(path):
+            return _embedding(ws, path, revision, len(text_vector), encode)
+
+        report = retrieve(_INDEX, local, (revision, RATE, window), text_vector, embed, query, limit, refresh)
         return dict(
-            method="filename_then_semantic" if hybrid else "semantic",
-            results=scored[:limit],
-            matched=len(scored),
-            truncated=more,
-            skipped=skipped,
-            cache_hits=hits,
+            report,
             window_seconds=window / RATE,
-            note="CLAP cosine similarity, not a probability. Use English descriptions and audition results.",
+            note=(
+                "CLAP compares only the first window of each file. Later sounds can be missed. "
+                "Scores are similarities, not probabilities. Audition before placement."
+            ),
         )
