@@ -133,6 +133,7 @@ LEGACY_WITHOUT_DOCS = {
 
 
 EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
+    "listen_audio", "inspect_audio",
     "audio_effect_catalog",
     "cut_audio_plan",
     "inspect_audio_plan", "revise_audio_effect",
