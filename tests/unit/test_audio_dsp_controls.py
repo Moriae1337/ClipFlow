@@ -6,7 +6,7 @@ from typing import get_args
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import AudioEffect, Chorus
+from clipflow.contracts.audio_effects import AudioEffect, Chorus, Delay
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.rendering.audio_effects import apply_effects
 from clipflow.rendering.audio_timeline import mix_timeline, render_mix
@@ -88,6 +88,37 @@ def test_wet_chorus_can_switch_for_one_sample_at_block_boundary():
     wet = apply_effects(x, [fx])
     np.testing.assert_array_equal(np.flatnonzero((wet != x).any(axis=1)), [48000])
     np.testing.assert_allclose(wet[48000], x[47952] / 1.7)
+
+
+def _chorus_pair(frame, *, mix=1, serial=False):
+    """Compare a one-second impulse source with a 300 ms zero-padded control."""
+    effects = [Chorus(id="c", kind="chorus", mix=mix,
+                      voices=[dict(delay_ms=80, depth_ms=0, speed_hz=1, gain=1)])]
+    if serial:
+        effects.append(Delay(id="d", kind="delay", delay_ms=40, repeats=1, mix=1))
+    x = np.zeros((62400, 2), np.float32)
+    x[frame] = [.5, -.25]
+    return apply_effects(x[:48000], effects), apply_effects(x, effects)
+
+
+@pytest.mark.parametrize("frame,serial,expected", [
+    (24000, False, [24000, 27840]),
+    (44159, False, [44159, 47999]),
+    (44160, False, [44160, 48000]),
+    (47999, False, [47999, 51839]),
+    (43000, True, [44920, 48760]),
+])
+def test_chorus_copy_at_last_frame_and_beyond(frame, serial, expected):
+    short, long = _chorus_pair(frame, serial=serial)
+    np.testing.assert_array_equal(np.flatnonzero(long[:, 0]), expected)
+    np.testing.assert_array_equal(short, long[:48000])
+
+
+def test_padding_changes_the_clock_of_normalized_chorus_keys():
+    mix = dict(keys=[dict(at=0, value=0, hold=True), dict(at=.9, value=1), dict(at=1, value=1)])
+    short, long = _chorus_pair(42000, mix=mix)
+    np.testing.assert_array_equal(np.flatnonzero(short[:, 0]), [42000, 45840])
+    np.testing.assert_array_equal(np.flatnonzero(long[:, 0]), [42000])
 
 
 def test_reversal_then_rate_then_normalization_precede_peak_alignment():
