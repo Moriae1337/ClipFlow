@@ -27,7 +27,8 @@ def register_timeline(server, jobs, read, write):
         Use context for a song-aligned 20 ms grid with neighboring evidence. Points belong
         to [start, end). Pauses retain overlapping bounds. Compare sample within the same
         recording and detector. Thresholds and ranks may change across requests.
-        Summary selects one example per type. Context lists all changes, including close peaks.
+        Summary selects one example per type. Optional alternative_at points to another change
+        in the same direction, without assuming a repeated section. Context lists close peaks.
         Band shares are low, middle and high power fractions. Optional window_seconds compares
         placements in summary or context. A full quiet span may overlap a change window.
         Check cuts_preparation and cuts_recovery. Low mid-band power cannot verify speech.

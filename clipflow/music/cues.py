@@ -142,6 +142,30 @@ def _switches(shares, energy):
         yield j + 10, left[j], right[j]
 
 
+def _examples(changes):
+    """Keep the strongest change per kind and a second time with the same direction."""
+    def direction(row):
+        return int(np.argmax(row["before_bands"])), int(np.argmax(row["after_bands"]))
+
+    def contrast(row):
+        if row["kind"] == "band_switch":
+            return math.dist(row["before_bands"], row["after_bands"])
+        return abs(row["delta"])
+
+    for kind in ("band_switch", "rise", "fall"):
+        ranked = sorted((r for r in changes if r["kind"] == kind), key=contrast, reverse=True)
+        if not ranked:
+            continue
+        example = ranked[0].copy()
+        for other in ranked[1:]:
+            if kind == "band_switch" and (direction(other) != direction(example)
+                                          or abs(other["at"] - example["at"]) < 0.4 - 1e-9):
+                continue
+            example["alternative_at"] = other["at"]
+            break
+        yield example
+
+
 def _windows(energy, shares, first, stop, duration, origin, rate, changes, vocals):
     """Compare placements and retain complete quiet alternatives even when they overlap."""
     length = math.ceil(duration * 50)
@@ -257,14 +281,7 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
         if rises[i] > 0:
             record(i, "rise", delta=float(rises[i]))
     changes.sort(key=lambda row: row["at"])
-    best = []
-    for kind in ("band_switch", "rise", "fall"):
-        rows = [row for row in changes if row["kind"] == kind]
-        if rows:
-            if kind == "band_switch":
-                best.append(max(rows, key=lambda row: math.dist(row["before_bands"], row["after_bands"])))
-            else:
-                best.append(max(rows, key=lambda row: abs(row["delta"])))
+    best = list(_examples(changes)) if compact or window_seconds is not None else []
     result["context"].update(bands_hz=[180, 3000], comparison_s=0.2, changes=len(changes),
                              vocal_activity="unknown")
     if vocals:

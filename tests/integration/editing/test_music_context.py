@@ -131,7 +131,24 @@ def test_detail_keeps_close_pair_and_recovery(step):
     assert rises[0]["return_at"] == 2.02
     assert rises[0]["peak_frame_start_s"] == 2
     assert any(c["kind"] == "fall" for c in result["changes"])
+    compact = inspect(0, 5, view="summary")
+    assert compact["changes"][0]["alternative_at"] == 2.08
     assert not inspect(0, 5, view="summary", window_seconds=6)["windows"]["options"]
+
+
+def test_alternative_switch_requires_a_matching_direction(step):
+    rng = np.random.default_rng(91500)
+    step[:] = rng.choice([-0.1, 0.1], step.shape)
+    for at in (0, 3):
+        section = step[at * RATE:(at + 1) * RATE]
+        section[:] = np.repeat(section[::120], 120, axis=0)
+    result = inspect(0, 5, view="summary")
+    switch = result["changes"][0]
+    assert switch["kind"] == "band_switch"
+    if switch["at"] == 3:
+        assert "alternative_at" not in switch
+    else:
+        assert {switch["at"], switch["alternative_at"]} == {1, 4}
 
 
 @pytest.mark.parametrize("tolerance,offset,ambiguous", [(20, None, False), (40, 40, False), (80, None, True)])
