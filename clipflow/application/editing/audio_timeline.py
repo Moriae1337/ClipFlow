@@ -17,7 +17,8 @@ def _media(workspace, path, *, sfx=False):
     return workspace.sound_effect(path) if sfx else workspace.audio(path)
 
 
-def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = None) -> dict:
+def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = None,
+              timing: Optional[dict] = None) -> dict:
     """Export a stereo master and optionally replace a matching video's audio."""
     paths = {(event.path, track.role == "sfx") for track in plan.tracks for event in track.events}
     paths.update((event.stem, False) for track in plan.tracks for event in track.events if event.stem)
@@ -34,11 +35,15 @@ def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = 
             or abs(float(info["duration"]) - plan.duration) > 1 / float(fps)
         ):
             raise ValueError("Provide matching video and audio durations within one frame.")
+    if timing is not None:
+        from clipflow.rendering.audio_diagnostics import timing_window
+
+        timing = timing_window(plan, timing)
     folder = workspace.create_run("audio-" + uuid4().hex)
     master = folder / "master.wav"
     snapshot = folder / "audio.json"
     write_json_atomic(snapshot, plan.model_dump(mode="json"), overwrite=False)
-    report = render_mix(plan, sources, master)
+    report = render_mix(plan, sources, master, timing=timing)
     report["master"] = master.relative_to(workspace.root).as_posix()
     report["plan"] = snapshot.relative_to(workspace.root).as_posix()
     if source:

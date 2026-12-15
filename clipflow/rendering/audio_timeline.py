@@ -2,13 +2,15 @@
 
 import subprocess
 from collections import Counter
+from math import ceil
 from pathlib import Path
 
 import numpy as np
 from scipy import signal
 
-from clipflow.contracts.audio_effects import Delay, Reverb
+from clipflow.contracts.audio_effects import Chorus, Delay, Reverb
 from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, GainStage
+from clipflow.rendering.audio_diagnostics import active_mix, compare_peaks, timing_window, window_peak
 from clipflow.rendering.audio_effects import apply_effects, apply_pan, delay_offsets, lowpass, pitch_tempo
 from clipflow.rendering.sfx import RATE, _decode
 
@@ -75,11 +77,15 @@ def _event(event: AudioEvent, read):
     return x, anchor, source_short
 
 
-def mix_timeline(plan: AudioTimeline, read):
+def mix_timeline(plan: AudioTimeline, read, *, timing=None, diagnostics=None):
     """Return stereo premaster PCM and placement diagnostics for every audible event."""
     size = round(plan.duration * RATE)
     if size < 1:
         raise ValueError("Audio duration must cover at least one sample.")
+    if timing is not None:
+        timing = timing_window(plan, timing)
+        if diagnostics is None:
+            raise ValueError("Timing requires a diagnostics dictionary.")
     music = np.zeros((size, 2), dtype=np.float32)
     result = np.zeros_like(music)
     duck = np.ones(size, dtype=np.float32)
@@ -123,7 +129,14 @@ def mix_timeline(plan: AudioTimeline, read):
                     source_short=source_short,
                 )
             )
+        selected = timing is not None and track.name == timing.track
+        if selected:
+            before = window_peak(bus, timing)
         bus = apply_effects(bus, track.effects, sidechains=controls)
+        if selected:
+            diagnostics["timing"] = compare_peaks(
+                before, window_peak(bus, timing), track, reports, timing
+            )
         for name in track.sidechains():
             uses[name] -= 1
             if not uses[name]:
@@ -156,9 +169,11 @@ def _excess(pcm):
     )
 
 
-def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path):
+def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path, *, timing=None):
     """Write a sample-limited 24-bit master and measure the resulting waveform."""
-    pcm, events = mix_timeline(plan, lambda path, start, length: _decode(sources[path], start, length))
+    diagnostics = {}
+    pcm, events = mix_timeline(plan, lambda path, start, length: _decode(sources[path], start, length),
+                               timing=timing, diagnostics=diagnostics)
     ceiling = 10 ** (plan.ceiling_db / 20)
     subprocess.run(
         [
@@ -201,20 +216,33 @@ def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path)
             continue
         tail = 0
         kinds = set()
+        ids = []
         for effect in track.effects:
             if not effect.enabled or not effect.mix:
                 continue
             if isinstance(effect, Reverb):
                 tail += round(effect.pre_delay_ms * RATE / 1000) + round(effect.decay_s * RATE) - 1
                 kinds.add("Reverb")
+                ids.append(effect.id)
             elif isinstance(effect, Delay):
                 tail += delay_offsets(effect)[-1]
                 kinds.add("Delay")
+                ids.append(effect.id)
+            elif isinstance(effect, Chorus) and active_mix(effect.mix):
+                ms = max((v.delay_ms + v.depth_ms for v in effect.voices if v.gain > 0), default=0)
+                if ms:
+                    tail += ceil(ms * RATE / 1000)
+                    kinds.add(f"Chorus {effect.id}")
+                    ids.append(effect.id)
         if tail and ends[track.name] + tail > len(pcm):
             label = " + ".join(sorted(kinds))
-            warnings.append(f"{label} tail on {track.name} may be cut off at the timeline end.")
+            missing = ends[track.name] + tail - len(pcm)
+            warnings.append(f"{label} tail on {track.name} may be cut off at the timeline end. "
+                            f"Effects {', '.join(ids)} may need up to {ceil(missing * 1000 / RATE)} ms "
+                            f"({missing} frames) beyond the end based on event length.")
     return dict(
         events=events,
+        **diagnostics,
         **({"warnings": warnings} if warnings else {}),
         samples=len(pcm),
         sample_rate=RATE,
