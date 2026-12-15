@@ -29,12 +29,13 @@ def test_curve_lands_event_on_actual_frame():
     rates, ramps = resolve_ramps([dict(clip=0, entry=1.5, exit=0.5, speed=0.5)], None, 1)
     assert rates == [0.5]
     timing = dict(timing=dict(fps=30), safe_spans={"0": [[3, 6]]})
-    events = [dict(clip=0, source_event=4.5, target_beat=3.013)]
+    events = [dict(clip=0, source_event=4.5, target_beat=3.013, action_span=[4.4, 4.6])]
     placed, reports = align_events([clip()], events, timing, 2, ramps)
     mapped = TimelineClip.model_validate(attach_ramp(placed[0], ramps[0]))
     assert mapped.time_map.sample_frames(60)[reports[0]["preview_frame"]] == pytest.approx(4.5)
     assert mapped.source_start != 4
     assert reports[0]["offset_ms"] == -13
+    assert reports[0]["source_margin_after"] == pytest.approx(mapped.source_end - 4.6)
 
 
 @pytest.mark.parametrize("change", [dict(clip=True), dict(clip=1), dict(entry=0), dict(exit=float("inf")),
