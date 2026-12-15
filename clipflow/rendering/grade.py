@@ -9,6 +9,7 @@ from typing import Optional, Union
 
 import numpy as np
 
+from clipflow.contracts.grade import validate_curves
 from clipflow.rendering.bloom import Bloom
 from clipflow.rendering.glow import Glow
 from clipflow.rendering.grain import FilmGrain
@@ -68,13 +69,7 @@ def validate_grade(
         raise ValueError("Expected 2 to 8 #RRGGBB colors from shadows to highlights")
     if not math.isfinite(mix) or not 0 <= mix <= 1:
         raise ValueError("Expected mix between 0 and 1")
-    for name, points in (curves or {}).items():
-        if name not in ("master", "red", "green", "blue"):
-            raise ValueError("Unknown curve channel")
-        if not 2 <= len(points) <= 33 or any(len(p) != 2 or not all(0 <= v <= 1 for v in p) for p in points):
-            raise ValueError("Expected 2 to 33 normalized [input, output] pairs")
-        if points[0][0] != 0 or points[-1][0] != 1 or any(a[0] >= b[0] for a, b in zip(points, points[1:])):
-            raise ValueError("Curve inputs must increase from 0 to 1")
+    validate_curves(curves or {})
 
 
 def _cube(

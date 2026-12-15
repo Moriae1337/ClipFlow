@@ -345,7 +345,13 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
         from clipflow.scenes import inspect_repeated_frames
 
         extra["repeated_frames"] = inspect_repeated_frames(path, start, end)
-    sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None, **LOOK_SHOT_SIZES[size])
+    from clipflow.application.editing.picture_review import sample_review
+
+    stats = []
+    sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None,
+                                       sample_stats=stats, **LOOK_SHOT_SIZES[size])
+    if not crop:
+        extra.update(sample_review(stats, times))
     # Live 2026-12-09: on a fast AMV one detected shot held three pictures; the agent trimmed by guess.
     cuts = find_inner_cuts(path, start, end)
     # Live 2026-12-10: talking shots were picked with no line and stayed silent mouths; show it while choosing.
@@ -353,6 +359,18 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
               if s.text.strip() and s.end > start and s.start < end]
     muted = muted_spans(video)
     silent = muted_share(start, end, muted)
+    review = extra.setdefault("picture_review", {})
+    review["focus"] = (
+        "What should the viewer follow? If only that subject needs separation, consider segment_mask "
+        "with an add_adjustment grade after timing. Leave clear shots alone."
+    )
+    if cuts:
+        review["timing"] = "Verify and split internal cuts before slowing any action."
+    elif not spoken:
+        review["timing"] = (
+            "If the gesture is too brief, inspect_motion or shot_cues can locate it. "
+            "Compare try_cut retiming with interpolation=rife only on continuous motion."
+        )
     return dict(shot=sid[:SHOT_ID_CHARS] if sid else None, range=[round(start, 3), round(end, 3)],
                 frames=[dict(frame=k, time=t) for k, t in enumerate(times)], cuts=cuts,
                 motion_samples=_motion_rows([found] if shot is not None else snapshot["shots"], start, end),
@@ -1652,6 +1670,15 @@ def _cut_attempt(
     sheets = cut_sheets([(c["asset_path"], c["source_start"], c["source_end"]) for c in clips])
     listed_voices = list_voices(voices)
     extra = dict(dialogue_diagnostics=diagnostics) if diagnostics else {}
+    slow = [i for i, clip in enumerate(clips)
+            if clip.get("speed", 1) < 1 and not clip.get("time_map")
+            and not any(voice_overlap(clip, voice) > 0 for voice in voices)]
+    if slow:
+        extra["picture_review"] = {
+            "constant_slow_clips": slow,
+            "review": "Speed alone uses source frames. If continuous motion stutters, compare interpolation='rife' "
+                      "in those try_cut retiming entries. Retain other overrides and check speech and cuts.",
+        }
     if voices:
         extra["dialogue_intervals"] = speech_review.intervals(clips, voices)
     if cut_times is not None:
@@ -1780,6 +1807,8 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
     problems = []
 
     def show(k):
+        from clipflow.application.editing.picture_review import clip_review
+
         write_json_atomic(marker, dict(shown=k, answers=(state or {}).get("answers", {}), revision=signature))
         write_json_atomic(cut_artifact(plan, ".seen.json"), dict(problems=["speech review in progress"]))
         n = clip_needs[k] if k < len(clip_needs) else None
@@ -1793,7 +1822,7 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
         return dict(status="look", clip=k, clips=count, planned=planned, line=voiced.get(k), ask=ask + " " + speech_review.ASK,
                     picture=clips[k], voices=[v for v in voices if voice_overlap(clips[k], v) > 0],
                     problems=problems, brief=chapter.get("brief"), story=chapter.get("story"),
-                    sheets=clip_sheet(clips[k], k))
+                    picture_review=clip_review(clips[k], k, k in voiced), sheets=clip_sheet(clips[k], k))
 
     if answer is None or state is None:
         if answer is not None:
@@ -1914,6 +1943,10 @@ def look_final(final_plan: PathLike, video: PathLike, answer: Optional[dict] = N
     origin = data.get("music_start", data["clips"][0]["timeline_start"])
     intervals = [[c["timeline_start"] - origin, c["timeline_end"] - origin] for c in data["clips"]]
     return dict(status="look", marks=[dict(time=round(t, 2), label=label) for t, label in marks],
+                picture_review="Check the worst cut at speed. Fix a rushed action in try_cut before grading. "
+                               "For distracting changes in brightness or color, compare analyze_color on both sides. "
+                               "Use add_adjustment on the preview for a grade, optionally limited by segment_mask. "
+                               "Review the resulting composition separately.",
                 ask=ask, preview=str(video), preview_intervals=intervals, sheets=sheets)
 
 

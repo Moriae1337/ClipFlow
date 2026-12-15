@@ -127,6 +127,68 @@ def test_source_mask_follows_trim_speed_reverse_and_loop(workspace):
         assert samples(workspace, plan["composition"], expected[-1], 1)[0] > 120
 
 
+def test_mcp_grade_is_masked_revisable_and_frame_bounded(workspace, request):
+    pytest.importorskip("mcp")
+    import asyncio
+    import json
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.overlay_layers import inspect_composition
+    from clipflow.interfaces.mcp.tools import create_server
+
+    store = MaskRegistryStore(workspace.root)
+    mask = np.zeros((36, 64), np.uint8)
+    mask[:, :48] = 255
+    track = store.storage.save(
+        MaskRevision((mask,)), source_id="base.mp4", start_frame=2, fps=Fraction(30000, 1001)
+    )
+    store.register("lead", track, "manual", {})
+    jobs = EditJobs(workspace)
+    request.addfinalizer(jobs.close)
+    server = create_server(jobs)
+
+    async def call(name, **args):
+        result = await server.call_tool(name, args)
+        parts = result[0] if isinstance(result, tuple) else result
+        return json.loads(parts[0].text)["composition"]
+
+    path = asyncio.run(call("add_adjustment", video="base.mp4", layer_id="tone", start_frame=2,
+                            duration_frames=1, grade={"saturation": 0}, mask={"mask_id": "lead"}))
+    original = samples(workspace, path)
+    assert 10 < original[2] < 35 and max(original[:2] + original[3:]) < 5
+    changed = asyncio.run(call("update_layer", composition=path, layer_id="tone",
+                               grade={"contrast": 0}, mask={"mask_id": "lead", "invert": True}))
+    assert samples(workspace, changed)[2] < 5
+    cleared = asyncio.run(call("update_layer", composition=changed, layer_id="tone", clear_grade=True))
+    assert "grade" not in inspect_composition(workspace, cleared)["layers"][1]
+    assert inspect_composition(workspace, path)["layers"][1]["grade"]["saturation"] == 0
+
+
+def test_adjustment_curve_uses_straight_rgb_and_preserves_alpha():
+    from clipflow.rendering.composition_renderer import render_composition_frame
+
+    plan = Composition(
+        id="scene", width=2, height=1, fps_num=24, duration_frames=1,
+        layers=[
+            dict(id="base", source_id="x", duration_frames=1),
+            dict(id="lift", source_id="@adjustment", adjustment=True, duration_frames=1,
+                 grade={"curves": {"master": [[0, 0], [0.25, 0.5], [1, 1]]}}),
+        ],
+    )
+    image = np.array([[[0.125, 0, 0.5, 0.5], [0, 0, 0, 0]]], np.float32)
+    result = render_composition_frame(plan, 0, lambda *_: image)
+    np.testing.assert_allclose(result, [[[0.25, 0, 0.5, 0.5], [0, 0, 0, 0]]])
+    assert image[0, 0, 0] == 0.125
+
+
+@pytest.mark.parametrize("grade", [
+    {}, {"saturation": 3}, {"exposure": float("nan")}, {"curves": {"red": [[0.2, 0], [1, 1]]}},
+])
+def test_invalid_grade_cannot_be_saved(grade):
+    with pytest.raises(ValueError):
+        VisualLayer(id="a", source_id="@adjustment", adjustment=True, duration_frames=1, grade=grade)
+
+
 def test_group_roundtrip_child_edit_and_adjustment(workspace):
     from clipflow.application.mcp.overlay_layers import add_adjustment, precompose, update_layer
 

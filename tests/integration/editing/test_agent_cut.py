@@ -1073,6 +1073,7 @@ def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tm
 @pytest.mark.parametrize("timing", [
     dict(speeds=[0.25, 0.5], ramps=[dict(clip=0, entry=1.5, exit=0.5)]),
     dict(retiming=[dict(clip=0, speed=0.25, entry=1.5, exit=0.5), dict(clip=1, speed=0.5)]),
+    dict(retiming=[dict(clip=0, speed=0.25, interpolation="rife"), dict(clip=1, speed=0.5, interpolation="rife")]),
 ])
 def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path, muted, timing):
     from contextlib import nullcontext
@@ -1114,6 +1115,13 @@ def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path
     assert result["status"] == "ok"
     assert any("clip 1 overlaps a part with no sound" in note for note in result["notes"]) == bool(muted)
     assert "ramp" not in result["clips"][0]
+    if timing.get("retiming") and "interpolation" in timing["retiming"][1]:
+        saved = json.loads((tmp_path / "cut.edit_plan.json").read_text())["clips"]
+        assert saved[1]["interpolation"] == "rife" and saved[1]["time_map"]
+        assert not saved[0].get("time_map")
+        assert "picture_review" not in result
+    else:
+        assert result["picture_review"]["constant_slow_clips"] == [1]
     assert [(c["requested_speed"], c["speed"]) for c in result["clips"]] == [(0.25, 1.0), (0.5, 0.5)]
     assert any("restored from 0.25x to 1.0x" in note for note in result["notes"])
 
@@ -1276,6 +1284,8 @@ def test_look_shot_times_a_shot_and_passes_size_and_crop(monkeypatch, tmp_path):
     assert [f["time"] for f in result["frames"]] == [4.0, 4.5, 5.0, 5.5, 6.0]
     assert seen["path"] == "v.mp4" and seen["crop"] == [0, 0.7, 1, 1] and seen["per_sheet"] == 4
     assert result["cuts"] == [5.0]
+    assert "split" in result["picture_review"]["timing"]
+    assert "segment_mask" in result["picture_review"]["focus"]
     assert result["motion_samples"] == [[4.5, 0.1257], [5.0, 0.8]]
     ranged = agent_cut.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", start=1, end=2.05, frames=4)
     assert ranged["shot"] is None and ranged["range"] == [1.0, 2.05] and seen["crop"] is None
@@ -1863,6 +1873,7 @@ def test_check_cut_shows_one_clip_at_a_time_and_takes_answers_in_turn(monkeypatc
     first = agent_cut.check_cut(plan)
     assert first["clip"] == 0 and first["sheets"] == [b"clip 0"] and first["planned"] == "close: Gin smiles at the camera"
     assert "Line" not in first["ask"] and "fits" in first["ask"]
+    assert "try_cut" in first["picture_review"]["timing"]
     again = agent_cut.check_cut(plan)
     assert again["clip"] == 0
     blank = agent_cut.check_cut(plan, dict(first="", last="x", fits="yes"))
@@ -1872,6 +1883,7 @@ def test_check_cut_shows_one_clip_at_a_time_and_takes_answers_in_turn(monkeypatc
     second = agent_cut.check_cut(plan, dict(first="close: Gin smiles", last="close: Gin smiles", fits="yes",
                                             speech="none", bad="none"))
     assert second["clip"] == 1 and second["line"] == 3 and "Line 3 plays over it" in second["ask"]
+    assert "speech sync" in second["picture_review"]["timing"]
     no_fit = agent_cut.check_cut(plan, dict(first="a ceiling", last="a tiny figure", speech="none", bad="none"))
     assert no_fit["clip"] == 1 and no_fit["problems"][0].startswith('clip 1: say whether it shows its need "he leaves"')
     done = agent_cut.check_cut(plan, dict(first="a ceiling and sky", last="a tiny figure far below", fits="no",

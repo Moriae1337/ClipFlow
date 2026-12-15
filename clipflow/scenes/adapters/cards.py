@@ -345,8 +345,8 @@ def create_timed_frame_sheets(
 
     :param crop: ``[x0, y0, x1, y1]`` fractions of the frame to keep and enlarge; the whole frame when None.
     :param labels: One header per frame in place of its number and time.
-    :param sample_stats: Append mean luma and mean absolute BGR change from the previous sample
-        in request order, both on a 0–255 scale. The first change is None.
+    :param sample_stats: Append mean luma, dark pixel fraction and mean absolute BGR change
+        in request order. Levels use 0–255. The first change is None.
     :raises ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
     """
     capture = cv2.VideoCapture(file_path)
@@ -366,6 +366,7 @@ def create_timed_frame_sheets(
                 gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
                 sample_stats.append({
                     "mean_luma_255": round(float(gray.mean()), 2),
+                    "fraction_below_32": round(float((gray < 32).mean()), 4),
                     "change_from_previous_sample_255": (
                         None if previous is None else round(float(cv2.absdiff(small, previous).mean()), 2)
                     ),
