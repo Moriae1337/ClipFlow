@@ -38,3 +38,23 @@ def test_reject_duplicates_and_respect_separate_spans_and_frame_margin():
         with pytest.raises(ValueError, match="needs source"):
             place([event], spans=spans)
     assert place([event], spans=[[10, 11], [11.5, 12.6]])[0][0]["source_start"] == 11.5
+
+
+def test_protect_action_and_suggest_an_alternative_without_retargeting():
+    event = dict(clip=0, source_event=12, target_beat=6.8, action_span=[11.8, 12.4])
+    with pytest.raises(ValueError, match="nearest feasible song second 6.600000000"):
+        place([event])
+    assert event["target_beat"] == 6.8
+    _, reports = place([dict(event, target_beat=6.6)])
+    assert reports[0]["source_margin_after"] == pytest.approx(0)
+    assert reports[0]["source_margin_before"] == pytest.approx(0.4)
+    _, reports = place([dict(event, target_beat=6.5)], speed=1.5)
+    assert reports[0]["source_margin_after"] == pytest.approx(0.35)
+    with pytest.raises(ValueError, match="no feasible frame"):
+        place([dict(event, action_span=[11, 13])])
+
+
+@pytest.mark.parametrize("span", [None, [], [12], [-1, 13], [11, 12], [12.1, 13], [11, float("inf")]])
+def test_action_must_include_source_event(span):
+    with pytest.raises(ValueError, match="action_span"):
+        place([dict(clip=0, source_event=12, target_beat=6.5, action_span=span)])

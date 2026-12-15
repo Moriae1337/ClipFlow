@@ -1652,6 +1652,8 @@ def create_server(jobs):
         Leave own_lines false as well to prevent automatic additions.
         events: slide source trims without moving cuts, at most one per zero-based clip, e.g.
         [{"clip": 0, "source_event": 12.5, "target_beat": 5.25}]. Use original video and song seconds.
+        Optional action_span [start, end] in source seconds protects the full action around source_event.
+        A conflict rejects the placement. Source margins are trim predictions, not decoded observations.
         Choose a time inside the clip. Each clip's event reports the predicted chapter preview frame
         and offset_ms (positive is late). Check the rendered video to confirm the visible action.
         holds: seconds you want each shot on screen, or null for an even share, e.g. holds=[null, 2.5, null]

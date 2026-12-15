@@ -110,6 +110,10 @@ def test_mcp_reports_locked_cuts_on_the_chapter_clock(cut_window, tmp_path, monk
             event, preview_frame=52, fps=30, planned_song_time=6.733333, offset_ms=-3.667)
         impossible = await run(events=[event], trims=[None, [10.6, 14.9], None])
         assert impossible["plan"] is None and "event needs source" in impossible["problems"][0]
+        protected = await run(events=[dict(event, action_span=[11.1, 11.4])])
+        assert protected["clips"][1]["event"]["source_margin_after"] == pytest.approx(11 + 29 / 30 - 11.4)
+        conflict = await run(events=[dict(event, action_span=[11.1, 12.1])])
+        assert conflict["plan"] is None and "nearest feasible" in conflict["problems"][0]
 
     try:
         anyio.run(check)
