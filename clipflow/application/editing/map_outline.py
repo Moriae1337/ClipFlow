@@ -116,12 +116,13 @@ def chapter_count(song_seconds: float) -> int:
 
 
 def energy_profile(activity, song_seconds: float) -> List[Dict[str, Any]]:
-    """Return 5 s windows with a 0-9 energy level and whether beats were detected there.
+    """Return 5 s energy levels and whether the tracked pulse covers each window.
 
     Levels are min-max normalized, overlap-weighted mean ``energy_db``; an empty list means no usable energy.
     """
     if any(r in activity.reason for r in ("silent", "empty_features", "nonfinite_features")):
         return []
+    has_pulse = "insufficient_beats" not in activity.reason.split(",")
     windows: List[Tuple[float, float, Any]] = []
     start = 0.0
     while start < song_seconds - 1e-9:
@@ -142,7 +143,7 @@ def energy_profile(activity, song_seconds: float) -> List[Dict[str, Any]]:
         dict(
             start=round(a, 2), end=round(b, 2),
             level=0 if v is None or high <= low else int(round(9 * (v - low) / (high - low))),
-            beats=not any(x < b and y > a for x, y in activity.unreliable_ranges),
+            beats=has_pulse and not any(x < b and y > a for x, y in activity.unreliable_ranges),
         )
         for a, b, v in windows
     ]

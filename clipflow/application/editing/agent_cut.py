@@ -772,21 +772,32 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
     directory = Path(directory)
     if (start is None) != (end is None):
         raise ValueError("give both start and end to zoom in, or neither for the whole song")
+    summary = directory / "song.json"
+    cached = json.loads(summary.read_text(encoding="utf-8")) if summary.is_file() else None
     if start is not None:
-        whole = look_song(audio, directory)
+        whole = cached if cached is not None else look_song(audio, directory)
         start, end = float(start), float(end)
         if not 0 <= start < end <= whole["duration"] + 0.05 or end - start > LOOK_SONG_ZOOM_SECONDS:
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SONG_ZOOM_SECONDS:g} s "
                              f"inside the {whole['duration']:g} s song")
         music = load_music(whole["music"], audio)
         return dict(song_events(music, start, end), activity=_song_activity(audio, directory, start, end))
-    summary = directory / "song.json"
-    if summary.is_file():
-        return json.loads(summary.read_text(encoding="utf-8"))
+    music_path = directory / "music.json"
+    if cached is not None:
+        # Older summaries treated an empty gap list as evidence of a pulse, even with 0–1 beats.
+        if any(row.get("beats") for row in cached.get("energy", [])):
+            try:
+                beats = json.loads(music_path.read_text(encoding="utf-8"))["music"]["beats"]
+            except (OSError, ValueError, KeyError, TypeError):
+                # A summary can still be inspected. Range requests validate the full analysis.
+                return cached
+            if isinstance(beats, list) and len(beats) < 2:
+                for row in cached["energy"]:
+                    row["beats"] = False
+        return cached
     directory.mkdir(parents=True, exist_ok=True)
     analysis = analyze_music_with_activity(str(audio), target_window=15)
     music = analysis.music
-    music_path = directory / "music.json"
     digest = fingerprint_source(audio)
     write_json_atomic(music_path, dict(format=MUSIC_FORMAT, kind="music", audio_sha256=digest,
                                        music=music.model_dump(mode="json")))

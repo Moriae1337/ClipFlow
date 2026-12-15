@@ -1492,6 +1492,8 @@ def create_server(jobs):
     async def look_song(audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
         """See a song before cutting it in chapters: length, tempo, energy per 5 s (level 0-9) and chapter edges.
 
+        In energy rows, beats means the tracker found a pulse without a flagged gap across the
+        window. It can continue through silence. Check onsets and music_cues for attack evidence.
         With start and end in song seconds (at most 30 s apart), get every beat and onset
         in [start, end), including weak and coincident events. Both lists follow columns:
         [time in song seconds, onset_strength 0-1, accent_score 0-1]. Times are rounded to
