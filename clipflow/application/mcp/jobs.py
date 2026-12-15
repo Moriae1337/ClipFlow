@@ -1019,13 +1019,18 @@ class EditJobs:
                 write_json_atomic(path, seen)
 
     def find_lines(self, video: str, start: float, end: float, catalog_path: Optional[str] = None,
-                   include_details: bool = False, selections: Optional[list] = None) -> dict:
+                   include_details: bool = False, selections: Optional[list] = None, search=None) -> dict:
         """List transcript lines of a workspace source range; see ``agent_cut.find_lines``."""
         from clipflow.application.editing.agent_cut import find_lines
 
         catalog = self.workspace.catalog(catalog_path)
+        if search is not None and search.speaker_transcript:
+            path = self.workspace.contained(self.workspace.root / search.speaker_transcript)
+            if path.suffix.lower() != ".json" or not path.is_file():
+                raise ValueError("Expected a workspace speaker transcript JSON file")
+            search = search.model_copy(update={"speaker_transcript": str(path)})
         result = find_lines(self.workspace.video(video), float(start), float(end), catalog=catalog,
-                            include_details=include_details, selections=selections)
+                            include_details=include_details, selections=selections, search=search)
         self._journal("find_lines", start=start, end=end, lines=len(result["lines"]))
         return result
 
