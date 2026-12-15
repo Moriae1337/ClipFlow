@@ -1323,7 +1323,9 @@ def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch)
     assert first["activity"]["intervals"] == [[0, 2, -10, None, 4, 3, 1.5]]
     assert len(calls) == 1
     cache = folder / "activity-v1.json"
-    for count, content in enumerate([None, "{", '{"audio_sha256":"wrong"}'], 2):
+    legacy = json.loads(cache.read_text())
+    legacy.pop("tempo_checked")
+    for count, content in enumerate([json.dumps(legacy), None, "{", '{"audio_sha256":"wrong"}'], 2):
         if content is None:
             cache.unlink()
         else:

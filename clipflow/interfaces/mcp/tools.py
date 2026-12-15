@@ -1503,7 +1503,8 @@ def create_server(jobs):
         before attack refinement. Compare energy_db and bass_db separately across intervals. delta_db
         is the energy change from the preceding interval. Missing bass and the first delta are null.
         Counts and rates cover each full interval. Use beats and onsets for exact timing. track_reason
-        describes the whole track and beat_gaps lists overlapping gaps.
+        describes the whole track and beat_gaps lists overlapping gaps. Check track_reason for
+        fallback_bpm before relying on 120 BPM. It means the tracker supplied no usable tempo.
         """
         return await anyio.to_thread.run_sync(lambda: jobs.look_song(audio, start, end))
 

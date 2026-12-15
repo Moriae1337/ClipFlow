@@ -698,6 +698,7 @@ def _activity_data(activity, audio_sha256: str) -> dict:
     """Preserve full measurement bounds and flag unavailable bass before caching."""
     bass = "bass_unavailable" not in activity.reason.split(",")
     return dict(audio_sha256=audio_sha256, reason=activity.reason, gaps=activity.unreliable_ranges,
+                tempo_checked=True,
                 samples=[[s.start, s.end, s.energy_db, s.bass_db if bass else None, s.onset_count]
                          for s in activity.samples])
 
@@ -723,16 +724,18 @@ def activity_window(data: dict, start: float, end: float) -> dict:
                 intervals=rows)
 
 
-def _song_activity(audio: PathLike, directory: Path, start: float, end: float) -> dict:
+def _song_activity(audio: PathLike, directory: Path, start: float, end: float, bpm: float) -> dict:
     """Reuse measured activity or fill a missing or outdated cache on the first range request."""
     from clipflow.application.editing.timing import analyze_music_with_activity
     from clipflow.catalog import fingerprint_source
+    from clipflow.music.constants import FALLBACK_BPM
 
     path = directory / "activity-v1.json"
     digest = fingerprint_source(audio)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if data["audio_sha256"] == digest:
+        # Legacy activity cannot distinguish a measured tempo equal to the fallback.
+        if data["audio_sha256"] == digest and (bpm != FALLBACK_BPM or data.get("tempo_checked")):
             return activity_window(data, start, end)
     except (FileNotFoundError, ValueError, TypeError, KeyError, ZeroDivisionError):
         pass
@@ -781,7 +784,7 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SONG_ZOOM_SECONDS:g} s "
                              f"inside the {whole['duration']:g} s song")
         music = load_music(whole["music"], audio)
-        return dict(song_events(music, start, end), activity=_song_activity(audio, directory, start, end))
+        return dict(song_events(music, start, end), activity=_song_activity(audio, directory, start, end, music.bpm))
     music_path = directory / "music.json"
     if cached is not None:
         # Older summaries treated an empty gap list as evidence of a pulse, even with 0–1 beats.

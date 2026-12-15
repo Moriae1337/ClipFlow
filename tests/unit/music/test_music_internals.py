@@ -35,6 +35,22 @@ def signal_operations(monkeypatch):
     return operations
 
 
+@pytest.mark.parametrize("tempo,expected", [(0, True), (120, False)])
+def test_same_bpm_can_be_a_fallback_or_a_measurement(signal_operations, tempo, expected):
+    signal_operations.beat.beat_track = lambda **kwargs: (tempo, np.array([0, 2, 4, 6]))
+    result = analysis.analyze_music_with_activity("fake.wav")
+    assert result.music.bpm == 120
+    assert ("fallback_bpm" in result.activity.reason.split(",")) is expected
+
+
+def test_successful_retry_clears_fallback_even_at_120_bpm(signal_operations):
+    attempts = iter([(0, np.array([])), (120, np.array([0, 2, 4, 6]))])
+    signal_operations.beat.beat_track = lambda **kwargs: next(attempts)
+    result = analysis.analyze_music_with_activity("fake.wav")
+    assert result.music.bpm == 120 and len(result.music.beats) == 4
+    assert "fallback_bpm" not in result.activity.reason
+
+
 def test_analysis_bass_failure_uses_onset_accent(signal_operations):
     def fail(**kwargs):
         raise RuntimeError("bass unavailable")
