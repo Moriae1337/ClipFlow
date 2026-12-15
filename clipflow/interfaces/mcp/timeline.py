@@ -3,7 +3,7 @@
 
 def register_timeline(server, jobs, read, write):
     """Register workspace-scoped timeline operations."""
-    from typing import Optional, Union
+    from typing import Literal, Optional, Union
 
     import anyio
     from mcp.server.fastmcp import Context
@@ -37,10 +37,32 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
 
     @server.tool(
+        annotations=write,
+        meta={
+            "clipflow/category": "audio",
+            "clipflow/related": ["search_sfx", "rank_sfx", "check_model_weights"],
+            "clipflow/examples": [{"action": "start", "folders": ["shared:sfx"]}],
+        },
+    )
+    async def index_sfx(
+        folders: Optional[list[str]] = None,
+        action: Literal["start", "status", "pause", "resume", "refresh"] = "start",
+    ) -> dict:
+        """Manage a background CLAP index for selected local sound folders.
+
+        Use the same folders for status, pause, resume and rank_sfx. Refresh checks
+        library changes and retries skipped files. Indexed files are searchable
+        before completion. Interrupted jobs resume after server restart.
+        """
+        from clipflow.application.editing.cues import index_sfx as control
+
+        return await anyio.to_thread.run_sync(control, jobs.workspace, folders, action)
+
+    @server.tool(
         annotations=read,
         meta={
             "clipflow/category": "audio",
-            "clipflow/related": ["search_sfx", "mix_audio", "mix_sfx", "check_model_weights"],
+            "clipflow/related": ["search_sfx", "index_sfx", "mix_audio", "mix_sfx", "check_model_weights"],
             "clipflow/examples": [{"query": "a car engine idling", "limit": 3}],
         },
     )
@@ -49,11 +71,11 @@ def register_timeline(server, jobs, read, write):
     ) -> dict:
         """Rank local SFX by an English sound description. Requires local CLAP.
 
-        Choose workspace folders or shared:sfx subfolders. First use indexes the selected
-        recordings. Set refresh=true after changes or to retry skipped audio. Otherwise
-        snapshots expire after five minutes. Hybrid reranks the ten best audio matches by
-        distinct title words of 3+ characters, preserving CLAP order on ties. Limit 1–10.
-        Audition before using a returned path on an sfx track in mix_audio.
+        First use starts background indexing. When partial=true check index_sfx status
+        and repeat later, even for empty results. Refresh after changes. Automatic
+        checks run on demand after five minutes. Rank distinct files by their best
+        window, then reorder ten by title overlap. Limit 1–10. best_window and
+        local_peak are source seconds. Audition before using a path with mix_audio.
         """
         from clipflow.application.editing.cues import rank_sfx as rank
 

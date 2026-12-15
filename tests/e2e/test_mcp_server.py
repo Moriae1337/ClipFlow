@@ -137,7 +137,7 @@ EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
     "inspect_graphics_source",
     "render_graphics",
     "rerender_graphics",
-    "rank_sfx", "review_reel", "fetch_model_weights", "replace_layer_source",
+    "rank_sfx", "index_sfx", "review_reel", "fetch_model_weights", "replace_layer_source",
     "get_job_status", "cancel_job", "get_job_scene_card",
 }
 
@@ -427,6 +427,8 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert tools["search_sfx"].annotations.openWorldHint is False
             assert set(tools["search_sfx"].inputSchema["properties"]) == {"folders", "page", "limit"}
             assert set(tools["rank_sfx"].inputSchema["properties"]) == {"query", "folders", "limit", "refresh"}
+            assert set(tools["index_sfx"].inputSchema["properties"]) == {"folders", "action"}
+            assert tools["index_sfx"].annotations.openWorldHint is False
             with pytest.raises(ValueError, match="always uses hybrid"):
                 await server.call_tool("rank_sfx", {"method": "legacy", "query": "tap"})
             with pytest.raises(ValueError, match="only browses"):

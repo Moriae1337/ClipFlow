@@ -17,6 +17,19 @@ def open_index(ws):
     with closing(connect_sqlite(path)) as db:
         with atomic_write(db):
             db.execute("""
+                CREATE TABLE IF NOT EXISTS sfx_progress (
+                    scope TEXT PRIMARY KEY NOT NULL,
+                    folders TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    total INTEGER,
+                    indexed INTEGER NOT NULL,
+                    skipped INTEGER NOT NULL,
+                    windows INTEGER NOT NULL,
+                    reused INTEGER NOT NULL,
+                    error TEXT
+                )
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS sfx_scopes (
                     scope TEXT PRIMARY KEY NOT NULL,
                     generation INTEGER NOT NULL DEFAULT 0,
@@ -71,7 +84,7 @@ def version(db, scope):
     ).fetchone() or (0, 0)
 
 
-def read_entries(db, scope, dim):
+def read_entries(db, scope, dim, decode=decode_vector):
     """Read one consistent snapshot and mark invalid vectors for repair."""
     entries = {}
     with atomic_write(db):
@@ -82,7 +95,7 @@ def read_entries(db, scope, dim):
             vector = None
             if error is None:
                 try:
-                    vector = decode_vector(blob, dim)
+                    vector = decode(blob, dim)
                 except ValueError:
                     error = "InvalidVector"
             entries[path] = (sig, vector, error)

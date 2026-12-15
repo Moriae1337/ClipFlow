@@ -50,7 +50,15 @@ def main(argv=None) -> int:
             )
             logging.warning(jobs.warning)
         try:
-            run_stdio(create_server(jobs))
+            server = create_server(jobs)
+            try:
+                if workspace.cache_path("clap", "index-v1").is_file():
+                    from clipflow.application.editing.cues import resume_sfx
+
+                    resume_sfx(workspace)
+            except Exception:
+                logging.exception("Could not restore SFX indexing. Other editing tools remain available.")
+            run_stdio(server)
         finally:
             jobs.close()
     return 0

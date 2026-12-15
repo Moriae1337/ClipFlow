@@ -75,6 +75,7 @@ def test_mcp_sdk_contract_matches_original():
                 "music_cues",
                 "shot_cues",
                 "rank_sfx",
+                "index_sfx",
                 "render_project",
                 "review_reel",
                 "separate_audio",
@@ -325,7 +326,8 @@ def test_main_closes_jobs_after_success_or_server_failure(monkeypatch, failure_s
     from clipflow.interfaces import mcp_server
 
     events = []
-    monkeypatch.setattr(workspace, "Workspace", lambda path: events.append("workspace") or object())
+    stub = SimpleNamespace(cache_path=lambda *parts: FIXTURES / "absent-sfx-index")
+    monkeypatch.setattr(workspace, "Workspace", lambda path: events.append("workspace") or stub)
     monkeypatch.setattr(
         jobs,
         "EditJobs",
