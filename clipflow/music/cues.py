@@ -3,6 +3,8 @@
 import math
 
 import numpy as np
+from scipy.fft import rfft
+from scipy.signal import find_peaks
 
 
 def context_bounds(start: float, end: float, rate: int) -> tuple[int, int]:
@@ -39,8 +41,11 @@ def select_context(raw, pcm, origin, rate, start, end):
             sample = origin + _anchor(pcm, index, hop)
             at = sample / rate
             if start <= at < end:
-                yield dict(row, at=at, sample=sample, grid_at=(origin + index) / rate,
-                           support=index >= 20 * hop and index <= (frames - 20) * hop)
+                item = dict(row, at=at, sample=sample, grid_at=(origin + index) / rate,
+                            support=index >= 20 * hop and index <= (frames - 20) * hop)
+                if item.get("candidate") == "kick":
+                    item["candidate"] = "low attack"
+                yield item
 
     drops = list(points(raw["drops"]))
     for row in drops:
@@ -61,3 +66,134 @@ def select_context(raw, pcm, origin, rate, start, end):
         note="Song seconds. Rank within request. Thresholds depend on analyzed context. "
              "Support requires 400 ms on both sides. A short decode may indicate EOF.",
     )
+
+
+def _shares(frames, rate):
+    """Measure stereo power fractions without mixing opposite phases to mono."""
+    length = frames.shape[1]
+    freq = np.fft.rfftfreq(length, 1 / rate)
+    edges = np.searchsorted(freq, [180, 3000])
+    window = np.hanning(length).astype(frames.dtype)[:, None]
+    result = []
+    for offset in range(0, len(frames), 100):
+        spectrum = rfft(frames[offset:offset + 100] * window, axis=1)
+        power = (abs(spectrum) ** 2).sum(axis=2)
+        bands = np.add.reduceat(power, [0, *edges], axis=1)
+        result.append(bands / np.maximum(bands.sum(axis=1, keepdims=True), 1e-12))
+    return np.vstack(result)
+
+
+def _switches(shares, energy):
+    """Find sustained changes of dominant band with separation in at least one band."""
+    windows = np.lib.stride_tricks.sliding_window_view(shares, 10, axis=0)
+    med = np.median(windows, axis=2)
+    low, high = windows.min(axis=2), windows.max(axis=2)
+    left, right = med[:-10], med[10:]
+    separated = (high[:-10] < low[10:]) | (low[:-10] > high[10:])
+    source, target = left.argmax(axis=1), right.argmax(axis=1)
+    changed = source != target
+    above_floor = np.lib.stride_tricks.sliding_window_view(energy, 20).min(axis=1) > 1 / 32768
+    indices = np.flatnonzero(changed & separated.any(axis=1) & above_floor)
+    # Overlapping comparisons may flicker around one switch. Preserve opposite transitions.
+    split = (np.diff(indices) >= 10) | (np.diff(source[indices]) != 0) | (np.diff(target[indices]) != 0)
+    for group in np.split(indices, np.flatnonzero(split) + 1):
+        if not len(group):
+            continue
+        # Pick one boundary in each run by the immediate two-frame contrast.
+        jumps = np.linalg.norm(shares[group + 10] - shares[group + 9], axis=1)
+        j = int(group[jumps.argmax()])
+        yield j + 10, left[j], right[j]
+
+
+def _windows(energy, shares, first, stop, duration, origin, rate, changes):
+    """Compare distinct placements of the requested length, with no automatic editing."""
+    length = math.ceil(duration * 50)
+    if stop - first < length:
+        return dict(options=[], reason="Insufficient complete 20 ms frames for this duration.")
+    if not np.any(energy[first:stop] > 1 / 32768):
+        return dict(options=[], reason="No activity above the PCM floor.")
+    power = energy[first:stop].astype(float) ** 2
+    middle = power * shares[first:stop, 1]
+    prefix = np.r_[0.0, np.cumsum(middle)]
+    costs = prefix[length:] - prefix[:-length]
+    options = []
+
+    def add(i, basis):
+        start = (origin + (first + i) * (rate // 50)) / rate
+        if any(start < w["end"] and start + duration > w["start"] for w in options):
+            return
+        options.append(dict(start=start, end=start + duration, basis=basis,
+                            mid_power=float(costs[i] / length)))
+
+    if changes:
+        center = round((changes[0]["at"] - origin / rate) * 50) - first
+        add(max(0, min(len(costs) - 1, center - length // 2)), "center_change")
+    for i in np.argsort(costs, kind="stable"):
+        previous = len(options)
+        add(int(i), "low_mid_power")
+        if len(options) > previous:
+            break
+    return dict(options=options, reason="Non-overlapping windows. Mid-band power does not identify vocals.")
+
+
+def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None):
+    """Add acoustic alternatives and their measured local support to a fresh cue response."""
+    hop = rate // 50
+    frames = pcm[:len(pcm) // hop * hop].reshape(-1, hop, 2)
+    energy = np.sqrt(np.mean(frames**2, axis=(1, 2)))
+    shares = _shares(frames, rate)
+    start, end = result["range"]
+    first = max(0, math.ceil(start * 50) - origin // hop)
+    stop = min(len(energy), math.floor(end * 50) - origin // hop)
+    rises = np.diff(energy, prepend=energy[0])
+    changes = []
+
+    def record(i, kind, **fields):
+        index = int(i) * hop
+        sample = _anchor(pcm, index, hop) if kind == "rise" else index
+        at = (origin + sample) / rate
+        if start <= at < end:
+            before = energy[max(0, i - 10):i]
+            after = energy[i:i + 10]
+            if kind == "rise":
+                tail = energy[i:i + 100]
+                back = np.flatnonzero(tail <= energy[i - 1])
+                length = int(back[0]) if back.size else len(tail)
+                peak = int(i) + int(tail[:length].argmax())
+                fields.update(peak_frame_start_s=(origin + peak * hop) / rate,
+                              return_at=(origin + (int(i) + length) * hop) / rate if back.size else None)
+            changes.append(dict(at=at, kind=kind, before_rms=float(np.median(before)),
+                                after_rms=float(np.median(after)), comparison_frames=[len(before), len(after)],
+                                **fields))
+
+    for i, left, right in _switches(shares, energy):
+        record(i, "band_switch", before_bands=left.tolist(), after_bands=right.tolist())
+    for i in find_peaks(-rises, distance=5, prominence=gate)[0]:
+        if rises[i] < 0:
+            record(i, "fall", delta=float(rises[i]))
+
+    # Preserve secondary peaks suppressed by the legacy 100 ms spacing.
+    for i in find_peaks(rises, prominence=gate)[0]:
+        if rises[i] > 0:
+            record(i, "rise", delta=float(rises[i]))
+    changes.sort(key=lambda row: row["at"])
+    best = []
+    for kind in ("band_switch", "rise", "fall"):
+        rows = [row for row in changes if row["kind"] == kind]
+        if rows:
+            if kind == "band_switch":
+                best.append(max(rows, key=lambda row: math.dist(row["before_bands"], row["after_bands"])))
+            else:
+                best.append(max(rows, key=lambda row: abs(row["delta"])))
+    result["context"].update(bands_hz=[180, 3000], comparison_s=0.2, changes=len(changes),
+                             vocal_activity="unknown")
+    if window_seconds is not None:
+        result["windows"] = _windows(energy, shares, first, stop, window_seconds, origin, rate, best)
+    if compact:
+        result["context"].update(attacks=len(result["attacks"]), pauses=len(result["pauses"]),
+                                 omitted_drops=result["context"]["omitted_drops"] + max(0, len(result["drops"]) - 1))
+        result["attacks"] = sorted(result["attacks"], key=lambda r: -r["rise"])[:1]
+        result["drops"] = result["drops"][:1]
+        result["pauses"] = sorted(result["pauses"], key=lambda r: r["start"] - r["end"])[:1]
+    result["changes"] = best if compact else changes
+    return result

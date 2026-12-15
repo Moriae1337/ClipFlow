@@ -70,3 +70,53 @@ def test_rank_and_limit_follow_range_selection(step):
     assert selected["drops"][0]["relative_strength"] == 1
     assert len(selected["drops"]) == 8
     assert select_context(raw, step, 0, RATE, 0, 2)["context"]["omitted_drops"] == 9
+
+
+def test_level_preserving_switch_and_return_survive_opposite_channel_phase(step):
+    rng = np.random.default_rng(20261215)
+    noise = rng.choice([-0.1, 0.1], len(step))
+    low = np.repeat(noise[::120], 120)
+    step[:, 0] = low
+    step[2 * RATE:3 * RATE, 0] = noise[2 * RATE:3 * RATE]
+    step[:, 1] = -step[:, 0]
+    assert not inspect(0, 5)["attacks"]
+    result = inspect(0, 5, view="context", window_seconds=1)
+    assert [(row["kind"], row["at"]) for row in result["changes"]] == [("band_switch", 2), ("band_switch", 3)]
+    entry, leave = result["changes"]
+    assert entry["before_bands"][0] > entry["after_bands"][0]
+    assert leave["before_bands"][0] < leave["after_bands"][0]
+    focus, alternative = result["windows"]["options"]
+    assert focus["start"] + 0.5 in (2, 3)
+    assert alternative["end"] <= focus["start"] or alternative["start"] >= focus["end"]
+    assert result["context"]["vocal_activity"] == "unknown"
+
+
+@pytest.mark.parametrize("kind", ["steady", "low", "gain", "silence", "near_zero"])
+def test_switch_rejects_control_backgrounds(step, kind):
+    rng = np.random.default_rng(20261215)
+    if kind != "silence":
+        step[:] = rng.choice([-0.1, 0.1], step.shape)
+    if kind == "low":
+        step[:] = np.repeat(step[::120], 120, axis=0)
+    if kind == "gain":
+        step[:2 * RATE] *= 0.05
+    if kind == "near_zero":
+        step[:2 * RATE] = np.repeat(step[:2 * RATE:120], 120, axis=0)
+        step *= 1e-5
+    result = inspect(0, 5, view="summary", window_seconds=1)
+    assert all(c["kind"] != "band_switch" for c in result["changes"])
+    if kind in ("silence", "near_zero"):
+        assert not result["windows"]["options"]
+
+
+def test_detail_keeps_close_pair_and_recovery(step):
+    step[96000:96960] = 0.1
+    step[99840:100800] = 0.09
+    result = inspect(0, 5, view="context")
+    assert len(result["attacks"]) == 1
+    rises = [c for c in result["changes"] if c["kind"] == "rise"]
+    assert [row["at"] for row in rises] == [2, 2.08]
+    assert rises[0]["return_at"] == 2.02
+    assert rises[0]["peak_frame_start_s"] == 2
+    assert any(c["kind"] == "fall" for c in result["changes"])
+    assert not inspect(0, 5, view="summary", window_seconds=6)["windows"]["options"]
