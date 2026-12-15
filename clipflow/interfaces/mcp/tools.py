@@ -268,6 +268,29 @@ def create_server(jobs):
             lambda: select_audio(jobs.workspace, video, audio_index, language, source_id)
         )
 
+    @server.tool(annotations=write, structured_output=False, meta={
+        "clipflow/category": "dialogue",
+        "clipflow/related": ["prepare_source", "find_lines", "select_source_audio"],
+        "clipflow/examples": [{"video": "scene.mkv", "transcript_id": "revision", "turns_path": "turns.json"}],
+    })
+    async def review_speakers(video: str, transcript_id: str, catalog_path: Optional[str] = None,
+                              turns_path: Optional[str] = None, segmentation_model: Optional[str] = None,
+                              embedding_model: Optional[str] = None, num_speakers: Optional[StrictInt] = None,
+                              threshold: Optional[StrictFloat] = None) -> dict:
+        """Attach source-local voice groups to prepared lines and words without naming people.
+
+        Pin transcript_id from find_lines. Give workspace paths to both local sherpa-onnx models
+        or reuse a source-fingerprinted turns_path JSON. No downloads or identity model calls.
+        Pass the returned speaker_transcript inside find_lines search with include_details=true.
+        Check unknown, mixed or overlapping words before choosing a speaker.
+        """
+        from clipflow.application.speaker_transcripts import review_source_speakers
+
+        return await anyio.to_thread.run_sync(lambda: review_source_speakers(
+            jobs.workspace, video, transcript_id, catalog_path=catalog_path, turns_path=turns_path,
+            segmentation_model=segmentation_model, embedding_model=embedding_model,
+            num_speakers=num_speakers, threshold=threshold))
+
     @server.tool(annotations=write, structured_output=False)
     async def prepare_source(video: str, catalog_path: Optional[str] = None) -> dict:
         """Prepare a video before editing it: cut it into shots, then transcribe its speech with Whisper.
