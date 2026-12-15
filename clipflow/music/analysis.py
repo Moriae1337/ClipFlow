@@ -127,7 +127,8 @@ def analyze_music_with_activity(
     tempo, beat_frames = lib.beat.beat_track(y=y, sr=loaded_sr)
     bpm = float(np.atleast_1d(tempo)[0])
 
-    if bpm <= 0:
+    fallback_bpm = bpm <= 0
+    if fallback_bpm:
         bpm = FALLBACK_BPM
 
     beat_times = lib.frames_to_time(beat_frames, sr=loaded_sr)
@@ -142,6 +143,7 @@ def analyze_music_with_activity(
         alt_gap = float(np.max(np.diff(np.r_[0.0, alt_times, duration])))
         if len(alt_times) > len(beat_times) and alt_gap < gap and np.isfinite(alt_bpm) and alt_bpm > 0:
             bpm, beat_frames, beat_times = alt_bpm, alt_frames, alt_times
+            fallback_bpm = False
 
     rms = lib.feature.rms(y=y)[0]
 
@@ -196,6 +198,7 @@ def analyze_music_with_activity(
         duration=duration,
         hop_length=ANALYSIS_HOP_LENGTH,
         bass_available=bass_available,
+        fallback_bpm=fallback_bpm,
     )
     return PreparedMusic(music, activity)
 
@@ -255,6 +258,7 @@ def prepare_music_activity(
     duration: float,
     hop_length: int = 512,
     bass_available: bool = True,
+    fallback_bpm: bool = False,
 ) -> MusicActivity:
     """Aggregate aligned feature frames without inventing musical beats.
 
@@ -282,6 +286,8 @@ def prepare_music_activity(
     beat_times = beat_times[np.isfinite(beat_times) & (beat_times >= 0) & (beat_times <= duration)]
     if len(beat_times) < 2:
         reasons.append("insufficient_beats")
+    if fallback_bpm:
+        reasons.append("fallback_bpm")
     boundaries = np.unique(np.r_[0, beat_times, duration])
     gaps: tuple[tuple[float, float], ...] = ()
     if len(beat_times) >= 2:
