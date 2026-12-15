@@ -87,6 +87,30 @@ def test_mcp_reports_locked_cuts_on_the_chapter_clock(cut_window, tmp_path, monk
         invalid = await run(cut_times=[])
         assert invalid["plan"] is None and "cut_times" in invalid["problems"][0]
 
+        # Reuse the same chapter through the planned-moments path, with no explicit shots.
+        chapter["moments"] = [dict(shot=shot, saw="wide: color", role="color") for shot in args.pop("shots")]
+        args.pop("needs")
+        baseline = await run()
+        chapter["moments"][1]["hit"] = 6.737
+        intent = await run()
+        assert intent["clips"] == baseline["clips"]
+        assert "cut_report" not in intent and "event" not in intent["clips"][1]
+        assert intent["clips"][1]["at"] == [6.0, 7.5]
+
+        cut = await run(cut_times=[6.737, None])
+        assert cut["cut_report"][0]["preview_frame"] == 52
+        assert cut["clips"][1]["at"][0] == 6.74
+        assert cut["clips"][1]["source"][0] == 10.0
+
+        event = dict(clip=1, source_event=11.2, target_beat=6.737)
+        aligned = await run(events=[event])
+        assert [c["at"] for c in aligned["clips"]] == [c["at"] for c in intent["clips"]]
+        assert aligned["clips"][1]["source"] == [10.47, 11.97]
+        assert aligned["clips"][1]["event"] == dict(
+            event, preview_frame=52, fps=30, planned_song_time=6.733333, offset_ms=-3.667)
+        impossible = await run(events=[event], trims=[None, [10.6, 14.9], None])
+        assert impossible["plan"] is None and "event needs source" in impossible["problems"][0]
+
     try:
         anyio.run(check)
     finally:
