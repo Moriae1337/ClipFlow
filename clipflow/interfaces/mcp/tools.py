@@ -268,6 +268,29 @@ def create_server(jobs):
             lambda: select_audio(jobs.workspace, video, audio_index, language, source_id)
         )
 
+    @server.tool(annotations=write, structured_output=False, meta={
+        "clipflow/category": "dialogue",
+        "clipflow/related": ["prepare_source", "find_lines", "select_source_audio"],
+        "clipflow/examples": [{"video": "scene.mkv", "transcript_id": "revision", "turns_path": "turns.json"}],
+    })
+    async def review_speakers(video: str, transcript_id: str, catalog_path: Optional[str] = None,
+                              turns_path: Optional[str] = None, segmentation_model: Optional[str] = None,
+                              embedding_model: Optional[str] = None, num_speakers: Optional[StrictInt] = None,
+                              threshold: Optional[StrictFloat] = None) -> dict:
+        """Attach source-local voice groups to prepared lines and words without naming people.
+
+        Pin transcript_id from find_lines. Give workspace paths to both local sherpa-onnx models
+        or reuse a source-fingerprinted turns_path JSON. No downloads or identity model calls.
+        Pass the returned speaker_transcript inside find_lines search with include_details=true.
+        Check unknown, mixed or overlapping words before choosing a speaker.
+        """
+        from clipflow.application.speaker_transcripts import review_source_speakers
+
+        return await anyio.to_thread.run_sync(lambda: review_source_speakers(
+            jobs.workspace, video, transcript_id, catalog_path=catalog_path, turns_path=turns_path,
+            segmentation_model=segmentation_model, embedding_model=embedding_model,
+            num_speakers=num_speakers, threshold=threshold))
+
     @server.tool(annotations=write, structured_output=False)
     async def prepare_source(video: str, catalog_path: Optional[str] = None) -> dict:
         """Prepare a video before editing it: cut it into shots, then transcribe its speech with Whisper.
@@ -1567,16 +1590,22 @@ def create_server(jobs):
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
                          include_details: bool = False, selections: Optional[list[dict]] = None,
-                         search: Optional[LineSearch] = None) -> dict:
+                         search: Optional[LineSearch] = None, inspect_audio: bool = False) -> dict:
         """List the source's spoken lines in a range: line index, spoken time, text and reliable.
 
         Optional search={"query":"wait","max_duration":3,"context":true} matches any keyword.
+        Use mode="literal" for a contiguous phrase within one segment, including unspaced text.
+        It folds case, whitespace and apostrophe variants, preserves word order and can return zero hits.
         max_duration includes default single-line padding in seconds. Context may extend beyond the range.
         Use mode="semantic" for offline English similarity ranking. Optional min_similarity filters weak matches.
         Pass speaker_transcript (workspace JSON) and speaker_id for exclusively assigned lines.
+        To inspect overlapping or mixed voices omit speaker_id and request include_details for word assignments.
         Page with offset=next_offset and the returned transcript_id in search. Limit 1-50, default 12.
         Optional selections measure exact source spans before timing a cut. Use [{"segments":[0,2]}]
         or a single segment with word_range=[first,stop) and optional padding=[before,after] in seconds.
+        inspect_audio=true measures 1-4 selections up to 30 seconds each with local Silero VAD.
+        delivery reports source-time speech spans, gaps and word levels in the source mix. Verify by ear.
+        These estimates do not move words, identify emotion or prove a clean cut.
         Set include_details=true for word timestamps, transcript_id, timing_basis, unreliable_reason and single_line
         (padded source_start, source_end and duration in seconds for that segment alone in try_cut).
         Never add durations for a merged range. Compare transcript_id with try_cut(include_words=true).
@@ -1587,7 +1616,7 @@ def create_server(jobs):
         """
         return await anyio.to_thread.run_sync(
             lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details,
-                                    selections=selections, search=search)
+                                    selections=selections, search=search, inspect_audio=inspect_audio)
         )
 
     @server.tool(annotations=write, structured_output=False)
@@ -1691,7 +1720,8 @@ def create_server(jobs):
                               include_words: bool = False):
         """Replace all voices in a new copy of a single-source try_cut chapter with picture timing locked.
 
-        Use try_cut line fields. at_music is absolute song time. Here at_clip defaults to offset=0
+        Use try_cut line fields, including transcript_id with word_sync to place a word at a cue.
+        at_music is absolute song time. Here at_clip defaults to offset=0
         and never moves picture or voice for lip sync. Use [] for silence. Example:
         [{"segments":[0],"at_clip":1,"offset":-0.21,"gain":1.2,"duck_db":-8}].
         Returns the new plan, exact placements and review diagnostics. Run check_cut again.

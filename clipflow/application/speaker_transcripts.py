@@ -19,6 +19,51 @@ from clipflow.dialogue.speakers import (
 from clipflow.infrastructure.json_io import write_json_atomic
 
 
+def review_source_speakers(workspace, video, transcript_id, *, catalog_path=None, turns_path=None,
+                           segmentation_model=None, embedding_model=None, num_speakers=None,
+                           threshold=None):
+    """Publish a local voice review for an explicitly pinned prepared source."""
+    from uuid import uuid4
+
+    from clipflow.catalog import SourceCatalog
+    from clipflow.dialogue.store import get_transcript, latest_transcript_id
+
+    def local_file(value, suffix):
+        path = workspace.contained(workspace.root / value)
+        if path.suffix.lower() != suffix or not path.is_file():
+            raise ValueError(f"Expected a workspace {suffix} file")
+        return path
+
+    source = workspace.video(video)
+    if turns_path is not None:
+        if any(x is not None for x in (segmentation_model, embedding_model, num_speakers, threshold)):
+            raise ValueError("Retained turns cannot be combined with model settings")
+        options = dict(turns_path=local_file(turns_path, ".json"))
+    else:
+        if not segmentation_model or not embedding_model:
+            raise ValueError("Supply turns_path or both local ONNX model files")
+        options = dict(segmentation_model=local_file(segmentation_model, ".onnx"),
+                       embedding_model=local_file(embedding_model, ".onnx"), num_speakers=num_speakers,
+                       threshold=.5 if threshold is None else threshold)
+    source_id = fingerprint_source(source)
+    with SourceCatalog(workspace.catalog(catalog_path)) as db:
+        if not transcript_id or latest_transcript_id(db.connection, source_id) != transcript_id:
+            raise ValueError("Missing or changed transcript_id. Refresh find_lines.")
+        analysis = get_transcript(db.connection, transcript_id)
+    if analysis is None or fingerprint_source(source) != source_id:
+        raise ValueError("Source or transcript changed during speaker review")
+    run = workspace.create_run("speakers-" + uuid4().hex)
+    snapshot = run / "input.json"
+    write_json_atomic(snapshot, analysis.model_dump(mode="json"), overwrite=False)
+    result = build_speaker_review(source, snapshot, run / "review", **options)
+    if fingerprint_source(source) != source_id:
+        raise ValueError("Source changed during speaker review")
+    return dict(status=result["status"], transcript_id=transcript_id, source_id=source_id,
+                speaker_transcript=result["transcript"], review=result["review"],
+                turns_path=str(run / "review" / "turns.json"), speakers=result["speakers"],
+                segments=result["segments"], evidence="retained" if turns_path is not None else "sherpa_onnx")
+
+
 def build_speaker_review(
     video,
     transcript_path,
