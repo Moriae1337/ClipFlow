@@ -2074,16 +2074,25 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
             preview = Path(render_preview(edit, str(final)))
     seconds["render"], clock = round(time.monotonic() - clock, 1), time.monotonic()
     effects = None
+    scene_status = "disabled"
     if source_effects:
         from clipflow.application.editing.effects import add_source_effects
         from clipflow.bootstrap import create_effects_separator
 
         try:
             effects = add_source_effects(edit, preview, effects_dir, create_effects_separator())
+            scene_status = "included" if effects is not None else "empty"
         except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
             # As in song.py: the video keeps music and voice.
+            scene_status = "failed"
             logging.getLogger(__name__).warning("Source effects skipped: %s", error)
     seconds["effects"] = round(time.monotonic() - clock, 1)
     logging.getLogger(__name__).info("apply_cut seconds: %s", seconds)
     return dict(preview=str(preview), plan=str(final_plan), voices=[v["text"] for v in voices],
+                scene_audio=dict(
+                    status=scene_status,
+                    path=str(effects) if effects is not None else None,
+                    warning="Source effects failed and are missing from the preview."
+                    if scene_status == "failed" else None,
+                ),
                 source_effects=effects is not None, open_problems=problems, notes=notes, seconds=seconds, **review_data)

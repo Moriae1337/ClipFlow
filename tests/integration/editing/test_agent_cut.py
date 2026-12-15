@@ -360,6 +360,9 @@ def test_apply_cut_places_voices_and_keeps_open_problems(monkeypatch, tmp_path):
     overlay = rendered[0].dialogue_overlays[0]
     assert (overlay.timeline_start, overlay.asset_path) == (40.5, "stem.wav")
     assert result["source_effects"] is True and result["voices"] == ["hi"]
+    assert result["scene_audio"] == {
+        "status": "included", "path": str(tmp_path / "bed.wav"), "warning": None,
+    }
     assert result["open_problems"] == ["clip 0 goes back"]
     assert result["preview"].endswith("cut.final.mp4")
 
@@ -383,6 +386,21 @@ def test_apply_cut_keeps_the_video_when_effects_fail(monkeypatch, tmp_path):
     plan, _ = apply_fixture(monkeypatch, tmp_path, broken)
     result = agent_cut.apply_cut(plan, catalog=tmp_path / "c.sqlite3")
     assert result["source_effects"] is False and result["preview"].endswith("cut.final.mp4")
+    assert result["scene_audio"]["status"] == "failed"
+    assert result["scene_audio"]["path"] is None
+    assert result["scene_audio"]["warning"]
+
+
+@pytest.mark.parametrize("enabled, status", [(True, "empty"), (False, "disabled")])
+def test_apply_cut_distinguishes_empty_and_disabled_scene_audio(monkeypatch, tmp_path, enabled, status):
+    def empty(*args):
+        assert enabled
+        return None
+
+    plan, _ = apply_fixture(monkeypatch, tmp_path, empty)
+    result = agent_cut.apply_cut(plan, catalog=tmp_path / "c.sqlite3", source_effects=enabled)
+    assert result["source_effects"] is False
+    assert result["scene_audio"] == {"status": status, "path": None, "warning": None}
 
 
 def test_mcp_apply_cut_forwards_to_jobs():
