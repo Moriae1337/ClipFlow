@@ -317,6 +317,43 @@ def register_timeline(server, jobs, read, write):
             revise, jobs.workspace, path, expected_version, track, effect_id, changes, position
         )
 
+    @server.tool(annotations=read, structured_output=False, meta={
+        "clipflow/category": "audio", "clipflow/related": ["inspect_audio", "mix_audio"],
+        "clipflow/examples": [{"path": "remix.mp4", "start": 0.5, "end": 1.5}],
+    })
+    async def listen_audio(path: str, start: float, end: float):
+        """Return up to five seconds of the first audio stream as stereo PCM16 WAV.
+
+        Use file seconds [start, end). Delayed audio starts with silence. EOF may shorten the clip.
+        PCM16 can clip peaks. Only claim listening if the client delivers audible content.
+        """
+        import base64
+
+        from mcp.types import AudioContent
+
+        from clipflow.application.editing.audio_review import listen_audio as listen
+
+        data = await anyio.to_thread.run_sync(listen, jobs.workspace, path, start, end)
+        return [AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(data).decode("ascii"))]
+
+    @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["listen_audio", "mix_audio", "inspect_frames"],
+        "clipflow/examples": [{"path": "remix.mp4", "start": 0, "end": 4, "reference": "master.wav"}],
+    })
+    async def inspect_audio(path: str, start: float, end: float, reference: Optional[str] = None,
+                            marks: Optional[list[dict]] = None, quiet_dbfs: float = -70) -> dict:
+        """Measure full-file levels and a first-stream window of up to 30 file seconds [start, end).
+
+        Compare the same window in reference. Positive delta_ms means later in path. Check uncertainty.
+        Pass up to 64 marks with preview_start and preview_end in this file's seconds, in input order.
+        Quiet intervals use 10 ms stereo blocks. Energy cannot verify speech, identity or sync.
+        """
+        from clipflow.application.editing.audio_review import inspect_audio as inspect
+
+        return await anyio.to_thread.run_sync(
+            inspect, jobs.workspace, path, start, end, reference, marks, quiet_dbfs
+        )
+
     @server.tool(annotations=write)
     async def mix_audio(plan: AudioTimeline, video: Optional[str] = None,
                         timing: Optional[dict] = None) -> dict:
