@@ -1537,7 +1537,8 @@ def test_moment_findings_take_only_shots_the_agent_looked_at():
     assert todo == []
     assert notes == [
         "chapter 0 moment 1: compare shot00002 with one more shot of the same idea and add it to over",
-        "chapter 0: strong hits with no moment: 12.00 (8); give a moment hit=<time> where a shot should land on one"]
+        "chapter 0: strong hits with no moment: 12.00 (8); hit=<time> marks intent only. "
+        "In try_cut, use cut_times for a cut or events for a source action"]
 
 
 @pytest.mark.parametrize("count", [0, 1, 2, 3, 16, 17, 64, 65])
@@ -2035,6 +2036,33 @@ def test_muted_spans_find_digital_silence_but_not_short_pauses(tmp_path):
     [(a, b)] = agent_cut.muted_spans(clip)
     assert abs(a - 4.0) <= 0.15 and abs(b - 7.0) <= 0.15
     assert agent_cut.muted_spans(tmp_path / "missing.mp4") == []
+
+
+@pytest.mark.parametrize("silent_first", [False, True])
+def test_muted_spans_use_first_audio_stream(tmp_path, silent_first):
+    import subprocess
+
+    clip = tmp_path / "tracks.mka"
+    sources = [
+        "anoisesrc=r=8000:d=3:seed=42",
+        "anullsrc=r=8000:cl=mono:d=3",
+    ]
+    if silent_first:
+        sources.reverse()
+
+    subprocess.run(
+        ["ffmpeg", "-v", "error",
+         "-f", "lavfi", "-i", sources[0],
+         "-f", "lavfi", "-i", sources[1],
+         "-map", "0:a", "-map", "1:a",
+         "-disposition:a:0", "0",
+         "-disposition:a:1", "default",
+         "-c:a", "pcm_s16le", str(clip)],
+        check=True,
+    )
+
+    expected = [(0.0, 3.0)] if silent_first else []
+    assert agent_cut.muted_spans(clip) == expected
 
 
 def test_muted_share_and_text_name_the_silent_part():

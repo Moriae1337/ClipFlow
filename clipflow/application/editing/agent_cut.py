@@ -57,8 +57,12 @@ def _muted_spans(path: str, stamp: Tuple[int, int]) -> Tuple[Tuple[float, float]
     import numpy as np
 
     rate = 8000
-    run = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
-                         capture_output=True)
+    run = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path,
+         "-map", "0:a:0", "-vn", "-ac", "1",
+         "-ar", str(rate), "-f", "s16le", "-"],
+        capture_output=True,
+    )
     if run.returncode != 0:
         from clipflow.application.sources.inventory import probe_video
 
@@ -1062,7 +1066,8 @@ def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict
     if open_hits:
         notes.append(f"chapter {k}: strong hits with no moment: "
                      + ", ".join(f"{h['time']:.2f} ({h['strength']})" for h in open_hits[:LISTED_HITS])
-                     + "; give a moment hit=<time> where a shot should land on one")
+                     + "; hit=<time> marks intent only. In try_cut, use cut_times for a cut"
+                       " or events for a source action")
     return problems, todo, notes
 
 
