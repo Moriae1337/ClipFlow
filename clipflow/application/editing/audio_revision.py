@@ -1,4 +1,4 @@
-"""Inspect immutable audio snapshots and publish one validated effect revision."""
+"""Inspect audio snapshots and publish validated copies without editing the parent."""
 
 import json
 from hashlib import sha256
@@ -18,27 +18,47 @@ def _read(workspace, path):
     return source, source.read_bytes()
 
 
-def inspect_audio_plan(workspace: Workspace, path: str) -> dict:
-    """List effect positions and settings without opening source media."""
+def inspect_audio_plan(workspace: Workspace, path: str, include_plan: bool = False) -> dict:
+    """List effect settings and optionally return the full plan without decoding media."""
     source, raw = _read(workspace, path)
     plan = AudioTimeline.model_validate_json(raw)
     return dict(path=source.relative_to(workspace.root).as_posix(), version=sha256(raw).hexdigest(),
+                **({"plan": json.loads(raw)} if include_plan else {}),
                 tracks=[dict(name=t.name, effects=[e.model_dump(mode="json") for e in t.effects])
                         for t in plan.tracks])
+
+
+def read_audio_version(workspace: Workspace, path: str, expected_version: str) -> tuple[dict, AudioTimeline]:
+    """Check the parent file bytes before parsing the timeline."""
+    _, raw = _read(workspace, path)
+    if sha256(raw).hexdigest() != expected_version:
+        raise ValueError("Audio plan version conflict.")
+    data = json.loads(raw)
+    return data, AudioTimeline.model_validate(data)
 
 
 def read_audio_track(workspace: Workspace, path: str, expected_version: str,
                      track: str) -> tuple[dict, AudioTimeline, int]:
     """Return the original JSON, validated timeline and track index from one checked read."""
-    _, raw = _read(workspace, path)
-    if sha256(raw).hexdigest() != expected_version:
-        raise ValueError("Audio plan version conflict.")
-    data = json.loads(raw)
-    original = AudioTimeline.model_validate(data)
+    data, original = read_audio_version(workspace, path, expected_version)
     track_index = next((i for i, t in enumerate(original.tracks) if t.name == track), None)
     if track_index is None:
         raise ValueError("Unknown audio track.")
     return data, original, track_index
+
+
+def revise_audio_gain(workspace: Workspace, path: str, expected_version: str, track: str,
+                      gain_db: float, event: Optional[int] = None) -> dict:
+    """Set absolute dB on a track or a zero-based event in a separate child snapshot."""
+    data, _, index = read_audio_track(workspace, path, expected_version, track)
+    target = data["tracks"][index]
+    if event is not None:
+        if type(event) is not int or not 0 <= event < len(target["events"]):
+            raise ValueError("Unknown event index on this track.")
+        target = target["events"][event]
+    target["gain_db"] = gain_db
+    result = publish_audio_revision(workspace, data, index)
+    return dict(result, parent_path=path, parent_version=expected_version)
 
 
 def revise_audio_effect(workspace: Workspace, path: str, expected_version: str, track: str,

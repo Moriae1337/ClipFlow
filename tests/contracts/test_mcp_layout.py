@@ -86,6 +86,7 @@ def test_mcp_sdk_contract_matches_original():
                 "inspect_audio",
                 "audio_effect_catalog",
                 "cut_audio_plan",
+                "revise_audio_gain",
                 "inspect_audio_plan",
                 "revise_audio_effect",
                 "get_capabilities",

@@ -7,7 +7,7 @@ def register_timeline(server, jobs, read, write):
 
     import anyio
     from mcp.server.fastmcp import Context
-    from pydantic import BaseModel
+    from pydantic import BaseModel, StrictFloat, StrictInt
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.application.model_setup import ModelProfile, model_report
@@ -290,14 +290,31 @@ def register_timeline(server, jobs, read, write):
         "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect"],
         "clipflow/examples": [{"path": "output/mcp/audio-example/audio.json"}],
     })
-    async def inspect_audio_plan(path: str) -> dict:
+    async def inspect_audio_plan(path: str, include_plan: bool = False) -> dict:
         """Read the audio.json path returned as mix_audio.plan or revise_audio_effect.path.
 
         Returns a file version and each track's ordered effect settings. No media is decoded.
+        Use include_plan=true to recover the full plan for mixing or rollback.
         """
         from clipflow.application.editing.audio_revision import inspect_audio_plan as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, path)
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, path, include_plan)
+
+    @server.tool(annotations=write, meta={
+        "clipflow/category": "audio", "clipflow/related": ["inspect_audio_plan", "mix_audio"],
+    })
+    async def revise_audio_gain(path: str, expected_version: str, track: str,
+                                gain_db: StrictFloat, event: Optional[StrictInt] = None) -> dict:
+        """Set absolute gain in dB on a track or one zero-based event in a new copy.
+
+        Use the path and version from inspect_audio_plan. Gain adds to the existing envelope.
+        Sibling edits are independent. Keep the parent for rollback and mix the returned plan.
+        """
+        from clipflow.application.editing.audio_revision import revise_audio_gain as revise
+
+        return await anyio.to_thread.run_sync(
+            revise, jobs.workspace, path, expected_version, track, gain_db, event
+        )
 
     @server.tool(annotations=write, meta={
         "clipflow/category": "audio",
