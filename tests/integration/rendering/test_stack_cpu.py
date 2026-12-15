@@ -24,6 +24,14 @@ def run(*effects):
     return result
 
 
+def test_background_blur_keeps_opaque_alpha_in_compositor_range():
+    layer = np.ones((360, 640, 4), dtype=np.float32)
+    stack = EffectStack(effects=[BlurEffect(sigma=0.014)])
+    result = render_stack(layer, stack, 0, frame_count=1)
+    assert result[..., 3].max() <= 1
+    np.testing.assert_allclose(result[..., 3], 1, atol=1e-6)
+
+
 @pytest.mark.parametrize("shape", ["linear", "ellipse", "rectangle"])
 @pytest.mark.parametrize("angle", [0, 90, -23])
 @pytest.mark.parametrize("feather", [0, 0.03, 0.3])

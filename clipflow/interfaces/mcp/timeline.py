@@ -62,6 +62,8 @@ def register_timeline(server, jobs, read, write):
     ) -> dict:
         """Inspect up to 10 source seconds for motion, possible impacts and interpolation risk.
 
+        For a fleeting action, check its boundaries in inspect_frames before trying render_time_map.
+        For a distracting background around a moving subject, check list_masks before segment_mask.
         Optional fixed mouth rectangle [left,top,right,bottom] in 0–1. Activity cannot identify speech.
         Adaptive mode checks shot motion and compares the rectangle with its surroundings.
         """

@@ -698,8 +698,10 @@ def create_server(jobs):
                            positive: Optional[list[tuple[float, float]]] = None,
                            negative: Optional[list[tuple[float, float]]] = None,
                            model: Literal["fast", "balanced", "quality"] = "balanced") -> dict:
-        """Track one object with local SAM 2.1 on a CFR shot. No download.
+        """Isolate a moving subject for a cutout or background treatment with local SAM 2.1.
 
+        Track one CFR shot. For a time map, track the rendered output on its new frame grid.
+        Review with inspect_mask before using the mask in add_overlay. No download.
         Frame indices are absolute, zero-based. Box is left, top, right, bottom in pixels.
         Use only for subject isolation. Check list_masks for existing work first.
         Supply positive and negative xy points. Reusing the name creates a new version.
@@ -1501,8 +1503,10 @@ def create_server(jobs):
 
     @server.tool(annotations=write)
     async def render_time_map(plan: EditPlan, width: int = 1280, height: int = 720, fps: int = 30) -> dict:
-        """Render clip effects, transitions or forward time maps to a new MP4 and editable plan.
+        """Render slow motion, clip effects, transitions or forward time maps to an MP4 and editable plan.
 
+        For smooth slow motion within one shot, pair clip.time_map with clip.interpolation="rife"
+        when available. Check mapped_decisions.rife for emitted frames and motion_review for warnings.
         Use workspace video paths and a separate audio file for music_path. A time_map is optional.
         Set clip.effect_stack.effects in order (transform, motion_tile, camera_shake, mask, blur,
         directional_blur, zoom_blur, spin_blur, sharpen, camera_lens_blur, compound_blur, box_blur,

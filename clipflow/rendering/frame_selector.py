@@ -3,7 +3,7 @@
 from contextlib import closing
 from typing import Iterator, Optional
 
-from clipflow.contracts.time_map import TimeMap
+from clipflow.contracts.time_map import TimeMap, reaches_frame
 from clipflow.rendering.frame_decoder import DecodedFrame, decode_frames
 from clipflow.rendering.interpolation import InterpolationSession
 from clipflow.rendering.source_clock import SourceVideoClock
@@ -38,7 +38,11 @@ def select_mapped_frames(
         following = next(frames, None)
 
         for target in targets:
-            while following is not None and following.timestamp <= target:
+            while (
+                following is not None
+                and following.timestamp < time_map.keyframes[-1].source
+                and reaches_frame(target, following.timestamp)
+            ):
                 current = following
                 following = next(frames, None)
 
