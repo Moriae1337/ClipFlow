@@ -166,6 +166,23 @@ def _examples(changes):
         yield example
 
 
+def _trends(energy, gate, origin, rate, start, end):
+    """Describe sustained monotonic RMS runs without assigning a percussive anchor."""
+    signs = np.sign(np.diff(energy))
+    bounds = np.r_[0, np.flatnonzero(np.diff(signs)) + 1, len(signs)]
+    for left, right in zip(bounds[:-1], bounds[1:]):
+        if right - left < 10 or not signs[left]:
+            continue
+        a, b = (origin / rate + int(index) / 50 for index in (left, right))
+        if a >= end or b <= start:
+            continue
+        delta = float(energy[right] - energy[left])
+        threshold = gate if np.isscalar(gate) else np.max(gate[left:right + 1])
+        if abs(delta) >= threshold:
+            yield dict(start=a, end=b, delta=delta, open_left=bool(left == 0),
+                       open_right=bool(right == len(signs)))
+
+
 def _windows(energy, shares, first, stop, duration, origin, rate, changes, vocals):
     """Compare placements and retain complete quiet alternatives even when they overlap."""
     length = math.ceil(duration * 50)
@@ -207,8 +224,10 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes, vocal
         latest = min(len(costs) - 1, math.floor((prep - base) * 50 + 1e-9))
         if earliest <= latest:
             position = max(earliest, min(latest, position))
-        add(position, "center_change")
-        options[0].update(change_at=focus["at"], cuts_preparation=options[0]["start"] > prep + 1e-9,
+        add(position, "level_trend" if focus["kind"] == "trend" else "center_change")
+        if focus["kind"] != "trend":
+            options[0]["change_at"] = focus["at"]
+        options[0].update(cuts_preparation=options[0]["start"] > prep + 1e-9,
                           cuts_recovery=None if recovery is None else options[0]["end"] + 1e-9 < recovery)
 
     # An entire quiet interval can be lost if the centered candidate claims part of it.
@@ -282,6 +301,13 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
             record(i, "rise", delta=float(rises[i]))
     changes.sort(key=lambda row: row["at"])
     best = list(_examples(changes)) if compact or window_seconds is not None else []
+    trends = list(_trends(energy, gate, origin, rate, start, end))
+    if trends:
+        strongest = max(trends, key=lambda row: abs(row["delta"]))
+        result["level_trends"] = [strongest] if compact else trends
+        if not best and window_seconds is not None:
+            middle = (max(start, strongest["start"]) + min(end, strongest["end"])) / 2
+            best = [dict(kind="trend", at=middle, rise_start=strongest["start"], return_at=strongest["end"])]
     result["context"].update(bands_hz=[180, 3000], comparison_s=0.2, changes=len(changes),
                              vocal_activity="unknown")
     if vocals:
@@ -295,5 +321,5 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
         result["attacks"] = sorted(result["attacks"], key=lambda r: -r["rise"])[:1]
         result["drops"] = result["drops"][:1]
         result["pauses"] = sorted(result["pauses"], key=lambda r: r["start"] - r["end"])[:1]
-    result["changes"] = best if compact else changes
+    result["changes"] = [row for row in best if row["kind"] != "trend"] if compact else changes
     return result

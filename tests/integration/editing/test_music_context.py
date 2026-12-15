@@ -220,6 +220,28 @@ def test_window_includes_the_measured_rise_and_flags_an_impossible_fit(step):
     assert short["start"] <= short["change_at"] < short["end"]
 
 
+@pytest.mark.parametrize("direction", [1, -1])
+def test_continuous_change_is_an_interval_without_an_invented_hit(step, direction):
+    values = np.r_[np.zeros(50), np.linspace(0, 0.2, 101), np.full(99, 0.2)]
+    if direction < 0:
+        values = 0.2 - values
+    step[:] = np.repeat(values, 960)[:, None]
+    report = inspect(0, 5, view="summary", window_seconds=2.5)
+    assert report["attacks"] == report["changes"] == []
+    trend, = report["level_trends"]
+    assert [trend["start"], trend["end"]] == [1, 3]
+    assert trend["delta"] == pytest.approx(direction * 0.2)
+    window = report["windows"]["options"][0]
+    assert window["basis"] == "level_trend" and "change_at" not in window
+    assert window["start"] <= 1 and window["end"] >= 3
+
+
+def test_constant_and_single_step_are_not_gradual_changes(step):
+    for value in (0.0, 0.1):
+        step[2 * RATE:] = value
+        assert "level_trends" not in inspect(0, 5, view="context")
+
+
 def test_mcp_noise_probe_keeps_legacy_and_exposes_optional_comparison(tmp_path):
     pytest.importorskip("mcp")
     import json

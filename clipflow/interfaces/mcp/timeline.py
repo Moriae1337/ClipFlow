@@ -29,6 +29,8 @@ def register_timeline(server, jobs, read, write):
         recording and detector. Thresholds and ranks may change across requests.
         Summary selects one example per type. Optional alternative_at points to another change
         in the same direction, without assuming a repeated section. Context lists close peaks.
+        level_trends lists continuous RMS changes (positive delta rises, negative fades).
+        These intervals may cross the request and do not imply an impact.
         Band shares are low, middle and high power fractions. Optional window_seconds compares
         placements in summary or context. A full quiet span may overlap a change window.
         Check cuts_preparation and cuts_recovery. Low mid-band power cannot verify speech.
