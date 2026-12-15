@@ -57,8 +57,12 @@ def _muted_spans(path: str, stamp: Tuple[int, int]) -> Tuple[Tuple[float, float]
     import numpy as np
 
     rate = 8000
-    run = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", str(rate), "-f", "s16le", "-"],
-                         capture_output=True)
+    run = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path,
+         "-map", "0:a:0", "-vn", "-ac", "1",
+         "-ar", str(rate), "-f", "s16le", "-"],
+        capture_output=True,
+    )
     if run.returncode != 0:
         from clipflow.application.sources.inventory import probe_video
 

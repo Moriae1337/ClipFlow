@@ -2037,6 +2037,33 @@ def test_muted_spans_find_digital_silence_but_not_short_pauses(tmp_path):
     assert agent_cut.muted_spans(tmp_path / "missing.mp4") == []
 
 
+@pytest.mark.parametrize("silent_first", [False, True])
+def test_muted_spans_use_first_audio_stream(tmp_path, silent_first):
+    import subprocess
+
+    clip = tmp_path / "tracks.mka"
+    sources = [
+        "anoisesrc=r=8000:d=3:seed=42",
+        "anullsrc=r=8000:cl=mono:d=3",
+    ]
+    if silent_first:
+        sources.reverse()
+
+    subprocess.run(
+        ["ffmpeg", "-v", "error",
+         "-f", "lavfi", "-i", sources[0],
+         "-f", "lavfi", "-i", sources[1],
+         "-map", "0:a", "-map", "1:a",
+         "-disposition:a:0", "0",
+         "-disposition:a:1", "default",
+         "-c:a", "pcm_s16le", str(clip)],
+        check=True,
+    )
+
+    expected = [(0.0, 3.0)] if silent_first else []
+    assert agent_cut.muted_spans(clip) == expected
+
+
 def test_muted_share_and_text_name_the_silent_part():
     muted = [(115.0, 219.3)]
     assert agent_cut.muted_share(110.0, 120.0, muted) == 0.5
