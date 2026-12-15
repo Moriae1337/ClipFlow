@@ -286,10 +286,6 @@ def register_timeline(server, jobs, read, write):
         """
         return await anyio.to_thread.run_sync(jobs.cut_audio_plan, plan, plans)
 
-    @server.tool(annotations=read, meta={
-        "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect",
-                                                         "save_audio_preset", "apply_audio_preset"],
-        "clipflow/examples": [{"path": "output/mcp/audio-example/audio.json"}],
     @server.tool(annotations=write, meta={
         "clipflow/category": "audio", "clipflow/related": ["inspect_audio_plan", "list_audio_presets"],
     })
@@ -343,6 +339,10 @@ def register_timeline(server, jobs, read, write):
             apply, jobs.workspace, path, expected_version, track, preset_id, preset_version, prefix
         )
 
+    @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect",
+                                                         "save_audio_preset", "apply_audio_preset"],
+        "clipflow/examples": [{"path": "output/mcp/audio-example/audio.json"}],
     })
     async def inspect_audio_plan(path: str, include_plan: bool = False) -> dict:
         """Read the audio.json path returned as mix_audio.plan or revise_audio_effect.path.
