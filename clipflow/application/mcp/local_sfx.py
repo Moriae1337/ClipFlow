@@ -13,8 +13,8 @@ class LocalSFX:
         self.workspace = workspace
         self.folders = folders
 
-    def search(self, query: str, page: int, limit: int) -> tuple[list[dict], bool]:
-        """Deduplicate overlapping folders and skip links to other directories."""
+    def _matching_paths(self, query: str) -> list[str]:
+        """Collect unique matching sound paths in stable order."""
         if not self.folders or any(not name.strip() for name in self.folders):
             raise ValueError("Select at least one sound folder")
         words = query.casefold().split()
@@ -42,10 +42,32 @@ class LocalSFX:
                                 matches.add(f"{SHARED_SFX}/{relative}")
                         else:
                             matches.add(self.workspace.audio(str(path)).relative_to(root).as_posix())
-        paths = sorted(matches, key=lambda p: (p.casefold(), p))
-        start = (page - 1) * limit
-        results = [
-            {"provider": "local", "title": Path(p).stem, "path": p, "license": None}
-            for p in paths[start:start + limit]
+        return sorted(matches, key=lambda p: (p.casefold(), p))
+
+    @staticmethod
+    def _rows(paths: list[str]) -> list[dict]:
+        """Build portable local sound references."""
+        return [
+            {
+                "provider": "local",
+                "title": Path(path).stem,
+                "path": path,
+                "license": None,
+            }
+            for path in paths
         ]
-        return results, start + limit < len(paths)
+
+    def search(
+        self, query: str, page: int, limit: int
+    ) -> tuple[list[dict], bool]:
+        """Return one page of matching sound paths."""
+        paths = self._matching_paths(query)
+        start = (page - 1) * limit
+        return (
+            self._rows(paths[start:start + limit]),
+            start + limit < len(paths),
+        )
+
+    def candidates(self) -> list[dict]:
+        """Return every eligible sound for local ranking."""
+        return self._rows(self._matching_paths(""))
