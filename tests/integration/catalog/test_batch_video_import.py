@@ -21,6 +21,37 @@ def video_folder(tmp_path):
     return folder
 
 
+def test_audio_stream_inventory(video_folder, tmp_path):
+    from clipflow.application.sources.inventory import probe_audio_streams
+
+    source = video_folder / "camera.MP4"
+    assert probe_audio_streams(source) == []
+
+    target = tmp_path / "tracks.mkv"
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-nostdin",
+        "-i", str(source),
+        "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=1",
+        "-map", "0:v", "-map", "1:a", "-map", "1:a",
+        "-metadata:s:a:0", "language=eng",
+        "-metadata:s:a:1", "language=ukr",
+        "-disposition:a:0", "original",
+        "-disposition:a:1", "default+dub",
+        "-c:v", "copy", "-c:a", "pcm_s16le", str(target),
+    ], check=True, capture_output=True)
+
+    first, second = probe_audio_streams(target)
+    assert (first["audio_index"], first["stream_index"]) == (0, 1)
+    assert (second["audio_index"], second["stream_index"]) == (1, 2)
+    assert first["language"] == "eng"
+    assert second["language"] == "ukr"
+    assert first["roles"] == ["original"]
+    assert second["roles"] == ["dub"]
+    assert not first["default"] and second["default"]
+    assert second["sample_rate"] == 44100
+    assert second["channels"] == 1
+
+
 def import_folder(folder, catalog):
     from clipflow.application.sources.inventory import import_videos
     return import_videos(folder, catalog)

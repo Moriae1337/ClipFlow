@@ -22,6 +22,45 @@ def _probe_json(path: Path, entries: str) -> str:
     return result.stdout
 
 
+def probe_audio_streams(path: Path) -> list[dict]:
+    """List audio streams in FFmpeg audio-selection order."""
+    raw = _probe_json(
+        path,
+        "stream=index,codec_type,codec_name,channels,sample_rate:"
+        "stream_tags=language,title:"
+        "stream_disposition=default,original,dub,comment,"
+        "hearing_impaired,visual_impaired,descriptions",
+    )
+    result = []
+    for stream in json.loads(raw)["streams"]:
+        if stream["codec_type"] != "audio":
+            continue
+        tags = stream.get("tags", {})
+        flags = stream.get("disposition", {})
+        result.append({
+            "audio_index": len(result),
+            "stream_index": stream["index"],
+            "language": tags.get("language"),
+            "title": tags.get("title"),
+            "codec": stream.get("codec_name"),
+            "channels": stream.get("channels"),
+            "sample_rate": (
+                int(stream["sample_rate"])
+                if stream.get("sample_rate") else None
+            ),
+            "default": bool(flags.get("default")),
+            "roles": [
+                name for name in (
+                    "original", "dub", "comment",
+                    "hearing_impaired", "visual_impaired",
+                    "descriptions",
+                )
+                if flags.get(name)
+            ],
+        })
+    return result
+
+
 def _first_video_stream(data: dict) -> dict:
     """Select the first video stream that is not an attached cover."""
     return next(s for s in data["streams"] if s["codec_type"] == "video"
