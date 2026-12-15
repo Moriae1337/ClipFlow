@@ -133,6 +133,7 @@ LEGACY_WITHOUT_DOCS = {
 
 
 EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
+    "audio_effect_catalog",
     "select_source_audio",
     "review_speakers",
     "preview_graphics",

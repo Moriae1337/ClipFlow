@@ -261,11 +261,27 @@ def register_timeline(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(make, jobs.workspace, request)
 
+    @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["mix_audio"],
+        "clipflow/examples": [{"query": "sibilance"}, {"kind": "delay"}],
+    })
+    async def audio_effect_catalog(query: str = "", kind: Optional[str] = None) -> dict:
+        """Find track effects by English or Ukrainian keywords, or list all with no arguments.
+
+        Pass an exact kind for units, parameter schema, automation, mix behavior and one example.
+        """
+        from clipflow.application.editing.audio_effect_catalog import audio_effect_catalog as catalog
+
+        return catalog(query, kind)
+
     @server.tool(annotations=write)
     async def mix_audio(plan: AudioTimeline, video: Optional[str] = None,
                         timing: Optional[dict] = None) -> dict:
         """Write an editable mix and WAV. Optional video copies picture packets into a new MP4.
 
+        Find ordered track effects with audio_effect_catalog. Example plan with a workspace WAV:
+        {"duration":2,"tracks":[{"name":"Contact","role":"sfx","events":[{"path":"click.wav","at":0.8,
+        "duration":0.1}],"effects":[{"id":"d","kind":"delay","delay_ms":180,"repeats":1,"mix":0.35}]}]}
         Use preview seconds at 48 kHz. Event offset and duration are source seconds.
         timeline_anchor is placement before track effects in stereo frames.
         Optional timing={"track":"Contact","start_s":0.5,"end_s":1.2} compares absolute peaks

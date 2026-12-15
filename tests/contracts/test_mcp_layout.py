@@ -82,6 +82,7 @@ def test_mcp_sdk_contract_matches_original():
                 "review_reel",
                 "separate_audio",
                 "mix_audio",
+                "audio_effect_catalog",
                 "get_capabilities",
                 "check_model_weights",
                 "fetch_model_weights",
