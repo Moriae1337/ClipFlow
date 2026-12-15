@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from clipflow.infrastructure.cuda import is_cuda_runtime_failure
 from clipflow.infrastructure.model_paths import model_directory
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ class BanditEffectsSeparator:
         self.weights = Path(root) / WEIGHTS
         self._model: Any = None
         self._device = "cpu"
+        self._force_cpu = False
 
     def _load(self) -> Any:
         if self._model is not None:
@@ -52,9 +54,9 @@ class BanditEffectsSeparator:
         model = MultiMaskMultiSourceBandSplitRNNSimple(**MODEL_CONFIG)
         state = torch.load(self.weights, map_location="cpu", weights_only=True)
         model.load_state_dict(state.get("state_dict", state))
-        self._device = "cuda" if torch.cuda.is_available() else "cpu"
-        logger.info("Loaded BandIt Plus on %s", self._device.upper())
+        self._device = "cuda" if not self._force_cpu and torch.cuda.is_available() else "cpu"
         self._model = model.to(self._device).eval()
+        logger.info("Loaded BandIt Plus on %s", self._device.upper())
         return self._model
 
     def effects(self, audio: np.ndarray) -> np.ndarray:
@@ -69,6 +71,20 @@ class BanditEffectsSeparator:
         return self._separate(audio, MODEL_CONFIG["stems"])
 
     def _separate(self, audio: np.ndarray, names: list[str]) -> dict[str, np.ndarray]:
+        """Retry the entire excerpt once so no output contains partially accumulated chunks."""
+        try:
+            return self._separate_once(audio, names)
+        except Exception as error:
+            if self._device != "cuda" or not is_cuda_runtime_failure(error):
+                raise
+            reason = str(error)
+        self._model = None
+        self._device = "cpu"
+        self._force_cpu = True
+        logger.warning("BandIt CPU fallback: %s", reason)
+        return self._separate_once(audio, names)
+
+    def _separate_once(self, audio: np.ndarray, names: list[str]) -> dict[str, np.ndarray]:
         import torch
         from torch.nn import functional as F
 
