@@ -2110,10 +2110,10 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(publish, jobs.workspace, recipe)
 
     from clipflow.interfaces.mcp.animation import register_animation
-+    from clipflow.interfaces.mcp.audio_dsp import register_audio_dsp
+    from clipflow.interfaces.mcp.audio_dsp import register_audio_dsp
     from clipflow.interfaces.mcp.timeline import register_timeline
 
     register_animation(server, jobs, read, write)
-+    register_audio_dsp(server, jobs, read, write)
+    register_audio_dsp(server, jobs, read, write)
     register_timeline(server, jobs, read, write)
     return server

@@ -61,9 +61,9 @@ def test_mcp_sdk_contract_matches_original():
             if tool.name
             not in (
                 "get_model_requests",
-+                "save_audio_dsp",
-+                "inspect_audio_dsp",
-+                "apply_audio_dsp",
+                "save_audio_dsp",
+                "inspect_audio_dsp",
+                "apply_audio_dsp",
                 "submit_model_responses",
                 "start_song_edit",
                 "revise_chapter",
