@@ -19,7 +19,8 @@ def register_timeline(server, jobs, read, write):
     @server.tool(annotations=read)
     async def music_cues(audio: str, start: float, end: float, adaptive: bool = False,
                          view: Literal["legacy", "context", "summary"] = "legacy",
-                         window_seconds: Optional[float] = None) -> dict:
+                         window_seconds: Optional[float] = None,
+                         pulse_tolerance_ms: Optional[Literal[20, 40, 80]] = None) -> dict:
         """Inspect up to 120 song seconds. Set adaptive for local attack and buildup thresholds.
 
         Use context for a song-aligned 20 ms grid with neighboring evidence. Points belong
@@ -28,11 +29,15 @@ def register_timeline(server, jobs, read, write):
         Summary selects one example per type. Context lists all changes, including close peaks.
         Band shares are low, middle and high power fractions. Optional window_seconds compares
         non-overlapping placements in summary or context. Low mid-band power cannot verify speech.
+        For up to 30 s, pulse_tolerance_ms also runs look_song (may analyze the whole file).
+        Match stereo attacks to beat and onset rows in this range. Null means no unique match.
+        Counts cover all attacks, summary gives offsets for the strongest one only.
         """
         from clipflow.application.editing.cues import music_cues as inspect
 
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive,
-                                              view, window_seconds)
+                                              view, window_seconds, pulse_tolerance_ms,
+                                              jobs.look_song if pulse_tolerance_ms is not None else None)
 
     @server.tool(annotations=read)
     async def shot_cues(

@@ -120,3 +120,29 @@ def test_detail_keeps_close_pair_and_recovery(step):
     assert rises[0]["peak_frame_start_s"] == 2
     assert any(c["kind"] == "fall" for c in result["changes"])
     assert not inspect(0, 5, view="summary", window_seconds=6)["windows"]["options"]
+
+
+@pytest.mark.parametrize("tolerance,offset,ambiguous", [(20, None, False), (40, 40, False), (80, None, True)])
+def test_pulse_joins_only_unique_in_range_measurements(step, tolerance, offset, ambiguous):
+    step[2 * RATE:] = 0.1
+    calls = []
+
+    def read(audio, start, end):
+        calls.append((audio, start, end))
+        return dict(beats=[[1.96], [2.08]], onsets=[[2.01]], activity=dict(track_reason="ok"))
+
+    inspect(1, 3, view="summary", song_reader=read)
+    assert not calls
+    r = inspect(1, 3, view="summary", song_reader=read, pulse_tolerance_ms=tolerance)
+    assert calls == [("step.wav", 1, 3)]
+    assert r["pulse"]["rows"] == [[2, offset, -10, ambiguous, False]]
+    assert r["pulse"]["matched_beats"] == int(offset is not None)
+
+
+def test_pulse_does_not_assign_one_beat_to_two_attacks():
+    from clipflow.music.cues import pulse_evidence
+
+    song = dict(beats=[[2.05]], onsets=[], activity=dict(track_reason="insufficient_beats"))
+    result = pulse_evidence([dict(at=2), dict(at=2.1)], song, 80)
+    assert result["matched_beats"] == 0 and result["median_interval_s"] is None
+    assert all(row[3] and row[1] is None for row in result["rows"])

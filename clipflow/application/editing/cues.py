@@ -95,22 +95,34 @@ def _events(pcm, start, persistence=True, adaptive=False, *, gate_only=False, al
     )
 
 
-def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seconds=None):
+def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seconds=None,
+               pulse_tolerance_ms=None, song_reader=None):
     """Return candidate changes on the song clock."""
     if not 0 <= start < end or end - start > 120:
         raise ValueError("Use a range of at most 120 seconds.")
+    if pulse_tolerance_ms is not None and (
+        view == "legacy" or end - start > 30 or pulse_tolerance_ms not in (20, 40, 80) or song_reader is None
+    ):
+        raise ValueError("Compare pulses in context or summary over at most 30 s with tolerance 20, 40 or 80 ms.")
     if window_seconds is not None and (view == "legacy" or not 0 < window_seconds <= 120):
         raise ValueError("Use window_seconds in (0, 120] with context or summary.")
     if view == "legacy":
         return _events(_decode(ws.audio(audio), start, end - start), start, adaptive=adaptive)
     if view not in ("context", "summary"):
         raise ValueError("Choose legacy, context or summary.")
-    from clipflow.music.cues import context_bounds, describe_context, select_context
+    from clipflow.music.cues import context_bounds, describe_context, pulse_evidence, select_context
 
     first, stop = context_bounds(start, end, RATE)
     pcm = _decode(ws.audio(audio), first / RATE, (stop - first) / RATE)
     raw = _events(pcm, 0, adaptive=adaptive, all_drops=True)
     result = select_context(raw, pcm, first, RATE, start, end)
+    if pulse_tolerance_ms is not None:
+        song = song_reader(audio, start, end)
+        pulse = pulse_evidence(result["attacks"], song, pulse_tolerance_ms)
+        if view == "summary" and result["attacks"]:
+            strongest = max(result["attacks"], key=lambda a: a["rise"])["at"]
+            pulse["rows"] = [row for row in pulse["rows"] if row[0] == strongest]
+        result["pulse"] = pulse
     return describe_context(result, pcm, first, RATE, raw["gate"], compact=view == "summary",
                             window_seconds=window_seconds)
 

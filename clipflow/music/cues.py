@@ -1,10 +1,47 @@
 """Select local stereo evidence on an absolute sample clock."""
 
 import math
+from bisect import bisect_left, bisect_right
 
 import numpy as np
 from scipy.fft import rfft
 from scipy.signal import find_peaks
+
+
+def pulse_evidence(attacks, song, tolerance_ms):
+    """Relate stereo attack times to visible look_song rows without resolving competing matches."""
+    times = sorted(row["at"] for row in attacks)
+    tolerance = tolerance_ms / 1000
+
+    def relate(points):
+        grid = sorted(row[0] for row in points)
+        matched, ambiguous = {}, set()
+        for t in times:
+            left = bisect_left(grid, t - tolerance - 1e-9)
+            right = bisect_right(grid, t + tolerance + 1e-9)
+            if left == right:
+                continue
+            mark = grid[left]
+            if (right - left > 1 or bisect_right(times, mark + tolerance + 1e-9)
+                    - bisect_left(times, mark - tolerance - 1e-9) > 1):
+                ambiguous.add(t)
+            else:
+                matched[t] = round((t - mark) * 1000, 3)
+        return matched, ambiguous
+
+    beats = sorted(b[0] for b in song["beats"])
+    intervals = np.diff(beats)
+    median = float(np.median(intervals)) if len(intervals) else None
+    beat, uncertain_beats = relate(song["beats"])
+    onset, uncertain_onsets = relate(song["onsets"])
+    return dict(
+        tolerance_ms=tolerance_ms, beat_count=len(beats), matched_beats=len(beat),
+        median_interval_s=median,
+        interval_mad_s=float(np.median(abs(intervals - median))) if median is not None else None,
+        track_reason=song["activity"]["track_reason"],
+        columns=["attack_s", "attack_minus_beat_ms", "attack_minus_onset_ms", "beat_ambiguous", "onset_ambiguous"],
+        rows=[[t, beat.get(t), onset.get(t), t in uncertain_beats, t in uncertain_onsets] for t in times],
+    )
 
 
 def context_bounds(start: float, end: float, rate: int) -> tuple[int, int]:
