@@ -15,13 +15,15 @@ def register_timeline(server, jobs, read, write):
     from clipflow.contracts.narration import Narration
     from clipflow.contracts.project import ProjectPlan
     from clipflow.contracts.review_policy import ReviewPolicy
+    from clipflow.music.placement import PictureTiming
 
     @server.tool(annotations=read)
     async def music_cues(audio: str, start: float, end: float, adaptive: bool = False,
                          view: Literal["legacy", "context", "summary"] = "legacy",
                          window_seconds: Optional[float] = None,
                          pulse_tolerance_ms: Optional[Literal[20, 40, 80]] = None,
-                         music_interpretation_path: Optional[str] = None) -> dict:
+                         music_interpretation_path: Optional[str] = None,
+                         picture: Optional[PictureTiming] = None) -> dict:
         """Inspect up to 120 song seconds. Set adaptive for local attack and buildup thresholds.
 
         Use context for a song-aligned 20 ms grid with neighboring evidence. Points belong
@@ -40,13 +42,19 @@ def register_timeline(server, jobs, read, write):
         Optional music_interpretation_path uses an existing verified workspace cache for this
         audio and range. It flags possible vocal overlap without returning lyrics or running
         a model. Unmarked intervals remain unknown.
+        With window_seconds set to the fixed playback duration, pass picture={"peak":11.178}
+        to compare song windows without moving the trim. Optional preparation_start and
+        reaction_end use the same playback clock. For source seconds supply source_start
+        and speed, or time_map alone. Optional accents are measured song times to compare.
+        line_seconds searches for a full pause after each accent. Inspect windows.picture
+        before choosing a start. Fits is a timing prediction, not a rendered frame check.
         """
         from clipflow.application.editing.cues import music_cues as inspect
 
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive,
                                               view, window_seconds, pulse_tolerance_ms,
                                               jobs.look_song if pulse_tolerance_ms is not None else None,
-                                              music_interpretation_path)
+                                              music_interpretation_path, picture)
 
     @server.tool(annotations=read)
     async def shot_cues(

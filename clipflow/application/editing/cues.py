@@ -121,7 +121,7 @@ def _vocal_intervals(ws, audio, path, start, end):
 
 
 def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seconds=None,
-               pulse_tolerance_ms=None, song_reader=None, music_interpretation_path=None):
+               pulse_tolerance_ms=None, song_reader=None, music_interpretation_path=None, picture=None):
     """Return candidate changes on the song clock."""
     if not 0 <= start < end or end - start > 120:
         raise ValueError("Use a range of at most 120 seconds.")
@@ -131,6 +131,13 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
         raise ValueError("Compare pulses in context or summary over at most 30 s with tolerance 20, 40 or 80 ms.")
     if window_seconds is not None and (view == "legacy" or not 0 < window_seconds <= 120):
         raise ValueError("Use window_seconds in (0, 120] with context or summary.")
+    if picture is not None:
+        from clipflow.music.placement import PictureTiming
+
+        if window_seconds is None:
+            raise ValueError("Supply window_seconds for the selected picture duration.")
+        picture = PictureTiming.model_validate(picture)
+        picture.playback(window_seconds)
     if view == "legacy":
         if music_interpretation_path is not None:
             raise ValueError("Use a music interpretation with context or summary.")
@@ -154,7 +161,7 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
             pulse["rows"] = [row for row in pulse["rows"] if row[0] == strongest]
         result["pulse"] = pulse
     return describe_context(result, pcm, first, RATE, raw["gate"], compact=view == "summary",
-                            window_seconds=window_seconds, vocals=vocals)
+                            window_seconds=window_seconds, vocals=vocals, picture=picture)
 
 
 def _local_library(ws, folders):

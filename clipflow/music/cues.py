@@ -253,7 +253,7 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes, vocal
     return dict(options=options, reason="Non-overlapping windows. Mid-band power does not identify vocals.")
 
 
-def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None, vocals=()):
+def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds=None, vocals=(), picture=None):
     """Add acoustic alternatives and their measured local support to a fresh cue response."""
     hop = rate // 50
     frames = pcm[:len(pcm) // hop * hop].reshape(-1, hop, 2)
@@ -315,6 +315,12 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
                                                    elsewhere="unknown")
     if window_seconds is not None:
         result["windows"] = _windows(energy, shares, first, stop, window_seconds, origin, rate, best, vocals)
+        if picture is not None:
+            from clipflow.music.placement import compare_picture
+
+            result["windows"]["picture"] = compare_picture(
+                picture, window_seconds, result, changes, best, vocals, energy, shares
+            )
     if compact:
         result["context"].update(attacks=len(result["attacks"]), pauses=len(result["pauses"]),
                                  omitted_drops=result["context"]["omitted_drops"] + max(0, len(result["drops"]) - 1))
