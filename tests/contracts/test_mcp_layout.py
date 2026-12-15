@@ -67,6 +67,7 @@ def test_mcp_sdk_contract_matches_original():
                 "list_steps",
                 "run_step",
                 "prepare_source",
+                "select_source_audio",
                 "look_source",
                 "look_shot",
                 "inspect_frames",

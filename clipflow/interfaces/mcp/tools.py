@@ -247,6 +247,26 @@ def create_server(jobs):
             parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
         return parts
 
+    @server.tool(annotations=write, structured_output=False, meta={
+        "clipflow/category": "dialogue",
+        "clipflow/related": ["prepare_source", "find_lines", "separate_audio", "mix_audio"],
+        "clipflow/examples": [{"video": "scene.mkv"}, {"video": "scene.mkv", "audio_index": 1}],
+    })
+    async def select_source_audio(video: str, audio_index: Optional[StrictInt] = None,
+                                  language: Optional[str] = None, source_id: Optional[str] = None) -> dict:
+        """List audio streams before preparation, or create a single-track working video.
+
+        With video alone, inspect zero-based audio_index, language tags, roles and default flags.
+        Pass one audio_index or an unambiguous language tag, and source_id to reject a changed file.
+        This copies the video stream and encodes selected audio as FLAC. Allow disk space for a copy.
+        Reuse the returned video path for prepare_source, dialogue, edits and mixes.
+        """
+        from clipflow.application.sources.audio_selection import select_source_audio as select_audio
+
+        return await anyio.to_thread.run_sync(
+            lambda: select_audio(jobs.workspace, video, audio_index, language, source_id)
+        )
+
     @server.tool(annotations=write, structured_output=False)
     async def prepare_source(video: str, catalog_path: Optional[str] = None) -> dict:
         """Prepare a video before editing it: cut it into shots, then transcribe its speech with Whisper.
