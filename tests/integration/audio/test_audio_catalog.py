@@ -52,7 +52,7 @@ def test_mcp_catalog_and_example():
         items = (await call())["effects"]
         assert [item["kind"] for item in items] == sorted(KINDS)
         assert all("parameters" not in item for item in items)
-        for query in ("шипіння", "sibilance"):
+        for query in ("hiss", "sibilance"):
             assert (await call(query=query))["effects"][0]["kind"] == "deesser"
         delay = await call(kind="delay")
         assert delay["units"]["delay_ms"] == "ms" and "mix" not in delay["automation"]

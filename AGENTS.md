@@ -1,3 +1,7 @@
+# Code language
+
+- Use English only in source code and tests, including identifiers, comments, docstrings, messages, prompts, MCP tool descriptions, examples, fixtures and test data.
+
 # Documentation
 
 - Write Python docstrings in English, using concise Sphinx/reStructuredText style.

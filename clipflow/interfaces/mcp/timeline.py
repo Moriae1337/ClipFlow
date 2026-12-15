@@ -266,7 +266,7 @@ def register_timeline(server, jobs, read, write):
         "clipflow/examples": [{"query": "sibilance"}, {"kind": "delay"}],
     })
     async def audio_effect_catalog(query: str = "", kind: Optional[str] = None) -> dict:
-        """Find track effects by English or Ukrainian keywords, or list all with no arguments.
+        """Find track effects by English keywords, or list all with no arguments.
 
         Pass an exact kind for units, parameter schema, automation, mix behavior and one example.
         """
