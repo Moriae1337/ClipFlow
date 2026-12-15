@@ -28,7 +28,8 @@ def register_timeline(server, jobs, read, write):
         recording and detector. Thresholds and ranks may change across requests.
         Summary selects one example per type. Context lists all changes, including close peaks.
         Band shares are low, middle and high power fractions. Optional window_seconds compares
-        non-overlapping placements in summary or context. Low mid-band power cannot verify speech.
+        placements in summary or context. A full quiet span may overlap a change window.
+        Check cuts_preparation and cuts_recovery. Low mid-band power cannot verify speech.
         For up to 30 s, pulse_tolerance_ms also runs look_song (may analyze the whole file).
         Match stereo attacks to beat and onset rows in this range. Null means no unique match.
         Counts cover all attacks, summary gives offsets for the strongest one only.

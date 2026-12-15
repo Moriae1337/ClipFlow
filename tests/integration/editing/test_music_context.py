@@ -172,6 +172,37 @@ def test_room_for_a_complete_line_and_no_automatic_change(step):
     np.testing.assert_array_equal(step, before)
 
 
+def test_quiet_span_can_overlap_the_centered_alternative(step):
+    step[:2 * RATE] = 0.03
+    step[round(3.6 * RATE):] = 0.3
+    result = inspect(0, 5, view="summary", window_seconds=1.6)
+    center, quiet = result["windows"]["options"]
+    assert quiet["quiet"] and quiet["start"] == 2 and quiet["end"] == 3.6
+    assert center["start"] < quiet["end"]
+
+
+def test_short_zoom_and_wide_query_see_same_recovery(step):
+    step[2 * RATE:round(3.6 * RATE)] = 0.2
+    for end in (2.1, 5):
+        rise = inspect(1, end, view="summary")["changes"][0]
+        assert rise["return_at"] == rise["recovery_checked_until"] == 3.6
+    window = inspect(0, 5, view="summary", window_seconds=2)["windows"]["options"][0]
+    assert window["end"] == 3.6 and not window["cuts_recovery"]
+
+
+def test_window_includes_the_measured_rise_and_flags_an_impossible_fit(step):
+    step[:] = 0.01
+    step[RATE:3 * RATE] = np.repeat(np.linspace(0.01, 0.09, 100), 960)[:, None]
+    step[3 * RATE:round(3.8 * RATE)] = 0.25
+    result = inspect(0, 5, view="summary", window_seconds=3)
+    window = result["windows"]["options"][0]
+    assert window["start"] <= result["changes"][0]["rise_start"] == 1.02
+    assert not window["cuts_preparation"] and not window["cuts_recovery"]
+    short = inspect(0, 5, view="summary", window_seconds=1)["windows"]["options"][0]
+    assert short["cuts_preparation"] and short["cuts_recovery"]
+    assert short["start"] <= short["change_at"] < short["end"]
+
+
 def test_mcp_noise_probe_keeps_legacy_and_exposes_optional_comparison(tmp_path):
     pytest.importorskip("mcp")
     import json

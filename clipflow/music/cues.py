@@ -45,9 +45,9 @@ def pulse_evidence(attacks, song, tolerance_ms):
 
 
 def context_bounds(start: float, end: float, rate: int) -> tuple[int, int]:
-    """Return sample bounds covering the 2 s buildup, centered gate and peak neighborhoods."""
+    """Cover the two-second preparation and recovery searches plus their boundary frames."""
     hop = rate // 50
-    return max(0, math.floor(start * 50) - 110) * hop, (math.ceil(end * 50) + 60) * hop
+    return max(0, math.floor(start * 50) - 110) * hop, (math.ceil(end * 50) + 110) * hop
 
 
 def _anchor(pcm, index, hop):
@@ -143,7 +143,7 @@ def _switches(shares, energy):
 
 
 def _windows(energy, shares, first, stop, duration, origin, rate, changes):
-    """Compare distinct placements of the requested length, with no automatic editing."""
+    """Compare placements and retain complete quiet alternatives even when they overlap."""
     length = math.ceil(duration * 50)
     if stop - first < length:
         return dict(options=[], reason="Insufficient complete 20 ms frames for this duration.")
@@ -155,16 +155,38 @@ def _windows(energy, shares, first, stop, duration, origin, rate, changes):
     costs = prefix[length:] - prefix[:-length]
     options = []
 
-    def add(i, basis):
+    def add(i, basis, *, allow_overlap=False):
         start = (origin + (first + i) * (rate // 50)) / rate
-        if any(start < w["end"] and start + duration > w["start"] for w in options):
+        if not allow_overlap and any(start < w["end"] and start + duration > w["start"] for w in options):
             return
         options.append(dict(start=start, end=start + duration, basis=basis,
                             mid_power=float(costs[i] / length)))
 
     if changes:
-        center = round((changes[0]["at"] - origin / rate) * 50) - first
-        add(max(0, min(len(costs) - 1, center - length // 2)), "center_change")
+        focus = changes[0]
+        base = origin / rate + first / 50
+        center = round((focus["at"] - base) * 50)
+        position = max(0, min(len(costs) - 1, center - length // 2))
+        prep = focus.get("rise_start", focus["at"])
+        recovery = focus.get("return_at")
+        earliest = max(0, math.floor((focus["at"] - duration - base) * 50 + 1e-9) + 1)
+        if recovery is not None:
+            earliest = max(earliest, math.ceil((recovery - duration - base) * 50 - 1e-9))
+        latest = min(len(costs) - 1, math.floor((prep - base) * 50 + 1e-9))
+        if earliest <= latest:
+            position = max(earliest, min(latest, position))
+        add(position, "center_change")
+        options[0].update(change_at=focus["at"], cuts_preparation=options[0]["start"] > prep + 1e-9,
+                          cuts_recovery=None if recovery is None else options[0]["end"] + 1e-9 < recovery)
+
+    # An entire quiet interval can be lost if the centered candidate claims part of it.
+    active = np.r_[0, np.cumsum(energy[first:stop] > 1 / 32768)]
+    quiet = np.flatnonzero(active[length:] == active[:-length])
+    if quiet.size:
+        separate = quiet[abs(quiet - position) >= length] if changes else quiet
+        add(int(separate[0] if separate.size else quiet[0]), "low_mid_power", allow_overlap=True)
+        options[-1]["quiet"] = True
+        return dict(options=options, reason="Full quiet placement available. Alternatives may overlap.")
     for i in np.argsort(costs, kind="stable"):
         previous = len(options)
         add(int(i), "low_mid_power")
@@ -193,11 +215,17 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
             before = energy[max(0, i - 10):i]
             after = energy[i:i + 10]
             if kind == "rise":
-                tail = energy[i:i + 100]
+                # Follow consecutive rising frames, stopping at the first plateau or reversal.
+                prior = rises[max(1, i - 100):i]
+                breaks = np.flatnonzero(prior <= 0)
+                lead = len(prior) - int(breaks[-1]) - 1 if breaks.size else len(prior)
+                tail = energy[i:i + 101]
                 back = np.flatnonzero(tail <= energy[i - 1])
                 length = int(back[0]) if back.size else len(tail)
                 peak = int(i) + int(tail[:length].argmax())
-                fields.update(peak_frame_start_s=(origin + peak * hop) / rate,
+                fields.update(rise_start=min(at, (origin + (int(i) - lead) * hop) / rate),
+                              peak_frame_start_s=(origin + peak * hop) / rate,
+                              recovery_checked_until=(origin + (int(i) + min(length, len(tail) - 1)) * hop) / rate,
                               return_at=(origin + (int(i) + length) * hop) / rate if back.size else None)
             changes.append(dict(at=at, kind=kind, before_rms=float(np.median(before)),
                                 after_rms=float(np.median(after)), comparison_frames=[len(before), len(after)],
