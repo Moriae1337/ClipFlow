@@ -1,39 +1,35 @@
 ---
 name: clipflow-sound-design
-description: Design and refine sound effects for video in ClipFlow. Use for Foley, impacts, transitions, ambience, sound selection, synchronization, mixing and reusable audio track presets.
+description: Edit and review sound for video in ClipFlow. Use for preserving source audio, dialogue placement, cutting to existing music, Foley, ambience, SFX design, processing, reusable presets, mix revisions and export checks.
 ---
 
-# Sound Design
+# Sound design
 
-Preserve existing tracks and editorial decisions.
-Leave intentional silence intact.
+Start with the brief. Identify the intended change and what must survive.
+If the original already serves the scene, keep it. Preserve intentional silence.
 
-## Decisions
+Before replacing any audio, account for **each source and stream**, including
+room tone between words and after cuts. Check the same pauses on export.
+For a title-only change, keep the approved audio and verify it after rendering.
 
-- [Selection](references/sound-selection.md)
-  Choose candidates and complementary layers.
-- [Synchronization](references/synchronization.md)
-  Align effects with visual events.
-- [Mixing](references/mixing.md)
-  Balance layers and protect dialogue.
-- [Track presets](references/track-presets.md)
-  Before building a processing chain, look for one to reuse or adapt.
-  Save distinct, reusable improvements after listening in context.
-- [Review](references/review.md)
-  Diagnose problems and evaluate revisions.
+Use the connected ClipFlow tools first. Check the live arguments before use.
+If a command is missing, preserve the editable source, use a supported fallback
+and disclose the gap. Avoid rebuilding a working operation in a script.
 
-Read only references relevant to the current task.
+Read only the decisions needed for this edit.
 
-## ClipFlow constraints
-
-Use mix_sfx for finished videos and mix_audio for
-editable timelines.
-
-mix_audio replaces video audio on export.
-Include all required original tracks.
-
-Check timing anchors before transferring placements
-between tools.
-
-Preserve the original for comparison.
-Report unverified visual or audio judgments.
+- [Workflow](references/audio-workflow.md) — transfer a cut, preserve backgrounds,
+  revise one element and reopen the reviewed mix.
+- [Dialogue](references/dialogue.md) — choose a stream, place words and decide
+  whether a separated voice helps.
+- [Music editing](references/music-editing.md) — align picture with an existing
+  track while respecting fixed cuts.
+- [Selection](references/sound-selection.md) and [synchronization](references/synchronization.md)
+  — decide whether to add a sound, find it and align its audible event.
+- [Procedural SFX](references/procedural-sfx.md) — make a short noise effect
+  when a recording falls short.
+- [Mixing](references/mixing.md), [track presets](references/track-presets.md)
+  and [custom DSP](references/custom-dsp.md) — balance tracks, reuse a chain
+  or process a short recording.
+- [Review](references/review.md) — verify the exported file. Distinguish
+  measurements from what you actually heard or saw.

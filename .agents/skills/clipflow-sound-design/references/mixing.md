@@ -30,6 +30,12 @@ including dialogue.
 mix_audio event duck_db attenuates music tracks only.
 
 Preserve required tracks and existing gain automation.
+Static gain and envelope values add in dB. Event curves follow local playback
+time. Track curves follow preview time. For a single background such as rain,
+use its own envelope or a compressor keyed by the voice via sidechain_track.
+Check pauses and overlapping lines for double attenuation. Changing a control
+track can change the sound of other tracks even when their settings match.
+Use the [workflow](audio-workflow.md) for versioned gain and effect changes.
 
 ## Comparison
 

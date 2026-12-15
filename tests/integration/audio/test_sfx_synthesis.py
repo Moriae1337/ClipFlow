@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from clipflow.rendering.sfx_synthesis import SfxRecipe, render_sfx
+from clipflow.contracts.sfx_synthesis import SfxRecipe
+from clipflow.rendering.sfx_synthesis import render_sfx
 
 
 LIMITS = {"whoosh": 4, "impact": 1, "glitch": 2, "wind": 10, "crackle": 10, "ui_click": 0.2}

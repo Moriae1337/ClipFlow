@@ -1,5 +1,9 @@
 # Sound Selection
 
+Before searching, name what the listener should notice. Compare the existing
+cue with silence or a single addition. If a latch is already clear, a second
+click can imply another action. Keep the base as a candidate throughout.
+
 ## Search
 
 Use search_sfx to browse a known folder. For a sound description,
@@ -20,6 +24,8 @@ Expand vocabulary before abandoning a search:
 - whoosh → swish → air
 
 External search requires explicit user intent.
+For a simple texture without a suitable recording, consider
+[procedural SFX](procedural-sfx.md) via synthesize_sfx.
 
 ## Selection
 
