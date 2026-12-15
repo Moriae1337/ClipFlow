@@ -274,11 +274,43 @@ def register_timeline(server, jobs, read, write):
 
         return catalog(query, kind)
 
+    @server.tool(annotations=read, meta={
+        "clipflow/category": "audio", "clipflow/related": ["mix_audio", "revise_audio_effect"],
+        "clipflow/examples": [{"path": "output/mcp/audio-example/audio.json"}],
+    })
+    async def inspect_audio_plan(path: str) -> dict:
+        """Read the audio.json path returned as mix_audio.plan or revise_audio_effect.path.
+
+        Returns a file version and each track's ordered effect settings. No media is decoded.
+        """
+        from clipflow.application.editing.audio_revision import inspect_audio_plan as inspect
+
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, path)
+
+    @server.tool(annotations=write, meta={
+        "clipflow/category": "audio",
+        "clipflow/related": ["inspect_audio_plan", "audio_effect_catalog", "mix_audio"],
+    })
+    async def revise_audio_effect(path: str, expected_version: str, track: str, effect_id: str,
+                                  changes: Optional[dict] = None, position: Optional[int] = None) -> dict:
+        """Save a new audio.json without rendering. Use the path and version from inspect_audio_plan.
+
+        Replace top-level effect fields with changes such as {"mix":0.35} or {"enabled":false}.
+        Keep id and kind. Optional position is the final zero-based index within this track.
+        Returns path, version, effect order and a complete plan for mix_audio. Keep the original for rollback.
+        """
+        from clipflow.application.editing.audio_revision import revise_audio_effect as revise
+
+        return await anyio.to_thread.run_sync(
+            revise, jobs.workspace, path, expected_version, track, effect_id, changes, position
+        )
+
     @server.tool(annotations=write)
     async def mix_audio(plan: AudioTimeline, video: Optional[str] = None,
                         timing: Optional[dict] = None) -> dict:
         """Write an editable mix and WAV. Optional video copies picture packets into a new MP4.
 
+        Pass the returned plan path to inspect_audio_plan before revise_audio_effect.
         Find ordered track effects with audio_effect_catalog. Example plan with a workspace WAV:
         {"duration":2,"tracks":[{"name":"Contact","role":"sfx","events":[{"path":"click.wav","at":0.8,
         "duration":0.1}],"effects":[{"id":"d","kind":"delay","delay_ms":180,"repeats":1,"mix":0.35}]}]}
