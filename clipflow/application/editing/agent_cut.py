@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.application.editing import speech_review
+from clipflow.application.editing.dialogue_review import requires_isolation_review
 from clipflow.application.editing.preflight import MOSTLY_SPEECH
 from clipflow.application.editing.speech_review import cut_artifact as cut_artifact
 from clipflow.contracts.retiming import preview_frame
@@ -1785,7 +1786,7 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
 
     :param plan: The ``.edit_plan.json`` try_cut returned; ``.looked.json`` keeps the progress and
         ``.seen.json`` the finished check.
-    :param answer: ``{first, last, fits, bad, speech}`` including the full-motion speech review,
+    :param answer: ``{first, last, fits, bad, speech}`` plus ``isolation`` keyed by line ID for placed voices,
         for a clip with a planned need whether it shows it ("yes", "partly" or "no"), and a bad frame or "none". ``None`` shows the clip
         on screen again, or clip 0 at the start.
     :returns: While clips are left: ``status`` "look", ``clip``, ``clips``, ``planned`` (the moment's saw or
@@ -1802,7 +1803,8 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
     signature = speech_review.revision(plan, clips)
     voices = speech_review.read(plan, ".voices.json").get("voices", [])
     state = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else None
-    if state and (state.get("revision") != signature or state["shown"] >= count):
+    if state and (state.get("revision") != signature or state["shown"] >= count
+                  or any("isolation" not in row for row in state["answers"].values())):
         state = None
     problems = []
 
@@ -1819,8 +1821,16 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
                + (" fits: does it show its need, yes, partly or no?" if n is not None else "")
                + " bad: is any frame washed out, a flash, black, or an object instead of a person? Say what, or none."
                + " Answer with answer={first, last" + (", fits" if n is not None else "") + ", bad, speech}.")
-        return dict(status="look", clip=k, clips=count, planned=planned, line=voiced.get(k), ask=ask + " " + speech_review.ASK,
-                    picture=clips[k], voices=[v for v in voices if voice_overlap(clips[k], v) > 0],
+        placed = [v for v in voices if voice_overlap(clips[k], v) > 0]
+        ask += " " + speech_review.ASK
+        if placed:
+            ask += (f' Listen to each original line, including offscreen speech. Add isolation={{"{placed[0]["line"]}":'
+                    '"clean"} with one entry per line ID in voices. Use clean only for clear originals, '
+                    'noisy for distracting background, compared after listening to the same original and isolated '
+                    'passage (try separate_audio and listen_audio), or unknown if unable to listen. '
+                    'Noisy or unknown lines need further review. Keep the clearer version.')
+        return dict(status="look", clip=k, clips=count, planned=planned, line=voiced.get(k), ask=ask,
+                    picture=clips[k], voices=placed,
                     problems=problems, brief=chapter.get("brief"), story=chapter.get("story"),
                     picture_review=clip_review(clips[k], k, k in voiced), sheets=clip_sheet(clips[k], k))
 
@@ -1854,7 +1864,23 @@ def check_cut(plan: PathLike, answer: Optional[dict] = None) -> Dict[str, Any]:
     if issue:
         problems.append(f"clip {k}: {issue}")
         return show(k)
-    state["answers"][str(k)] = dict(clip=k, first=first, last=last, bad=bad, speech=speech,
+    isolation = {}
+    reported = answer.get("isolation")
+    for voice in voices:
+        if voice_overlap(clips[k], voice) <= 0:
+            continue
+        line = str(voice["line"])
+        status = reported.get(line) if isinstance(reported, dict) else None
+        if status not in ("clean", "noisy", "compared"):
+            problems.append(f"clip {k}, line {line}: listen and report isolation for this line")
+        elif requires_isolation_review(has_dialogue=True, has_background_noise=status != "clean",
+                                       isolation_compared=status == "compared"):
+            problems.append(f"clip {k}, line {line}: compare the original and isolated dialogue before accepting this clip")
+        else:
+            isolation[line] = status
+    if problems:
+        return show(k)
+    state["answers"][str(k)] = dict(clip=k, first=first, last=last, bad=bad, speech=speech, isolation=isolation,
                                     **({"fits": fits} if n is not None else {}))
     if k + 1 < count:
         return show(k + 1)

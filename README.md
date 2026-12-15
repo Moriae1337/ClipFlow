@@ -38,6 +38,11 @@ previous defaults. Workspace and output paths stay unchanged. No files are moved
 
 ### Named workspaces
 
+For Codex editing sessions, copy [the editor instructions](templates/editor/AGENTS.md)
+to `AGENTS.md` in the media project before starting Codex there. Merge with existing
+project rules if present. Point ClipFlow MCP at the same directory. Registration
+alone does not install instructions. The repository root instructions cover development.
+
 Register each existing project directory once from the local CLI:
 
 ~~~powershell

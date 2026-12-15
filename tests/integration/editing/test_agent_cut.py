@@ -1887,7 +1887,7 @@ def test_check_cut_shows_one_clip_at_a_time_and_takes_answers_in_turn(monkeypatc
     no_fit = agent_cut.check_cut(plan, dict(first="a ceiling", last="a tiny figure", speech="none", bad="none"))
     assert no_fit["clip"] == 1 and no_fit["problems"][0].startswith('clip 1: say whether it shows its need "he leaves"')
     done = agent_cut.check_cut(plan, dict(first="a ceiling and sky", last="a tiny figure far below", fits="no",
-                                          speech="none", bad="none"))
+                                          speech="none", bad="none", isolation={"3": "clean"}))
     assert done["status"] == "problems" and done["problems"] == [
         'clip 1 should show "he leaves" but shows a ceiling and sky ... a tiny figure far below; pick a shot that '
         "does, or change the plan with plan_song"]
@@ -1902,7 +1902,7 @@ def test_check_cut_names_a_wrong_ending(monkeypatch, tmp_path):
     agent_cut.check_cut(plan)
     agent_cut.check_cut(plan, dict(first="a smile", last="a smile", fits="yes", speech="none", bad="None."))
     done = agent_cut.check_cut(plan, dict(first="a white flash", last="a white flash", fits="partly",
-                                          speech="none", bad="the whole clip is a white flash"))
+                                          speech="none", bad="the whole clip is a white flash", isolation={"3": "clean"}))
     assert done["problems"][0].startswith('clip 1 ends the edit and should show "he leaves"')
     assert done["problems"][1:] == ["clip 1 has a bad frame: the whole clip is a white flash; trim it off or pick "
                                     "another shot"] and "next" not in done
@@ -1913,7 +1913,8 @@ def test_check_cut_ok_says_to_render_and_look_final(monkeypatch, tmp_path):
     plan = _check_plan(tmp_path)
     agent_cut.check_cut(plan)
     agent_cut.check_cut(plan, dict(first="a smile", last="a smile", fits="yes", speech="none", bad="none"))
-    done = agent_cut.check_cut(plan, dict(first="he walks off", last="he walks off", fits="yes", speech="none", bad="none"))
+    done = agent_cut.check_cut(plan, dict(first="he walks off", last="he walks off", fits="yes", speech="none",
+                                          bad="none", isolation={"3": "clean"}))
     assert done["status"] == "ok" and done["next"].startswith("apply_cut this plan") and "look_final" in done["next"]
 
 

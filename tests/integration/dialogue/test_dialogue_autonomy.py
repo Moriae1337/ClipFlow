@@ -26,7 +26,47 @@ def chapter(tmp_path, monkeypatch):
 
 def verdict(plan, speech):
     assert cut.check_cut(plan)["status"] == "look"
-    return cut.check_cut(plan, dict(first="face", last="face", bad="none", speech=speech))
+    return cut.check_cut(plan, dict(first="face", last="face", bad="none", speech=speech, isolation={"0": "clean"}))
+
+
+@pytest.mark.parametrize("report", [None, True, {}, {"1": "clean"}, {"0": "unknown"}, {"0": True}, {"0": "noisy"}])
+def test_isolation_retry_and_saved_comparison(chapter, report):
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+
+    jobs = EditJobs(Workspace(chapter.parent), operations=object())
+    try:
+        shown = jobs.check_cut(chapter.name)
+        assert 'isolation={"0":"clean"}' in shown["ask"]
+        answer = dict(first="face", last="face", bad="none", speech="none")
+        if report is not None:
+            answer["isolation"] = report
+        retry = jobs.check_cut(chapter.name, answer)
+        assert retry["status"] == "look" and retry["clip"] == 0
+        assert "line 0" in retry["problems"][0]
+        if report == {"0": "noisy"}:
+            assert "compare the original and isolated" in retry["problems"][0]
+        assert speech_review.blockers(chapter)
+        answer["isolation"] = {"0": "compared"}
+        assert jobs.check_cut(chapter.name, answer)["status"] == "ok"
+        assert speech_review.read(chapter, ".seen.json")["seen"][0]["isolation"] == {"0": "compared"}
+        assert not speech_review.blockers(chapter)
+    finally:
+        jobs.close()
+
+
+def test_isolation_checks_each_overlapping_line(chapter):
+    path = cut.cut_artifact(chapter, ".voices.json")
+    data = json.loads(path.read_bytes())
+    data["voices"].extend([dict(at=2.1, duration=.5, line=3), dict(at=3, duration=1, line=7)])
+    path.write_text(json.dumps(data))
+    cut.check_cut(chapter)
+    answer = dict(first="face", last="face", bad="none", speech=[dict(start=1.3, end=2, line=0)],
+                  isolation={"0": "clean", "3": "noisy"})
+    retry = cut.check_cut(chapter, answer)
+    assert len(retry["problems"]) == 1 and "line 3" in retry["problems"][0]
+    answer["isolation"]["3"] = "compared"
+    assert cut.check_cut(chapter, answer)["status"] == "ok"
 
 
 @pytest.mark.parametrize("speech", [
