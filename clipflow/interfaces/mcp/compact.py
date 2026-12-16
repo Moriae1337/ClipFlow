@@ -30,4 +30,23 @@ def create_compact_server(jobs):
         )
         return with_sheets(result, "look")
 
+    @server.tool()
+    async def project_context() -> dict:
+        """Report local editing capabilities and model availability."""
+        from clipflow.application.mcp.capabilities import get_capabilities
+
+        info = await anyio.to_thread.run_sync(get_capabilities, jobs.workspace, False)
+        names = ("whisper", "demucs", "bandit", "clap", "interpolation", "blender", "hyperframes")
+        return {
+            "features": {k: info["features"][k] for k in names},
+            "executables": info["executables"],
+            "shared_sfx": info["shared_sfx_folder"],
+            "inference_tested": False,
+        }
+
+    @server.tool()
+    async def inspect_music(audio: str, start: float | None = None, end: float | None = None) -> dict:
+        """Inspect song structure or detailed timing within 30 seconds."""
+        return await anyio.to_thread.run_sync(jobs.look_song, audio, start, end)
+
     return server
