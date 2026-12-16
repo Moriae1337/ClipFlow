@@ -28,6 +28,19 @@ def server(tmp_path):
     return create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
 
 
+def test_server_instructions_cover_delivery_and_public_tools(server):
+    from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
+
+    assert server.instructions == SERVER_INSTRUCTIONS
+    opening = server.instructions.split("\n", 1)[0]
+    assert len(opening) <= 512
+    for component in ("source dialogue", "environmental audio", "sound design", "motion treatment", "visual composition"):
+        assert component in opening
+    assert "user explicitly excludes" in opening
+    for tool in asyncio.run(server.list_tools()):
+        assert tool.name in server.instructions
+
+
 def test_advanced_actions_and_schema_budget(server):
     async def run():
         tools = await server.list_tools()
