@@ -38,37 +38,9 @@ def create_server(jobs):
     """Bind MCP tools to application operations without starting a transport."""
     from contextlib import asynccontextmanager
 
-    import anyio
-    from mcp.server.fastmcp import Context, FastMCP
-    from mcp.types import ImageContent, TextContent, ToolAnnotations
-    from pydantic import BaseModel
+    from mcp.server.fastmcp import FastMCP
 
-    from clipflow.application.editing.dialogue_sync import DialogueBinding
-    from clipflow.application.editing.line_search import LineSearch
-    from clipflow.application.mcp import layer_masks
-    from clipflow.application.mcp.blender_cache import BlenderRenderCache
-    from clipflow.application.mcp.blender_live import LiveSession, LiveStep
-    from clipflow.application.mcp.blender_scenes import BlenderAsset, BlenderChange
-    from clipflow.contracts.compositing import BlendMode, LayerMatte
-    from clipflow.contracts.despill import Despill
-    from clipflow.contracts.effect_stack import EffectStack
-    from clipflow.contracts.layer import LayerGrade
-    from clipflow.contracts.layer_mask import LayerMask
-    from clipflow.contracts.plan import EditPlan
-    from clipflow.contracts.scalar_curve import ScalarCurve
-    from clipflow.contracts.sfx_synthesis import SfxRecipe
-    from clipflow.contracts.typography import TypographyPlan
-    from clipflow.rendering.bloom import Bloom
-    from clipflow.rendering.composition import CompositeLayer
-    from clipflow.rendering.glow import Glow
-    from clipflow.rendering.grain import FilmGrain
-    from clipflow.rendering.luma import LumaMask
-    from clipflow.rendering.selective import ColorMask, SelectiveColor
-    from clipflow.rendering.sfx import SoundCue
-    from clipflow.rendering.vignette import Vignette
-    from clipflow.segmentation.cleanup import MatteCleanup
-    from clipflow.segmentation.edges import MaskEdges
-    from clipflow.segmentation.keys import KeyRecipe
+    from clipflow.application.mcp.blender_live import LiveSession
 
     class ClipFlowServer(FastMCP):
         async def call_tool(self, name, arguments):
@@ -92,6 +64,44 @@ def create_server(jobs):
             live.close()
 
     server = ClipFlowServer("ClipFlow", instructions=SERVER_INSTRUCTIONS, lifespan=lifespan)
+    register_operations(server, jobs, live)
+    return server
+
+
+def register_operations(server, jobs, live):
+    """Bind handlers to a registry sharing the caller's graphics session."""
+    import anyio
+    from mcp.server.fastmcp import Context
+    from mcp.types import ImageContent, TextContent, ToolAnnotations
+    from pydantic import BaseModel
+
+    from clipflow.application.editing.dialogue_sync import DialogueBinding
+    from clipflow.application.editing.line_search import LineSearch
+    from clipflow.application.mcp import layer_masks
+    from clipflow.application.mcp.blender_cache import BlenderRenderCache
+    from clipflow.application.mcp.blender_live import LiveStep
+    from clipflow.application.mcp.blender_scenes import BlenderAsset, BlenderChange
+    from clipflow.contracts.compositing import BlendMode, LayerMatte
+    from clipflow.contracts.despill import Despill
+    from clipflow.contracts.effect_stack import EffectStack
+    from clipflow.contracts.layer import LayerGrade
+    from clipflow.contracts.layer_mask import LayerMask
+    from clipflow.contracts.plan import EditPlan
+    from clipflow.contracts.scalar_curve import ScalarCurve
+    from clipflow.contracts.sfx_synthesis import SfxRecipe
+    from clipflow.contracts.typography import TypographyPlan
+    from clipflow.rendering.bloom import Bloom
+    from clipflow.rendering.composition import CompositeLayer
+    from clipflow.rendering.glow import Glow
+    from clipflow.rendering.grain import FilmGrain
+    from clipflow.rendering.luma import LumaMask
+    from clipflow.rendering.selective import ColorMask, SelectiveColor
+    from clipflow.rendering.sfx import SoundCue
+    from clipflow.rendering.vignette import Vignette
+    from clipflow.segmentation.cleanup import MatteCleanup
+    from clipflow.segmentation.edges import MaskEdges
+    from clipflow.segmentation.keys import KeyRecipe
+
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
@@ -2211,4 +2221,3 @@ def create_server(jobs):
     register_animation(server, jobs, read, write)
     register_audio_dsp(server, jobs, read, write)
     register_timeline(server, jobs, read, write)
-    return server

@@ -164,3 +164,45 @@ def test_motion_keeps_other_takes_if_interpolation_unavailable(server, monkeypat
     normal, slow, interpolated = result["takes"]
     assert (normal["duration"], slow["duration"]) == (1, 2)
     assert interpolated["error"] == "weights unavailable"
+
+
+def test_compact_owns_handlers_without_another_server(monkeypatch, tmp_path):
+    from mcp.server.fastmcp import FastMCP
+
+    from clipflow.interfaces.mcp_server import create_server
+
+    instances = []
+    init = FastMCP.__init__
+
+    def count(instance, *args, **kwargs):
+        instances.append(instance)
+        init(instance, *args, **kwargs)
+
+    monkeypatch.setattr(FastMCP, "__init__", count)
+    editor = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+
+    async def check():
+        async with editor.settings.lifespan(editor):
+            assert len(await editor.list_tools()) == 14
+            await editor.call_tool("project_context", {"guide_for": "design_sound", "action": "search"})
+
+    asyncio.run(check())
+    assert instances == [editor]
+
+
+def test_private_operation_schemas_match_previous_contract(tmp_path):
+    from clipflow.interfaces.mcp.compact_routes import CompactActions
+    from clipflow.interfaces.mcp.tools import create_server
+
+    async def check():
+        jobs = SimpleNamespace(workspace=Workspace(tmp_path))
+        reference = {tool.name: tool for tool in await create_server(jobs).list_tools()}
+        actions = CompactActions(jobs)
+        async with actions.lifespan(None):
+            for group, routes in ACTIONS.items():
+                for action, name in routes.items():
+                    current = await actions.describe(group, action)
+                    assert current["options"] == reference[name].inputSchema
+                    assert current["description"] == reference[name].description
+
+    asyncio.run(check())

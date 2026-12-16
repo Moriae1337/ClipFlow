@@ -40,6 +40,8 @@ def create_compact_server(jobs):
         "Inspect footage and audio before planning. Review the encoded result."
     ))
 
+    actions.operations.get_context = server.get_context
+
     @server.tool(structured_output=False)
     async def inspect_scene(
         video: str, start: float | None = None, end: float | None = None,

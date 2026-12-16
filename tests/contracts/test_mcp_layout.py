@@ -13,9 +13,9 @@ from tests.helpers.paths import FIXTURES
 
 def test_mcp_operations_have_canonical_owners_and_supported_exports():
     from clipflow.interfaces import mcp_server
-    from clipflow.interfaces.mcp import tools, transport
+    from clipflow.interfaces.mcp import compact, tools, transport
 
-    assert mcp_server.create_server is tools.create_server
+    assert mcp_server.create_server is compact.create_compact_server
     assert mcp_server.run_stdio is transport.run_stdio
     assert tools.create_server.__module__ == tools.__name__
     assert transport.run_stdio.__module__ == transport.__name__
@@ -46,7 +46,8 @@ def test_mcp_sdk_contract_matches_original():
     import anyio
 
     from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
-    from clipflow.interfaces.mcp_server import create_server, main, run_stdio
+    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.interfaces.mcp_server import main, run_stdio
 
     expected = json.loads(
         (FIXTURES / "mcp_refactor_contract.json").read_text(encoding="utf-8")
