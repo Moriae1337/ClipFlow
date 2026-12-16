@@ -25,7 +25,7 @@ Allow preparation and decay around the event.
 
 Convert source timestamps to preview time.
 
-mix_sfx uses the strongest energy window.
+design_sound.overlay uses the strongest energy window.
 mix_audio defaults to excerpt start.
 
 Compensate for leading silence and verify

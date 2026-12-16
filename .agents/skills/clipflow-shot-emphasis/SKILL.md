@@ -1,42 +1,23 @@
 ---
 name: clipflow-shot-emphasis
-description: Use during ClipFlow montage planning and picture review for action timing, emotional beats, uneven motion, competing subjects, lost shadow detail, distracting color shifts or a background treatment. Skip audio-only edits.
+description: Judge action timing, slow motion, RIFE or FILM, subject emphasis, masks and color continuity in ClipFlow footage. Skip audio-only and title-only changes.
 ---
 
-# Review what draws the eye
+# Make the important moment readable
 
-Use the brief and pictures at the approach, overlap and exit. Treat
-`picture_review` as leads. Keep deliberate holds, intentional lighting
-and natural pace when the action reads clearly.
+Watch the approach, event and response at 1×. Identify the first frame where the viewer can understand the change. Preserve deliberate holds, lighting and a clean natural pace. For a quick reveal, consider cutting in earlier before changing speed.
 
-- **Before fixing cuts**, what should viewers have time to see or feel?
-  Check 1× through the next shot. Inspect adjacent frames to distinguish
-  the first hint from the full reveal. In the plan, name the moment to
-  protect and why to keep or change its pace. Could an earlier cut suffice?
-  If a handoff, expression or musical pause could use more time, compare
-  a short slowdown with 1× in context. Try stretching the windup and
-  returning to full speed at contact when a slower hit loses force.
-  Check what loses time, the next accent and sound cues. Keep synced
-  speech at 1×. Respect restrictions on timing and new frames.
-- **At the chosen pace**, keep deliberate steps and holds. If continuous
-  motion looks uneven and synthesis is allowed, verify shot boundaries
-  first. Compare off with available RIFE or FILM on identical keys within
-  one shot. Check emitted counts in `mapped_decisions`, then `motion_review`
-  and adjacent frames for early reveals, doubled edges or bent lines.
-- **The whole shot feels off.** Compare `analyze_color` and pictures on
-  both sides. For buried detail lift the lower master curve while anchoring
-  black and bright tones. Compare `preview_grade` on tagged material.
-  Keep the correction editable with `add_adjustment` grade on the affected
-  frames. Report assumed BT.709. Skip tracking for a whole-shot correction.
-- **One subject gets lost.** Check `list_masks` and `get_capabilities`.
-  Seed `segment_mask` on a clear silhouette. Review `inspect_mask` where
-  fingers, hair or another person cross. Use `correct_mask` at first drift.
-  Use one `add_adjustment` on the base video with the composition-clock
-  mask. For a busy background invert the mask and try reducing saturation.
-  This needs no duplicate overlay. Keep contextual details readable.
-- **Combined edit.** Set timing first. Track the rendered file on its new
-  frame grid, using the actual shot interval. A source mask misses
-  intermediate frames. Keep the timing plan and pinned composition.
+Use `project_context` for local dependencies. For a full server use [equivalents](../clipflow-editing/references/full-server.md). Below, `tool.action` denotes a tool with that action and its fields inside `options`.
 
-Check the same interval and first unaffected frame in `render_composition`.
-Preserve audio. Report any unverified playback, edge or sync checks.
+## When the viewer needs more time
+
+- Inspect the shot by ID with `inspect_scene`. Check boundaries, duplicate frames and lines. Use `explore_motion.inspect` for local peaks, then `review_edit.frames` for the frames around contact. A peak can be a camera move.
+- For an expression, handoff or reveal that passes too quickly, compare the same uninterrupted action in context. When a track is available, try `explore_motion(action="compare", options={"video":video,"start":a,"end":b,"audio":track,"music_start":cue,"speed":0.5,"interpolation":"auto"})`. Keep speech at 1×. Respect locked timing and use off if new frames are prohibited. Skip the trial if the source already reads clearly.
+- Inspect `mapped_decisions` and `motion_review`. Check adjacent frames for early reveals, doubled outlines, bent edges and lost drawn holds. A requested engine may have emitted no interpolated frames. Preserve a sharp contact by stretching the approach instead. Check which shot loses time and where the next word lands.
+- Carry a chosen speed into `plan_cut` via `timing={"retiming":[{"clip":0,"speed":0.5,"interpolation":"rife"}]}` using the actual winning settings. Retiming replaces inherited rates. Check the new trial and audio. An isolated motion preview does not update the edit.
+
+## When timing is right but attention drifts
+
+- **Whole shot.** Compare `compose_layers.color` on both sides. For lost shadow detail try lifting the lower curve while anchoring black and highlights. Preview a grade on tagged footage. Use `compose_layers.adjust` over the affected interval. Report assumed BT.709.
+- **One subject.** Try existing masks with `compose_layers.masks`. For new tracking seed `segment` on a clear silhouette, check `mask` at occlusions and `correct` at first drift. Invert for a background adjustment. Keep context readable.
+- Fix timing before tracking. Track the rendered frame grid, including new frames. Check the first unaffected frame and preserved sound in the resulting composition.

@@ -3,7 +3,7 @@
 Use a recording when the identity of a place, material or mechanism matters.
 Check folder scope and indexing before interpreting an empty search. If the
 scene needs a simple texture and the recordings bring unwanted sounds, try
-synthesize_sfx. Skip the addition if existing motion or a pause reads better.
+design_sound.synthesize. Skip the addition if existing motion or a pause reads better.
 
 For air passing the camera, try a whoosh. Shape duration to the movement.
 Hold seed fixed while comparing brightness, then vary seed for texture.

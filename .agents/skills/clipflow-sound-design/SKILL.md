@@ -1,54 +1,21 @@
 ---
 name: clipflow-sound-design
-description: Edit and review sound for video in ClipFlow. Use for preserving source audio, dialogue placement, cutting to existing music, Foley, ambience, SFX design, processing, reusable presets, mix revisions and export checks.
+description: Edit and review ClipFlow audio for video, including dubbed dialogue, ambience, SFX, picture timing to a supplied track, mix revisions and export checks.
 ---
 
-# Sound design
+# Sound design in ClipFlow
 
-Start with the brief. Identify the intended change and what must survive.
-If the original already serves the scene, keep it. Preserve intentional silence.
+Listen across the cut first. Identify what should stay audible and where silence is intentional. Keep the approved soundtrack for picture-only changes. Prefer ClipFlow over reconstructing a mixer in shell scripts.
 
-For an editable cue, [compare sounds](references/sound-trials.md) and
-[try the engine](references/sound-engine.md). Listen beyond the first
-search result. Check existing presets and recipes. Save reusable winners,
-verify them on another sound or cue and report their IDs.
+Below, `tool.action` means `tool(action="action", options={...})`. Request unfamiliar options with `project_context(guide_for="mix_audio", action="gain")`. For the full server use [equivalents](../clipflow-editing/references/full-server.md).
 
-When effects are allowed, listen across the cut. What already carries the
-motion, contact and aftermath? Match material and weight. Check the audible
-attack against the frame, musical accent and reaction. A second hit can
-suggest a second action.
+## Choose the intervention
 
-Compare plausible recordings or treatments with the unchanged passage at
-similar loudness in `audition_sfx`, with music and voices in place. Listen
-for distance, width and background on both sides. If the scene sound dropped
-out, compare restoring it in `mix_audio` before adding Foley. [Test the fit](references/sound-selection.md#selection)
-by muting a layer and listening through the next word or beat.
+- **Visible speech or a voice to retain.** Check the [stream, line and word edges](references/dialogue.md). Hear the source before replacing it. For competing background or uncertain separation, compare `prepare_audio.compare` with the same passage in context. Keep one voice and one room bed. Use `mix_audio.place` only after checking for duplicates.
+- **A scene feels empty.** Check whether a missing source bed explains it. Restore that first. If contact, motion or a reveal still lacks definition, [search by material](references/sound-selection.md). Listen beyond the top result. Compare the unchanged mix with distinct candidates through `design_sound.compare`. [Layer and test](references/sound-trials.md) only when each layer adds something. Reject a masking effect or keep silence.
+- **An accent feels weak.** Separate timing, material, masking and level. Check [the audible anchor](references/synchronization.md) and [track timing](references/music-editing.md) before raising gain. For a missing simple texture try [noise synthesis](references/procedural-sfx.md).
+- **An existing mix needs revision.** Use the [editable handoff](references/audio-workflow.md) and [mixing guide](references/mixing.md). Compare [processing](references/sound-engine.md), [track presets](references/track-presets.md) or [custom DSP](references/custom-dsp.md) as needed. Save transferable choices only after hearing the benefit.
 
-Keep scene beds, music and speech out of `save_sfx_recipe`. Save only reusable
-effects together, or just the processing with `save_audio_preset`.
+For a selected voice, the excerpt already has its source bounds. Insert it once with `mix_audio(action="place", options={"path":mix.plan,"expected_version":mix.audio_lock.version,"take":chosen.audio_lock,"at":preview_second})`. Render the returned path with `mix_audio(options={"plan":placed.path})`. Listen to that master via `review_edit.listen`. Reopening an earlier picture preview misses this revision.
 
-Before replacing any audio, account for **each source and stream**, including
-room tone between words and after cuts. Check the same pauses on export.
-For a title-only change, keep the approved audio and verify it after rendering.
-
-Use the connected ClipFlow tools first. Check the live arguments before use.
-If a command is missing, preserve the editable source, use a supported fallback
-and disclose the gap. Avoid rebuilding a working operation in a script.
-
-Read only the decisions needed for this edit.
-
-- [Workflow](references/audio-workflow.md) — transfer a cut, preserve backgrounds,
-  revise one element and reopen the reviewed mix.
-- [Dialogue](references/dialogue.md) — choose a stream, place words and decide
-  whether a separated voice helps.
-- [Music editing](references/music-editing.md) — align picture with an existing
-  track while respecting fixed cuts.
-- [Selection](references/sound-selection.md) and [synchronization](references/synchronization.md)
-  — decide whether to add a sound, find it and align its audible event.
-- [Procedural SFX](references/procedural-sfx.md) — make a short noise effect
-  when a recording falls short.
-- [Mixing](references/mixing.md), [track presets](references/track-presets.md)
-  and [custom DSP](references/custom-dsp.md) — balance tracks, reuse a chain
-  or process a short recording.
-- [Review](references/review.md) — verify the exported file. Distinguish
-  measurements from what you actually heard or saw.
+[Review the export](references/review.md) across speech, pauses and tails. Verify the client delivered audio. A file path, peak, transcript or returned audio block alone cannot establish what was heard.

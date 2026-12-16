@@ -6,14 +6,14 @@ click can imply another action. Keep the base as a candidate throughout.
 
 ## Search
 
-Use search_sfx to browse a known folder. For a sound description,
-use rank_sfx with an English phrase and the intended folders.
+Use design_sound.browse to browse a known folder. For a sound description,
+use design_sound.search with an English phrase and the intended folders.
 If the user describes a sound in another language, translate its
 acoustic character. Leave the user's editing instructions intact.
 
 When CLAP is unavailable, report the missing model. You can still
 browse and audition files. Refresh the index after library changes.
-An incomplete search can change. Check index_sfx for the same
+An incomplete search can change. Check design_sound.index with action status inside options for the same
 folders before treating an empty list as evidence of missing audio.
 For a long file, audition the suggested window. Its local peak can
 belong to another sound. Keep source seconds separate from timeline time.
@@ -25,7 +25,7 @@ Expand vocabulary before abandoning a search:
 
 External search requires explicit user intent.
 For a simple texture without a suitable recording, consider
-[procedural SFX](procedural-sfx.md) via synthesize_sfx.
+[procedural SFX](procedural-sfx.md) via design_sound.synthesize.
 
 ## Selection
 

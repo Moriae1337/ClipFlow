@@ -24,7 +24,7 @@ Avoid unnecessary movement across the stereo field.
 
 ## ClipFlow behavior
 
-mix_sfx duck_db attenuates the entire original mix,
+design_sound.overlay duck_db attenuates the entire original mix,
 including dialogue.
 
 mix_audio event duck_db attenuates music tracks only.

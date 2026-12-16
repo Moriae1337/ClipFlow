@@ -1,20 +1,11 @@
-# Cut picture to an existing track
+# Cut to a supplied track
 
-Keep approved music placement and fixed picture boundaries. For a supplied
-track, inspect a short look_song range and music_cues around the action.
-Compare attacks, activity and gaps. A beat grid can cross silence, a fallback
-tempo can look plausible and a downbeat label can be heuristic. If the pause
-works, let it breathe. Confirm an audible accent before moving a shot.
+Inspect the whole track with `inspect_music`, then a short window. Use `action="cues"` for additional context. Compare attacks, activity and gaps with the actual sound. A grid can cross silence, a fallback tempo may look credible and a downbeat can be heuristic. Leave an expressive pause alone.
 
-Choose the constraint first.
+Decide what is fixed before making a trial through `plan_cut`.
 
-- A moment hit in plan_song signals intent. It does not place the action.
-- For fixed cuts, keep cut_times in original song seconds, one per gap.
-- For contact inside a shot, give try_cut the event's clip index, source
-  second and target song second via events. Try an allowed source trim.
-  If no trim preserves the action and locked dialogue, report the conflict.
+- A moment's hit expresses an intention. Inspect the realized placement.
+- For fixed boundaries use timing.cut_times in absolute song seconds, one per gap.
+- For contact within a shot use timing.events with clip, source_event and target_beat. Protect the action span and locked lines. When the gesture cannot fit, try another shot or explain the conflict.
 
-Convert song time to preview time by subtracting the chapter's music start.
-Keep media offsets on the source clock. Compare the predicted event and
-cut_report with rendered frames around the target. Check the action with
-sound at normal speed before claiming sync.
+Subtract the first included chapter's music start to convert song time into preview time. Recording offsets remain on the source clock. Compare the predicted event and cut_report with `review_edit.frames` around the target. Review motion and sound together at speed before claiming sync.
