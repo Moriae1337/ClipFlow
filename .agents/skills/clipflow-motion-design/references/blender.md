@@ -3,26 +3,26 @@
 ## Pick the source of truth
 
 - **Repeated native edits or motion review.** If the connected server offers
-  `open_blender_session`, open the trusted working copy. Reuse its ID with
-  `blender_session_step` for inspection, edits, PNGs and silent MP4 drafts.
+  `design_graphics.open`, open the trusted working copy. Reuse its ID with
+  `design_graphics.step` for inspection, edits, PNGs and silent MP4 drafts.
   Compare matching frames and watch the interval before publishing. Keep the
-  latest edit's checkpoint and render arguments. Call `close_blender_session`
+  latest edit's checkpoint and render arguments. Call `design_graphics.close`
   when done. A new recipe can [save a full-size preview checkpoint](../../../../docs/blender.md#iterate-in-one-live-process)
   to start this workflow before rendering a movie. For a placement-only
   change, leave the scene alone.
 
 - **Saved parameter.** Inspect the graphics source. Pass the same media or
-  layer locator and proposed changes to `preview_graphics`. The server
+  layer locator and proposed changes to `design_graphics.preview`. The server
   inherits dimensions, duration and assets. After review, send the same
-  changes to `rerender_graphics` if a new MOV is wanted. Both run the saved
+  changes to `design_graphics.revise` if a new MOV is wanted. Both run the saved
   recipe. Only existing top-level keys can change. Preserve omitted siblings
   inside any replacement list or object, including the draft's `changes` list.
 - **Manual edits or a control missing from the recipe.** Inspect the actual
-  working file with `inspect_blender_scene`. Using the old layer locator
+  working file with `design_graphics.scene`. Using the old layer locator
   opens its published scene and can miss later work. Search by name or type,
-  follow `next_offset` and use exact object names. Use `edit_blender_scene`
+  follow `next_offset` and use exact object names. Use `design_graphics.edit`
   for a separate draft. Supply a frame for keyed changes. Pass the returned
-  `preview_args` to `preview_graphics` and `render_args` to `render_graphics`.
+  `preview_args` to `design_graphics.preview` and `render_args` to `design_graphics.render`.
   This creates a new source. Retain the working file and old layer.
 - **Imports.** Use workspace paths for models, textures and environments.
   Imports precede changes. Inspect the draft for renamed objects and missing

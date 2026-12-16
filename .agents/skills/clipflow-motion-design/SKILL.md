@@ -1,35 +1,17 @@
 ---
 name: clipflow-motion-design
-description: Use ClipFlow MCP to create, inspect, preview, revise or integrate editable graphics, including Blender scenes, HyperFrames titles and animated overlays. Skip audio-only work and routine cuts.
+description: Create, inspect, revise or place editable graphics in ClipFlow, including Blender, HyperFrames, typography and animated overlays. Skip footage retiming and audio-only work.
 ---
 
 # Motion graphics in ClipFlow
 
-Check the connected tools and `get_capabilities` for the requested engine.
-Use live schemas for arguments. A configured executable still needs a successful run.
+Start with the requested change. Check the current composition, asset and dependencies before rendering. A configured engine still needs a successful run. Below, `tool.action` means a compact call with the named action and fields in `options`. For example, ask `project_context(guide_for="design_graphics", action="render")` for render fields. Use the [operation map](../clipflow-editing/references/full-server.md) with the full server.
 
-## Choose the smallest change
+- **Placement, opacity or trim.** Read the layer in `compose_layers.inspect`. To move it later, call `compose_layers(action="update", options={"composition":path,"layer_id":layer_id,"start_frame":old_start+delta})`. Check the new end fits. Omit unchanged fields. The adjust action creates an adjustment layer. Preserve the source and audio without running the scene again.
+- **Existing artwork.** Locate the editable source with `design_graphics.inspect` using media alone or a composition or project plus layer ID. The source ID may differ. Check for a newer hand-edited file. Follow [editability](references/editability.md) for revisions.
+- **New work.** Choose [direction](references/direction.md) and [typography](references/typography.md) to support the focal subject. Use [Blender](references/blender.md) for spatial scenes, [HyperFrames](references/hyperframes.md) for web compositions or built-in text and animation for smaller changes. For simulation or particle behavior see [procedural motion](references/procedural.md).
+- **Timing.** Read [synchronization](references/synchronization.md) when a cue must land precisely. Project frame zero and Blender frame one may refer to the same image.
 
-- **Layer only.** For placement, trim or opacity, find the layer with
-  `inspect_composition` and use `update_layer` on that composition. Omit
-  unchanged controls. Keep the source. Skip graphics work for audio-only changes.
-- **Existing artwork.** Use `inspect_graphics_source` with media alone or
-  one composition/plan plus layer ID. Read the engine, entrypoint and saved
-  parameters. The source ID can differ from the layer ID. Check for a newer
-  hand-edited file before regenerating.
-- **New or revised scene.** Read only the relevant handoff for
-  [Blender](references/blender.md) or [HyperFrames](references/hyperframes.md).
-  For retimed layers, consult [Synchronization](references/synchronization.md).
+Run trusted Python or JavaScript only through the required client confirmation. Stop on cancellation. Recheck changed inputs before a new approval.
 
-## Keep rendering separate from editing
-
-Only execute trusted scenes through client confirmation. On cancellation
-stop. If inputs changed, review the new inputs before requesting fresh approval.
-
-A successful render returns media and leaves the edit untouched. For a
-preview-only request, stop at the preview. When placement is requested,
-use `add_overlay` for a new layer or `replace_layer_source` for an existing
-one. Keep the previous revision and use the **returned** document for checks.
-Verify the same project moment with `preview_composition` for a composition
-or the project workflow for a plan. Count time from zero in the returned
-preview. Report what was checked and what remains unverified.
+A render produces a resource. For preview only, stop there. For placement use `compose_layers.add` or `compose_layers.replace` and inspect the returned revision. Use `compose_layers.preview` for a composition and the matching project workflow for a plan. For delivery of the layered version use `export_edit.timeline` with the latest composition. [Review](references/review.md) the actual output, including preserved sound.

@@ -2,16 +2,16 @@
 
 ## Build short takes
 
-Use an approved mix for the base of `audition_sfx`. Keep the approach and
+Use an approved mix for the base of `design_sound.compare`. Keep the approach and
 tail inside the window. In a window from 5 to 9 seconds with contact at
 6.78, the local contact is 1.78. An event at −0.18 relative to contact
 lands at 1.60 in that preview. An ordinary `mix_audio` event uses the
 plan clock. Source offsets always refer to the recording.
 
-Search with `rank_sfx` and listen to candidate windows. Use recordings from
+Search with `design_sound.search` and listen to candidate windows. Use recordings from
 `shared:sfx`, workspace `pool` or `sfxs`. An arbitrary WAV at the workspace
 root can work as the base but fail as an audition layer. For a new texture,
-try `synthesize_sfx` with a short noise recipe. Hold the seed and duration
+try `design_sound.synthesize` with a short noise recipe. Hold the seed and duration
 fixed when comparing brightness. Use the returned WAV path, keep its
 recipe and check where the audible attack falls. An energy anchor on a
 swell can precede the frame even if the file extends beyond it.
@@ -28,7 +28,7 @@ are a listening experiment for a short sound, not a room model.
 ```
 
 Bypass each stage to separate distance from reflection. A fully wet delay
-can remove the direct attack. Check `audio_effect_catalog(kind="delay")`
+can remove the direct attack. Check `mix_audio(action="effects", options={"kind":"delay"})`
 before changing the blend. Inspect `matched`, flags, peaks and tails.
 Listen to each take's `preview`. Keep the unadjusted plan for editing.
 
@@ -54,25 +54,25 @@ music track's `effects` array.
 }
 ```
 
-Check `audio_effect_catalog(kind="lowpass")`. This parameter uses fractions
+Check `mix_audio(action="effects", options={"kind":"lowpass"})`. This parameter uses fractions
 of the full track. In a 30 s mix starting at zero the same reopening at
 6.76 s needs 6.76 / 30, not 0.44. Recalculate every key. A high cutoff
 still processes the signal. To preserve an exact source outside a region,
 verify the samples or keep the dry track. Listen for a dull attack, an
 abrupt jump or no useful difference. Compare with the original at similar
-loudness. Use `revise_audio_effect` on the inspected version, then render
+loudness. Use `mix_audio.effect` on the inspected version, then render
 its returned plan. A saved edit alone makes no audio.
 
 ## Keep only what travels
 
 | What worked | What to save | Transfer check |
 | --- | --- | --- |
-| A reusable chain on one track | [Track preset](track-presets.md) via `save_audio_preset` | Inspect before appending to another sound. Render and listen for doubled effects. |
-| Placement of several SFX around one cue | `save_sfx_recipe` with selected SFX track names and `at=local_at` from the audition | Inspect source issues, apply at the destination cue, render and check offsets. |
-| A generated texture | WAV and `recipe_path` from `synthesize_sfx` | Replay with the same seed and compare WAV hashes. |
+| A reusable chain on one track | [Track preset](track-presets.md) via `mix_audio.save` | Inspect before appending to another sound. Render and listen for doubled effects. |
+| Placement of several SFX around one cue | `design_sound.save` with selected SFX track names and `at=local_at` from the audition | Inspect source issues, apply at the destination cue, render and check offsets. |
+| A generated texture | WAV and `recipe_path` from `design_sound.synthesize` | Replay with the same seed and compare WAV hashes. |
 | A relationship driven by the input waveform | [Custom DSP](custom-dsp.md) graph | Measure first, render and check a second input. |
 
-Search `list_audio_presets` and `list_sfx_recipes` first. Inspect likely
+Search `mix_audio.presets` and `design_sound.recipes` first. Inspect likely
 matches. Save a new reusable winner when listening supports the choice.
 Use the source plan's path and version, then inspect the saved ID. Apply
 with the destination plan's own version and the saved entry's version.

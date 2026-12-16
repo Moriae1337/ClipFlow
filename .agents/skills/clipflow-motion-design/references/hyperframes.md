@@ -2,7 +2,7 @@
 
 ## Check the environment
 
-Check `get_capabilities` for HyperFrames. If configuration is missing,
+Check `project_context` for HyperFrames. If configuration is missing,
 report the named server setting. The server needs both Node and the CLI.
 See [local setup and revision examples](../../../../docs/hyperframes.md).
 Configured paths alone do not verify browser startup.
@@ -21,18 +21,17 @@ validation findings before requesting a costly render.
 
 ## Render or revise
 
-- **First render.** Call `render_graphics` for a transparent overlay using
+- **First render.** Call `design_graphics.render` for a transparent overlay using
   the actual dimensions, rational frame rate, frame count and all editable
   controls. Use lossless for exact overlay comparisons.
-- **Parameter change.** Call `inspect_graphics_source`, then
-  `rerender_graphics` with the same locator and changed top-level keys.
+- **Parameter change.** Call `design_graphics.inspect`, then
+  `design_graphics.revise` with the same locator and changed top-level keys.
   Send a complete nested value when changing one of its fields.
 - **New control or broken binding.** Copy the source and dependencies,
   fix the scene and publish a new source. Adding a JSON key alone cannot
   change the drawing.
-- **Review.** The current `preview_graphics` tool accepts Blender scenes.
-  For a HyperFrames preview-only request, use an available local preview
-  workflow or report the limitation. For an approved MOV render, inspect
-  the returned media with `inspect_frames` before changing the layer.
+- **Review.** The current `design_graphics.preview` tool accepts Blender scenes.
+  For a HyperFrames preview-only request, report the limitation unless an approved preview is available. For an approved MOV render, inspect
+  the returned media with `review_edit.frames` before changing the layer.
   If the result is opaque, check the scene background and export settings.
   Keep the original layer until the candidate passes review.
