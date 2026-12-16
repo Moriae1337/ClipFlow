@@ -16,6 +16,7 @@ def main(argv=None) -> int:
     root = parser.add_mutually_exclusive_group(required=True)
     root.add_argument("--workspace", type=Path, help="Root containing allowed source media and outputs.")
     root.add_argument("--workspace-name", help="Open one project registered with clipflow workspace add.")
+    parser.add_argument("--compact", action="store_true", help="Expose the compact editing interface.")
     args = parser.parse_args(argv)
     if sys.version_info < (3, 10):
         parser.error("ClipFlow MCP requires Python 3.10+; core ClipFlow still supports Python 3.9")
@@ -51,7 +52,12 @@ def main(argv=None) -> int:
             )
             logging.warning(jobs.warning)
         try:
-            server = create_server(jobs)
+            if args.compact:
+                from clipflow.interfaces.mcp.compact import create_compact_server
+
+                server = create_compact_server(jobs)
+            else:
+                server = create_server(jobs)
             try:
                 if workspace.cache_path("clap", "index-v1").is_file():
                     from clipflow.application.editing.cues import resume_sfx
