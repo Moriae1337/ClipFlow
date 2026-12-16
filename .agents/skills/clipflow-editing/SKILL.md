@@ -7,6 +7,8 @@ description: Build or revise an edit in ClipFlow, from an AMV or highlight reel 
 
 Identify the brief, delivery format and locked choices. Resume the latest verified revision. For advice or analysis, stop before changing media. For full edits, carry the five MCP requirements through the export.
 
+When two cuts compete, judge the intended emotion first, then story clarity and rhythm. Check where attention lands, screen direction and geography. Respect factual relationships and locked choices. For a substantial edit, test one alternative interpretation of the turning point. Change one decision at a time and keep the original on a tie.
+
 ## Find the turning point
 
 - Ask whose experience we follow, what they want, and which visible or audible detail changes our reading. In a non-narrative edit, choose a change in energy, texture or scale. Use it to decide between equally attractive shots.
@@ -14,9 +16,15 @@ Identify the brief, delivery format and locked choices. Resume the latest verifi
 - If the opening feels like the middle, compare it with the earliest image that establishes a relationship or goal. A look followed by its target can do this faster than a wide shot. Keep a cold open when the missing fact creates a question the edit answers.
 - If two shots make the same point, try removing one. Spend the time on a choice, reversal or consequence. When the brief depends on suspense, a reveal or a change of feeling, read [story and rhythm](references/story-and-rhythm.md) before choosing the opening and payoff. Use it also to diagnose a flat build.
 
+## Choose a comparison for the scene
+
+- For a character, relationship or conversation, read [emotional editing](references/emotional-editing.md) to compare what happened with how it was received.
+- For an AMV about memory, rivalry or transformation, read [associative montage](references/associative-montage.md) to look for an echo between distant shots. Use it only if the material supports the connection.
+- For changes of angle during movement, use [continuity and attention](references/continuity-and-attention.md) to join the action without a lost or doubled gesture.
+
 ## Cut picture and sound together
 
-- With supplied music, inspect structure and local cues via `inspect_music`. Decide what deserves the accent. Try the cut before the accent and land the action inside the shot. Compare with the cut on the accent. Check the phrase leading in and the next breath.
+- With supplied music, inspect structure and local cues via `inspect_music`. Before fixing the climax, use [musical montage](references/musical-montage.md) to choose between a cut, a gesture and recognition.
 - Use [sound design](../clipflow-sound-design/SKILL.md) to keep the viewer with the intended listener. Listen for a voice or environmental cue that gives away the reveal. Check visible speech against the chosen line.
 - For movement, gaze or color, use [shot emphasis](../clipflow-shot-emphasis/SKILL.md). For titles and layers, use [motion design](../clipflow-motion-design/SKILL.md). Protect the first instant the viewer needs to see a change.
 
