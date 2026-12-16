@@ -29,15 +29,30 @@ For a simple texture without a suitable recording, consider
 
 ## Selection
 
-Audition candidates against the scene.
-Reject conflicting acoustics, background noise
-and unintended secondary hits.
+A louder mismatch still describes the wrong action. Try these comparisons
+when a cue feels detached.
 
-Search by acoustic character when literal matches fail.
+- **Material and weight.** Mute the rush of air. Does the remaining contact
+  sound like the surfaces on screen? A hollow knock can turn a soft contact
+  into wood. Try a different recording before boosting it. A splash may
+  belong after the collision, as the displaced water falls back.
+- **Timing.** Scrub to the visible change, then play at speed. Compare the
+  first audible attack, the beat and the response. Trim leading silence
+  or move the cue. If the beat already lands it, try the approach or decay
+  alone. Reject unintended second hits.
+- **Perspective.** Listen before and after the cut for how close, wide and
+  bright nearby sounds are. Check the source against the cut when available.
+  Compare missing ambience restored on a scene track with the untouched cut.
+  Check for leaked speech or music. If the source is missing, say so.
+  For a distant action, compare the dry take with a softer, darker one.
+  Try subtle placement or short reflections only if the surroundings support
+  them. A close dry recording may already fit.
 
 ## Layering
 
-Add layers to address specific deficiencies.
-Mute each addition to evaluate its contribution.
+Replay the same passage at comparable loudness. Isolate a layer to find
+stray noise, then mute it in context. Keep only what helps the listener
+follow the action without covering dialogue. Leave scene-specific returns
+and restored backgrounds in the mix plan, outside the portable recipe.
 
 Without playback, treat selections as provisional.
