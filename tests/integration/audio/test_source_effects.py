@@ -50,6 +50,40 @@ def test_overlapping_clip_ranges_are_separated_once():
     assert source_spans(plan) == [("v", 9.0, 14.0), ("v", 29.0, 32.0), ("w", 0.0, 2.0)]
 
 
+@pytest.mark.parametrize("rate, mapped", [(1., True), (.5, True), (.5, False)])
+def test_uniform_scene_timing(rate, mapped):
+    from clipflow.application.editing.effects import _scene_piece, source_spans
+    from clipflow.contracts.plan import TimelineClip
+    from clipflow.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap
+
+    duration = 1 / rate
+    curve = TimeMap((TimeKeyframe(0, 2, outgoing=TimeHandle(rate)),
+                     TimeKeyframe(duration, 3, incoming=TimeHandle(rate))))
+    clip = TimelineClip(asset_path="x", source_start=2, source_end=3,
+                        timeline_start=60, timeline_end=60 + duration,
+                        speed=1 if mapped else rate, time_map=curve if mapped else None)
+    assert source_spans(SimpleNamespace(clips=[clip])) == [("x", 1, 4)]
+    audio = np.zeros((3 * SR, 2), np.float32)
+    audio[SR + SR // 4, 0] = 1
+    audio[2 * SR:, 1] = 1
+    piece = _scene_piece(clip, (1, audio), SR)
+    assert len(piece) == round(duration * SR)
+    assert np.argmax(piece[:, 0]) == round(.25 * SR / rate)
+    assert not piece[:, 1].any()
+    assert not np.shares_memory(piece, audio)
+
+
+def test_nonlinear_scene_is_not_played_at_average_speed():
+    from clipflow.application.editing.effects import _scene_piece, source_spans
+    from clipflow.contracts.time_map import TimeKeyframe, TimeMap
+
+    curve = TimeMap((TimeKeyframe(0, 0), TimeKeyframe(1, .25), TimeKeyframe(2, 1)))
+    clip = SimpleNamespace(asset_path="x", source_start=0, source_end=1,
+                           timeline_start=0, timeline_end=2, time_map=curve)
+    assert not source_spans(SimpleNamespace(clips=[clip]))
+    assert _scene_piece(clip, (0, tone(1, .2)), SR) is None
+
+
 class HalfLevel:
     sample_rate = 44100
 

@@ -18,11 +18,50 @@ logger = logging.getLogger(__name__)
 CONTEXT_SECONDS = 1.0  # separation context around each clip, as for voice lines
 
 
+def _scene_rate(clip) -> Optional[float]:
+    """Return a uniform source rate, excluding nonlinear and accelerated time maps."""
+    curve = getattr(clip, "time_map", None)
+    if curve is None:
+        return getattr(clip, "speed", 1.0)
+    rate = (clip.source_end - clip.source_start) / (clip.timeline_end - clip.timeline_start)
+    if rate > 1 + 1e-8:
+        return None
+    for key in curve.keyframes:
+        if abs(key.source - clip.source_start - key.at * rate) > 1e-7:
+            return None
+        for handle in (key.incoming, key.outgoing):
+            if handle and abs(handle.speed - rate) > 1e-8:
+                return None
+    return min(rate, 1.0)
+
+
+def _scene_piece(clip, span, sr: int) -> Optional[np.ndarray]:
+    """Align separated effects to picture, lowering pitch during uniform slow motion."""
+    rate = _scene_rate(clip)
+    if span is None or rate is None:
+        return None
+    start, samples = span
+    offset = round((clip.source_start - start) * sr)
+    length = round((clip.timeline_end - clip.timeline_start) * sr)
+    available = round((clip.source_end - clip.source_start) * sr)
+    piece = samples[offset:offset + available]
+    if not len(piece) or not length:
+        return None
+    if rate >= 1 - 1e-8:
+        return piece[:length].copy()
+    # Use only samples inside the cut, even when separation included extra context.
+    positions = np.arange(min(length, int(np.ceil(len(piece) / rate)))) * rate
+    source = np.arange(len(piece))
+    return np.column_stack([
+        np.interp(positions, source, channel) for channel in piece.T
+    ]).astype(piece.dtype)
+
+
 def source_spans(plan: EditPlan, context: float = CONTEXT_SECONDS) -> List[Tuple[str, float, float]]:
     """Merge the clips' source ranges, widened by ``context``, into spans to separate once each."""
     spans: Dict[str, List[List[float]]] = {}
     for clip in plan.clips:
-        if getattr(clip, "time_map", None) is not None:
+        if _scene_rate(clip) is None:
             continue
         start, end = max(0.0, clip.source_start - context), clip.source_end + context
         merged = spans.setdefault(clip.asset_path, [])
@@ -83,14 +122,7 @@ def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
     for clip in plan.clips:
         span = next(((s, fx) for p, s, fx in separated if p == clip.asset_path and s <= clip.source_start
                      and s + len(fx) / sr >= clip.source_start), None)
-        piece = None
-        if span is not None and getattr(clip, "time_map", None) is None:
-            offset = int(round((clip.source_start - span[0]) * sr))
-            # The timeline length wins: a clip never plays sound past its own picture.
-            length = int(round(min(clip.source_end - clip.source_start, clip.timeline_end - clip.timeline_start) * sr))
-            piece = span[1][offset : offset + length].copy()
-            piece = piece if len(piece) else None
-        pieces.append(piece)
+        pieces.append(_scene_piece(clip, span, sr))
         starts.append(clip.timeline_start - plan.music_start)
     song = _read_audio(str(song_path), sr)
     bed = build_bed(song, pieces, starts, sr)
