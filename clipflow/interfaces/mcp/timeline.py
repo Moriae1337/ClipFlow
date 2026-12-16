@@ -171,11 +171,19 @@ def register_timeline(server, jobs, read, write):
         return await anyio.to_thread.run_sync(make, jobs.workspace, ranges, height, fps, reuse)
 
     @server.tool(annotations=write)
-    async def separate_audio(path: str, start: float, end: float) -> dict:
-        """Separate a source interval in seconds into co-timed stereo WAV stems using local BandIt."""
+    async def separate_audio(
+        path: str, start: float, end: float, model: Literal["bandit", "demucs", "both"] = "bandit"
+    ) -> dict:
+        """Separate source seconds into aligned stereo WAVs using local weights.
+
+        BandIt returns speech, effects and music. Demucs returns demucs_vocals.
+        Use "both" to run them sequentially. Every mode includes original. Compare the same
+        file-relative range with listen_audio, then use the chosen path in mix_audio.
+        File zero corresponds to stem_origin in the source.
+        """
         from clipflow.application.editing.audio_timeline import separate_audio as separate
 
-        return await anyio.to_thread.run_sync(separate, jobs.workspace, path, start, end)
+        return await anyio.to_thread.run_sync(separate, jobs.workspace, path, start, end, model)
 
     @server.tool(annotations=read)
     async def get_capabilities(probe_runtime: bool = False) -> dict:

@@ -3,7 +3,7 @@
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 from uuid import uuid4
 
 from clipflow.application.mcp.workspace import VIDEO_SUFFIXES, Workspace
@@ -66,23 +66,32 @@ def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = 
     return report
 
 
-def separate_audio(workspace: Workspace, path: str, start: float, end: float) -> dict:
-    """Write co-timed speech, music, original and effects stems for one excerpt."""
+def separate_audio(
+    workspace: Workspace, path: str, start: float, end: float,
+    model: Literal["bandit", "demucs", "both"] = "bandit",
+) -> dict:
+    """Write aligned stems and the original from one decoded source interval."""
     import numpy as np
     import soundfile as sf
 
     from clipflow.application.editing.effects import _read_audio
-    from clipflow.effects.adapters.bandit import BanditEffectsSeparator
+    from clipflow.bootstrap import create_dialogue_separator, create_effects_separator
+    from clipflow.dialogue.constants import AUDIO_SAMPLE_RATE
 
     if not 0 <= start < end < float("inf"):
         raise ValueError("Expected a positive source interval.")
     source = _media(workspace, path)
-    separator = BanditEffectsSeparator()
-    rate = separator.sample_rate
+    if model not in ("bandit", "demucs", "both"):
+        raise ValueError("Expected model bandit, demucs or both.")
+    rate = AUDIO_SAMPLE_RATE
     x = _read_audio(str(source), rate, start, end - start)
     if not len(x):
         raise ValueError("No audio in the requested interval.")
-    layers = separator.stems(x)
+    layers = {}
+    if model in ("bandit", "both"):
+        layers.update(create_effects_separator().stems(x))
+    if model in ("demucs", "both"):
+        layers["demucs_vocals"] = create_dialogue_separator().vocals(x)
     layers["original"] = x
     folder = workspace.create_run("stems-" + uuid4().hex)
     stems = {}
