@@ -162,6 +162,33 @@ def test_excess_intervals():
     assert _excess(np.tile(pcm, (110, 1)))["excess_truncated"]
 
 
+def test_preserve_video_audio(monkeypatch, tmp_path):
+    from clipflow.application.editing.audio_timeline import _video_mix
+    from clipflow.application.sources import inventory
+
+    video = "cut.mp4"
+    source = tmp_path / video
+    paths = {"hit.wav": tmp_path / "hit.wav"}
+    hit = track("sfx", "hit.wav", at=.1, duration=.2)
+    plan = AudioTimeline(duration=1, tracks=[hit])
+    monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [{}])
+    kept, action = _video_mix(plan, video, source, paths, None)
+    assert action == "added" and len(plan.tracks) == 1
+    assert kept.tracks[0].events[0].path == video
+    assert _video_mix(kept, video, source, paths, None)[1] == "in_plan"
+    kept.tracks[0].muted = True
+    with pytest.raises(ValueError, match="replacement_reason"):
+        _video_mix(kept, video, source, paths, None)
+    assert _video_mix(kept, video, source, paths, "Intentional silence")[1] == "explicit"
+    with pytest.raises(ValueError):
+        _video_mix(plan, video, source, paths, " ")
+    monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [{}, {}])
+    with pytest.raises(ValueError, match="select_source_audio"):
+        _video_mix(plan, video, source, paths, None)
+    monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [])
+    assert _video_mix(plan, video, source, paths, None)[1] == "silent_video"
+
+
 def test_audio_containment(tmp_path):
     with pytest.raises(ValueError, match="inside"):
         mix_audio(

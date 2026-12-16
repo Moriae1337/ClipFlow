@@ -532,10 +532,12 @@ def register_timeline(server, jobs, read, write):
 
     @server.tool(annotations=write)
     async def mix_audio(plan: AudioTimeline, video: Optional[str] = None,
-                        timing: Optional[dict] = None) -> dict:
+                        timing: Optional[dict] = None, replacement_reason: Optional[str] = None) -> dict:
         """Write an editable mix and WAV. Optional video copies picture packets into a new MP4.
 
-        This replaces all video audio. Start from cut_audio_plan for a completed cut.
+        SFX-only additions retain a single video soundtrack. Keep the original once
+        or provide replacement_reason for a reviewed rebuild, omission or silence.
+        Review multiple streams first. Start from cut_audio_plan for a completed cut.
         Pass the returned plan path to inspect_audio_plan before revise_audio_effect or revise_audio_gain.
         Pass audio_lock to render_project to check this plan and WAV during rendering.
         Find ordered track effects with audio_effect_catalog. Example plan with a workspace WAV:
@@ -560,4 +562,4 @@ def register_timeline(server, jobs, read, write):
         """
         from clipflow.application.editing.audio_timeline import mix_audio as mix
 
-        return await anyio.to_thread.run_sync(mix, jobs.workspace, plan, video, timing)
+        return await anyio.to_thread.run_sync(mix, jobs.workspace, plan, video, timing, replacement_reason)
