@@ -50,6 +50,8 @@ def shared_sfx_path(reference: str) -> tuple[Path, Path]:
 class Workspace:
     """Resolve local media and allocate new runs without following external links."""
 
+    detached_sfx = False
+
     def __init__(self, root: Path):
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():

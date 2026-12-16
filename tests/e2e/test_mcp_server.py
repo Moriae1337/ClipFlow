@@ -441,7 +441,14 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
             assert set(search.inputSchema["properties"]) == {"provider", "query", "page", "limit"}
             assert tools["search_sfx"].annotations.openWorldHint is False
             assert set(tools["search_sfx"].inputSchema["properties"]) == {"folders", "page", "limit"}
-            assert set(tools["rank_sfx"].inputSchema["properties"]) == {"query", "folders", "limit", "refresh"}
+            assert set(tools["rank_sfx"].inputSchema["properties"]) == {
+                "query",
+                "folders",
+                "limit",
+                "refresh",
+                "tags",
+            }
+            assert "stop" in tools["index_sfx"].inputSchema["properties"]["action"]["enum"]
             assert set(tools["index_sfx"].inputSchema["properties"]) == {"folders", "action"}
             assert tools["index_sfx"].annotations.openWorldHint is False
             with pytest.raises(ValueError, match="always uses hybrid"):
@@ -656,6 +663,17 @@ def test_sfx_browse_and_hybrid_handoff(tmp_path, monkeypatch):
         result = await server.call_tool("rank_sfx", dict(args, query="a click", refresh=True))
         ranked = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
         assert ranked["results"] == browse["results"]
+        captured = []
+
+        def filtered(local, query, limit, refresh, tags):
+            captured.append(tags)
+            return {"method": "hybrid", "results": []}
+
+        monkeypatch.setattr(sound_search, "search_index", filtered)
+        await server.call_tool("rank_sfx", dict(args, query="click", tags=["metal", "snap"]))
+        assert captured == [["metal", "snap"]]
+        with pytest.raises(ToolError, match="non-empty tag"):
+            await server.call_tool("rank_sfx", dict(args, query="click", tags=["  "]))
 
     try:
         anyio.run(check)

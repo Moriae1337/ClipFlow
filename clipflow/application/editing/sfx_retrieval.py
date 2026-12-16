@@ -8,6 +8,7 @@ from typing import Optional
 import numpy as np
 
 from clipflow.application.editing.sfx_index_store import read_entries, version
+from clipflow.application.editing.sfx_metadata import evidence
 from clipflow.application.editing.sfx_windows import RATE, unpack
 
 MAX_AGE_SECONDS = 300
@@ -48,16 +49,30 @@ def load_snapshot(db, scope, dim, cached=None):
     ), "disk"
 
 
-def hybrid_top(snapshot, text_vector, query, limit):
-    """Group by file before title reranking, breaking window ties by earliest start."""
+def hybrid_top(snapshot, text_vector, query, limit, records=None, tags=None):
+    """Merge lexical candidates with acoustic leaders, retaining earliest window ties."""
     if not snapshot.paths:
         return []
     scores = snapshot.vectors @ text_vector
     starts = snapshot.starts
     best = np.maximum.reduceat(scores, starts) if starts is not None else scores
     terms = {t for t in re.findall(r"[^\W_]+", query.casefold()) if len(t) >= 3}
+    records = records or {}
+    hits = evidence(records, query, tags)
+    order = np.argsort(-best, kind="stable")
+    if tags or hits:
+        top = set(order[:10])
+        candidates = set(hits) if tags else top | set(hits)
+
+        def priority(i):
+            matches, overlap = hits.get(i, ((), ()))
+            bonus = 0.09 * min(len(matches), 3) + 0.035 * min(len(overlap), 4)
+            title_words = set(re.findall(r"[^\W_]+", Path(snapshot.paths[i]).stem.casefold()))
+            return (-float(best[i]) - bonus - 0.04 * len(terms & title_words), int(i))
+
+        order = sorted(candidates, key=priority)[:limit]
     rows = []
-    for i in np.argsort(-best, kind="stable")[:10]:
+    for i in order[:10]:
         path = snapshot.paths[i]
         title = Path(path).stem
         words = set(re.findall(r"[^\W_]+", title.casefold()))
@@ -69,6 +84,10 @@ def hybrid_top(snapshot, text_vector, query, limit):
             score=float(best[i]),
             title_hits=len(terms & words),
         )
+        if i in records:
+            item = records[i]
+            matched, overlap = hits.get(i, ([], []))
+            row.update(item.fields, tags=sorted(item.tags), matched_tags=matched, description_hits=overlap)
         if starts is not None:
             stop = starts[i + 1] if i + 1 < len(starts) else len(scores)
             winner = starts[i] + int(scores[starts[i] : stop].argmax())
@@ -76,5 +95,6 @@ def hybrid_top(snapshot, text_vector, query, limit):
             row["best_window"] = {"start": int(start) / RATE, "end": int(end) / RATE}
             row["local_peak"] = int(peak) / RATE
         rows.append((row, snapshot.signatures[i]))
-    rows.sort(key=lambda pair: -pair[0]["title_hits"])
+    if not tags and not hits:
+        rows.sort(key=lambda pair: -pair[0]["title_hits"])
     return rows[:limit]

@@ -10,6 +10,7 @@ from time import monotonic, time_ns
 
 from clipflow.application.editing.sfx_index import plan_index_changes
 from clipflow.application.editing.sfx_index_store import open_index, publish, read_entries, version
+from clipflow.application.editing.sfx_metadata import credits
 from clipflow.application.editing.sfx_retrieval import MAX_AGE_SECONDS, hybrid_top, load_snapshot
 from clipflow.application.editing.sfx_windows import POLICY, pack, unpack
 from clipflow.catalog.cache import catalog_lock
@@ -181,6 +182,10 @@ class BackgroundIndex:
     def control(self, local, backend, action):
         """Start, poll or pause a scope without waiting for audio inference."""
         scope, roots = _scope(local, backend)
+        if self.workspace.detached_sfx:
+            from clipflow.application.editing.sfx_worker import control
+
+            return control(self.workspace, scope, local.folders, action, _status)
         with self._guard, open_index(self.workspace) as db:
             if self._closing.is_set():
                 raise RuntimeError("SFX index service is closing.")
@@ -218,7 +223,7 @@ class BackgroundIndex:
                 raise ValueError("Unknown SFX indexing action.")
             if scope in self._running:
                 return status
-            if action == "search" and state in ("paused", "failed"):
+            if action == "search" and state in ("paused", "stopped", "failed"):
                 return status
             if action != "refresh" and state == "ready":
                 age = time_ns() / 1e9 - status["indexed_at_unix_s"]
@@ -252,29 +257,33 @@ class BackgroundIndex:
         if not self.workspace.cache_path("clap", "index-v1").is_file():
             return
         with open_index(self.workspace) as db:
-            rows = db.execute("SELECT scope,folders,state FROM sfx_progress").fetchall()
-        for scope, folders, state in rows:
-            if state in _ACTIVE:
+            rows = db.execute(
+                "SELECT scope,folders,state,desired FROM sfx_progress LEFT JOIN sfx_workers USING(scope)"
+            ).fetchall()
+        for scope, folders, state, desired in rows:
+            if desired == "running" or (desired is None and state in _ACTIVE):
                 try:
                     local, backend = resolve(json.loads(folders))
                     if _scope(local, backend)[0] == scope:
-                        self.control(local, backend, "resume")
+                        self.control(local, backend, "search" if desired else "resume")
                 except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
                     _LOG.warning("Cannot resume SFX index. Check the original library and CLAP settings.")
 
-    def search(self, local, backend, query, limit, refresh=False):
+    def search(self, local, backend, query, limit, refresh=False, tags=None):
         """Expose committed coverage while the worker prepares the next files."""
         scope, _ = _scope(local, backend)
-        self.control(local, backend, "refresh" if refresh else "search")
+        control = self.control(local, backend, "refresh" if refresh else "search")
         with self._snapshot_lock, open_index(self.workspace) as db, atomic_write(db):
             status = _status(db, scope)
+            if self.workspace.detached_sfx and control["partial"]:
+                status.update(state=control["state"], partial=True)
             key, cached = self._cached
             snapshot, source = load_snapshot(db, scope, backend.dim, cached if key == scope else None)
             self._cached = scope, snapshot
         results = []
         stale = False
         if snapshot.paths:
-            ranked = hybrid_top(snapshot, backend.text(query), query, limit)
+            ranked = hybrid_top(snapshot, backend.text(query), query, limit, credits(local, snapshot.paths), tags)
             for row, signature in ranked:
                 try:
                     if source_signature(self.workspace.sound_effect(row["path"])) == signature:

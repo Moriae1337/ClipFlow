@@ -34,6 +34,7 @@ def main(argv=None) -> int:
 
             args.workspace = registered_workspace(args.workspace_name)
         workspace = Workspace(args.workspace)
+        workspace.detached_sfx = True
         if args.workspace_name is not None:
             workspace.contained(args.workspace / "output" / "mcp" / "clipflow.server.lock")
         jobs = EditJobs(workspace)
