@@ -24,7 +24,9 @@ def test_inspect_scene_polling_and_frames():
     args = dict(video="clip.mp4", start=1.5, end=4)
 
     async def check():
-        assert {t.name for t in await server.list_tools()} == {"inspect_scene", "inspect_music", "project_context"}
+        assert {t.name for t in await server.list_tools()} == {
+            "inspect_scene", "inspect_music", "project_context", "plan_cut", "check_cut",
+        }
         pending = await server.call_tool("inspect_scene", args)
         assert json.loads(pending[0].text) == {"state": "preparing"}
         jobs.look_source.assert_not_called()
@@ -51,6 +53,63 @@ def test_inspect_scene_invalid_range_and_failed_preparation():
     failure = asyncio.run(server.call_tool("inspect_scene", dict(args, end=2)))
     assert json.loads(failure[0].text) == jobs.prepare_source.return_value
     jobs.look_source.assert_not_called()
+
+
+@pytest.mark.parametrize("options", [
+    {}, {"start": 1}, {"shot": " "}, {"shot": "abc", "start": 0},
+    {"shot": "abc", "end": 3}, {"shot": "abc", "include_frames": False},
+])
+def test_scene_requires_a_range_or_a_visible_shot(options):
+    jobs = Mock()
+    server = create_compact_server(jobs)
+    with pytest.raises(ToolError, match="shot ID|end must be after start"):
+        asyncio.run(server.call_tool("inspect_scene", dict(video="clip.mp4", **options)))
+    jobs.prepare_source.assert_not_called()
+    jobs.look_shot.assert_not_called()
+
+
+def test_shot_detail_waits_for_preparation_and_requests_motion():
+    jobs = Mock()
+    jobs.prepare_source.side_effect = [{"state": "preparing"}, {"state": "done"}]
+    jobs.look_shot.return_value = {"shot": "abc", "lines": [1], "sheets": [b"detail"]}
+    server = create_compact_server(jobs)
+    args = dict(video="clip.mp4", shot="abc")
+    pending = asyncio.run(server.call_tool("inspect_scene", args))
+    assert json.loads(pending[0].text)["state"] == "preparing"
+    jobs.look_shot.assert_not_called()
+    detail = asyncio.run(server.call_tool("inspect_scene", args))
+    jobs.look_shot.assert_called_once_with("clip.mp4", shot="abc", inspect_motion=True, inspect_repeats=True)
+    jobs.look_source.assert_not_called()
+    assert json.loads(detail[0].text) == {"shot": "abc", "lines": [1]}
+    assert base64.b64decode(detail[2].data) == b"detail"
+
+
+def test_story_plan_preserves_chapters_and_reports_problems():
+    jobs = Mock()
+    jobs.plan_song.return_value = {"status": "problems", "problems": ["missing shot"]}
+    server = create_compact_server(jobs)
+    chapters = [{"music_start": 1, "duration": 3, "moments": [{"shot": "abc"}]}]
+    args = dict(video="clip.mp4", audio="clip.wav", brief="turn", chapters=chapters, why="excerpt")
+    response = asyncio.run(server.call_tool("plan_cut", args))
+    jobs.plan_song.assert_called_once_with("clip.mp4", "clip.wav", "turn", chapters, "excerpt")
+    assert json.loads(response[0].text) == jobs.plan_song.return_value
+    jobs.try_cut.assert_not_called()
+
+
+def test_check_cut_returns_sheets_and_preserves_unresolved_speech():
+    jobs = Mock()
+    problem = {"status": "problems", "problems": ["silent"]}
+    jobs.check_cut.side_effect = [{"clip": 0, "sheets": [b"review"]}, problem]
+    server = create_compact_server(jobs)
+    args = dict(plan="trial.edit_plan.json")
+    first = asyncio.run(server.call_tool("check_cut", args))
+    jobs.check_cut.assert_called_once_with(args["plan"], None)
+    assert json.loads(first[0].text) == {"clip": 0}
+    assert base64.b64decode(first[2].data) == b"review"
+    answer = {"speech": "silent"}
+    result = asyncio.run(server.call_tool("check_cut", dict(args, answer=answer)))
+    jobs.check_cut.assert_called_with(args["plan"], answer)
+    assert json.loads(result[0].text) == problem
 
 
 def test_project_context_keeps_missing_and_unchecked_distinct(monkeypatch):
