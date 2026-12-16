@@ -99,6 +99,16 @@ def apply_audio_dsp(
             target = ws.create_run(f"dsp_{uuid4().hex}") / "sound.wav"
             with target.open("xb") as stream:
                 stream.write(payload)
+            write_json_atomic(
+                target.with_name("provenance.json"),
+                dict(
+                    source=path.relative_to(ws.root).as_posix(),
+                    input_sha256=report["input_sha256"],
+                    output_sha256=report["output_sha256"],
+                    recipe=recipe.model_dump(mode="json"),
+                ),
+                overwrite=False,
+            )
             report["output"] = target.relative_to(ws.root).as_posix()
         return report
     finally:

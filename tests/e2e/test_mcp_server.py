@@ -133,6 +133,7 @@ LEGACY_WITHOUT_DOCS = {
 
 
 EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
+    "audition_sfx", "save_sfx_recipe", "list_sfx_recipes", "inspect_sfx_recipe", "apply_sfx_recipe",
     "save_audio_dsp", "inspect_audio_dsp", "apply_audio_dsp",
     "listen_audio", "inspect_audio",
     "audio_effect_catalog",
@@ -155,6 +156,81 @@ EXPECTED_TOOLS = LEGACY_WITHOUT_DOCS | {
     "synthesize_sfx",
     "get_job_status", "cancel_job", "get_job_scene_card",
 }
+
+
+def test_reopen_selected_sfx_across_mcp_servers(tmp_path):
+    pytest.importorskip("mcp")
+    import anyio
+    import numpy as np
+    import soundfile as sf
+
+    from clipflow.application.mcp.jobs import EditJobs
+    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.interfaces.mcp.tools import create_server
+
+    (tmp_path / "pool").mkdir()
+    noise = np.random.default_rng(23).normal(0, 0.02, 48000)
+    sf.write(tmp_path / "base.wav", noise, 48000)
+    sf.write(tmp_path / "pool/tick.wav", noise[:9600], 48000)
+
+    async def call(server, tool, **args):
+        r = await server.call_tool(tool, args)
+        return r[1] if isinstance(r, tuple) else json.loads(r[0].text)
+
+    async def check():
+        jobs = EditJobs(Workspace(tmp_path))
+        try:
+            server = create_server(jobs)
+            layers = [
+                dict(name=n, role="sfx", events=[dict(path="pool/tick.wav", duration=0.14, at=t)])
+                for n, t in (("One", -0.1), ("Two", 0))
+            ]
+            audition = await call(
+                server,
+                "audition_sfx",
+                base="base.wav",
+                start=0,
+                end=1,
+                at=0.5,
+                variants=[dict(name="Pair", tracks=layers)],
+            )
+            base, pair = audition["takes"]
+            result = await server.call_tool("listen_audio", dict(path=pair["preview"], start=0, end=1))
+            blocks = result[0] if isinstance(result, tuple) else result
+            assert blocks[0].type == "audio" and blocks[0].data
+            saved = await call(
+                server,
+                "save_sfx_recipe",
+                name="Double",
+                path=pair["plan"],
+                expected_version=pair["audio_lock"]["version"],
+                tracks=["One", "Two"],
+                at=0.5,
+            )
+        finally:
+            jobs.close()
+        jobs = EditJobs(Workspace(tmp_path))
+        try:
+            server = create_server(jobs)
+            found = await call(server, "list_sfx_recipes", query="double")
+            assert found["recipes"][0]["recipe_id"] == saved["recipe_id"]
+            checked = await call(server, "inspect_sfx_recipe", recipe_id=saved["recipe_id"])
+            assert not checked["source_issues"]
+            added = await call(
+                server,
+                "apply_sfx_recipe",
+                path=base["plan"],
+                expected_version=base["audio_lock"]["version"],
+                recipe_id=saved["recipe_id"],
+                recipe_version=checked["recipe_version"],
+                at=0.5,
+            )
+            replay = await call(server, "mix_audio", plan=added["plan"])
+            assert replay["audio_lock"]["master_sha256"] == pair["audio_lock"]["master_sha256"]
+        finally:
+            jobs.close()
+
+    anyio.run(check)
 
 
 def _check_tool_docs(tools):
@@ -449,6 +525,12 @@ def test_tool_contracts_expose_only_scoped_edit_operations(tmp_path):
                 "tags",
             }
             assert "stop" in tools["index_sfx"].inputSchema["properties"]["action"]["enum"]
+            assert set(tools["audition_sfx"].inputSchema["required"]) == {"base", "start", "end", "at", "variants"}
+            for identity in ("list_sfx_recipes", "inspect_sfx_recipe"):
+                assert tools[identity].annotations.readOnlyHint is True
+            for identity in ("audition_sfx", "save_sfx_recipe", "apply_sfx_recipe"):
+                assert tools[identity].annotations.readOnlyHint is False
+                assert tools[identity].annotations.destructiveHint is False
             assert set(tools["index_sfx"].inputSchema["properties"]) == {"folders", "action"}
             assert tools["index_sfx"].annotations.openWorldHint is False
             with pytest.raises(ValueError, match="always uses hybrid"):
