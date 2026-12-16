@@ -15,6 +15,7 @@ def register_timeline(server, jobs, read, write):
     from clipflow.contracts.narration import Narration
     from clipflow.contracts.project import ProjectPlan
     from clipflow.contracts.review_policy import ReviewPolicy
+    from clipflow.contracts.sfx_recipe import SfxVariant, SpeechRange
     from clipflow.music.placement import PictureTiming
 
     @server.tool(annotations=read)
@@ -70,6 +71,92 @@ def register_timeline(server, jobs, read, write):
         from clipflow.application.editing.cues import shot_cues as inspect
 
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
+
+    @server.tool(
+        annotations=write,
+        meta={
+            "clipflow/category": "audio",
+            "clipflow/related": ["rank_sfx", "listen_audio", "save_sfx_recipe", "mix_audio"],
+        },
+    )
+    async def audition_sfx(
+        base: str,
+        start: float,
+        end: float,
+        at: float,
+        variants: list[SfxVariant],
+        speech: Optional[list[SpeechRange]] = None,
+    ) -> dict:
+        """Compare Original and 1-8 SFX alternatives over up to five seconds of an existing mix.
+
+        Use base file seconds for start, end, at and optional speech ranges. Each variant has
+        name and tracks as in mix_audio, with role sfx and event at relative to the cue.
+        Use shared:sfx, local pool or sfxs, or generated SFX/DSP files. Track automation
+        uses window seconds. Listen to previews from 0 to duration. Use local_at to save
+        selected tracks from a take. Warnings are provisional. The original may win.
+        """
+        from clipflow.application.editing.sfx_audition import audition_sfx as compare
+
+        return await anyio.to_thread.run_sync(compare, jobs.workspace, base, start, end, at, variants, speech)
+
+    @server.tool(
+        annotations=write,
+        meta={
+            "clipflow/category": "audio",
+            "clipflow/related": ["audition_sfx", "inspect_audio_plan", "apply_sfx_recipe"],
+        },
+    )
+    async def save_sfx_recipe(
+        name: str, path: str, expected_version: str, tracks: list[str], at: float
+    ) -> dict:
+        """Save selected nonmusical SFX tracks from audio.json relative to a cue in plan seconds.
+
+        Use the unadjusted take plan and its audio_lock.version. Select only reviewed effects
+        from shared:sfx, pool or sfxs folders or generated SFX/DSP files. Exclude beds, voices,
+        external controls and ducking. Media remain referenced by path and SHA-256.
+        """
+        from clipflow.application.editing.sfx_recipes import save_sfx_recipe as save
+
+        return await anyio.to_thread.run_sync(save, jobs.workspace, name, path, expected_version, tracks, at)
+
+    @server.tool(
+        annotations=read, meta={"clipflow/category": "audio", "clipflow/related": ["inspect_sfx_recipe"]}
+    )
+    async def list_sfx_recipes(query: str = "") -> dict:
+        """Find saved sound combinations by name, layer or source path in this workspace."""
+        from clipflow.application.editing.sfx_recipes import list_sfx_recipes as find
+
+        return await anyio.to_thread.run_sync(find, jobs.workspace, query)
+
+    @server.tool(
+        annotations=read, meta={"clipflow/category": "audio", "clipflow/related": ["apply_sfx_recipe"]}
+    )
+    async def inspect_sfx_recipe(recipe_id: str) -> dict:
+        """Read relative layers and source provenance. Report missing or changed recordings."""
+        from clipflow.application.editing.sfx_recipes import inspect_sfx_recipe as inspect
+
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, recipe_id)
+
+    @server.tool(
+        annotations=write,
+        meta={
+            "clipflow/category": "audio",
+            "clipflow/related": ["inspect_audio_plan", "mix_audio", "revise_audio_gain"],
+        },
+    )
+    async def apply_sfx_recipe(
+        path: str, expected_version: str, recipe_id: str, recipe_version: str, at: float, prefix: str = ""
+    ) -> dict:
+        """Append checked layers at destination seconds to a new audio.json. Prefix conflicting names.
+
+        Edit or mute tracks on the returned copy, then render its plan with mix_audio.
+        Recheck tails, voice clarity and contacts in the new mix. Keep the parent for rollback.
+        """
+        from clipflow.application.editing.sfx_recipes import apply_sfx_recipe as apply
+
+        return await anyio.to_thread.run_sync(
+            apply, jobs.workspace, path, expected_version, recipe_id, recipe_version, at, prefix
+        )
 
     @server.tool(
         annotations=write,
