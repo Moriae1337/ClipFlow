@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Optional, Union
 from uuid import uuid4
 
+from clipflow.application.editing.audio_handoff import save_edit_audio
 from clipflow.application.editing.audio_revision import read_audio_version
 from clipflow.application.editing.audio_timeline import _media, mix_audio
 from clipflow.application.mcp.typography import _font, typography
@@ -470,6 +471,13 @@ def _process_project(
     report["compatibility"].extend(warnings)
     output = folder / "preview.mp4"
     qa = inspect_output(output, start, end, p.fps, anchors, qa_policy or ReviewPolicy())
+    if p.audio is None:
+        report["editable_audio"] = save_edit_audio(ws, p.edit, folder)
+    else:
+        report["editable_audio"] = dict(
+            state="rendered", path=mix["plan"], version=mix["audio_lock"]["version"],
+            roles=[t.role for t in p.audio.tracks], warnings=mix.get("warnings", []),
+        )
     report.update(
         output=output.relative_to(ws.root).as_posix(),
         blocks=hits,

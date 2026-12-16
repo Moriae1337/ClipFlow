@@ -81,6 +81,22 @@ def test_scene_status(cut, status):
         assert status in handoff["warnings"][-1]
 
 
+def test_shared_edit_audio(cut, tmp_path):
+    from clipflow.application.editing.audio_handoff import save_edit_audio
+    from clipflow.contracts.plan import EditPlan
+
+    ws, result = cut
+    prepared = cut_audio_plan(ws, result)
+    edit = EditPlan.model_validate(prepared["edit"])
+    draft = save_edit_audio(ws, edit, tmp_path / "draft")
+    snapshot = inspect_audio_plan(ws, draft["path"], include_plan=True)
+    assert draft["state"] == "candidate" and draft["scene_status"] == "not_prepared"
+    assert snapshot["version"] == draft["version"]
+    assert snapshot["plan"]["tracks"] == prepared["plan"]["tracks"][:2]
+    assert edit.dialogue_overlays[0].timeline_start == 40.5
+    assert "audio_lock" not in draft
+
+
 def test_missing_scene_file(cut):
     ws, result = cut
     result["scene_audio"]["path"] = "missing.wav"
@@ -243,6 +259,9 @@ def test_mcp_revision_lock_and_replay(tmp_path):
             await call(fresh, "render_project", plan=rendered["plan"], audio_lock=initial["audio_lock"])
         for result in (rendered, reopened):
             assert result["audio_lock"] == lock
+            assert result["editable_audio"]["state"] == "rendered"
+            assert result["editable_audio"]["path"] == result["mix"]["plan"]
+            assert result["editable_audio"]["version"] == result["mix"]["audio_lock"]["version"]
             assert result["mix"]["audio_lock"]["master_sha256"] == lock["master_sha256"]
             assert json.loads((tmp_path / result["plan"]).read_bytes())["audio"] == expected
             assert (tmp_path / result["output"]).is_file()

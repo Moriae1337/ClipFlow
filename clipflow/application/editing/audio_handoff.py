@@ -1,10 +1,12 @@
 """Prepare complete editable audio candidates from finished cuts."""
 
 from math import log10
+from pathlib import Path
 
-from clipflow.application.editing.audio_timeline import _media
+from clipflow.application.editing.audio_timeline import _media, audio_digest
 from clipflow.contracts.audio_timeline import AudioTimeline
 from clipflow.contracts.plan import EditPlan
+from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.rendering.commands import MUSIC_DUCK_GAIN
 
 
@@ -17,6 +19,19 @@ def cut_audio_plan(ws, result):
         raise ValueError("Inconsistent scene audio status.")
     source = ws.contained(ws.root / result["plan"])
     edit = EditPlan.model_validate_json(source.read_bytes())
+    audio, warnings = build_edit_audio(edit, scene)
+    for track in audio.tracks:
+        for event in track.events:
+            _media(ws, event.path)
+    return dict(plan=audio.model_dump(mode="json"), warnings=warnings,
+                preview=result["preview"], edit_plan=result["plan"],
+                edit=edit.model_dump(mode="json"), scene_status=scene["status"])
+
+
+def build_edit_audio(edit: EditPlan, scene: dict) -> tuple[AudioTimeline, list[str]]:
+    """Convert the music clock to one editable preview timeline without decoding media."""
+    if scene.get("status") not in {"included", "disabled", "empty", "not_prepared"}:
+        raise ValueError("Scene audio is missing or unverified.")
     duration = edit.music_end - edit.music_start
     warnings = [
         "Approximate mix. Legacy voice processing, ducking, final fade and limiting differ.",
@@ -47,10 +62,17 @@ def cut_audio_plan(ws, result):
         warnings.append("The scene WAV can omit quiet or short clips and nonlinear or accelerated time maps. Uniform slow motion lowers the pitch of scene effects.")
     else:
         warnings.append(f"No separate scene track. Scene audio was {scene['status']}.")
-    audio = AudioTimeline(duration=duration, tracks=tracks)
-    for track in audio.tracks:
-        for event in track.events:
-            _media(ws, event.path)
-    return dict(plan=audio.model_dump(mode="json"), warnings=warnings,
-                preview=result["preview"], edit_plan=result["plan"],
-                edit=edit.model_dump(mode="json"), scene_status=scene["status"])
+    return AudioTimeline(duration=duration, tracks=tracks), warnings
+
+
+def save_edit_audio(ws, edit: EditPlan, folder: Path) -> dict:
+    """Save a full-length editable candidate for a legacy preview, never a checked master."""
+    try:
+        audio, warnings = build_edit_audio(edit, {"status": "not_prepared"})
+    except ValueError as error:
+        return dict(state="unavailable", error=str(error))
+    snapshot = folder / "audio.json"
+    write_json_atomic(snapshot, audio.model_dump(mode="json"), overwrite=False)
+    return dict(state="candidate", path=snapshot.relative_to(ws.root).as_posix(),
+                version=audio_digest(snapshot), warnings=warnings,
+                roles=[t.role for t in audio.tracks], scene_status="not_prepared")

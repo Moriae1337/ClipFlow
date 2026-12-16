@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from clipflow.application.editing.audio_handoff import save_edit_audio
 from clipflow.application.editing.motion_review import motion_review
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.effect_stack import DisplacementEffect, EffectStack
@@ -120,6 +121,7 @@ def render_time_map(workspace: Workspace, plan: EditPlan, width: int, height: in
     return {
         "output": output.relative_to(workspace.root).as_posix(),
         "plan": snapshot.relative_to(workspace.root).as_posix(),
+        "editable_audio": save_edit_audio(workspace, plan, run),
         **review_data,
         **effects,
         "fps": fps,
