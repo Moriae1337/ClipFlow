@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+import numpy as np
+
 from clipflow.dialogue.adapters.runtime import _run, is_cuda_runtime_failure
 from clipflow.dialogue.constants import (
     AUDIO_CHANNELS,
@@ -24,6 +26,41 @@ class DemucsDialogueSeparator:
     def __init__(self, *, runner: Optional[Callable[[list[str]], None]] = None) -> None:
         self.runner = runner if runner is not None else _run
         self._device: Optional[str] = None
+
+    def vocals(self, audio: np.ndarray) -> np.ndarray:
+        """Separate decoded stereo 44.1 kHz frames without modifying the input."""
+        try:
+            import torch
+            import yaml
+            from demucs.api import Separator
+            from demucs.hf import DEFAULT_NAMESPACE, BagOfModels, hf_repo_name, load_safetensors_model
+            from huggingface_hub import hf_hub_download
+        except ImportError as error:
+            raise RuntimeError("Local vocal separation requires Demucs with safetensors support.") from error
+
+        # Separator's default loader can contact two remote repositories on a cache miss.
+        class CachedSeparator(Separator):
+            def _load_model(self):
+                name = DEFAULT_SEPARATOR_MODEL
+                repo = f"{DEFAULT_NAMESPACE}/{hf_repo_name(name)}"
+
+                def cached(filename):
+                    return hf_hub_download(repo, filename, local_files_only=True)
+
+                with open(cached(f"{name}.yaml"), encoding="utf-8") as stream:
+                    bag = yaml.safe_load(stream)
+                models = [load_safetensors_model(cached(f"{sig}.safetensors")) for sig in bag["models"]]
+                self._model = BagOfModels(models, bag.get("weights"), bag.get("segment")).eval()
+                self._audio_channels = self._model.audio_channels
+                self._samplerate = self._model.samplerate
+
+        device = self._device or ("cuda" if torch.cuda.is_available() else "cpu")
+        separator = CachedSeparator(model=DEFAULT_SEPARATOR_MODEL, device=device, shifts=0)
+        if separator.samplerate != AUDIO_SAMPLE_RATE:
+            raise ValueError("Expected a 44.1 kHz Demucs model.")
+        waveform = torch.from_numpy(audio.T.copy())
+        _, stems = separator.separate_tensor(waveform, sr=AUDIO_SAMPLE_RATE)
+        return stems["vocals"].detach().cpu().numpy().T
 
     def _fallback_to_cpu(self, reason: str) -> Any:
         """Keep subsequent excerpts on CPU after a recognized CUDA failure."""
