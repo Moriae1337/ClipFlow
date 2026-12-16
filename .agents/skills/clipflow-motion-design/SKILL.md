@@ -5,7 +5,15 @@ description: Create, inspect, revise or place editable graphics in ClipFlow, inc
 
 # Motion graphics in ClipFlow
 
-Start with the requested change. Check the current composition, asset and dependencies before rendering. A configured engine still needs a successful run. Below, `tool.action` means a compact call with the named action and fields in `options`. For example, ask `project_context(guide_for="design_graphics", action="render")` for render fields. Use the [operation map](../clipflow-editing/references/full-server.md) with the full server.
+Start with the requested change. Check the current composition, asset and dependencies before rendering. A configured engine still needs a successful run. Below, `tool.action` means a compact call with the named action and fields in `options`. For example, ask `project_context(guide_for="design_graphics", action="render")` for render fields.
+
+## Make the graphic yield to the performance
+
+Check where the eye should land when the text first becomes readable, at the emotional turn and as it leaves. A title can stay still while a face changes. If its entrance steals the reveal, test settling it earlier or waiting for the reaction to finish. Keep intentional overlap when the words deliver the surprise.
+
+If a readable title covers a gesture, test a single stable placement in empty space across its entire lifetime. Preserve the existing typography and timing first. Check the subject’s path, captions, crop and the brightest background frame. Avoid making the viewer chase a moving label unless it identifies a moving subject.
+
+## Revise the smallest useful element
 
 - **Placement, opacity or trim.** Read the layer in `compose_layers.inspect`. To move it later, call `compose_layers(action="update", options={"composition":path,"layer_id":layer_id,"start_frame":old_start+delta})`. Check the new end fits. Omit unchanged fields. The adjust action creates an adjustment layer. Preserve the source and audio without running the scene again.
 - **Existing artwork.** Locate the editable source with `design_graphics.inspect` using media alone or a composition or project plus layer ID. The source ID may differ. Check for a newer hand-edited file. Follow [editability](references/editability.md) for revisions.
