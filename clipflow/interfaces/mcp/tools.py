@@ -22,6 +22,18 @@ MAX_BATCH_IMAGE_BYTES = 8 * 1024 * 1024
 SHEET_CARDS = 16
 
 
+def with_sheets(result: dict, title: str, caption: str = "each SCENE header is a scene above") -> list:
+    """Return a tool result as JSON text followed by its labelled JPEG sheets."""
+    from mcp.types import ImageContent, TextContent
+
+    sheets = result.pop("sheets")
+    parts: list = [TextContent(type="text", text=json.dumps(result, indent=0))]
+    for number, sheet in enumerate(sheets, 1):
+        parts.append(TextContent(type="text", text=f"{title} sheet {number}: {caption}"))
+        parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
+    return parts
+
+
 def create_server(jobs):
     """Bind MCP tools to application operations without starting a transport."""
     from contextlib import asynccontextmanager
@@ -254,15 +266,6 @@ def create_server(jobs):
         return await anyio.to_thread.run_sync(
             lambda: jobs.run_step(step, inputs, model=model, max_model_requests=max_model_requests)
         )
-
-    def with_sheets(result: dict, title: str, caption: str = "each SCENE header is a scene above") -> list:
-        """Return a tool result as JSON text followed by its labelled JPEG sheets."""
-        sheets = result.pop("sheets")
-        parts: list = [TextContent(type="text", text=json.dumps(result, indent=0))]
-        for number, sheet in enumerate(sheets, 1):
-            parts.append(TextContent(type="text", text=f"{title} sheet {number}: {caption}"))
-            parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
-        return parts
 
     @server.tool(annotations=write, structured_output=False, meta={
         "clipflow/category": "dialogue",
