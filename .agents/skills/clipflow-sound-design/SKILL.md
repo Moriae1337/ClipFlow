@@ -8,6 +8,13 @@ description: Edit and review sound for video in ClipFlow. Use for preserving sou
 Start with the brief. Identify the intended change and what must survive.
 If the original already serves the scene, keep it. Preserve intentional silence.
 
+When effects are allowed, listen for movement that gets lost under music.
+If a change might help, use `audition_sfx` to hear different recordings
+against the same original passage before deciding. If a beat already lands
+the contact, try a short approach. Listen through the next word or beat,
+mute each layer and keep the original if it works better. Use `save_sfx_recipe`
+for a combination worth reusing. Save just the processing with `save_audio_preset`.
+
 Before replacing any audio, account for **each source and stream**, including
 room tone between words and after cuts. Check the same pauses on export.
 For a title-only change, keep the approved audio and verify it after rendering.
