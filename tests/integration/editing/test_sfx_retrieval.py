@@ -136,6 +136,21 @@ def test_expiry_and_deletion_of_selected_file(worker, library, monkeypatch):
     assert backend.calls == ["A.wav", "b.wav", "c.wav"]
 
 
+def test_credits_refresh_does_not_touch_audio(worker, library):
+    backend = Backend()
+    initial = build(worker, library, backend)
+    sheet = library.workspace.root / "sfxs/CREDITS.csv"
+    sheet.write_text("path,tags,sound_id\nA.wav,rain,1\n")
+    backend.calls.clear()
+    first = worker.search(library, backend, "storm", 5, tags=["rain"])
+    assert first["results"][0]["sound_id"] == "1"
+    sheet.write_text("path,tags,sound_id\nb.wav,wind,22\n")
+    assert not worker.search(library, backend, "storm", 5, tags=["rain"])["results"]
+    updated = worker.search(library, backend, "storm", 5, tags=["wind"])
+    assert updated["results"][0]["sound_id"] == "22"
+    assert updated["generation"] == initial["generation"] and not backend.calls
+
+
 def test_corrupt_vector_and_skipped_file_retry(library, worker):
     backend = Backend()
     (library.workspace.root / "sfxs/b.wav").write_bytes(b"bad")

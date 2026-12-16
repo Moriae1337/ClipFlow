@@ -184,13 +184,18 @@ def resume_sfx(ws):
     service(ws).resume(lambda folders: (_local_library(ws, folders), ClapBackend(ws)))
 
 
-def rank_sfx(ws, query, folders, limit=5, refresh=False):
-    """Rank local audio with CLAP and title evidence from the same ten candidates."""
+def rank_sfx(ws, query, folders, limit=5, refresh=False, tags=None):
+    """Rank local audio with optional exact tag filters and credit sheet evidence."""
+    from clipflow.application.editing.sfx_metadata import normalize
     from clipflow.application.editing.sound_search import search_index
 
     local = _local_library(ws, folders)
     if not re.search(r"[^\W_]", query) or not 1 <= limit <= 10:
         raise ValueError("Use a query and a limit of 1–10.")
+    if tags:
+        if not isinstance(tags, list) or any(not isinstance(t, str) or not normalize(t) for t in tags):
+            raise ValueError("Use non-empty tag names.")
+        return search_index(local, query, limit, refresh, tags)
     return search_index(local, query, limit, refresh)
 
 

@@ -17,6 +17,17 @@ def open_index(ws):
     with closing(connect_sqlite(path)) as db:
         with atomic_write(db):
             db.execute("""
+                CREATE TABLE IF NOT EXISTS sfx_workers (
+                    scope TEXT PRIMARY KEY NOT NULL,
+                    desired TEXT NOT NULL,
+                    request INTEGER NOT NULL DEFAULT 1,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    pid INTEGER,
+                    heartbeat REAL,
+                    child INTEGER
+                )
+            """)
+            db.execute("""
                 CREATE TABLE IF NOT EXISTS sfx_progress (
                     scope TEXT PRIMARY KEY NOT NULL,
                     folders TEXT NOT NULL,

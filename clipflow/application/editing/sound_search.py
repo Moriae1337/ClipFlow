@@ -3,7 +3,7 @@
 import json
 import os
 from functools import lru_cache
-from threading import Lock
+from threading import Lock, Timer, current_thread
 
 import numpy as np
 
@@ -16,6 +16,27 @@ from clipflow.rendering.sfx import RATE
 
 _LOCK = Lock()
 _SERVICES = Lock()
+_expiry = None
+
+
+def _release_idle_model():
+    """Drop text-search weights after the last query in a burst."""
+    import torch
+
+    with _LOCK:
+        if _expiry is current_thread():
+            _model.cache_clear()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+
+def _schedule_release():
+    global _expiry
+    if _expiry is not None:
+        _expiry.cancel()
+    _expiry = Timer(30, _release_idle_model)
+    _expiry.daemon = True
+    _expiry.start()
 
 
 def model_directory(ws):
@@ -117,6 +138,8 @@ class ClapBackend:
             if processor.feature_extractor.nb_max_samples != SHORT:
                 raise RuntimeError("Timed SFX search requires a 10-second CLAP processor.")
             if query is not None:
+                if self.ws.detached_sfx:
+                    _schedule_release()
                 tokens = processor(
                     text=[query],
                     truncation=True,
@@ -159,7 +182,7 @@ def service(ws):
         return ws._sfx_service
 
 
-def search_index(local, query, limit, refresh):
+def search_index(local, query, limit, refresh, tags=None):
     """Start indexing if necessary and rank the files already available."""
     ws = local.workspace
-    return service(ws).search(local, ClapBackend(ws), query, limit, refresh)
+    return service(ws).search(local, ClapBackend(ws), query, limit, refresh, tags)
