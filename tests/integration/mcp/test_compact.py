@@ -26,6 +26,8 @@ def test_inspect_scene_polling_and_frames():
     async def check():
         assert {t.name for t in await server.list_tools()} == {
             "inspect_scene", "inspect_music", "project_context", "plan_cut", "check_cut",
+            "prepare_audio", "design_sound", "mix_audio", "explore_motion", "design_graphics",
+            "compose_layers", "preview_edit", "review_edit", "export_edit",
         }
         pending = await server.call_tool("inspect_scene", args)
         assert json.loads(pending[0].text) == {"state": "preparing"}

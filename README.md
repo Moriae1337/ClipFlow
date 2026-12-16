@@ -21,6 +21,10 @@ run this command from the checkout on Windows.
 .\.venv\Scripts\clipflow-mcp.exe --workspace D:\ClipFlowData\Projects\Demo
 ~~~
 
+Append `--compact` to expose [14 editing workflows](docs/compact-mcp.md)
+instead of the full tool catalog. The guide covers scene inspection, trial cuts,
+voice and SFX comparisons, motion, graphics, review and export.
+
 By default CLAP reads `.clipflow-models/clap/` in that workspace.
 Set `CLIPFLOW_DATA_DIR` to an absolute path before starting MCP to share
 installed weights. For example, in PowerShell:
