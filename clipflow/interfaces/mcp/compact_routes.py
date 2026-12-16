@@ -1,9 +1,9 @@
-"""Scope advanced requests to the same validated operations as the full server."""
+"""Route compact actions to validated local handlers."""
 
 import re
 from contextlib import asynccontextmanager
 
-from clipflow.interfaces.mcp.tools import create_server
+from clipflow.interfaces.mcp.operations import create_operations
 
 # Only these operations can be addressed by compact action names.
 ACTIONS = {
@@ -88,20 +88,19 @@ def guide(result):
 
 
 class CompactActions:
-    """Keep one full validator and graphics session per compact server."""
+    """Own a private registry for this editing session."""
 
     def __init__(self, jobs):
-        self.jobs = jobs
-        self.backend = None
-        self.tools = None
+        names = {name for group in ACTIONS.values() for name in group.values()}
+        self.operations = create_operations(jobs, names)
 
     @asynccontextmanager
     async def lifespan(self, server):
         """Close any interactive Blender session on transport shutdown."""
-        self.backend = create_server(self.jobs)
-        self.tools = None
-        async with self.backend.settings.lifespan(self.backend):
+        try:
             yield {}
+        finally:
+            self.operations.close()
 
     async def describe(self, group, action=None):
         """List actions by default and expand one input schema on request."""
@@ -124,12 +123,8 @@ class CompactActions:
             return dict(group=group, action=action, options=model.model_json_schema())
         if action not in ACTIONS[group]:
             raise ValueError(f"Choose a {group} action: {', '.join(ACTIONS[group])}")
-        if self.tools is None:
-            if self.backend is None:
-                self.backend = create_server(self.jobs)
-            self.tools = {t.name: t for t in await self.backend.list_tools()}
-        tool = self.tools[ACTIONS[group][action]]
-        return dict(group=group, action=action, description=tool.description, options=tool.inputSchema)
+        tool = self.operations.get(ACTIONS[group][action])
+        return dict(group=group, action=action, description=tool.description, options=tool.parameters)
 
     async def call(self, group, action, options):
         """Reject unknown arguments before forwarding through the original MCP validation."""
@@ -141,7 +136,7 @@ class CompactActions:
         if unknown or missing:
             raise ValueError(f"{group}.{action}: missing {sorted(missing)}, unknown {sorted(unknown)}. "
                              "Use project_context(guide_for=..., action=...) for fields.")
-        result = await self.backend.call_tool(ACTIONS[group][action], options)
+        result = await self.operations.call(ACTIONS[group][action], options)
         if isinstance(result, tuple):
             return result[1]
         return result
