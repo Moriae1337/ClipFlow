@@ -44,7 +44,7 @@ def cut_audio_plan(ws, result):
         tracks.append(dict(name="Scene", role="scene", events=[
             dict(path=scene["path"], at=0, duration=duration)
         ]))
-        warnings.append("The scene WAV can omit quiet or short clips and clips with time maps.")
+        warnings.append("The scene WAV can omit quiet or short clips and nonlinear or accelerated time maps. Uniform slow motion lowers the pitch of scene effects.")
     else:
         warnings.append(f"No separate scene track. Scene audio was {scene['status']}.")
     audio = AudioTimeline(duration=duration, tracks=tracks)
