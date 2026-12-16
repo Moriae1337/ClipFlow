@@ -8,12 +8,19 @@ description: Edit and review sound for video in ClipFlow. Use for preserving sou
 Start with the brief. Identify the intended change and what must survive.
 If the original already serves the scene, keep it. Preserve intentional silence.
 
-When effects are allowed, listen for movement that gets lost under music.
-If a change might help, use `audition_sfx` to hear different recordings
-against the same original passage before deciding. If a beat already lands
-the contact, try a short approach. Listen through the next word or beat,
-mute each layer and keep the original if it works better. Use `save_sfx_recipe`
-for a combination worth reusing. Save just the processing with `save_audio_preset`.
+When effects are allowed, listen across the cut. What already carries the
+motion, contact and aftermath? Match material and weight. Check the audible
+attack against the frame, musical accent and reaction. A second hit can
+suggest a second action.
+
+Compare plausible recordings or treatments with the unchanged passage at
+similar loudness in `audition_sfx`, with music and voices in place. Listen
+for distance, width and background on both sides. If the scene sound dropped
+out, compare restoring it in `mix_audio` before adding Foley. [Test the fit](references/sound-selection.md#selection)
+by muting a layer and listening through the next word or beat.
+
+Keep scene beds, music and speech out of `save_sfx_recipe`. Save only reusable
+effects together, or just the processing with `save_audio_preset`.
 
 Before replacing any audio, account for **each source and stream**, including
 room tone between words and after cuts. Check the same pauses on export.
