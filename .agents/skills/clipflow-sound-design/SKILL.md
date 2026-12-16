@@ -8,6 +8,11 @@ description: Edit and review sound for video in ClipFlow. Use for preserving sou
 Start with the brief. Identify the intended change and what must survive.
 If the original already serves the scene, keep it. Preserve intentional silence.
 
+For an editable cue, [compare sounds](references/sound-trials.md) and
+[try the engine](references/sound-engine.md). Listen beyond the first
+search result. Check existing presets and recipes. Save reusable winners,
+verify them on another sound or cue and report their IDs.
+
 When effects are allowed, listen across the cut. What already carries the
 motion, contact and aftermath? Match material and weight. Check the audible
 attack against the frame, musical accent and reaction. A second hit can
