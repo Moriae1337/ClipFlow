@@ -4,7 +4,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -57,26 +57,43 @@ def _scene_piece(clip, span, sr: int) -> Optional[np.ndarray]:
     ]).astype(piece.dtype)
 
 
-def source_spans(plan: EditPlan, context: float = CONTEXT_SECONDS) -> List[Tuple[str, float, float]]:
-    """Merge the clips' source ranges, widened by ``context``, into spans to separate once each."""
-    spans: Dict[str, List[List[float]]] = {}
-    for clip in plan.clips:
+class SourceWindow(NamedTuple):
+    """One source interval in seconds and its consuming clip indices."""
+
+    path: str
+    start: float
+    end: float
+    clips: tuple[int, ...]
+
+
+def source_windows(plan: EditPlan, context: float = CONTEXT_SECONDS) -> list[SourceWindow]:
+    """Group overlapping audio reads without losing repeated shots or their edit order."""
+    ranges: Dict[str, list[tuple[float, float, int]]] = {}
+    for index, clip in enumerate(plan.clips):
         if _scene_rate(clip) is None:
             continue
-        start, end = max(0.0, clip.source_start - context), clip.source_end + context
-        merged = spans.setdefault(clip.asset_path, [])
-        merged.append([start, end])
-    out = []
-    for path, ranges in spans.items():
-        ranges.sort()
-        joined = [ranges[0]]
-        for start, end in ranges[1:]:
-            if start <= joined[-1][1]:
-                joined[-1][1] = max(joined[-1][1], end)
+        ranges.setdefault(clip.asset_path, []).append((
+            max(0.0, clip.source_start - context), clip.source_end + context, index,
+        ))
+    windows = []
+    for path, spans in ranges.items():
+        spans.sort()
+        start, end, first = spans[0]
+        indices = [first]
+        for a, b, index in spans[1:]:
+            if a > end:
+                windows.append(SourceWindow(path, start, end, tuple(sorted(indices))))
+                start, end, indices = a, b, [index]
             else:
-                joined.append([start, end])
-        out += [(path, start, end) for start, end in joined]
-    return out
+                end = max(end, b)
+                indices.append(index)
+        windows.append(SourceWindow(path, start, end, tuple(sorted(indices))))
+    return windows
+
+
+def source_spans(plan: EditPlan, context: float = CONTEXT_SECONDS) -> List[Tuple[str, float, float]]:
+    """Return source windows without their clip ownership for existing callers."""
+    return [(w.path, w.start, w.end) for w in source_windows(plan, context)]
 
 
 def _read_audio(path: str, sr: int, start: Optional[float] = None, duration: Optional[float] = None) -> np.ndarray:
@@ -106,23 +123,23 @@ def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
     import soundfile as sf
 
     sr = separator.sample_rate
-    spans = [(path, start, _read_audio(path, sr, start, end - start)) for path, start, end in source_spans(plan)]
+    spans = [(w, _read_audio(w.path, sr, w.start, w.end - w.start)) for w in source_windows(plan)]
     if not spans:
         return None
     # Live 000d: 53 spans separated one by one took 345 s, mostly chunk padding; one joined pass
     # costs about the audio itself. Silence between spans keeps one span's sound out of the next.
     gap = np.zeros((sr // 2, 2), dtype=np.float32)
-    joined = np.concatenate([part for _, _, audio in spans for part in (audio, gap)]) if spans else gap
+    joined = np.concatenate([part for _, audio in spans for part in (audio, gap)]) if spans else gap
     effects = separator.effects(joined) if len(joined) else joined
-    separated, at = [], 0
-    for path, start, audio in spans:
-        separated.append((path, start, effects[at : at + len(audio)]))
+    separated, at = {}, 0
+    for window, audio in spans:
+        span = (window.start, effects[at:at + len(audio)])
+        for index in window.clips:
+            separated[index] = span
         at += len(audio) + len(gap)
     pieces, starts = [], []
-    for clip in plan.clips:
-        span = next(((s, fx) for p, s, fx in separated if p == clip.asset_path and s <= clip.source_start
-                     and s + len(fx) / sr >= clip.source_start), None)
-        pieces.append(_scene_piece(clip, span, sr))
+    for index, clip in enumerate(plan.clips):
+        pieces.append(_scene_piece(clip, separated.get(index), sr))
         starts.append(clip.timeline_start - plan.music_start)
     song = _read_audio(str(song_path), sr)
     bed = build_bed(song, pieces, starts, sr)

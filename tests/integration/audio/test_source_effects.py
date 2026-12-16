@@ -41,6 +41,20 @@ def test_peak_of_a_too_short_piece_counts_as_silent():
     assert effects_peak_db(np.zeros((100, 2))) == -120.0
 
 
+def test_source_windows_retain_repeated_and_reordered_shots():
+    from clipflow.application.editing.effects import source_windows
+
+    def clip(path, start):
+        return SimpleNamespace(asset_path=path, source_start=start, source_end=start + 1)
+
+    plan = SimpleNamespace(clips=[clip("a", 12), clip("b", 10), clip("a", 10),
+                                  clip("a", 12), clip("a", 22)])
+    assert source_windows(plan) == [
+        ("a", 9, 14, (0, 2, 3)), ("a", 21, 24, (4,)), ("b", 9, 12, (1,)),
+    ]
+    assert not source_windows(SimpleNamespace(clips=[]))
+
+
 def test_overlapping_clip_ranges_are_separated_once():
     from clipflow.application.editing.effects import source_spans
 
