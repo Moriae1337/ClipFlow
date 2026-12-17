@@ -1,15 +1,18 @@
 ---
 name: clipflow-shot-emphasis
-description: Judge action timing, slow motion, RIFE or FILM, subject emphasis, masks, color grading, transitions and color continuity in ClipFlow footage. Skip audio-only and title-only changes.
+description: Isolate subjects with SAM 2.1 segmentation and masks for composition, background grading and selective effects. Review motion, RIFE or FILM, framing, color and transitions in ClipFlow. Skip audio-only and title-only changes.
 ---
 
-# Shape motion and color
+# Compose around the subject
 
 For a targeted request skip unrelated steps. Here `tool.action` means `tool(action="action", options={...})`.
 
 1. **Pick an action.** Watch the approach, contact and response at 1×. Check boundaries and speech via `inspect_scene` and `review_edit.frames`. Use one continuous action without synced speech.
 2. **Compare timing.** With supplied music, call `explore_motion.compare` with explicit `interpolation="rife"` or `"film"` when available. Compare 1×, plain slowdown and interpolation on the same accent. Respect locked timing and restrictions on new frames.
 3. **Inspect and apply.** Check `mapped_decisions` and `motion_review` for generated frames. Reject doubled outlines or lost drawn holds. Try slowing the approach while preserving contact speed. Apply the winning timing via `plan_cut` retiming and recheck the next word.
-4. **Grade.** Use [grade and transition examples](references/grade-and-join.md) for shot matching, mood or a join. Inspect timestamps, preview a local correction and check faces and shadows across cuts.
-5. **Test a visual accent.** Compare a straight cut with a [fitted transition](references/grade-and-join.md#join-two-shots) or a [local effect](references/transitions-and-vfx.md). Inspect the first and last affected frames. Keep the clean cut if the treatment hides the action.
-6. **Verify.** Review motion at speed in the final export. Report missing playback or interpolation.
+4. **Segment for composition.** On full edits, pick a shot where separating the subject could direct attention. After retiming, use the rendered constant-rate picture. Check `compose_layers.masks` for matching source, frame grid and range. Otherwise call `compose_layers.segment` on one shot only. Set absolute zero-based `start_frame` and `seed_frame`, plus the shot length in `duration_frames`. Choose a clear seed before occlusion with the full silhouette visible. Draw `box=[left,top,right,bottom]` in pixels. Use positive points on the subject and negative points on distractions.
+5. **Check the silhouette.** Inspect `compose_layers.sequence` at the ends, fast movement and occlusions. Use `compose_layers.mask` for hair, hands and gaps. At first drift use `compose_layers.correct` and recheck the tail against the old version. Retrack after timing or framing changes.
+6. **Compare locally.** Pin the reviewed version in `compose_layers.adjust`. For a bright background behind a face, try `mask={"mask_id":"lead","version":1,"invert":true}` with `grade={"exposure":-0.2}` over the tracked frames. Substitute the actual mask ID and version. Omit inversion for subject-only work. Compare with the original at speed. Revert on halos, flicker or no gain. Report unavailable tracking.
+7. **Grade.** Use [grade and transition examples](references/grade-and-join.md) for shot matching, mood or a join. Inspect timestamps, preview a local correction and check faces and shadows across cuts.
+8. **Test a visual accent.** Compare a straight cut with a [fitted transition](references/grade-and-join.md#join-two-shots) or a [local effect](references/transitions-and-vfx.md). Inspect the first and last affected frames. Keep the clean cut if the treatment hides the action.
+9. **Verify.** Check mask edges across the final shot and the first unaffected frame. Review motion at speed in the final export. Report missing playback or interpolation.
