@@ -1,18 +1,20 @@
 ---
 name: clipflow-shot-emphasis
-description: Isolate subjects with SAM 2.1 segmentation and masks for composition, background grading and selective effects. Review motion, RIFE or FILM, framing, color and transitions in ClipFlow. Skip audio-only and title-only changes.
+description: Choose and audition ClipFlow VFX, transforms, transitions and two-shot blends for a style or scene. Review framing, color, SAM 2.1 segmentation and RIFE or FILM motion. Skip audio-only and title-only changes.
 ---
 
 # Compose around the subject
 
 For a targeted request skip unrelated steps. Here `tool.action` means `tool(action="action", options={...})`.
 
+For a style brief consult [edit styles](../clipflow-editing/references/edit-styles.md) or [Jugg timing](references/jugg.md). Skip retiming for locked cuts.
+
 1. **Pick an action.** Watch the approach, contact and response at 1×. Check boundaries and speech via `inspect_scene` and `review_edit.frames`. Use one continuous action without synced speech.
 2. **Compare timing.** With supplied music, call `explore_motion.compare` with explicit `interpolation="rife"` or `"film"` when available. Compare 1×, plain slowdown and interpolation on the same accent. Respect locked timing and restrictions on new frames.
 3. **Inspect and apply.** Check `mapped_decisions` and `motion_review` for generated frames. Reject doubled outlines or lost drawn holds. Try slowing the approach while preserving contact speed. Apply the winning timing via `plan_cut` retiming and recheck the next word.
-4. **Segment for composition.** On full edits, pick a shot where separating the subject could direct attention. After retiming, use the rendered constant-rate picture. Check `compose_layers.masks` for matching source, frame grid and range. Otherwise call `compose_layers.segment` on one shot only. Set absolute zero-based `start_frame` and `seed_frame`, plus the shot length in `duration_frames`. Choose a clear seed before occlusion with the full silhouette visible. Draw `box=[left,top,right,bottom]` in pixels. Use positive points on the subject and negative points on distractions.
+4. **Segment for composition.** On full edits, pick a shot where separating the subject could direct attention. After retiming, use the rendered constant-rate picture. Call `compose_layers(action="masks", options={})`. Match source, frame grid and range in the result. Otherwise call `compose_layers.segment` on one shot only. Set absolute zero-based `start_frame` and `seed_frame`, plus the shot length in `duration_frames`. Choose a clear seed before occlusion with the full silhouette visible. Draw `box=[left,top,right,bottom]` in pixels. Use positive points on the subject and negative points on distractions.
 5. **Check the silhouette.** Inspect `compose_layers.sequence` at the ends, fast movement and occlusions. Use `compose_layers.mask` for hair, hands and gaps. At first drift use `compose_layers.correct` and recheck the tail against the old version. Retrack after timing or framing changes.
 6. **Compare locally.** Pin the reviewed version in `compose_layers.adjust`. For a bright background behind a face, try `mask={"mask_id":"lead","version":1,"invert":true}` with `grade={"exposure":-0.2}` over the tracked frames. Substitute the actual mask ID and version. Omit inversion for subject-only work. Compare with the original at speed. Revert on halos, flicker or no gain. Report unavailable tracking.
 7. **Grade.** Use [grade and transition examples](references/grade-and-join.md) for shot matching, mood or a join. Inspect timestamps, preview a local correction and check faces and shadows across cuts.
-8. **Test a visual accent.** Compare a straight cut with a [fitted transition](references/grade-and-join.md#join-two-shots) or a [local effect](references/transitions-and-vfx.md). Inspect the first and last affected frames. Keep the clean cut if the treatment hides the action.
+8. **Explore each scene.** For stylized work [search and audition](references/effect-exploration.md) by visual intent via `compose_layers.catalog` and `compose_layers.audition`. Inspect how the recipe moves. Compare different approaches on the shot, including a [second image](references/effect-exploration.md#two-images-one-idea) when meaningful. Keep bypass if it reads better. See [local effects](references/transitions-and-vfx.md) for tuning.
 9. **Verify.** Check mask edges across the final shot and the first unaffected frame. Review motion at speed in the final export. Report missing playback or interpolation.
