@@ -46,6 +46,10 @@ def test_discovery(editor, monkeypatch):
     monkeypatch.setattr(ranking, "semantic", lambda *_: [])
     result, images = call(editor, "catalog", intent="echo", limit=2)
     assert result["items"][0]["id"] == "echo" and images[0].startswith(b"\xff\xd8")
+    alias, _ = call(editor, "catalog", query="echo", limit=2, images=False)
+    assert alias["items"] == result["items"]
+    with pytest.raises(ToolError, match="one of intent or query"):
+        call(editor, "catalog", intent="echo", query="trails")
     result, images = call(editor, "catalog", category="transition", images=False, page=2, limit=4)
     assert result["total"] == 54 and result["next_page"] == 3 and not images
     with pytest.raises(ToolError):
@@ -103,6 +107,24 @@ def test_real_cut_and_replay(editor, tmp_path):
     applied, _ = call(editor, "adjust", **args, effects=settings, layer_id="punch")
     assert applied
     assert (tmp_path / "cut.mp4").read_bytes() == original
+
+
+def test_asymmetric_window_preserves_cut(editor, tmp_path):
+    video(tmp_path)
+    data, _ = call(
+        editor,
+        "audition",
+        video="cut.mp4",
+        start_frame=16,
+        duration_frames=10,
+        cut_frame=20,
+        candidates=["transition:impact", "echo"],
+        images=False,
+    )
+    impact, echo = data["items"]
+    assert impact["settings"]["frames"] == impact["fitted_to_frames"] == 9
+    assert impact["start_frame"] == 16 and echo["frames"] == 10
+    assert data["sample_frames"][-1] == 25
 
 
 def test_saved_and_invalid(editor, tmp_path):
