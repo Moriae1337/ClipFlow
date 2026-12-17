@@ -8,3 +8,5 @@ When a relationship, memory or transformation drives the edit, look beyond nearb
 - **Parallel action.** Interleave two strands only while each return changes a question or raises stakes. Reorient the viewer with a distinct location or sound. Do not imply simultaneity or causation unsupported by the source.
 
 For a character edit, ask how the second image changes the meaning of the first. A purely graphic match can be the goal in a visual study. Drop an association that needs outside knowledge the intended audience lacks. If a memory reads as present action, restore an identifying detail or use a direct progression.
+
+For a parallel montage, try a hard graphic match before an overlap. Restore a landmark if the viewer loses track of time or place.

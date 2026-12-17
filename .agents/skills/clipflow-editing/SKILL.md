@@ -1,11 +1,15 @@
 ---
 name: clipflow-editing
-description: Choose shots, shape the story and review a complete ClipFlow edit, AMV or highlight reel. Use the relevant specialist for an isolated fix.
+description: Choose an edit style and shots, shape the story and review a complete ClipFlow edit, AMV or highlight reel. Use the relevant specialist for an isolated fix.
 ---
 
 # Assemble and verify the edit
 
 For advice only, stop at the plan. For a targeted fix, open the latest approved version and change only the requested element.
+
+**Foundation.** Decide what changes, where to look and what to feel. Shape rhythm, framing and sound around the event. Let the reaction finish.
+
+Use the [style index](references/edit-styles.md) to pitch distinct options, check unfamiliar trends or pair a cutting rhythm with a visual look. When an effect competes with the subject, suggest a specific adjustment that preserves its purpose.
 
 1. **Find the change.** Inspect a source range with `inspect_scene`, then open promising shot IDs. Pick a setup, turning point and consequence. Keep a continuous take if it already carries all three.
 2. **Choose the accent.** For supplied music, use `inspect_music`. Compare a cut on the accent with a gesture or reaction landing inside the shot. Check what gives away the outcome first.
