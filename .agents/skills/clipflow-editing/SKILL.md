@@ -9,7 +9,7 @@ For advice only, stop at the plan. For a targeted fix, open the latest approved 
 
 **Foundation.** Decide what changes, where to look and what to feel. Shape rhythm, framing and sound around the event. Let the reaction finish.
 
-For style decisions, follow the [style index](references/edit-styles.md) to the relevant technique.
+Use the [style index](references/edit-styles.md) to pitch distinct options, check unfamiliar trends or pair a cutting rhythm with a visual look.
 
 1. **Find the change.** Inspect a source range with `inspect_scene`, then open promising shot IDs. Pick a setup, turning point and consequence. Keep a continuous take if it already carries all three.
 2. **Choose the accent.** For supplied music, use `inspect_music`. Compare a cut on the accent with a gesture or reaction landing inside the shot. Check what gives away the outcome first.
