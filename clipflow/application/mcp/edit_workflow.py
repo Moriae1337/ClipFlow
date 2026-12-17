@@ -48,7 +48,14 @@ class Start(_Run):
 class Control(_Run):
     """Read progress or pause the run before stopping for input or a blocker."""
 
-    op: Literal["status", "pause", "resume"]
+    op: Literal["status", "pause"]
+
+
+class Resume(_Run):
+    """Resume a paused edit. On a new turn pass its key as run and the paused key as previous_run."""
+
+    op: Literal["resume"]
+    previous_run: Optional[str] = Field(default=None, pattern="^[0-9a-f]{32}$")
 
 
 class Advance(_Run):
@@ -84,7 +91,7 @@ class Event(memory._Options):
     stop_hook_active: Optional[bool] = None
 
 
-REQUEST = TypeAdapter(Annotated[Union[Start, Control, Advance, Event], Field(discriminator="op")])
+REQUEST = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Event], Field(discriminator="op")])
 
 
 def workflow_schema() -> dict:
@@ -110,7 +117,7 @@ def _stop(state, event, run):
         state["status"] = "paused"
         return {}
     count = state["continuations"]
-    if event.stop_hook_active is None or event.stop_hook_active != bool(count):
+    if event.stop_hook_active is None or event.stop_hook_active != (count > state.get("turn_start_count", 0)):
         return {}
     if count >= MAX_CONTINUATIONS or state["last_stop"] == len(state["history"]):
         state["status"] = "paused"
@@ -170,16 +177,39 @@ def _advance(workspace, db, state, request):
     state["history"].append(item)
 
 
+def _resume(workspace, db, request, row):
+    previous = request.previous_run or request.run
+    if previous != request.run:
+        if row or previous[:16] != request.run[:16]:
+            raise ValueError("Use an unused turn key from the same Codex session")
+        row = db.execute("SELECT state FROM edit_runs WHERE run=?", (previous,)).fetchone()
+    if not row:
+        raise ValueError("Unknown workflow run")
+    state = json.loads(row["state"])
+    if state["status"] != "paused":
+        raise ValueError("Only a paused workflow can be resumed")
+    if memory._digest(memory._media(workspace, state["baseline"])) != state["digest"]:
+        raise ValueError("Baseline changed. Restore the locked file before resuming.")
+    if previous != request.run:
+        state["status"] = "transferred"
+        db.execute("UPDATE edit_runs SET state=? WHERE run=?", (json.dumps(state), previous))
+        state.update(run=request.run, turn_start_count=state["continuations"])
+    state["status"] = "active"
+    return state
+
+
 def workflow(workspace, options: dict) -> dict:
     """Persist one explicitly started workflow per Codex session and turn."""
     request = REQUEST.validate_python(options)
     hook = isinstance(request, Event)
     if hook:
-        run = digest_json([request.session_id, request.turn_id])[:32]
+        # A stable session prefix permits an explicit same-chat handoff without storing raw IDs.
+        run = digest_json([request.session_id])[:16] + digest_json([request.session_id, request.turn_id])[:16]
         if request.event == "UserPromptSubmit":
             return {"hookSpecificOutput": {"hookEventName": request.event, "additionalContext": (
                 f"ClipFlow turn key {run}. Only for a requested full edit, start review_edit.workflow "
-                "on the first rendered draft with this run key. Ignore for advice and targeted fixes."
+                "on the first rendered draft with this run key. On explicit continuation of a paused edit, "
+                "use op=resume with this run and previous_run=paused key. Ignore for advice and targeted fixes."
             )}}
         if not memory.history_path(workspace).is_file():
             return {}
@@ -196,6 +226,8 @@ def workflow(workspace, options: dict) -> dict:
             state = dict(run=run, status="active", baseline=path.relative_to(workspace.root).as_posix(),
                          digest=memory._digest(path), remaining=request.passes, history=[],
                          continuations=0, last_stop=-1)
+        elif isinstance(request, Resume):
+            state = _resume(workspace, db, request, row)
         elif row is None:
             if hook:
                 return {}
@@ -208,8 +240,6 @@ def workflow(workspace, options: dict) -> dict:
             _advance(workspace, db, state, request)
         elif request.op == "pause" and state["status"] == "active":
             state["status"] = "paused"
-        elif request.op == "resume" and state["status"] == "paused":
-            state["status"] = "active"
         encoded = json.dumps(state)
         if row is None or row["state"] != encoded:
             db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))

@@ -41,8 +41,8 @@ def event(server, name="Stop", session="session", turn="turn", active=False):
     return call(server, args["action"], **args["options"])
 
 
-def key(server):
-    context = event(server, "UserPromptSubmit")["hookSpecificOutput"]
+def key(server, **scope):
+    context = event(server, "UserPromptSubmit", **scope)["hookSpecificOutput"]
     assert context["hookEventName"] == "UserPromptSubmit"
     return re.search(r"[a-f0-9]{32}", context["additionalContext"])[0]
 
@@ -189,3 +189,43 @@ def test_stale_trial_cannot_be_promoted(tmp_path, draft, monkeypatch):
              outcome="compared", observation="Old verdict")
     state = call(server, op="status", run=run)
     assert state["baseline"] == "base.mp4" and state["history"] == []
+
+
+def test_new_turn_explicitly_resumes_the_same_edit_once(draft, tmp_path):
+    server, run = draft
+    call(server, op="start", run=run, baseline="base.mp4", passes=["audio", "transitions"])
+    assert event(server)["decision"] == "block"
+    call(server, op="advance", run=run, stage="audio", outcome="rendered",
+         observation="Voice and ambience checked", render="v1.mp4")
+    event(server, "Interrupt")
+    server = client(tmp_path)
+    next_run = key(server, turn="next")
+    assert event(server, turn="next") == {}
+    with pytest.raises(ToolError, match="same Codex session"):
+        call(server, op="resume", run=key(server, session="different"), previous_run=run)
+    state = call(server, op="resume", run=next_run, previous_run=run)
+    assert state["remaining"] == ["transitions", "review"]
+    assert state["history"][0]["observation"] == "Voice and ambience checked"
+    assert state["continuations"] == 1 and state["baseline"] == "v1.mp4"
+    assert event(server, active=True) == {}
+    assert event(server, turn="next")["decision"] == "block"
+    assert call(server, op="status", run=next_run)["continuations"] == 2
+    with pytest.raises(ToolError, match="Only a paused"):
+        call(server, op="resume", run=key(server, turn="third"), previous_run=run)
+
+
+def test_resume_keeps_stale_or_conflicting_runs_untouched(draft, tmp_path):
+    server, run = draft
+    target = key(server, turn="new")
+    for current in (run, target):
+        call(server, op="start", run=current, baseline="base.mp4")
+    with pytest.raises(ToolError, match="Only a paused"):
+        call(server, op="resume", run=run)
+    call(server, op="pause", run=run)
+    with pytest.raises(ToolError, match="unused"):
+        call(server, op="resume", run=target, previous_run=run)
+    (tmp_path / "base.mp4").write_bytes(b"changed")
+    with pytest.raises(ToolError, match="Baseline changed"):
+        call(server, op="resume", run=key(server, turn="third"), previous_run=run)
+    assert call(server, op="status", run=run)["status"] == "paused"
+    assert call(server, op="status", run=target)["status"] == "active"
