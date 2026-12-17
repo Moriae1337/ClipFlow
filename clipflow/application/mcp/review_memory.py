@@ -61,9 +61,14 @@ def _digest(path: Path) -> str:
     return result.hexdigest()
 
 
+def history_path(workspace) -> Path:
+    """Resolve the journal without creating it for idle lifecycle events."""
+    return workspace.contained(workspace.root / "output" / "mcp" / "visual-reviews.sqlite3")
+
+
 @contextmanager
 def _history(workspace):
-    path = workspace.contained(workspace.root / "output" / "mcp" / "visual-reviews.sqlite3")
+    path = history_path(workspace)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("PRAGMA journal_mode=TRUNCATE")
