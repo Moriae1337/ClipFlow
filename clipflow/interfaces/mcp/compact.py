@@ -280,6 +280,7 @@ def create_compact_server(jobs):
         """Discover VFX via catalog (intent), audition candidates against video, then adjust, grade or add overlays.
 
         Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
+        Compare blend:screen and blend:overlay via audition with overlay.path and source_start_seconds.
         For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
         """
         return await actions.call("compose_layers", action, options)

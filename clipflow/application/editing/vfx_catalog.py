@@ -6,11 +6,18 @@ from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock
+from typing import get_args
 
 from clipflow.application.editing.effect_catalog import unified_catalog
+from clipflow.contracts.compositing import BlendMode
 
 # Concepts describe the visual outcome independently of the JSON implementation.
 _CONCEPTS = {
+    "blend two shots superimpose double exposure second image": "normal screen overlay soft_light lighten multiply darken difference add",
+    "combine bright highlights remove black glow": "screen add lighten",
+    "deep shadows dark texture remove white": "multiply darken",
+    "contrast texture gentle light": "overlay soft_light",
+    "negative psychedelic inversion compare": "difference",
     "impact punch collision recoil vibration camera hit": "impact bass earthquake twitch shake shake_cut handheld elastic camera_shake camera_hit micro vertical horizontal rotational random",
     "speed fast movement chase push in pull out zoom rush": "zoom_blur crash_zoom camera_hit radial_glow transform",
     "follow sideways action pan swipe smear directional motion": "directional_blur whip_pan whip_tilt push cover reveal slide",
@@ -63,6 +70,7 @@ def builtins():
         for key, spec in entries.items():
             route = "transition" if key.startswith("transition:") else "recipe"
             cards.append(Card(key, group, route, key.split(":")[1], spec.get("frames", 0), spec["revision"]))
+    cards.extend(Card("blend:" + mode, "blend", "blend", mode) for mode in get_args(BlendMode))
     return tuple(cards)
 
 

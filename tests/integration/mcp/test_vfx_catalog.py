@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,7 +20,12 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 @pytest.fixture
 def editor(tmp_path):
-    return create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    from clipflow.application.mcp.overlay_layers import add_overlay
+
+    workspace = Workspace(tmp_path)
+    return create_compact_server(
+        SimpleNamespace(workspace=workspace, add_overlay=partial(add_overlay, workspace))
+    )
 
 
 def call(editor, action, **options):
@@ -60,11 +66,11 @@ def test_discovery(editor, monkeypatch):
 
 def test_all_cards_render(tmp_path):
     ids = []
-    for page in range(1, 18):
+    for page in range(1, 19):
         data = catalog(Workspace(tmp_path), page=page, limit=8)
         assert data["sheets"][0].startswith(b"\xff\xd8")
         ids.extend(row["id"] for row in data["items"])
-    assert len(ids) == len(set(ids)) == 129
+    assert len(ids) == len(set(ids)) == 138
     assert data["next_page"] is None
 
 
@@ -148,3 +154,56 @@ def test_saved_and_invalid(editor, tmp_path):
     ]:
         with pytest.raises(ToolError):
             call(editor, "audition", **{**args, "candidates": ["echo"], **change})
+
+
+def test_blend_selection_and_application(editor, tmp_path):
+    video(tmp_path)
+    page, _ = call(editor, "catalog", category="blend", limit=8)
+    assert page["total"] == 9
+    assert {"blend:screen", "blend:overlay"} <= {x["id"] for x in page["items"]}
+    args = dict(
+        video="cut.mp4",
+        start_frame=4,
+        duration_frames=10,
+        candidates=["blend:screen", "blend:overlay", "blend:soft_light"],
+    )
+    overlay = dict(path="cut.mp4", source_start_seconds=0.8, opacity=0.6)
+    result, images = call(editor, "audition", **args, overlay=overlay)
+    assert images
+    assert [item["id"] for item in result["items"]] == args["candidates"]
+    screen = result["items"][0]
+    assert screen["max_rgb_delta"] > result["items"][1]["max_rgb_delta"]
+    assert screen["settings"]["source_start_seconds"] == 0.8
+    assert screen["settings"]["blend_mode"] == "screen"
+    assert screen["settings"]["opacity"] == 0.6
+    applied, _ = call(editor, screen["action"], **screen["settings"])
+    layer = json.loads((tmp_path / applied["composition"]).read_bytes())["layers"][-1]
+    assert layer["blend_mode"] == "screen" and layer["source_start_seconds"] == 0.8
+    assert layer["opacity"]["value"] == 0.6 and layer["start_frame"] == 4
+    with pytest.raises(ToolError, match="need overlay"):
+        call(editor, "audition", **args)
+    with pytest.raises(ToolError):
+        call(editor, "audition", **args, overlay=dict(path="../other.mp4"))
+    with pytest.raises(ToolError):
+        call(editor, "audition", **args, overlay=dict(path="cut.mp4", opacity=2))
+    with pytest.raises(ToolError):
+        call(editor, "audition", **args, overlay=dict(path="cut.mp4", source_start_seconds=2))
+
+
+def test_two_videos_and_animated_opacity(editor, tmp_path):
+    video(tmp_path)
+    (tmp_path / "second.mp4").write_bytes((tmp_path / "cut.mp4").read_bytes())
+    opacity = {"keys": [{"at": 0, "value": 0}, {"at": 1, "value": 1}]}
+    result, _ = call(
+        editor,
+        "audition",
+        video="cut.mp4",
+        start_frame=0,
+        duration_frames=8,
+        candidates=["blend:normal", "echo"],
+        overlay=dict(path="second.mp4", opacity=opacity, source_start_seconds=0.8),
+    )
+    assert result["items"][0]["settings"]["opacity"]["keys"][0]["value"] == 0
+    assert result["items"][0]["settings"]["path"] == "second.mp4"
+    assert result["items"][0]["max_rgb_delta"] > 0
+    assert result["items"][1]["route"] == "temporal"
