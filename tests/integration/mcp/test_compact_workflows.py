@@ -257,6 +257,10 @@ def test_private_operation_schemas_match_previous_contract(tmp_path):
             for group, routes in ACTIONS.items():
                 for action, name in routes.items():
                     current = await actions.describe(group, action)
+                    if name in ("visual_catalog", "audition_visual"):
+                        assert name not in reference and group == "compose_layers"
+                        assert current["options"]["properties"] and current["description"]
+                        continue
                     assert current["options"] == reference[name].inputSchema
                     assert current["description"] == reference[name].description
 

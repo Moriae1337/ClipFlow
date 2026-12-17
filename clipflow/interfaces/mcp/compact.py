@@ -96,6 +96,10 @@ def create_compact_server(jobs):
             result = await actions.describe(guide_for, action)
             if guide_for == "compose_layers" and action is None:
                 result["vfx"] = {
+                    "discover": {"action": "catalog", "options": {"intent": "follow fast motion"}},
+                    "compare": {"action": "audition", "options": {
+                        "video": "cut.mp4", "start_frame": 24, "duration_frames": 12,
+                        "cut_frame": 30, "candidates": ["transition:impact", "echo"]}},
                     "example": {
                         "action": "adjust",
                         "options": {
@@ -130,7 +134,7 @@ def create_compact_server(jobs):
             "features": features,
             "executables": info["executables"],
             "shared_sfx": info["shared_sfx_folder"],
-            "vfx": "Use compose_layers.adjust for timed effects. Call project_context(guide_for='compose_layers') for examples.",
+            "vfx": "Discover VFX with compose_layers.catalog, compare via audition, apply timed stacks via adjust.",
             "inference_tested": False,
         }
 
@@ -273,7 +277,7 @@ def create_compact_server(jobs):
 
     @server.tool(structured_output=False)
     async def compose_layers(action: str, options: dict):
-        """Apply VFX, grading, masks and overlays. Use adjust for timed effects on video or composition.
+        """Discover VFX via catalog (intent), audition candidates against video, then adjust, grade or add overlays.
 
         Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
         For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
