@@ -70,7 +70,7 @@ Use design_graphics.render for Blender depth and occlusion or HyperFrames typogr
 
 Use review_edit on the rendered draft. Inspect transitions, visible speech, key actions, synchronization and the ending. Listen to the actual mix when playback is available.
 
-Test a revision of the weakest passage, keep the stronger version and recheck changes. For stylized edits, report the VFX name and verified export timestamp or explain the rejection or blocker. Timeline vfx_layers lists scheduled effects only. Check actual frames.
+For visual revisions, resume with review_edit.memory on the original baseline. Use review_edit.compare on the weakest passage, then review_edit.record with a concrete observation. Retry for a specific unresolved problem. Stop on a tie or no improvement. Recheck the chosen passage in context. For stylized edits, report the VFX name and verified export timestamp or explain the rejection or blocker. Timeline vfx_layers lists scheduled effects only. Check actual frames.
 
 Use export_edit with the latest picture and mix. Verify the encoded file, format, duration, picture and audio. Confirm each required component at its final timestamp. An audition or preview alone does not establish delivery.
 

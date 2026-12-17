@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictInt
 
+from clipflow.application.mcp import review_memory
 from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
 from clipflow.interfaces.mcp.compact_routes import ACTIONS, CompactActions, guide
 from clipflow.interfaces.mcp.tools import with_sheets
@@ -91,9 +92,18 @@ def create_compact_server(jobs):
         from clipflow.application.mcp.capabilities import get_capabilities
 
         if guide_for is not None:
+            if guide_for == "review_edit" and action in review_memory.ACTIONS:
+                return dict(group=guide_for, action=action,
+                            options=review_memory.ACTIONS[action].model_json_schema())
             if guide_for == "plan_cut" and action in (None, "timing"):
                 return {"group": guide_for, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
             result = await actions.describe(guide_for, action)
+            if guide_for == "review_edit" and action is None:
+                result["actions"].extend(review_memory.ACTIONS)
+                result["example"] = {"action": "compare", "options": {
+                    "baseline": "draft.mp4", "candidate": "revision.mp4", "focus": "sword catch",
+                    "intent": "Keep the hand readable through contact", "timestamps": [2.9, 3.0, 3.1],
+                }}
             if guide_for == "compose_layers" and action is None:
                 result["vfx"] = {
                     "discover": {"action": "catalog", "options": {"intent": "follow fast motion"}},
@@ -303,16 +313,27 @@ def create_compact_server(jobs):
     @server.tool(structured_output=False)
     async def review_edit(
         plan: str | None = None, plans: list[str] | None = None, answer: dict | None = None,
-        action: Literal["cut", "listen", "measure", "frames"] = "cut", options: dict | None = None,
+        action: Literal["cut", "listen", "measure", "frames", "compare", "record", "memory"] = "cut",
+        options: dict | None = None,
     ):
         """Review preview_edit using its original trial paths. Omit answer to see frames and questions.
 
         For any file use listen (path, start, end up to 5 s), measure (up to 30 s), or frames
         (video, timestamps). Give these fields inside options. Do not claim unheard audio.
+        Compare aligned renders with baseline, candidate, focus, intent and 2-4 timestamps.
+        Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
+        Resume with memory (baseline, optional focus). These notes never approve a cut.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):
                 raise ValueError("File review uses options alone")
+            if action in review_memory.ACTIONS:
+                result = await anyio.to_thread.run_sync(
+                    review_memory.review_iteration, jobs.workspace, action, options or {}
+                )
+                if action == "compare":
+                    return with_sheets(result, "comparison", "1 baseline, 2 candidate, video seconds")
+                return result
             return await actions.call("review_edit", action, options or {})
         if options is not None:
             raise ValueError("Use plan or plans for cut review")
