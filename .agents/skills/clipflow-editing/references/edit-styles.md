@@ -25,7 +25,7 @@ Start with the change the viewer should feel. Combine a purpose, a way to cut an
 | [Parallel / associative](associative-montage.md) | Echo a shape across places. Use `inspect_scene` to find the shot that changes its meaning. |
 | [Lyric / kinetic typography](../../clipflow-motion-design/references/typography.md) | Borrow a gesture for one key word with `design_graphics.text`. Clear the reply. |
 
-A music label such as phonk or funk leaves the cut open. The same turn could flow into another dancer for unity or snap into a rival's recoil for tension. Compare with the clean passage. Keep the simpler version if the gesture reads better.
+A music label such as phonk or funk leaves the cut open. The same turn could flow into another dancer for unity or snap into a rival's recoil for tension. Compare with the clean passage. If the gesture reads better there, identify what obscures it. Offer a different placement, timing or blend that keeps the intended energy. Preserve requested effects unless the user asks to remove them.
 
 ## Check an unfamiliar or changing trend
 
