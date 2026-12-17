@@ -1,6 +1,7 @@
 """Exercise durable progressive indexing without neural weights or production libraries."""
 
 import os
+import subprocess
 from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
@@ -209,6 +210,53 @@ def test_shared_binding_change(library, worker, tmp_path, monkeypatch):
         monkeypatch.setattr(workspace, "asset_directory", lambda kind, selected=folder: selected)
         build(worker, local, backend)
         assert worker.search(local, backend, "tap", 1)["results"][0]["path"] == "shared:sfx/" + name + ".wav"
+
+
+def test_shared_vectors_follow_source_and_model_across_projects(library, worker, tmp_path, monkeypatch):
+    import clipflow.application.mcp.workspace as workspace
+
+    folder = tmp_path / "sfxs"
+    monkeypatch.setattr(workspace, "asset_directory", lambda kind: folder)
+    monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(tmp_path / "cache"))
+    backend = Backend()
+    assert build(worker, LocalSFX(library.workspace, ["shared:sfx"]), backend)["indexed"] == 2
+    other = tmp_path / "other"
+    other.mkdir()
+    local = LocalSFX(Workspace(other), ["shared:sfx"])
+    second = BackgroundIndex(local.workspace)
+    try:
+        backend.calls.clear()
+        (folder / "b.wav").write_bytes(b"changed")
+        assert build(second, local, backend)["reused"] == 1
+        assert backend.calls == ["b.wav"]
+        backend.revision = "different"
+        assert build(second, local, backend)["reused"] == 0
+    finally:
+        second.close()
+
+
+def test_repeated_decoder_failure_stops_and_refresh_recovers(worker, library, monkeypatch):
+    backend = Backend()
+    for i in range(12):
+        (library.workspace.root / "sfxs" / f"z{i}.wav").touch()
+
+    def broken(path, check):
+        if path.name == "A.wav":
+            return feature([1, 0]), False
+        raise subprocess.CalledProcessError(1, "ffmpeg", stderr=b"decoder error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "audio", broken)
+        worker.control(library, backend, "start")
+        status = wait(worker, library, backend, "failed")
+        assert status["partial"] and status["indexed"] == 1
+        assert status["processed"] < status["catalog_total"]
+        assert "CalledProcessError" in status["error"]
+        with open_index(library.workspace) as db, db:
+            db.execute("UPDATE sfx_progress SET state='ready', error=NULL")
+        assert worker.control(library, backend, "status")["state"] == "failed"
+    repaired = build(worker, library, backend, "refresh")
+    assert repaired["indexed"] == 14 and repaired["reused"] == 1 and not repaired["partial"]
 
 
 def test_top_ten_title_tiebreak_and_limit():

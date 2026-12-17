@@ -9,7 +9,13 @@ from threading import Condition, Event, Lock
 from time import monotonic, time_ns
 
 from clipflow.application.editing.sfx_index import plan_index_changes
-from clipflow.application.editing.sfx_index_store import open_index, publish, read_entries, version
+from clipflow.application.editing.sfx_index_store import (
+    open_index,
+    publish,
+    read_entries,
+    shared_vectors,
+    version,
+)
 from clipflow.application.editing.sfx_metadata import credits
 from clipflow.application.editing.sfx_retrieval import MAX_AGE_SECONDS, hybrid_top, load_snapshot
 from clipflow.application.editing.sfx_windows import POLICY, pack, unpack
@@ -20,6 +26,7 @@ from clipflow.infrastructure.sqlite import atomic_write
 
 _ACTIVE = ("queued", "scanning", "indexing", "interrupted")
 _LOG = logging.getLogger(__name__)
+_FAILURE_LIMIT = 8
 
 
 class _Stopped(Exception):
@@ -35,6 +42,14 @@ def _status(db, scope):
     state, total, indexed, skipped, windows, reused, error = row or ("idle", None, 0, 0, 0, 0, None)
     generation, updated = version(db, scope)
     processed = indexed + skipped
+    if state == "ready" and skipped >= _FAILURE_LIMIT and skipped > indexed:
+        errors = db.execute(
+            "SELECT COUNT(*) FROM sfx_entries WHERE scope=? AND error IN ('CalledProcessError','TimeoutExpired')",
+            (scope,),
+        ).fetchone()[0]
+        if errors > processed // 2:
+            state = "failed"
+            error = "Most recordings failed to decode. Check the decoder and refresh the SFX index."
     bar = None
     if total is not None:
         filled = 20 * processed // total if total else 20
@@ -53,7 +68,7 @@ def _status(db, scope):
         progress_percent=round(100 * processed / total, 2) if total else (100 if state == "ready" else 0),
         progress_bar=bar,
         search_available=bool(indexed),
-        partial=state != "ready",
+        partial=state != "ready" or bool(skipped),
     )
 
 
@@ -64,6 +79,11 @@ def _state(db, scope, state, error=None):
 
 def _build(db, scope, local, roots, backend, check):
     """Checkpoint complete files, never treating a partial folder scan as a deletion."""
+    with shared_vectors(all(shared for shared, _, _ in roots)) as cache:
+        _index_files(db, scope, local, roots, backend, check, cache)
+
+
+def _index_files(db, scope, local, roots, backend, check, cache):
     ws = local.workspace
     check()
     stamp, entries = read_entries(db, scope, backend.dim, unpack)
@@ -86,8 +106,21 @@ def _build(db, scope, local, roots, backend, check):
     indexed = reused = len(changes.unchanged) - len(retry)
     windows = sum(len(entries[p][1].vectors) for p in changes.unchanged if entries[p][2] is None)
     skipped = 0
+    failures = 0
+    if cache is not None and reused:
+        known = {row[0] for row in cache.execute("SELECT signature FROM vectors WHERE model=?", (scope,))}
+        with cache:
+            cache.executemany(
+                "INSERT OR IGNORE INTO vectors VALUES (?,?,?)",
+                (
+                    (scope, current[p], pack(entries[p][1], backend.dim))
+                    for p in changes.unchanged
+                    if entries[p][2] is None and current[p] not in known
+                ),
+            )
     del entries
     updates = []
+    additions = []
 
     def commit(done, delete=()):
         nonlocal stamp
@@ -104,6 +137,10 @@ def _build(db, scope, local, roots, backend, check):
                 ("ready" if done else "indexing", len(current), indexed, skipped, windows, reused, scope),
             )
         updates.clear()
+        if additions:
+            with cache:
+                cache.executemany("INSERT OR REPLACE INTO vectors VALUES (?,?,?)", additions)
+            additions.clear()
 
     commit(not pending, removed)
     last = monotonic()
@@ -112,13 +149,39 @@ def _build(db, scope, local, roots, backend, check):
         source = ws.sound_effect(path)
         if not current[path]:
             current[path] = source_signature(source)
+        cached = None
+        if cache is not None:
+            cached = cache.execute(
+                "SELECT vector FROM vectors WHERE model=? AND signature=?", (scope, current[path])
+            ).fetchone()
+            if cached:
+                try:
+                    result = unpack(cached[0], backend.dim)
+                except ValueError:
+                    cached = None
         try:
-            result, hit = backend.audio(source, check)
-            blob = pack(result, backend.dim)
+            if cached:
+                blob, hit = cached[0], True
+            else:
+                result, hit = backend.audio(source, check)
+                blob = pack(result, backend.dim)
+                if cache is not None:
+                    additions.append((scope, current[path], blob))
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError) as exc:
             blob, error = None, type(exc).__name__
             skipped += 1
+            failures = 0 if isinstance(exc, ValueError) else failures + 1
+            if failures >= _FAILURE_LIMIT:
+                updates.append((path, current[path], blob, error))
+                commit(False)
+                detail = getattr(exc, "stderr", None)
+                if detail:
+                    _LOG.warning("SFX decoder stderr: %r", detail[:500])
+                raise RuntimeError(
+                    f"{failures} consecutive SFX failures ({error}). Check audio decoding and refresh."
+                ) from exc
         else:
+            failures = 0
             error = None
             reused += hit
             windows += len(result.vectors)

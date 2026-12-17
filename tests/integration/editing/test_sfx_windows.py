@@ -2,6 +2,7 @@
 
 import math
 import shutil
+import subprocess
 
 import numpy as np
 import pytest
@@ -9,6 +10,24 @@ import pytest
 from clipflow.application.editing import sfx_windows as win
 from clipflow.application.editing.sfx_retrieval import Snapshot, hybrid_top
 from clipflow.rendering.sfx import RATE
+
+
+def test_wav_decoder_fallback_keeps_offsets_and_resamples(tmp_path, monkeypatch):
+    import soundfile as sf
+
+    path = tmp_path / "sample.WAV"
+    sf.write(path, np.repeat([0.0, 0.5, -0.5], 44100), 44100)
+
+    def fail(*args):
+        raise subprocess.CalledProcessError(1, "ffmpeg")
+
+    monkeypatch.setattr(win, "_decode", fail)
+    frames = list(win._frames(path, lambda: None))
+    assert len(frames) == 1
+    assert len(frames[0][1]) == 3 * RATE
+    block = win._wav_block(path, RATE, RATE + 1)
+    assert block.shape == (RATE + 1, 2)
+    assert np.allclose(block[100:-100], frames[0][1][RATE + 100 : 2 * RATE - 99, None], atol=1e-5)
 
 
 def _audio(monkeypatch, length, channels=None):
