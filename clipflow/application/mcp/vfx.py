@@ -7,9 +7,23 @@ import numpy as np
 
 from clipflow.application.editing.recipe_registry import visual_recipe
 from clipflow.application.editing.vfx_catalog import Card, builtins, rank
-from clipflow.application.editing.vfx_preview import compare, contact, example, jpeg, labelled, rgb, tile
+from clipflow.application.editing.vfx_preview import (
+    compare,
+    contact,
+    example,
+    jpeg,
+    labelled,
+    plate,
+    rgb,
+    tile,
+)
 from clipflow.application.mcp.custom_recipes import list_custom, load_custom
+from clipflow.contracts.composition import Composition
 from clipflow.contracts.effect_stack import EffectStack
+from clipflow.contracts.layer import VisualLayer
+from clipflow.contracts.layer_effects import Opacity
+from clipflow.rendering.compositor import composite_frame
+from clipflow.rendering.overlay_sources import layer_processor
 
 
 def _registry(ws):
@@ -31,8 +45,12 @@ def _expand(ws, card, count):
     return args, body
 
 
-@lru_cache(maxsize=129)
+@lru_cache(maxsize=160)
 def _reference(card):
+    if card.route == "blend":
+        base, top = plate(0, 3), plate(1, 14)
+        mixed = composite_frame([base, top * 0.65], blend_mode=card.title)
+        return labelled(card.key, [rgb(base), rgb(mixed)])
     count = min(12, card.frames or 12)
     return tile(card.key, *_expand(None, card, count), count)
 
@@ -48,6 +66,8 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True):
     items, tiles = [], []
     for card in ranked[start : start + limit]:
         item = dict(id=card.key, route=card.route, family=card.family)
+        if card.route == "blend":
+            item["needs"] = "overlay.path and optional source_start_seconds, opacity"
         if card.frames:
             item["max_frames"] = card.frames
         if card.family == "custom":
@@ -140,13 +160,74 @@ def _fit(alignment, cut, frames):
     return min(2 * cut + 1, 2 * (frames - cut))
 
 
-def audition(ws, video, start_frame, duration_frames, candidates, cut_frame=None, images=True, movie=False):
+def _blend(ws, video, start, source, rate, card, overlay):
+    """Use the composition renderer so the trial and add share sampling and opacity."""
+    if overlay is None:
+        raise ValueError(
+            "Blend candidates need overlay with path and optional source_start_seconds and opacity."
+        )
+    path = ws.video(overlay.path, allow_generated=True)
+    n = len(source)
+    height, width = source[0].shape[:2]
+    layer = VisualLayer(
+        id="blend_trial",
+        source_id=path.relative_to(ws.root).as_posix(),
+        duration_frames=n,
+        source_start_seconds=overlay.source_start_seconds,
+        opacity=Opacity(value=overlay.opacity),
+        blend_mode=card.title,
+    )
+    base = VisualLayer(id="base", source_id=video, duration_frames=n)
+    plan = Composition(
+        id="trial",
+        width=width,
+        height=height,
+        fps_num=rate.numerator,
+        fps_den=rate.denominator,
+        duration_frames=n,
+        layers=(base, layer),
+    )
+    with layer_processor(plan, {layer.id: path}, 0, n) as (process, warnings):
+        output = [rgb(process(frame[..., :3], i)) for i, frame in enumerate(source)]
+    settings = dict(
+        video=video,
+        start_frame=start,
+        duration_frames=n,
+        layer_id=layer.id,
+        blend_mode=card.title,
+        **overlay.model_dump(mode="json", exclude_unset=True, exclude={"opacity"}),
+        opacity=layer.opacity.model_dump(mode="json", exclude_none=True)["value"],
+    )
+    return output, dict(
+        id=card.key,
+        route="blend",
+        action="add",
+        start_frame=start,
+        frames=n,
+        settings=settings,
+        warnings=warnings,
+    )
+
+
+def audition(
+    ws,
+    video,
+    start_frame,
+    duration_frames,
+    candidates,
+    cut_frame=None,
+    images=True,
+    movie=False,
+    overlay=None,
+):
     """Compare one to three treatments on matching frames, leaving the baseline untouched."""
     n = duration_frames
     cut = None if cut_frame is None else cut_frame - start_frame
     if cut_frame is not None and not start_frame < cut_frame < start_frame + n:
         raise ValueError("cut_frame must lie strictly inside the preview.")
     cards = {c.key: c for c in _registry(ws)[0]}
+    if overlay is not None and not any(isinstance(k, str) and k.startswith("blend:") for k in candidates):
+        raise ValueError("Use overlay with at least one blend: candidate.")
     source, rate = _read(ws.video(video, allow_generated=True), start_frame, n)
     rows = [[rgb(f) for f in source]]
     items = []
@@ -164,6 +245,11 @@ def audition(ws, video, start_frame, duration_frames, candidates, cut_frame=None
             if key not in cards:
                 raise ValueError(f"Unknown VFX ID {key}. Browse catalog first.")
             card = cards[key]
+            if card.route == "blend":
+                output, item = _blend(ws, video, start_frame, source, rate, card, overlay)
+                rows.append(output)
+                items.append(item)
+                continue
             count = min(n, card.frames or n)
             config, body = _expand(ws, card, count)
             item.update(id=key, route=card.route)

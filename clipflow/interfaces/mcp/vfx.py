@@ -3,7 +3,18 @@
 from typing import Annotated
 
 import anyio
-from pydantic import Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from clipflow.contracts.scalar_curve import ScalarCurve
+
+
+class BlendSource(BaseModel):
+    """Upper video layer. Use the same path with another in-point to blend two shots."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    path: str = Field(min_length=1)
+    source_start_seconds: float = Field(default=0.0, ge=0)
+    opacity: float | ScalarCurve = 0.5
 
 
 def register_vfx(registry, jobs):
@@ -22,7 +33,7 @@ def register_vfx(registry, jobs):
         """Browse or rank VFX by English intent with local BM25 and MiniLM. Empty intent browses.
 
         Query is an alias for intent. Supply one. Optional category such as distortion,
-        transition, stack or temporal. Pass used IDs to
+        transition, stack, blend or temporal. Pass used IDs to
         soften repetition. Each tile compares bypass and result. images=false returns IDs only.
         """
         from clipflow.application.mcp.vfx import catalog
@@ -50,10 +61,13 @@ def register_vfx(registry, jobs):
         cut_frame: StrictInt | None = None,
         images: bool = True,
         movie: bool = False,
+        overlay: BlendSource | None = None,
     ):
         """Compare VFX IDs or inline stacks {"effects":[...]} on a constant-rate video.
 
-        Use zero-based absolute frames. Include cut_frame for transitions with enough space
+        For blend:screen or blend:overlay supply overlay with video path, source_start_seconds
+        and opacity. Reuse the selected settings in add. Use zero-based absolute frames.
+        Include cut_frame for transitions with enough space
         around the cut. Transitions shorten to fit. Flat edits hold missing handles for preview only. movie=true saves
         a silent vertical MP4. Compare the bypass before applying settings. No edits applied.
         """
@@ -69,5 +83,6 @@ def register_vfx(registry, jobs):
             cut_frame,
             images,
             movie,
+            overlay,
         )
         return with_sheets(result, "VFX", "bypass first, then candidates on identical columns")
