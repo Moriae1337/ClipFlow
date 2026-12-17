@@ -38,10 +38,12 @@ class OperationRegistry:
 def create_operations(jobs, names):
     """Bind the compact operation set to one workspace."""
     from clipflow.application.mcp.blender_live import LiveSession
+    from clipflow.interfaces.mcp.vfx import register_vfx
 
     live = LiveSession(getattr(jobs, "workspace", None))
     registry = OperationRegistry(names, live)
     register_operations(registry, jobs, live)
+    register_vfx(registry, jobs)
     missing = names.difference(tool.name for tool in registry.manager.list_tools())
     if missing:
         raise RuntimeError(f"Missing ClipFlow operations: {sorted(missing)}")

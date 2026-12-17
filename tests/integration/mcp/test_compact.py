@@ -134,6 +134,8 @@ def test_project_context_keeps_missing_and_unchecked_distinct(monkeypatch):
     response = asyncio.run(server.call_tool("project_context", {}))
     context = json.loads(response[0].text)
     discover.assert_called_once_with(jobs.workspace, False)
+    vfx = context.pop("vfx")
+    assert "compose_layers.catalog" in vfx and "audition" in vfx
     assert context == dict(features=features, executables={"ffmpeg": True}, shared_sfx=None, inference_tested=False)
 
 

@@ -60,9 +60,9 @@ For composition, choose a focal subject. After retiming, check compose_layers.ma
 
 Correct and grade every full edit. Inspect representative shots via compose_layers.color, preview with grade on tagged SDR and apply the chosen treatment with adjust. Protect intentional lighting and verify both sides of cuts.
 
-For stylized edits, render a ClipFlow VFX treatment on a key beat and compare with the clean shot. Get short examples via project_context(guide_for="compose_layers"). Choose the effect, timing and intensity to fit the brief. Try another treatment if the first obscures action. Keep the stronger result. Check edges and preserve faces. Avoid strobing. Respect restrained briefs, locked picture and explicit exclusions.
+For stylized edits, use compose_layers.catalog with an English visual intent or browse. Compare distinct candidates with bypass via compose_layers.audition on the actual video. Get examples via project_context(guide_for="compose_layers"). Fit timing and intensity to the brief. Render the chosen treatment and check edges and faces. Keep clean shots where stronger. Avoid strobing. Respect restrained briefs, locked picture and explicit exclusions.
 
-At suitable changes of energy, test a motivated transition against a straight cut. Get transition IDs from design_graphics.catalog, fit compose_layers.recipe with after_clip and frames, check handles and preview the EditPlan via explore_motion.render.
+At suitable changes of energy, test a transition against a straight cut. Supply cut_frame for audition. Fit compose_layers.recipe with after_clip and frames, check actual handles and preview the EditPlan via explore_motion.render.
 
 Use design_graphics.render for Blender depth and occlusion or HyperFrames typography and layouts. Place the rendered asset via compose_layers.add or replace. Preview the latest composition. Use export_edit.timeline and verify sound.
 
