@@ -87,13 +87,33 @@ def create_compact_server(jobs):
 
     @server.tool()
     async def project_context(guide_for: str | None = None, action: str | None = None) -> dict:
-        """Report local capabilities, or list advanced actions for one tool. Add action for its options schema."""
+        """Report capabilities. For a short VFX example use guide_for='compose_layers'. Add action for full schema."""
         from clipflow.application.mcp.capabilities import get_capabilities
 
         if guide_for is not None:
             if guide_for == "plan_cut" and action in (None, "timing"):
                 return {"group": guide_for, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
-            return await actions.describe(guide_for, action)
+            result = await actions.describe(guide_for, action)
+            if guide_for == "compose_layers" and action is None:
+                result["vfx"] = {
+                    "example": {
+                        "action": "adjust",
+                        "options": {
+                            "video": "cut.mp4", "layer_id": "contact", "start_frame": 30, "duration_frames": 6,
+                            "effects": {"effects": [{"kind": "camera_shake", "amplitude": 0.012, "decay": 3.0}]},
+                        },
+                    },
+                    "alternatives": [
+                        {"kind": "directional_blur", "angle_deg": 0, "length": 0.01},
+                        {"kind": "bloom", "params": {"threshold": 0.6, "intensity": 0.35}, "mix": 0.5},
+                    ],
+                    "next": "Fit the range to the cue. For revisions replace video with composition. "
+                            "Preview the range, export_edit.timeline with the latest composition and check frames.",
+                    "python": "Build clipflow.contracts.effect_stack.EffectStack once. Call "
+                              "clipflow.rendering.stack_cpu.render_stack(rgba, stack, frame, frame_count=count) "
+                              "with premultiplied float32 RGBA and a zero-based local frame.",
+                }
+            return result
         if action is not None:
             raise ValueError("action requires guide_for")
         info = await anyio.to_thread.run_sync(get_capabilities, jobs.workspace, False)
@@ -110,6 +130,7 @@ def create_compact_server(jobs):
             "features": features,
             "executables": info["executables"],
             "shared_sfx": info["shared_sfx_folder"],
+            "vfx": "Use compose_layers.adjust for timed effects. Call project_context(guide_for='compose_layers') for examples.",
             "inference_tested": False,
         }
 
@@ -243,7 +264,7 @@ def create_compact_server(jobs):
 
     @server.tool(structured_output=False, annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True))
     async def design_graphics(action: str, options: dict):
-        """Create editable graphics. Render with engine blender or hyperframes and trusted scene assets.
+        """Create editable graphics. Use catalog for VFX and transitions. Render trusted Blender or HyperFrames scenes.
 
         Preview samples Blender frames starting at 1. Inspect and revise existing graphics.
         Rendered media must be placed separately. Client approval is required for scene execution.
@@ -252,9 +273,10 @@ def create_compact_server(jobs):
 
     @server.tool(structured_output=False)
     async def compose_layers(action: str, options: dict):
-        """Add overlays with video or composition, path, layer_id, start_frame and duration_frames.
+        """Apply VFX, grading, masks and overlays. Use adjust for timed effects on video or composition.
 
-        Use inspect, adjust, mask, update, replace, preview or render. Frame indices start at 0.
+        Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
+        For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
         """
         return await actions.call("compose_layers", action, options)
 

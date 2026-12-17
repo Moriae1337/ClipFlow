@@ -469,6 +469,23 @@ def prepare_project_layers(ws: Workspace, scene: Composition):
     return pinned, paths, _mask_reader(ws, pinned)
 
 
+def _scheduled_vfx(layers, start, end):
+    """List enabled stacks in half-open output ranges, without inferring pixel visibility."""
+    for layer in layers:
+        left = max(start, layer.start_frame)
+        right = min(end, layer.start_frame + layer.duration_frames)
+        if not layer.enabled or left >= right:
+            continue
+        if layer.effects.effects:
+            yield {
+                "layer_id": layer.id,
+                "start_frame": left,
+                "end_frame_exclusive": right,
+                "effects": [effect.kind for effect in layer.effects.effects],
+            }
+        yield from _scheduled_vfx(layer.children, left, right)
+
+
 def render_final(ws: Workspace, composition: str, profile: str, include_audio: bool) -> dict:
     """Render a complete composition and retain the original and pinned recipes."""
     formats = {"mp4": ("preview", ".mp4"), "prores": ("prores", ".mov"), "ffv1": ("ffv1", ".mkv")}
@@ -496,6 +513,7 @@ def render_final(ws: Workspace, composition: str, profile: str, include_audio: b
         "composition": recipe.relative_to(ws.root).as_posix(),
         "original": composition,
         "revision": digest_json(payload),
+        "vfx_layers": list(_scheduled_vfx(plan.layers, 0, plan.duration_frames)),
         "video": output.relative_to(ws.root).as_posix(),
     }
 

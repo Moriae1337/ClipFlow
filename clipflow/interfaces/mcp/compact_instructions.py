@@ -15,10 +15,10 @@ Use project_context to check capabilities, models and dependencies. Installed we
 Consult the relevant skills when available:
 - clipflow-editing for storytelling, planning and delivery.
 - clipflow-sound-design for dialogue, music, ambience and effects.
-- clipflow-shot-emphasis for segmentation, framing, timing and color.
+- clipflow-shot-emphasis for VFX, segmentation, framing, timing and color.
 - clipflow-motion-design for graphics, typography and animation.
 
-Use ClipFlow for supported work to preserve editable decisions and relationships between picture, audio and revisions. Before writing custom scripts, check project_context. Explain the specific gap and limit workarounds to that step.
+Use ClipFlow for supported work to preserve editable decisions and relationships between picture, audio and revisions. Before writing custom scripts, check project_context. For a custom frame loop, prefer importing ClipFlow effects before writing replacements. Explain the specific gap and limit workarounds to that step.
 
 ## 3. Understand the material
 
@@ -60,7 +60,9 @@ For composition, choose a focal subject. After retiming, check compose_layers.ma
 
 Correct and grade every full edit. Inspect representative shots via compose_layers.color, preview with grade on tagged SDR and apply the chosen treatment with adjust. Protect intentional lighting and verify both sides of cuts.
 
-At suitable changes of energy, test a motivated transition against a straight cut. Get transition IDs from design_graphics.catalog, fit compose_layers.recipe with after_clip and frames, check handles and preview the EditPlan via explore_motion.render. For impacts, attention shifts and changing light respectively, preview camera_shake, vignette and a subtle flash with keyed mix via compose_layers.adjust. Keep treatments that improve readability or feeling. Check edges and preserve faces. Avoid strobing.
+For stylized edits, render a ClipFlow VFX treatment on a key beat and compare with the clean shot. Get short examples via project_context(guide_for="compose_layers"). Choose the effect, timing and intensity to fit the brief. Try another treatment if the first obscures action. Keep the stronger result. Check edges and preserve faces. Avoid strobing. Respect restrained briefs, locked picture and explicit exclusions.
+
+At suitable changes of energy, test a motivated transition against a straight cut. Get transition IDs from design_graphics.catalog, fit compose_layers.recipe with after_clip and frames, check handles and preview the EditPlan via explore_motion.render.
 
 Use design_graphics.render for Blender depth and occlusion or HyperFrames typography and layouts. Place the rendered asset via compose_layers.add or replace. Preview the latest composition. Use export_edit.timeline and verify sound.
 
@@ -68,7 +70,7 @@ Use design_graphics.render for Blender depth and occlusion or HyperFrames typogr
 
 Use review_edit on the rendered draft. Inspect transitions, visible speech, key actions, synchronization and the ending. Listen to the actual mix when playback is available.
 
-Test a revision of the weakest passage, keep the stronger version and recheck changes.
+Test a revision of the weakest passage, keep the stronger version and recheck changes. For stylized edits, report the VFX name and verified export timestamp or explain the rejection or blocker. Timeline vfx_layers lists scheduled effects only. Check actual frames.
 
 Use export_edit with the latest picture and mix. Verify the encoded file, format, duration, picture and audio. Confirm each required component at its final timestamp. An audition or preview alone does not establish delivery.
 

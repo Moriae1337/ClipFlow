@@ -41,6 +41,48 @@ def test_server_instructions_cover_delivery_and_public_tools(server):
         assert tool.name in server.instructions
 
 
+def test_short_vfx_guide_uses_real_effect_contracts(server):
+    from clipflow.contracts.effect_stack import EffectStack
+
+    reply = call(server, "project_context", guide_for="compose_layers")
+    assert len(json.dumps(reply)) < 2500
+    guide = reply["vfx"]
+    assert guide["example"]["action"] in reply["actions"]
+    options = guide["example"]["options"]
+    assert EffectStack.model_validate(options["effects"]).effects[0].kind == "camera_shake"
+    assert EffectStack(effects=guide["alternatives"]).effects[-1].kind == "bloom"
+    assert "vfx_layers" in server.instructions
+
+
+def test_vfx_guide_to_export_changes_only_target_frames(tmp_path):
+    import numpy as np
+
+    av = pytest.importorskip("av")
+    with av.open(str(tmp_path / "cut.mp4"), "w") as stream:
+        track = stream.add_stream("libx264", rate=30)
+        track.width, track.height = 160, 90
+        picture = np.zeros((90, 160, 3), np.uint8)
+        picture[32:65, 48:113] = 255
+        for _ in range(42):
+            stream.mux(track.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")))
+        stream.mux(track.encode())
+
+    editor = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    example = call(editor, "project_context", guide_for="compose_layers")["vfx"]["example"]
+    plan = call(editor, "compose_layers", **example)
+    result = call(editor, "export_edit", action="timeline", options={
+        "composition": plan["composition"], "profile": "ffv1", "include_audio": False,
+    })
+    assert result["vfx_layers"] == [
+        {"layer_id": "contact", "start_frame": 30, "end_frame_exclusive": 36, "effects": ["camera_shake"]}
+    ]
+    with av.open(str(tmp_path / result["video"])) as video:
+        frames = [f.to_ndarray(format="gray") for f in video.decode(video=0)]
+    assert len(frames) == 42
+    assert any(not np.array_equal(f, frames[0]) for f in frames[30:36])
+    assert all(np.array_equal(f, frames[0]) for f in frames[:30] + frames[36:])
+
+
 def test_advanced_actions_and_schema_budget(server):
     async def run():
         tools = await server.list_tools()

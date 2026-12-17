@@ -302,6 +302,30 @@ def test_final_pins_active_mask_and_preserves_timing(workspace):
     assert samples(workspace, final["composition"], 2, 1)[0] > 240
 
 
+def test_final_reports_scheduled_vfx_even_when_mix_is_zero(workspace):
+    from clipflow.application.mcp.overlay_layers import add_adjustment, render_final
+
+    stack = EffectStack(effects=[{"kind": "flash", "mix": 0.0}])
+    path = add_adjustment(workspace, None, "light", stack, 2, 3, None, video="base.mp4")["composition"]
+    final = render_final(workspace, path, "ffv1", False)
+    assert final["vfx_layers"] == [
+        {"layer_id": "light", "start_frame": 2, "end_frame_exclusive": 5, "effects": ["flash"]}
+    ]
+
+
+def test_scheduled_vfx_respects_parent_ranges_and_disabled_layers():
+    from clipflow.application.mcp.overlay_layers import _scheduled_vfx
+
+    stack = EffectStack(effects=[{"kind": "camera_shake"}])
+    child = VisualLayer(id="hit", source_id="source", duration_frames=8, effects=stack)
+    group = VisualLayer(id="group", source_id="@group", start_frame=3, duration_frames=3, children=(child,))
+    disabled = group.model_copy(update={"enabled": False})
+    assert list(_scheduled_vfx([disabled], 0, 10)) == []
+    assert list(_scheduled_vfx([group], 0, 10)) == [
+        {"layer_id": "hit", "start_frame": 3, "end_frame_exclusive": 6, "effects": ["camera_shake"]}
+    ]
+
+
 def test_export_requires_approval_and_preserves_unsupported_recipe(workspace):
     import json
 
