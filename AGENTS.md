@@ -23,6 +23,8 @@
 
 # ClipFlow skills
 
+- When producing a stylized edit, compare a ClipFlow VFX treatment with the clean shot. For custom Python, check the [VFX import map](docs/python-vfx.md) before reimplementing effects. Verify the chosen treatment at its export timestamp or explain the rejection. Respect locked picture and targeted fixes.
+
 - For any new or revised skill, follow the [skill authoring and evaluation guide](docs/skill-authoring.md). Identify a decision the agent misses or handles inconsistently without the skill. State how to recognize a better result.
 - Prefer concrete observations, techniques, trade-offs and exceptions. Cut generic advice and duplicated MCP schemas. Keep the entry point short and load detailed references only when relevant.
 - Test creative changes against a no-skill baseline on the same brief and inputs. Compare with the previous version when revising. Record blind preferences separately from technical checks, including ties, losses and missing evidence. Treat a single preference as a hypothesis to retest.
