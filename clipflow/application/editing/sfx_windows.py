@@ -1,5 +1,6 @@
 """Prepare timed CLAP windows and pack a complete recording for atomic publication."""
 
+import subprocess
 from dataclasses import dataclass
 
 import numpy as np
@@ -57,6 +58,35 @@ def unpack(data, dim):
     return Windows(vectors, spans)
 
 
+def _wav_block(path, offset, count):
+    """Decode a bounded WAV block in-process if the FFmpeg executable fails."""
+    import av
+
+    chunks = []
+    remaining = count
+    with av.open(str(path), format="wav") as source:
+        stream = source.streams.audio[0]
+        if offset:
+            source.seek(round(offset / RATE / stream.time_base), stream=stream)
+        resampler = av.AudioResampler(format="flt", layout="stereo", rate=RATE)
+        for frame in source.decode(stream):
+            for audio in resampler.resample(frame):
+                chunk = audio.to_ndarray().reshape(-1, 2)[:remaining]
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            if not remaining:
+                break
+        if remaining:
+            for audio in resampler.resample(None):
+                chunks.append(audio.to_ndarray().reshape(-1, 2))
+    if not chunks:
+        raise ValueError("Empty WAV block.")
+    pcm = np.concatenate(chunks)[:count]
+    if not np.isfinite(pcm).all():
+        raise ValueError("Invalid WAV samples.")
+    return pcm
+
+
 def _frames(path, check):
     """Decode once for ordinary files and bound RAM for extended field recordings."""
     offset = 0
@@ -66,7 +96,17 @@ def _frames(path, check):
         # Look ahead one sample to distinguish EOF from a full block. Keep enough
         # overlap for a final end-aligned window even when the tail is under one hop.
         size = BLOCK + WIDTH
-        pcm = _decode(path, offset / RATE, (size + 1) / RATE).mean(axis=1)
+        try:
+            stereo = _decode(path, offset / RATE, (size + 1) / RATE)
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            if path.suffix.lower() != ".wav":
+                raise
+            check()
+            try:
+                stereo = _wav_block(path, offset, size + 1)
+            except (OSError, ValueError, IndexError) as fallback:
+                raise exc from fallback
+        pcm = stereo.mean(axis=1)
         end = offset + len(pcm)
         if not offset and end <= SHORT:
             yield 0, pcm, True

@@ -5,7 +5,28 @@ from time import time_ns
 
 import numpy as np
 
+from clipflow.infrastructure.data_paths import cache_root
 from clipflow.infrastructure.sqlite import atomic_write, connect_sqlite
+
+
+@contextmanager
+def shared_vectors(enabled):
+    """Reuse validated shared-library audio across projects without sharing job state."""
+    root = cache_root() if enabled else None
+    if root is None:
+        yield None
+        return
+    path = root / "clap" / "shared-v1"
+    if not path.is_absolute() or path.resolve() != path:
+        raise ValueError("Use a direct absolute shared cache path.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(connect_sqlite(path)) as db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS vectors ("
+            "model TEXT NOT NULL, signature TEXT NOT NULL, vector BLOB NOT NULL,"
+            "PRIMARY KEY(model,signature))"
+        )
+        yield db
 
 
 @contextmanager
