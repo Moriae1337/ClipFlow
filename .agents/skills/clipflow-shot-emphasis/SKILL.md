@@ -7,7 +7,7 @@ description: Choose and audition ClipFlow VFX, transforms, transitions and two-s
 
 For a targeted request skip unrelated steps. Here `tool.action` means `tool(action="action", options={...})`.
 
-For a style brief consult [edit styles](../clipflow-editing/references/edit-styles.md) or [Jugg timing](references/jugg.md). Skip retiming for locked cuts.
+For style-specific work, follow the [style index](../clipflow-editing/references/edit-styles.md) to the relevant technique. Reuse guidance already loaded. Skip retiming for locked cuts.
 
 1. **Pick an action.** Watch the approach, contact and response at 1×. Check boundaries and speech via `inspect_scene` and `review_edit.frames`. Use one continuous action without synced speech.
 2. **Compare timing.** With supplied music, call `explore_motion.compare` with explicit `interpolation="rife"` or `"film"` when available. Compare 1×, plain slowdown and interpolation on the same accent. Respect locked timing and restrictions on new frames.

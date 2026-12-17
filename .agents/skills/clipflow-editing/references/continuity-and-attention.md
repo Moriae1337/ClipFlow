@@ -7,3 +7,5 @@ For the same action seen from two angles, start with the next movement phase at 
 If a change of camera side makes the subject seem to reverse, look for a neutral angle, a visible turn or a shared landmark. Test whether the viewer can still tell who moved where. Keep a deliberate disorientation if it serves the brief and the following image restores the necessary geography.
 
 If timing still needs work, follow [shot emphasis](../../clipflow-shot-emphasis/SKILL.md). Never interpolate across the cut.
+
+For Flow, test a directional transition only when it bridges a visible gap. Drop the whip if it reverses travel or makes the viewer hunt for the subject.

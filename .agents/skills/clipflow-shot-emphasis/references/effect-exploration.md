@@ -33,3 +33,5 @@ Use the winning route. For a stack, place returned settings under `effects` in `
 When combining treatments, start from the stronger one. Add a second operation for a different job and compare with that operation bypassed. For example, deform the background during the approach and let a localized glow resolve on the landing. Stacking identical peaks can hide the action. Recheck the next shot at normal speed with the intended mix. Keep the clean version if it wins. Save a useful self-contained stack or transition via `save_recipe` when reuse is requested and verify the reloaded version.
 
 If only text is available, inspect the settings and report any unseen result. An unavailable action or unreviewed render is a limitation to disclose.
+
+For collage, let an edge from the source reveal a location inside a silhouette. Compare with a simple cutaway. Remove the layer if the main gesture gets lost.

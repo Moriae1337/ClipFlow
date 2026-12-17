@@ -9,3 +9,5 @@ Hear the supplied passage across a phrase. Identify a specific audible change an
 For example, compare arriving on a door opening with holding through it until the person behind it recognizes the visitor. If the reaction is too subtle to read, preserve the performance and try a different musical anchor. Never force a cut into a pause just because a beat grid continues.
 
 Use [track timing](../../clipflow-sound-design/references/music-editing.md) to distinguish `timing.cut_times` from `timing.events`. Check the rendered motion with sound. Compare the lead-in and release, not only the aligned frame. Protect speech and locked timing.
+
+For hard sync, establish geography before compressing the exchange. Try brief blur during travel and a sharp landing. Strong source movement can carry the accent alone.

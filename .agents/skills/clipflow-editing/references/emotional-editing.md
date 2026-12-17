@@ -15,3 +15,5 @@ Watch through the next breath. If a new cut, subtitle or effect draws attention 
 ## Choosing the consequence
 
 Test the moment of contact against the first sign of what it cost. A smile fading can carry more weight than another view of a victory. For a burst of exhilaration, cutting away at the peak can be the stronger ending. Compare the shortest passage that includes the setup and consequence with sound. If the performance already supplies both, preserve the take.
+
+For a character AMV, let a recurring gesture change meaning. Keep the first occurrence clear, shorten the return and linger on recognition. Compare a [memory layer](../../clipflow-shot-emphasis/references/effect-exploration.md#two-images-one-idea) with a clean hold. Remove it if it reveals the outcome too early.
