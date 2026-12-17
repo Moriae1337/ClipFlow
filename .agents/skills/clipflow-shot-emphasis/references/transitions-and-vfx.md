@@ -1,8 +1,6 @@
 # Test transitions and effects on the cut
 
-Match exposure and color across shots that share light, then shape the intended mood. Inspect with compose_layers.color. Preview a short range with compose_layers.grade on tagged SDR footage. Apply the chosen grade through compose_layers.adjust. Check dark detail, highlights and faces in context.
-
-Compare a straight cut with a transition motivated by shared motion, occlusion or changing light. Use design_graphics.catalog for built-in transition IDs and compose_layers.recipe to fit frames and zero-based after_clip. Verify both clips have enough real frames for the overlap. Set transition_fps to the render rate, put the fitted transition into the EditPlan and test via explore_motion.render. Check holds and timing warnings. If the approach or reaction vanishes, shorten it or return to the cut.
+For shot matching and transitions see [grade and join](grade-and-join.md).
 
 For local effects use compose_layers.adjust with a layer_id, start_frame, duration_frames and either video or the latest composition. Inside effects.effects try one treatment at a time. Tune these illustrative values to the actual frame rate, contrast and movement.
 
