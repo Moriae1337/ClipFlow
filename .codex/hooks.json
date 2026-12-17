@@ -1,0 +1,68 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "clipflow",
+            "tool": "review_edit",
+            "input": {
+              "action": "workflow",
+              "options": {
+                "op": "event",
+                "event": "UserPromptSubmit",
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}"
+              }
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "clipflow",
+            "tool": "review_edit",
+            "input": {
+              "action": "workflow",
+              "options": {
+                "op": "event",
+                "event": "Stop",
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}",
+                "stop_hook_active": "${stop_hook_active}"
+              }
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "clipflow",
+            "tool": "review_edit",
+            "input": {
+              "action": "workflow",
+              "options": {
+                "op": "event",
+                "event": "Interrupt",
+                "session_id": "${session_id}",
+                "turn_id": "${turn_id}"
+              }
+            },
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

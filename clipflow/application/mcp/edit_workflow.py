@@ -1,0 +1,216 @@
+"""Coordinate bounded Codex edit passes with the workspace visual review journal."""
+
+import json
+from typing import Annotated, Literal, Optional, Union
+
+from pydantic import Field, TypeAdapter, model_validator
+
+from clipflow.application.mcp import review_memory as memory
+from clipflow.infrastructure.json_io import digest_json
+
+Stage = Literal["story", "audio", "color", "motion", "transitions", "vfx", "typography", "review"]
+GUIDES = {
+    "story": "Check setup, turning point, reaction and pacing against the brief.",
+    "audio": "Listen for intelligible lines, space, sync, and accents that support the scene.",
+    "color": "Inspect light, faces and shot continuity in each scene.",
+    "motion": "Check motion direction, holds and the landing at normal speed.",
+    "transitions": "Inspect both sides of the joins. Test the weakest handoff and check the next action.",
+    "vfx": "Compare a local treatment against the clean passage. Protect the focal point.",
+    "typography": "Check legibility, timing, occlusion and the underlying action.",
+    "review": "Check the latest export in context, including sound, joins, opening and ending.",
+}
+MAX_CONTINUATIONS = 2
+MAX_RETRIES = 2
+
+
+class _Run(memory._Options):
+    run: str = Field(pattern="^[0-9a-f]{32}$")
+
+
+class Start(_Run):
+    """Start once on an existing draft. Review always follows the requested passes."""
+
+    op: Literal["start"]
+    baseline: str = Field(min_length=1)
+    passes: list[Stage] = Field(default_factory=lambda: [
+        "story", "audio", "color", "motion", "transitions", "vfx", "review"
+    ], min_length=1, max_length=8)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if len(set(self.passes)) != len(self.passes) or "review" in self.passes[:-1]:
+            raise ValueError("Use distinct passes with review last")
+        if "review" not in self.passes:
+            self.passes.append("review")
+        return self
+
+
+class Control(_Run):
+    """Read progress or pause the run before stopping for input or a blocker."""
+
+    op: Literal["status", "pause", "resume"]
+
+
+class Advance(_Run):
+    """Report one pass. Attach a recorded comparison for a visual change."""
+
+    op: Literal["advance"]
+    stage: Stage
+    observation: str = Field(min_length=1, max_length=320)
+    outcome: Literal["keep", "compared", "rendered", "verified", "blocked"]
+    comparison: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
+    render: Optional[str] = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def valid_outcome(self):
+        if (self.outcome == "compared") != bool(self.comparison):
+            raise ValueError("Only compared requires a recorded comparison")
+        if (self.outcome == "rendered") != bool(self.render):
+            raise ValueError("Only rendered requires a new render")
+        if self.outcome == "rendered" and self.stage not in ("story", "audio"):
+            raise ValueError("Use compare and record for visual revisions")
+        if self.outcome != "blocked" and (self.stage == "review") != (self.outcome == "verified"):
+            raise ValueError("Only final review uses verified")
+        return self
+
+
+class Event(memory._Options):
+    """Codex lifecycle adapter. Never pass prompt or transcript contents."""
+
+    op: Literal["event"]
+    event: Literal["UserPromptSubmit", "Stop", "Interrupt"]
+    session_id: str = Field(min_length=1, max_length=256)
+    turn_id: str = Field(min_length=1, max_length=256)
+    stop_hook_active: Optional[bool] = None
+
+
+REQUEST = TypeAdapter(Annotated[Union[Start, Control, Advance, Event], Field(discriminator="op")])
+
+
+def workflow_schema() -> dict:
+    """Expose the common selector to compact clients while retaining per-operation constraints."""
+    schema = REQUEST.json_schema()
+    operations = list(schema["discriminator"]["mapping"])
+    return dict(schema, type="object", required=["op"], properties={"op": {"type": "string", "enum": operations}})
+
+
+def _status(state):
+    stage = state["remaining"][0] if state["remaining"] else None
+    return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
+                stage=stage, remaining=state["remaining"], history=state["history"],
+                continuations=state["continuations"], limit=MAX_CONTINUATIONS,
+                next=GUIDES[stage] if stage and state["status"] == "active" else None)
+
+
+def _stop(state, event, run):
+    """Only advance an armed turn once per distinct unit of progress."""
+    if state["status"] != "active":
+        return {}
+    if event.event == "Interrupt":
+        state["status"] = "paused"
+        return {}
+    count = state["continuations"]
+    if event.stop_hook_active is None or event.stop_hook_active != bool(count):
+        return {}
+    if count >= MAX_CONTINUATIONS or state["last_stop"] == len(state["history"]):
+        state["status"] = "paused"
+        return {}
+    stage = state["remaining"][0]
+    state["last_stop"] = len(state["history"])
+    state["continuations"] += 1
+    # Stop reasons become new user prompts. Only emit fixed instructions and a derived identifier.
+    return {"decision": "block", "reason": (
+        f'Continue the current ClipFlow edit within its existing scope and locks. '
+        f'Call review_edit(action="workflow", options={{"op":"status","run":"{run}"}}). '
+        f'Next pass: {stage}. {GUIDES[stage]} Complete remaining passes in this turn. '
+        'Pause if blocked or waiting for the user. Respect cancellation.'
+    )}
+
+
+def _advance(workspace, db, state, request):
+    if state["status"] != "active" or state["remaining"][0] != request.stage:
+        raise ValueError("Check workflow status before advancing the current pass")
+    if memory._digest(memory._media(workspace, state["baseline"])) != state["digest"]:
+        raise ValueError("Baseline changed. Restore the locked file or start on a new turn.")
+    item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
+    item["before"] = state["baseline"]
+    retry = False
+    if request.comparison:
+        row = db.execute("SELECT * FROM trials WHERE id=? AND baseline=? AND verdict IS NOT NULL",
+                         (request.comparison, state["digest"])).fetchone()
+        if row is None:
+            raise ValueError("Record a comparison against the current baseline first")
+        if any(t.get("comparison") == request.comparison for t in state["history"]):
+            raise ValueError("This comparison was already used in this run")
+        trial = memory._recall(workspace, row, {})
+        if not trial["candidate_current"]:
+            raise ValueError("Candidate changed. Compare the current files again.")
+        choice = trial["decision"]["choice"]
+        item.update(focus=trial["focus"], decision=trial["decision"])
+        if choice == "candidate":
+            state.update(baseline=trial["candidate"], digest=row["candidate_hash"])
+        elif choice == "retry":
+            retry = True
+            previous = [t for t in state["history"] if t["stage"] == request.stage and
+                        t.get("decision", {}).get("choice") == "retry"]
+            if any(t["trial_hash"] == row["candidate_hash"] for t in previous):
+                raise ValueError("A retry needs a different render")
+            item["trial_hash"] = row["candidate_hash"]
+            if len(previous) + 1 >= MAX_RETRIES:
+                state["status"] = "paused"
+    elif request.render:
+        path = memory._media(workspace, request.render)
+        state.update(baseline=path.relative_to(workspace.root).as_posix(), digest=memory._digest(path))
+    if request.outcome == "blocked":
+        state["status"] = "paused"
+    elif not retry:
+        state["remaining"].pop(0)
+        if not state["remaining"]:
+            state["status"] = "complete"
+    state["history"].append(item)
+
+
+def workflow(workspace, options: dict) -> dict:
+    """Persist one explicitly started workflow per Codex session and turn."""
+    request = REQUEST.validate_python(options)
+    hook = isinstance(request, Event)
+    if hook:
+        run = digest_json([request.session_id, request.turn_id])[:32]
+        if request.event == "UserPromptSubmit":
+            return {"hookSpecificOutput": {"hookEventName": request.event, "additionalContext": (
+                f"ClipFlow turn key {run}. Only for a requested full edit, start review_edit.workflow "
+                "on the first rendered draft with this run key. Ignore for advice and targeted fixes."
+            )}}
+        if not memory.history_path(workspace).is_file():
+            return {}
+    else:
+        run = request.run
+    with memory._history(workspace) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS edit_runs (run TEXT PRIMARY KEY, state TEXT NOT NULL)")
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT state FROM edit_runs WHERE run=?", (run,)).fetchone()
+        if isinstance(request, Start):
+            path = memory._media(workspace, request.baseline)
+            if row:
+                raise ValueError("Run already started. Use status to resume work.")
+            state = dict(run=run, status="active", baseline=path.relative_to(workspace.root).as_posix(),
+                         digest=memory._digest(path), remaining=request.passes, history=[],
+                         continuations=0, last_stop=-1)
+        elif row is None:
+            if hook:
+                return {}
+            raise ValueError("Unknown workflow run")
+        else:
+            state = json.loads(row["state"])
+        if hook:
+            result = _stop(state, request, run)
+        elif isinstance(request, Advance):
+            _advance(workspace, db, state, request)
+        elif request.op == "pause" and state["status"] == "active":
+            state["status"] = "paused"
+        elif request.op == "resume" and state["status"] == "paused":
+            state["status"] = "active"
+        encoded = json.dumps(state)
+        if row is None or row["state"] != encoded:
+            db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))
+        return result if hook else _status(state)
