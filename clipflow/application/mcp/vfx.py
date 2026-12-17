@@ -130,9 +130,20 @@ def _movie(ws, rows, rate):
     return path.relative_to(ws.root).as_posix()
 
 
+def _fit(alignment, cut, frames):
+    """Limit a transition to visible frames without moving the requested cut."""
+    if alignment == "start":
+        return frames - cut
+    if alignment == "end":
+        return cut
+    # A centered odd transition uses one extra frame on its incoming side.
+    return min(2 * cut + 1, 2 * (frames - cut))
+
+
 def audition(ws, video, start_frame, duration_frames, candidates, cut_frame=None, images=True, movie=False):
     """Compare one to three treatments on matching frames, leaving the baseline untouched."""
     n = duration_frames
+    cut = None if cut_frame is None else cut_frame - start_frame
     if cut_frame is not None and not start_frame < cut_frame < start_frame + n:
         raise ValueError("cut_frame must lie strictly inside the preview.")
     cards = {c.key: c for c in _registry(ws)[0]}
@@ -157,12 +168,21 @@ def audition(ws, video, start_frame, duration_frames, candidates, cut_frame=None
             config, body = _expand(ws, card, count)
             item.update(id=key, route=card.route)
         if "transition" in body:
-            if cut_frame is None:
+            if cut is None:
                 raise ValueError("Transitions need cut_frame on the absolute video clock.")
+            available = _fit(body["transition"]["alignment"], cut, n)
+            if available < 3:
+                raise ValueError(
+                    "Include at least three usable transition frames. Center cut_frame in a wider preview."
+                )
+            if available < count:
+                count = available
+                config, body = _expand(ws, card, count)
+            if count < n:
+                item["fitted_to_frames"] = count
             item["required_at_cut"] = body["required_at_cut"]
             item["preview_handles"] = "hold" if body["transition"]["mode"] == "over" else "none"
             item["timing_warnings"] = body.get("timing_warnings", [])
-        cut = None if cut_frame is None else cut_frame - start_frame
         output = rows[0].copy()
         for local, _, result in compare(config, body, count, source, cut):
             output[local] = rgb(result)
