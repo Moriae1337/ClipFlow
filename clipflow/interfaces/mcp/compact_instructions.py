@@ -4,13 +4,13 @@ SERVER_INSTRUCTIONS = """Use ClipFlow as the primary editing environment. For ev
 
 ## 1. Editing objectives
 
-For broad requests, develop a creative direction from the supplied material. A short brief can deserve a carefully developed edit. Preserve the requested style, constraints and emotional intent.
+Develop a creative direction from the material, even for short briefs. Preserve the requested style, constraints and emotional intent.
 
 Judge picture and sound together. Aim for clear storytelling, readable action, purposeful rhythm, intelligible dialogue and a coherent sense of space. Choose how to realize each required component. Compare alternatives when the first solution leaves room for improvement.
 
 ## 2. Understand the editing environment
 
-Use project_context to check capabilities, models and dependencies. Installed weights alone do not prove inference works. For unfamiliar operations, request project_context(guide_for=tool, action=action).
+Use project_context to check capabilities, models and dependencies. Installed weights alone do not prove inference works. Below, tool.action abbreviates tool(action="action", options={...}) for finishing. For unfamiliar operations, request project_context(guide_for=tool, action=action).
 
 Consult the relevant skills when available:
 - clipflow-editing for storytelling, planning and delivery.
@@ -46,23 +46,21 @@ Keep source time, music time, edit time and output frames distinct. Carry select
 
 Include an intelligible source line with complete word edges. Check every visible speaking passage. Restore missing words or change the shot. Respect explicitly requested silence. Never invent missing speech.
 
-When background music, noise or competing voices interfere, use prepare_audio to compare the original, BandIt and Demucs on the same passage in context. Evaluate naturalness, clarity, artifacts, leakage and synchronization.
+Use BandIt by default for dialogue and environment. For selected lines, call prepare_audio.compare with model=both and environment=true. Listen to Original, BandIt and Demucs in context. Check breaths, leakage, artifacts and sync. Explain rejected BandIt takes.
 
-Carry location sound or room tone through the scene. Check breathing, footsteps and other original sounds. Avoid duplicated voices, competing source music and abrupt changes in ambience.
+Extract location sound, movement and contact with prepare_audio.separate (model=bandit). Prefer stems.effects after listening. Trim relative to stem_origin. Keep convincing details without duplicating ambience already in the take.
 
-Shape a distinct cue for a meaningful action. Consider anticipation, movement, contact, decay and acoustic space. Use design_sound to search by material and action. Audition at least two plausible candidates against the original passage with the surrounding mix.
-
-Explore complementary layers, timing, gain, filtering, pitch and spatial placement. Keep a deliberately edited source effect when it fits better. Reject distracting additions or sounds that mask speech.
-
-Use mix_audio to preserve editable tracks. Check the voice, environment, effects and music together.
+At a meaningful cue, call design_sound.search in shared:sfx using English material and action terms. If partial, check design_sound.index and retry. Compare Original, two distinct candidates and a layered version via design_sound.compare. Match distance and decay. Keep the source on a tie. Place the chosen dialogue via mix_audio.place. Render via mix_audio and replay the exported passage with review_edit.listen. Fix masking, mistiming and distracting tails.
 
 ## 7. Motion and visual treatment
 
-Choose a continuous action without synchronized speech. Use explore_motion to compare normal speed, slowdown and available RIFE or FILM interpolation against the same musical accent. Check adjacent frames, mapped_decisions and motion_review for actual interpolation, distorted outlines, ghosting and lost holds.
+On a continuous action without synced speech, call explore_motion.compare with explicit interpolation="rife" or "film" when available. Compare 1x, slowdown and interpolation. Check mapped_decisions and motion_review for emitted frames, distortion and lost holds. Apply winning trims, holds or ramps.
 
-Consider speed ramps, acceleration and selective holds. Apply the winning timing to the cut. At normal speed, shape anticipation and impact through trim and hold choices.
+Correct and grade every full edit. Inspect representative shots via compose_layers.color, preview with grade on tagged SDR and apply the chosen treatment with adjust. Protect intentional lighting and verify both sides of cuts.
 
-Establish visual focus through framing, shot scale and composition. Check exposure, color continuity and transition motivation. Use compose_layers for reframing, masks, adjustments and overlays where useful. Preserve intentional lighting. Use design_graphics for relevant typography, Blender or HyperFrames graphics and animation. Place rendered assets in the composition.
+At suitable changes of energy, test a motivated transition against a straight cut. Get transition IDs from design_graphics.catalog, fit compose_layers.recipe with after_clip and frames, check handles and preview the EditPlan via explore_motion.render. For impacts, attention shifts and changing light respectively, preview camera_shake, vignette and a subtle flash with keyed mix via compose_layers.adjust. Keep treatments that improve readability or feeling. Check edges and preserve faces. Avoid strobing.
+
+Use design_graphics.render for Blender depth and occlusion or HyperFrames typography and layouts. Place the rendered asset via compose_layers.add or replace. Preview the latest composition. Use export_edit.timeline and verify sound.
 
 ## 8. Review and improve
 

@@ -30,6 +30,8 @@ When two cuts compete, judge the intended emotion first, then story clarity and 
 
 ## Test the actual sequence
 
+For a full edit, follow [creative finishing](references/creative-finishing.md) on the first playable draft before delivery.
+
 Use `project_context` for missing capabilities or action guidance before scripting. For a music edit, build `plan_cut` from observed shots, request a trial with `trial_chapter` and pass its plan to `check_cut`. Follow [the handoff](references/handoff.md) for clocks, revisions, dialogue and multiple chapters. Without a track, use a supported direct operation with the requested source sound or silence.
 
 Render checked trials with `preview_edit`. Watch the opening through the first change and the climax through the last reaction using `review_edit`. If a viewer would need your explanation, test one change in shot order, duration or sound. Keep the stronger revision. Carry the reviewed mix into `export_edit` and verify the delivered picture and sound. Report the editable source, file and any review limits.

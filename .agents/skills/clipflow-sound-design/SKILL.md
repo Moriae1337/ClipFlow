@@ -11,6 +11,8 @@ Below, `tool.action` means `tool(action="action", options={...})`. Request unfam
 
 ## Choose whose ears we follow
 
+For full edits, start with [BandIt environment and layering](references/environment-and-layering.md) for dialogue, original effects and library comparisons.
+
 For a cut between places, decide when the listener crosses the threshold. Lead with the new room to pull us toward an unseen space, or let the previous room linger under a reaction to keep us with the person left behind. Compare with a direct cut. Keep a hard change if the shock matters. Check that the new bed does not announce an outcome before the picture.
 
 For a vulnerable line, listen through the breath after the last word. Compare a clean isolated take against one with matching air. If the clean voice floats outside the scene, restore the bed separately. Protect a meaningful pause from extra accents.

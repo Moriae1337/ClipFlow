@@ -24,6 +24,8 @@ Use `project_context` for local dependencies. Below, `tool.action` denotes a too
 
 ## When timing is right but attention drifts
 
+For full edits, follow [transitions and effects](references/transitions-and-vfx.md) for grading, motivated transitions and local effect trials.
+
 - **Across a cut.** Follow the viewer’s last point of attention. For continuity, place the new subject near it. To make a discovery feel delayed, let a glance or movement lead across the frame. Check the full path before cropping. Preserve a motivated change in light between spaces.
 - **Whole shot.** Compare `compose_layers.color` on both sides. For lost shadow detail try lifting the lower curve while anchoring black and highlights. Preview a grade on tagged footage. Use `compose_layers.adjust` over the affected interval. Report assumed BT.709.
 - **One subject.** Try existing masks with `compose_layers.masks`. For new tracking seed `segment` on a clear silhouette, check `mask` at occlusions and `correct` at first drift. Invert for a background adjustment. Keep context readable.
