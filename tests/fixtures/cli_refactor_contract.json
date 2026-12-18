@@ -74,6 +74,58 @@
                 "choices": null
               },
               {
+                "dest": "at",
+                "option_strings": [
+                  "--at"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Mark agent activity in seconds on the latest preview.",
+                "const": null,
+                "default": null,
+                "type": "builtins.float",
+                "choices": null
+              },
+              {
+                "dest": "note",
+                "option_strings": [
+                  "--note"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Public edit note for the agent marker.",
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "point",
+                "option_strings": [
+                  "--point"
+                ],
+                "required": false,
+                "nargs": 2,
+                "help": "Relative image coordinates from 0 to 1.",
+                "const": null,
+                "default": null,
+                "type": "builtins.float",
+                "choices": null
+              },
+              {
+                "dest": "browser",
+                "option_strings": [
+                  "--browser"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Use the browser instead of the Windows player.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
                 "dest": "port",
                 "option_strings": [
                   "--port"

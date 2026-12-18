@@ -1,0 +1,318 @@
+# The CLI owns discovery and publishes only completed local files.
+param([Parameter(Mandatory=$true)][string]$Playlist)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName PresentationFramework
+[xml]$layout = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ Title="ClipFlow Live" Width="786" Height="566" MinWidth="536" MinHeight="320"
+ WindowStartupLocation="CenterScreen" Background="#0C0D0F" Foreground="#DBDFE1"
+ FontFamily="Consolas" FontSize="13" UseLayoutRounding="True">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="Foreground" Value="#D9DEDF"/>
+   <Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Padding" Value="5,4"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Button">
+      <Border Background="Transparent" Padding="{TemplateBinding Padding}">
+       <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="CheckBox">
+   <Setter Property="Foreground" Value="#A6B0B4"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Cursor" Value="Hand"/>
+  </Style>
+  <Style TargetType="Slider">
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Slider">
+      <Grid Background="Transparent" Height="17">
+       <Track Name="PART_Track">
+        <Track.DecreaseRepeatButton>
+         <RepeatButton Command="Slider.DecreaseLarge">
+          <RepeatButton.Template><ControlTemplate><Border Height="2" Background="#68E09F"/></ControlTemplate></RepeatButton.Template>
+         </RepeatButton>
+        </Track.DecreaseRepeatButton>
+        <Track.Thumb>
+         <Thumb Width="6" Height="11" Cursor="Hand">
+          <Thumb.Template><ControlTemplate><Border Background="#DDE6E1"/></ControlTemplate></Thumb.Template>
+         </Thumb>
+        </Track.Thumb>
+        <Track.IncreaseRepeatButton>
+         <RepeatButton Command="Slider.IncreaseLarge">
+          <RepeatButton.Template><ControlTemplate><Border Height="2" Background="#464D50"/></ControlTemplate></RepeatButton.Template>
+         </RepeatButton>
+        </Track.IncreaseRepeatButton>
+       </Track>
+      </Grid>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+ </Window.Resources>
+ <Grid>
+  <Grid.RowDefinitions>
+   <RowDefinition Height="32"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+  </Grid.RowDefinitions>
+  <DockPanel Margin="12,0">
+   <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow live</TextBlock>
+   <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
+   <CheckBox Name="Follow" DockPanel.Dock="Right" Content="latest" IsChecked="True" Margin="14,0" ToolTip="Follow new renders"/>
+   <TextBlock Name="Status" VerticalAlignment="Center" Foreground="#A6B0B4" Margin="15,0" TextTrimming="CharacterEllipsis"/>
+  </DockPanel>
+  <Grid Grid.Row="1" Background="Black" ClipToBounds="True">
+   <MediaElement Name="Video" LoadedBehavior="Manual" UnloadedBehavior="Close" ScrubbingEnabled="True" Stretch="Uniform" Volume="0.5"/>
+   <Canvas Name="ImageCursor" IsHitTestVisible="False">
+    <Path Name="Arrow" Visibility="Collapsed" Fill="#FFC172" Stroke="#111111" StrokeThickness="1.5" Data="M0,0 L1,21 7,15 12,24 16,22 11,13 20,13 Z"/>
+   </Canvas>
+   <TextBlock Name="Hint" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#BDCAD3"
+    Text="waiting for render..." IsHitTestVisible="False"/>
+   <Border Name="Details" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Left"
+    Background="#F00C0D0F" BorderBrush="#FFC172" BorderThickness="2,0,0,0" Padding="12" Margin="12" MaxWidth="460">
+    <StackPanel>
+     <TextBlock Name="EventTitle" Foreground="#FFC172" TextWrapping="Wrap"/>
+     <TextBlock Name="EventNote" TextWrapping="Wrap" Margin="0,8,0,7"/>
+     <TextBlock Text="[G] go to marker    [I] close" Foreground="#A6B0B4"/>
+    </StackPanel>
+   </Border>
+  </Grid>
+  <StackPanel Grid.Row="2" Margin="7,3,7,5">
+   <Grid Margin="5,0">
+    <Slider Name="Seek" IsMoveToPointEnabled="True" Minimum="0" Maximum="1" IsEnabled="False" VerticalAlignment="Center"/>
+    <Canvas Name="Rail" IsHitTestVisible="False" Height="18">
+     <Path Name="Marker" Visibility="Collapsed" Fill="#FFC172" Data="M0,0 L10,0 6,5 6,16 4,16 4,5 Z"/>
+    </Canvas>
+   </Grid>
+   <DockPanel>
+    <Button Name="Play" Content="play" Foreground="#68E09F" IsEnabled="False" Width="51" ToolTip="Play or pause (Space)"/>
+    <Button Name="Restart" Content="[0]" IsEnabled="False" ToolTip="Restart (Home)"/>
+    <TextBlock Name="Clock" VerticalAlignment="Center" Foreground="#B9C1C5" Margin="6,0,8,0" Text="00:00 / 00:00"/>
+    <Slider Name="Volume" DockPanel.Dock="Right" IsMoveToPointEnabled="True" Minimum="0" Maximum="1" Value="0.5" Width="64" VerticalAlignment="Center" ToolTip="Volume"/>
+    <Button Name="Mute" DockPanel.Dock="Right" Content="mute" Width="56"/>
+    <Button Name="Agent" DockPanel.Dock="Right" Content="agent --:--" Foreground="#FFC172" ToolTip="Last agent action (I). Jump with G."/>
+    <ComboBox Name="Versions" IsEnabled="False" DisplayMemberPath="Label" Foreground="#DBDFE1" MaxDropDownHeight="220">
+     <ComboBox.ItemContainerStyle><Style TargetType="ComboBoxItem"><Setter Property="Foreground" Value="#DCE1E3"/><Setter Property="Background" Value="#15191B"/></Style></ComboBox.ItemContainerStyle>
+     <ComboBox.Template>
+      <ControlTemplate TargetType="ComboBox">
+       <Grid>
+        <ToggleButton IsChecked="{Binding IsDropDownOpen,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}" Cursor="Hand">
+         <ToggleButton.Template><ControlTemplate><Border Background="#181B1E"/></ControlTemplate></ToggleButton.Template>
+        </ToggleButton>
+        <TextBlock Text="{TemplateBinding Text}" IsHitTestVisible="False" Margin="7,0,20,0" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+        <TextBlock Text="v" IsHitTestVisible="False" HorizontalAlignment="Right" Margin="4" Foreground="#98A1A4"/>
+        <Popup Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True">
+         <Border Background="#15191B" MinWidth="160"><ScrollViewer MaxHeight="220"><ItemsPresenter/></ScrollViewer></Border>
+        </Popup>
+       </Grid>
+      </ControlTemplate>
+     </ComboBox.Template>
+    </ComboBox>
+   </DockPanel>
+  </StackPanel>
+ </Grid>
+</Window>
+'@
+$window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
+foreach ($name in 'Video','Hint','Play','Restart','Seek','Clock','Volume','Mute','Versions','Follow','Pin','Status','Details','EventTitle','EventNote','Marker','Rail','ImageCursor','Arrow','Agent') {
+    Set-Variable -Name $name -Value $window.FindName($name)
+}
+$state = @{ Items=@(); Current=''; Ready=$false; Playing=$false; Ended=$false; Busy=$false; At=0.0; Last='' }
+
+function Set-Playback([bool]$Running) {
+    $state.Playing = $Running
+    if ($Running) {
+        if ($state.Ended) { $Video.Position = [TimeSpan]::Zero; $state.Ended = $false }
+        $Video.Play()
+        $Play.Content = 'pause'
+    } else {
+        $Video.Pause()
+        $Play.Content = 'play'
+    }
+}
+
+function Show-Revision($Item) {
+    if (!$Item -or $Item.Id -eq $state.Current) { return }
+    if ($state.Ready) {
+        $state.At = if ($state.Ended) { 0.0 } else { $Video.Position.TotalSeconds }
+    }
+    $state.Ready = $false
+    $state.Ended = $false
+    $state.Current = $Item.Id
+    $state.MarkerFile = $Item.Marker
+    $state.Target = $null
+    $Play.IsEnabled = $Restart.IsEnabled = $Seek.IsEnabled = $false
+    $Hint.Text = 'Opening preview...'
+    $Hint.Visibility = 'Visible'
+    $Video.Close()
+    $Video.Source = [Uri]::new($Item.Path)
+    $Video.Pause()
+}
+
+function Select-Latest {
+    if (!$state.Items.Count) { return }
+    $state.Busy = $true
+    $Versions.SelectedIndex = $state.Items.Count - 1
+    $state.Busy = $false
+    Show-Revision $Versions.SelectedItem
+}
+
+function Read-Revisions {
+    try { $text = [IO.File]::ReadAllText($Playlist) } catch [IO.IOException] { return }
+    if ($state.Last -eq $text) { return }
+    $state.Last = $text
+    $state.Busy = $true
+    $Versions.Items.Clear()
+    $state.Items = @(ConvertFrom-Json -InputObject $text | ForEach-Object { $_ })
+    foreach ($entry in $state.Items) {
+        $label = 'V{0:D2}  -  {1}' -f ($Versions.Items.Count+1), $entry.name
+        $index = $Versions.Items.Add([pscustomobject]@{Label=$label; Id=$entry.id; Path=$entry.path; Marker=$entry.marker})
+        if ($entry.id -eq $state.Current) { $Versions.SelectedIndex = $index }
+    }
+    $Versions.IsEnabled = $state.Items.Count -gt 0
+    $state.Busy = $false
+    if ($Follow.IsChecked -or !$state.Current) { Select-Latest }
+}
+
+function Format-Clock([double]$Seconds) {
+    return '{0:00}:{1:00}' -f [math]::Floor($Seconds/60), [math]::Floor($Seconds%60)
+}
+
+$Video.add_MediaOpened({
+    if (!$Video.NaturalDuration.HasTimeSpan) { return }
+    $Seek.Maximum = $Video.NaturalDuration.TimeSpan.TotalSeconds
+    if ($state.At -ge $Seek.Maximum) { $state.At = 0.0 }
+    $Hint.Visibility = 'Collapsed'
+    $state.Ready = $true
+    $Play.IsEnabled = $Restart.IsEnabled = $Seek.IsEnabled = $true
+    Set-Playback $state.Playing
+    $Video.Position = [TimeSpan]::FromSeconds($state.At)
+})
+$Video.add_MediaFailed({
+    $Hint.Text = 'Cannot play this file. Try an H.264 MP4 or another version.'
+    $Hint.Visibility = 'Visible'
+    $state.Ready = $false
+    $state.Playing = $false
+    $Play.Content = 'play'
+})
+$Video.add_MediaEnded({
+    Set-Playback $false
+    $state.Ended = $true
+})
+$Play.add_Click({ Set-Playback (!$state.Playing) })
+$Video.add_MouseLeftButtonDown({ if ($state.Ready) { Set-Playback (!$state.Playing) } })
+$Restart.add_Click({ $Video.Position = [TimeSpan]::Zero; Set-Playback $true })
+$Seek.add_ValueChanged({
+    if ($state.Ready -and !$state.Busy) {
+        $Video.Position = [TimeSpan]::FromSeconds($Seek.Value)
+        $state.Ended = $false
+    }
+})
+$Volume.add_ValueChanged({ $Video.Volume = $Volume.Value; $Video.IsMuted = $false; $Mute.Content = 'mute' })
+$Mute.add_Click({
+    $Video.IsMuted = !$Video.IsMuted
+    $Mute.Content = if ($Video.IsMuted) { 'unmute' } else { 'mute' }
+})
+$Pin.add_Click({ $window.Topmost = $Pin.IsChecked })
+$Follow.add_Click({ if ($Follow.IsChecked) { Select-Latest } })
+$Versions.add_SelectionChanged({
+    if (!$state.Busy -and $Versions.SelectedItem) {
+        $Follow.IsChecked = $false
+        Show-Revision $Versions.SelectedItem
+    }
+})
+function Update-Marker {
+    $Arrow.Visibility = 'Collapsed'
+    $Marker.Visibility = 'Collapsed'
+    $cue = $null
+    if ($state.Ready -and $state.MarkerFile -and [IO.File]::Exists($state.MarkerFile)) {
+        try {
+            $json = [IO.File]::ReadAllText($state.MarkerFile)
+            if ($json -ne $state.CueText) {
+                $state.Cue = ConvertFrom-Json -InputObject $json
+                $state.CueText = $json
+            }
+            $cue = $state.Cue
+        } catch { $cue = $null }
+    }
+    $state.Target = $null
+    if (!$cue -or $cue.seconds -lt 0 -or $cue.seconds -ge $Seek.Maximum) {
+        $Agent.Content = 'agent --:--'
+        $EventTitle.Text = 'No agent marker for this version'
+        $EventNote.Text = 'Waiting for a review or a published edit note.'
+        return
+    }
+    $at = [double]$cue.seconds
+    $state.Target = $at
+    $Agent.Content = 'agent ' + (Format-Clock $at)
+    $when = [DateTimeOffset]::FromUnixTimeSeconds([long]$cue.updated).LocalDateTime.ToString('HH:mm:ss')
+    $EventTitle.Text = 'Last action ' + $when + ' | ' + $cue.action + ' @ ' + $at.ToString('0.000') + 's'
+    $EventNote.Text = if ($cue.note) { $cue.note } else { 'Position marked by the editor.' }
+    [Windows.Controls.Canvas]::SetLeft($Marker,($Rail.ActualWidth-6)*$at/$Seek.Maximum-2)
+    $Marker.Visibility = 'Visible'
+    if ($cue.point.Count -eq 2 -and [math]::Abs($Video.Position.TotalSeconds-$at) -lt 0.25 -and $Video.NaturalVideoWidth -gt 0 -and $Video.NaturalVideoHeight -gt 0) {
+        $scale = [math]::Min($ImageCursor.ActualWidth/$Video.NaturalVideoWidth,$ImageCursor.ActualHeight/$Video.NaturalVideoHeight)
+        $x = $ImageCursor.ActualWidth/2 + ($cue.point[0]-0.5)*$Video.NaturalVideoWidth*$scale
+        $y = $ImageCursor.ActualHeight/2 + ($cue.point[1]-0.5)*$Video.NaturalVideoHeight*$scale
+        [Windows.Controls.Canvas]::SetLeft($Arrow,$x)
+        [Windows.Controls.Canvas]::SetTop($Arrow,$y)
+        $Arrow.Visibility = 'Visible'
+    }
+}
+
+function Switch-Details {
+    $Details.Visibility = if ($Details.IsVisible) { 'Collapsed' } else { 'Visible' }
+}
+
+function GoTo-Marker {
+    if ($state.Ready -and $null -ne $state.Target) {
+        Set-Playback $false
+        $Video.Position = [TimeSpan]::FromSeconds($state.Target)
+        $state.Ended = $false
+        $Details.Visibility = 'Collapsed'
+    }
+}
+
+$Agent.add_Click({ Switch-Details })
+$window.add_PreviewKeyDown({
+    param($sender,$event)
+    if (!$state.Ready -or $Versions.IsDropDownOpen) { return }
+    switch ($event.Key) {
+        'I' { Switch-Details }
+        'G' { GoTo-Marker }
+        'Space' { Set-Playback (!$state.Playing) }
+        'Home' { $Video.Position = [TimeSpan]::Zero; Set-Playback $true }
+        'Left' { $Seek.Value = [math]::Max(0.0,$Video.Position.TotalSeconds-2) }
+        'Right' { $Seek.Value = [math]::Min($Seek.Maximum,$Video.Position.TotalSeconds+2) }
+        default { return }
+    }
+    $event.Handled = $true
+})
+$timer = [Windows.Threading.DispatcherTimer]::new()
+$timer.Interval = [TimeSpan]::FromMilliseconds(150)
+$timer.add_Tick({
+    Read-Revisions
+    Update-Marker
+    if ($state.Items.Count -eq 0) { $Status.Text = 'Waiting for renders' }
+    elseif ($state.Current -ne $state.Items[-1].id) { $Status.Text = 'Newer version available' }
+    else { $Status.Text = $Versions.SelectedItem.Label }
+    if ($state.Ready) {
+        $state.Busy = $true
+        if (!$Seek.IsMouseCaptureWithin) { $Seek.Value = $Video.Position.TotalSeconds }
+        $Clock.Text = (Format-Clock $Video.Position.TotalSeconds) + ' / ' + (Format-Clock $Seek.Maximum)
+        $state.Busy = $false
+    }
+})
+$window.add_Closed({ $timer.Stop(); $Video.Close() })
+if ($MyInvocation.InvocationName -ne '.') {
+    $timer.Start()
+    [void]$window.ShowDialog()
+}
