@@ -7,12 +7,15 @@ import os
 import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import webbrowser
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from clipflow.application import live_activity
 
 
 @lru_cache(maxsize=256)
@@ -54,6 +57,7 @@ def publish(source: Path, folder: Path) -> Path:
             raise ValueError("Incomplete MP4 container.")
         final = folder / f"{source.stem}-{staging.stem}.mp4"
         staging.rename(final)
+        live_activity.link_snapshot(source, final)
         return final
     finally:
         staging.unlink(missing_ok=True)
@@ -174,12 +178,78 @@ class _Handler(BaseHTTPRequestHandler):
             remaining -= len(data)
 
 
+def _write_playlist(path: Path, files: dict[str, Path]) -> None:
+    """Hand a complete list to the desktop reader without exposing partial JSON."""
+    entries = [
+        {
+            "id": key,
+            "path": str(file),
+            "name": re.sub(r"-tmp[\w-]{8}$", "", file.stem),
+            "marker": str(file.parent / f".agent-{live_activity.revision_key(file)}.json"),
+        }
+        for key, file in files.items()
+    ]
+    staging = path.with_suffix(".tmp")
+    staging.write_text(json.dumps(entries), encoding="utf-8")
+    staging.replace(path)
+
+
+def _desktop(folder: Path) -> int:
+    """Follow local revisions until the Windows player closes."""
+    folder = folder.resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = Path(__file__).with_name("live.ps1")
+    with tempfile.TemporaryDirectory(prefix="clipflow-live-") as tmp:
+        playlist = Path(tmp) / "versions.json"
+        files = revisions(folder)
+        _write_playlist(playlist, files)
+        print(f"ClipFlow Live  |  Watching {folder}", flush=True)
+        command = [str(shell), "-NoProfile", "-NonInteractive", "-STA", "-File", str(script), str(playlist)]
+        with subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW) as window:
+            try:
+                while window.poll() is None:
+                    try:
+                        window.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        current = revisions(folder)
+                        if list(current) != list(files):
+                            try:
+                                _write_playlist(playlist, current)
+                            except PermissionError:
+                                # Windows may still be closing a short-lived reader.
+                                continue
+                            files = current
+                if window.returncode:
+                    print("Windows playback unavailable. Try clipflow live --browser.", file=sys.stderr)
+                return window.returncode
+            finally:
+                if window.poll() is None:
+                    window.terminate()
+
+
 def handle_live(args: argparse.Namespace) -> int:
     """Open a local player or publish a finished revision without starting a server."""
     try:
+        if args.at is None and (args.point or args.note):
+            raise ValueError("Use --at with --point or --note.")
+        if args.at is not None:
+            if args.publish is not None:
+                raise ValueError("Publish the preview first, then use --at.")
+            files = revisions(args.folder)
+            if not files:
+                raise ValueError("Publish an MP4 first.")
+            video = next(reversed(files.values()))
+            live_activity.mark(
+                args.folder, live_activity.revision_key(video), args.at, "edit", args.note or "", args.point
+            )
+            print(video)
+            return 0
         if args.publish is not None:
             print(publish(args.publish, args.folder))
             return 0
+        if sys.platform == "win32" and not args.browser and not args.no_open:
+            return _desktop(args.folder)
         with Player(args.folder, args.port) as server:
             url = f"http://127.0.0.1:{server.server_port}/"
             print(f"ClipFlow Live  {url}\nWatching {server.folder}\nCtrl+C to stop.", flush=True)

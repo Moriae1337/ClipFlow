@@ -27,9 +27,34 @@ voice and SFX comparisons, motion, graphics, review and export.
 
 ## Live preview
 
-From your workspace, run `clipflow live` to open the local player. From this
-Windows checkout you can use `.\.venv\Scripts\clipflow.exe live`. Stop the
-server with Ctrl+C in that terminal. Use `--port 0` to choose a free port.
+From your workspace, run `clipflow live` to open the local player. On Windows
+this opens a native WPF window using Windows PowerShell and system codecs.
+From this checkout run `.\.venv\Scripts\clipflow.exe live`. Press Space to
+toggle playback, Home to restart, and Left or Right to seek two seconds.
+Enable `pin` to keep watching while editing. Close the window to stop.
+
+The green line shows playback. The amber marker shows the last agent event
+on this revision. Click `agent` or press I for the public note. Press G to
+pause at the marked time. A supplied image point appears as an arrow near
+that time. The marker never drags the viewer's playhead.
+
+With the default workspace folder, a fresh compact MCP server reports
+successful `review_edit.frames` (last sampled time), `review_edit.compare`
+(baseline, focus and intent), and `compose_layers.segment` (seed and optional
+box center) on the published MP4 or its unchanged original. Other tools
+and custom scripts can send a public update to the latest revision.
+
+```powershell
+clipflow live --at 3.25 --point 0.48 0.52 --note "Check the hand silhouette against the light."
+```
+
+Use seconds and optional normalized x/y from the top left. The local
+marker file contains only the most recent event for that version.
+
+Use `clipflow live --browser` for the browser player (the default on other
+systems), or `--no-open` to serve without opening a tab. This also works if
+local policies prevent PowerShell scripts. Stop the browser server with
+Ctrl+C in its terminal. Use `--port 0` to choose a free browser port.
 
 Ask the agent to run `clipflow live --publish path/to/draft.mp4` after each
 watchable render. This snapshots the file into `output/live` under a unique
@@ -38,10 +63,10 @@ Use a different filename for each revision. For a separate edit, pass the
 same `--folder` to both commands. Only put previews in that folder. Local
 processes can read the MP4s while the server is running.
 
-The player checks for updates every 1.2 seconds. Follow latest keeps the
+The player checks for updates about once a second. Follow latest keeps the
 playhead and pause state when possible. Select an older version to turn it
-off. Play from start restarts the current version. Each tab is independent.
-Use browser-compatible H.264 MP4 with optional AAC audio. Updates happen
+off. Restart or Play from start restarts the current version. Each viewer is independent.
+Use H.264 MP4 with optional AAC audio. Updates happen
 between renders. There is no remote access or per-frame streaming.
 
 By default CLAP reads `.clipflow-models/clap/` in that workspace.

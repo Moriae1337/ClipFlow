@@ -97,7 +97,7 @@ clipflow-mcp = "clipflow.interfaces.mcp_server:main"
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["effects/adapters/bandit_model/LICENSE", "application/editing/transition_recipes.json", "interfaces/commands/live.html"]
+clipflow = ["effects/adapters/bandit_model/LICENSE", "application/editing/transition_recipes.json", "interfaces/commands/live.html", "interfaces/commands/live.ps1"]
 
 [tool.ruff]
 target-version = "py39"

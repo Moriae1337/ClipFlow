@@ -3,10 +3,14 @@
 import json
 import threading
 from http.client import HTTPConnection
+from types import SimpleNamespace
 
 import pytest
 
+from clipflow.application import live_activity
+from clipflow.application.mcp.workspace import Workspace
 from clipflow.interfaces.cli import main
+from clipflow.interfaces.commands import live
 from clipflow.interfaces.commands.live import Player, publish, revisions
 
 
@@ -16,6 +20,32 @@ def box(kind, payload):
 
 # Only the container boundaries matter for these transport tests.
 MP4 = box(b"ftyp", b"isom") + box(b"moov", b"header") + box(b"mdat", b"frame data")
+
+
+def test_windows_player_default_and_browser_opt_in(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(live.sys, "platform", "win32")
+    monkeypatch.setattr(live, "_desktop", lambda path: calls.append(path) or 0)
+    monkeypatch.setattr(live.Player, "serve_forever", lambda self: calls.append("server"))
+    monkeypatch.setattr(live.webbrowser, "open", lambda url: calls.append("open"))
+    args = ["live", "--port", "0", "--folder", str(tmp_path)]
+    assert main(args) == main([*args, "--browser"]) == main([*args, "--no-open"]) == 0
+    assert calls == [tmp_path, "open", "server", "server"]
+
+
+def test_native_playlist_preserves_order_and_unicode(tmp_path):
+    playlist = tmp_path / "versions.json"
+    live._write_playlist(playlist, {})
+    assert json.loads(playlist.read_text()) == []
+    files = {"v1": tmp_path / "First draft.mp4", "v2": tmp_path / "Final \u2605-tmp01234567.mp4"}
+    for source in files.values():
+        source.write_bytes(MP4)
+    live._write_playlist(playlist, files)
+    entries = json.loads(playlist.read_text())
+    assert [entry["id"] for entry in entries] == list(files)
+    assert [entry["name"] for entry in entries] == ["First draft", "Final \u2605"]
+    assert [entry["path"] for entry in entries] == list(map(str, files.values()))
+    assert not playlist.with_suffix(".tmp").exists()
 
 
 @pytest.fixture
@@ -57,6 +87,41 @@ def test_live_revisions_are_snapshots(tmp_path, monkeypatch):
     assert second.read_bytes() == source.read_bytes()
     assert next(iter(first.values())).read_bytes() == MP4
     assert len(revisions(folder)) == 2
+
+
+def test_agent_marker_is_bound_to_one_snapshot(tmp_path):
+    folder = tmp_path / "output/live"
+    source = tmp_path / "draft.mp4"
+    source.write_bytes(MP4)
+    args = ["live", "--folder", str(folder), "--at", "3.25", "--note", "Hold this frame"]
+    first = publish(source, folder)
+    assert main([*args, "--point", "0.45", "0.6"]) == 0
+    marker = folder / f".agent-{live_activity.revision_key(first)}.json"
+    cue = json.loads(marker.read_text())
+    assert cue["point"] == [0.45, 0.6] and cue["seconds"] == 3.25
+    assert main([*args, "--point", "1.1", "0"]) == 1
+    assert json.loads(marker.read_text()) == cue
+    second = publish(source, folder)
+    response = [
+        SimpleNamespace(type="text", text='{"sampled_times":[1,2,4.25]}'),
+        SimpleNamespace(type="image", data="data"),
+    ]
+    workspace = Workspace(tmp_path)
+    live_activity.report(workspace, "frames", {"video": source.name}, response)
+    other = folder / f".agent-{live_activity.revision_key(second)}.json"
+    observed = json.loads(other.read_text())
+    assert observed["action"] == "review_edit.frames" and observed["seconds"] == 4.25
+    assert json.loads(marker.read_text()) == cue
+    source.write_bytes(MP4 + box(b"free", b"changed"))
+    live_activity.report(workspace, "frames", {"video": source.name}, response)
+    assert json.loads(other.read_text()) == observed
+    live_activity.report(
+        workspace,
+        "compare",
+        {"baseline": str(second), "focus": "Eye", "intent": "Keep detail"},
+        {"sampled_times": [2, 3]},
+    )
+    assert json.loads(other.read_text())["note"] == "Eye - Keep detail"
 
 
 def test_live_only_lists_finished_local_files(request_player, tmp_path):

@@ -32,6 +32,10 @@ def build_parser() -> argparse.ArgumentParser:
     live = subparsers.add_parser("live", help="Watch local preview renders or publish a finished MP4.")
     live.add_argument("--folder", type=Path, default=Path("output/live"), help="Dedicated preview directory.")
     live.add_argument("--publish", type=Path, metavar="MP4", help="Add a finished revision and exit.")
+    live.add_argument("--at", type=float, help="Mark agent activity in seconds on the latest preview.")
+    live.add_argument("--note", help="Public edit note for the agent marker.")
+    live.add_argument("--point", nargs=2, type=float, metavar="XY", help="Relative image coordinates from 0 to 1.")
+    live.add_argument("--browser", action="store_true", help="Use the browser instead of the Windows player.")
     live.add_argument("--port", type=int, default=8765, help="Local player port (0 selects a free port).")
     live.add_argument("--no-open", action="store_true", help="Print the player URL without opening it.")
 
