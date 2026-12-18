@@ -90,6 +90,11 @@ class Event(memory._Options):
     turn_id: str = Field(min_length=1, max_length=256)
     stop_hook_active: Optional[bool] = None
 
+    @property
+    def run(self) -> str:
+        """Derive a turn key with a stable session prefix without storing raw IDs."""
+        return digest_json([self.session_id])[:16] + digest_json([self.session_id, self.turn_id])[:16]
+
 
 REQUEST = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Event], Field(discriminator="op")])
 
@@ -198,34 +203,77 @@ def _resume(workspace, db, request, row):
     return state
 
 
+def _new_state(run, baseline, digest, passes):
+    return dict(run=run, status="active", baseline=baseline, digest=digest, remaining=passes,
+                history=[], continuations=0, last_stop=-1)
+
+
+def _load_run(db, run):
+    db.execute("CREATE TABLE IF NOT EXISTS edit_runs (run TEXT PRIMARY KEY, state TEXT NOT NULL)")
+    db.execute("BEGIN IMMEDIATE")
+    return db.execute("SELECT state FROM edit_runs WHERE run=?", (run,)).fetchone()
+
+
+def _save_run(db, run, row, state):
+    encoded = json.dumps(state)
+    if row is None or row["state"] != encoded:
+        db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))
+
+
+def register_render(workspace, run: str, video: str) -> dict:
+    """Queue review of a completed edit without replacing an explicit comparison baseline."""
+    path = memory._media(workspace, video)
+    baseline = path.relative_to(workspace.root).as_posix()
+    digest = memory._digest(path)
+    with memory._history(workspace) as db:
+        row = _load_run(db, run)
+        if not row:
+            state = _new_state(run, baseline, digest, ["review"])
+            state["automatic"] = True
+        else:
+            state = json.loads(row["state"])
+            changed = (state["baseline"], state["digest"]) != (baseline, digest)
+            # A candidate is not an accepted revision of a manually managed comparison.
+            if changed and (state["status"] == "complete" or
+                            (state["status"] == "active" and state.get("automatic"))):
+                state.update(status="active", automatic=True, baseline=baseline,
+                             digest=digest, remaining=["review"])
+        _save_run(db, run, row, state)
+        status = _status(state)
+        return {k: status[k] for k in ("run", "status", "baseline", "stage", "next")}
+
+
 def workflow(workspace, options: dict) -> dict:
-    """Persist one explicitly started workflow per Codex session and turn."""
+    """Persist one workflow per Codex session and turn."""
     request = REQUEST.validate_python(options)
     hook = isinstance(request, Event)
     if hook:
-        # A stable session prefix permits an explicit same-chat handoff without storing raw IDs.
-        run = digest_json([request.session_id])[:16] + digest_json([request.session_id, request.turn_id])[:16]
+        run = request.run
         if request.event == "UserPromptSubmit":
             return {"hookSpecificOutput": {"hookEventName": request.event, "additionalContext": (
-                f"ClipFlow turn key {run}. Only for a requested full edit, start review_edit.workflow "
-                "on the first rendered draft with this run key. On explicit continuation of a paused edit, "
-                "use op=resume with this run and previous_run=paused key. Ignore for advice and targeted fixes."
+                f"ClipFlow turn key {run}. Full renders queue review automatically. Follow the returned "
+                "review_workflow. For a targeted fix set task_scope=targeted on the first render. "
+                "On explicit continuation of a paused edit, "
+                "use op=resume with this run and previous_run=paused key. Ignore for advice."
             )}}
         if not memory.history_path(workspace).is_file():
             return {}
     else:
         run = request.run
     with memory._history(workspace) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS edit_runs (run TEXT PRIMARY KEY, state TEXT NOT NULL)")
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT state FROM edit_runs WHERE run=?", (run,)).fetchone()
+        row = _load_run(db, run)
         if isinstance(request, Start):
             path = memory._media(workspace, request.baseline)
+            baseline = path.relative_to(workspace.root).as_posix()
             if row:
-                raise ValueError("Run already started. Use status to resume work.")
-            state = dict(run=run, status="active", baseline=path.relative_to(workspace.root).as_posix(),
-                         digest=memory._digest(path), remaining=request.passes, history=[],
-                         continuations=0, last_stop=-1)
+                state = json.loads(row["state"])
+                if not (state.get("automatic") and state["status"] == "active" and
+                        not state["history"] and state["baseline"] == baseline and
+                        state["digest"] == memory._digest(path)):
+                    raise ValueError("Run already started. Use status to resume work.")
+                state.update(automatic=False, remaining=request.passes)
+            else:
+                state = _new_state(run, baseline, memory._digest(path), request.passes)
         elif isinstance(request, Resume):
             state = _resume(workspace, db, request, row)
         elif row is None:
@@ -240,7 +288,5 @@ def workflow(workspace, options: dict) -> dict:
             _advance(workspace, db, state, request)
         elif request.op == "pause" and state["status"] == "active":
             state["status"] = "paused"
-        encoded = json.dumps(state)
-        if row is None or row["state"] != encoded:
-            db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))
+        _save_run(db, run, row, state)
         return result if hook else _status(state)

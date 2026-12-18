@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, StrictInt
 from clipflow.application.mcp import edit_workflow, review_memory
 from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
 from clipflow.interfaces.mcp.compact_routes import ACTIONS, CompactActions, guide
+from clipflow.interfaces.mcp.render_review import RenderReview, TaskScope
 from clipflow.interfaces.mcp.tools import with_sheets
 
 
@@ -38,6 +39,12 @@ def create_compact_server(jobs):
     server = FastMCP("ClipFlow", lifespan=actions.lifespan, instructions=SERVER_INSTRUCTIONS)
 
     actions.operations.get_context = server.get_context
+    reviews = RenderReview(server)
+
+    async def render(group, action, options, task_scope):
+        turn = reviews.capture()
+        result = await actions.call(group, action, options)
+        return await reviews.attach(jobs, turn, task_scope, f"{group}.{action}", result)
 
     @server.tool(structured_output=False)
     async def inspect_scene(
@@ -232,12 +239,14 @@ def create_compact_server(jobs):
         return await listening_copies(report)
 
     @server.tool(structured_output=False)
-    async def design_sound(options: dict, action: str = "search"):
+    async def design_sound(options: dict, action: str = "search", task_scope: TaskScope | None = None):
         """Search local SFX with English query, folders and limit. Check partial results before deciding.
 
         Compare uses base, start, end, at and variants to return matched listening copies including Original.
         Also supports index, browse, synthesize, save, recipes and apply. See project_context for fields.
         """
+        if action == "overlay" and not options.get("dry_run"):
+            return await render("design_sound", action, options, task_scope)
         result = await actions.call("design_sound", action, options)
         if action == "compare":
             report = result if isinstance(result, dict) else json.loads(result[0].text)
@@ -246,7 +255,7 @@ def create_compact_server(jobs):
         return result
 
     @server.tool(structured_output=False)
-    async def mix_audio(options: dict, action: str = "render"):
+    async def mix_audio(options: dict, action: str = "render", task_scope: TaskScope | None = None):
         """Use from_cut with plan or plans from preview_edit, then render with the returned audio plan.
 
         Render options: plan (object or audio.json path), optional video and replacement_reason.
@@ -263,15 +272,20 @@ def create_compact_server(jobs):
 
             snapshot = await anyio.to_thread.run_sync(inspect_audio_plan, jobs.workspace, options["plan"], True)
             options = dict(options, plan=snapshot["plan"])
+        if action == "render" and options.get("video"):
+            return await render("mix_audio", action, options, task_scope)
         return await actions.call("mix_audio", action, options)
 
     @server.tool(structured_output=False)
-    async def explore_motion(options: dict, action: Literal["inspect", "compare", "render"] = "inspect"):
+    async def explore_motion(options: dict, action: Literal["inspect", "compare", "render"] = "inspect",
+                             task_scope: TaskScope | None = None):
         """Inspect video, start, end (source seconds, up to 10 s) for motion and interpolation risks.
 
         Compare adds audio, optional music_start, speed (default 0.5), interpolation (auto/rife/film/off),
         width, height and fps. Compare one continuous action. Render accepts a custom plan.
         """
+        if action == "render":
+            return await render("explore_motion", action, options, task_scope)
         if action != "compare":
             return await actions.call("explore_motion", action, options)
         from clipflow.application.editing.compact_candidates import MotionComparison, compare_motion
@@ -289,21 +303,26 @@ def create_compact_server(jobs):
         return await actions.call("design_graphics", action, options)
 
     @server.tool(structured_output=False)
-    async def compose_layers(action: str, options: dict):
+    async def compose_layers(action: str, options: dict, task_scope: TaskScope | None = None):
         """Discover VFX via catalog (intent), audition candidates against video, then adjust, grade or add overlays.
 
         Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
         Compare blend:screen and blend:overlay via audition with overlay.path and source_start_seconds.
         For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
         """
+        if (action in ("render", "stack", "encode") and options.get("preview") is None
+                and not options.get("transparent")):
+            return await render("compose_layers", action, options, task_scope)
         return await actions.call("compose_layers", action, options)
 
     @server.tool(structured_output=False)
     async def preview_edit(
         plan: str | None = None, plans: list[str] | None = None, source_effects: bool = True,
         keep: list[dict] | None = None, duck_db: float | None = None,
+        task_scope: TaskScope | None = None,
     ):
         """Render checked trial plan or ordered plans. Poll unchanged while rendering, then review_edit."""
+        turn = reviews.capture()
         result = await anyio.to_thread.run_sync(
             lambda: jobs.apply_cut(plan, source_effects, plans=plans, keep=keep, duck_db=duck_db)
         )
@@ -311,7 +330,7 @@ def create_compact_server(jobs):
         if "look_final_args" in result:
             result["review_args"] = result.pop("look_final_args")
             result["next"] = "Call review_edit with review_args and check the rendered file with sound."
-        return result
+        return await reviews.attach(jobs, turn, task_scope, "preview_edit", result)
 
     @server.tool(structured_output=False)
     async def review_edit(
@@ -326,14 +345,17 @@ def create_compact_server(jobs):
         Compare aligned renders with baseline, candidate, focus, intent and 2-4 timestamps.
         Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
         Resume with memory (baseline, optional focus). These notes never approve a cut.
-        For a Codex full edit use workflow with op=start, run=turn key and baseline=draft path.
+        Follow review_workflow on a full render. If absent, start with run=turn key and baseline=draft path.
         Follow next through remaining passes. See project_context for workflow options.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):
                 raise ValueError("File review uses options alone")
             if action == "workflow":
-                return await anyio.to_thread.run_sync(edit_workflow.workflow, jobs.workspace, options or {})
+                result = await anyio.to_thread.run_sync(edit_workflow.workflow, jobs.workspace, options or {})
+                if options.get("op") == "event":
+                    reviews.event(options, result)
+                return result
             if action in review_memory.ACTIONS:
                 result = await anyio.to_thread.run_sync(
                     review_memory.review_iteration, jobs.workspace, action, options or {}
@@ -348,12 +370,13 @@ def create_compact_server(jobs):
         return with_sheets(result, "final", "frames of the rendered edit") if "sheets" in result else result
 
     @server.tool(structured_output=False)
-    async def export_edit(options: dict, action: str = "project"):
+    async def export_edit(options: dict, action: str = "project", task_scope: TaskScope | None = None):
         """Preflight a project with plan (ProjectPlan or project JSON path) and optional audio_lock.
 
         Repeat with render=true after checking compatibility. For a completed preview_edit use
         cut or cuts instead of plan to carry its picture and scene mix forward. Use timeline
-        with composition for a layered file instead. Review the result.
+        with composition for a layered file instead. Full renders queue review on hooked turns.
+        For a targeted fix only, set task_scope="targeted" on the first full render.
         """
         if action == "project" and ("cut" in options or "cuts" in options):
             if "plan" in options:
@@ -365,9 +388,11 @@ def create_compact_server(jobs):
             options["plan"] = {"edit": source["edit"]}
             if not options.get("audio_lock"):
                 options["plan"]["audio"] = source["plan"]
-            result = await actions.call("export_edit", action, options)
+            result = await render("export_edit", action, options, task_scope)
             report = result if isinstance(result, dict) else json.loads(result[0].text)
             return dict(report, handoff_warnings=source["warnings"])
+        if action in ("project", "timeline") and options.get("preview") is None:
+            return await render("export_edit", action, options, task_scope)
         return await actions.call("export_edit", action, options)
 
     return server

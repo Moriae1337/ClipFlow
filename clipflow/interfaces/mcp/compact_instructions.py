@@ -68,7 +68,7 @@ Use design_graphics.render for Blender depth and occlusion or HyperFrames typogr
 
 ## 8. Review and improve
 
-For full edits with a ClipFlow turn key, call review_edit.workflow with op=start, run=key and baseline=first draft. Select passes within scope. Continue through the returned stages. Use op=advance with run, stage, observation and outcome: compared with a recorded comparison ID, keep for a justified unchanged pass, rendered with a new story or audio render, verified after final playback or blocked when evidence is missing. Pause before asking for input. Never simulate hook events.
+With a ClipFlow turn key, full video renders queue review automatically. Follow review_workflow on the latest render. For a targeted fix set top-level task_scope="targeted" on the first render and repeat it when polling. For a full edit without a binding, use review_edit.workflow with op=start, run=key and baseline=first draft. Use op=advance with run, stage, observation and outcome: compared with a recorded comparison ID, keep for a justified unchanged pass, rendered with a new story or audio render, verified after final playback or blocked when evidence is missing. Pause before asking for input. Never simulate hook events.
 
 Use review_edit on the rendered draft. Inspect transitions, visible speech, key actions, synchronization and the ending. Listen to the actual mix when playback is available.
 
