@@ -30,8 +30,45 @@ voice and SFX comparisons, motion, graphics, review and export.
 From your workspace, run `clipflow live` to open the local player. On Windows
 this opens a native WPF window using Windows PowerShell and system codecs.
 From this checkout run `.\.venv\Scripts\clipflow.exe live`. Press Space to
-toggle playback, Home to restart, and Left or Right to seek two seconds.
+toggle playback, Home to restart, End to pause at the last frame and Left
+or Right to step one frame. Hold Shift for ten frames, Ctrl for a second
+or Alt for the previous or next known project cut.
 Enable `pin` to keep watching while editing. Close the window to stop.
+
+### Native review on Windows
+
+Use `clipflow live video.mp4` to start at V00 without an agent. Ctrl+O and
+dropping a file into the player also open a local video. Live copies compatible
+H.264 MP4s and uses FFmpeg for a playback copy of other supported video
+(MP4, M4V, MOV, MKV, WebM and AVI). The original stays untouched.
+Reopen the same unchanged file in the same workspace to return to its notes.
+An imported movie is a flattened starting point. Source clips and editable
+effects require the original project files.
+
+Use `clipflow live --project path/to/workspace` to open its `output/live`
+history. If that directory is absent, completed project previews under
+`output/mcp` can seed it. Use a separate workspace per edit. A new
+`--begin` session hides earlier versions and notes. Use the same workspace
+for MCP to receive live events and automatic preview publications.
+
+| Key | Native player action |
+| --- | --- |
+| M | Pause and enter a required comment. Enter saves and Esc cancels. |
+| [ and ] | Set inclusive In and Out frames. M now comments on the range. Esc clears it. |
+| L | Toggle loop playback over the marked range. |
+| N | Show notes, view replies, jump to the original, compare, resolve or reopen. |
+| Up / Down | Previous or next note on the current cut, including suggested matches. |
+| Tab / Shift+Tab | Toggle with the previous revision or V00 at the same elapsed time. |
+
+Frame numbers start at zero. Paused stepping uses decoded video timestamps,
+including variable frame rates. Playback and loop timing depend on Windows
+media scheduling. A temporary preview can also appear in the version list.
+Known cut positions come from matching ClipFlow project plans.
+
+Notes live in `output/live/.feedback.sqlite3`. An agent sees open notes
+through [review workflow](docs/codex-edit-workflow.md#live-comments).
+Offline notes do not launch a model. The original revision remains attached
+when a later edit moves or removes a shot. Source matches are suggestions.
 
 The green line shows playback. The amber marker shows the last agent event
 on this revision. Click `agent` or press I for the public note. Press G to

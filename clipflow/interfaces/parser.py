@@ -30,6 +30,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     live = subparsers.add_parser("live", help="Watch local preview renders or publish a finished MP4.")
+    live.add_argument("video", nargs="?", type=Path, help="Open a local video as V0.")
+    live.add_argument("--project", type=Path, help="Open a ClipFlow workspace and its output/live history.")
     live.add_argument("--folder", type=Path, default=Path("output/live"), help="Dedicated preview directory.")
     live.add_argument("--begin", metavar="TITLE", help="Start a new native preview session before rendering.")
     live.add_argument("--status", metavar="TEXT", help="Report the current public task without opening a window.")
