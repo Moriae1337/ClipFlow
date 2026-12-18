@@ -21,6 +21,7 @@ GUIDES = {
 }
 MAX_CONTINUATIONS = 2
 MAX_RETRIES = 2
+DEFAULT_ITERATIONS = 2
 
 
 class _Run(memory._Options):
@@ -32,6 +33,10 @@ class Start(_Run):
 
     op: Literal["start"]
     baseline: str = Field(min_length=1)
+    max_iterations: int = Field(
+        default=DEFAULT_ITERATIONS, ge=0,
+        description="Upper bound on improvement cycles after the draft. Zero queues final review only.",
+    )
     passes: list[Stage] = Field(default_factory=lambda: [
         "story", "audio", "color", "motion", "transitions", "vfx", "review"
     ], min_length=1, max_length=8)
@@ -64,7 +69,9 @@ class Advance(_Run):
     op: Literal["advance"]
     stage: Stage
     observation: str = Field(min_length=1, max_length=320)
-    outcome: Literal["keep", "compared", "rendered", "verified", "blocked"]
+    outcome: Literal["keep", "compared", "rendered", "verified", "blocked", "restore"]
+    next_goal: Optional[str] = Field(default=None, min_length=1, max_length=320,
+        description="Only on verified review. Give one remaining issue to start another allowed cycle. Omit to finish.")
     comparison: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
     render: Optional[str] = Field(default=None, min_length=1)
 
@@ -76,8 +83,10 @@ class Advance(_Run):
             raise ValueError("Only rendered requires a new render")
         if self.outcome == "rendered" and self.stage not in ("story", "audio"):
             raise ValueError("Use compare and record for visual revisions")
-        if self.outcome != "blocked" and (self.stage == "review") != (self.outcome == "verified"):
-            raise ValueError("Only final review uses verified")
+        if self.next_goal is not None and self.outcome != "verified":
+            raise ValueError("Only verified review can request another iteration")
+        if self.outcome != "blocked" and (self.stage == "review") != (self.outcome in ("verified", "restore")):
+            raise ValueError("Only review uses verified or restore")
         return self
 
 
@@ -106,13 +115,39 @@ def workflow_schema() -> dict:
     return dict(schema, type="object", required=["op"], properties={"op": {"type": "string", "enum": operations}})
 
 
+def _configure(state, request):
+    state["automatic"] = False
+    state["max_iterations"] = request.max_iterations
+    state["passes"] = list(request.passes)
+    state["iteration"] = int(request.max_iterations > 0 and request.passes != ["review"])
+    state["remaining"] = list(request.passes) if state["iteration"] else ["review"]
+    state["checkpoint"] = [state["baseline"], state["digest"]]
+
+
+def _can_continue(state):
+    return (state["status"] == "active" and not state.get("automatic")
+            and 0 < state.get("iteration", 0) < state.get("max_iterations", 0))
+
+
 def _status(state):
     stage = state["remaining"][0] if state["remaining"] else None
+    instruction = GUIDES[stage] if stage and state["status"] == "active" else None
+    if instruction and state.get("automatic") and not state["history"]:
+        instruction = ("Start workflow on this draft with the user's max_iterations "
+                       f"(default {DEFAULT_ITERATIONS}, zero for review only).")
+    elif instruction and stage == "review":
+        if _can_continue(state):
+            instruction += " Verify to finish, or include next_goal for one specific remaining issue."
+        else:
+            instruction += " Verify to finish without next_goal."
     return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
+                iteration=state.get("iteration", 0),
+                max_iterations=state.get("max_iterations", DEFAULT_ITERATIONS if state.get("automatic") else 0),
+                goal=state.get("goal"), can_continue=_can_continue(state),
                 stage=stage, remaining=state["remaining"], history=state["history"],
                 continuations=state["continuations"], limit=MAX_CONTINUATIONS,
                 last_frame_indices=state.get("last_frame_indices", []),
-                next=GUIDES[stage] if stage and state["status"] == "active" else None)
+                next=instruction)
 
 
 def _stop(state, event, run):
@@ -145,10 +180,13 @@ def _advance(workspace, db, state, request):
         raise ValueError("Check workflow status before advancing the current pass")
     if memory._digest(memory._media(workspace, state["baseline"])) != state["digest"]:
         raise ValueError("Baseline changed. Restore the locked file or start on a new turn.")
-    if request.outcome == "verified" and not state.get("last_frame_indices"):
+    if request.next_goal and not _can_continue(state):
+        raise ValueError("Iteration limit reached. Verify without next_goal to finish.")
+    if request.outcome in ("verified", "restore") and not state.get("last_frame_indices"):
         raise ValueError("Use review_edit.frames on the current baseline with this run key before "
                          "verified. Use blocked if images cannot be reviewed.")
     item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
+    item["iteration"] = state.get("iteration", 0)
     item["before"] = state["baseline"]
     retry = False
     if request.comparison:
@@ -169,7 +207,7 @@ def _advance(workspace, db, state, request):
         elif choice == "retry":
             retry = True
             previous = [t for t in state["history"] if t["stage"] == request.stage and
-                        t.get("decision", {}).get("choice") == "retry"]
+                        t.get("iteration", 0) == item["iteration"] and t.get("decision", {}).get("choice") == "retry"]
             if any(t["trial_hash"] == row["candidate_hash"] for t in previous):
                 raise ValueError("A retry needs a different render")
             item["trial_hash"] = row["candidate_hash"]
@@ -179,12 +217,27 @@ def _advance(workspace, db, state, request):
         path = memory._media(workspace, request.render)
         state.pop("last_frame_indices", None)
         state.update(baseline=path.relative_to(workspace.root).as_posix(), digest=memory._digest(path))
-    if request.outcome == "blocked":
+    if request.outcome == "restore":
+        if not state.get("iteration") or state.get("automatic"):
+            raise ValueError("No improvement checkpoint to restore")
+        path, digest = state["checkpoint"]
+        if digest == state["digest"]:
+            raise ValueError("Already at the iteration checkpoint")
+        if memory._digest(memory._media(workspace, path)) != digest:
+            raise ValueError("Iteration checkpoint changed. Restore the original file first.")
+        state.update(baseline=path, digest=digest)
+        state.pop("last_frame_indices", None)
+    elif request.outcome == "blocked":
         state["status"] = "paused"
+    elif request.next_goal:
+        state.update(iteration=state["iteration"] + 1, goal=request.next_goal,
+                     remaining=list(state["passes"]), checkpoint=[state["baseline"], state["digest"]])
+        state.pop("last_frame_indices", None)
     elif not retry:
         state["remaining"].pop(0)
         if not state["remaining"]:
             state["status"] = "complete"
+    item["after"] = state["baseline"]
     state["history"].append(item)
 
 
@@ -281,7 +334,7 @@ def register_render(workspace, run: str, video: str) -> dict:
                              digest=digest, remaining=["review"])
         _save_run(db, run, row, state)
         status = _status(state)
-        return {k: status[k] for k in ("run", "status", "baseline", "stage", "next")}
+        return {k: status[k] for k in ("run", "status", "baseline", "stage", "iteration", "max_iterations", "next")}
 
 
 def workflow(workspace, options: dict) -> dict:
@@ -312,9 +365,9 @@ def workflow(workspace, options: dict) -> dict:
                         not state["history"] and state["baseline"] == baseline and
                         state["digest"] == memory._digest(path)):
                     raise ValueError("Run already started. Use status to resume work.")
-                state.update(automatic=False, remaining=request.passes)
             else:
                 state = _new_state(run, baseline, memory._digest(path), request.passes)
+            _configure(state, request)
         elif isinstance(request, Resume):
             state = _resume(workspace, db, request, row)
         elif row is None:

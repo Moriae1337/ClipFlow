@@ -360,8 +360,8 @@ def create_compact_server(jobs):
         Compare aligned renders with baseline, candidate, focus, intent and 2-4 timestamps.
         Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
         Resume with memory (baseline, optional focus). These notes never approve a cut.
-        Follow review_workflow on a full render. If absent, start with run=turn key and baseline=draft path.
-        Follow next through remaining passes. See project_context for workflow options.
+        Start workflow on the first full draft with run=turn key, baseline=draft path, max_iterations=2 by default.
+        Zero means review only. On verified review omit next_goal to finish or set it if can_continue.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):

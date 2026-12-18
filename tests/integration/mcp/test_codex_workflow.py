@@ -433,3 +433,91 @@ def test_resume_keeps_stale_or_conflicting_runs_untouched(draft, tmp_path):
         call(server, op="resume", run=key(server, turn="third"), previous_run=run)
     assert call(server, op="status", run=run)["status"] == "paused"
     assert call(server, op="status", run=target)["status"] == "active"
+
+
+@pytest.mark.parametrize("limit", [0, 1, 2, 5])
+def test_iteration_ceiling_and_fresh_evidence(draft, limit):
+    server, run = draft
+    state = call(server, op="start", run=run, baseline="base.mp4", passes=["audio"], max_iterations=limit)
+    verify = dict(op="advance", run=run, stage="review", outcome="verified", observation="Checked timing")
+    assert state["max_iterations"] == limit
+    for index in range(1, limit + 1):
+        assert state["iteration"] == index and state["remaining"] == ["audio", "review"]
+        state = call(server, op="advance", run=run, stage="audio", outcome="keep", observation="Speech clear")
+        if index < limit:
+            with pytest.raises(ToolError, match="review_edit.frames"):
+                call(server, **verify, next_goal="Check the tail")
+            frames(server, "base.mp4")
+            state = call(server, **verify, next_goal="Check the tail")
+            assert state["goal"] == "Check the tail"
+            assert state["last_frame_indices"] == []
+    assert state["stage"] == "review" and not state["can_continue"]
+    assert state["iteration"] == limit
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        call(server, **verify)
+    frames(server, "base.mp4")
+    with pytest.raises(ToolError, match="limit"):
+        call(server, **verify, next_goal="One more")
+    done = call(server, **verify)
+    assert done["status"] == "complete" and done["continuations"] == 0
+    assert len(done["history"]) == max(1, 2 * limit)
+    with pytest.raises(ToolError, match="status"):
+        call(server, **verify)
+
+
+@pytest.mark.parametrize("limit", [-1, True, 1.1, "2", None])
+def test_invalid_iteration_limit(draft, limit):
+    server, run = draft
+    with pytest.raises(ToolError):
+        call(server, op="start", run=run, baseline="base.mp4", max_iterations=limit)
+
+
+def test_auto_draft_iteration_restore_resume_and_early_finish(draft, tmp_path, monkeypatch):
+    server, run = draft
+    with monkeypatch.context() as patch:
+        respond(patch, video="base.mp4")
+        assert "max_iterations" in render(server)["review_workflow"]["next"]
+    state = call(server, op="start", run=run, baseline="base.mp4", passes=["story"], max_iterations=4)
+    assert state["iteration"] == 1
+    def step(stage, outcome, **fields):
+        return call(server, op="advance", run=run, stage=stage, outcome=outcome, observation="Checked cut", **fields)
+    with pytest.raises(ToolError, match="verified"):
+        step("story", "keep", next_goal="Change cut")
+    step("story", "rendered", render="v1.mp4")
+    frames(server, "v1.mp4")
+    state = step("review", "verified", next_goal="Hold the reaction")
+    assert state["iteration"] == 2 and state["baseline"] == "v1.mp4"
+    call(server, op="pause", run=run)
+    server = client(tmp_path)
+    new_run = key(server, turn="continued")
+    state = call(server, op="resume", run=new_run, previous_run=run)
+    run = new_run
+    assert state["iteration"] == 2 and state["max_iterations"] == 4
+    assert state["goal"] == "Hold the reaction"
+    (tmp_path / "weak.mp4").write_bytes(b"weak")
+    step("story", "rendered", render="weak.mp4")
+    frames(server, "weak.mp4")
+    (tmp_path / "v1.mp4").write_bytes(b"changed")
+    with pytest.raises(ToolError, match="checkpoint changed"):
+        step("review", "restore")
+    (tmp_path / "v1.mp4").write_bytes(b"v1")
+    restored = step("review", "restore")
+    assert restored["baseline"] == "v1.mp4" and restored["stage"] == "review"
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        step("review", "verified")
+    frames(server, "v1.mp4")
+    done = step("review", "verified")
+    assert done["status"] == "complete" and done["iteration"] == 2
+    assert done["history"][-2]["after"] == "v1.mp4"
+    assert event(server, turn="continued") == {}
+
+
+def test_default_iterations_and_review_only(draft):
+    server, run = draft
+    state = call(server, op="start", run=run, baseline="base.mp4", passes=["review"])
+    assert state["max_iterations"] == 2 and not state["can_continue"]
+    assert state["iteration"] == 0
+    frames(server, "base.mp4")
+    with pytest.raises(ToolError, match="limit"):
+        call(server, op="advance", run=run, stage="review", outcome="verified",
+             observation="Checked", next_goal="Retry")
