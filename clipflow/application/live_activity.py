@@ -5,10 +5,14 @@ import math
 import os
 import re
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Optional
 
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
+
+# Capture the originating call when work outlives MCP dispatch.
+worker_completed: ContextVar = ContextVar("worker_completed", default=None)
 
 
 def revision_key(path: Path) -> str:
@@ -48,43 +52,96 @@ def mark(
     write_json_atomic(marker, {**event, "recent": recent})
 
 
-def report(workspace, action: str, options: dict, result) -> None:
-    """Reflect successful local media observations without affecting the tool outcome."""
+def target(workspace, folder, reference):
+    """Return the immutable preview key only when the exact input was published."""
+    path = workspace.video(reference, allow_generated=True)
+    key = revision_key(path)
+    if path.parent != folder:
+        alias = folder / f".origin-{key}.json"
+        if not alias.is_file() or alias.is_symlink():
+            return None
+        key = json.loads(alias.read_text(encoding="utf8"))
+    if not isinstance(key, str) or not re.fullmatch("[a-f0-9]{64}", key):
+        return None
+    return path, key
+
+
+def report(workspace, action: str, options: dict, result):
+    """Reflect successful media observations on their own video clock."""
     try:
         folder = workspace.root / "output/live"
         if not folder.is_dir() or folder.resolve() != folder:
-            return
-        path = workspace.video(options["baseline" if action == "compare" else "video"], allow_generated=True)
-        key = revision_key(path)
-        if path.parent != folder:
-            alias = folder / f".origin-{key}.json"
-            if not alias.is_file() or alias.is_symlink():
-                return
-            key = json.loads(alias.read_text(encoding="utf8"))
-        if action == "segment":
+            return None
+        route = {
+            "segment": "compose_layers.segment",
+            "frames": "review_edit.frames",
+            "compare": "review_edit.compare",
+        }.get(action, action)
+        reference = {
+            "review_edit.compare": "baseline",
+            "review_edit.listen": "path",
+            "review_edit.measure": "path",
+            "prepare_audio.compare": "path",
+            "prepare_audio.separate": "path",
+            "design_sound.compare": "base",
+        }.get(route, "video")
+        source = result["preview"] if route == "review_edit.cut" else options[reference]
+        match = target(workspace, folder, source)
+        if not match:
+            return None
+        path, key = match
+        point = None
+        if route in {
+            "compose_layers.segment",
+            "compose_layers.audition",
+            "compose_layers.key",
+            "compose_layers.adjust",
+            "compose_layers.add",
+        }:
             import av
 
             with av.open(str(path)) as video:
                 stream = video.streams.video[0]
-                frame = options.get("seed_frame", options.get("start_frame", 0))
+                frame = options.get("seed_frame", options.get("cut_frame"))
+                if frame is None:
+                    frame = options["start_frame"]
                 at = frame / float(stream.average_rate)
-                point = None
-                if options.get("box"):
+                if route == "compose_layers.segment" and options.get("box"):
                     x, y, right, bottom = options["box"]
                     point = [(x + right) / (2 * stream.width), (y + bottom) / (2 * stream.height)]
-            mark(
-                folder, key, at, "compose_layers.segment", f"Seed frame {frame}. Tracking the subject.", point
-            )
-            return
-        if action == "compare":
-            times = result["sampled_times"]
+            note = f"Frame {frame} on the published video."
+        elif route == "review_edit.cut":
+            at = result["marks"][-1]["time"]
+            note = f"Final review sampled {len(result['marks'])} marks."
+        elif route == "review_edit.compare":
+            at = result["sampled_times"][-1]
             note = f"{options['focus']} - {options['intent']}"
-        else:
+        elif route == "review_edit.frames":
             if not any(item.type == "image" and item.data for item in result):
-                return
+                return None
             times = json.loads(result[0].text)["sampled_times"]
+            at = times[-1]
             note = "Sampled times (s): " + ", ".join(f"{t:.3f}" for t in times)
-        mark(folder, key, times[-1], f"review_edit.{action}", note)
+        elif route == "compose_layers.color":
+            at = options["timestamps"][-1]
+            note = f"Color analysis requested at {at:.3f}s."
+        elif route in {
+            "review_edit.listen",
+            "review_edit.measure",
+            "inspect_scene.view",
+            "prepare_audio.compare",
+            "prepare_audio.separate",
+            "explore_motion.inspect",
+            "explore_motion.compare",
+            "compose_layers.grade",
+            "design_sound.compare",
+        }:
+            at = options["start"]
+            note = f"Range {at:.3f} to {options['end']:.3f} seconds."
+        else:
+            return None
+        mark(folder, key, at, route, note, point)
+        return key
     except (
         AttributeError,
         IndexError,
@@ -95,5 +152,5 @@ def report(workspace, action: str, options: dict, result) -> None:
         ZeroDivisionError,
         RuntimeError,
     ):
-        # An absent viewer, stale mapping or malformed optional cue must never block editing.
-        return
+        # Optional observations must never block editing.
+        return None

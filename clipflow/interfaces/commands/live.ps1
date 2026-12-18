@@ -82,6 +82,7 @@ Add-Type -AssemblyName PresentationFramework
     <StackPanel>
      <TextBlock Name="EventTitle" Foreground="#FFC172" TextWrapping="Wrap"/>
      <TextBlock Name="EventNote" TextWrapping="Wrap" Margin="0,8,0,7"/>
+     <TextBlock Name="Recent" Foreground="#68E09F" Margin="0,0,0,7"/>
      <TextBlock Text="[G] toggle tracking    [I] close" Foreground="#A6B0B4"/>
     </StackPanel>
    </Border>
@@ -125,6 +126,7 @@ Add-Type -AssemblyName PresentationFramework
 '@
 $window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
 $TaskLine = $window.FindName('TaskLine')
+$Recent = $window.FindName('Recent')
 $TrackAgent = $window.FindName('TrackAgent')
 foreach ($name in 'Video','Hint','Play','Restart','Seek','Clock','Volume','Mute','Versions','Follow','Pin','Status','Details','EventTitle','EventNote','Marker','Rail','ImageCursor','Arrow','Agent') {
     Set-Variable -Name $name -Value $window.FindName($name)
@@ -155,6 +157,7 @@ function Show-Revision($Item) {
     $state.CueText = $state.Cue = $null
     if ($TrackAgent.IsChecked) { $state.At = 0.0 }
     $state.MarkerFile = $Item.Marker
+    Read-Cue
     $state.Target = $null
     $Play.IsEnabled = $Restart.IsEnabled = $Seek.IsEnabled = $false
     $Hint.Text = 'Opening preview...'
@@ -176,6 +179,7 @@ function Read-Revisions {
     try { $text = [IO.File]::ReadAllText($Playlist) } catch [IO.IOException] { return }
     if ($state.Last -eq $text) { return }
     $state.Last = $text
+    $state.FocusKey = $null
     $state.Busy = $true
     $Versions.Items.Clear()
     $state.Items = @(ConvertFrom-Json -InputObject $text | ForEach-Object { $_ })
@@ -261,27 +265,32 @@ $Versions.add_SelectionChanged({
         Show-Revision $Versions.SelectedItem
     }
 })
+function Read-Cue {
+    $file = $state.MarkerFile
+    if (!$file -or ![IO.File]::Exists($file)) {
+        $state.Cue = $state.CueText = $null
+        return
+    }
+    try {
+        $json = [IO.File]::ReadAllText($file)
+        if ($json -ne $state.CueText) {
+            $state.Cue = ConvertFrom-Json -InputObject $json
+            $state.CueText = $json
+        }
+    } catch { return }
+}
+
 function Update-Marker {
     $Arrow.Visibility = 'Collapsed'
     $Marker.Visibility = 'Collapsed'
-    $cue = $null
-    if ($state.Ready -and $state.MarkerFile -and [IO.File]::Exists($state.MarkerFile)) {
-        try {
-            $json = [IO.File]::ReadAllText($state.MarkerFile)
-            if ($json -ne $state.CueText) {
-                $state.Cue = ConvertFrom-Json -InputObject $json
-                $state.CueText = $json
+    $cue = if ($state.Ready) { $state.Cue }
+    if ($cue -and $TrackAgent.IsChecked -and $null -ne $state.ShownAt) {
+        foreach ($sample in $cue.recent) {
+            if ($sample.updated -gt $state.ShownAt -and $sample.seconds -ge 0 -and $sample.seconds -lt $Seek.Maximum) {
+                $cue = $sample
+                break
             }
-            $cue = $state.Cue
-            if ($TrackAgent.IsChecked -and $null -ne $state.ShownAt) {
-                foreach ($sample in $cue.recent) {
-                    if ($sample.updated -gt $state.ShownAt -and $sample.seconds -ge 0 -and $sample.seconds -lt $Seek.Maximum) {
-                        $cue = $sample
-                        break
-                    }
-                }
-            }
-        } catch { $cue = $null }
+        }
     }
     $state.Target = $null
     if (!$cue -or $cue.seconds -lt 0 -or $cue.seconds -ge $Seek.Maximum) {
@@ -317,12 +326,27 @@ function Switch-Details {
     $Details.Visibility = if ($Details.IsVisible) { 'Collapsed' } else { 'Visible' }
 }
 
+function Select-Tracked {
+    if ($state.FocusKey) {
+        foreach ($item in $Versions.Items) {
+            if ([IO.Path]::GetFileName($item.Marker) -eq ".agent-$($state.FocusKey).json") {
+                $state.Busy = $true
+                $Versions.SelectedItem = $item
+                $state.Busy = $false
+                Show-Revision $item
+                return
+            }
+        }
+    }
+    Select-Latest
+}
+
 $TrackAgent.add_Checked({
     $state.ShownAt = $null
     $Follow.IsChecked = $true
     if ($state.Ready) { Set-Playback $false }
     $state.Playing = $false
-    Select-Latest
+    Select-Tracked
     Update-Marker
 })
 $TrackAgent.add_Unchecked({ $state.ShownAt = $null })
@@ -340,9 +364,9 @@ $window.add_PreviewKeyDown({
         $event.Handled = $true
         return
     }
+    if ($event.Key -eq 'I') { Switch-Details; $event.Handled = $true; return }
     if (!$state.Ready) { return }
     switch ($event.Key) {
-        'I' { Switch-Details }
         'Space' { Start-ManualPlayback $false }
         'Home' { Start-ManualPlayback $true }
         'Left' { $Seek.Value = [math]::Max(0.0,$Video.Position.TotalSeconds-2) }
@@ -351,22 +375,75 @@ $window.add_PreviewKeyDown({
     }
     $event.Handled = $true
 })
+function Read-Activity {
+    if (!$SessionPath) { return }
+    $file = [IO.Path]::Combine([IO.Path]::GetDirectoryName($SessionPath), '.activity.json')
+    try {
+        $raw = if ([IO.File]::Exists($SessionPath)) { [IO.File]::ReadAllText($SessionPath) }
+        $data = if ([IO.File]::Exists($file)) { [IO.File]::ReadAllText($file) }
+        if ($state.Loaded -and $raw -eq $state.Progress -and $data -eq $state.Activity) { return }
+        $job = if ($raw) { ConvertFrom-Json -InputObject $raw }
+        $events = if ($data) { ConvertFrom-Json -InputObject $data }
+    } catch { return }
+    $state.Loaded = $true
+    $state.Progress = $raw
+    $state.Activity = $data
+    $rows = @($events | Where-Object { $_ -and $_.started -ge [double]$job.started })
+    $Recent.Text = ($rows | Select-Object -Last 5 | ForEach-Object {
+        $stamp = [DateTimeOffset]::FromUnixTimeSeconds([long]$_.updated).LocalDateTime.ToString('HH:mm:ss')
+        "$stamp  $($_.route)  $($_.phase)"
+    }) -join [Environment]::NewLine
+    $last = $rows[-1]
+    if ($last -and $last.updated -ge [double]$job.updated) {
+        $suffix = if ($last.phase -eq 'started') { '' } else { " / $($last.ms) ms" }
+        if ($last.preview_failed) { $suffix += ' / preview unavailable' }
+        $TaskLine.Text = "> $($last.route) / $($last.phase)$suffix"
+        # A non-media call may have finished in the same notification burst.
+        $focus = $rows | Where-Object { $_.marker -or $_.render } | Select-Object -Last 1
+        if ($focus -and $focus.call -ne $state.FocusCall) {
+            $state.FocusCall = $focus.call
+            $state.FocusKey = if ($focus.marker) { $focus.marker } else { $focus.render }
+            if ($TrackAgent.IsChecked) { Select-Tracked }
+        }
+    } elseif ($job) {
+        $TaskLine.Text = '> ' + $job.title + ' / ' + $job.message
+    } else {
+        $TaskLine.Text = '> waiting for MCP activity'
+    }
+    $TaskLine.Visibility = 'Visible'
+}
+
+function Read-Live {
+    Read-Revisions
+    Read-Activity
+    Read-Cue
+}
+
+# The CLI wakes the UI after directory notifications. Coalesce pending messages.
+$window.add_SourceInitialized({
+    $handle = [Windows.Interop.WindowInteropHelper]::new($window).Handle
+    $state.Hook = [Windows.Interop.HwndSourceHook]{
+        param($hwnd,$message,$wParam,$lParam,[ref]$handled)
+        if ($message -eq 0x8043 -and !$state.Pending) {
+            $state.Pending = $true
+            [void]$window.Dispatcher.BeginInvoke([action]{
+                $state.Pending = $false
+                Read-Live
+            })
+        }
+        return [IntPtr]::Zero
+    }
+    [Windows.Interop.HwndSource]::FromHwnd($handle).AddHook($state.Hook)
+    [Console]::Out.WriteLine($handle.ToInt64())
+    [Console]::Out.Flush()
+    Read-Live
+})
+
+# Only the local playback clock, cursor geometry and queued cues need animation.
 $timer = [Windows.Threading.DispatcherTimer]::new()
 $timer.Interval = [TimeSpan]::FromMilliseconds(150)
 $timer.add_Tick({
-    Read-Revisions
     Update-Marker
-    if ($SessionPath -and [IO.File]::Exists($SessionPath)) {
-        try {
-            $raw = [IO.File]::ReadAllText($SessionPath)
-            if ($raw -ne $state.Progress) {
-                $job = ConvertFrom-Json -InputObject $raw
-                $TaskLine.Text = '> ' + $job.title + ' / ' + $job.message
-                $TaskLine.Visibility = 'Visible'
-                $state.Progress = $raw
-            }
-        } catch [IO.IOException] { }
-    }
     if ($state.Items.Count -eq 0) { $Status.Text = 'Waiting for renders' }
     elseif ($state.Current -ne $state.Items[-1].id) { $Status.Text = 'Newer version available' }
     else { $Status.Text = $Versions.SelectedItem.Label }

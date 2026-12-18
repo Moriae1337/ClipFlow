@@ -9,6 +9,7 @@ from threading import Condition, Lock, Thread
 from typing import Any, Optional
 from uuid import uuid4
 
+from clipflow.application import live_activity
 from clipflow.application.editing.song import DEFAULT_QUALITY, song_settings
 from clipflow.application.mcp.bridge import ConnectedModel, EditCancelled
 from clipflow.application.mcp.workspace import Workspace
@@ -634,10 +635,11 @@ class EditJobs:
             if task is None or task["state"] == "failed":
                 task = self._preps[key] = dict(state="preparing", video=str(source))
                 self._journal("prepare_source", video=source.name)
-                Thread(target=self._prepare, args=(source, catalog, task), daemon=True).start()
+                completed = live_activity.worker_completed.get()
+                Thread(target=self._prepare, args=(source, catalog, task, completed), daemon=True).start()
             return dict(task)
 
-    def _prepare(self, source: Path, catalog: Path, task: dict) -> None:
+    def _prepare(self, source: Path, catalog: Path, task: dict, completed=None) -> None:
         """Run ``prepare_source`` and record its result or error in ``task``."""
         from clipflow.application.sources.preparation import prepare_source
 
@@ -648,6 +650,8 @@ class EditJobs:
         with self._condition:
             task.update(result)
             self._condition.notify_all()
+        if completed:
+            completed(result)
 
     def look_source(self, video: str, start: float, end: float, catalog_path: Optional[str] = None,
                     page: Optional[int] = None, *, include_frames: bool = True) -> dict:
@@ -1310,7 +1314,8 @@ class EditJobs:
             task = dict(state="rendering", plans=[str(p) for p in found])
             self._cuts[key] = request, task
             self._journal("apply_cut", plans=[p.parent.name for p in found], duck_db=duck_db)
-            Thread(target=self._render_cut, args=(found, request, output), daemon=True).start()
+            completed = live_activity.worker_completed.get()
+            Thread(target=self._render_cut, args=(found, request, output, completed), daemon=True).start()
             return _with_next(dict(task))
 
     def _scene_digest(self, result: dict) -> Optional[str]:
@@ -1370,7 +1375,7 @@ class EditJobs:
         key = hashlib.sha256("\n".join(str(p) for p in found).encode("utf-8")).hexdigest()[:16]
         return self.workspace.root / "output" / "mcp" / "agent-cut-results" / f"{key}.json"
 
-    def _render_cut(self, plans: list, request: dict, output: Path) -> None:
+    def _render_cut(self, plans: list, request: dict, output: Path, completed=None) -> None:
         """Publish a completed revision or expose a worker or publication failure to the poller."""
         from clipflow.application.editing.agent_cut import apply_cut
 
@@ -1395,6 +1400,8 @@ class EditJobs:
             else:
                 self._cuts[tuple(plans)] = request, result
             self._condition.notify_all()
+        if completed:
+            completed(result)
 
     def start_block_map(
         self,

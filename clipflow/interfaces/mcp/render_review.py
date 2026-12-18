@@ -18,7 +18,7 @@ class _Turn:
     scope: TaskScope | None = None
 
 
-def _video(route, report):
+def rendered_video(route, report):
     """Only accept delivery fields produced by full render operations."""
     if route == "preview_edit":
         return report.get("preview") if report.get("state") == "done" else None
@@ -102,7 +102,7 @@ class RenderReview:
             if turn is not _AMBIGUOUS and turn.scope is None and scope:
                 turn.scope = scope
             return result
-        video = _video(route, report)
+        video = rendered_video(route, report)
         if not video:
             return result
         if turn is _AMBIGUOUS:
