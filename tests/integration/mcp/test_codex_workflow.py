@@ -428,7 +428,7 @@ def test_discovery_and_compact_contract(draft):
     assert "workflow" in json.loads(result[0].text)["actions"]
     schema = asyncio.run(server.call_tool("project_context", {"guide_for": "review_edit", "action": "workflow"}))
     assert set(json.loads(schema[0].text)["options"]["discriminator"]["mapping"]) == {
-        "start", "status", "pause", "resume", "advance", "event"
+        "start", "status", "pause", "resume", "advance", "feedback", "event"
     }
     with pytest.raises(ToolError):
         call(server, op="event", event="UserPromptSubmit", session_id="a", turn_id="b", prompt="private text")

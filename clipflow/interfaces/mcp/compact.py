@@ -365,6 +365,8 @@ def create_compact_server(jobs):
         Use edit_map for zero-based planned cuts. Read more via workflow status with map_offset=next_offset.
         Default refine then review. Use iterations instead of max_iterations for an exact count.
         Exact cycles continue automatically after verified. Otherwise use next_goal to continue.
+        Use workflow op=feedback without a run to list Live notes or send id, version, status and reply.
+        For a nested Live project pass its workspace-relative live_project directory on feedback and start.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):

@@ -1,10 +1,11 @@
 # The CLI owns discovery and publishes only completed local files.
 param([Parameter(Mandatory=$true)][string]$Playlist, [string]$SessionPath)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="ClipFlow Live" Width="786" Height="566" MinWidth="536" MinHeight="320"
+ Title="ClipFlow Live" Width="876" Height="594" MinWidth="650" MinHeight="380" AllowDrop="True"
  WindowStartupLocation="CenterScreen" Background="#0C0D0F" Foreground="#DBDFE1"
  FontFamily="Consolas" FontSize="13" UseLayoutRounding="True">
  <Window.Resources>
@@ -66,12 +67,15 @@ Add-Type -AssemblyName PresentationFramework
   <DockPanel Margin="12,0">
    <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow live</TextBlock>
    <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
+   <Button Name="OpenFile" Content="open" DockPanel.Dock="Right" ToolTip="Open a new V0 (Ctrl+O or drop a video)"/>
+   <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" ToolTip="Review comments (N)"/>
    <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="[G] track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
    <CheckBox Name="Follow" DockPanel.Dock="Right" Content="latest" IsChecked="True" Margin="14,0" ToolTip="Follow new renders"/>
    <TextBlock Name="Status" VerticalAlignment="Center" Foreground="#A6B0B4" Margin="15,0" TextTrimming="CharacterEllipsis"/>
   </DockPanel>
   <Grid Grid.Row="1" Background="Black" ClipToBounds="True">
    <MediaElement Name="Video" LoadedBehavior="Manual" UnloadedBehavior="Close" ScrubbingEnabled="True" Stretch="Uniform" Volume="0.5"/>
+   <Image Name="Still" Stretch="Uniform" IsHitTestVisible="False" Visibility="Collapsed"/>
    <Canvas Name="ImageCursor" IsHitTestVisible="False">
     <Path Name="Arrow" Visibility="Collapsed" Fill="#FFC172" Stroke="#111111" StrokeThickness="1.5" Data="M0,0 L1,21 7,15 12,24 16,22 11,13 20,13 Z"/>
    </Canvas>
@@ -88,14 +92,37 @@ Add-Type -AssemblyName PresentationFramework
    </Border>
   </Grid>
   <StackPanel Grid.Row="2" Margin="7,3,7,5">
+   <Border Name="ReviewPanel" Visibility="Collapsed" BorderBrush="#68E09F" BorderThickness="2,0,0,0" Padding="9,3" Margin="5,2">
+    <StackPanel>
+     <DockPanel>
+      <Button Name="Dismiss" Content="[Esc] close" DockPanel.Dock="Right"/>
+      <Button Name="Decision" Content="resolve" DockPanel.Dock="Right" Foreground="#68E09F"/>
+      <Button Name="Jump" Content="original" DockPanel.Dock="Right"/>
+      <Button Name="CompareNote" Content="compare" DockPanel.Dock="Right"/>
+      <ComboBox Name="NoteList" DisplayMemberPath="Label" MaxDropDownHeight="160"/>
+     </DockPanel>
+     <TextBlock Name="NoteTitle" Foreground="#68E09F" Margin="0,2" TextWrapping="Wrap"/>
+     <ScrollViewer MaxHeight="76" VerticalScrollBarVisibility="Auto">
+      <TextBlock Name="NoteBody" TextWrapping="Wrap" Foreground="#DCE1E3"/>
+     </ScrollViewer>
+     <DockPanel Name="Editor">
+      <Button Name="SaveNote" Content="[Enter] save" DockPanel.Dock="Right" Foreground="#68E09F"/>
+      <TextBox Name="Comment" Padding="5" MaxLength="2000" MaxHeight="80" TextWrapping="Wrap" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50" VerticalScrollBarVisibility="Auto"/>
+     </DockPanel>
+    </StackPanel>
+   </Border>
+   <TextBlock Name="ReviewMessage" Foreground="#9FCBFA" Margin="5,2" TextWrapping="Wrap"/>
    <TextBlock Name="TaskLine" Margin="5,2,5,3" Foreground="#FFC172" TextWrapping="Wrap" Visibility="Collapsed"/>
    <Grid Margin="5,0">
     <Slider Name="Seek" IsMoveToPointEnabled="True" Minimum="0" Maximum="1" IsEnabled="False" VerticalAlignment="Center"/>
     <Canvas Name="Rail" IsHitTestVisible="False" Height="18">
+     <Canvas Name="Ticks" IsHitTestVisible="False"/>
      <Path Name="Marker" Visibility="Collapsed" Fill="#FFC172" Data="M0,0 L10,0 6,5 6,16 4,16 4,5 Z"/>
     </Canvas>
    </Grid>
    <DockPanel>
+    <Button Name="Mark" DockPanel.Dock="Right" Content="[M] note" Foreground="#9FCBFA"/>
+    <Button Name="Loop" DockPanel.Dock="Right" Content="[L]" ToolTip="Set In and Out using [ and ], then toggle loop (L)"/>
     <Button Name="Play" Content="play" Foreground="#68E09F" IsEnabled="False" Width="51" ToolTip="Play or pause (Space)"/>
     <Button Name="Restart" Content="[0]" IsEnabled="False" ToolTip="Restart (Home)"/>
     <TextBlock Name="Clock" VerticalAlignment="Center" Foreground="#B9C1C5" Margin="6,0,8,0" Text="00:00 / 00:00"/>
@@ -132,10 +159,12 @@ foreach ($name in 'Video','Hint','Play','Restart','Seek','Clock','Volume','Mute'
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 $state = @{ Items=@(); Current=''; Ready=$false; Playing=$false; Ended=$false; Busy=$false; At=0.0; Last='' }
+. (Join-Path $PSScriptRoot 'live_review.ps1')
 
 function Set-Playback([bool]$Running) {
     $state.Playing = $Running
     if ($Running) {
+        Hide-Still
         if ($state.Ended) { $Video.Position = [TimeSpan]::Zero; $state.Ended = $false }
         $Video.Play()
         $Play.Content = 'pause'
@@ -148,11 +177,13 @@ function Set-Playback([bool]$Running) {
 function Show-Revision($Item) {
     if (!$Item -or $Item.Id -eq $state.Current) { return }
     if ($state.Ready) {
-        $state.At = if ($state.Ended) { 0.0 } else { $Video.Position.TotalSeconds }
+        $state.At = Get-Position
     }
+    if ($null -ne $review.JumpAt) { $state.At = $review.JumpAt; $review.JumpAt = $null }
     $state.Ready = $false
     $state.Ended = $false
     $state.Current = $Item.Id
+    Start-Review
     $state.ShownAt = $null
     $state.CueText = $state.Cue = $null
     if ($TrackAgent.IsChecked) { $state.At = 0.0 }
@@ -184,13 +215,17 @@ function Read-Revisions {
     $Versions.Items.Clear()
     $state.Items = @(ConvertFrom-Json -InputObject $text | ForEach-Object { $_ })
     foreach ($entry in $state.Items) {
-        $label = 'V{0:D2}  -  {1}' -f ($Versions.Items.Count+1), $entry.name
+        $label = 'V{0:D2}  -  {1}' -f $Versions.Items.Count, $entry.name
         $index = $Versions.Items.Add([pscustomobject]@{Label=$label; Id=$entry.id; Path=$entry.path; Marker=$entry.marker})
         if ($entry.id -eq $state.Current) { $Versions.SelectedIndex = $index }
     }
-    $Versions.IsEnabled = $state.Items.Count -gt 0
+    $Versions.IsEnabled = $state.Items.Count -gt 0 -and !$review.Editing
     $state.Busy = $false
     if (!$state.Items.Count) {
+        Hide-Still
+        Clear-Range
+        $review.Clock = $null
+        $Ticks.Children.Clear()
         $Video.Close()
         $state.Current = ''
         $state.MarkerFile = $state.Target = $state.ShownAt = $null
@@ -204,7 +239,7 @@ function Read-Revisions {
         $Seek.Value = 0
         $Follow.IsChecked = $true
     }
-    if ($Follow.IsChecked -or !$state.Current) { Select-Latest }
+    if ($Follow.IsChecked -or !$state.Current -or $Versions.SelectedIndex -lt 0) { Select-Latest }
 }
 
 function Format-Clock([double]$Seconds) {
@@ -214,12 +249,13 @@ function Format-Clock([double]$Seconds) {
 $Video.add_MediaOpened({
     if (!$Video.NaturalDuration.HasTimeSpan) { return }
     $Seek.Maximum = $Video.NaturalDuration.TimeSpan.TotalSeconds
-    if ($state.At -ge $Seek.Maximum) { $state.At = 0.0 }
+    if ($state.At -ge $Seek.Maximum) { $state.At = [math]::Max(0.0,$Seek.Maximum - 0.001) }
     $Hint.Visibility = 'Collapsed'
     $state.Ready = $true
     $Play.IsEnabled = $Restart.IsEnabled = $Seek.IsEnabled = $true
     Set-Playback $state.Playing
     $Video.Position = [TimeSpan]::FromSeconds($state.At)
+    Sync-PausedFrame
 })
 $Video.add_MediaFailed({
     $Hint.Text = 'Cannot play this file. Try an H.264 MP4 or another version.'
@@ -229,6 +265,7 @@ $Video.add_MediaFailed({
     $Play.Content = 'play'
 })
 $Video.add_MediaEnded({
+    if ($review.Loop) { Restart-Loop; return }
     Set-Playback $false
     $state.Ended = $true
 })
@@ -243,6 +280,7 @@ $Video.add_MouseLeftButtonDown({ if ($state.Ready) { Start-ManualPlayback $false
 $Restart.add_Click({ Start-ManualPlayback $true })
 $Seek.add_ValueChanged({
     if ($state.Ready -and !$state.Busy) {
+        Hide-Still
         $TrackAgent.IsChecked = $false
         $Video.Position = [TimeSpan]::FromSeconds($Seek.Value)
         $state.Ended = $false
@@ -342,6 +380,8 @@ function Select-Tracked {
 }
 
 $TrackAgent.add_Checked({
+    Hide-Still
+    Clear-Range
     $state.ShownAt = $null
     $Follow.IsChecked = $true
     if ($state.Ready) { Set-Playback $false }
@@ -358,7 +398,8 @@ function Switch-Tracking {
 $Agent.add_Click({ Switch-Details })
 $window.add_PreviewKeyDown({
     param($sender,$event)
-    if ($Versions.IsDropDownOpen) { return }
+    if ($Versions.IsDropDownOpen -or $NoteList.IsDropDownOpen) { return }
+    if (Invoke-ReviewKey $event) { return }
     if ($event.Key -eq 'G') {
         if (!$event.IsRepeat) { Switch-Tracking }
         $event.Handled = $true
@@ -369,8 +410,6 @@ $window.add_PreviewKeyDown({
     switch ($event.Key) {
         'Space' { Start-ManualPlayback $false }
         'Home' { Start-ManualPlayback $true }
-        'Left' { $Seek.Value = [math]::Max(0.0,$Video.Position.TotalSeconds-2) }
-        'Right' { $Seek.Value = [math]::Min($Seek.Maximum,$Video.Position.TotalSeconds+2) }
         default { return }
     }
     $event.Handled = $true
@@ -417,6 +456,7 @@ function Read-Live {
     Read-Revisions
     Read-Activity
     Read-Cue
+    Sync-Notes
 }
 
 # The CLI wakes the UI after directory notifications. Coalesce pending messages.
@@ -449,8 +489,8 @@ $timer.add_Tick({
     else { $Status.Text = $Versions.SelectedItem.Label }
     if ($state.Ready) {
         $state.Busy = $true
-        if (!$Seek.IsMouseCaptureWithin) { $Seek.Value = $Video.Position.TotalSeconds }
-        $Clock.Text = (Format-Clock $Video.Position.TotalSeconds) + ' / ' + (Format-Clock $Seek.Maximum)
+        if (!$Seek.IsMouseCaptureWithin) { $Seek.Value = Get-Position }
+        Update-Clock
         $state.Busy = $false
     }
 })

@@ -1,10 +1,13 @@
 """Coordinate bounded Codex edit passes with the workspace visual review journal."""
 
 import json
+import sqlite3
 from typing import Annotated, Literal, Optional, Union
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from clipflow.application import live_feedback
+from clipflow.application.live_media import session_files
 from clipflow.application.mcp import edit_map
 from clipflow.application.mcp import review_memory as memory
 from clipflow.infrastructure.json_io import digest_json
@@ -47,6 +50,8 @@ class Start(_Run):
 
     op: Literal["start"]
     baseline: str = Field(min_length=1)
+    live_project: Optional[str] = Field(default=None, min_length=1,
+        description="Optional workspace-relative project directory containing output/live.")
     intent: Optional[str] = Field(default=None, description="Short creative direction for this edit.")
     preserve: Optional[list[str]] = Field(default=None, description="User constraints and decisions worth keeping.")
     cut_frames: Optional[list[int]] = Field(default=None, description="Known interior boundaries in zero-based output frames for an external draft.")
@@ -149,7 +154,26 @@ class Event(memory._Options):
         return digest_json([self.session_id])[:16] + digest_json([self.session_id, self.turn_id])[:16]
 
 
-REQUEST = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Event], Field(discriminator="op")])
+class Feedback(memory._Options):
+    """Read Live comments without a run or respond to one using its current version."""
+
+    op: Literal["feedback"]
+    live_project: Optional[str] = Field(default=None, min_length=1)
+    offset: int = Field(default=0, ge=0)
+    id: Optional[str] = Field(default=None, pattern="^[a-f0-9]{32}$")
+    version: Optional[int] = Field(default=None, ge=1)
+    status: Optional[Literal["in_progress", "addressed", "needs_review"]] = None
+    reply: Optional[str] = Field(default=None, min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def complete(self):
+        fields = (self.id, self.version, self.status, self.reply)
+        if any(fields) and not all(fields):
+            raise ValueError("Send id, version, status and reply together")
+        return self
+
+
+REQUEST = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Feedback, Event], Field(discriminator="op")])
 
 
 def workflow_schema() -> dict:
@@ -160,7 +184,7 @@ def workflow_schema() -> dict:
 
 
 def _configure(state, request):
-    state["direction"] = request.model_dump(include={"intent", "preserve"}, exclude_none=True)
+    state["direction"] = request.model_dump(include={"intent", "preserve", "live_project"}, exclude_none=True)
     state["automatic"] = False
     state["exact"] = request.iterations is not None
     state["max_iterations"] = request.iterations or request.max_iterations
@@ -442,7 +466,57 @@ def register_render(workspace, run: str, video: str, report=None) -> dict:
         return {k: status[k] for k in ("run", "status", "baseline", "stage", "iteration", "max_iterations", "next", "edit_map")}
 
 
+def _live_folder(workspace, project):
+    root = workspace.contained(workspace.root / (project or "."))
+    if project and not root.is_dir():
+        raise ValueError("Choose a project directory inside the workspace")
+    return workspace.contained(root / "output/live")
+
+
+def _feedback(workspace, result, request=None):
+    """Keep user text in tool data, never in a hook or an executable instruction."""
+    project = request.live_project if request else result.get("direction", {}).get("live_project")
+    folder = _live_folder(workspace, project)
+    if request and request.id:
+        live_feedback.update(folder, request.id, request.version, request.status, request.reply)
+    if not request and not (folder / live_feedback.DB).is_file():
+        return result
+    info = None
+    if result.get("baseline"):
+        path = memory._media(workspace, result["baseline"])
+        info = live_feedback.navigation(path)
+        if path.parent == folder:
+            info = live_feedback.read_navigation(path)
+    notes = live_feedback.notes(folder, include_resolved=False, info=info)
+    offset = request.offset if request else 0
+    if notes or request:
+        page = notes[offset:offset + 8]
+        for note in page:
+            note["video"] = (folder / note["video"]).relative_to(workspace.root).as_posix()
+        result["feedback"] = dict(items=page, total=len(notes),
+                                  next_offset=offset + 8 if offset + 8 < len(notes) else None)
+        if request and folder.is_dir():
+            files = list(session_files(folder).values())
+            if files:
+                result["feedback"].update(initial=files[0].relative_to(workspace.root).as_posix(),
+                                          latest=files[-1].relative_to(workspace.root).as_posix())
+    return result
+
+
 def workflow(workspace, options: dict) -> dict:
+    """Expose active project feedback alongside the current workflow."""
+    if options.get("op") == "feedback":
+        return _feedback(workspace, {}, Feedback.model_validate(options))
+    result = _workflow(workspace, options)
+    if options.get("op") == "event" or "map_offset" in options:
+        return result
+    try:
+        return _feedback(workspace, result)
+    except (OSError, ValueError, LookupError, TypeError, sqlite3.Error):
+        return dict(result, feedback_error="Live comments unavailable. Retry op=feedback.")
+
+
+def _workflow(workspace, options: dict) -> dict:
     """Persist one workflow per Codex session and turn."""
     request = REQUEST.validate_python(options)
     hook = isinstance(request, Event)
@@ -462,6 +536,8 @@ def workflow(workspace, options: dict) -> dict:
     with memory._history(workspace) as db:
         row = _load_run(db, run)
         if isinstance(request, Start):
+            if request.live_project:
+                _live_folder(workspace, request.live_project)
             path = memory._media(workspace, request.baseline)
             baseline = path.relative_to(workspace.root).as_posix()
             if row:

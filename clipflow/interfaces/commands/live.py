@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,6 +18,7 @@ from clipflow.application.live_media import publish, revisions
 from clipflow.application.live_media import session_files as _session_files
 from clipflow.infrastructure import live_windows
 from clipflow.infrastructure.json_io import write_json_atomic
+from clipflow.interfaces.commands.live_review import ReviewSession, open_video
 
 
 def _bounds(header: str, size: int) -> tuple[int, int]:
@@ -151,6 +153,9 @@ def _desktop(folder: Path) -> int:
             try:
                 # The window installs its message hook before announcing its handle.
                 hwnd = int(window.stdout.readline() or 0)
+                worker = threading.Thread(target=ReviewSession(folder, Path(tmp)).serve,
+                                          args=(window.stdout,), daemon=True)
+                worker.start()
                 while hwnd:
                     current = _session_files(folder)
                     if list(current) != list(files):
@@ -160,6 +165,7 @@ def _desktop(folder: Path) -> int:
                     if not changed(window):
                         break
                 window.wait()
+                worker.join()
                 if window.returncode:
                     print("Windows playback unavailable. Try clipflow live --browser.", file=sys.stderr)
                 return window.returncode
@@ -171,6 +177,24 @@ def _desktop(folder: Path) -> int:
 def handle_live(args: argparse.Namespace) -> int:
     """Open a local player or publish a finished revision without starting a server."""
     try:
+        if args.project is not None:
+            if args.folder != Path("output/live"):
+                raise ValueError("Use --project or --folder, not both.")
+            root = args.project
+            if not root.is_dir() and (Path("output") / root).is_dir():
+                root = Path("output") / root
+            if not root.is_dir() and not (args.video or args.begin):
+                raise ValueError("Choose an existing project directory or start with a video.")
+            args.folder = root / "output/live"
+            if not args.folder.exists() and not (args.video or args.begin):
+                for video in sorted((root / "output/mcp").glob("project-*/preview.mp4"),
+                                    key=lambda p: p.stat().st_mtime_ns):
+                    if video.with_name("report.json").is_file():
+                        publish(video, args.folder)
+        if args.video:
+            if args.publish or args.begin or args.status or args.at is not None:
+                raise ValueError("Open a video separately from publication and session commands.")
+            print(open_video(args.video, args.folder))
         if args.begin is not None or args.status is not None:
             args.folder.mkdir(parents=True, exist_ok=True)
             path = args.folder / ".session.json"
