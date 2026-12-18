@@ -54,7 +54,12 @@ $timer.add_Tick({
                 if ((Get-CurrentFrame) -ne 9) { throw 'Marker jump failed' }
                 [void](Invoke-ReviewKey ([pscustomobject]@{Key='Return';Handled=$false}))
                 if ($review.Notes[0].status -ne 'resolved' -or @($review.Pending.Values | Where-Object { $_.action -eq 'decision' }).Count) { throw 'Enter changed a note' }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='F1';Handled=$false}))
+                if (!$Help.IsVisible -or $HelpText.Text -notmatch 'Shift\+Tab') { throw 'Help missing' }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='Escape';Handled=$false}))
+                if ($Help.IsVisible -or !$ReviewPanel.IsVisible) { throw 'Esc should close help first' }
                 Switch-Loop
+                if ($Loop.Content -ne 'looping') { throw 'Loop label' }
                 $check.Looped = [DateTime]::Now.AddSeconds(1.5)
                 $check.Step++
             }

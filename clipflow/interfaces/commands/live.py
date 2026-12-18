@@ -140,7 +140,7 @@ def _desktop(folder: Path) -> int:
         playlist = Path(tmp) / "versions.json"
         files = {}
         _write_playlist(playlist, files)
-        print(f"ClipFlow Live  |  Watching {folder}", flush=True)
+        print(f"ClipFlow  |  Watching {folder}", flush=True)
         command = [str(shell), "-NoProfile", "-NonInteractive", "-STA", "-File", str(script), str(playlist)]
         command.append(str(folder / ".session.json"))
         with (
@@ -233,13 +233,13 @@ def handle_live(args: argparse.Namespace) -> int:
             return _desktop(args.folder)
         with Player(args.folder, args.port) as server:
             url = f"http://127.0.0.1:{server.server_port}/"
-            print(f"ClipFlow Live  {url}\nWatching {server.folder}\nCtrl+C to stop.", flush=True)
+            print(f"ClipFlow  {url}\nWatching {server.folder}\nCtrl+C to stop.", flush=True)
             if not args.no_open:
                 webbrowser.open(url)
             server.serve_forever()
     except KeyboardInterrupt:
         pass
     except (OSError, ValueError, OverflowError) as exc:
-        print(f"ClipFlow Live failed: {exc}", file=sys.stderr)
+        print(f"ClipFlow failed: {exc}", file=sys.stderr)
         return 1
     return 0
