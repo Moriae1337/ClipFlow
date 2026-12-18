@@ -1,88 +1,22 @@
 """Serve local versioned MP4 previews and publish finished renders atomically."""
 
 import argparse
-import hashlib
 import json
 import os
 import re
-import shutil
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import webbrowser
-from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from clipflow.application import live_activity
+from clipflow.application.live_media import publish, revisions
+from clipflow.application.live_media import session_files as _session_files
+from clipflow.infrastructure import live_windows
 from clipflow.infrastructure.json_io import write_json_atomic
-
-
-@lru_cache(maxsize=256)
-def _complete(path: Path, size: int, modified: int) -> bool:
-    """Check top-level MP4 box boundaries without reading the video payload."""
-    boxes = set()
-    with path.open("rb") as f:
-        while f.tell() < size:
-            offset = f.tell()
-            header = f.read(8)
-            if len(header) != 8:
-                return False
-            length, kind = struct.unpack(">I4s", header)
-            if length == 1:
-                length = int.from_bytes(f.read(8), "big")
-            if length == 0:
-                length = size - offset
-            if length < f.tell() - offset or offset + length > size:
-                return False
-            boxes.add(kind)
-            f.seek(offset + length)
-    return {b"ftyp", b"moov", b"mdat"} <= boxes
-
-
-def publish(source: Path, folder: Path) -> Path:
-    """Snapshot one finished render under a unique name in the watched directory."""
-    if source.suffix.lower() != ".mp4" or not source.is_file():
-        raise ValueError("Choose a finished MP4 file.")
-    before = source.stat()
-    folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False, suffix=".part") as temp:
-        staging = Path(temp.name)
-    try:
-        shutil.copyfile(source, staging)
-        info = staging.stat()
-        if source.stat().st_mtime_ns != before.st_mtime_ns or info.st_size != before.st_size:
-            raise ValueError("The source changed during publication.")
-        if not _complete(staging, info.st_size, info.st_mtime_ns):
-            raise ValueError("Incomplete MP4 container.")
-        final = folder / f"{source.stem}-{staging.stem}.mp4"
-        staging.rename(final)
-        live_activity.link_snapshot(source, final)
-        return final
-    finally:
-        staging.unlink(missing_ok=True)
-
-
-def revisions(folder: Path) -> dict[str, Path]:
-    """Return immutable media URLs in publication order, skipping incomplete writes."""
-    files = []
-    for path in folder.iterdir():
-        if path.suffix.lower() != ".mp4" or path.name.startswith("."):
-            continue
-        try:
-            if path.is_symlink() or not path.is_file():
-                continue
-            info = path.stat()
-            if not _complete(path, info.st_size, info.st_mtime_ns):
-                continue
-        except OSError:
-            continue
-        identity = f"{path.name}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
-        url = "/media/" + hashlib.sha256(os.fsencode(identity)).hexdigest()
-        files.append((info.st_mtime_ns, path.name, url, path))
-    return {url: path for _, _, url, path in sorted(files)}
 
 
 def _bounds(header: str, size: int) -> tuple[int, int]:
@@ -191,18 +125,7 @@ def _write_playlist(path: Path, files: dict[str, Path]) -> None:
         }
         for key, file in files.items()
     ]
-    staging = path.with_suffix(".tmp")
-    staging.write_text(json.dumps(entries), encoding="utf-8")
-    staging.replace(path)
-
-
-def _session_files(folder: Path) -> dict[str, Path]:
-    """Hide earlier projects from a new session without deleting any media."""
-    session = folder / ".session.json"
-    previous = set()
-    if session.is_file():
-        previous.update(json.loads(session.read_text(encoding="utf8"))["previous"])
-    return {key: path for key, path in revisions(folder).items() if key not in previous}
+    write_json_atomic(path, entries)
 
 
 def _desktop(folder: Path) -> int:
@@ -213,25 +136,30 @@ def _desktop(folder: Path) -> int:
     script = Path(__file__).with_name("live.ps1")
     with tempfile.TemporaryDirectory(prefix="clipflow-live-") as tmp:
         playlist = Path(tmp) / "versions.json"
-        files = _session_files(folder)
+        files = {}
         _write_playlist(playlist, files)
         print(f"ClipFlow Live  |  Watching {folder}", flush=True)
         command = [str(shell), "-NoProfile", "-NonInteractive", "-STA", "-File", str(script), str(playlist)]
         command.append(str(folder / ".session.json"))
-        with subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW) as window:
+        with (
+            live_windows.changes(folder) as changed,
+            live_windows.listener(folder),
+            subprocess.Popen(
+                command, creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE
+            ) as window,
+        ):
             try:
-                while window.poll() is None:
-                    try:
-                        window.wait(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        current = _session_files(folder)
-                        if list(current) != list(files):
-                            try:
-                                _write_playlist(playlist, current)
-                            except PermissionError:
-                                # Windows may still be closing a short-lived reader.
-                                continue
-                            files = current
+                # The window installs its message hook before announcing its handle.
+                hwnd = int(window.stdout.readline() or 0)
+                while hwnd:
+                    current = _session_files(folder)
+                    if list(current) != list(files):
+                        _write_playlist(playlist, current)
+                        files = current
+                    live_windows.notify(hwnd, window.pid)
+                    if not changed(window):
+                        break
+                window.wait()
                 if window.returncode:
                     print("Windows playback unavailable. Try clipflow live --browser.", file=sys.stderr)
                 return window.returncode

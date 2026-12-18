@@ -5,7 +5,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictInt
 
-from clipflow.application import live_activity
 from clipflow.application.mcp import edit_workflow, review_memory
 from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
 from clipflow.interfaces.mcp.compact_routes import ACTIONS, CompactActions, guide
@@ -36,8 +35,16 @@ def create_compact_server(jobs):
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
 
+    from clipflow.interfaces.mcp.live_events import observe
+
+    workspace = getattr(jobs, "workspace", None)
+
+    class LiveServer(FastMCP):
+        async def call_tool(self, name, arguments):
+            return await observe(workspace, super().call_tool, name, arguments)
+
     actions = CompactActions(jobs)
-    server = FastMCP("ClipFlow", lifespan=actions.lifespan, instructions=SERVER_INSTRUCTIONS)
+    server = LiveServer("ClipFlow", lifespan=actions.lifespan, instructions=SERVER_INSTRUCTIONS)
 
     actions.operations.get_context = server.get_context
     reviews = RenderReview(server)
@@ -320,10 +327,7 @@ def create_compact_server(jobs):
         if (action in ("render", "stack", "encode") and options.get("preview") is None
                 and not options.get("transparent")):
             return await render("compose_layers", action, options, task_scope)
-        result = await actions.call("compose_layers", action, options)
-        if action == "segment":
-            await anyio.to_thread.run_sync(live_activity.report, jobs.workspace, action, options, result)
-        return result
+        return await actions.call("compose_layers", action, options)
 
     @server.tool(structured_output=False)
     async def preview_edit(
@@ -368,15 +372,12 @@ def create_compact_server(jobs):
                     reviews.event(options, result)
                 return result
             if action == "frames":
-                result = await reviews.frames(jobs, actions, options or {})
-                await anyio.to_thread.run_sync(live_activity.report, jobs.workspace, action, options, result)
-                return result
+                return await reviews.frames(jobs, actions, options or {})
             if action in review_memory.ACTIONS:
                 result = await anyio.to_thread.run_sync(
                     review_memory.review_iteration, jobs.workspace, action, options or {}
                 )
                 if action == "compare":
-                    await anyio.to_thread.run_sync(live_activity.report, jobs.workspace, action, options, result)
                     return with_sheets(result, "comparison", "1 baseline, 2 candidate, video seconds")
                 return result
             return await actions.call("review_edit", action, options or {})

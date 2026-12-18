@@ -43,11 +43,27 @@ Use `clipflow live --begin "First cut"` to open a fresh Windows session that
 hides previous renders. From a second terminal, `clipflow live --status "Checking dialogue"`
 updates the public task without moving the playhead.
 
-With the default workspace folder, a fresh compact MCP server reports
-successful `review_edit.frames` (last sampled time), `review_edit.compare`
-(baseline, focus and intent), and `compose_layers.segment` (seed and optional
-box center) on the published MP4 or its unchanged original. Other tools
-and custom scripts can send a public update to the latest revision.
+Open the Windows player in the same workspace as the compact MCP server.
+Restart an older server and window once after upgrading. All 14 tools report
+their actual calls automatically while the window is open on `output/live`.
+Press I to see the last five events, even before a render. The local
+`.activity.json` keeps 64 events with operation, call ID, timing, outcome
+and optional revision IDs. It excludes tool payloads, raw errors and prompts.
+This requires no model calls, tool arguments or extra MCP response content.
+
+The server snapshots completed MP4 cuts, composition previews and full MP4
+renders automatically. Source preparation and cut workers report completion
+even if the client has yet to poll for the result. Repeated reports reuse the
+same snapshot. Copies take local disk space and remain after closing Live.
+Windows signals wake the player on changes. The playback clock and cursor
+animation run locally. Closing the last window stops automatic publication.
+
+G follows timecoded operations on a published MP4 or its unchanged original.
+Examples include the last sampled frame, comparison baseline, audio range
+start, color sample and segmentation seed with box center. Comparison markers
+can include the supplied focus and intent. Actions without a matching video
+clock update the status only. For scripts outside MCP, optional manual cues
+still work on the latest revision.
 
 ```powershell
 clipflow live --at 3.25 --point 0.48 0.52 --note "Check the hand silhouette against the light."
@@ -62,14 +78,14 @@ systems), or `--no-open` to serve without opening a tab. This also works if
 local policies prevent PowerShell scripts. Stop the browser server with
 Ctrl+C in its terminal. Use `--port 0` to choose a free browser port.
 
-Ask the agent to run `clipflow live --publish path/to/draft.mp4` after each
-watchable render. This snapshots the file into `output/live` under a unique
-name. The agent can also move finished MP4s directly into that directory.
+For external renders or browser-only sessions, run
+`clipflow live --publish path/to/draft.mp4`. This snapshots the file into
+`output/live` under a unique name. You can also move finished MP4s into that directory.
 Use a different filename for each revision. For a separate edit, pass the
 same `--folder` to both commands. Only put previews in that folder. Local
 processes can read the MP4s while the server is running.
 
-The player checks for updates about once a second. Follow latest keeps the
+The browser player checks for updates about once a second. Follow latest keeps the
 playhead and pause state when possible. Select an older version to turn it
 off. Restart or Play from start restarts the current version. Each viewer is independent.
 Use H.264 MP4 with optional AAC audio. Updates happen
