@@ -30,16 +30,22 @@ def mark(
         raise ValueError("Choose a valid preview and a nonnegative time in seconds.")
     if point is not None and (len(point) != 2 or not all(0 <= x <= 1 for x in point)):
         raise ValueError("Use relative point coordinates from 0 to 1.")
-    write_json_atomic(
-        folder / f".agent-{key}.json",
-        {
-            "seconds": seconds,
-            "action": action[:60],
-            "note": note[:400],
-            "point": point,
-            "updated": time.time(),
-        },
-    )
+    marker = folder / f".agent-{key}.json"
+    now = time.time()
+    event = dict(seconds=seconds, action=action[:60], note=note[:400], point=point, updated=now)
+    # Keep a short tail so a burst between two desktop refreshes can be followed in order.
+    recent = []
+    if not marker.is_symlink():
+        try:
+            previous = json.loads(marker.read_text(encoding="utf8"))
+            tail = previous.pop("recent", [])
+            if now <= previous["updated"] < now + 1:
+                # Sequential writes can share a clock tick on Windows.
+                event["updated"] = math.nextafter(previous["updated"], math.inf)
+            recent = [cue for cue in [*tail[-30:], previous] if now - 5 <= cue["updated"] < event["updated"]]
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            pass
+    write_json_atomic(marker, {**event, "recent": recent})
 
 
 def report(workspace, action: str, options: dict, result) -> None:

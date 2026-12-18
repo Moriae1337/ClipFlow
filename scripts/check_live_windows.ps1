@@ -6,6 +6,7 @@ $cueFile = [IO.Path]::GetTempFileName()
 $one = @{id='one';path=(Resolve-Path -LiteralPath $First).Path;name='Original'}
 $two = @{id='two';path=(Resolve-Path -LiteralPath $Second).Path;name='Grade'}
 $one.marker = $cueFile
+$two.marker = $cueFile + '.second'
 function Save-Entries($entries) {
     [IO.File]::WriteAllText($manifest,(ConvertTo-Json -InputObject $entries))
 }
@@ -29,6 +30,9 @@ try {
     $timer.Start()
     Read-Revisions
     if ($state.Current -or $state.Items.Count) {throw 'Unexpected clip'}
+    Switch-Tracking
+    if (!$TrackAgent.IsChecked) {throw 'Could not arm tracking before the first render'}
+    Switch-Tracking
     Save-Entries @($one)
     Read-Revisions
     Wait-Until {$state.Ready}
@@ -61,10 +65,34 @@ try {
     if ($Video.Position.TotalSeconds -lt 3 -or $Arrow.Visibility -ne 'Collapsed') { throw 'Marker moved viewer' }
     Switch-Details
     if ($EventNote.Text -ne 'Check contrast' -or !$Details.IsVisible) {throw 'Note missing'}
-    GoTo-Marker
+    Save-Entries @($one)
+    Read-Revisions
+    Switch-Tracking
     Wait-Until {$Arrow.Visibility -eq 'Visible' -and [math]::Abs($Video.Position.TotalSeconds-1.25) -lt 0.1}
-    Write-Output "Agent marker, note and jump verified at $($Video.Position.TotalSeconds)"
+    [IO.File]::WriteAllText($cueFile,'{"seconds":2.75,"note":"Third","action":"test","updated":125,"recent":[{"seconds":0.5,"note":"Second","action":"test","updated":124}]}')
+    Wait-Until {$EventNote.Text -eq 'Second' -and [math]::Abs($Video.Position.TotalSeconds-0.5) -lt 0.1}
+    Wait-Until {$EventNote.Text -eq 'Third' -and [math]::Abs($Video.Position.TotalSeconds-2.75) -lt 0.1}
+    if ($state.Playing -or !$Details.IsVisible) { throw 'Tracking disturbed the note or started playback' }
+    Switch-Tracking
+    [IO.File]::WriteAllText($cueFile,'{"seconds":1,"note":"Detached","action":"test","updated":126}')
+    Wait-Until {$EventNote.Text -eq 'Detached'}
+    if ([math]::Abs($Video.Position.TotalSeconds-2.75) -gt 0.1) {throw 'Detached viewer still follows'}
+    Switch-Tracking
+    Wait-Until {[math]::Abs($Video.Position.TotalSeconds-1) -lt 0.1}
+    $Seek.Value = 3
+    if ($TrackAgent.IsChecked) {throw 'Manual seek did not detach'}
+    Switch-Tracking
+    Save-Entries @($one,$two)
+    Read-Revisions
+    Wait-Until {$state.Ready -and $state.Current -eq 'two' -and $Marker.Visibility -eq 'Collapsed'}
+    if (!$TrackAgent.IsChecked -or $Video.Position.TotalSeconds -gt 0.1) {throw 'Stale marker after version change'}
+    [IO.File]::WriteAllText($two.marker,'{"seconds":3.5,"note":"New clip","action":"test","updated":127}')
+    Wait-Until {[math]::Abs($Video.Position.TotalSeconds-3.5) -lt 0.1}
+    Start-ManualPlayback $false
+    if ($TrackAgent.IsChecked -or !$state.Playing) {throw 'Play did not detach'}
+    Write-Output 'Tracking passed: arm, follow burst, update note, detach, seek, new revision and play.'
 } finally {
     if ($window) { $window.Close() }
+    if ($two.marker) { Remove-Item -LiteralPath $two.marker -ErrorAction SilentlyContinue }
     Remove-Item -LiteralPath $manifest,$cueFile
 }

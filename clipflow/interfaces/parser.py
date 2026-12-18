@@ -31,6 +31,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     live = subparsers.add_parser("live", help="Watch local preview renders or publish a finished MP4.")
     live.add_argument("--folder", type=Path, default=Path("output/live"), help="Dedicated preview directory.")
+    live.add_argument("--begin", metavar="TITLE", help="Start a new native preview session before rendering.")
+    live.add_argument("--status", metavar="TEXT", help="Report the current public task without opening a window.")
     live.add_argument("--publish", type=Path, metavar="MP4", help="Add a finished revision and exit.")
     live.add_argument("--at", type=float, help="Mark agent activity in seconds on the latest preview.")
     live.add_argument("--note", help="Public edit note for the agent marker.")
