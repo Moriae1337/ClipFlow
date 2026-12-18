@@ -48,6 +48,30 @@
                 "choices": null
               },
               {
+                "dest": "video",
+                "option_strings": [],
+                "required": false,
+                "nargs": "?",
+                "help": "Open a local video as V0.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "project",
+                "option_strings": [
+                  "--project"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Open a ClipFlow workspace and its output/live history.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
                 "dest": "folder",
                 "option_strings": [
                   "--folder"
@@ -136,6 +160,19 @@
                 "const": null,
                 "default": null,
                 "type": "builtins.float",
+                "choices": null
+              },
+              {
+                "dest": "check",
+                "option_strings": [
+                  "--check"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Check what the native player needs and exit.",
+                "const": true,
+                "default": false,
+                "type": null,
                 "choices": null
               },
               {
