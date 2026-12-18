@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from typing import Literal
 from weakref import WeakKeyDictionary
 
+from clipflow.application.editing.inspection import render_overview
 from clipflow.application.mcp import edit_workflow
+from clipflow.interfaces.mcp.tools import with_sheets
 
 TaskScope = Literal["full_edit", "targeted"]
 _AMBIGUOUS = object()
@@ -16,6 +18,7 @@ _AMBIGUOUS = object()
 class _Turn:
     run: str
     scope: TaskScope | None = None
+    last_overview: tuple | None = None
 
 
 def _video(route, report):
@@ -123,4 +126,22 @@ class RenderReview:
             # A journal failure must not lose the path of a successful render.
             review = dict(run=turn.run, status="unbound", error=str(exc),
                           next="Check review_edit.workflow status before delivery. Report missing review.")
-        return dict(report, review_workflow=review)
+        report = dict(report, review_workflow=review)
+        if review["status"] != "active":
+            return report
+        try:
+            path = jobs.workspace.video(video, allow_generated=True)
+            if path.relative_to(jobs.workspace.root).as_posix() != review["baseline"]:
+                return report
+            signature = edit_workflow.frame_signature(path)
+            if turn.last_overview == (path, signature):
+                return report
+            overview, jpeg = await anyio.to_thread.run_sync(render_overview, path)
+            if signature != edit_workflow.frame_signature(path):
+                raise ValueError("Render changed during overview")
+        except Exception as exc:
+            # A preview decoder failure must leave the export and its review accessible.
+            return dict(report, overview=dict(status="unavailable", error=str(exc)))
+        turn.last_overview = (path, signature)
+        return with_sheets(dict(report, overview=overview, sheets=[jpeg]), "overview",
+                           "sampled video seconds only. Inspect key moments with review_edit.frames.")
