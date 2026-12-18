@@ -107,6 +107,12 @@ def create_compact_server(jobs):
             if guide_for == "plan_cut" and action in (None, "timing"):
                 return {"group": guide_for, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
             result = await actions.describe(guide_for, action)
+            if guide_for == "review_edit" and action == "frames":
+                schema = result["options"]
+                result["options"] = {**schema, "properties": {**schema["properties"], "run": {
+                    "type": "string", "pattern": "^[0-9a-f]{32}$",
+                    "description": "Workflow key when the current connection has no unique turn binding.",
+                }}}
             if guide_for == "review_edit" and action is None:
                 result["actions"].extend(review_memory.ACTIONS)
                 result["actions"].append("workflow")
@@ -341,7 +347,8 @@ def create_compact_server(jobs):
         """Review preview_edit using its original trial paths. Omit answer to see frames and questions.
 
         For any file use listen (path, start, end up to 5 s), measure (up to 30 s), or frames
-        (video, timestamps). Give these fields inside options. Do not claim unheard audio.
+        (video, timestamps). Before verified, sample the current baseline with frames.
+        Include options.run for manual or reconnected workflows. Do not claim unheard audio.
         Compare aligned renders with baseline, candidate, focus, intent and 2-4 timestamps.
         Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
         Resume with memory (baseline, optional focus). These notes never approve a cut.
@@ -356,6 +363,8 @@ def create_compact_server(jobs):
                 if options.get("op") == "event":
                     reviews.event(options, result)
                 return result
+            if action == "frames":
+                return await reviews.frames(jobs, actions, options or {})
             if action in review_memory.ACTIONS:
                 result = await anyio.to_thread.run_sync(
                     review_memory.review_iteration, jobs.workspace, action, options or {}

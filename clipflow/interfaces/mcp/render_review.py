@@ -64,6 +64,33 @@ class RenderReview:
             return _AMBIGUOUS
         return next(iter(turns.values()), None)
 
+    async def frames(self, jobs, actions, options):
+        """Credit only image-bearing responses from the current turn's render."""
+        import anyio
+
+        turn = self.capture()
+        args = dict(options)
+        run = args.pop("run", None)
+        if isinstance(turn, _Turn):
+            if run is not None and run != turn.run:
+                raise ValueError("Use the current turn key for frame review")
+            run = turn.run
+        elif run is not None:
+            run = edit_workflow.Control(op="status", run=run).run
+            if turn is _AMBIGUOUS and run not in self._turns():
+                raise ValueError("Unknown turn key for this connection")
+        if not run or not isinstance(args.get("video"), str):
+            return await actions.call("review_edit", "frames", args)
+        path = jobs.workspace.video(args["video"], allow_generated=True)
+        signature = edit_workflow.frame_signature(path)
+        result = await actions.call("review_edit", "frames", args)
+        if any(part.type == "image" and part.data for part in result):
+            indices = json.loads(result[0].text)["frame_indices"]
+            await anyio.to_thread.run_sync(
+                edit_workflow.record_frames, jobs.workspace, run, path, signature, indices
+            )
+        return result
+
     async def attach(self, jobs, turn, scope, route, result):
         """Attach review status only after the host returns a completed video."""
         import anyio

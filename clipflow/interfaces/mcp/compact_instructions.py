@@ -70,7 +70,7 @@ Use design_graphics.render for Blender depth and occlusion or HyperFrames typogr
 
 With a ClipFlow turn key, full video renders queue review automatically. Follow review_workflow on the latest render. For a targeted fix set top-level task_scope="targeted" on the first render and repeat it when polling. For a full edit without a binding, use review_edit.workflow with op=start, run=key and baseline=first draft. Use op=advance with run, stage, observation and outcome: compared with a recorded comparison ID, keep for a justified unchanged pass, rendered with a new story or audio render, verified after final playback or blocked when evidence is missing. Pause before asking for input. Never simulate hook events.
 
-Use review_edit on the rendered draft. Inspect transitions, visible speech, key actions, synchronization and the ending. Listen to the actual mix when playback is available.
+Use review_edit on the rendered draft. Before verified, call review_edit.frames on the current baseline. Inspect transitions, visible speech, key actions, synchronization and the ending. Listen to the actual mix when playback is available.
 
 For visual revisions, resume with review_edit.memory on the original baseline. Use review_edit.compare on the weakest passage, then review_edit.record with a concrete observation. Retry for a specific unresolved problem. Stop on a tie or no improvement. Recheck the chosen passage in context. For stylized edits, report the VFX name and verified export timestamp or explain the rejection or blocker. Timeline vfx_layers lists scheduled effects only. Check actual frames.
 

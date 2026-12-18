@@ -21,12 +21,19 @@ CONFIG = Path(__file__).resolve().parents[3] / ".codex" / "hooks.json"
 
 
 def client(path):
-    return create_compact_server(SimpleNamespace(workspace=Workspace(path)))
+    def sample(video, timestamps):
+        return {"sheets": [b"sample"], "frame_indices": [round(t * 24) for t in timestamps]}
+
+    return create_compact_server(SimpleNamespace(workspace=Workspace(path), inspect_frames=sample))
 
 
 def call(server, action="workflow", **options):
     reply = asyncio.run(server.call_tool("review_edit", dict(action=action, options=options)))
     return json.loads(reply[0].text)
+
+
+def frames(server, video, **options):
+    return call(server, "frames", video=video, timestamps=[0.125, 0.25], **options)
 
 
 def event(server, name="Stop", session="session", turn="turn", active=False):
@@ -87,6 +94,7 @@ def test_progress_budget_interrupt_and_resume(draft, tmp_path):
     assert event(server, active=True) == {}
     assert call(server, op="status", run=run)["status"] == "paused"
     assert call(server, op="resume", run=run)["continuations"] == 2
+    frames(server, "v1.mp4", run=run)
     done = call(server, op="advance", run=run, stage="review", observation="Checked playback", outcome="verified")
     assert done["status"] == "complete" and done["next"] is None
     assert event(server, active=True) == {}
@@ -191,7 +199,10 @@ def test_direct_export_arms_stop_and_follows_final_mix(draft, monkeypatch):
     result = render(server, "mix_audio", "render", options={"video": "base.mp4"}, task_scope="targeted")
     assert result["review_workflow"]["baseline"] == "v1.mp4"
     assert call(server, op="status", run=run)["continuations"] == 1
+    monkeypatch.undo()
+    frames(server, "v1.mp4")
     call(server, op="advance", run=run, stage="review", outcome="verified", observation="Reviewed mix")
+    respond(monkeypatch, output="v1.mp4")
     same = render(server, "mix_audio", "render", options={"video": "base.mp4"})
     assert same["review_workflow"]["status"] == "complete"
     respond(monkeypatch, video="base.mp4")
@@ -199,6 +210,60 @@ def test_direct_export_arms_stop_and_follows_final_mix(draft, monkeypatch):
     assert event(server, active=True)["decision"] == "block"
     assert event(server, "Interrupt") == {}
     assert "review_workflow" not in render(server)
+
+
+def test_review_requires_images_from_the_current_render(draft, monkeypatch):
+    server, run = draft
+    verify = dict(op="advance", stage="review", run=run, outcome="verified", observation="Reviewed")
+    with monkeypatch.context() as patch:
+        respond(patch, video="base.mp4")
+        render(server)
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        call(server, **verify)
+    frames(server, "v1.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == []
+    frames(server, "base.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == [3, 6]
+    with monkeypatch.context() as patch:
+        respond(patch, video="v1.mp4")
+        render(server)
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        call(server, **verify)
+    assert event(server)["decision"] == "block"
+    frames(server, "v1.mp4")
+    assert call(server, **verify)["status"] == "complete"
+
+
+def test_frame_evidence_rejects_wrong_turn_and_missing_images(tmp_path):
+    (tmp_path / "clip.mp4").write_bytes(b"original")
+    jobs = SimpleNamespace(workspace=Workspace(tmp_path), inspect_frames=lambda *a: {
+        "sheets": [], "frame_indices": [3, 6],
+    })
+    server = create_compact_server(jobs)
+    run = key(server)
+    call(server, op="start", run=run, baseline="clip.mp4", passes=["review"])
+    with pytest.raises(ToolError, match="current turn key"):
+        frames(server, "clip.mp4", run="0" * 32)
+    frames(server, "clip.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == []
+    assert call(server, op="advance", run=run, stage="review", observation="No image support",
+                outcome="blocked")["status"] == "paused"
+
+
+def test_changed_file_during_frame_review_does_not_count(tmp_path):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"original")
+
+    def replace(video, timestamps):
+        path.write_bytes(b"different file")
+        return {"sheets": [b"sample"], "frame_indices": [3, 6]}
+
+    server = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path), inspect_frames=replace))
+    run = key(server)
+    call(server, op="start", run=run, baseline="clip.mp4", passes=["review"])
+    with pytest.raises(ToolError, match="changed while sampling"):
+        frames(server, "clip.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == []
 
 
 def test_unhooked_and_targeted_renders_stay_idle(tmp_path, monkeypatch):

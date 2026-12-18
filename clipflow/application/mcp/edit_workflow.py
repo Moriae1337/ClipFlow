@@ -17,7 +17,7 @@ GUIDES = {
     "transitions": "Inspect both sides of the joins. Test the weakest handoff and check the next action.",
     "vfx": "Compare a local treatment against the clean passage. Protect the focal point.",
     "typography": "Check legibility, timing, occlusion and the underlying action.",
-    "review": "Check the latest export in context, including sound, joins, opening and ending.",
+    "review": "Use review_edit.frames on the current baseline. Check sound, joins, opening and ending.",
 }
 MAX_CONTINUATIONS = 2
 MAX_RETRIES = 2
@@ -111,6 +111,7 @@ def _status(state):
     return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
                 stage=stage, remaining=state["remaining"], history=state["history"],
                 continuations=state["continuations"], limit=MAX_CONTINUATIONS,
+                last_frame_indices=state.get("last_frame_indices", []),
                 next=GUIDES[stage] if stage and state["status"] == "active" else None)
 
 
@@ -144,6 +145,9 @@ def _advance(workspace, db, state, request):
         raise ValueError("Check workflow status before advancing the current pass")
     if memory._digest(memory._media(workspace, state["baseline"])) != state["digest"]:
         raise ValueError("Baseline changed. Restore the locked file or start on a new turn.")
+    if request.outcome == "verified" and not state.get("last_frame_indices"):
+        raise ValueError("Use review_edit.frames on the current baseline with this run key before "
+                         "verified. Use blocked if images cannot be reviewed.")
     item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
     item["before"] = state["baseline"]
     retry = False
@@ -160,6 +164,7 @@ def _advance(workspace, db, state, request):
         choice = trial["decision"]["choice"]
         item.update(focus=trial["focus"], decision=trial["decision"])
         if choice == "candidate":
+            state.pop("last_frame_indices", None)
             state.update(baseline=trial["candidate"], digest=row["candidate_hash"])
         elif choice == "retry":
             retry = True
@@ -172,6 +177,7 @@ def _advance(workspace, db, state, request):
                 state["status"] = "paused"
     elif request.render:
         path = memory._media(workspace, request.render)
+        state.pop("last_frame_indices", None)
         state.update(baseline=path.relative_to(workspace.root).as_posix(), digest=memory._digest(path))
     if request.outcome == "blocked":
         state["status"] = "paused"
@@ -220,6 +226,40 @@ def _save_run(db, run, row, state):
         db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))
 
 
+def record_frames(workspace, run, path, signature, indices):
+    """Record the latest successful sample only for the same active run and unchanged file."""
+    if not indices or not memory.history_path(workspace).is_file():
+        return
+    baseline = path.relative_to(workspace.root).as_posix()
+    with memory._history(workspace) as db:
+        # Avoid hashing unrelated source footage or holding a write lock during file I/O.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='edit_runs'").fetchone():
+            return
+        snapshot = db.execute("SELECT state FROM edit_runs WHERE run=?", (run,)).fetchone()
+        if not snapshot:
+            return
+        current = json.loads(snapshot["state"])
+        if current["status"] != "active" or current["baseline"] != baseline:
+            return
+        digest = memory._digest(path)
+        row = _load_run(db, run)
+        if not row:
+            return
+        state = json.loads(row["state"])
+        if state["status"] != "active" or state["baseline"] != baseline:
+            return
+        if digest != state["digest"] or frame_signature(path) != signature:
+            raise ValueError("Render changed while sampling. Review the current file again.")
+        state["last_frame_indices"] = indices
+        _save_run(db, run, row, state)
+
+
+def frame_signature(path):
+    """Detect file replacement between the start and end of frame sampling."""
+    info = path.stat()
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def register_render(workspace, run: str, video: str) -> dict:
     """Queue review of a completed edit without replacing an explicit comparison baseline."""
     path = memory._media(workspace, video)
@@ -236,6 +276,7 @@ def register_render(workspace, run: str, video: str) -> dict:
             # A candidate is not an accepted revision of a manually managed comparison.
             if changed and (state["status"] == "complete" or
                             (state["status"] == "active" and state.get("automatic"))):
+                state.pop("last_frame_indices", None)
                 state.update(status="active", automatic=True, baseline=baseline,
                              digest=digest, remaining=["review"])
         _save_run(db, run, row, state)
