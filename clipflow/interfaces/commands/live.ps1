@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- Title="ClipFlow Live" Width="876" Height="594" MinWidth="650" MinHeight="380" AllowDrop="True"
+ Title="ClipFlow" Width="876" Height="594" MinWidth="650" MinHeight="380" AllowDrop="True"
  WindowStartupLocation="CenterScreen" Background="#0C0D0F" Foreground="#DBDFE1"
  FontFamily="Consolas" FontSize="13" UseLayoutRounding="True">
  <Window.Resources>
@@ -65,7 +65,7 @@ Add-Type -AssemblyName PresentationFramework
    <RowDefinition Height="32"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
   </Grid.RowDefinitions>
   <DockPanel Margin="12,0">
-   <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow live</TextBlock>
+   <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow</TextBlock>
    <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
    <Button Name="OpenFile" Content="open" DockPanel.Dock="Right" ToolTip="Open a new V0 (Ctrl+O or drop a video)"/>
    <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" ToolTip="Review comments (N)"/>

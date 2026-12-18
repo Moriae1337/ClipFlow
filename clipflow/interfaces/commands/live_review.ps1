@@ -313,7 +313,7 @@ function Open-LocalVideo($Path) {
     if ($review.Editing) { return }
     if ($state.Items.Count -and !$review.SkipConfirm) {
         $text = 'Open this video as a new V0? Current versions and their notes leave the list but stay on disk.'
-        if ([Windows.MessageBox]::Show($window,$text,'ClipFlow Live','OKCancel','Question') -ne 'OK') { return }
+        if ([Windows.MessageBox]::Show($window,$text,'ClipFlow','OKCancel','Question') -ne 'OK') { return }
     }
     if ($state.Ready) { Set-Playback $false }
     $review.Pair = $null
