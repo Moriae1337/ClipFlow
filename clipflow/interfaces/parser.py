@@ -29,6 +29,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    live = subparsers.add_parser("live", help="Watch local preview renders or publish a finished MP4.")
+    live.add_argument("--folder", type=Path, default=Path("output/live"), help="Dedicated preview directory.")
+    live.add_argument("--publish", type=Path, metavar="MP4", help="Add a finished revision and exit.")
+    live.add_argument("--port", type=int, default=8765, help="Local player port (0 selects a free port).")
+    live.add_argument("--no-open", action="store_true", help="Print the player URL without opening it.")
+
     blender = subparsers.add_parser("blender", help="Review or run a trusted Blender scene.")
     blender.add_argument("action", choices=["preview", "render", "live"])
     blender.add_argument("--request", type=Path, required=True, help="Workspace JSON request.")

@@ -25,6 +25,25 @@ ClipFlow exposes [14 editing workflows](docs/compact-mcp.md) by default.
 Existing commands with `--compact` still work. The guide covers scene inspection, trial cuts,
 voice and SFX comparisons, motion, graphics, review and export.
 
+## Live preview
+
+From your workspace, run `clipflow live` to open the local player. From this
+Windows checkout you can use `.\.venv\Scripts\clipflow.exe live`. Stop the
+server with Ctrl+C in that terminal. Use `--port 0` to choose a free port.
+
+Ask the agent to run `clipflow live --publish path/to/draft.mp4` after each
+watchable render. This snapshots the file into `output/live` under a unique
+name. The agent can also move finished MP4s directly into that directory.
+Use a different filename for each revision. For a separate edit, pass the
+same `--folder` to both commands. Only put previews in that folder. Local
+processes can read the MP4s while the server is running.
+
+The player checks for updates every 1.2 seconds. Follow latest keeps the
+playhead and pause state when possible. Select an older version to turn it
+off. Play from start restarts the current version. Each tab is independent.
+Use browser-compatible H.264 MP4 with optional AAC audio. Updates happen
+between renders. There is no remote access or per-frame streaming.
+
 By default CLAP reads `.clipflow-models/clap/` in that workspace.
 Set `CLIPFLOW_DATA_DIR` to an absolute path before starting MCP to share
 installed weights. For example, in PowerShell:
