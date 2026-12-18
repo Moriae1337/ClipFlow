@@ -64,23 +64,18 @@ class Resume(_Run):
 
 
 class Critique(memory._Options):
-    """Anchor the issue in observation to one sampled moment on this version."""
+    """Optional editorial notes on the whole cut or a passage."""
 
-    stage: Stage
+    note: Optional[str] = None
+    change: Optional[str] = None
+    preserve: Optional[str] = None
+    check: Optional[str] = None
+    stage: Optional[str] = None
     frame: Optional[int] = Field(default=None, ge=0)
     audio_s: Optional[float] = Field(default=None, ge=0)
-    preserve: str = Field(min_length=1, max_length=200)
-    check: str = Field(min_length=1, max_length=200)
 
-    @model_validator(mode="after")
-    def location(self):
-        if self.stage == "review":
-            raise ValueError("Choose the editing stage that can address the issue")
-        if (self.frame is None) == (self.audio_s is None):
-            raise ValueError("Cite one sampled frame or one audio_s in a returned listening window")
-        if self.stage == "audio" and self.audio_s is None:
-            raise ValueError("Use audio_s for an audio change")
-        return self
+
+CritiqueNote = Union[str, Critique]
 
 
 class Advance(_Run):
@@ -90,10 +85,11 @@ class Advance(_Run):
     stage: Stage
     observation: str = Field(min_length=1, max_length=320)
     outcome: Literal["keep", "compared", "rendered", "verified", "blocked", "restore"]
-    next_goal: Optional[str] = Field(default=None, min_length=1, max_length=320,
-        description="Only on verified review. Give one remaining issue to start another allowed cycle. Omit to finish.")
-    critique: Optional[Critique] = None
-    assessment: Optional[Literal["improved", "unchanged"]] = None
+    next_goal: Optional[str] = Field(default=None, min_length=1,
+        description="Overall direction for another allowed iteration. Omit to finish.")
+    critique: Optional[Union[CritiqueNote, list[CritiqueNote]]] = Field(default=None,
+        description="Free text, a structured note or a list of either. Include strengths and creative ideas.")
+    assessment: Optional[str] = None
     recheck_frame: Optional[int] = Field(default=None, ge=0)
     recheck_audio_s: Optional[float] = Field(default=None, ge=0)
     comparison: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
@@ -111,12 +107,6 @@ class Advance(_Run):
             raise ValueError("Only verified review can request another iteration")
         if self.outcome != "blocked" and (self.stage == "review") != (self.outcome in ("verified", "restore")):
             raise ValueError("Only review uses verified or restore")
-        if self.critique and not self.next_goal:
-            raise ValueError("Use critique with next_goal")
-        if self.assessment and self.outcome != "verified":
-            raise ValueError("Report assessment on verified review only")
-        if (self.recheck_frame is not None or self.recheck_audio_s is not None) and not self.assessment:
-            raise ValueError("Supply a moved location only with an assessment")
         return self
 
 
@@ -165,17 +155,12 @@ def _clear_evidence(state):
 
 
 def _review_guide(state):
-    guide = (" Judge the brief across the whole edit, including untouched scenes. Look for defects, "
-             "weak storytelling and missed creative opportunities. Choose the highest-impact issue, "
-             "or finish if none justifies a change.")
-    if state.get("critique"):
-        guide += (" Resample the cited moment and check what had to survive. If retimed, give "
-                  "recheck_frame or recheck_audio_s on the new clock. Report assessment "
-                  "improved or unchanged with the observed result. If worse, restore and recheck.")
+    guide = (" Judge the whole edit against the brief, including untouched scenes. Use critique for "
+             "strengths, concerns and creative ideas at any scale. Cite moments when useful.")
+    if state.get("goal"):
+        guide += " Revisit the intended effect and any trade-offs. Restore if the previous cut worked better."
     if _can_continue(state):
-        guide += (" To continue, describe the problem and viewer impact in observation, one change in "
-                  "next_goal and critique={stage, frame or audio_s, preserve, check}. Use an actual "
-                  "sample from this version. Otherwise verify without next_goal.")
+        guide += " Set next_goal for another worthwhile cycle or omit it to finish."
     else:
         guide += " Verify without next_goal."
     return guide
@@ -189,8 +174,8 @@ def _status(state):
                        f"(default {DEFAULT_ITERATIONS}, zero for review only).")
     elif instruction and stage == "review":
         instruction += _review_guide(state)
-    elif instruction and state.get("critique", {}).get("stage") == stage:
-        instruction += " Address goal here. Protect critique.preserve and test critique.check."
+    elif instruction and state.get("goal"):
+        instruction += " Consider the iteration goal and relevant critique within the brief."
     return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
                 iteration=state.get("iteration", 0),
                 max_iterations=state.get("max_iterations", DEFAULT_ITERATIONS if state.get("automatic") else 0),
@@ -227,41 +212,21 @@ def _stop(state, event, run):
     )}
 
 
-def _require_sample(state, frame, audio_s):
-    if frame is not None:
-        if frame not in state.get("sampled_frames", state.get("last_frame_indices", [])):
-            raise ValueError("Cite a frame returned by review_edit.frames on this version and iteration")
-    elif not any(a <= audio_s < b for a, b in state.get("audio_windows", [])):
-        raise ValueError("Cite a time returned by review_edit.listen on this version and iteration")
-
-
-def _validate_review(state, request):
-    """Check evidence provenance without choosing an editorial treatment."""
-    if state.get("critique"):
-        if not request.assessment:
-            raise ValueError("Assess the previous goal as improved or unchanged, or restore if worse")
-        previous = state["critique"]
-        if request.assessment == "improved" and state["digest"] == state["checkpoint"][1]:
-            raise ValueError("The render is unchanged. Report unchanged or review the revised file.")
-        if request.recheck_frame is not None and "frame" not in previous:
-            raise ValueError("Use recheck_audio_s for the previous audio issue")
-        if request.recheck_audio_s is not None and "audio_s" not in previous:
-            raise ValueError("Use recheck_frame for the previous visual issue")
-        _require_sample(state,
-                        previous.get("frame") if request.recheck_frame is None else request.recheck_frame,
-                        previous.get("audio_s") if request.recheck_audio_s is None else request.recheck_audio_s)
-    elif request.assessment:
-        raise ValueError("No previous critique to assess")
-    if not request.next_goal:
-        return
-    critique = request.critique
-    if not critique:
-        raise ValueError("Pair next_goal with critique including stage, frame or audio_s, preserve and check")
-    if critique.stage not in state["passes"]:
-        raise ValueError("Choose a stage within the selected passes")
-    _require_sample(state, critique.frame, critique.audio_s)
-    if request.assessment == "unchanged" and request.next_goal.casefold() == state["goal"].casefold():
-        raise ValueError("Change the unsuccessful approach or finish without next_goal")
+def _review_notes(state, item):
+    """Keep factual caveats separate from creative decisions."""
+    notes = []
+    critique = item.get("critique")
+    for entry in critique if isinstance(critique, list) else [critique]:
+        if not isinstance(entry, dict):
+            continue
+        if "frame" in entry and entry["frame"] not in state.get("sampled_frames", state.get("last_frame_indices", [])):
+            notes.append(f"Frame {entry['frame']} was not sampled here.")
+        if "audio_s" in entry and not any(a <= entry["audio_s"] < b for a, b in state.get("audio_windows", [])):
+            notes.append(f"No listening sample here covers {entry['audio_s']}s.")
+    if item.get("assessment") == "improved" and state.get("checkpoint", [None, None])[1] == state["digest"]:
+        notes.append("The file is identical to the iteration checkpoint.")
+    if notes:
+        item["evidence_notes"] = notes
 
 
 def _advance(workspace, db, state, request):
@@ -274,9 +239,8 @@ def _advance(workspace, db, state, request):
     if request.outcome in ("verified", "restore") and not state.get("last_frame_indices"):
         raise ValueError("Use review_edit.frames on the current baseline with this run key before "
                          "verified. Use blocked if images cannot be reviewed.")
-    if request.outcome == "verified":
-        _validate_review(state, request)
     item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
+    _review_notes(state, item)
     item["iteration"] = state.get("iteration", 0)
     item["before"] = state["baseline"]
     retry = False
@@ -323,13 +287,15 @@ def _advance(workspace, db, state, request):
     elif request.outcome == "blocked":
         state["status"] = "paused"
     elif request.next_goal:
-        state.update(iteration=state["iteration"] + 1, goal=request.next_goal, critique=item["critique"],
+        state.update(iteration=state["iteration"] + 1, goal=request.next_goal, critique=item.get("critique"),
                      remaining=list(state["passes"]), checkpoint=[state["baseline"], state["digest"]])
         _clear_evidence(state)
     elif not retry:
         state["remaining"].pop(0)
         if not state["remaining"]:
             state["status"] = "complete"
+            if "critique" in item:
+                state["critique"] = item["critique"]
     item["after"] = state["baseline"]
     state["history"].append(item)
 

@@ -361,8 +361,8 @@ def create_compact_server(jobs):
         Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
         Resume with memory (baseline, optional focus). These notes never approve a cut.
         Start workflow on the first full draft with run=turn key, baseline=draft path, max_iterations=2 by default.
-        Zero means review only. To continue, supply next_goal and critique (stage, frame or audio_s, preserve,
-        check) on verified review. Assess the previous goal as improved or unchanged, or restore if worse.
+        Zero means review only. Optional critique accepts text or a list of notes, global or local.
+        Set next_goal on verified review to continue within budget. Omit it to finish.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):

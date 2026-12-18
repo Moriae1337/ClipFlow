@@ -526,53 +526,43 @@ def test_default_iterations_and_review_only(draft):
              observation="Checked", next_goal="Retry")
 
 
-def test_critique_uses_current_samples_and_closes_the_loop(draft):
+def test_global_critique_combines_strengths_and_multiple_ideas(draft):
     server, run = draft
-    call(server, op="start", run=run, baseline="base.mp4", passes=["story"], max_iterations=3)
-    advance = dict(op="advance", run=run, stage="story", observation="The reaction is too short")
+    call(server, op="start", run=run, baseline="base.mp4", passes=["story"])
+    advance = dict(op="advance", run=run, stage="story", observation="The look lands")
     call(server, **advance, outcome="keep")
     frames(server, "base.mp4")
-    call(server, "frames", video="base.mp4", timestamps=[0.5])
-    final = dict(op="advance", run=run, stage="review", outcome="verified", observation="The blink hides the look")
-    proposal = dict(next_goal="Hold the look two frames longer")
-    issue = dict(stage="story", frame=3, preserve="The hit at frame 12", check="Eyes visible before the hit")
-    with pytest.raises(ToolError, match="Pair next_goal"):
-        call(server, **final, **proposal)
-    for invalid in (dict(frame=4), dict(stage="motion"), dict(preserve=" "), dict(check=""), dict(audio_s=0.5)):
-        with pytest.raises(ToolError):
-            call(server, **final, **proposal, critique={**issue, **invalid})
-    state = call(server, **final, **proposal, critique=issue)
-    assert state["critique"] == issue and state["stage"] == "story" and "critique.check" in state["next"]
-    assert "Hold the look" not in event(server)["reason"]
+    final = dict(op="advance", run=run, stage="review", outcome="verified", observation="Strong ending")
+    notes = ["The quiet opening gives the ending weight.",
+             {"change": "Use more contrast between quiet and fast passages."},
+             {"stage": "audio", "preserve": "The room tone", "note": "Leave room for the breath."}]
+    state = call(server, **final, next_goal="Try a more expressive arc", critique=notes)
+    assert state["critique"] == notes and state["remaining"] == ["story", "review"]
+    assert "quiet opening" not in event(server)["reason"]
+    assert call(server, op="status", run=run)["critique"] == notes
     call(server, **advance, outcome="rendered", render="v1.mp4")
     call(server, "frames", video="v1.mp4", timestamps=[0.5])
-    with pytest.raises(ToolError, match="Assess"):
-        call(server, **final)
-    with pytest.raises(ToolError, match="frame returned"):
-        call(server, **final, assessment="improved")
-    done = call(server, **final, assessment="improved", recheck_frame=12)
-    assert done["status"] == "complete" and done["history"][-1]["assessment"] == "improved"
+    done = call(server, **final, critique="The contrast reads well. Keep this version.")
+    assert done["status"] == "complete" and done["history"][1]["critique"] == notes
+    assert done["critique"] == "The contrast reads well. Keep this version."
 
 
-def test_unchanged_render_cannot_claim_improvement_or_repeat_same_fix(draft):
+def test_critique_optional_and_same_goal_can_be_revisited(draft):
     server, run = draft
     call(server, op="start", run=run, baseline="base.mp4", passes=["color"], max_iterations=3)
     final = dict(op="advance", run=run, stage="review", outcome="verified", observation="Highlights clipped")
-    proposal = dict(next_goal="Reduce exposure", critique=dict(
-        stage="color", frame=3, preserve="Ink", check="Cloud detail"))
-    for index in range(2):
+    for index in range(3):
         call(server, op="advance", run=run, stage="color", outcome="keep", observation="Reviewed")
         frames(server, "base.mp4")
-        if index == 0:
-            call(server, **final, **proposal)
-    with pytest.raises(ToolError, match="render is unchanged"):
-        call(server, **final, assessment="improved")
-    with pytest.raises(ToolError, match="unsuccessful"):
-        call(server, **final, **proposal, assessment="unchanged")
-    assert call(server, **final, assessment="unchanged")["status"] == "complete"
+        if index < 2:
+            state = call(server, **final, next_goal="Balance highlights", assessment="unchanged")
+            assert state["iteration"] == index + 2 and not state["critique"]
+    done = call(server, **final, assessment="improved", critique={"frame": 7, "change": "Check the clouds"})
+    assert done["status"] == "complete"
+    assert len(done["history"][-1]["evidence_notes"]) == 2
 
 
-def test_audio_critique_needs_delivered_range_and_new_listen(draft, monkeypatch):
+def test_audio_and_visual_anchors_are_advisory(draft, monkeypatch):
     import io
     import wave
 
@@ -598,17 +588,13 @@ def test_audio_critique_needs_delivered_range_and_new_listen(draft, monkeypatch)
     call(server, **advance, outcome="keep")
     frames(server, "base.mp4")
     listen("v1.mp4", 1)
-    with pytest.raises(ToolError, match="review_edit.listen"):
-        call(server, **final, **proposal, critique=issue)
+    assert call(server, op="status", run=run)["audio_windows"] == []
     listen("base.mp4", 1)
     assert call(server, op="status", run=run)["audio_windows"] == [[1, 1.25]]
-    with pytest.raises(ToolError, match="review_edit.listen"):
-        call(server, **final, **proposal, critique={**issue, "audio_s": 1.25})
-    call(server, **final, **proposal, critique=issue)
+    state = call(server, **final, **proposal, critique=[{**issue, "frame": 3}, {"audio_s": 1.25}])
+    assert state["history"][-1]["evidence_notes"] == ["No listening sample here covers 1.25s."]
     call(server, **advance, outcome="rendered", render="v1.mp4")
     frames(server, "v1.mp4")
     listen("v1.mp4", 2)
-    with pytest.raises(ToolError, match="review_edit.listen"):
-        call(server, **final, assessment="improved")
-    listen("v1.mp4", 1)
-    assert call(server, **final, assessment="improved")["status"] == "complete"
+    done = call(server, **final, assessment="The voice is clearer but the room sounds smaller")
+    assert done["status"] == "complete"
