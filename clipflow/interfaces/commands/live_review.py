@@ -9,7 +9,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from clipflow.application import live_feedback, live_projects
+from clipflow.application import live_feedback, live_projects, settings, workspaces
 from clipflow.application.live_activity import revision_key
 from clipflow.application.live_media import publish, revisions, session_files
 from clipflow.infrastructure.json_io import write_json_atomic
@@ -218,8 +218,21 @@ class ReviewSession:
             self.switched(folder)
         return dict(session=str(folder / ".session.json"), name=row["name"])
 
+    def _settings(self):
+        try:
+            spaces = workspaces.list_workspaces()
+        except (OSError, ValueError) as exc:
+            spaces = {"(unreadable)": str(exc)[:160]}
+        return dict(settings=settings.describe(), file=str(settings.path()), workspaces=spaces,
+                    requirements=requirements())
+
     def execute(self, request):
         action = request["action"]
+        if action == "settings":
+            return self._settings()
+        if action == "setting":
+            settings.save(request["key"], request.get("value") or "")
+            return dict(self._settings(), saved=request["key"])
         if action == "open":
             path = open_video(Path(request["path"]), request.get("folder") or self.folder)
             return dict(opened=path.name)

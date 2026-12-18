@@ -69,6 +69,7 @@ Add-Type -AssemblyName PresentationFramework
    <Button Name="ShowHelp" Content="?" DockPanel.Dock="Right" ToolTip="Keys and help (F1)"/>
    <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
    <Button Name="OpenFile" Content="open" DockPanel.Dock="Right" ToolTip="Open a new V0 (Ctrl+O or drop a video)"/>
+   <Button Name="ShowSettings" Content="settings" DockPanel.Dock="Right" ToolTip="Folders, models and tools (Ctrl+,)"/>
    <Button Name="ShowProjects" Content="projects" DockPanel.Dock="Right" ToolTip="Switch project or session (Ctrl+P)"/>
    <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" ToolTip="Review comments (N)"/>
    <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
@@ -96,6 +97,29 @@ Add-Type -AssemblyName PresentationFramework
       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
       <ListBox Name="ProjectList" DisplayMemberPath="Label" Background="#101214" Foreground="#DCE1E3" BorderThickness="0"/>
       <ListBox Name="SessionList" Grid.Column="1" DisplayMemberPath="Label" Background="#101214" Foreground="#A6B0B4" BorderThickness="0" Margin="8,0,0,0"/>
+     </Grid>
+    </DockPanel>
+   </Border>
+   <Border Name="SettingsView" Visibility="Collapsed" Background="#0C0D0F" Padding="14,10">
+    <DockPanel>
+     <TextBlock Name="SettingsFile" DockPanel.Dock="Top" Foreground="#70787B" Margin="0,0,0,8" TextTrimming="CharacterEllipsis"/>
+     <TextBlock Name="SettingsSystem" DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,8,0,0" TextWrapping="Wrap"/>
+     <TextBlock DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" TextWrapping="Wrap" Text="Enter saves   Esc back   a running agent uses new values after it restarts"/>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="4*"/></Grid.ColumnDefinitions>
+      <ListBox Name="SettingList" DisplayMemberPath="Label" Background="#101214" Foreground="#DCE1E3" BorderThickness="0"/>
+      <StackPanel Grid.Column="1" Margin="12,0,0,0">
+       <TextBlock Name="SettingTitle" Foreground="#68E09F"/>
+       <TextBlock Name="SettingHelp" TextWrapping="Wrap" Margin="0,4,0,6" Foreground="#DCE1E3"/>
+       <TextBox Name="SettingValue" Padding="4,2" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
+       <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+        <Button Name="BrowseSetting" Content="browse"/>
+        <Button Name="SaveSetting" Content="save" Foreground="#68E09F"/>
+        <Button Name="ClearSetting" Content="use default"/>
+       </StackPanel>
+       <TextBlock Name="SettingSource" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="#FFC172"/>
+       <TextBlock Name="SettingMessage" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="#9FCBFA"/>
+      </StackPanel>
      </Grid>
     </DockPanel>
    </Border>

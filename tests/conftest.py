@@ -1,5 +1,6 @@
 """Use the primary test directory as the default pytest level."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ _LEVELS = {"unit": "unit", "contracts": "contract", "integration": "integration"
 
 def pytest_configure(config):
     """Register marker descriptions for pytest --markers and strict mode."""
+    # Entry points read the user's settings file; tests must never inherit it.
+    os.environ["CLIPFLOW_SETTINGS"] = str(Path(__file__).parent / ".no-user-settings.json")
     for marker in (
         "unit: focused logic and numerical checks",
         "contract: interfaces, schemas, exports and architecture",

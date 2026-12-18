@@ -136,6 +136,8 @@ def test_native_review_window(movie, tmp_path, monkeypatch):
     publish(movie, folder)
     publish(movie, tmp_path / "output/second/output/live")
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
     harness = Path(__file__).with_name("live_review_window.ps1")
     result = tmp_path / "result.txt"
     original = subprocess.Popen
@@ -150,6 +152,8 @@ def test_native_review_window(movie, tmp_path, monkeypatch):
     assert result.read_text() == "passed"
     note, = feedback.notes(folder)
     assert note["frame"] == 9 and note["end_frame"] == 16 and note["text"] == "Frame \u0457"
+    saved = json.loads((tmp_path / "settings.json").read_text())
+    assert saved == {"CLIPFLOW_CACHE_DIR": str(tmp_path / "cache")}
 
 
 def test_feedback_pages_keep_creation_order_after_replies(movie, tmp_path):
@@ -293,3 +297,48 @@ def test_requirements_report_and_check_exit(movie, tmp_path, monkeypatch, capsys
     other.write_bytes(movie.read_bytes())
     with pytest.raises(ValueError, match="FFmpeg"):
         live_review.open_video(other, tmp_path / "output/live")
+
+
+def test_settings_file_fills_only_unset_variables(tmp_path, monkeypatch):
+    from clipflow.application import settings
+
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
+    codex = tmp_path / "codex"
+    codex.mkdir()
+    (codex / "config.toml").write_text(
+        '[mcp_servers.clipflow]\ncommand = "clipflow-mcp.exe"\nenv = { CLIPFLOW_DATA_DIR = "D:/AgentData" }\n')
+    monkeypatch.setenv("CODEX_HOME", str(codex))
+    data = tmp_path / "data"
+    data.mkdir()
+    with pytest.raises(ValueError):
+        settings.save("CLIPFLOW_DATA_DIR", "relative")
+    with pytest.raises(ValueError):
+        settings.save("CLIPFLOW_BLENDER_EXE", str(tmp_path / "missing.exe"))
+    with pytest.raises(ValueError):
+        settings.save("PATH", str(data))
+    settings.save("CLIPFLOW_DATA_DIR", str(data))
+    settings.save("CLIPFLOW_SAM_CACHE", "0")
+    env = {"CLIPFLOW_SAM_CACHE": "1"}
+    assert settings.apply(env) == ["CLIPFLOW_DATA_DIR"]
+    assert env == {"CLIPFLOW_SAM_CACHE": "1", "CLIPFLOW_DATA_DIR": str(data)}
+    rows = {r["key"]: r for r in settings.describe()}
+    assert rows["CLIPFLOW_DATA_DIR"]["status"] == "ok" and rows["CLIPFLOW_DATA_DIR"]["agent"] == "D:/AgentData"
+    assert rows["CLIPFLOW_CACHE_DIR"]["status"] == "default"
+    settings.save("CLIPFLOW_SAM_CACHE", "")
+    assert settings.load() == {"CLIPFLOW_DATA_DIR": str(data)}
+    (tmp_path / "settings.json").write_text("not json")
+    assert settings.load() == {} and settings.apply({}) == []
+
+
+def test_cli_entry_applies_settings(tmp_path, monkeypatch):
+    from clipflow.application import settings
+
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
+    monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
+    settings.save("CLIPFLOW_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(settings, "_applied", set())
+    assert main(["live", "--check"]) in (0, 1)
+    import os
+
+    assert os.environ["CLIPFLOW_CACHE_DIR"] == str(tmp_path / "cache")
+    assert {r["key"]: r for r in settings.describe()}["CLIPFLOW_CACHE_DIR"]["environment"] == ""

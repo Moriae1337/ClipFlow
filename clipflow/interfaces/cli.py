@@ -7,6 +7,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Optional
 
+from clipflow.application import settings
 from clipflow.infrastructure.data_paths import configured_catalog
 from clipflow.interfaces.parser import DEFAULT_CATALOG, build_parser
 
@@ -17,6 +18,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     :returns: Command exit status, or zero after showing help without a command.
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    settings.apply()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:

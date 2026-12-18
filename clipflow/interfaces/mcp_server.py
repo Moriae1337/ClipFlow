@@ -18,6 +18,9 @@ def main(argv=None) -> int:
     root.add_argument("--workspace-name", help="Open one project registered with clipflow workspace add.")
     parser.add_argument("--compact", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    from clipflow.application import settings
+
+    settings.apply()  # The agent's own environment still wins over the file.
     if sys.version_info < (3, 10):
         parser.error("ClipFlow MCP requires Python 3.10+; core ClipFlow still supports Python 3.9")
     try:

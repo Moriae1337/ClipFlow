@@ -61,6 +61,7 @@ for MCP to receive live events and automatic preview publications.
 | Up / Down | Previous or next note on the current cut, including suggested matches. |
 | Tab / Shift+Tab | Toggle with the previous revision or V00 at the same elapsed time. |
 | Ctrl+P | List projects and their earlier sessions, then open one in the same window. |
+| Ctrl+, | Settings: folders, models and tools, registered workspaces and a system check. |
 
 Frame numbers start at zero. Paused stepping uses decoded video timestamps,
 including variable frame rates. Playback and loop timing depend on Windows
@@ -73,6 +74,12 @@ folders stay hidden unless `show all` is checked. Opening a previews-only
 project turns its previews into versions. Starting a new session or opening a
 video records the current one, so it can be reopened from the right-hand list.
 Media is never deleted. The agent still publishes only into its own workspace.
+
+Settings live in `~/.clipflow/settings.json` (or the file named by
+`CLIPFLOW_SETTINGS`). `clipflow` and `clipflow-mcp` read it at startup and fill
+only `CLIPFLOW_*` variables that are not already set, so the environment and
+an agent's MCP configuration still win. The settings tab shows the value the
+Codex agent receives from its config. Restart the agent after a change.
 
 Run `clipflow live --check` to list what the player needs. PowerShell, PyAV,
 OpenCV and NumPy are required; FFmpeg is needed for formats other than H.264

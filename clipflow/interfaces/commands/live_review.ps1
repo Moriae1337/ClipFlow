@@ -1,5 +1,5 @@
 # The parent reads JSON from stdout after the window handshake. Only this UI can open an editor.
-foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp','Projects','ProjectAll','ProjectFilter','Requirements','ProjectList','SessionList','ShowProjects') {
+foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp','Projects','ProjectAll','ProjectFilter','Requirements','ProjectList','SessionList','ShowProjects','ShowSettings','SettingsView','SettingsFile','SettingsSystem','SettingList','SettingTitle','SettingHelp','SettingValue','BrowseSetting','SaveSetting','ClearSetting','SettingSource','SettingMessage') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 $review = @{
@@ -36,8 +36,9 @@ NOTES
   N              list notes: compare, open original, resolve
   Up / Down      previous / next note
 
-PROJECTS
+PROJECTS AND SETTINGS
   Ctrl+P         list projects and earlier sessions, open one here
+  Ctrl+,         folders, models and tools; system check
 
 VERSIONS
   Tab            previous version at the same moment
@@ -72,11 +73,90 @@ function Format-Stamp($Seconds) {
 function Show-Projects {
     if ($review.Editing) { return }
     if ($state.Ready) { Set-Playback $false }
-    $Help.Visibility = 'Collapsed'
+    $Help.Visibility = $SettingsView.Visibility = 'Collapsed'
     $Projects.Visibility = 'Visible'
     $Requirements.Text = 'Reading projects...'
     Send-Review 'projects' @{}
     [void]$ProjectFilter.Focus()
+}
+
+function Show-Settings {
+    if ($review.Editing) { return }
+    if ($state.Ready) { Set-Playback $false }
+    $Help.Visibility = $Projects.Visibility = 'Collapsed'
+    $SettingsView.Visibility = 'Visible'
+    $SettingMessage.Text = ''
+    $SettingsSystem.Text = 'Checking...'
+    Send-Review 'settings' @{}
+    [void]$SettingList.Focus()
+}
+
+function Hide-Settings {
+    $SettingsView.Visibility = 'Collapsed'
+    [void]$window.Focus()
+}
+
+function Join-Lines($Lines) { return ($Lines -join [Environment]::NewLine) }
+
+function Fill-Settings($Result) {
+    $key = $SettingList.SelectedItem.Row.key
+    if ($Result.saved) { $key = $Result.saved }
+    $SettingsFile.Text = "saved in $($Result.file)"
+    $SettingList.Items.Clear()
+    foreach ($row in @($Result.settings)) {
+        $value = if ($row.value) { $row.value } else { '(default)' }
+        $flag = switch ($row.status) { 'ok' { '' } 'default' { '' } default { "  [$($row.status)]" } }
+        if ($row.agent -and $row.agent -ne $row.value) { $flag += '  *agent' }
+        $label = '{0,-8} {1,-21} {2}{3}' -f $row.group,$row.label,$value,$flag
+        $i = $SettingList.Items.Add([pscustomobject]@{Label=$label;Row=$row})
+        if ($row.key -eq $key) { $SettingList.SelectedIndex = $i }
+    }
+    if ($SettingList.SelectedIndex -lt 0 -and $SettingList.Items.Count) { $SettingList.SelectedIndex = 0 }
+    $lines = @()
+    $spaces = @($Result.workspaces.PSObject.Properties)
+    $lines += if ($spaces.Count) { 'workspaces: ' + (($spaces | ForEach-Object { "$($_.Name) = $($_.Value)" }) -join ';  ') }
+        else { 'workspaces: none registered (clipflow workspace add NAME PATH)' }
+    $missing = @($Result.requirements | Where-Object { !$_.ok })
+    $lines += if ($missing.Count) { $missing | ForEach-Object { "$($_.name): $($_.fix)" } }
+        else { 'player: ' + (($Result.requirements | ForEach-Object { $_.name }) -join ', ') + ' found' }
+    $SettingsSystem.Text = Join-Lines $lines
+    Show-Setting
+}
+
+function Show-Setting {
+    $row = $SettingList.SelectedItem.Row
+    $BrowseSetting.IsEnabled = $SaveSetting.IsEnabled = $ClearSetting.IsEnabled = [bool]$row
+    if (!$row) { return }
+    $SettingTitle.Text = "$($row.label)   $($row.key)"
+    $SettingHelp.Text = $row.help
+    $SettingValue.Text = $row.value
+    $BrowseSetting.Visibility = if ($row.kind -eq 'flag') { 'Collapsed' } else { 'Visible' }
+    $notes = @()
+    if ($row.agent) { $notes += "The Codex agent uses its own value: $($row.agent)" }
+    if ($row.environment) { $notes += "This terminal overrides it with: $($row.environment)" }
+    $SettingSource.Text = Join-Lines $notes
+}
+
+function Save-Setting([string]$Value) {
+    $row = $SettingList.SelectedItem.Row
+    if (!$row) { return }
+    $SettingMessage.Text = 'Saving...'
+    Send-Review 'setting' @{key=$row.key;value=$Value}
+}
+
+function Find-Setting {
+    $row = $SettingList.SelectedItem.Row
+    if (!$row) { return }
+    if ($row.kind -eq 'dir') {
+        Add-Type -AssemblyName System.Windows.Forms
+        $picker = [System.Windows.Forms.FolderBrowserDialog]::new()
+        $picker.Description = $row.label
+        if ($SettingValue.Text -and [IO.Directory]::Exists($SettingValue.Text)) { $picker.SelectedPath = $SettingValue.Text }
+        if ($picker.ShowDialog() -eq 'OK') { $SettingValue.Text = $picker.SelectedPath }
+    } else {
+        $picker = [Microsoft.Win32.OpenFileDialog]::new()
+        if ($picker.ShowDialog($window)) { $SettingValue.Text = $picker.FileName }
+    }
 }
 
 function Hide-Projects {
@@ -463,6 +543,16 @@ function Invoke-ReviewKey($Event) {
         if ($Projects.IsVisible) { Hide-Projects } else { Show-Projects }
         return $true
     }
+    if ($mods -eq 'Control' -and $key -eq 'OemComma') {
+        if ($SettingsView.IsVisible) { Hide-Settings } else { Show-Settings }
+        return $true
+    }
+    if ($SettingsView.IsVisible) {
+        if ($key -eq 'Escape') { Hide-Settings; return $true }
+        if ($key -eq 'Return') { Save-Setting $SettingValue.Text; return $true }
+        $Event.Handled = $false
+        return $true
+    }
     if ($Projects.IsVisible) {
         if ($key -eq 'Escape') { Hide-Projects; return $true }
         if ($key -eq 'Return') { Open-Project; return $true }
@@ -527,6 +617,16 @@ function Receive-Review($Request,$Result) {
             ($missing | ForEach-Object { "$($_.name): $($_.fix)" }) -join [Environment]::NewLine
         } else { 'Player ready: ' + (($Result.requirements | ForEach-Object { $_.name }) -join ', ') + ' found.' }
         Fill-Projects
+        return
+    }
+    if ($Request.action -in 'settings','setting') {
+        if ($Result.error) {
+            $SettingMessage.Text = $Result.error
+            if ($Request.action -eq 'settings') { $SettingsSystem.Text = '' }
+            return
+        }
+        Fill-Settings $Result
+        if ($Result.saved) { $SettingMessage.Text = 'Saved. New ClipFlow commands use it now; restart the agent to apply.' }
         return
     }
     if ($Request.action -eq 'switch') {
@@ -640,6 +740,11 @@ $OpenFile.add_Click({ Open-Dialog })
 $ShowHelp.add_Click({ Switch-Help })
 $ShowProjects.add_Click({ if ($Projects.IsVisible) { Hide-Projects } else { Show-Projects } })
 $ProjectFilter.add_TextChanged({ Fill-Projects })
+$ShowSettings.add_Click({ if ($SettingsView.IsVisible) { Hide-Settings } else { Show-Settings } })
+$SettingList.add_SelectionChanged({ $SettingMessage.Text = ''; Show-Setting })
+$SaveSetting.add_Click({ Save-Setting $SettingValue.Text })
+$ClearSetting.add_Click({ Save-Setting '' })
+$BrowseSetting.add_Click({ Find-Setting })
 $ProjectAll.add_Click({ Fill-Projects })
 $ProjectList.add_SelectionChanged({ Fill-Sessions })
 $ProjectList.add_MouseDoubleClick({ Open-Project })

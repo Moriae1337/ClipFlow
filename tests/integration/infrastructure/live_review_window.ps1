@@ -82,6 +82,28 @@ $timer.add_Tick({
             8 {
                 if ($Projects.IsVisible -or $state.Items.Count -ne 1 -or $SessionPath -notlike '*second*') { return }
                 if ($review.Notes.Count) { throw 'Notes leaked from the previous project' }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='OemComma';Handled=$false;Modifiers='Control'}))
+                if (!$SettingsView.IsVisible -or $Projects.IsVisible) { throw 'Settings tab did not open' }
+                $check.Step++
+            }
+            9 {
+                $row = $SettingList.Items | Where-Object { $_.Row.key -eq 'CLIPFLOW_CACHE_DIR' } | Select-Object -First 1
+                if (!$row -or $SettingsSystem.Text -notlike '*player:*found*') { throw "Settings list: $($SettingsSystem.Text)" }
+                $SettingList.SelectedItem = $row
+                $SettingValue.Text = 'relative\path'
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='Return';Handled=$false}))
+                $check.Step++
+            }
+            10 {
+                if ($SettingMessage.Text -notlike '*full path*') { throw "Relative path accepted: $($SettingMessage.Text)" }
+                $SettingValue.Text = [IO.Path]::Combine([IO.Path]::GetDirectoryName($result),'cache')
+                Save-Setting $SettingValue.Text
+                $check.Step++
+            }
+            11 {
+                if ($SettingMessage.Text -notlike 'Saved*' -or $SettingList.SelectedItem.Label -notlike '*cache*') { throw "Save: $($SettingMessage.Text)" }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='Escape';Handled=$false}))
+                if ($SettingsView.IsVisible) { throw 'Esc kept settings open' }
                 [IO.File]::WriteAllText($result,'passed')
                 $window.Close()
             }
