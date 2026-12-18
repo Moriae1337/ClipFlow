@@ -67,6 +67,21 @@ $timer.add_Tick({
                 if ([DateTime]::Now -lt $check.Looped) { return }
                 $at = Get-CurrentFrame
                 if (!$review.Loop -or !$state.Playing -or $state.Ended -or $at -gt 20) { throw "Loop escaped at F$at" }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='P';Handled=$false;Modifiers='Control'}))
+                if (!$Projects.IsVisible) { throw 'Projects tab did not open' }
+                $check.Step++
+            }
+            7 {
+                $target = $ProjectList.Items | Where-Object { $_.Row.name -eq 'second' } | Select-Object -First 1
+                if (!$target -or !($ProjectList.Items | Where-Object { $_.Row.current })) { throw "Project list: $($Requirements.Text)" }
+                if ($Requirements.Text -notlike 'Player ready*') { throw $Requirements.Text }
+                $ProjectList.SelectedItem = $target
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='Return';Handled=$false}))
+                $check.Step++
+            }
+            8 {
+                if ($Projects.IsVisible -or $state.Items.Count -ne 1 -or $SessionPath -notlike '*second*') { return }
+                if ($review.Notes.Count) { throw 'Notes leaked from the previous project' }
                 [IO.File]::WriteAllText($result,'passed')
                 $window.Close()
             }

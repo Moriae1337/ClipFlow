@@ -69,6 +69,7 @@ Add-Type -AssemblyName PresentationFramework
    <Button Name="ShowHelp" Content="?" DockPanel.Dock="Right" ToolTip="Keys and help (F1)"/>
    <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
    <Button Name="OpenFile" Content="open" DockPanel.Dock="Right" ToolTip="Open a new V0 (Ctrl+O or drop a video)"/>
+   <Button Name="ShowProjects" Content="projects" DockPanel.Dock="Right" ToolTip="Switch project or session (Ctrl+P)"/>
    <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" ToolTip="Review comments (N)"/>
    <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
    <CheckBox Name="Follow" DockPanel.Dock="Right" Content="latest" IsChecked="True" Margin="14,0" ToolTip="Follow new renders"/>
@@ -82,6 +83,22 @@ Add-Type -AssemblyName PresentationFramework
    </Canvas>
    <TextBlock Name="Hint" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#BDCAD3"
     Text="waiting for render...   F1 help" IsHitTestVisible="False"/>
+   <Border Name="Projects" Visibility="Collapsed" Background="#0C0D0F" Padding="14,10">
+    <DockPanel>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <CheckBox Name="ProjectAll" DockPanel.Dock="Right" Content="show all" Margin="10,0,0,0" ToolTip="Include test and cache folders"/>
+      <TextBlock Text="filter " VerticalAlignment="Center" Foreground="#70787B"/>
+      <TextBox Name="ProjectFilter" Padding="4,2" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
+     </DockPanel>
+     <TextBlock Name="Requirements" DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,8,0,0" TextWrapping="Wrap"/>
+     <TextBlock DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" Text="Enter opens   Esc back   right list: earlier sessions of this project"/>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
+      <ListBox Name="ProjectList" DisplayMemberPath="Label" Background="#101214" Foreground="#DCE1E3" BorderThickness="0"/>
+      <ListBox Name="SessionList" Grid.Column="1" DisplayMemberPath="Label" Background="#101214" Foreground="#A6B0B4" BorderThickness="0" Margin="8,0,0,0"/>
+     </Grid>
+    </DockPanel>
+   </Border>
    <Border Name="Help" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
     Background="#F20C0D0F" BorderBrush="#68E09F" BorderThickness="2,0,0,0" Padding="16,12">
     <StackPanel>

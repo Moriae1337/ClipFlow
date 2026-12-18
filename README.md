@@ -60,11 +60,23 @@ for MCP to receive live events and automatic preview publications.
 | N | Show notes, view replies, jump to the original, compare, resolve or reopen. |
 | Up / Down | Previous or next note on the current cut, including suggested matches. |
 | Tab / Shift+Tab | Toggle with the previous revision or V00 at the same elapsed time. |
+| Ctrl+P | List projects and their earlier sessions, then open one in the same window. |
 
 Frame numbers start at zero. Paused stepping uses decoded video timestamps,
 including variable frame rates. Playback and loop timing depend on Windows
 media scheduling. A temporary preview can also appear in the version list.
 Known cut positions come from matching ClipFlow project plans.
+
+The projects list shows the current workspace and each `output/<name>` that
+has a Live history or finished MCP previews, newest first. Test and cache
+folders stay hidden unless `show all` is checked. Opening a previews-only
+project turns its previews into versions. Starting a new session or opening a
+video records the current one, so it can be reopened from the right-hand list.
+Media is never deleted. The agent still publishes only into its own workspace.
+
+Run `clipflow live --check` to list what the player needs. PowerShell, PyAV,
+OpenCV and NumPy are required; FFmpeg is needed for formats other than H.264
+MP4. The player refuses to start without a required part and names the fix.
 
 Notes live in `output/live/.feedback.sqlite3`. An agent sees open notes
 through [review workflow](docs/codex-edit-workflow.md#live-comments).

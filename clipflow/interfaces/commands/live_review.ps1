@@ -1,5 +1,5 @@
 # The parent reads JSON from stdout after the window handshake. Only this UI can open an editor.
-foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp') {
+foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp','Projects','ProjectAll','ProjectFilter','Requirements','ProjectList','SessionList','ShowProjects') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 $review = @{
@@ -36,6 +36,9 @@ NOTES
   N              list notes: compare, open original, resolve
   Up / Down      previous / next note
 
+PROJECTS
+  Ctrl+P         list projects and earlier sessions, open one here
+
 VERSIONS
   Tab            previous version at the same moment
   Shift+Tab      V00 at the same moment
@@ -59,6 +62,94 @@ function Show-Message([string]$Text) {
 
 function Switch-Help {
     $Help.Visibility = if ($Help.IsVisible) { 'Collapsed' } else { 'Visible' }
+}
+
+function Format-Stamp($Seconds) {
+    if (!$Seconds) { return '--.-- --:--' }
+    return [DateTimeOffset]::FromUnixTimeMilliseconds([long]([double]$Seconds * 1000)).LocalDateTime.ToString('dd.MM HH:mm')
+}
+
+function Show-Projects {
+    if ($review.Editing) { return }
+    if ($state.Ready) { Set-Playback $false }
+    $Help.Visibility = 'Collapsed'
+    $Projects.Visibility = 'Visible'
+    $Requirements.Text = 'Reading projects...'
+    Send-Review 'projects' @{}
+    [void]$ProjectFilter.Focus()
+}
+
+function Hide-Projects {
+    $Projects.Visibility = 'Collapsed'
+    [void]$window.Focus()
+}
+
+function Fill-Projects {
+    $selected = $ProjectList.SelectedItem.Row.live
+    $ProjectList.Items.Clear()
+    $text = $ProjectFilter.Text.Trim()
+    foreach ($row in @($review.Projects)) {
+        if ($row.hidden -and !$ProjectAll.IsChecked -and !$row.current) { continue }
+        if ($text -and $row.name -notlike "*$text*") { continue }
+        $notes = if ($null -eq $row.open_notes) { '?' } else { $row.open_notes }
+        $kind = switch ($row.kind) { 'live' { "$($row.versions) versions  $notes open" } 'previews' { "$($row.versions) previews" } default { 'unreadable' } }
+        $mark = if ($row.current) { '>' } else { ' ' }
+        $name = if ($row.name.Length -gt 26) { $row.name.Substring(0,25) + '~' } else { $row.name }
+        $label = '{0} {1,-26}  {2}  {3}' -f $mark,$name,(Format-Stamp $row.modified),$kind
+        if ($row.agent -and ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $row.agent) -lt 3600) { $label += '  agent active' }
+        $i = $ProjectList.Items.Add([pscustomobject]@{Label=$label;Row=$row})
+        if ($row.live -eq $selected -or (!$selected -and $row.current)) { $ProjectList.SelectedIndex = $i }
+    }
+    if ($ProjectList.SelectedIndex -lt 0 -and $ProjectList.Items.Count) { $ProjectList.SelectedIndex = 0 }
+    Fill-Sessions
+}
+
+function Fill-Sessions {
+    $SessionList.Items.Clear()
+    $row = $ProjectList.SelectedItem.Row
+    if (!$row) { return }
+    if ($row.kind -eq 'previews') {
+        [void]$SessionList.Items.Add([pscustomobject]@{Label='finished previews become versions';Id=$null})
+        return
+    }
+    foreach ($item in @($row.session_rows)) {
+        if (!$item) { continue }
+        $now = if ($item.active) { '  (current)' } else { '' }
+        $label = '{0}  {1} v  {2}{3}' -f (Format-Stamp $item.started),$item.versions,$item.title,$now
+        $i = $SessionList.Items.Add([pscustomobject]@{Label=$label;Id=$item.id;Active=$item.active})
+        if ($item.active) { $SessionList.SelectedIndex = $i }
+    }
+}
+
+function Open-Project {
+    $row = $ProjectList.SelectedItem.Row
+    if (!$row) { return }
+    $session = $SessionList.SelectedItem
+    $data = @{path=$row.live}
+    if ($session.Id -and !$session.Active) { $data.session = $session.Id }
+    $Requirements.Text = "Opening $($row.name)..."
+    Send-Review 'switch' $data
+}
+
+function Reset-Player {
+    if ($state.Ready) { Set-Playback $false }
+    $Video.Close()
+    Hide-Still
+    Clear-Range
+    $review.Clock = $null
+    $review.Pair = $review.Carry = $review.CompareId = $null
+    $review.Stamp = ''
+    $Ticks.Children.Clear()
+    Update-Notes @()
+    $Versions.Items.Clear()
+    $state.Items = @()
+    $state.Current = $state.Last = ''
+    $state.Ready = $state.Playing = $state.Ended = $state.Loaded = $false
+    $state.At = 0.0
+    $state.FocusCall = $state.FocusKey = $state.MarkerFile = $state.Target = $state.ShownAt = $null
+    $TrackAgent.IsChecked = $false
+    $Follow.IsChecked = $true
+    Read-Live
 }
 
 function Get-Position {
@@ -364,9 +455,20 @@ function Open-LocalVideo($Path) {
 
 function Invoke-ReviewKey($Event) {
     $key = if ($Event.Key -eq 'System') { $Event.SystemKey } else { $Event.Key }
-    $mods = [Windows.Input.Keyboard]::Modifiers
+    # Test events may carry Modifiers; real key events read the keyboard.
+    $mods = if ($Event.PSObject.Properties['Modifiers']) { $Event.Modifiers } else { [Windows.Input.Keyboard]::Modifiers }
     $Event.Handled = $true
     if ($key -eq 'Escape' -and $Help.IsVisible) { Switch-Help; return $true }
+    if ($mods -eq 'Control' -and $key -eq 'P') {
+        if ($Projects.IsVisible) { Hide-Projects } else { Show-Projects }
+        return $true
+    }
+    if ($Projects.IsVisible) {
+        if ($key -eq 'Escape') { Hide-Projects; return $true }
+        if ($key -eq 'Return') { Open-Project; return $true }
+        $Event.Handled = $false  # Lists and the filter keep their own keys.
+        return $true
+    }
     if ($key -eq 'Escape') {
         if ($ReviewPanel.IsVisible) { Close-Panel } else { Clear-Range; Draw-Notes }
         return $true
@@ -417,6 +519,24 @@ function Open-Dialog {
 }
 
 function Receive-Review($Request,$Result) {
+    if ($Request.action -eq 'projects') {
+        if ($Result.error) { $Requirements.Text = $Result.error; return }
+        $review.Projects = @($Result.projects)
+        $missing = @($Result.requirements | Where-Object { !$_.ok })
+        $Requirements.Text = if ($missing.Count) {
+            ($missing | ForEach-Object { "$($_.name): $($_.fix)" }) -join [Environment]::NewLine
+        } else { 'Player ready: ' + (($Result.requirements | ForEach-Object { $_.name }) -join ', ') + ' found.' }
+        Fill-Projects
+        return
+    }
+    if ($Request.action -eq 'switch') {
+        if ($Result.error) { $Requirements.Text = $Result.error; return }
+        $script:SessionPath = $Result.session
+        Hide-Projects
+        Reset-Player
+        Show-Message "Opened $($Result.name)"
+        return
+    }
     if ($Request.action -eq 'add') { $review.Saving = $false }
     if ($Request.action -eq 'open') {
         Show-Message $(if ($Result.error) { $Result.error } else { "Opened $($Result.opened)" })
@@ -518,6 +638,12 @@ $window.add_Closed({ $loops.Stop(); $responses.Stop(); $messages.Stop() })
 $Rail.add_SizeChanged({ Draw-Notes })
 $OpenFile.add_Click({ Open-Dialog })
 $ShowHelp.add_Click({ Switch-Help })
+$ShowProjects.add_Click({ if ($Projects.IsVisible) { Hide-Projects } else { Show-Projects } })
+$ProjectFilter.add_TextChanged({ Fill-Projects })
+$ProjectAll.add_Click({ Fill-Projects })
+$ProjectList.add_SelectionChanged({ Fill-Sessions })
+$ProjectList.add_MouseDoubleClick({ Open-Project })
+$SessionList.add_MouseDoubleClick({ Open-Project })
 $window.add_Drop({
     param($sender,$e)
     if ($e.Data.GetDataPresent([Windows.DataFormats]::FileDrop)) {

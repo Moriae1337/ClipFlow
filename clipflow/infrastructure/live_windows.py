@@ -65,8 +65,24 @@ def writer(folder: Path):
 
 
 @contextmanager
-def changes(folder: Path):
-    """Wake on a directory change or child exit, including changes during startup."""
+def wake_event():
+    """Yield an auto-reset event handle and a function that signals it from any thread."""
+    create = _function(
+        "kernel32", "CreateEventW", wintypes.HANDLE, ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR
+    )
+    handle = create(None, False, False, None)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    signal = _function("kernel32", "SetEvent", wintypes.BOOL, wintypes.HANDLE)
+    try:
+        yield handle, lambda: signal(handle)
+    finally:
+        _close(handle)
+
+
+@contextmanager
+def changes(folder: Path, wake=None):
+    """Wake on a directory change, an optional event or child exit, including changes during startup."""
     create = _function(
         "kernel32",
         "FindFirstChangeNotificationW",
@@ -91,10 +107,13 @@ def changes(folder: Path):
         raise ctypes.WinError(ctypes.get_last_error())
 
     def changed(process):
-        handles = (wintypes.HANDLE * 2)(int(process._handle), signal)
-        result = wait(2, handles, False, 0xFFFFFFFF)
+        items = [int(process._handle), signal] + ([wake] if wake else [])
+        handles = (wintypes.HANDLE * len(items))(*items)
+        result = wait(len(items), handles, False, 0xFFFFFFFF)
         if result == 0:
             return False
+        if result == 2 and wake:
+            return True  # Auto-reset: the caller rereads its target.
         if result != 1 or not rearm(signal):
             raise ctypes.WinError(ctypes.get_last_error())
         return True
