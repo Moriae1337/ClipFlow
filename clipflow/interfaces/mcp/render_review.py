@@ -138,7 +138,7 @@ class RenderReview:
             return result
         try:
             review = await anyio.to_thread.run_sync(
-                edit_workflow.register_render, jobs.workspace, turn.run, video
+                edit_workflow.register_render, jobs.workspace, turn.run, video, report
             )
         except (OSError, ValueError, sqlite3.Error) as exc:
             # A journal failure must not lose the path of a successful render.

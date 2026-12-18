@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Optional, Union
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from clipflow.application.mcp import edit_map
 from clipflow.application.mcp import review_memory as memory
 from clipflow.infrastructure.json_io import digest_json
 
@@ -28,11 +29,20 @@ class _Run(memory._Options):
     run: str = Field(pattern="^[0-9a-f]{32}$")
 
 
+def _ordered(passes):
+    if len(set(passes)) != len(passes) or "review" in passes[:-1]:
+        raise ValueError("Use distinct passes with review last")
+    return passes if "review" in passes else [*passes, "review"]
+
+
 class Start(_Run):
     """Start once on an existing draft. Review always follows the requested passes."""
 
     op: Literal["start"]
     baseline: str = Field(min_length=1)
+    intent: Optional[str] = Field(default=None, description="Short creative direction for this edit.")
+    preserve: Optional[list[str]] = Field(default=None, description="User constraints and decisions worth keeping.")
+    cut_frames: Optional[list[int]] = Field(default=None, description="Known interior boundaries in zero-based output frames for an external draft.")
     max_iterations: int = Field(
         default=DEFAULT_ITERATIONS, ge=0,
         description="Upper bound on improvement cycles after the draft. Zero queues final review only.",
@@ -43,10 +53,7 @@ class Start(_Run):
 
     @model_validator(mode="after")
     def ordered(self):
-        if len(set(self.passes)) != len(self.passes) or "review" in self.passes[:-1]:
-            raise ValueError("Use distinct passes with review last")
-        if "review" not in self.passes:
-            self.passes.append("review")
+        self.passes = _ordered(self.passes)
         return self
 
 
@@ -54,6 +61,7 @@ class Control(_Run):
     """Read progress or pause the run before stopping for input or a blocker."""
 
     op: Literal["status", "pause"]
+    map_offset: Optional[int] = Field(default=None, ge=0, description="On status, return just a page of navigation data.")
 
 
 class Resume(_Run):
@@ -85,6 +93,8 @@ class Advance(_Run):
     stage: Stage
     observation: str = Field(min_length=1, max_length=320)
     outcome: Literal["keep", "compared", "rendered", "verified", "blocked", "restore"]
+    next_passes: Optional[list[Stage]] = Field(default=None, min_length=1,
+        description="With next_goal, choose stages for the next cycle. Review is appended.")
     next_goal: Optional[str] = Field(default=None, min_length=1,
         description="Overall direction for another allowed iteration. Omit to finish.")
     critique: Optional[Union[CritiqueNote, list[CritiqueNote]]] = Field(default=None,
@@ -103,6 +113,10 @@ class Advance(_Run):
             raise ValueError("Only rendered requires a new render")
         if self.outcome == "rendered" and self.stage not in ("story", "audio"):
             raise ValueError("Use compare and record for visual revisions")
+        if self.next_passes is not None:
+            if not self.next_goal:
+                raise ValueError("Use next_passes with next_goal")
+            self.next_passes = _ordered(self.next_passes)
         if self.next_goal is not None and self.outcome != "verified":
             raise ValueError("Only verified review can request another iteration")
         if self.outcome != "blocked" and (self.stage == "review") != (self.outcome in ("verified", "restore")):
@@ -136,6 +150,7 @@ def workflow_schema() -> dict:
 
 
 def _configure(state, request):
+    state["direction"] = request.model_dump(include={"intent", "preserve"}, exclude_none=True)
     state["automatic"] = False
     state["max_iterations"] = request.max_iterations
     state["passes"] = list(request.passes)
@@ -160,13 +175,13 @@ def _review_guide(state):
     if state.get("goal"):
         guide += " Revisit the intended effect and any trade-offs. Restore if the previous cut worked better."
     if _can_continue(state):
-        guide += " Set next_goal for another worthwhile cycle or omit it to finish."
+        guide += " Set next_goal to continue and optionally next_passes for relevant stages only. Omit next_goal to finish."
     else:
         guide += " Verify without next_goal."
     return guide
 
 
-def _status(state):
+def _status(state, include_map=True):
     stage = state["remaining"][0] if state["remaining"] else None
     instruction = GUIDES[stage] if stage and state["status"] == "active" else None
     if instruction and state.get("automatic") and not state["history"]:
@@ -176,7 +191,12 @@ def _status(state):
         instruction += _review_guide(state)
     elif instruction and state.get("goal"):
         instruction += " Consider the iteration goal and relevant critique within the brief."
-    return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
+    context = {}
+    if state.get("direction"):
+        context["direction"] = state["direction"]
+    if include_map:
+        context["edit_map"] = edit_map.page(state)
+    return dict(**context, run=state["run"], status=state["status"], baseline=state["baseline"],
                 iteration=state.get("iteration", 0),
                 max_iterations=state.get("max_iterations", DEFAULT_ITERATIONS if state.get("automatic") else 0),
                 goal=state.get("goal"), can_continue=_can_continue(state),
@@ -288,7 +308,7 @@ def _advance(workspace, db, state, request):
         state["status"] = "paused"
     elif request.next_goal:
         state.update(iteration=state["iteration"] + 1, goal=request.next_goal, critique=item.get("critique"),
-                     remaining=list(state["passes"]), checkpoint=[state["baseline"], state["digest"]])
+                     remaining=list(request.next_passes or state["passes"]), checkpoint=[state["baseline"], state["digest"]])
         _clear_evidence(state)
     elif not retry:
         state["remaining"].pop(0)
@@ -296,6 +316,8 @@ def _advance(workspace, db, state, request):
             state["status"] = "complete"
             if "critique" in item:
                 state["critique"] = item["critique"]
+    if state["digest"] not in state.get("maps", {}):
+        edit_map.bind(state, workspace, memory._media(workspace, state["baseline"]), state["digest"])
     item["after"] = state["baseline"]
     state["history"].append(item)
 
@@ -376,7 +398,7 @@ def frame_signature(path):
     return info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def register_render(workspace, run: str, video: str) -> dict:
+def register_render(workspace, run: str, video: str, report=None) -> dict:
     """Queue review of a completed edit without replacing an explicit comparison baseline."""
     path = memory._media(workspace, video)
     baseline = path.relative_to(workspace.root).as_posix()
@@ -397,9 +419,11 @@ def register_render(workspace, run: str, video: str) -> dict:
                 state.pop("goal", None)
                 state.update(status="active", automatic=True, baseline=baseline,
                              digest=digest, remaining=["review"])
+        if state["status"] == "active":
+            edit_map.bind(state, workspace, path, digest, report)
         _save_run(db, run, row, state)
         status = _status(state)
-        return {k: status[k] for k in ("run", "status", "baseline", "stage", "iteration", "max_iterations", "next")}
+        return {k: status[k] for k in ("run", "status", "baseline", "stage", "iteration", "max_iterations", "next", "edit_map")}
 
 
 def workflow(workspace, options: dict) -> dict:
@@ -433,6 +457,7 @@ def workflow(workspace, options: dict) -> dict:
             else:
                 state = _new_state(run, baseline, memory._digest(path), request.passes)
             _configure(state, request)
+            edit_map.bind(state, workspace, path, state["digest"], cut_frames=request.cut_frames)
         elif isinstance(request, Resume):
             state = _resume(workspace, db, request, row)
         elif row is None:
@@ -448,4 +473,17 @@ def workflow(workspace, options: dict) -> dict:
         elif request.op == "pause" and state["status"] == "active":
             state["status"] = "paused"
         _save_run(db, run, row, state)
-        return result if hook else _status(state)
+    if hook:
+        return result
+    if isinstance(request, Control) and request.op == "status":
+        # A replaced draft invalidates navigation, but progress must stay readable.
+        try:
+            current = memory._digest(memory._media(workspace, state["baseline"])) == state["digest"]
+        except (OSError, ValueError):
+            current = False
+        data = edit_map.page(state, request.map_offset or 0) if current else {"source": "stale"}
+        if request.map_offset is not None:
+            return dict(baseline=state["baseline"], edit_map=data)
+        return dict(_status(state, include_map=False), edit_map=data)
+    show = not isinstance(request, Advance) or state["remaining"][:1] == ["review"] or request.next_goal
+    return _status(state, include_map=bool(show))
