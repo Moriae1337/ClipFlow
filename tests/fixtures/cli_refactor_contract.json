@@ -28,6 +28,79 @@
         "default": null,
         "type": null,
         "choices": {
+          "live": {
+            "prog": "clipflow live",
+            "description": null,
+            "allow_abbrev": false,
+            "actions": [
+              {
+                "dest": "help",
+                "option_strings": [
+                  "-h",
+                  "--help"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "show this help message and exit",
+                "const": null,
+                "default": "==SUPPRESS==",
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "folder",
+                "option_strings": [
+                  "--folder"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Dedicated preview directory.",
+                "const": null,
+                "default": "output/live",
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "publish",
+                "option_strings": [
+                  "--publish"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Add a finished revision and exit.",
+                "const": null,
+                "default": null,
+                "type": "pathlib.Path",
+                "choices": null
+              },
+              {
+                "dest": "port",
+                "option_strings": [
+                  "--port"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Local player port (0 selects a free port).",
+                "const": null,
+                "default": 8765,
+                "type": "builtins.int",
+                "choices": null
+              },
+              {
+                "dest": "no_open",
+                "option_strings": [
+                  "--no-open"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Print the player URL without opening it.",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              }
+            ]
+          },
           "blender": {
             "prog": "clipflow blender",
             "description": null,
