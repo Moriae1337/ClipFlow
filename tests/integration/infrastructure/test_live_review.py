@@ -134,6 +134,8 @@ def test_native_review_window(movie, tmp_path, monkeypatch):
     folder = tmp_path / "output/live"
     open_video(movie, folder)
     publish(movie, folder)
+    publish(movie, tmp_path / "output/second/output/live")
+    monkeypatch.chdir(tmp_path)
     harness = Path(__file__).with_name("live_review_window.ps1")
     result = tmp_path / "result.txt"
     original = subprocess.Popen
@@ -222,3 +224,72 @@ def test_unreadable_feedback_store_does_not_break_workflow(movie, tmp_path):
     state = workflow(ws, dict(op="start", run="3" * 32, baseline=snapshot.relative_to(tmp_path).as_posix()))
     assert state["status"] == "active" and "feedback" not in state
     assert state["feedback_error"].startswith("Live comments unavailable")
+
+
+def _preview_project(root, movie):
+    project = root / "output/mcp/project-1"
+    project.mkdir(parents=True)
+    (project / "preview.mp4").write_bytes(movie.read_bytes())
+    (project / "report.json").write_text("{}")
+
+
+def test_project_scan_hides_scratch_and_seeds_previews(movie, tmp_path):
+    from clipflow.application import live_projects
+
+    publish(movie, tmp_path / "output/live")
+    publish(movie, tmp_path / "output/pytest-01/output/live")
+    _preview_project(tmp_path / "output/older", movie)
+    (tmp_path / "output/empty").mkdir()
+    rows = {r["name"]: r for r in live_projects.scan(tmp_path)}
+    assert set(rows) == {"(workspace)", "pytest-01", "older"}
+    assert rows["pytest-01"]["hidden"] and not rows["older"]["hidden"]
+    assert (rows["older"]["kind"], rows["older"]["versions"]) == ("previews", 1)
+    assert rows["(workspace)"]["kind"] == "live" and rows["(workspace)"]["open_notes"] == 0
+    ui = ReviewSession(tmp_path / "output/live", tmp_path / "tmp", base=tmp_path)
+    (tmp_path / "tmp").mkdir()
+    with pytest.raises(ValueError):
+        ui.execute(dict(action="switch", path=str(tmp_path / "elsewhere/output/live")))
+    result = ui.execute(dict(action="switch", path=rows["older"]["live"]))
+    assert result["name"] == "older" and ui.folder == Path(rows["older"]["live"])
+    assert len(session_files(ui.folder)) == 1
+
+
+def test_sessions_are_archived_and_restored(movie, tmp_path, monkeypatch):
+    from clipflow.application import live_projects
+
+    monkeypatch.setattr(live, "_desktop", lambda folder: 0)
+    folder = tmp_path / "output/live"
+    assert main(["live", "--folder", str(folder), "--begin", "Agent cut"]) == 0
+    agent = publish(movie, folder)
+    second = tmp_path / "two.mp4"
+    second.write_bytes(movie.read_bytes())
+    imported = open_video(second, folder)
+    assert list(session_files(folder).values()) == [imported]
+    old, = [s for s in live_projects.sessions(folder) if not s["active"]]
+    assert (old["title"], old["versions"]) == ("Agent cut", 1)
+    switched = []
+    ui = ReviewSession(folder, tmp_path, base=tmp_path, switched=switched.append)
+    ui.execute(dict(action="switch", path=str(folder), session=old["id"]))
+    assert list(session_files(folder).values()) == [agent] and switched == [folder]
+    titles = {s["title"]: s["active"] for s in live_projects.sessions(folder)}
+    assert titles == {"Agent cut": True, "two": False}
+
+
+def test_requirements_report_and_check_exit(movie, tmp_path, monkeypatch, capsys):
+    from clipflow.interfaces.commands import live_review
+
+    rows = live_review.requirements()
+    assert {"PyAV", "OpenCV", "NumPy", "FFmpeg"} <= {r["name"] for r in rows}
+    assert main(["live", "--check"]) == 0
+    broken = [dict(name="PyAV", required=True, ok=False, detail="No module named av", fix=live_review.REINSTALL)]
+    monkeypatch.setattr(live, "requirements", lambda: broken)
+    assert main(["live", "--check"]) == 1
+    monkeypatch.setattr(live.sys, "platform", "win32")
+    monkeypatch.setattr(live, "_desktop", lambda folder: pytest.fail("window opened"))
+    assert main(["live"]) == 1
+    assert "uv sync" in capsys.readouterr().err
+    monkeypatch.setattr(live_review.shutil, "which", lambda name: None)
+    other = tmp_path / "other.mkv"
+    other.write_bytes(movie.read_bytes())
+    with pytest.raises(ValueError, match="FFmpeg"):
+        live_review.open_video(other, tmp_path / "output/live")

@@ -1,6 +1,7 @@
 """Serve local review operations to the native player over its private process pipe."""
 
 import json
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -8,10 +9,46 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from clipflow.application import live_feedback
+from clipflow.application import live_feedback, live_projects
 from clipflow.application.live_activity import revision_key
 from clipflow.application.live_media import publish, revisions, session_files
 from clipflow.infrastructure.json_io import write_json_atomic
+
+REINSTALL = "Reinstall ClipFlow in this environment: uv sync --locked --extra mcp"
+
+
+def requirements() -> list[dict]:
+    """Report what the native player needs. Missing required parts stop it before the window opens."""
+    import importlib
+    import os
+    import sys
+
+    rows = []
+    if sys.platform == "win32":
+        shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        rows.append(dict(name="Windows PowerShell", required=True, ok=shell.is_file(),
+                         detail=str(shell), fix="Enable Windows PowerShell 5.1 or use clipflow live --browser."))
+    for module, name in (("av", "PyAV"), ("cv2", "OpenCV"), ("numpy", "NumPy")):
+        try:
+            version = getattr(importlib.import_module(module), "__version__", "installed")
+            rows.append(dict(name=name, required=True, ok=True, detail=str(version), fix=""))
+        except Exception as exc:
+            rows.append(dict(name=name, required=True, ok=False, detail=str(exc)[:160], fix=REINSTALL))
+    ffmpeg = shutil.which("ffmpeg")
+    rows.append(dict(name="FFmpeg", required=False, ok=bool(ffmpeg), detail=ffmpeg or "not on PATH",
+                     fix="Install FFmpeg and add it to PATH to open MKV, MOV, WebM, AVI and non-H.264 video."))
+    return rows
+
+
+def describe(rows: list[dict]) -> str:
+    """Format requirement rows for a console."""
+    lines = []
+    for row in rows:
+        mark = "ok" if row["ok"] else ("MISSING" if row["required"] else "optional, missing")
+        lines.append(f"  {row['name']:<18} {mark:<18} {row['detail']}")
+        if not row["ok"]:
+            lines.append(f"  {'':<18} -> {row['fix']}")
+    return "\n".join(lines)
 
 
 def open_video(source: Path, folder: Path) -> Path:
@@ -40,6 +77,7 @@ def open_video(source: Path, folder: Path) -> Path:
                 if item.name == saved.get("initial"):
                     now = time.time()
                     hidden = [r for r in previous if r not in saved["revisions"]]
+                    live_projects.archive(folder)
                     write_json_atomic(session, dict(title=source.stem, previous=hidden, input=key,
                                                     initial=item.name, started=now, updated=now, message="Reopened"))
                     return item
@@ -50,9 +88,12 @@ def open_video(source: Path, folder: Path) -> Path:
         direct = (source.suffix.lower() == ".mp4" and stream.codec_context.name == "h264"
                   and stream.codec_context.pix_fmt in ("yuv420p", "yuvj420p")
                   and (not movie.streams.audio or movie.streams.audio[0].codec_context.name == "aac"))
+    live_projects.archive(folder)  # Before the copy, which would join the old session.
     if direct:
         snapshot = publish(source, folder)
     else:
+        if not shutil.which("ffmpeg"):
+            raise ValueError("This video needs FFmpeg for a playback copy. Install FFmpeg and add it to PATH.")
         with tempfile.TemporaryDirectory(prefix="live-import-") as tmp:
             output = Path(tmp) / "V0.mp4"
             result = subprocess.run([
@@ -133,9 +174,11 @@ def _navigation(folder, path, clock):
 class ReviewSession:
     """Limit interactive requests to current snapshots and explicit user imports."""
 
-    def __init__(self, folder, tmp):
+    def __init__(self, folder, tmp, base=None, switched=None):
         self.folder = folder
         self.tmp = tmp
+        self.base = Path(base or Path.cwd())
+        self.switched = switched
         self.load = lru_cache(maxsize=3)(self._load)
         self.opening = threading.Lock()
 
@@ -143,11 +186,47 @@ class ReviewSession:
         clock = FrameIndex(path)
         return clock, _navigation(self.folder, path, clock)
 
+    def _projects(self):
+        rows = live_projects.scan(self.base)
+        current = str(self.folder)
+        for row in rows:
+            row["current"] = row["live"] == current
+            if row["kind"] == "live":
+                row["session_rows"] = live_projects.sessions(Path(row["live"]))
+        if not any(r["current"] for r in rows):
+            rows.insert(0, dict(name=self.folder.parent.parent.name or str(self.folder), live=current,
+                                kind="live", current=True, hidden=False, versions=len(session_files(self.folder)),
+                                open_notes=None, sessions=0, modified=0, agent=None,
+                                session_rows=live_projects.sessions(self.folder)))
+        return dict(projects=rows, requirements=requirements())
+
+    def _switch(self, request):
+        """Change the watched project. Only listed projects can be opened."""
+        rows = {r["live"]: r for r in self._projects()["projects"]}
+        row = rows.get(request["path"])
+        if not row:
+            raise ValueError("This project is no longer available.")
+        folder = Path(row["live"])
+        if row["kind"] == "previews":
+            live_projects.seed(Path(row["root"]))
+        key = request.get("session")
+        if key and not any(s["active"] and s["id"] == key for s in live_projects.sessions(folder)):
+            live_projects.restore(folder, key)
+        self.folder = folder
+        self.load.cache_clear()
+        if self.switched:
+            self.switched(folder)
+        return dict(session=str(folder / ".session.json"), name=row["name"])
+
     def execute(self, request):
         action = request["action"]
         if action == "open":
-            path = open_video(Path(request["path"]), self.folder)
+            path = open_video(Path(request["path"]), request.get("folder") or self.folder)
             return dict(opened=path.name)
+        if action == "projects":
+            return self._projects()
+        if action == "switch":
+            return self._switch(request)
         revision = request["revision"]
         path = session_files(self.folder).get(revision)
         if not path:
@@ -199,6 +278,7 @@ class ReviewSession:
             except (ValueError, KeyError, TypeError):
                 continue
             if request.get("action") == "open":
+                request["folder"] = self.folder  # An import stays in the project where it started.
                 threading.Thread(target=self._open, args=(request,), daemon=True).start()
             else:
                 self.answer(request)
