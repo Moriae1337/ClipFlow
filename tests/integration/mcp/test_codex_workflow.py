@@ -438,18 +438,20 @@ def test_resume_keeps_stale_or_conflicting_runs_untouched(draft, tmp_path):
 @pytest.mark.parametrize("limit", [0, 1, 2, 5])
 def test_iteration_ceiling_and_fresh_evidence(draft, limit):
     server, run = draft
-    state = call(server, op="start", run=run, baseline="base.mp4", passes=["audio"], max_iterations=limit)
+    state = call(server, op="start", run=run, baseline="base.mp4", passes=["motion"], max_iterations=limit)
     verify = dict(op="advance", run=run, stage="review", outcome="verified", observation="Checked timing")
     assert state["max_iterations"] == limit
     for index in range(1, limit + 1):
-        assert state["iteration"] == index and state["remaining"] == ["audio", "review"]
-        state = call(server, op="advance", run=run, stage="audio", outcome="keep", observation="Speech clear")
+        assert state["iteration"] == index and state["remaining"] == ["motion", "review"]
+        state = call(server, op="advance", run=run, stage="motion", outcome="keep", observation="Motion clear")
         if index < limit:
             with pytest.raises(ToolError, match="review_edit.frames"):
                 call(server, **verify, next_goal="Check the tail")
             frames(server, "base.mp4")
-            state = call(server, **verify, next_goal="Check the tail")
-            assert state["goal"] == "Check the tail"
+            state = call(server, **verify, next_goal=f"Check tail {index}", critique=dict(
+                stage="motion", frame=6, preserve="Direction", check="Readable landing"))
+            verify["assessment"] = "unchanged"
+            assert state["goal"] == f"Check tail {index}"
             assert state["last_frame_indices"] == []
     assert state["stage"] == "review" and not state["can_continue"]
     assert state["iteration"] == limit
@@ -485,7 +487,8 @@ def test_auto_draft_iteration_restore_resume_and_early_finish(draft, tmp_path, m
         step("story", "keep", next_goal="Change cut")
     step("story", "rendered", render="v1.mp4")
     frames(server, "v1.mp4")
-    state = step("review", "verified", next_goal="Hold the reaction")
+    state = step("review", "verified", next_goal="Hold the reaction", critique=dict(
+        stage="story", frame=3, preserve="Music cue", check="Reaction reads before the cut"))
     assert state["iteration"] == 2 and state["baseline"] == "v1.mp4"
     call(server, op="pause", run=run)
     server = client(tmp_path)
@@ -521,3 +524,91 @@ def test_default_iterations_and_review_only(draft):
     with pytest.raises(ToolError, match="limit"):
         call(server, op="advance", run=run, stage="review", outcome="verified",
              observation="Checked", next_goal="Retry")
+
+
+def test_critique_uses_current_samples_and_closes_the_loop(draft):
+    server, run = draft
+    call(server, op="start", run=run, baseline="base.mp4", passes=["story"], max_iterations=3)
+    advance = dict(op="advance", run=run, stage="story", observation="The reaction is too short")
+    call(server, **advance, outcome="keep")
+    frames(server, "base.mp4")
+    call(server, "frames", video="base.mp4", timestamps=[0.5])
+    final = dict(op="advance", run=run, stage="review", outcome="verified", observation="The blink hides the look")
+    proposal = dict(next_goal="Hold the look two frames longer")
+    issue = dict(stage="story", frame=3, preserve="The hit at frame 12", check="Eyes visible before the hit")
+    with pytest.raises(ToolError, match="Pair next_goal"):
+        call(server, **final, **proposal)
+    for invalid in (dict(frame=4), dict(stage="motion"), dict(preserve=" "), dict(check=""), dict(audio_s=0.5)):
+        with pytest.raises(ToolError):
+            call(server, **final, **proposal, critique={**issue, **invalid})
+    state = call(server, **final, **proposal, critique=issue)
+    assert state["critique"] == issue and state["stage"] == "story" and "critique.check" in state["next"]
+    assert "Hold the look" not in event(server)["reason"]
+    call(server, **advance, outcome="rendered", render="v1.mp4")
+    call(server, "frames", video="v1.mp4", timestamps=[0.5])
+    with pytest.raises(ToolError, match="Assess"):
+        call(server, **final)
+    with pytest.raises(ToolError, match="frame returned"):
+        call(server, **final, assessment="improved")
+    done = call(server, **final, assessment="improved", recheck_frame=12)
+    assert done["status"] == "complete" and done["history"][-1]["assessment"] == "improved"
+
+
+def test_unchanged_render_cannot_claim_improvement_or_repeat_same_fix(draft):
+    server, run = draft
+    call(server, op="start", run=run, baseline="base.mp4", passes=["color"], max_iterations=3)
+    final = dict(op="advance", run=run, stage="review", outcome="verified", observation="Highlights clipped")
+    proposal = dict(next_goal="Reduce exposure", critique=dict(
+        stage="color", frame=3, preserve="Ink", check="Cloud detail"))
+    for index in range(2):
+        call(server, op="advance", run=run, stage="color", outcome="keep", observation="Reviewed")
+        frames(server, "base.mp4")
+        if index == 0:
+            call(server, **final, **proposal)
+    with pytest.raises(ToolError, match="render is unchanged"):
+        call(server, **final, assessment="improved")
+    with pytest.raises(ToolError, match="unsuccessful"):
+        call(server, **final, **proposal, assessment="unchanged")
+    assert call(server, **final, assessment="unchanged")["status"] == "complete"
+
+
+def test_audio_critique_needs_delivered_range_and_new_listen(draft, monkeypatch):
+    import io
+    import wave
+
+    from clipflow.application.editing import audio_review
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setparams((2, 2, 48000, 0, "NONE", ""))
+        audio.writeframes(bytes(48000))
+    monkeypatch.setattr(audio_review, "listen_audio", lambda *args: buffer.getvalue())
+    server, run = draft
+    call(server, op="start", run=run, baseline="base.mp4", passes=["audio"])
+    advance = dict(op="advance", run=run, stage="audio", observation="Impact masks the line")
+    final = dict(op="advance", run=run, stage="review", outcome="verified", observation="Missing consonant")
+    proposal = dict(next_goal="Duck impact under voice")
+    issue = dict(stage="audio", audio_s=1.125, preserve="Room tone", check="Last word audible")
+
+    def listen(name, start):
+        result = asyncio.run(server.call_tool("review_edit", dict(action="listen", options=dict(
+            path=name, start=start, end=start+1, run=run))))
+        assert result[0].type == "audio"
+
+    call(server, **advance, outcome="keep")
+    frames(server, "base.mp4")
+    listen("v1.mp4", 1)
+    with pytest.raises(ToolError, match="review_edit.listen"):
+        call(server, **final, **proposal, critique=issue)
+    listen("base.mp4", 1)
+    assert call(server, op="status", run=run)["audio_windows"] == [[1, 1.25]]
+    with pytest.raises(ToolError, match="review_edit.listen"):
+        call(server, **final, **proposal, critique={**issue, "audio_s": 1.25})
+    call(server, **final, **proposal, critique=issue)
+    call(server, **advance, outcome="rendered", render="v1.mp4")
+    frames(server, "v1.mp4")
+    listen("v1.mp4", 2)
+    with pytest.raises(ToolError, match="review_edit.listen"):
+        call(server, **final, assessment="improved")
+    listen("v1.mp4", 1)
+    assert call(server, **final, assessment="improved")["status"] == "complete"

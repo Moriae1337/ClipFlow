@@ -63,6 +63,26 @@ class Resume(_Run):
     previous_run: Optional[str] = Field(default=None, pattern="^[0-9a-f]{32}$")
 
 
+class Critique(memory._Options):
+    """Anchor the issue in observation to one sampled moment on this version."""
+
+    stage: Stage
+    frame: Optional[int] = Field(default=None, ge=0)
+    audio_s: Optional[float] = Field(default=None, ge=0)
+    preserve: str = Field(min_length=1, max_length=200)
+    check: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def location(self):
+        if self.stage == "review":
+            raise ValueError("Choose the editing stage that can address the issue")
+        if (self.frame is None) == (self.audio_s is None):
+            raise ValueError("Cite one sampled frame or one audio_s in a returned listening window")
+        if self.stage == "audio" and self.audio_s is None:
+            raise ValueError("Use audio_s for an audio change")
+        return self
+
+
 class Advance(_Run):
     """Report one pass. Attach a recorded comparison for a visual change."""
 
@@ -72,6 +92,10 @@ class Advance(_Run):
     outcome: Literal["keep", "compared", "rendered", "verified", "blocked", "restore"]
     next_goal: Optional[str] = Field(default=None, min_length=1, max_length=320,
         description="Only on verified review. Give one remaining issue to start another allowed cycle. Omit to finish.")
+    critique: Optional[Critique] = None
+    assessment: Optional[Literal["improved", "unchanged"]] = None
+    recheck_frame: Optional[int] = Field(default=None, ge=0)
+    recheck_audio_s: Optional[float] = Field(default=None, ge=0)
     comparison: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
     render: Optional[str] = Field(default=None, min_length=1)
 
@@ -87,6 +111,12 @@ class Advance(_Run):
             raise ValueError("Only verified review can request another iteration")
         if self.outcome != "blocked" and (self.stage == "review") != (self.outcome in ("verified", "restore")):
             raise ValueError("Only review uses verified or restore")
+        if self.critique and not self.next_goal:
+            raise ValueError("Use critique with next_goal")
+        if self.assessment and self.outcome != "verified":
+            raise ValueError("Report assessment on verified review only")
+        if (self.recheck_frame is not None or self.recheck_audio_s is not None) and not self.assessment:
+            raise ValueError("Supply a moved location only with an assessment")
         return self
 
 
@@ -129,6 +159,28 @@ def _can_continue(state):
             and 0 < state.get("iteration", 0) < state.get("max_iterations", 0))
 
 
+def _clear_evidence(state):
+    for key in ("last_frame_indices", "sampled_frames", "audio_windows"):
+        state.pop(key, None)
+
+
+def _review_guide(state):
+    guide = (" Judge the brief across the whole edit, including untouched scenes. Look for defects, "
+             "weak storytelling and missed creative opportunities. Choose the highest-impact issue, "
+             "or finish if none justifies a change.")
+    if state.get("critique"):
+        guide += (" Resample the cited moment and check what had to survive. If retimed, give "
+                  "recheck_frame or recheck_audio_s on the new clock. Report assessment "
+                  "improved or unchanged with the observed result. If worse, restore and recheck.")
+    if _can_continue(state):
+        guide += (" To continue, describe the problem and viewer impact in observation, one change in "
+                  "next_goal and critique={stage, frame or audio_s, preserve, check}. Use an actual "
+                  "sample from this version. Otherwise verify without next_goal.")
+    else:
+        guide += " Verify without next_goal."
+    return guide
+
+
 def _status(state):
     stage = state["remaining"][0] if state["remaining"] else None
     instruction = GUIDES[stage] if stage and state["status"] == "active" else None
@@ -136,14 +188,14 @@ def _status(state):
         instruction = ("Start workflow on this draft with the user's max_iterations "
                        f"(default {DEFAULT_ITERATIONS}, zero for review only).")
     elif instruction and stage == "review":
-        if _can_continue(state):
-            instruction += " Verify to finish, or include next_goal for one specific remaining issue."
-        else:
-            instruction += " Verify to finish without next_goal."
+        instruction += _review_guide(state)
+    elif instruction and state.get("critique", {}).get("stage") == stage:
+        instruction += " Address goal here. Protect critique.preserve and test critique.check."
     return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
                 iteration=state.get("iteration", 0),
                 max_iterations=state.get("max_iterations", DEFAULT_ITERATIONS if state.get("automatic") else 0),
                 goal=state.get("goal"), can_continue=_can_continue(state),
+                critique=state.get("critique"), audio_windows=state.get("audio_windows", []),
                 stage=stage, remaining=state["remaining"], history=state["history"],
                 continuations=state["continuations"], limit=MAX_CONTINUATIONS,
                 last_frame_indices=state.get("last_frame_indices", []),
@@ -175,6 +227,43 @@ def _stop(state, event, run):
     )}
 
 
+def _require_sample(state, frame, audio_s):
+    if frame is not None:
+        if frame not in state.get("sampled_frames", state.get("last_frame_indices", [])):
+            raise ValueError("Cite a frame returned by review_edit.frames on this version and iteration")
+    elif not any(a <= audio_s < b for a, b in state.get("audio_windows", [])):
+        raise ValueError("Cite a time returned by review_edit.listen on this version and iteration")
+
+
+def _validate_review(state, request):
+    """Check evidence provenance without choosing an editorial treatment."""
+    if state.get("critique"):
+        if not request.assessment:
+            raise ValueError("Assess the previous goal as improved or unchanged, or restore if worse")
+        previous = state["critique"]
+        if request.assessment == "improved" and state["digest"] == state["checkpoint"][1]:
+            raise ValueError("The render is unchanged. Report unchanged or review the revised file.")
+        if request.recheck_frame is not None and "frame" not in previous:
+            raise ValueError("Use recheck_audio_s for the previous audio issue")
+        if request.recheck_audio_s is not None and "audio_s" not in previous:
+            raise ValueError("Use recheck_frame for the previous visual issue")
+        _require_sample(state,
+                        previous.get("frame") if request.recheck_frame is None else request.recheck_frame,
+                        previous.get("audio_s") if request.recheck_audio_s is None else request.recheck_audio_s)
+    elif request.assessment:
+        raise ValueError("No previous critique to assess")
+    if not request.next_goal:
+        return
+    critique = request.critique
+    if not critique:
+        raise ValueError("Pair next_goal with critique including stage, frame or audio_s, preserve and check")
+    if critique.stage not in state["passes"]:
+        raise ValueError("Choose a stage within the selected passes")
+    _require_sample(state, critique.frame, critique.audio_s)
+    if request.assessment == "unchanged" and request.next_goal.casefold() == state["goal"].casefold():
+        raise ValueError("Change the unsuccessful approach or finish without next_goal")
+
+
 def _advance(workspace, db, state, request):
     if state["status"] != "active" or state["remaining"][0] != request.stage:
         raise ValueError("Check workflow status before advancing the current pass")
@@ -185,6 +274,8 @@ def _advance(workspace, db, state, request):
     if request.outcome in ("verified", "restore") and not state.get("last_frame_indices"):
         raise ValueError("Use review_edit.frames on the current baseline with this run key before "
                          "verified. Use blocked if images cannot be reviewed.")
+    if request.outcome == "verified":
+        _validate_review(state, request)
     item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
     item["iteration"] = state.get("iteration", 0)
     item["before"] = state["baseline"]
@@ -202,7 +293,7 @@ def _advance(workspace, db, state, request):
         choice = trial["decision"]["choice"]
         item.update(focus=trial["focus"], decision=trial["decision"])
         if choice == "candidate":
-            state.pop("last_frame_indices", None)
+            _clear_evidence(state)
             state.update(baseline=trial["candidate"], digest=row["candidate_hash"])
         elif choice == "retry":
             retry = True
@@ -215,7 +306,7 @@ def _advance(workspace, db, state, request):
                 state["status"] = "paused"
     elif request.render:
         path = memory._media(workspace, request.render)
-        state.pop("last_frame_indices", None)
+        _clear_evidence(state)
         state.update(baseline=path.relative_to(workspace.root).as_posix(), digest=memory._digest(path))
     if request.outcome == "restore":
         if not state.get("iteration") or state.get("automatic"):
@@ -226,13 +317,15 @@ def _advance(workspace, db, state, request):
         if memory._digest(memory._media(workspace, path)) != digest:
             raise ValueError("Iteration checkpoint changed. Restore the original file first.")
         state.update(baseline=path, digest=digest)
-        state.pop("last_frame_indices", None)
+        state.pop("critique", None)
+        state.pop("goal", None)
+        _clear_evidence(state)
     elif request.outcome == "blocked":
         state["status"] = "paused"
     elif request.next_goal:
-        state.update(iteration=state["iteration"] + 1, goal=request.next_goal,
+        state.update(iteration=state["iteration"] + 1, goal=request.next_goal, critique=item["critique"],
                      remaining=list(state["passes"]), checkpoint=[state["baseline"], state["digest"]])
-        state.pop("last_frame_indices", None)
+        _clear_evidence(state)
     elif not retry:
         state["remaining"].pop(0)
         if not state["remaining"]:
@@ -279,9 +372,9 @@ def _save_run(db, run, row, state):
         db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))
 
 
-def record_frames(workspace, run, path, signature, indices):
+def record_samples(workspace, run, path, signature, indices=None, window=None):
     """Record the latest successful sample only for the same active run and unchanged file."""
-    if not indices or not memory.history_path(workspace).is_file():
+    if not (indices or window) or not memory.history_path(workspace).is_file():
         return
     baseline = path.relative_to(workspace.root).as_posix()
     with memory._history(workspace) as db:
@@ -303,7 +396,11 @@ def record_frames(workspace, run, path, signature, indices):
             return
         if digest != state["digest"] or frame_signature(path) != signature:
             raise ValueError("Render changed while sampling. Review the current file again.")
-        state["last_frame_indices"] = indices
+        if indices:
+            state["last_frame_indices"] = indices
+            state["sampled_frames"] = sorted(set(state.get("sampled_frames", [])).union(indices))
+        if window:
+            state.setdefault("audio_windows", []).append(window)
         _save_run(db, run, row, state)
 
 
@@ -329,7 +426,9 @@ def register_render(workspace, run: str, video: str) -> dict:
             # A candidate is not an accepted revision of a manually managed comparison.
             if changed and (state["status"] == "complete" or
                             (state["status"] == "active" and state.get("automatic"))):
-                state.pop("last_frame_indices", None)
+                _clear_evidence(state)
+                state.pop("critique", None)
+                state.pop("goal", None)
                 state.update(status="active", automatic=True, baseline=baseline,
                              digest=digest, remaining=["review"])
         _save_run(db, run, row, state)

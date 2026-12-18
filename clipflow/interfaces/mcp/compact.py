@@ -115,7 +115,7 @@ def create_compact_server(jobs):
             if guide_for == "plan_cut" and action in (None, "timing"):
                 return {"group": guide_for, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
             result = await actions.describe(guide_for, action)
-            if guide_for == "review_edit" and action == "frames":
+            if guide_for == "review_edit" and action in ("frames", "listen"):
                 schema = result["options"]
                 result["options"] = {**schema, "properties": {**schema["properties"], "run": {
                     "type": "string", "pattern": "^[0-9a-f]{32}$",
@@ -361,7 +361,8 @@ def create_compact_server(jobs):
         Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
         Resume with memory (baseline, optional focus). These notes never approve a cut.
         Start workflow on the first full draft with run=turn key, baseline=draft path, max_iterations=2 by default.
-        Zero means review only. On verified review omit next_goal to finish or set it if can_continue.
+        Zero means review only. To continue, supply next_goal and critique (stage, frame or audio_s, preserve,
+        check) on verified review. Assess the previous goal as improved or unchanged, or restore if worse.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):
@@ -371,8 +372,8 @@ def create_compact_server(jobs):
                 if options.get("op") == "event":
                     reviews.event(options, result)
                 return result
-            if action == "frames":
-                return await reviews.frames(jobs, actions, options or {})
+            if action in ("frames", "listen"):
+                return await reviews.sample(jobs, actions, action, options or {})
             if action in review_memory.ACTIONS:
                 result = await anyio.to_thread.run_sync(
                     review_memory.review_iteration, jobs.workspace, action, options or {}
