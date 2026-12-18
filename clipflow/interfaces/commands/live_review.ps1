@@ -1,5 +1,5 @@
 # The parent reads JSON from stdout after the window handshake. Only this UI can open an editor.
-foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop') {
+foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 $review = @{
@@ -21,6 +21,44 @@ function Send-Review($Action,$Data) {
     [Console]::Out.WriteLine((ConvertTo-Json -InputObject $Data -Compress))
     [Console]::Out.Flush()
     $responses.Start()
+}
+
+$HelpText.Text = @'
+PLAYBACK
+  Space          play / pause
+  Home / End     first / last frame
+  Left / Right   one frame     + Shift  ten frames
+                 + Ctrl  one second     + Alt  previous / next cut
+
+NOTES
+  M              comment on this frame or the [ ] range
+  [ / ]          set In / Out     L  loop range     Esc  clear
+  N              list notes: compare, open original, resolve
+  Up / Down      previous / next note
+
+VERSIONS
+  Tab            previous version at the same moment
+  Shift+Tab      V00 at the same moment
+  Ctrl+O         open a video as a new V00 (or drop a file)
+
+AGENT
+  G              follow the agent     I  last agent note
+
+Notes stay on this computer. The agent reads them at its next
+review and may reply. Only you resolve a note.
+'@
+$messages = [Windows.Threading.DispatcherTimer]::new()
+$messages.Interval = [TimeSpan]::FromSeconds(5)
+$messages.add_Tick({ $messages.Stop(); $ReviewMessage.Text = '' })
+
+function Show-Message([string]$Text) {
+    $ReviewMessage.Text = $Text
+    $messages.Stop()
+    $messages.Start()
+}
+
+function Switch-Help {
+    $Help.Visibility = if ($Help.IsVisible) { 'Collapsed' } else { 'Visible' }
 }
 
 function Get-Position {
@@ -85,7 +123,7 @@ function Clear-Range {
     $loops.Stop()
     $review.In = $review.Out = $null
     $review.Loop = $false
-    $Loop.Content = '[L]'
+    $Loop.Content = 'loop'
     $ReviewMessage.Text = ''
 }
 
@@ -122,14 +160,14 @@ function Restart-Loop {
 
 function Switch-Loop {
     if (!$review.Clock) { return }
-    if ($review.Loop) { $review.Loop = $false; $Loop.Content = '[L]'; $loops.Stop(); return }
+    if ($review.Loop) { $review.Loop = $false; $Loop.Content = 'loop'; $loops.Stop(); return }
     if ($null -eq $review.In -or $null -eq $review.Out) {
-        $ReviewMessage.Text = 'Set the first and last frame with [ and ] before looping.'
+        Show-Message 'Set a range with [ and ] first.'
         return
     }
     $review.Loop = $true
     $loops.Start()
-    $Loop.Content = 'loop'
+    $Loop.Content = 'looping'
     Restart-Loop
 }
 
@@ -140,7 +178,7 @@ function Set-Range($Edge) {
     if ($null -ne $review.In -and $null -ne $review.Out -and $review.Out -lt $review.In) {
         $review.In,$review.Out = $review.Out,$review.In
     }
-    $ReviewMessage.Text = "IN $($review.In)   OUT $($review.Out)   [L] loop   [M] note   [Esc] clear"
+    Show-Message "IN F$($review.In)  OUT F$($review.Out)"
     Draw-Notes
 }
 
@@ -190,7 +228,7 @@ function Show-SelectedNote {
     $note = $NoteList.SelectedItem.Note
     $Decision.IsEnabled = $Jump.IsEnabled = $CompareNote.IsEnabled = [bool]$note
     if (!$note) {
-        $NoteTitle.Text = 'No notes yet. Press M on a frame or range.'
+        $NoteTitle.Text = 'No notes yet. M adds one.'
         $NoteBody.Text = ''
         return
     }
@@ -248,7 +286,7 @@ function Show-Panel([bool]$Write) {
         if ($null -ne $review.In -and $null -ne $review.Out) {
             $review.First = $review.In; $review.Last = $review.Out
         }
-        $NoteTitle.Text = "V$($Versions.SelectedIndex)  F$($review.First)-$($review.Last)   /   comment required"
+        $NoteTitle.Text = "V$($Versions.SelectedIndex)  F$($review.First)-$($review.Last)"
         $NoteBody.Text = ''
         [void]$Comment.Focus()
     } else { Show-SelectedNote }
@@ -261,7 +299,7 @@ function Save-Comment {
         return
     }
     if ($review.Revision -ne $state.Current) {
-        $NoteBody.Text = 'Revision changed. Copy this draft and recheck its location.'
+        $NoteBody.Text = 'Version changed. Recheck the spot.'
         return
     }
     $review.Saving = $true
@@ -277,7 +315,7 @@ function Move-Note([int]$Direction) {
         }
     }
     $target = $options | Sort-Object Distance | Select-Object -First 1
-    if (!$target) { $ReviewMessage.Text = 'No further mapped note. N lists all project notes.'; return }
+    if (!$target) { Show-Message 'No more notes this way. N lists all.'; return }
     Set-ReviewFrame $target.At
     Show-Panel $false
     $NoteList.SelectedItem = $NoteList.Items | Where-Object { $_.Note.id -eq $target.Id } | Select-Object -First 1
@@ -317,7 +355,8 @@ function Open-LocalVideo($Path) {
     }
     if ($state.Ready) { Set-Playback $false }
     $review.Pair = $null
-    $ReviewMessage.Text = 'Preparing local playback copy...'
+    $messages.Stop()
+    $ReviewMessage.Text = 'Preparing video...'  # Stays until the import answers.
     $Follow.IsChecked = $true
     $TrackAgent.IsChecked = $false
     Send-Review 'open' @{path=$Path}
@@ -327,6 +366,7 @@ function Invoke-ReviewKey($Event) {
     $key = if ($Event.Key -eq 'System') { $Event.SystemKey } else { $Event.Key }
     $mods = [Windows.Input.Keyboard]::Modifiers
     $Event.Handled = $true
+    if ($key -eq 'Escape' -and $Help.IsVisible) { Switch-Help; return $true }
     if ($key -eq 'Escape') {
         if ($ReviewPanel.IsVisible) { Close-Panel } else { Clear-Range; Draw-Notes }
         return $true
@@ -335,7 +375,8 @@ function Invoke-ReviewKey($Event) {
         if ($key -eq 'Return') { Save-Comment } else { $Event.Handled = $false }
         return $true
     }
-    if ($key -eq 'Return') { return $true }  # Never re-click a focused resolve button.
+    if ($key -eq 'Return') { return $true }
+    if ($key -in 'F1','H','OemQuestion') { if (!$Event.IsRepeat) { Switch-Help }; return $true }  # Never re-click a focused resolve button.
     if ($mods -eq 'Control' -and $key -eq 'O') { Open-Dialog; return $true }
     if (!$state.Ready -or !$review.Clock) { $Event.Handled = $false; return $false }
     $n = Get-CurrentFrame
@@ -358,7 +399,7 @@ function Invoke-ReviewKey($Event) {
     $sign = if ($key -eq 'Right') { 1 } else { -1 }
     if ($mods -eq 'Alt') {
         $cuts = @($review.Clock.cuts | Where-Object { ($_-$n)*$sign -gt 0 })
-        if (!$cuts.Count) { $ReviewMessage.Text = 'No further known cut.'; return $true }
+        if (!$cuts.Count) { Show-Message 'No more known cuts.'; return $true }
         $n = if ($sign -gt 0) { $cuts[0] } else { $cuts[-1] }
     } elseif ($mods -eq 'Control') {
         $n = Get-FrameAt ((Get-Position)+$sign)
@@ -378,7 +419,7 @@ function Open-Dialog {
 function Receive-Review($Request,$Result) {
     if ($Request.action -eq 'add') { $review.Saving = $false }
     if ($Request.action -eq 'open') {
-        $ReviewMessage.Text = if ($Result.error) { $Result.error } else { "V0: $($Result.opened)" }
+        Show-Message $(if ($Result.error) { $Result.error } else { "Opened $($Result.opened)" })
         if (!$Result.error) { Select-Latest }
         return
     }
@@ -404,7 +445,7 @@ function Receive-Review($Request,$Result) {
         if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
     }
     if ($Result.error) {
-        $ReviewMessage.Text = $Result.error
+        Show-Message $Result.error
         if ($Request.action -eq 'frame') { Hide-Still }
         if ($Request.action -eq 'load') { $review.Carry = $null }
         return
@@ -418,24 +459,24 @@ function Receive-Review($Request,$Result) {
             $review.Carry = $null
             $review.In = Get-FrameAt $first
             $review.Out = Get-FrameAt $last
-            $ReviewMessage.Text = "IN $($review.In)   OUT $($review.Out)   same elapsed time"
-            if ($looping) { $review.Loop = $true; $Loop.Content = 'loop'; $loops.Start() }
+            Show-Message "IN F$($review.In)  OUT F$($review.Out)"
+            if ($looping) { $review.Loop = $true; $Loop.Content = 'looping'; $loops.Start() }
         }
         if ($review.CompareId) {
             $match = $Result.notes | Where-Object { $_.id -eq $review.CompareId } | Select-Object -First 1
             $review.CompareId = $null
             if ($match.suggestion) {
                 $state.At = Get-FrameTime $match.suggestion.frame
-                $ReviewMessage.Text = 'Possible source match. Check the shot before accepting.'
+                Show-Message 'Possible match. Verify the shot.'
             } else {
-                $ReviewMessage.Text = 'Same elapsed time only. No unique source match.'
+                Show-Message 'Same time only. No clear match.'
             }
         }
         Sync-PausedFrame
     }
     if ($Request.action -eq 'add') {
         Close-Panel
-        $ReviewMessage.Text = 'Saved locally. The agent can read this note on the next review.'
+        Show-Message 'Saved. The agent reads it at its next review.'
     }
     Update-Notes $Result.notes
 }
@@ -463,7 +504,7 @@ $responses.add_Tick({
         catch {
             $review.Saving = $false
             if ($request.action -eq 'frame') { Hide-Still }
-            $ReviewMessage.Text = "Review update failed: $($_.Exception.Message)"
+            Show-Message "Review update failed: $($_.Exception.Message)"
         }
     }
     if (!$review.Pending.Count) { $responses.Stop() }
@@ -473,9 +514,10 @@ $loops.Interval = [TimeSpan]::FromMilliseconds(15)
 $loops.add_Tick({
     if ($review.Loop -and $state.Playing -and $review.Clock -and (Get-CurrentFrame) -gt $review.Out) { Restart-Loop }
 })
-$window.add_Closed({ $loops.Stop(); $responses.Stop() })
+$window.add_Closed({ $loops.Stop(); $responses.Stop(); $messages.Stop() })
 $Rail.add_SizeChanged({ Draw-Notes })
 $OpenFile.add_Click({ Open-Dialog })
+$ShowHelp.add_Click({ Switch-Help })
 $window.add_Drop({
     param($sender,$e)
     if ($e.Data.GetDataPresent([Windows.DataFormats]::FileDrop)) {
@@ -510,10 +552,10 @@ $CompareNote.add_Click({
     if (!$note) { return }
     Set-Playback $false
     if ($note.revision -eq $state.Current -and $Versions.SelectedIndex -eq $state.Items.Count-1) {
-        $ReviewMessage.Text = 'This note is already on the latest revision.'
+        Show-Message 'Already on the latest version.'
     } elseif ($note.revision -eq $state.Current) {
         $review.CompareId = $note.id
         Change-Revision ($state.Items.Count-1) $note.seconds
     } elseif ($note.suggestion) { Set-ReviewFrame $note.suggestion.frame }
-    else { $ReviewMessage.Text = 'No unique match. Check the original version first.' }
+    else { Show-Message 'No clear match. Open the original.' }
 })

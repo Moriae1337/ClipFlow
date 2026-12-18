@@ -66,10 +66,11 @@ Add-Type -AssemblyName PresentationFramework
   </Grid.RowDefinitions>
   <DockPanel Margin="12,0">
    <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow</TextBlock>
+   <Button Name="ShowHelp" Content="?" DockPanel.Dock="Right" ToolTip="Keys and help (F1)"/>
    <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
    <Button Name="OpenFile" Content="open" DockPanel.Dock="Right" ToolTip="Open a new V0 (Ctrl+O or drop a video)"/>
    <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" ToolTip="Review comments (N)"/>
-   <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="[G] track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
+   <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
    <CheckBox Name="Follow" DockPanel.Dock="Right" Content="latest" IsChecked="True" Margin="14,0" ToolTip="Follow new renders"/>
    <TextBlock Name="Status" VerticalAlignment="Center" Foreground="#A6B0B4" Margin="15,0" TextTrimming="CharacterEllipsis"/>
   </DockPanel>
@@ -80,14 +81,20 @@ Add-Type -AssemblyName PresentationFramework
     <Path Name="Arrow" Visibility="Collapsed" Fill="#FFC172" Stroke="#111111" StrokeThickness="1.5" Data="M0,0 L1,21 7,15 12,24 16,22 11,13 20,13 Z"/>
    </Canvas>
    <TextBlock Name="Hint" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#BDCAD3"
-    Text="waiting for render..." IsHitTestVisible="False"/>
+    Text="waiting for render...   F1 help" IsHitTestVisible="False"/>
+   <Border Name="Help" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"
+    Background="#F20C0D0F" BorderBrush="#68E09F" BorderThickness="2,0,0,0" Padding="16,12">
+    <StackPanel>
+     <TextBlock Name="HelpText" Foreground="#DCE1E3"/>
+     <TextBlock Text="F1 or Esc closes" Foreground="#70787B" Margin="0,8,0,0"/>
+    </StackPanel>
+   </Border>
    <Border Name="Details" Visibility="Collapsed" VerticalAlignment="Bottom" HorizontalAlignment="Left"
     Background="#F00C0D0F" BorderBrush="#FFC172" BorderThickness="2,0,0,0" Padding="12" Margin="12" MaxWidth="460">
     <StackPanel>
      <TextBlock Name="EventTitle" Foreground="#FFC172" TextWrapping="Wrap"/>
      <TextBlock Name="EventNote" TextWrapping="Wrap" Margin="0,8,0,7"/>
      <TextBlock Name="Recent" Foreground="#68E09F" Margin="0,0,0,7"/>
-     <TextBlock Text="[G] toggle tracking    [I] close" Foreground="#A6B0B4"/>
     </StackPanel>
    </Border>
   </Grid>
@@ -95,7 +102,7 @@ Add-Type -AssemblyName PresentationFramework
    <Border Name="ReviewPanel" Visibility="Collapsed" BorderBrush="#68E09F" BorderThickness="2,0,0,0" Padding="9,3" Margin="5,2">
     <StackPanel>
      <DockPanel>
-      <Button Name="Dismiss" Content="[Esc] close" DockPanel.Dock="Right"/>
+      <Button Name="Dismiss" Content="close" ToolTip="Esc" DockPanel.Dock="Right"/>
       <Button Name="Decision" Content="resolve" DockPanel.Dock="Right" Foreground="#68E09F"/>
       <Button Name="Jump" Content="original" DockPanel.Dock="Right"/>
       <Button Name="CompareNote" Content="compare" DockPanel.Dock="Right"/>
@@ -106,7 +113,7 @@ Add-Type -AssemblyName PresentationFramework
       <TextBlock Name="NoteBody" TextWrapping="Wrap" Foreground="#DCE1E3"/>
      </ScrollViewer>
      <DockPanel Name="Editor">
-      <Button Name="SaveNote" Content="[Enter] save" DockPanel.Dock="Right" Foreground="#68E09F"/>
+      <Button Name="SaveNote" Content="save" ToolTip="Enter" DockPanel.Dock="Right" Foreground="#68E09F"/>
       <TextBox Name="Comment" Padding="5" MaxLength="2000" MaxHeight="80" TextWrapping="Wrap" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50" VerticalScrollBarVisibility="Auto"/>
      </DockPanel>
     </StackPanel>
@@ -121,10 +128,10 @@ Add-Type -AssemblyName PresentationFramework
     </Canvas>
    </Grid>
    <DockPanel>
-    <Button Name="Mark" DockPanel.Dock="Right" Content="[M] note" Foreground="#9FCBFA"/>
-    <Button Name="Loop" DockPanel.Dock="Right" Content="[L]" ToolTip="Set In and Out using [ and ], then toggle loop (L)"/>
+    <Button Name="Mark" DockPanel.Dock="Right" Content="note" ToolTip="Comment on this frame or range (M)" Foreground="#9FCBFA"/>
+    <Button Name="Loop" DockPanel.Dock="Right" Content="loop" ToolTip="Loop the [ ] range (L)"/>
     <Button Name="Play" Content="play" Foreground="#68E09F" IsEnabled="False" Width="51" ToolTip="Play or pause (Space)"/>
-    <Button Name="Restart" Content="[0]" IsEnabled="False" ToolTip="Restart (Home)"/>
+    <Button Name="Restart" Content="|&lt;" IsEnabled="False" ToolTip="Restart (Home)"/>
     <TextBlock Name="Clock" VerticalAlignment="Center" Foreground="#B9C1C5" Margin="6,0,8,0" Text="00:00 / 00:00"/>
     <Slider Name="Volume" DockPanel.Dock="Right" IsMoveToPointEnabled="True" Minimum="0" Maximum="1" Value="0.5" Width="64" VerticalAlignment="Center" ToolTip="Volume"/>
     <Button Name="Mute" DockPanel.Dock="Right" Content="mute" Width="56"/>

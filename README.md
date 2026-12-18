@@ -33,7 +33,8 @@ From this checkout run `.\.venv\Scripts\clipflow.exe live`. Press Space to
 toggle playback, Home to restart, End to pause at the last frame and Left
 or Right to step one frame. Hold Shift for ten frames, Ctrl for a second
 or Alt for the previous or next known project cut.
-Enable `pin` to keep watching while editing. Close the window to stop.
+Press F1, H or the `?` button for every key. Enable `pin` to keep watching
+while editing. Close the window to stop.
 
 ### Native review on Windows
 
