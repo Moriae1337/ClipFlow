@@ -363,7 +363,8 @@ def create_compact_server(jobs):
         Start workflow on the first full draft with run=turn key, baseline=draft path, max_iterations=2 by default.
         Zero means review only. Optional critique accepts text or a list of notes, global or local.
         Use edit_map for zero-based planned cuts. Read more via workflow status with map_offset=next_offset.
-        Set next_goal on verified review to continue, optionally narrow next_passes. Omit next_goal to finish.
+        Default refine then review. Use iterations instead of max_iterations for an exact count.
+        Exact cycles continue automatically after verified. Otherwise use next_goal to continue.
         """
         if action != "cut":
             if any(x is not None for x in (plan, plans, answer)):

@@ -68,7 +68,7 @@ def test_idle_project_and_other_turns_never_continue(draft, tmp_path):
     assert event(server) == {}
     assert not (tmp_path / "output").exists()
     state = call(server, op="start", run=run, baseline="base.mp4")
-    assert state["stage"] == "story" and state["remaining"][-1] == "review"
+    assert state["remaining"] == ["refine", "review"]
     assert event(server, turn="elsewhere") == {}
     assert event(server, session="other") == {}
     assert event(server, active=True) == {}
@@ -76,6 +76,39 @@ def test_idle_project_and_other_turns_never_continue(draft, tmp_path):
     assert event(server) == {}
     assert event(server, active=True) == {}
     assert call(server, op="status", run=run)["status"] == "paused"
+
+
+def test_four_whole_cut_cycles_require_fresh_samples_and_keep_history(draft):
+    server, run = draft
+    state = call(server, op="start", run=run, baseline="base.mp4", iterations=4)
+    refine = dict(op="advance", run=run, stage="refine", outcome="keep", observation="Preserve the pause")
+    verify = dict(op="advance", run=run, stage="review", outcome="verified", observation="Pause still reads")
+    for cycle in range(1, 5):
+        assert state["iteration"] == cycle and state["remaining"] == ["refine", "review"]
+        with pytest.raises(ToolError, match="frames"):
+            call(server, **refine)
+        frames(server, "base.mp4", run=run)
+        call(server, **refine, critique="The contrast between the voices works.")
+        if cycle == 1:
+            with pytest.raises(ToolError, match="whole edit"):
+                call(server, **verify, next_goal="Adjust rhythm", next_passes=["motion"])
+        state = call(server, **verify, critique=f"Observation {cycle}")
+        assert state["critique"] == f"Observation {cycle}"
+    assert state["status"] == "complete" and len(state["history"]) == 8
+    assert state["history"][0]["critique"] == "The contrast between the voices works."
+
+
+def test_exact_count_rejects_conflicts_and_allows_pause(draft):
+    server, run = draft
+    start = dict(op="start", run=run, baseline="base.mp4", iterations=4)
+    for extra in (dict(max_iterations=1), dict(passes=["review"])):
+        with pytest.raises(ToolError, match="iterations"):
+            call(server, **start, **extra)
+    call(server, **start)
+    state = call(server, op="advance", run=run, stage="refine", outcome="blocked", observation="Missing footage")
+    assert state["status"] == "paused"
+    resumed = call(server, op="resume", run=run, previous_run=run)
+    assert resumed["exact"] and resumed["max_iterations"] == 4
 
 
 def test_progress_budget_interrupt_and_resume(draft, tmp_path):
@@ -122,6 +155,26 @@ def trial(server, candidate, decision):
     call(server, "record", comparison=t["comparison"], choice=decision, observation="Frame check",
          **({"next_change": "Move blur"} if decision == "retry" else {}))
     return t["comparison"]
+
+
+def test_whole_cut_selection_needs_new_evidence_and_can_restore(draft, monkeypatch):
+    server, run = draft
+    monkeypatch.setattr(review_memory, "inspect_frames", lambda path, times: dict(
+        sheets=[b"frame"], frame_indices=[3, 6], sampled_times=times))
+    call(server, op="start", run=run, baseline="base.mp4", iterations=2)
+    frames(server, "base.mp4", run=run)
+    call(server, op="advance", run=run, stage="refine", outcome="compared",
+         comparison=trial(server, "v1.mp4", "candidate"), observation="Closer framing works")
+    review = dict(op="advance", run=run, stage="review", observation="The reaction is too short")
+    with pytest.raises(ToolError, match="frames"):
+        call(server, **review, outcome="verified")
+    frames(server, "v1.mp4", run=run)
+    restored = call(server, **review, outcome="restore")
+    assert restored["baseline"] == "base.mp4" and restored["iteration"] == 1
+    frames(server, "base.mp4", run=run)
+    again = call(server, **review, outcome="verified", next_goal="Keep the longer reaction")
+    assert again["stage"] == "refine" and again["iteration"] == 2
+    assert again["goal"] == "Keep the longer reaction" and not again["can_continue"]
 
 
 @pytest.mark.parametrize("choice", ["tie", "baseline", "candidate", "retry"])

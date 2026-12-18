@@ -9,8 +9,15 @@ from clipflow.application.mcp import edit_map
 from clipflow.application.mcp import review_memory as memory
 from clipflow.infrastructure.json_io import digest_json
 
-Stage = Literal["story", "audio", "color", "motion", "transitions", "vfx", "typography", "review"]
+Stage = Literal["refine", "story", "audio", "color", "motion", "transitions", "vfx", "typography", "review"]
 GUIDES = {
+    "refine": (
+        "Review the whole cut afresh with review_edit.frames and listen or playback. "
+        "Look for missed opportunities before revisiting earlier notes, regressions and strengths. "
+        "Consider rearranging shots, timing, dialogue and ambience, SFX, motion, transitions, "
+        "local grading, masks, VFX and graphics as relevant. Respect locks. "
+        "Choose your own changes across the cut. Report critique and compare a revision or justify keep."
+    ),
     "story": "Check setup, turning point, reaction and pacing against the brief.",
     "audio": "Listen for intelligible lines, space, sync, and accents that support the scene.",
     "color": "Inspect light, faces and shot continuity in each scene.",
@@ -47,13 +54,16 @@ class Start(_Run):
         default=DEFAULT_ITERATIONS, ge=0,
         description="Upper bound on improvement cycles after the draft. Zero queues final review only.",
     )
-    passes: list[Stage] = Field(default_factory=lambda: [
-        "story", "audio", "color", "motion", "transitions", "vfx", "review"
-    ], min_length=1, max_length=8)
+    iterations: Optional[int] = Field(default=None, ge=1,
+        description="Exact number of whole-edit cycles requested instead of max_iterations. No forced changes.")
+    passes: list[Stage] = Field(default_factory=lambda: ["refine", "review"], min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def ordered(self):
         self.passes = _ordered(self.passes)
+        if self.iterations is not None:
+            if "max_iterations" in self.model_fields_set or self.passes != ["refine", "review"]:
+                raise ValueError("Use iterations without max_iterations or a custom pass sequence")
         return self
 
 
@@ -152,9 +162,10 @@ def workflow_schema() -> dict:
 def _configure(state, request):
     state["direction"] = request.model_dump(include={"intent", "preserve"}, exclude_none=True)
     state["automatic"] = False
-    state["max_iterations"] = request.max_iterations
+    state["exact"] = request.iterations is not None
+    state["max_iterations"] = request.iterations or request.max_iterations
     state["passes"] = list(request.passes)
-    state["iteration"] = int(request.max_iterations > 0 and request.passes != ["review"])
+    state["iteration"] = int(state["max_iterations"] > 0 and request.passes != ["review"])
     state["remaining"] = list(request.passes) if state["iteration"] else ["review"]
     state["checkpoint"] = [state["baseline"], state["digest"]]
 
@@ -174,7 +185,9 @@ def _review_guide(state):
              "strengths, concerns and creative ideas at any scale. Cite moments when useful.")
     if state.get("goal"):
         guide += " Revisit the intended effect and any trade-offs. Restore if the previous cut worked better."
-    if _can_continue(state):
+    if _can_continue(state) and state.get("exact"):
+        guide += " Verify to begin the next whole-edit cycle automatically. Optional next_goal guides it."
+    elif _can_continue(state):
         guide += " Set next_goal to continue and optionally next_passes for relevant stages only. Omit next_goal to finish."
     else:
         guide += " Verify without next_goal."
@@ -185,7 +198,7 @@ def _status(state, include_map=True):
     stage = state["remaining"][0] if state["remaining"] else None
     instruction = GUIDES[stage] if stage and state["status"] == "active" else None
     if instruction and state.get("automatic") and not state["history"]:
-        instruction = ("Start workflow on this draft with the user's max_iterations "
+        instruction = ("Start workflow on this draft with iterations for an exact count or max_iterations "
                        f"(default {DEFAULT_ITERATIONS}, zero for review only).")
     elif instruction and stage == "review":
         instruction += _review_guide(state)
@@ -199,7 +212,7 @@ def _status(state, include_map=True):
     return dict(**context, run=state["run"], status=state["status"], baseline=state["baseline"],
                 iteration=state.get("iteration", 0),
                 max_iterations=state.get("max_iterations", DEFAULT_ITERATIONS if state.get("automatic") else 0),
-                goal=state.get("goal"), can_continue=_can_continue(state),
+                goal=state.get("goal"), can_continue=_can_continue(state), exact=state.get("exact", False),
                 critique=state.get("critique"), audio_windows=state.get("audio_windows", []),
                 stage=stage, remaining=state["remaining"], history=state["history"],
                 continuations=state["continuations"], limit=MAX_CONTINUATIONS,
@@ -256,9 +269,12 @@ def _advance(workspace, db, state, request):
         raise ValueError("Baseline changed. Restore the locked file or start on a new turn.")
     if request.next_goal and not _can_continue(state):
         raise ValueError("Iteration limit reached. Verify without next_goal to finish.")
-    if request.outcome in ("verified", "restore") and not state.get("last_frame_indices"):
+    if state.get("exact") and request.next_passes is not None:
+        raise ValueError("Exact iterations always revisit the whole edit")
+    refining = request.stage == "refine" and request.outcome != "blocked"
+    if (refining or request.outcome in ("verified", "restore")) and not state.get("last_frame_indices"):
         raise ValueError("Use review_edit.frames on the current baseline with this run key before "
-                         "verified. Use blocked if images cannot be reviewed.")
+                         "advancing. Use blocked if images cannot be reviewed.")
     item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
     _review_notes(state, item)
     item["iteration"] = state.get("iteration", 0)
@@ -306,7 +322,7 @@ def _advance(workspace, db, state, request):
         _clear_evidence(state)
     elif request.outcome == "blocked":
         state["status"] = "paused"
-    elif request.next_goal:
+    elif request.next_goal or (state.get("exact") and request.outcome == "verified" and _can_continue(state)):
         state.update(iteration=state["iteration"] + 1, goal=request.next_goal, critique=item.get("critique"),
                      remaining=list(request.next_passes or state["passes"]), checkpoint=[state["baseline"], state["digest"]])
         _clear_evidence(state)
@@ -417,7 +433,7 @@ def register_render(workspace, run: str, video: str, report=None) -> dict:
                 _clear_evidence(state)
                 state.pop("critique", None)
                 state.pop("goal", None)
-                state.update(status="active", automatic=True, baseline=baseline,
+                state.update(status="active", automatic=True, exact=False, baseline=baseline,
                              digest=digest, remaining=["review"])
         if state["status"] == "active":
             edit_map.bind(state, workspace, path, digest, report)
