@@ -61,6 +61,32 @@
                 "choices": null
               },
               {
+                "dest": "begin",
+                "option_strings": [
+                  "--begin"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Start a new native preview session before rendering.",
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": null
+              },
+              {
+                "dest": "status",
+                "option_strings": [
+                  "--status"
+                ],
+                "required": false,
+                "nargs": null,
+                "help": "Report the current public task without opening a window.",
+                "const": null,
+                "default": null,
+                "type": null,
+                "choices": null
+              },
+              {
                 "dest": "publish",
                 "option_strings": [
                   "--publish"

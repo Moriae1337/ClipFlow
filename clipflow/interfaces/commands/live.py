@@ -10,12 +10,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import webbrowser
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from clipflow.application import live_activity
+from clipflow.infrastructure.json_io import write_json_atomic
 
 
 @lru_cache(maxsize=256)
@@ -194,6 +196,15 @@ def _write_playlist(path: Path, files: dict[str, Path]) -> None:
     staging.replace(path)
 
 
+def _session_files(folder: Path) -> dict[str, Path]:
+    """Hide earlier projects from a new session without deleting any media."""
+    session = folder / ".session.json"
+    previous = set()
+    if session.is_file():
+        previous.update(json.loads(session.read_text(encoding="utf8"))["previous"])
+    return {key: path for key, path in revisions(folder).items() if key not in previous}
+
+
 def _desktop(folder: Path) -> int:
     """Follow local revisions until the Windows player closes."""
     folder = folder.resolve()
@@ -202,17 +213,18 @@ def _desktop(folder: Path) -> int:
     script = Path(__file__).with_name("live.ps1")
     with tempfile.TemporaryDirectory(prefix="clipflow-live-") as tmp:
         playlist = Path(tmp) / "versions.json"
-        files = revisions(folder)
+        files = _session_files(folder)
         _write_playlist(playlist, files)
         print(f"ClipFlow Live  |  Watching {folder}", flush=True)
         command = [str(shell), "-NoProfile", "-NonInteractive", "-STA", "-File", str(script), str(playlist)]
+        command.append(str(folder / ".session.json"))
         with subprocess.Popen(command, creationflags=subprocess.CREATE_NO_WINDOW) as window:
             try:
                 while window.poll() is None:
                     try:
                         window.wait(timeout=1)
                     except subprocess.TimeoutExpired:
-                        current = revisions(folder)
+                        current = _session_files(folder)
                         if list(current) != list(files):
                             try:
                                 _write_playlist(playlist, current)
@@ -231,12 +243,29 @@ def _desktop(folder: Path) -> int:
 def handle_live(args: argparse.Namespace) -> int:
     """Open a local player or publish a finished revision without starting a server."""
     try:
+        if args.begin is not None or args.status is not None:
+            args.folder.mkdir(parents=True, exist_ok=True)
+            path = args.folder / ".session.json"
+            if args.begin is not None:
+                session = dict(
+                    title=args.begin[:70], previous=list(revisions(args.folder)), started=time.time()
+                )
+            else:
+                session = (
+                    json.loads(path.read_text(encoding="utf8"))
+                    if path.is_file()
+                    else dict(title="Live", previous=[])
+                )
+            session.update(message=(args.status or "Preparing footage")[:240], updated=time.time())
+            write_json_atomic(path, session)
+            if args.begin is None and args.publish is None and args.at is None:
+                return 0
         if args.at is None and (args.point or args.note):
             raise ValueError("Use --at with --point or --note.")
         if args.at is not None:
             if args.publish is not None:
                 raise ValueError("Publish the preview first, then use --at.")
-            files = revisions(args.folder)
+            files = _session_files(args.folder)
             if not files:
                 raise ValueError("Publish an MP4 first.")
             video = next(reversed(files.values()))

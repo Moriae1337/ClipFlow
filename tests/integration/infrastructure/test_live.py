@@ -124,6 +124,39 @@ def test_agent_marker_is_bound_to_one_snapshot(tmp_path):
     assert json.loads(other.read_text())["note"] == "Eye - Keep detail"
 
 
+def test_live_marker_burst_is_ordered_and_bounded(tmp_path, monkeypatch):
+    clock = SimpleNamespace(time=lambda: 100.0)
+    monkeypatch.setattr(live_activity, "time", clock)
+    key = "a" * 64
+    marker = tmp_path / f".agent-{key}.json"
+    for second in range(35):
+        live_activity.mark(tmp_path, key, second, "edit", "")
+    latest = json.loads(marker.read_text())
+    events = [*latest["recent"], latest]
+    assert [cue["seconds"] for cue in events] == list(range(3, 35))
+    assert all(a["updated"] < b["updated"] for a, b in zip(events, events[1:]))
+    clock.time = lambda: 106.0
+    live_activity.mark(tmp_path, key, 2, "edit", "")
+    assert json.loads(marker.read_text())["recent"] == []
+
+
+def test_live_session_waits_for_new_preview(tmp_path, monkeypatch):
+    folder = tmp_path / "live"
+    source = tmp_path / "draft.mp4"
+    source.write_bytes(MP4)
+    publish(source, folder)
+    args = ["live", "--folder", str(folder)]
+    monkeypatch.setattr(live.sys, "platform", "win32")
+    monkeypatch.setattr(live, "_desktop", lambda folder: 0)
+    assert main([*args, "--begin", "First cut"]) == 0
+    assert main([*args, "--at", "1"]) == 1
+    assert main([*args, "--status", "Checking dialogue"]) == 0
+    assert json.loads((folder / ".session.json").read_text())["message"] == "Checking dialogue"
+    new = publish(source, folder)
+    assert list(live._session_files(folder).values()) == [new]
+    assert main([*args, "--at", "1"]) == 0
+
+
 def test_live_only_lists_finished_local_files(request_player, tmp_path):
     fetch = request_player
     assert b"Play from start" in fetch("/")[2]

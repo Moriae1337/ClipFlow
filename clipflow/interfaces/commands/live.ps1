@@ -1,5 +1,5 @@
 # The CLI owns discovery and publishes only completed local files.
-param([Parameter(Mandatory=$true)][string]$Playlist)
+param([Parameter(Mandatory=$true)][string]$Playlist, [string]$SessionPath)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout = @'
@@ -66,6 +66,7 @@ Add-Type -AssemblyName PresentationFramework
   <DockPanel Margin="12,0">
    <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow live</TextBlock>
    <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
+   <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="[G] track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
    <CheckBox Name="Follow" DockPanel.Dock="Right" Content="latest" IsChecked="True" Margin="14,0" ToolTip="Follow new renders"/>
    <TextBlock Name="Status" VerticalAlignment="Center" Foreground="#A6B0B4" Margin="15,0" TextTrimming="CharacterEllipsis"/>
   </DockPanel>
@@ -81,11 +82,12 @@ Add-Type -AssemblyName PresentationFramework
     <StackPanel>
      <TextBlock Name="EventTitle" Foreground="#FFC172" TextWrapping="Wrap"/>
      <TextBlock Name="EventNote" TextWrapping="Wrap" Margin="0,8,0,7"/>
-     <TextBlock Text="[G] go to marker    [I] close" Foreground="#A6B0B4"/>
+     <TextBlock Text="[G] toggle tracking    [I] close" Foreground="#A6B0B4"/>
     </StackPanel>
    </Border>
   </Grid>
   <StackPanel Grid.Row="2" Margin="7,3,7,5">
+   <TextBlock Name="TaskLine" Margin="5,2,5,3" Foreground="#FFC172" TextWrapping="Wrap" Visibility="Collapsed"/>
    <Grid Margin="5,0">
     <Slider Name="Seek" IsMoveToPointEnabled="True" Minimum="0" Maximum="1" IsEnabled="False" VerticalAlignment="Center"/>
     <Canvas Name="Rail" IsHitTestVisible="False" Height="18">
@@ -98,7 +100,7 @@ Add-Type -AssemblyName PresentationFramework
     <TextBlock Name="Clock" VerticalAlignment="Center" Foreground="#B9C1C5" Margin="6,0,8,0" Text="00:00 / 00:00"/>
     <Slider Name="Volume" DockPanel.Dock="Right" IsMoveToPointEnabled="True" Minimum="0" Maximum="1" Value="0.5" Width="64" VerticalAlignment="Center" ToolTip="Volume"/>
     <Button Name="Mute" DockPanel.Dock="Right" Content="mute" Width="56"/>
-    <Button Name="Agent" DockPanel.Dock="Right" Content="agent --:--" Foreground="#FFC172" ToolTip="Last agent action (I). Jump with G."/>
+    <Button Name="Agent" DockPanel.Dock="Right" Content="agent --:--" Foreground="#FFC172" ToolTip="Last agent action (I). Follow with G."/>
     <ComboBox Name="Versions" IsEnabled="False" DisplayMemberPath="Label" Foreground="#DBDFE1" MaxDropDownHeight="220">
      <ComboBox.ItemContainerStyle><Style TargetType="ComboBoxItem"><Setter Property="Foreground" Value="#DCE1E3"/><Setter Property="Background" Value="#15191B"/></Style></ComboBox.ItemContainerStyle>
      <ComboBox.Template>
@@ -122,6 +124,8 @@ Add-Type -AssemblyName PresentationFramework
 </Window>
 '@
 $window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
+$TaskLine = $window.FindName('TaskLine')
+$TrackAgent = $window.FindName('TrackAgent')
 foreach ($name in 'Video','Hint','Play','Restart','Seek','Clock','Volume','Mute','Versions','Follow','Pin','Status','Details','EventTitle','EventNote','Marker','Rail','ImageCursor','Arrow','Agent') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
@@ -147,6 +151,9 @@ function Show-Revision($Item) {
     $state.Ready = $false
     $state.Ended = $false
     $state.Current = $Item.Id
+    $state.ShownAt = $null
+    $state.CueText = $state.Cue = $null
+    if ($TrackAgent.IsChecked) { $state.At = 0.0 }
     $state.MarkerFile = $Item.Marker
     $state.Target = $null
     $Play.IsEnabled = $Restart.IsEnabled = $Seek.IsEnabled = $false
@@ -179,6 +186,20 @@ function Read-Revisions {
     }
     $Versions.IsEnabled = $state.Items.Count -gt 0
     $state.Busy = $false
+    if (!$state.Items.Count) {
+        $Video.Close()
+        $state.Current = ''
+        $state.MarkerFile = $state.Target = $state.ShownAt = $null
+        $state.Ready = $state.Playing = $state.Ended = $false
+        $state.At = 0.0
+        $Play.Content = 'play'
+        $Play.IsEnabled = $Restart.IsEnabled = $Seek.IsEnabled = $false
+        $Hint.Text = 'waiting for first render...'
+        $Hint.Visibility = 'Visible'
+        $Clock.Text = '00:00 / 00:00'
+        $Seek.Value = 0
+        $Follow.IsChecked = $true
+    }
     if ($Follow.IsChecked -or !$state.Current) { Select-Latest }
 }
 
@@ -207,11 +228,18 @@ $Video.add_MediaEnded({
     Set-Playback $false
     $state.Ended = $true
 })
-$Play.add_Click({ Set-Playback (!$state.Playing) })
-$Video.add_MouseLeftButtonDown({ if ($state.Ready) { Set-Playback (!$state.Playing) } })
-$Restart.add_Click({ $Video.Position = [TimeSpan]::Zero; Set-Playback $true })
+function Start-ManualPlayback([bool]$RestartVideo) {
+    $TrackAgent.IsChecked = $false
+    if ($RestartVideo) { $Video.Position = [TimeSpan]::Zero }
+    Set-Playback ($RestartVideo -or !$state.Playing)
+}
+
+$Play.add_Click({ Start-ManualPlayback $false })
+$Video.add_MouseLeftButtonDown({ if ($state.Ready) { Start-ManualPlayback $false } })
+$Restart.add_Click({ Start-ManualPlayback $true })
 $Seek.add_ValueChanged({
     if ($state.Ready -and !$state.Busy) {
+        $TrackAgent.IsChecked = $false
         $Video.Position = [TimeSpan]::FromSeconds($Seek.Value)
         $state.Ended = $false
     }
@@ -222,9 +250,13 @@ $Mute.add_Click({
     $Mute.Content = if ($Video.IsMuted) { 'unmute' } else { 'mute' }
 })
 $Pin.add_Click({ $window.Topmost = $Pin.IsChecked })
-$Follow.add_Click({ if ($Follow.IsChecked) { Select-Latest } })
+$Follow.add_Click({
+    if ($Follow.IsChecked) { Select-Latest }
+    else { $TrackAgent.IsChecked = $false }
+})
 $Versions.add_SelectionChanged({
     if (!$state.Busy -and $Versions.SelectedItem) {
+        $TrackAgent.IsChecked = $false
         $Follow.IsChecked = $false
         Show-Revision $Versions.SelectedItem
     }
@@ -241,17 +273,30 @@ function Update-Marker {
                 $state.CueText = $json
             }
             $cue = $state.Cue
+            if ($TrackAgent.IsChecked -and $null -ne $state.ShownAt) {
+                foreach ($sample in $cue.recent) {
+                    if ($sample.updated -gt $state.ShownAt -and $sample.seconds -ge 0 -and $sample.seconds -lt $Seek.Maximum) {
+                        $cue = $sample
+                        break
+                    }
+                }
+            }
         } catch { $cue = $null }
     }
     $state.Target = $null
     if (!$cue -or $cue.seconds -lt 0 -or $cue.seconds -ge $Seek.Maximum) {
-        $Agent.Content = 'agent --:--'
+        $Agent.Content = if ($TrackAgent.IsChecked) { 'waiting...' } else { 'agent --:--' }
         $EventTitle.Text = 'No agent marker for this version'
         $EventNote.Text = 'Waiting for a review or a published edit note.'
         return
     }
     $at = [double]$cue.seconds
     $state.Target = $at
+    if ($TrackAgent.IsChecked -and ($null -eq $state.ShownAt -or $cue.updated -ne $state.ShownAt)) {
+        $Video.Position = [TimeSpan]::FromSeconds($at)
+        $state.Ended = $false
+        $state.ShownAt = $cue.updated
+    }
     $Agent.Content = 'agent ' + (Format-Clock $at)
     $when = [DateTimeOffset]::FromUnixTimeSeconds([long]$cue.updated).LocalDateTime.ToString('HH:mm:ss')
     $EventTitle.Text = 'Last action ' + $when + ' | ' + $cue.action + ' @ ' + $at.ToString('0.000') + 's'
@@ -272,24 +317,34 @@ function Switch-Details {
     $Details.Visibility = if ($Details.IsVisible) { 'Collapsed' } else { 'Visible' }
 }
 
-function GoTo-Marker {
-    if ($state.Ready -and $null -ne $state.Target) {
-        Set-Playback $false
-        $Video.Position = [TimeSpan]::FromSeconds($state.Target)
-        $state.Ended = $false
-        $Details.Visibility = 'Collapsed'
-    }
+$TrackAgent.add_Checked({
+    $state.ShownAt = $null
+    $Follow.IsChecked = $true
+    if ($state.Ready) { Set-Playback $false }
+    $state.Playing = $false
+    Select-Latest
+    Update-Marker
+})
+$TrackAgent.add_Unchecked({ $state.ShownAt = $null })
+
+function Switch-Tracking {
+    $TrackAgent.IsChecked = !$TrackAgent.IsChecked
 }
 
 $Agent.add_Click({ Switch-Details })
 $window.add_PreviewKeyDown({
     param($sender,$event)
-    if (!$state.Ready -or $Versions.IsDropDownOpen) { return }
+    if ($Versions.IsDropDownOpen) { return }
+    if ($event.Key -eq 'G') {
+        if (!$event.IsRepeat) { Switch-Tracking }
+        $event.Handled = $true
+        return
+    }
+    if (!$state.Ready) { return }
     switch ($event.Key) {
         'I' { Switch-Details }
-        'G' { GoTo-Marker }
-        'Space' { Set-Playback (!$state.Playing) }
-        'Home' { $Video.Position = [TimeSpan]::Zero; Set-Playback $true }
+        'Space' { Start-ManualPlayback $false }
+        'Home' { Start-ManualPlayback $true }
         'Left' { $Seek.Value = [math]::Max(0.0,$Video.Position.TotalSeconds-2) }
         'Right' { $Seek.Value = [math]::Min($Seek.Maximum,$Video.Position.TotalSeconds+2) }
         default { return }
@@ -301,6 +356,17 @@ $timer.Interval = [TimeSpan]::FromMilliseconds(150)
 $timer.add_Tick({
     Read-Revisions
     Update-Marker
+    if ($SessionPath -and [IO.File]::Exists($SessionPath)) {
+        try {
+            $raw = [IO.File]::ReadAllText($SessionPath)
+            if ($raw -ne $state.Progress) {
+                $job = ConvertFrom-Json -InputObject $raw
+                $TaskLine.Text = '> ' + $job.title + ' / ' + $job.message
+                $TaskLine.Visibility = 'Visible'
+                $state.Progress = $raw
+            }
+        } catch [IO.IOException] { }
+    }
     if ($state.Items.Count -eq 0) { $Status.Text = 'Waiting for renders' }
     elseif ($state.Current -ne $state.Items[-1].id) { $Status.Text = 'Newer version available' }
     else { $Status.Text = $Versions.SelectedItem.Label }

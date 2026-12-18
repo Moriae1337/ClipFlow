@@ -35,8 +35,13 @@ Enable `pin` to keep watching while editing. Close the window to stop.
 
 The green line shows playback. The amber marker shows the last agent event
 on this revision. Click `agent` or press I for the public note. Press G to
-pause at the marked time. A supplied image point appears as an arrow near
-that time. The marker never drags the viewer's playhead.
+follow the agent on the newest revision, even before the first preview arrives.
+The player pauses at each reported time and shows an arrow for a supplied image
+point. Press G again, play, seek or select another version to stop tracking.
+
+Use `clipflow live --begin "First cut"` to open a fresh Windows session that
+hides previous renders. From a second terminal, `clipflow live --status "Checking dialogue"`
+updates the public task without moving the playhead.
 
 With the default workspace folder, a fresh compact MCP server reports
 successful `review_edit.frames` (last sampled time), `review_edit.compare`
@@ -49,7 +54,8 @@ clipflow live --at 3.25 --point 0.48 0.52 --note "Check the hand silhouette agai
 ```
 
 Use seconds and optional normalized x/y from the top left. The local
-marker file contains only the most recent event for that version.
+marker file retains the latest event and up to 31 preceding events from the
+last five seconds of activity so the player can follow short bursts in order.
 
 Use `clipflow live --browser` for the browser player (the default on other
 systems), or `--no-open` to serve without opening a tab. This also works if
