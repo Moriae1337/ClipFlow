@@ -12,6 +12,7 @@ import pytest
 from clipflow.application.mcp import edit_workflow, review_memory
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.interfaces.mcp.compact import create_compact_server
+from clipflow.interfaces.mcp.compact_routes import CompactActions
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
@@ -20,12 +21,19 @@ CONFIG = Path(__file__).resolve().parents[3] / ".codex" / "hooks.json"
 
 
 def client(path):
-    return create_compact_server(SimpleNamespace(workspace=Workspace(path)))
+    def sample(video, timestamps):
+        return {"sheets": [b"sample"], "frame_indices": [round(t * 24) for t in timestamps]}
+
+    return create_compact_server(SimpleNamespace(workspace=Workspace(path), inspect_frames=sample))
 
 
 def call(server, action="workflow", **options):
     reply = asyncio.run(server.call_tool("review_edit", dict(action=action, options=options)))
     return json.loads(reply[0].text)
+
+
+def frames(server, video, **options):
+    return call(server, "frames", video=video, timestamps=[0.125, 0.25], **options)
 
 
 def event(server, name="Stop", session="session", turn="turn", active=False):
@@ -86,6 +94,7 @@ def test_progress_budget_interrupt_and_resume(draft, tmp_path):
     assert event(server, active=True) == {}
     assert call(server, op="status", run=run)["status"] == "paused"
     assert call(server, op="resume", run=run)["continuations"] == 2
+    frames(server, "v1.mp4", run=run)
     done = call(server, op="advance", run=run, stage="review", observation="Checked playback", outcome="verified")
     assert done["status"] == "complete" and done["next"] is None
     assert event(server, active=True) == {}
@@ -162,6 +171,201 @@ def test_simultaneous_stop_only_continues_once(draft, tmp_path):
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(lambda _: edit_workflow.workflow(Workspace(tmp_path), options), range(3)))
     assert sum(r.get("decision") == "block" for r in results) == 1
+
+
+def render(server, tool="export_edit", action="timeline", **args):
+    args.setdefault("options", {})
+    reply = asyncio.run(server.call_tool(tool, dict(action=action, **args)))
+    return json.loads(reply[0].text)
+
+
+def respond(monkeypatch, **report):
+    async def fake(self, group, action, options):
+        assert "task_scope" not in options
+        return report
+
+    monkeypatch.setattr(CompactActions, "call", fake)
+
+
+def test_direct_export_arms_stop_and_follows_final_mix(draft, monkeypatch):
+    server, run = draft
+    respond(monkeypatch, video="base.mp4")
+    first = render(server)["review_workflow"]
+    assert (first["run"], first["stage"], first["baseline"]) == (run, "review", "base.mp4")
+    assert render(server)["review_workflow"] == first
+    assert call(server, op="status", run=run)["remaining"] == ["review"]
+    assert event(server)["decision"] == "block"
+    respond(monkeypatch, output="v1.mp4")
+    result = render(server, "mix_audio", "render", options={"video": "base.mp4"}, task_scope="targeted")
+    assert result["review_workflow"]["baseline"] == "v1.mp4"
+    assert call(server, op="status", run=run)["continuations"] == 1
+    monkeypatch.undo()
+    frames(server, "v1.mp4")
+    call(server, op="advance", run=run, stage="review", outcome="verified", observation="Reviewed mix")
+    respond(monkeypatch, output="v1.mp4")
+    same = render(server, "mix_audio", "render", options={"video": "base.mp4"})
+    assert same["review_workflow"]["status"] == "complete"
+    respond(monkeypatch, video="base.mp4")
+    assert render(server)["review_workflow"]["status"] == "active"
+    assert event(server, active=True)["decision"] == "block"
+    assert event(server, "Interrupt") == {}
+    assert "review_workflow" not in render(server)
+
+
+def test_review_requires_images_from_the_current_render(draft, monkeypatch):
+    server, run = draft
+    verify = dict(op="advance", stage="review", run=run, outcome="verified", observation="Reviewed")
+    with monkeypatch.context() as patch:
+        respond(patch, video="base.mp4")
+        render(server)
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        call(server, **verify)
+    frames(server, "v1.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == []
+    frames(server, "base.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == [3, 6]
+    with monkeypatch.context() as patch:
+        respond(patch, video="v1.mp4")
+        render(server)
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        call(server, **verify)
+    assert event(server)["decision"] == "block"
+    frames(server, "v1.mp4")
+    assert call(server, **verify)["status"] == "complete"
+
+
+def test_frame_evidence_rejects_wrong_turn_and_missing_images(tmp_path):
+    (tmp_path / "clip.mp4").write_bytes(b"original")
+    jobs = SimpleNamespace(workspace=Workspace(tmp_path), inspect_frames=lambda *a: {
+        "sheets": [], "frame_indices": [3, 6],
+    })
+    server = create_compact_server(jobs)
+    run = key(server)
+    call(server, op="start", run=run, baseline="clip.mp4", passes=["review"])
+    with pytest.raises(ToolError, match="current turn key"):
+        frames(server, "clip.mp4", run="0" * 32)
+    frames(server, "clip.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == []
+    assert call(server, op="advance", run=run, stage="review", observation="No image support",
+                outcome="blocked")["status"] == "paused"
+
+
+def test_changed_file_during_frame_review_does_not_count(tmp_path):
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"original")
+
+    def replace(video, timestamps):
+        path.write_bytes(b"different file")
+        return {"sheets": [b"sample"], "frame_indices": [3, 6]}
+
+    server = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path), inspect_frames=replace))
+    run = key(server)
+    call(server, op="start", run=run, baseline="clip.mp4", passes=["review"])
+    with pytest.raises(ToolError, match="changed while sampling"):
+        frames(server, "clip.mp4")
+    assert call(server, op="status", run=run)["last_frame_indices"] == []
+
+
+def test_unhooked_and_targeted_renders_stay_idle(tmp_path, monkeypatch):
+    server = client(tmp_path)
+    respond(monkeypatch, video="base.mp4")
+    assert render(server) == {"video": "base.mp4"}
+    key(server)
+    assert "review_workflow" not in render(server, task_scope="targeted")
+    assert "review_workflow" not in render(server)
+    assert event(server) == {}
+    assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("tool,action", [
+    ("compose_layers", "stack"), ("compose_layers", "encode"), ("design_sound", "overlay"),
+])
+def test_finishing_operations_queue_the_video(draft, monkeypatch, tool, action):
+    server, run = draft
+    respond(monkeypatch, output="v1.mp4")
+    if action == "encode":
+        assert "review_workflow" not in render(server, tool, action, options={"transparent": True})
+    if action == "overlay":
+        assert "review_workflow" not in render(server, tool, action, options={"dry_run": True})
+    assert render(server, tool, action)["review_workflow"]["run"] == run
+
+
+def test_partial_renders_and_preflight_do_not_start_review(draft, monkeypatch):
+    server, run = draft
+    respond(monkeypatch, preview="base.mp4")
+    assert "review_workflow" not in render(server, options={"preview": {"duration_frames": 3}})
+    assert "review_workflow" not in render(server, "compose_layers", "preview")
+    respond(monkeypatch, start=0, end=12, total=12)
+    assert "review_workflow" not in render(server, action="project")
+    respond(monkeypatch, output="base.mp4", start=1, end=12, total=12)
+    assert "review_workflow" not in render(server, action="project", options={"render": True})
+    assert "review_workflow" not in render(server, "mix_audio", "render", options={"plan": {}})
+    assert event(server, turn="other") == {}
+    respond(monkeypatch, output="base.mp4", start=0, end=12, total=12)
+    assert render(server, action="project", options={"render": True})["review_workflow"]["run"] == run
+
+
+def test_manual_passes_keep_their_comparison_baseline(draft, monkeypatch):
+    server, run = draft
+    respond(monkeypatch, output="base.mp4")
+    assert render(server, "explore_motion", "render")["review_workflow"]["stage"] == "review"
+    call(server, op="start", run=run, baseline="base.mp4", passes=["color"])
+    respond(monkeypatch, video="v1.mp4")
+    state = render(server, "compose_layers", "render")["review_workflow"]
+    assert (state["stage"], state["baseline"]) == ("color", "base.mp4")
+
+
+def test_cut_poll_only_queues_a_finished_file(tmp_path):
+    (tmp_path / "cut.mp4").write_bytes(b"draft")
+    reports = iter([dict(state="rendering"), dict(state="failed"),
+                    dict(state="done", preview="cut.mp4", look_final_args={"plan": "trial"})])
+    jobs = SimpleNamespace(workspace=Workspace(tmp_path), apply_cut=lambda *a, **kw: next(reports))
+    server = create_compact_server(jobs)
+    run = key(server)
+    for _ in range(2):
+        asyncio.run(server.call_tool("preview_edit", {"plan": "trial"}))
+        assert not (tmp_path / "output").exists()
+    report = json.loads(asyncio.run(server.call_tool("preview_edit", {"plan": "trial"}))[0].text)
+    assert report["review_args"] == {"plan": "trial"}
+    assert report["review_workflow"]["run"] == run
+
+
+def test_targeted_scope_survives_polling(tmp_path):
+    reports = iter([dict(state="rendering"), dict(state="done", preview="cut.mp4")])
+    jobs = SimpleNamespace(workspace=Workspace(tmp_path), apply_cut=lambda *a, **kw: next(reports))
+    server = create_compact_server(jobs)
+    key(server)
+    asyncio.run(server.call_tool("preview_edit", {"plan": "trial", "task_scope": "targeted"}))
+    reply = asyncio.run(server.call_tool("preview_edit", {"plan": "trial"}))
+    assert "review_workflow" not in json.loads(reply[0].text)
+    assert event(server) == {}
+
+
+def test_interrupted_render_cannot_arm_the_next_turn(draft, monkeypatch):
+    server, run = draft
+
+    async def interrupt(self, group, action, options):
+        await server.call_tool("review_edit", dict(action="workflow", options=dict(
+            op="event", event="Interrupt", session_id="session", turn_id="turn")))
+        await server.call_tool("review_edit", dict(action="workflow", options=dict(
+            op="event", event="UserPromptSubmit", session_id="session", turn_id="next")))
+        return {"video": "base.mp4"}
+
+    monkeypatch.setattr(CompactActions, "call", interrupt)
+    assert render(server) == {"video": "base.mp4"}
+    assert event(server, turn="next") == {}
+
+
+def test_ambiguous_turns_and_missing_output_do_not_guess(draft, monkeypatch):
+    server, run = draft
+    key(server, session="other")
+    respond(monkeypatch, video="base.mp4")
+    assert render(server)["review_workflow"]["status"] == "unbound"
+    assert event(server, session="other") == {}
+    respond(monkeypatch, video="missing.mp4")
+    result = render(server)
+    assert result["video"] == "missing.mp4" and result["review_workflow"]["status"] == "unbound"
+    assert event(server) == {}
 
 
 def test_discovery_and_compact_contract(draft):
