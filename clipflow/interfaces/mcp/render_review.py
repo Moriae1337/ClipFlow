@@ -1,7 +1,10 @@
 """Bind completed video renders to the originating MCP connection and Codex turn."""
 
+import base64
+import io
 import json
 import sqlite3
+import wave
 from dataclasses import dataclass
 from typing import Literal
 from weakref import WeakKeyDictionary
@@ -64,8 +67,8 @@ class RenderReview:
             return _AMBIGUOUS
         return next(iter(turns.values()), None)
 
-    async def frames(self, jobs, actions, options):
-        """Credit only image-bearing responses from the current turn's render."""
+    async def sample(self, jobs, actions, action, options):
+        """Credit only actual media returned for the current baseline."""
         import anyio
 
         turn = self.capture()
@@ -73,21 +76,39 @@ class RenderReview:
         run = args.pop("run", None)
         if isinstance(turn, _Turn):
             if run is not None and run != turn.run:
-                raise ValueError("Use the current turn key for frame review")
+                raise ValueError("Use the current turn key for media review")
             run = turn.run
         elif run is not None:
             run = edit_workflow.Control(op="status", run=run).run
             if turn is _AMBIGUOUS and run not in self._turns():
                 raise ValueError("Unknown turn key for this connection")
-        if not run or not isinstance(args.get("video"), str):
-            return await actions.call("review_edit", "frames", args)
-        path = jobs.workspace.video(args["video"], allow_generated=True)
+        name = args.get("video" if action == "frames" else "path")
+        if not run or not isinstance(name, str):
+            return await actions.call("review_edit", action, args)
+        if action == "frames":
+            path = jobs.workspace.video(name, allow_generated=True)
+        else:
+            # Listening copies and shared assets need no workflow credit.
+            try:
+                path = jobs.workspace.video(name, allow_generated=True)
+            except (ValueError, OSError):
+                return await actions.call("review_edit", action, args)
         signature = edit_workflow.frame_signature(path)
-        result = await actions.call("review_edit", "frames", args)
-        if any(part.type == "image" and part.data for part in result):
+        result = await actions.call("review_edit", action, args)
+        indices = window = None
+        if action == "frames" and any(part.type == "image" and part.data for part in result):
             indices = json.loads(result[0].text)["frame_indices"]
+        elif action == "listen":
+            for part in result:
+                if part.type == "audio" and part.data and part.mimeType == "audio/wav":
+                    with wave.open(io.BytesIO(base64.b64decode(part.data))) as wav:
+                        rate = wav.getframerate()
+                        first = round(float(args["start"]) * rate)
+                        window = [first / rate, (first + wav.getnframes()) / rate]
+                    break
+        if indices or window:
             await anyio.to_thread.run_sync(
-                edit_workflow.record_frames, jobs.workspace, run, path, signature, indices
+                edit_workflow.record_samples, jobs.workspace, run, path, signature, indices, window
             )
         return result
 
@@ -117,7 +138,7 @@ class RenderReview:
             return result
         try:
             review = await anyio.to_thread.run_sync(
-                edit_workflow.register_render, jobs.workspace, turn.run, video
+                edit_workflow.register_render, jobs.workspace, turn.run, video, report
             )
         except (OSError, ValueError, sqlite3.Error) as exc:
             # A journal failure must not lose the path of a successful render.

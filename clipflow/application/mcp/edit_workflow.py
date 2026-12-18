@@ -5,11 +5,19 @@ from typing import Annotated, Literal, Optional, Union
 
 from pydantic import Field, TypeAdapter, model_validator
 
+from clipflow.application.mcp import edit_map
 from clipflow.application.mcp import review_memory as memory
 from clipflow.infrastructure.json_io import digest_json
 
-Stage = Literal["story", "audio", "color", "motion", "transitions", "vfx", "typography", "review"]
+Stage = Literal["refine", "story", "audio", "color", "motion", "transitions", "vfx", "typography", "review"]
 GUIDES = {
+    "refine": (
+        "Review the whole cut afresh with review_edit.frames and listen or playback. "
+        "Look for missed opportunities before revisiting earlier notes, regressions and strengths. "
+        "Consider rearranging shots, timing, dialogue and ambience, SFX, motion, transitions, "
+        "local grading, masks, VFX and graphics as relevant. Respect locks. "
+        "Choose your own changes across the cut. Report critique and compare a revision or justify keep."
+    ),
     "story": "Check setup, turning point, reaction and pacing against the brief.",
     "audio": "Listen for intelligible lines, space, sync, and accents that support the scene.",
     "color": "Inspect light, faces and shot continuity in each scene.",
@@ -21,10 +29,17 @@ GUIDES = {
 }
 MAX_CONTINUATIONS = 2
 MAX_RETRIES = 2
+DEFAULT_ITERATIONS = 2
 
 
 class _Run(memory._Options):
     run: str = Field(pattern="^[0-9a-f]{32}$")
+
+
+def _ordered(passes):
+    if len(set(passes)) != len(passes) or "review" in passes[:-1]:
+        raise ValueError("Use distinct passes with review last")
+    return passes if "review" in passes else [*passes, "review"]
 
 
 class Start(_Run):
@@ -32,16 +47,23 @@ class Start(_Run):
 
     op: Literal["start"]
     baseline: str = Field(min_length=1)
-    passes: list[Stage] = Field(default_factory=lambda: [
-        "story", "audio", "color", "motion", "transitions", "vfx", "review"
-    ], min_length=1, max_length=8)
+    intent: Optional[str] = Field(default=None, description="Short creative direction for this edit.")
+    preserve: Optional[list[str]] = Field(default=None, description="User constraints and decisions worth keeping.")
+    cut_frames: Optional[list[int]] = Field(default=None, description="Known interior boundaries in zero-based output frames for an external draft.")
+    max_iterations: int = Field(
+        default=DEFAULT_ITERATIONS, ge=0,
+        description="Upper bound on improvement cycles after the draft. Zero queues final review only.",
+    )
+    iterations: Optional[int] = Field(default=None, ge=1,
+        description="Exact number of whole-edit cycles requested instead of max_iterations. No forced changes.")
+    passes: list[Stage] = Field(default_factory=lambda: ["refine", "review"], min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def ordered(self):
-        if len(set(self.passes)) != len(self.passes) or "review" in self.passes[:-1]:
-            raise ValueError("Use distinct passes with review last")
-        if "review" not in self.passes:
-            self.passes.append("review")
+        self.passes = _ordered(self.passes)
+        if self.iterations is not None:
+            if "max_iterations" in self.model_fields_set or self.passes != ["refine", "review"]:
+                raise ValueError("Use iterations without max_iterations or a custom pass sequence")
         return self
 
 
@@ -49,6 +71,7 @@ class Control(_Run):
     """Read progress or pause the run before stopping for input or a blocker."""
 
     op: Literal["status", "pause"]
+    map_offset: Optional[int] = Field(default=None, ge=0, description="On status, return just a page of navigation data.")
 
 
 class Resume(_Run):
@@ -58,13 +81,37 @@ class Resume(_Run):
     previous_run: Optional[str] = Field(default=None, pattern="^[0-9a-f]{32}$")
 
 
+class Critique(memory._Options):
+    """Optional editorial notes on the whole cut or a passage."""
+
+    note: Optional[str] = None
+    change: Optional[str] = None
+    preserve: Optional[str] = None
+    check: Optional[str] = None
+    stage: Optional[str] = None
+    frame: Optional[int] = Field(default=None, ge=0)
+    audio_s: Optional[float] = Field(default=None, ge=0)
+
+
+CritiqueNote = Union[str, Critique]
+
+
 class Advance(_Run):
     """Report one pass. Attach a recorded comparison for a visual change."""
 
     op: Literal["advance"]
     stage: Stage
     observation: str = Field(min_length=1, max_length=320)
-    outcome: Literal["keep", "compared", "rendered", "verified", "blocked"]
+    outcome: Literal["keep", "compared", "rendered", "verified", "blocked", "restore"]
+    next_passes: Optional[list[Stage]] = Field(default=None, min_length=1,
+        description="With next_goal, choose stages for the next cycle. Review is appended.")
+    next_goal: Optional[str] = Field(default=None, min_length=1,
+        description="Overall direction for another allowed iteration. Omit to finish.")
+    critique: Optional[Union[CritiqueNote, list[CritiqueNote]]] = Field(default=None,
+        description="Free text, a structured note or a list of either. Include strengths and creative ideas.")
+    assessment: Optional[str] = None
+    recheck_frame: Optional[int] = Field(default=None, ge=0)
+    recheck_audio_s: Optional[float] = Field(default=None, ge=0)
     comparison: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
     render: Optional[str] = Field(default=None, min_length=1)
 
@@ -76,8 +123,14 @@ class Advance(_Run):
             raise ValueError("Only rendered requires a new render")
         if self.outcome == "rendered" and self.stage not in ("story", "audio"):
             raise ValueError("Use compare and record for visual revisions")
-        if self.outcome != "blocked" and (self.stage == "review") != (self.outcome == "verified"):
-            raise ValueError("Only final review uses verified")
+        if self.next_passes is not None:
+            if not self.next_goal:
+                raise ValueError("Use next_passes with next_goal")
+            self.next_passes = _ordered(self.next_passes)
+        if self.next_goal is not None and self.outcome != "verified":
+            raise ValueError("Only verified review can request another iteration")
+        if self.outcome != "blocked" and (self.stage == "review") != (self.outcome in ("verified", "restore")):
+            raise ValueError("Only review uses verified or restore")
         return self
 
 
@@ -106,13 +159,65 @@ def workflow_schema() -> dict:
     return dict(schema, type="object", required=["op"], properties={"op": {"type": "string", "enum": operations}})
 
 
-def _status(state):
+def _configure(state, request):
+    state["direction"] = request.model_dump(include={"intent", "preserve"}, exclude_none=True)
+    state["automatic"] = False
+    state["exact"] = request.iterations is not None
+    state["max_iterations"] = request.iterations or request.max_iterations
+    state["passes"] = list(request.passes)
+    state["iteration"] = int(state["max_iterations"] > 0 and request.passes != ["review"])
+    state["remaining"] = list(request.passes) if state["iteration"] else ["review"]
+    state["checkpoint"] = [state["baseline"], state["digest"]]
+
+
+def _can_continue(state):
+    return (state["status"] == "active" and not state.get("automatic")
+            and 0 < state.get("iteration", 0) < state.get("max_iterations", 0))
+
+
+def _clear_evidence(state):
+    for key in ("last_frame_indices", "sampled_frames", "audio_windows"):
+        state.pop(key, None)
+
+
+def _review_guide(state):
+    guide = (" Judge the whole edit against the brief, including untouched scenes. Use critique for "
+             "strengths, concerns and creative ideas at any scale. Cite moments when useful.")
+    if state.get("goal"):
+        guide += " Revisit the intended effect and any trade-offs. Restore if the previous cut worked better."
+    if _can_continue(state) and state.get("exact"):
+        guide += " Verify to begin the next whole-edit cycle automatically. Optional next_goal guides it."
+    elif _can_continue(state):
+        guide += " Set next_goal to continue and optionally next_passes for relevant stages only. Omit next_goal to finish."
+    else:
+        guide += " Verify without next_goal."
+    return guide
+
+
+def _status(state, include_map=True):
     stage = state["remaining"][0] if state["remaining"] else None
-    return dict(run=state["run"], status=state["status"], baseline=state["baseline"],
+    instruction = GUIDES[stage] if stage and state["status"] == "active" else None
+    if instruction and state.get("automatic") and not state["history"]:
+        instruction = ("Start workflow on this draft with iterations for an exact count or max_iterations "
+                       f"(default {DEFAULT_ITERATIONS}, zero for review only).")
+    elif instruction and stage == "review":
+        instruction += _review_guide(state)
+    elif instruction and state.get("goal"):
+        instruction += " Consider the iteration goal and relevant critique within the brief."
+    context = {}
+    if state.get("direction"):
+        context["direction"] = state["direction"]
+    if include_map:
+        context["edit_map"] = edit_map.page(state)
+    return dict(**context, run=state["run"], status=state["status"], baseline=state["baseline"],
+                iteration=state.get("iteration", 0),
+                max_iterations=state.get("max_iterations", DEFAULT_ITERATIONS if state.get("automatic") else 0),
+                goal=state.get("goal"), can_continue=_can_continue(state), exact=state.get("exact", False),
+                critique=state.get("critique"), audio_windows=state.get("audio_windows", []),
                 stage=stage, remaining=state["remaining"], history=state["history"],
                 continuations=state["continuations"], limit=MAX_CONTINUATIONS,
                 last_frame_indices=state.get("last_frame_indices", []),
-                next=GUIDES[stage] if stage and state["status"] == "active" else None)
+                next=instruction)
 
 
 def _stop(state, event, run):
@@ -140,15 +245,39 @@ def _stop(state, event, run):
     )}
 
 
+def _review_notes(state, item):
+    """Keep factual caveats separate from creative decisions."""
+    notes = []
+    critique = item.get("critique")
+    for entry in critique if isinstance(critique, list) else [critique]:
+        if not isinstance(entry, dict):
+            continue
+        if "frame" in entry and entry["frame"] not in state.get("sampled_frames", state.get("last_frame_indices", [])):
+            notes.append(f"Frame {entry['frame']} was not sampled here.")
+        if "audio_s" in entry and not any(a <= entry["audio_s"] < b for a, b in state.get("audio_windows", [])):
+            notes.append(f"No listening sample here covers {entry['audio_s']}s.")
+    if item.get("assessment") == "improved" and state.get("checkpoint", [None, None])[1] == state["digest"]:
+        notes.append("The file is identical to the iteration checkpoint.")
+    if notes:
+        item["evidence_notes"] = notes
+
+
 def _advance(workspace, db, state, request):
     if state["status"] != "active" or state["remaining"][0] != request.stage:
         raise ValueError("Check workflow status before advancing the current pass")
     if memory._digest(memory._media(workspace, state["baseline"])) != state["digest"]:
         raise ValueError("Baseline changed. Restore the locked file or start on a new turn.")
-    if request.outcome == "verified" and not state.get("last_frame_indices"):
+    if request.next_goal and not _can_continue(state):
+        raise ValueError("Iteration limit reached. Verify without next_goal to finish.")
+    if state.get("exact") and request.next_passes is not None:
+        raise ValueError("Exact iterations always revisit the whole edit")
+    refining = request.stage == "refine" and request.outcome != "blocked"
+    if (refining or request.outcome in ("verified", "restore")) and not state.get("last_frame_indices"):
         raise ValueError("Use review_edit.frames on the current baseline with this run key before "
-                         "verified. Use blocked if images cannot be reviewed.")
+                         "advancing. Use blocked if images cannot be reviewed.")
     item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
+    _review_notes(state, item)
+    item["iteration"] = state.get("iteration", 0)
     item["before"] = state["baseline"]
     retry = False
     if request.comparison:
@@ -164,12 +293,12 @@ def _advance(workspace, db, state, request):
         choice = trial["decision"]["choice"]
         item.update(focus=trial["focus"], decision=trial["decision"])
         if choice == "candidate":
-            state.pop("last_frame_indices", None)
+            _clear_evidence(state)
             state.update(baseline=trial["candidate"], digest=row["candidate_hash"])
         elif choice == "retry":
             retry = True
             previous = [t for t in state["history"] if t["stage"] == request.stage and
-                        t.get("decision", {}).get("choice") == "retry"]
+                        t.get("iteration", 0) == item["iteration"] and t.get("decision", {}).get("choice") == "retry"]
             if any(t["trial_hash"] == row["candidate_hash"] for t in previous):
                 raise ValueError("A retry needs a different render")
             item["trial_hash"] = row["candidate_hash"]
@@ -177,14 +306,35 @@ def _advance(workspace, db, state, request):
                 state["status"] = "paused"
     elif request.render:
         path = memory._media(workspace, request.render)
-        state.pop("last_frame_indices", None)
+        _clear_evidence(state)
         state.update(baseline=path.relative_to(workspace.root).as_posix(), digest=memory._digest(path))
-    if request.outcome == "blocked":
+    if request.outcome == "restore":
+        if not state.get("iteration") or state.get("automatic"):
+            raise ValueError("No improvement checkpoint to restore")
+        path, digest = state["checkpoint"]
+        if digest == state["digest"]:
+            raise ValueError("Already at the iteration checkpoint")
+        if memory._digest(memory._media(workspace, path)) != digest:
+            raise ValueError("Iteration checkpoint changed. Restore the original file first.")
+        state.update(baseline=path, digest=digest)
+        state.pop("critique", None)
+        state.pop("goal", None)
+        _clear_evidence(state)
+    elif request.outcome == "blocked":
         state["status"] = "paused"
+    elif request.next_goal or (state.get("exact") and request.outcome == "verified" and _can_continue(state)):
+        state.update(iteration=state["iteration"] + 1, goal=request.next_goal, critique=item.get("critique"),
+                     remaining=list(request.next_passes or state["passes"]), checkpoint=[state["baseline"], state["digest"]])
+        _clear_evidence(state)
     elif not retry:
         state["remaining"].pop(0)
         if not state["remaining"]:
             state["status"] = "complete"
+            if "critique" in item:
+                state["critique"] = item["critique"]
+    if state["digest"] not in state.get("maps", {}):
+        edit_map.bind(state, workspace, memory._media(workspace, state["baseline"]), state["digest"])
+    item["after"] = state["baseline"]
     state["history"].append(item)
 
 
@@ -226,9 +376,9 @@ def _save_run(db, run, row, state):
         db.execute("INSERT OR REPLACE INTO edit_runs VALUES (?,?)", (run, encoded))
 
 
-def record_frames(workspace, run, path, signature, indices):
+def record_samples(workspace, run, path, signature, indices=None, window=None):
     """Record the latest successful sample only for the same active run and unchanged file."""
-    if not indices or not memory.history_path(workspace).is_file():
+    if not (indices or window) or not memory.history_path(workspace).is_file():
         return
     baseline = path.relative_to(workspace.root).as_posix()
     with memory._history(workspace) as db:
@@ -250,7 +400,11 @@ def record_frames(workspace, run, path, signature, indices):
             return
         if digest != state["digest"] or frame_signature(path) != signature:
             raise ValueError("Render changed while sampling. Review the current file again.")
-        state["last_frame_indices"] = indices
+        if indices:
+            state["last_frame_indices"] = indices
+            state["sampled_frames"] = sorted(set(state.get("sampled_frames", [])).union(indices))
+        if window:
+            state.setdefault("audio_windows", []).append(window)
         _save_run(db, run, row, state)
 
 
@@ -260,7 +414,7 @@ def frame_signature(path):
     return info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def register_render(workspace, run: str, video: str) -> dict:
+def register_render(workspace, run: str, video: str, report=None) -> dict:
     """Queue review of a completed edit without replacing an explicit comparison baseline."""
     path = memory._media(workspace, video)
     baseline = path.relative_to(workspace.root).as_posix()
@@ -276,12 +430,16 @@ def register_render(workspace, run: str, video: str) -> dict:
             # A candidate is not an accepted revision of a manually managed comparison.
             if changed and (state["status"] == "complete" or
                             (state["status"] == "active" and state.get("automatic"))):
-                state.pop("last_frame_indices", None)
-                state.update(status="active", automatic=True, baseline=baseline,
+                _clear_evidence(state)
+                state.pop("critique", None)
+                state.pop("goal", None)
+                state.update(status="active", automatic=True, exact=False, baseline=baseline,
                              digest=digest, remaining=["review"])
+        if state["status"] == "active":
+            edit_map.bind(state, workspace, path, digest, report)
         _save_run(db, run, row, state)
         status = _status(state)
-        return {k: status[k] for k in ("run", "status", "baseline", "stage", "next")}
+        return {k: status[k] for k in ("run", "status", "baseline", "stage", "iteration", "max_iterations", "next", "edit_map")}
 
 
 def workflow(workspace, options: dict) -> dict:
@@ -312,9 +470,10 @@ def workflow(workspace, options: dict) -> dict:
                         not state["history"] and state["baseline"] == baseline and
                         state["digest"] == memory._digest(path)):
                     raise ValueError("Run already started. Use status to resume work.")
-                state.update(automatic=False, remaining=request.passes)
             else:
                 state = _new_state(run, baseline, memory._digest(path), request.passes)
+            _configure(state, request)
+            edit_map.bind(state, workspace, path, state["digest"], cut_frames=request.cut_frames)
         elif isinstance(request, Resume):
             state = _resume(workspace, db, request, row)
         elif row is None:
@@ -330,4 +489,17 @@ def workflow(workspace, options: dict) -> dict:
         elif request.op == "pause" and state["status"] == "active":
             state["status"] = "paused"
         _save_run(db, run, row, state)
-        return result if hook else _status(state)
+    if hook:
+        return result
+    if isinstance(request, Control) and request.op == "status":
+        # A replaced draft invalidates navigation, but progress must stay readable.
+        try:
+            current = memory._digest(memory._media(workspace, state["baseline"])) == state["digest"]
+        except (OSError, ValueError):
+            current = False
+        data = edit_map.page(state, request.map_offset or 0) if current else {"source": "stale"}
+        if request.map_offset is not None:
+            return dict(baseline=state["baseline"], edit_map=data)
+        return dict(_status(state, include_map=False), edit_map=data)
+    show = not isinstance(request, Advance) or state["remaining"][:1] == ["review"] or request.next_goal
+    return _status(state, include_map=bool(show))
