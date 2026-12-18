@@ -397,11 +397,9 @@ def create_compact_server(jobs):
             options["plan"] = {"edit": source["edit"]}
             if not options.get("audio_lock"):
                 options["plan"]["audio"] = source["plan"]
-            turn = reviews.capture()
-            result = await actions.call("export_edit", action, options)
+            result = await render("export_edit", action, options, task_scope)
             report = result if isinstance(result, dict) else json.loads(result[0].text)
-            report = dict(report, handoff_warnings=source["warnings"])
-            return await reviews.attach(jobs, turn, task_scope, "export_edit.project", report)
+            return dict(report, handoff_warnings=source["warnings"])
         if action in ("project", "timeline") and options.get("preview") is None:
             return await render("export_edit", action, options, task_scope)
         return await actions.call("export_edit", action, options)

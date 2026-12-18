@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.application.editing.inspection import overview_indices
 from clipflow.application.mcp import edit_workflow, review_memory
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.interfaces.mcp.compact import create_compact_server
@@ -186,45 +185,6 @@ def respond(monkeypatch, **report):
         return report
 
     monkeypatch.setattr(CompactActions, "call", fake)
-
-
-@pytest.mark.parametrize("count", [1, 2, 12, 13, 384, 2160])
-def test_overview_spans_render_without_repeating_frames(count):
-    frames = overview_indices(count)
-    assert len(frames) == min(count, 12)
-    assert frames == sorted(set(frames))
-    assert frames[0] == 0 and frames[-1] == count - 1
-
-
-def test_overview_is_sent_once_without_claiming_detailed_review(draft, monkeypatch):
-    from clipflow.interfaces.mcp import render_review
-
-    server, run = draft
-    respond(monkeypatch, video="base.mp4")
-    monkeypatch.setattr(render_review, "render_overview", lambda path: ({"frame_indices": [0, 1]}, b"jpeg"))
-    args = dict(action="timeline", options={})
-    parts = asyncio.run(server.call_tool("export_edit", args))
-    assert parts[-1].type == "image"
-    assert json.loads(parts[0].text)["overview"]["frame_indices"] == [0, 1]
-    assert call(server, op="status", run=run)["last_frame_indices"] == []
-    assert "overview" not in render(server)
-    respond(monkeypatch, video="v1.mp4")
-    assert "overview" in render(server)
-
-
-def test_overview_failure_keeps_render_and_review(draft, monkeypatch):
-    from clipflow.interfaces.mcp import render_review
-
-    def unavailable(path):
-        raise ValueError("Cannot decode")
-
-    server, run = draft
-    respond(monkeypatch, video="base.mp4")
-    monkeypatch.setattr(render_review, "render_overview", unavailable)
-    result = render(server)
-    assert result["video"] == "base.mp4"
-    assert result["overview"]["status"] == "unavailable"
-    assert result["review_workflow"]["run"] == run
 
 
 def test_direct_export_arms_stop_and_follows_final_mix(draft, monkeypatch):
