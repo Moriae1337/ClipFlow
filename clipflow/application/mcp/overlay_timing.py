@@ -72,7 +72,7 @@ def source_offset(path: Path, mode, rate, frames, target):
     return max(0.0, min(peak - float(target / rate), duration - float(frames / rate)))
 
 
-def overlay_plan(path, reference, video, rate, width, height, start, count, mode, overlay):
+def overlay_plan(path, reference, video, rate, width, height, start, count, mode, overlay, effects=None):
     """Use identical source timing, opacity and compositing in Python and Audition."""
     position = overlay.source_start_seconds
     target = overlay.peak_frame
@@ -86,6 +86,7 @@ def overlay_plan(path, reference, video, rate, width, height, start, count, mode
     layer = VisualLayer(
         id="blend_trial", source_id=reference, duration_frames=count,
         source_start_seconds=position, opacity=Opacity(value=overlay.opacity), blend_mode=mode,
+        **({"effects": effects} if effects is not None else {}),
     )
     base = VisualLayer(id="base", source_id=video, duration_frames=count)
     plan = Composition(

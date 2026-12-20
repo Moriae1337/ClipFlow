@@ -1,0 +1,153 @@
+"""Exercise shared graphics packages without executing their scripts."""
+
+import asyncio
+import json
+from hashlib import sha256
+from types import SimpleNamespace
+
+import pytest
+
+from clipflow import sdk
+from clipflow.application.live_library import Library
+from clipflow.application.mcp import graphics_bundle, visual_assets
+from clipflow.application.mcp.graphics_revisions import prepare_graphics_rerender
+from clipflow.application.mcp.graphics_sources import save_graphics_source
+from clipflow.application.mcp.overlay_packages import audition_controls
+from clipflow.application.mcp.workspace import Workspace
+from clipflow.contracts.graphics_source import GraphicsSource
+from clipflow.infrastructure import asset_paths
+from clipflow.interfaces.mcp.compact import create_compact_server
+
+
+@pytest.fixture
+def projects(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "library"))
+    monkeypatch.setattr(asset_paths, "settings_path", lambda: tmp_path / "settings.json")
+    for name in ("first", "second"):
+        (tmp_path / name).mkdir()
+    return Workspace(tmp_path / "first"), Workspace(tmp_path / "second")
+
+
+def scene(ws, engine="hyperframes"):
+    root = ws.root / "draft"
+    (root / "scene").mkdir(parents=True)
+    entry = "scene/scene.py" if engine == "blender" else "scene/index.html"
+    (root / entry).write_text("raise RuntimeError('never import this file')")
+    (root / "scene/logo.png").write_bytes(b"original")
+    (root / "scene/unused.jpg").write_bytes(b"private")
+    (root / "params.json").write_text('{"size": 42}')
+    assets = ["scene/logo.png", "params.json"]
+    if engine == "blender":
+        (root / "render").mkdir()
+        (root / "render/scene.blend").write_bytes(b"native checkpoint")
+        assets.append("render/scene.blend")
+    (root / "title.mov").write_bytes(b"movie")
+    source = GraphicsSource(
+        id="logo", revision=2, engine=engine, engine_version="test", entrypoint=entry,
+        assets=tuple(assets), parameters={"size": 42}, width=128, height=72,
+        fps_num=24000, fps_den=1001, duration_frames=30, alpha_mode="straight",
+        output_sha256=sha256(b"movie").hexdigest(),
+    )
+    save_graphics_source(ws, "draft/title.mov", source)
+    return root
+
+
+OPTIONS = dict(media="draft/title.mov", slug="logo", title="Signal", description="Signal flash",
+               tags=["flare"], blend_mode="screen", personal=True)
+
+
+def call(ws, action, **options):
+    server = create_compact_server(SimpleNamespace(workspace=ws))
+    reply = asyncio.run(server.call_tool("compose_layers", dict(action=action, options=options)))
+    return json.loads(reply[0].text)
+
+
+@pytest.mark.parametrize("engine", ["blender", "hyperframes"])
+def test_cross_project_roundtrip(projects, engine):
+    a, b = projects
+    root = scene(a, engine)
+    graphics_bundle.record_render(root)
+    ref = call(a, "save_graphics", **OPTIONS)["path"]
+    assert ref == sdk.save_graphics_overlay(a.root, **dict(OPTIONS, title="Other"))
+    assert ref.startswith("shared:overlays/custom/logo/")
+    assert Library(b.root).page("overlays", "Signal")["items"][0]["reference"] == ref
+    item, = call(b, "catalog", types=["overlay"], images=False)["items"]
+    assert (item["path"], item["editable"], item["blend_mode"]) == (ref, engine, "screen")
+    assert audition_controls(b, ref) == dict(
+        editable=engine, controls={"size": 42}, duration_frames=30, fps=24000 / 1001, action="overlay_source",
+    )
+    assert not (b.root / "output").exists()
+    first = call(b, "overlay_source", path=ref)
+    second = sdk.checkout_overlay_source(b.root, ref)
+    assert first["media"] != second["media"]
+    assert first["controls"] == {"size": 42}
+    copy = (b.root / first["media"]).parent
+    assert not (copy / "scene/unused.jpg").exists()
+    assert (copy / "scene/logo.png").read_bytes() == b"original"
+    if engine == "blender":
+        assert (copy / "render/scene.blend").read_bytes() == b"native checkpoint"
+    (b.root / first["entrypoint"]).write_text("local edit")
+    assert (b.root / second["entrypoint"]).read_text().startswith("raise")
+    request = prepare_graphics_rerender(b, media=second["media"], parameters={"size": 24})
+    assert request["parameters"] == {"size": 24} and request["revision"] == 3
+    assert request["fps"].denominator == 1001
+
+
+@pytest.mark.parametrize("name", [
+    "scene/logo.png", "scene/scene.py", "render/scene.blend", "title.mov",
+    "title.mov.graphics.json", "manifest.json", "params.json",
+])
+def test_modified_package_cannot_be_checked_out(projects, name):
+    a, b = projects
+    scene(a, "blender")
+    ref = sdk.save_graphics_overlay(a.root, **OPTIONS)
+    (b.visual_asset(ref).parent / name).write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        sdk.checkout_overlay_source(b.root, ref)
+    assert not (b.root / "output").exists()
+    assert [item["path"] for item in visual_assets.entries(b)] == [ref]
+
+
+def test_snapshot_and_project_scope(projects):
+    a, b = projects
+    root = scene(a)
+    options = dict(OPTIONS, personal=False)
+    ref = sdk.save_graphics_overlay(a.root, **options)
+    assert visual_assets.entries(b) == []
+    assert sdk.checkout_overlay_source(a.root, ref)["engine"] == "hyperframes"
+    (root / "scene/logo.png").write_bytes(b"alternate source")
+    assert sdk.save_graphics_overlay(a.root, **options) != ref
+    graphics_bundle.record_render(root)
+    (root / "scene/logo.png").write_bytes(b"modified")
+    with pytest.raises(ValueError, match="checksum"):
+        sdk.save_graphics_overlay(a.root, **options)
+
+
+def test_bounded_control_hint_and_damaged_sidecar(projects):
+    a, b = projects
+    root = scene(a)
+    params = {"title": "Signal", "accent": "#00ccff", "nested": {"value": 3}, "long": "x" * 200}
+    params.update({f"value{i}": i for i in range(10)})
+    path = root / "title.mov.graphics.json"
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), parameters=params)))
+    (root / "params.json").write_text(json.dumps(params))
+    ref = sdk.save_graphics_overlay(a.root, **OPTIONS)
+    hint = audition_controls(b, ref)
+    assert hint["more_controls"] and len(hint["controls"]) == 8
+    assert hint["controls"]["accent"] == "#00ccff"
+    assert not {"nested", "long"}.intersection(hint["controls"])
+    b.visual_asset(ref).with_name(path.name).write_text("{}")
+    assert audition_controls(b, ref) == {}
+
+
+@pytest.mark.parametrize("name", ["../a.png", "scene/../../logo.png", "scene/logo.PNG", "scene/c:logo"])
+def test_unsafe_or_conflicting_dependency(projects, name):
+    a, _ = projects
+    root = scene(a)
+    metadata = root / "title.mov.graphics.json"
+    data = json.loads(metadata.read_text())
+    data["assets"].append(name)
+    metadata.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        sdk.save_graphics_overlay(a.root, **OPTIONS)

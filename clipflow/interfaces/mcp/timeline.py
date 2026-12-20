@@ -7,7 +7,7 @@ def register_timeline(server, jobs, read, write):
 
     import anyio
     from mcp.server.fastmcp import Context
-    from pydantic import BaseModel, StrictFloat, StrictInt
+    from pydantic import StrictFloat, StrictInt
 
     from clipflow.application.editing.review_reel import ReviewRange
     from clipflow.application.model_setup import ModelProfile, model_report
@@ -16,6 +16,7 @@ def register_timeline(server, jobs, read, write):
     from clipflow.contracts.project import ProjectPlan
     from clipflow.contracts.review_policy import ReviewPolicy
     from clipflow.contracts.sfx_recipe import SfxVariant, SpeechRange
+    from clipflow.interfaces.mcp.approval import Approval
     from clipflow.music.placement import PictureTiming
 
     @server.tool(annotations=read)
@@ -288,11 +289,6 @@ def register_timeline(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(inspect_local, jobs.workspace, probe_runtime)
 
-    class DownloadApproval(BaseModel):
-        """Approve a single model download."""
-
-        approve: bool
-
     @server.tool(annotations=read)
     async def check_model_weights(profile: ModelProfile) -> dict:
         """Check one local weight profile offline. This does not run inference or install packages."""
@@ -324,7 +320,7 @@ def register_timeline(server, jobs, read, write):
         try:
             answer = await ctx.elicit(
                 message=f"Download {profile} model weights from {source} to local storage?",
-                schema=DownloadApproval,
+                schema=Approval,
             )
         except Exception:
             return {

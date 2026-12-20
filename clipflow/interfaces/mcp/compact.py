@@ -405,6 +405,7 @@ def create_compact_server(jobs):
         Use enhancement_models and compare_enhancement to test upscaling before export_edit(action='enhance').
         Use effects_at with plan and seconds, then extract_recipe by layer_id or after_clip.
         Use publish_recipe only when asked to keep a personal preset across projects.
+        Save rendered Blender or HyperFrames scenes via save_graphics. Use overlay_source to edit a copy.
         """
         if action in _EFFECT_ACTIONS:
             request = _EFFECT_ACTIONS[action].model_validate(options)

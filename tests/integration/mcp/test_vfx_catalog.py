@@ -100,6 +100,61 @@ def video(tmp_path):
         f.mux(track.encode())
 
 
+def test_adaptive_trial_replays_in_sdk_and_mcp(editor, tmp_path):
+    from PIL import Image
+    from clipflow import sdk
+
+    video(tmp_path)
+    Image.new("RGBA", (160, 90), (0, 255, 0, 255)).save(tmp_path / "upper.png")
+    args = dict(video="cut.mp4", start_frame=0, duration_frames=5, candidates=["blend:normal"],
+                overlay=dict(path="upper.png", opacity=1), adapt=dict(position=[.5, .75], scale=.4))
+    result, sheets = call(editor, "audition", **args)
+    assert sdk.audition(tmp_path, **args) == dict(result, sheets=sheets)
+    fit = result["adaptation"]
+    assert fit["status"] == "placement_only" and fit["fitted_item"] == 2
+    settings = result["items"][1]["settings"]
+    assert call(editor, "add", **settings)[0]["composition"]
+    script = sdk.EditSources.script_directory(tmp_path, "demo") / "edit.py"
+    script.write_text("pass\n")
+    recorder = sdk.EditSources(tmp_path, script, fps=30)
+    with recorder.overlay(**fit["sdk"]) as apply:
+        frame = apply(np.zeros((90, 160, 3), np.uint8), 0)
+        assert not frame[:40].any()
+        assert frame[65, 80, 1] == 255
+    with pytest.raises(ValueError, match="normalized"):
+        sdk.audition(tmp_path, **dict(args, adapt={"position": [1.5, 0]}))
+
+
+def test_adapt_once_and_fallback(editor, tmp_path, monkeypatch):
+    from PIL import Image
+    from clipflow.application.mcp import adaptive_trial, vfx
+
+    video(tmp_path)
+    for name, color in [("upper", "red"), ("changed", "blue")]:
+        Image.new("RGBA", (160, 90), color).save(tmp_path / (name + ".png"))
+    monkeypatch.setattr(vfx, "audition_controls", lambda *a: dict(editable="hyperframes"))
+    args = dict(video="cut.mp4", start_frame=0, duration_frames=5,
+                candidates=["zoom_blur", "blend:normal"], combine=True,
+                overlay=dict(path="upper.png"), adapt=dict(parameters={"title": "New"}))
+    denied = call(editor, "audition", **args)[0]["adaptation"]
+    assert denied["status"] == "placement_only" and "trusted" in denied["reason"]
+    calls = []
+
+    def render(ws, path, parameters, grants):
+        calls.append((path, parameters))
+        return dict(status="rendered", media="changed.png")
+
+    monkeypatch.setattr(adaptive_trial, "render_variant", render)
+    data, _ = call(editor, "audition", **args)
+    assert calls == [("upper.png", {"title": "New"})]
+    assert data["adaptation"]["fitted_item"] == 5
+    assert data["items"][2]["components"] == [1, 2]
+    assert data["items"][3]["settings"]["path"] == data["adaptation"]["sdk"]["path"] == "changed.png"
+    del args["adapt"]
+    auto, _ = call(editor, "audition", **args)
+    assert auto["adaptation"]["fitted_item"] == 4 and len(calls) == 1
+
+
 def test_real_cut_and_replay(editor, tmp_path):
     import av
 

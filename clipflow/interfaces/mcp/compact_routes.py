@@ -23,7 +23,8 @@ ACTIONS = {
     },
     "compose_layers": {
         "enhancement_models": "list_enhancement_models", "compare_enhancement": "compare_enhancement",
-        "overlay_source": "overlay_source", "index_assets": "index_assets", "catalog": "visual_catalog", "audition": "audition_visual",
+        "save_graphics": "save_graphics", "overlay_source": "overlay_source",
+        "index_assets": "index_assets", "catalog": "visual_catalog", "audition": "audition_visual",
         "add": "add_overlay", "adjust": "add_adjustment", "stack": "composite_layers",
         "preview": "preview_composition", "inspect": "inspect_composition", "render": "render_composition",
         "update": "update_layer", "replace": "replace_layer_source", "animate": "animate_cut",

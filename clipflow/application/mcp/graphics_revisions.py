@@ -1,18 +1,42 @@
 """Prepare editable graphics revisions and publish validated HyperFrames renders."""
 
 import json
+import logging
 import shutil
+import time
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from typing import Optional
 from uuid import uuid4
 
+from clipflow.application.mcp.graphics_bundle import record_render
 from clipflow.application.mcp.graphics_sources import _sha256, inspect_graphics_source, save_graphics_source
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.graphics_source import GraphicsSource
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.rendering.hyperframes import GraphicsProfile, render_hyperframes, validate_graphics_render
+
+
+@contextmanager
+def _render_directory(run: Path):
+    """Allow a Windows browser process to release its temporary working directory."""
+    temporary = TemporaryDirectory(dir=run)
+    try:
+        yield temporary.name
+    finally:
+        for delay in (0.1, 0.3, 0.6, 0):
+            try:
+                temporary.cleanup()
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 32:
+                    raise
+                if delay:
+                    time.sleep(delay)
+                else:
+                    logging.getLogger(__name__).warning("Temporary render files still in use: %s", temporary.name)
 
 
 def prepare_graphics_rerender(
@@ -84,15 +108,29 @@ def _scene_files(ws: Workspace, scene: Path, assets: tuple[str, ...], entrypoint
         yield relative, source
 
 
+def scene_hashes(ws: Workspace, scene: str, assets: tuple[str, ...], entrypoint: str) -> list:
+    """Hash the entrypoint and declared dependencies in staging order."""
+    origin = ws.contained(ws.root / scene)
+    if not origin.is_dir() or origin == ws.root:
+        raise ValueError("Expected a dedicated scene directory")
+    return [(path.as_posix(), _sha256(file)) for path, file in _scene_files(ws, origin, assets, entrypoint)]
+
+
+def graphics_approval(
+    ws: Workspace, scene: str, assets: tuple[str, ...], parameters: dict, entrypoint: str, grants: tuple,
+) -> tuple[str, bool]:
+    """Bind the trust decision and staging check to one snapshot."""
+    from clipflow.application.mcp.scene_trust import matches_grant
+
+    files = scene_hashes(ws, scene, assets, entrypoint)
+    return digest_json([files, parameters]), matches_grant(grants, entrypoint, files, parameters)
+
+
 def graphics_fingerprint(
     ws: Workspace, scene: str, assets: tuple[str, ...], parameters: dict, entrypoint: str = "index.html",
 ) -> str:
     """Bind approval to local scene files and parameters."""
-    origin = ws.contained(ws.root / scene)
-    if not origin.is_dir() or origin == ws.root:
-        raise ValueError("Expected a dedicated scene directory")
-    files = [(path.as_posix(), _sha256(file)) for path, file in _scene_files(ws, origin, assets, entrypoint)]
-    return digest_json([files, parameters])
+    return graphics_approval(ws, scene, assets, parameters, entrypoint, ())[0]
 
 
 def copy_graphics_scene(
@@ -147,7 +185,7 @@ def render_graphics_revision(
 
     run = ws.create_run("graphics-" + uuid4().hex)
     final = run / f"v{revision:03d}"
-    with TemporaryDirectory(dir=run) as temp:
+    with _render_directory(run) as temp:
         work = Path(temp)
         bundle = work / "revision"
         names = copy_graphics_scene(ws, origin, assets, bundle / "scene")
@@ -200,6 +238,7 @@ def render_graphics_revision(
         )
         media = output.relative_to(ws.root).as_posix()
         save_graphics_source(ws, media, source)
+        record_render(bundle)
         bundle.rename(final)
 
     return {

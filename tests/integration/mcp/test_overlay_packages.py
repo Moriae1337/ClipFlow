@@ -11,7 +11,7 @@ import pytest
 
 from clipflow.application.live_library import Library
 from clipflow.application.mcp.graphics_sources import load_graphics_source
-from clipflow.application.mcp.overlay_packages import checkout_overlay
+from clipflow.application.mcp.overlay_packages import audition_controls, checkout_overlay
 from clipflow.application.mcp.visual_assets import entries
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.infrastructure import asset_paths
@@ -84,6 +84,7 @@ def test_publication_and_compact_checkout(studio, tmp_path):
     item = result["items"][0]
     assert item["path"] == ref and item["editable"] == "python-overlay"
     assert item["blend_mode"] == "screen"
+    assert audition_controls(other_ws, ref)["controls"] == {"value": 0.4}
     info = call("overlay_source", path=ref)
     assert info["controls"] == {"value": 0.4} and info["settings_class"] == "Settings"
     assert info["function"] == "render" and info["fps_den"] == 1001

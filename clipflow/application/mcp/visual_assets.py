@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -94,10 +95,21 @@ def _metadata(path: Path, visited: set[Path] | None) -> dict:
         result["editable"] = "python-overlay"
         if isinstance(info.get("blend_mode"), str):
             result["blend_mode"] = label(info["blend_mode"], 24)
+    if path.name == "title.mov" and _graphics_folder(path.parent):
+        engine = read(path.with_name("title.mov.graphics.json")).get("engine")
+        if engine in ("blender", "hyperframes") and (path.parent / "manifest.json").is_file():
+            result["editable"] = engine
+            if isinstance(info.get("blend_mode"), str):
+                result["blend_mode"] = label(info["blend_mode"], 24)
     if provider:
         result["source_provider"] = "pixabay"
         result["license_verified"] = False
     return result
+
+
+def _graphics_folder(folder):
+    return (folder.parent.parent.name == "custom" and re.fullmatch("[0-9a-f]{24}", folder.name)
+            and ((folder / "title.mov").is_file() or (folder / "manifest.json").is_file()))
 
 
 def entries(
@@ -115,6 +127,9 @@ def entries(
                 if not d.startswith(".overlay-stage-") and (parent / d).resolve() == parent / d
             ]
             names = set(files)
+            if _graphics_folder(parent):
+                dirs.clear()
+                files = [name for name in files if name == "title.mov"]
             for filename in files:
                 path = parent / filename
                 ext = path.suffix.lower()
