@@ -1,6 +1,7 @@
 """Expose focused ClipFlow workflows over MCP."""
 
 import json
+import math
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictInt
@@ -14,6 +15,36 @@ from clipflow.interfaces.mcp.render_review import RenderReview, TaskScope
 from clipflow.interfaces.mcp.tools import with_sheets
 
 _EFFECT_ACTIONS = {"effects_at": EffectsAt, "extract_recipe": ExtractRecipe}
+
+
+def _rename(options, old, new):
+    """Normalize an alternate field without discarding conflicting values."""
+    if old in options:
+        if new in options:
+            raise ValueError(f"Supply only one of {old} and {new}.")
+        options[new] = options.pop(old)
+
+
+def _review_windows(action, options):
+    """Keep file times absolute and limit each listening copy to five seconds."""
+    args = dict(options)
+    if action == "frames":
+        _rename(args, "path", "video")
+        _rename(args, "seconds", "timestamps")
+        return [args]
+    if "start" not in args or not {"end", "duration"}.intersection(args):
+        return [args]
+    start = float(args["start"])
+    if "duration" in args:
+        if "end" in args:
+            raise ValueError("Supply end or duration, not both.")
+        args["end"] = start + float(args.pop("duration"))
+    end = float(args["end"])
+    if not (math.isfinite(end) and 0 <= start < end and end - start <= 15):
+        raise ValueError("Choose a positive audio window of at most 15 seconds.")
+    count = math.ceil((end - start) / 5)
+    edges = [start + (end - start) * i / count for i in range(count)] + [end]
+    return [dict(args, start=a, end=b) for a, b in zip(edges, edges[1:])]
 
 
 class TrialTiming(BaseModel):
@@ -48,6 +79,7 @@ def create_compact_server(jobs):
             return await observe(workspace, super().call_tool, name, arguments)
 
     actions = CompactActions(jobs)
+    last_sound_folders = None
     server = LiveServer("ClipFlow", lifespan=actions.lifespan, instructions=SERVER_INSTRUCTIONS)
 
     actions.operations.get_context = server.get_context
@@ -123,6 +155,13 @@ def create_compact_server(jobs):
             if guide_for == "plan_cut" and action in (None, "timing"):
                 return {"group": guide_for, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
             result = await actions.describe(guide_for, action)
+            if guide_for == "design_sound" and action == "index":
+                result["description"] += " Empty options check status for the last search. With folders alone, start."
+            if guide_for == "review_edit" and action == "listen":
+                result["description"] = (
+                    "Listen from start to end in file seconds, up to 15 seconds in ordered WAV parts "
+                    "of at most five seconds. Use duration instead of end for a relative length."
+                )
             if guide_for == "compose_layers" and action is None:
                 result["actions"].extend([*_EFFECT_ACTIONS, "publish_recipe"])
             if guide_for == "compose_layers" and action == "save_recipe":
@@ -137,6 +176,10 @@ def create_compact_server(jobs):
                 )
             if guide_for == "review_edit" and action in ("frames", "listen"):
                 schema = result["options"]
+                if action == "listen":
+                    schema = dict(schema, required=["path", "start"], oneOf=[
+                        {"required": ["end"]}, {"required": ["duration"]},
+                    ], properties={**schema["properties"], "duration": {"type": "number", "exclusiveMinimum": 0, "maximum": 15}})
                 result["options"] = {**schema, "properties": {**schema["properties"], "run": {
                     "type": "string", "pattern": "^[0-9a-f]{32}$",
                     "description": "Workflow key when the current connection has no unique turn binding.",
@@ -277,11 +320,22 @@ def create_compact_server(jobs):
         """Search local SFX with English query, folders and limit. Check partial results before deciding.
 
         Compare uses base, start, end, at and variants to return matched listening copies including Original.
-        Also supports index, browse, synthesize, save, recipes and apply. See project_context for fields.
+        Index status uses the last search folders by default. Use action=start inside options to start.
+        Also supports browse, synthesize, save, recipes and apply. See project_context for fields.
         """
+        nonlocal last_sound_folders
+        if action == "index":
+            options = dict(options)
+            _rename(options, "op", "action")
+            if not options:
+                options["action"] = "status"
+            if options.get("action") == "status" and last_sound_folders:
+                options.setdefault("folders", last_sound_folders)
         if action == "overlay" and not options.get("dry_run"):
             return await render("design_sound", action, options, task_scope)
         result = await actions.call("design_sound", action, options)
+        if action == "search":
+            last_sound_folders = options.get("folders")
         if action == "compare":
             report = result if isinstance(result, dict) else json.loads(result[0].text)
             report["note"] = "Listen to each attached take. Use review_edit action listen to replay a preview."
@@ -342,7 +396,11 @@ def create_compact_server(jobs):
 
         To index new visual assets and overlays, use index_assets (op=next), describe sheets and save until done.
         Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
-        Compare blend:screen and blend:overlay via audition with overlay.path and source_start_seconds.
+        Audition with video, start_frame, duration_frames and candidates. The first matching catalog VFX
+        can also appear with a suggested layer.
+        Python edits can use EditSources.audition with the same arguments and intent. View sheets[0] as JPEG.
+        Use EditSources.overlay(path, start_frame, duration_frames, peak_frame=hit) in a with block to
+        blend a library file on BGR frames. Overlay timing aligns to the accent or the window center.
         For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
         Use effects_at with plan and seconds, then extract_recipe by layer_id or after_clip.
         Use publish_recipe only when asked to keep a personal preset across projects.
@@ -357,6 +415,14 @@ def create_compact_server(jobs):
         if (action in ("render", "stack", "encode") and options.get("preview") is None
                 and not options.get("transparent")):
             return await render("compose_layers", action, options, task_scope)
+        if action in ("catalog", "audition"):
+            from clipflow.application.mcp.visual_context import hook_session
+
+            token = hook_session.set(reviews.visual_session())
+            try:
+                return await actions.call("compose_layers", action, options)
+            finally:
+                hook_session.reset(token)
         return await actions.call("compose_layers", action, options)
 
     @server.tool(structured_output=False)
@@ -384,7 +450,7 @@ def create_compact_server(jobs):
     ):
         """Review preview_edit using its original trial paths. Omit answer to see frames and questions.
 
-        For any file use listen (path, start, end up to 5 s), measure (up to 30 s), or frames
+        For any file use listen (path, start, end or duration, up to 15 s in 5 s parts), measure (up to 30 s), or frames
         (video, timestamps). Before verified, sample the current baseline with frames.
         Include options.run for manual or reconnected workflows. Do not claim unheard audio.
         Compare aligned renders with baseline, candidate, focus, intent and 2-4 timestamps.
@@ -407,7 +473,10 @@ def create_compact_server(jobs):
                     reviews.event(options, result)
                 return result
             if action in ("frames", "listen"):
-                return await reviews.sample(jobs, actions, action, options or {})
+                parts = []
+                for window in _review_windows(action, options or {}):
+                    parts.extend(await reviews.sample(jobs, actions, action, window))
+                return parts
             if action in review_memory.ACTIONS:
                 result = await anyio.to_thread.run_sync(
                     review_memory.review_iteration, jobs.workspace, action, options or {}

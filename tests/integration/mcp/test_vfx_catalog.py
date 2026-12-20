@@ -19,6 +19,19 @@ pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
 
 
+@pytest.fixture(autouse=True)
+def isolated_visual_library(tmp_path, monkeypatch):
+    """Keep exact catalog counts independent of the user's saved media and effects."""
+    from clipflow.infrastructure import asset_paths
+
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "library"))
+    monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("CLIPFLOW_SEARCH_SESSION", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.setattr(asset_paths, "settings_path", lambda: tmp_path / "settings" / "assets.json")
+
+
 @pytest.fixture
 def editor(tmp_path):
     from clipflow.application.mcp.overlay_layers import add_overlay
@@ -189,6 +202,73 @@ def test_blend_selection_and_application(editor, tmp_path):
         call(editor, "audition", **args, overlay=dict(path="cut.mp4", opacity=2))
     with pytest.raises(ToolError):
         call(editor, "audition", **args, overlay=dict(path="cut.mp4", source_start_seconds=2))
+
+
+def _pulse(path, peak, *, alpha=True):
+    import av
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("png", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 160, 90, "rgba"
+        for i in range(30):
+            frame = np.zeros((90, 160, 4), np.uint8)
+            frame[..., 3] = 255 if not alpha or i == peak else 0
+            frame[..., 0] = 255 if alpha or i == peak else 0
+            container.mux(stream.encode(av.VideoFrame.from_ndarray(frame, format="rgba")))
+        container.mux(stream.encode())
+
+
+def test_sdk_overlay_and_mcp_match_at_peak(editor, tmp_path):
+    from clipflow.sdk import EditSources
+
+    video(tmp_path)
+    _pulse(tmp_path / "data/overlays/pulse.mov", 18)
+    ref = "shared:overlays/pulse.mov"
+    args = dict(video="cut.mp4", start_frame=5, duration_frames=9, candidates=["blend:normal"])
+    data, _ = call(editor, "audition", **args, overlay=dict(path=ref, peak_frame=8))
+    settings = data["items"][0]["settings"]
+    assert settings["source_start_seconds"] == pytest.approx(15 / 30)
+    script = EditSources.script_directory(tmp_path, "test") / "edit.py"
+    script.write_text("pass\n")
+    recorder = EditSources(tmp_path, script, fps=30)
+    base = np.zeros((90, 160, 3), np.uint8)
+    with recorder.overlay(ref, 5, 9, peak_frame=8) as draw:
+        assert draw(base, 4) is base
+        assert not recorder.cues
+        pixels = [draw(base, f) for f in range(5, 14)]
+        assert draw.path == settings["path"]
+        assert draw.source_start_seconds == settings["source_start_seconds"]
+        assert draw(base, 14) is base
+        with pytest.raises(ValueError, match="increasing"):
+            draw(base, 13)
+    assert len(recorder.cues) == 1
+    assert pixels[3][0, 0].tolist() == [0, 0, 128]
+    assert not any(p.any() for i, p in enumerate(pixels) if i != 3)
+    assert not base.any()
+    with pytest.raises(RuntimeError, match="context"):
+        draw(base, 7)
+    manual, _ = call(editor, "audition", **args, overlay=dict(path=ref, source_start_seconds=0))
+    assert manual["items"][0]["settings"]["source_start_seconds"] == 0
+    with pytest.raises(ToolError, match="peak_frame"):
+        call(editor, "audition", **args, overlay=dict(path=ref, peak_frame=14))
+
+
+def test_overlay_profile_clamps_caches_and_respects_blending(tmp_path):
+    from fractions import Fraction
+
+    from clipflow.application.mcp.overlay_timing import _profile, source_offset
+
+    path = tmp_path / "pulse.mov"
+    _pulse(path, 29, alpha=False)
+    rate = Fraction(24)
+    assert source_offset(path, "normal", rate, 6, 3) == 0
+    assert source_offset(path, "screen", rate, 6, 3) == pytest.approx(0.75)
+    hits = _profile.cache_info().hits
+    assert source_offset(path, "screen", rate, 6, 0) == pytest.approx(0.75)
+    assert _profile.cache_info().hits == hits + 1
+    _pulse(path, 0, alpha=False)
+    assert source_offset(path, "screen", rate, 6, 3) == 0
 
 
 def test_two_videos_and_animated_opacity(editor, tmp_path):
@@ -687,3 +767,369 @@ def test_semantic_cache_reuses_unchanged_labels(monkeypatch):
     ranking.semantic([first], "sky")
     ranking.semantic([first, second], "light")
     assert calls == [["sky"], [first.terms], ["light"], [second.terms]]
+
+
+def test_layer_trial_promotion_and_pagination(editor, tmp_path, monkeypatch):
+    from PIL import Image
+
+    (tmp_path / "overlays").mkdir()
+    Image.new("RGBA", (160, 90), (0, 255, 0, 90)).save(tmp_path / "overlays/wash.png")
+    monkeypatch.setattr(ranking, "lexical", lambda *_: [])
+
+    def order(cards, query):
+        layer = [i for i, c in enumerate(cards) if c.route == "overlay"]
+        rest = [i for i, c in enumerate(cards) if c.route == "stack"]
+        index = 7 if query == "near" else 13
+        return rest[:index] + layer + rest[index : index + 6]
+
+    monkeypatch.setattr(ranking, "semantic", order)
+    first, _ = call(editor, "catalog", intent="near", images=False)
+    assert first["items"][3]["path"] == "overlays/wash.png"
+    assert first["layer_trials"][0]["candidates"] == [first["items"][0]["id"], "blend:normal"]
+    assert first["layer_trials"][0]["combine"] is True
+    for limit in (3, 6, 8):
+        ids = []
+        page = 1
+        while page:
+            data, _ = call(editor, "catalog", intent="near", images=False, limit=limit, page=page)
+            ids.extend(item["id"] for item in data["items"])
+            page = data["next_page"]
+        assert len(ids) == len(set(ids)) == first["total"]
+        assert ids[3] == "local:overlays/wash.png"
+    for opts in [
+        dict(intent="far"),
+        dict(intent="near", types=["vfx"]),
+        dict(intent="near", used=["local:overlays/wash.png"]),
+    ]:
+        data, _ = call(editor, "catalog", images=False, **opts)
+        assert "layer_trials" not in data
+
+
+def test_combined_trial_blends_after_effect(editor, tmp_path, monkeypatch):
+    from PIL import Image
+
+    from clipflow.application.mcp import vfx
+
+    video(tmp_path)
+    Image.new("RGBA", (160, 90), (0, 255, 0, 128)).save(tmp_path / "wash.png")
+    seen = []
+
+    def movie(ws, rows, rate):
+        seen.extend(rows)
+        return "captured"
+
+    monkeypatch.setattr(vfx, "_movie", movie)
+    opts = dict(
+        video="cut.mp4",
+        start_frame=5,
+        duration_frames=9,
+        candidates=["zoom_blur", "blend:normal"],
+        overlay=dict(path="wash.png", opacity=1.0),
+    )
+    out, images = call(editor, "audition", combine=True, movie=True, **opts)
+    assert len(images) == 1 and len(seen) == 4
+    assert out["items"][-1]["components"] == [1, 2]
+    assert out["items"][1]["settings"]["start_frame"] == 5
+    raw, fx, layer, both = [np.asarray(row, dtype="f") for row in seen]
+    assert not np.array_equal(raw, fx)
+    np.testing.assert_allclose(layer, raw * (127 / 255) + [0, 128, 0], atol=1)
+    np.testing.assert_allclose(both, fx * (127 / 255) + [0, 128, 0], atol=1)
+    assert not np.array_equal(layer, both)
+    plain, _ = call(editor, "audition", **opts)
+    assert plain["items"] == out["items"][:2]
+    for change in [
+        dict(candidates=["zoom_blur"]),
+        dict(overlay=None),
+        dict(candidates=["blend:normal", "blend:screen"]),
+        dict(candidates=["zoom_blur", "echo"]),
+    ]:
+        with pytest.raises(ToolError, match="combine"):
+            call(editor, "audition", combine=True, **{**opts, **change})
+
+
+def test_repeat_intent_reuses_only_a_matching_fresh_trial(editor, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from clipflow import sdk
+    from clipflow.application.mcp import visual_context
+
+    video(tmp_path)
+    layer = tmp_path / "overlays/zoom_blur.png"
+    layer.parent.mkdir()
+    Image.new("RGB", (160, 90), "red").save(layer)
+    monkeypatch.setattr(ranking, "semantic", lambda *_: [])
+    monkeypatch.setenv("CLIPFLOW_SEARCH_SESSION", "shared")
+    search = Mock(wraps=sdk.visual_catalog)
+    monkeypatch.setattr(sdk, "visual_catalog", search)
+    args = dict(video="cut.mp4", start_frame=3, duration_frames=6, candidates=["zoom_blur"])
+    page, _ = call(editor, "catalog", query="zoom_blur", images=False)
+    expected = sdk.audition(tmp_path, **args, catalog_page=page)
+    assert expected["automatic_layer"]["status"] == "compared"
+    assert sdk.audition(tmp_path, **args, intent="zoom_blur") == expected
+    search.assert_not_called()
+    call(editor, "catalog", intent="zoom_blur", limit=5, images=False)
+    assert sdk.audition(tmp_path, **args, intent="zoom_blur") == expected
+    assert sdk.audition(tmp_path, **args, intent="zoom_blur") == expected
+    assert search.call_count == 1
+    with monkeypatch.context() as patch:
+        now = visual_context.time()
+        patch.setattr(visual_context, "time", lambda: now + visual_context.SESSION_TTL + 1)
+        sdk.audition(tmp_path, **args, intent="zoom_blur")
+        assert search.call_count == 2
+        Image.new("RGB", (160, 90), "green").save(layer)
+        assert sdk.audition(tmp_path, **args, intent="zoom_blur")["sheets"] != expected["sheets"]
+        assert search.call_count == 3
+        sdk.audition(tmp_path, **args, intent="radial streaks")
+        assert search.call_count == 4
+
+
+def test_cross_process_catalog_handoff(editor, tmp_path, monkeypatch):
+    import os
+    import subprocess
+    import sys
+
+    from PIL import Image
+
+    from clipflow import sdk
+    from clipflow.application.mcp import visual_context
+
+    video(tmp_path)
+    folder = tmp_path / "data/overlays"
+    folder.mkdir(parents=True)
+    layer = folder / "zoom_blur.png"
+    Image.new("RGBA", (160, 90), (200, 60, 50, 127)).save(layer)
+    monkeypatch.setattr(ranking, "semantic", lambda *_: [])
+    monkeypatch.setenv("CLIPFLOW_SEARCH_SESSION", "first")
+    args = dict(video="cut.mp4", start_frame=3, duration_frames=6, candidates=["zoom_blur"])
+    page, _ = call(editor, "catalog", intent="zoom_blur", images=False)
+    data, sheets = call(editor, "audition", **args)
+    assert data["automatic_layer"]["status"] == "compared"
+    script = (
+        "import json,sys; from clipflow.sdk import audition; "
+        "r=audition(sys.argv[1],**json.loads(sys.argv[2])); "
+        "sys.stdout.buffer.write(r['sheets'][0])"
+    )
+    received = subprocess.check_output(
+        [sys.executable, "-c", script, str(tmp_path), json.dumps(args)],
+        env=dict(os.environ, PYTHONPATH=str(Path(sdk.__file__).resolve().parents[1])),
+    )
+    assert received == sheets[0]
+    plain = sdk.audition(tmp_path, **args, combine=False)
+    assert sdk.audition(tmp_path, **args, catalog_page={}) == plain
+    assert sdk.audition(tmp_path, **args, images=False)["items"] == plain["items"]
+    assert sdk.audition(tmp_path, **args, intent="") == plain
+    monkeypatch.setenv("CLIPFLOW_SEARCH_SESSION", "second")
+    assert sdk.audition(tmp_path, **args) == plain
+    assert sdk.audition(tmp_path, **args, catalog_page=page)["items"] == data["items"]
+    monkeypatch.setenv("CLIPFLOW_SEARCH_SESSION", "first")
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "cut.mp4").write_bytes((tmp_path / "cut.mp4").read_bytes())
+    assert sdk.audition(other, **args) == plain
+    now = visual_context.time()
+    with monkeypatch.context() as patch:
+        patch.setattr(visual_context, "time", lambda: now + visual_context.SESSION_TTL + 1)
+        assert sdk.audition(tmp_path, **args) == plain
+    assert sdk.audition(tmp_path, **args)["items"] == data["items"]
+    layer.write_bytes(b"changed")
+    assert sdk.audition(tmp_path, **args) == plain
+    Image.new("RGBA", (160, 90), (40, 30, 60, 127)).save(layer)
+    sdk.visual_catalog(tmp_path, "zoom_blur")
+    assert call(editor, "audition", **args)[0]["automatic_layer"]["status"] == "compared"
+    call(editor, "catalog", intent="zoom_blur", types=["vfx"], images=False)
+    assert sdk.audition(tmp_path, **args) == plain
+    cache = next((tmp_path / "cache").rglob("visual-trials/*.json"))
+    cache.write_text("{")
+    assert sdk.audition(tmp_path, **args) == plain
+
+
+def test_hook_session_matches_sdk_thread_and_skips_ambiguous_turns(editor, tmp_path, monkeypatch):
+    from PIL import Image
+
+    from clipflow import sdk
+
+    video(tmp_path)
+    (tmp_path / "overlays").mkdir()
+    Image.new("RGB", (160, 90), "red").save(tmp_path / "overlays/zoom_blur.png")
+    monkeypatch.setattr(ranking, "semantic", lambda *_: [])
+    for session in ["first", "second"]:
+        options = dict(op="event", event="UserPromptSubmit", session_id=session, turn_id="turn")
+        asyncio.run(editor.call_tool("review_edit", dict(action="workflow", options=options)))
+        call(editor, "catalog", intent="zoom_blur", images=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "first")
+    assert sdk.audition(tmp_path, "cut.mp4", 0, 5, ["zoom_blur"])["automatic_layer"]["status"] == "compared"
+    monkeypatch.setenv("CODEX_THREAD_ID", "second")
+    assert "automatic_layer" not in sdk.audition(tmp_path, "cut.mp4", 0, 5, ["zoom_blur"])
+
+
+def test_sdk_and_mcp_share_audition_without_placement(editor, tmp_path, monkeypatch):
+    from PIL import Image
+
+    from clipflow import sdk
+
+    video(tmp_path)
+    shared = tmp_path / "data/overlays"
+    shared.mkdir(parents=True)
+    Image.new("RGBA", (160, 90), (22, 233, 180, 120)).save(shared / "zoom_blur.png")
+    monkeypatch.setattr(ranking, "semantic", lambda *_: [])
+    script = sdk.EditSources.script_directory(tmp_path, "demo") / "edit.py"
+    script.write_text("pass\n")
+    recorder = sdk.EditSources(tmp_path, script, fps=24)
+    page, _ = call(editor, "catalog", intent="zoom_blur", images=False)
+    opts = dict(video="cut.mp4", start_frame=2, duration_frames=5, candidates=["zoom_blur", "echo"])
+    expected, sheets = call(editor, "audition", **opts)
+    assert expected["automatic_layer"]["status"] == "compared"
+    assert sdk.visual_catalog(tmp_path, "zoom_blur") == dict(page, sheets=[])
+    assert recorder.audition(**opts, intent="zoom_blur") == dict(expected, sheets=sheets)
+    monkeypatch.setattr(sdk, "visual_catalog", lambda *_: pytest.fail("Unexpected search"))
+    assert sdk.audition(tmp_path, **opts, catalog_page=page) == dict(expected, sheets=sheets)
+    plain = recorder.audition(**opts, combine=False, intent="zoom_blur")
+    assert plain["items"] == expected["items"][:2]
+    assert recorder.audition(**opts) == plain
+    assert recorder.cues == {}
+    assert not (tmp_path / ".clipflow-library/visual-media").exists()
+    with pytest.raises(ValueError, match="intent or catalog_page"):
+        recorder.audition(**opts, intent="zoom_blur", catalog_page=page)
+
+
+def test_sdk_stack_movie_and_bounds(tmp_path):
+    from clipflow.contracts.effect_stack import EffectStack
+    from clipflow.sdk import audition
+
+    video(tmp_path)
+    stack = EffectStack(effects=[{"kind": "zoom_blur", "amount": 0.06}])
+    args = (tmp_path, "cut.mp4", 1)
+    trial = audition(*args, 6, [stack], images=False, movie=True)
+    assert not trial["sheets"] and (tmp_path / trial["comparison"]).is_file()
+    assert trial["items"][0]["route"] == "stack"
+    for length in (2, 61, 6.5):
+        with pytest.raises(ValueError, match="3 to 60"):
+            audition(*args, length, [stack])
+    with pytest.raises(ValueError, match="one to three"):
+        audition(*args, 6, ["zoom_blur"] * 4)
+
+
+def test_automatic_layer_matches_latest_catalog_only(editor, tmp_path, monkeypatch):
+    from PIL import Image
+
+    video(tmp_path)
+    shared = tmp_path / "data/overlays"
+    shared.mkdir(parents=True)
+    upper = shared / "zoom_blur.png"
+    Image.new("RGBA", (160, 90), (0, 255, 0, 160)).save(upper)
+    monkeypatch.setattr(ranking, "semantic", lambda *_: [])
+    args = dict(video="cut.mp4", start_frame=2, duration_frames=5, candidates=["zoom_blur"])
+    original, _ = call(editor, "audition", **args)
+    found, _ = call(editor, "catalog", intent="zoom_blur", images=False)
+    assert found["layer_trials"][0]["candidates"][0] == "zoom_blur"
+    data, pictures = call(editor, "audition", **args)
+    assert data["automatic_layer"] == dict(status="compared", path="shared:overlays/zoom_blur.png")
+    assert len(pictures) == 1 and len(data["items"]) == 3
+    assert data["items"][0] == original["items"][0]
+    assert data["items"][1]["settings"]["path"] == data["automatic_layer"]["path"]
+    assert not (tmp_path / ".clipflow-library/visual-media").exists()
+    assert call(editor, "audition", combine=False, **args)[0] == original
+    assert call(editor, "audition", images=False, **args)[0] == original
+    assert len(call(editor, "audition", **dict(args, candidates=["echo"]))[0]["items"]) == 1
+    for keys, selected in [(["zoom_blur", "echo"], 1), (["echo", "zoom_blur", "animation:camera_hit"], 2)]:
+        opts = dict(args, candidates=keys)
+        plain, _ = call(editor, "audition", combine=False, **opts)
+        multi, _ = call(editor, "audition", **opts)
+        assert multi["items"][:-2] == plain["items"]
+        assert multi["items"][-1]["components"] == [selected, len(keys) + 1]
+        assert multi["items"][-1]["id"] == data["items"][-1]["id"]
+        assert multi["items"][-1]["max_rgb_delta"] == data["items"][-1]["max_rgb_delta"]
+        assert multi["automatic_layer"] == data["automatic_layer"]
+    another = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    assert call(another, "audition", **args)[0] == original
+    upper.unlink()
+    fallback, _ = call(editor, "audition", **args)
+    assert fallback["automatic_layer"]["status"] == "unavailable"
+    assert fallback["items"] == original["items"]
+    call(editor, "catalog", intent="zoom_blur", types=["vfx"], images=False)
+    assert call(editor, "audition", **args)[0] == original
+
+
+@pytest.mark.parametrize("recipe", ["animation:camera_hit", "recipe:impact", "builtin:ghosting"])
+def test_layer_trial_uses_shot_recipe_after_unlisted_effect(editor, tmp_path, monkeypatch, recipe):
+    from PIL import Image
+
+    from clipflow import sdk
+
+    video(tmp_path)
+    (tmp_path / "overlays").mkdir()
+    Image.new("RGBA", (160, 90), (220, 15, 70, 128)).save(tmp_path / "overlays/ink.png")
+
+    def order(cards, query):
+        keys = [c.key for c in cards]
+        chosen = ["recipe:linear_wipe", "local:overlays/ink.png"]
+        if query == "recoil":
+            chosen.append(recipe)
+        return [keys.index(key) for key in chosen]
+
+    monkeypatch.setattr(ranking, "semantic", order)
+    monkeypatch.setattr(ranking, "lexical", lambda *_: [])
+    page, _ = call(editor, "catalog", intent="recoil", images=False)
+    assert page["layer_trials"][0]["candidates"] == [recipe, "blend:normal"]
+    opts = dict(video="cut.mp4", start_frame=1, duration_frames=8, candidates=["zoom_blur", recipe])
+    auto, sheets = call(editor, "audition", **opts)
+    assert auto["automatic_layer"]["status"] == "compared"
+    assert auto["items"][-1]["components"] == [2, 3]
+    assert auto["items"][-1]["id"] == recipe + " + blend:normal"
+    assert sdk.audition(tmp_path, **opts, catalog_page=page) == dict(auto, sheets=sheets)
+    plain, _ = call(editor, "audition", combine=False, **opts)
+    assert auto["items"][:2] == plain["items"]
+    cuts, _ = call(editor, "catalog", intent="wipe", images=False)
+    assert "layer_trials" not in cuts
+    assert call(editor, "audition", **opts)[0] == plain
+
+
+def test_auto_layer_follows_alternate_stack_and_preserves_manual_options(editor, tmp_path, monkeypatch):
+    from PIL import Image
+
+    video(tmp_path)
+    (tmp_path / "overlays").mkdir()
+    Image.new("RGB", (160, 90), "orange").save(tmp_path / "overlays/sparks.jpg")
+
+    def order(cards, query):
+        ids = [c.key for c in cards]
+        return [ids.index(key) for key in ("local:overlays/sparks.jpg", "transform", "zoom_blur")]
+
+    monkeypatch.setattr(ranking, "semantic", order)
+    monkeypatch.setattr(ranking, "lexical", lambda *_: [])
+    page, _ = call(editor, "catalog", intent="fast rush", images=False)
+    assert page["layer_trials"][0]["candidates"][0] == "transform"
+    args = dict(video="cut.mp4", start_frame=10, duration_frames=6)
+    result, _ = call(editor, "audition", candidates=["zoom_blur"], **args)
+    assert result["automatic_layer"]["status"] == "compared"
+    assert [i["id"] for i in result["items"]] == ["zoom_blur", "blend:normal", "zoom_blur + blend:normal"]
+    assert not (tmp_path / ".clipflow-library/visual-media").exists()
+    pair = dict(
+        candidates=["zoom_blur", "blend:screen"],
+        overlay={**page["layer_trials"][0]["overlay"], "opacity": 0.27},
+        **args,
+    )
+    separate, _ = call(editor, "audition", combine=False, **pair)
+    combined, _ = call(editor, "audition", **pair)
+    assert combined["automatic_layer"]["status"] == "compared"
+    assert combined["items"][:2] == separate["items"]
+    assert combined["items"][2]["id"] == "zoom_blur + blend:screen"
+    explicit, _ = call(editor, "audition", combine=True, **pair)
+    assert combined["items"] == explicit["items"]
+    manual, _ = call(
+        editor,
+        "audition",
+        candidates=["zoom_blur", "blend:screen"],
+        combine=True,
+        overlay={"path": "cut.mp4"},
+        **args,
+    )
+    assert "automatic_layer" not in manual
+    assert manual["items"][1]["settings"]["path"] == "cut.mp4"
+    for option in [
+        dict(candidates=["zoom_blur"], cut_frame=13),
+        dict(candidates=[{"effects": [{"kind": "zoom_blur"}]}]),
+    ]:
+        assert "automatic_layer" not in call(editor, "audition", **args, **option)[0]

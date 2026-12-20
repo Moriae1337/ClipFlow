@@ -499,7 +499,9 @@ def test_compare_masks_on_absolute_grid(workspace):
             MaskRevision(seq), source_id="base.mp4", start_frame=start, fps=Fraction(30000, 1001)
         )
         store.register("subject", entry, "manual", {})
-    info, data = inspect_sequence(workspace, "subject", 2, 1, frames=[3, 2])
+    info, data = inspect_sequence(workspace, "subject", 2, 1, frames=[3, 2], video="base.mp4")
+    with pytest.raises(ValueError, match="different video"):
+        inspect_sequence(workspace, "subject", 2, frames=[3], video="top.mp4")
     assert data.startswith(bytes.fromhex("ffd8"))
     assert [x["frame"] for x in info["frames"]] == [2, 3]
     assert info["frames"][0]["lost_px"] == 288

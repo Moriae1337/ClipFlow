@@ -1,20 +1,85 @@
 """Record custom Python edits and effect ranges for later reuse."""
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
+from fractions import Fraction
 from math import isfinite
 from pathlib import Path
 from typing import Literal
 
 from clipflow.application.editing.custom_vfx_library import CustomVFXLibrary as CustomVFXLibrary
 from clipflow.application.mcp import edit_sources, review_memory
+from clipflow.application.mcp.overlay_packages import save_overlay_generator as save_overlay_generator
 from clipflow.application.mcp.python_vfx import prepare_python_trial as prepare_python_trial
 from clipflow.application.mcp.python_vfx import trusted_source
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.custom_vfx import VFXContext, VFXParams
 from clipflow.contracts.effect_stack import EffectStack
 from clipflow.contracts.transition import Transition, TransitionWindow
+from clipflow.rendering.custom_overlay import check_custom_overlay as check_custom_overlay
+from clipflow.rendering.custom_overlay import render_overlay_draft as render_overlay_draft
+from clipflow.rendering.custom_overlay import render_overlay_frame as render_overlay_frame
 from clipflow.rendering.custom_vfx import check_custom_vfx as check_custom_vfx
 from clipflow.rendering.custom_vfx import render_custom_frame
+
+
+def visual_catalog(workspace, intent: str, *, images=False, **filters):
+    """Search the workspace and shared visual library for a reusable audition page."""
+    from clipflow.application.mcp.vfx import catalog
+    from clipflow.application.mcp.visual_context import publish_trial, search_digest, session_key
+    from clipflow.application.mcp.visual_trial import trial_context
+
+    ws = Workspace(Path(workspace))
+    key = session_key()
+    publish_trial(ws, key, None)
+    page = catalog(ws, intent=intent, images=images, **filters)
+    publish_trial(ws, key, trial_context(page), search_digest(intent, **filters))
+    return page
+
+
+def audition(
+    workspace, video: str, start_frame: int, duration_frames: int, candidates: list, *,
+    intent: str | None = None, catalog_page: dict | None = None, cut_frame: int | None = None,
+    images: bool = True, movie: bool = False, overlay: dict | None = None,
+    include_draft_settings: bool = False, combine: bool | None = None,
+) -> dict:
+    """Compare visual treatments on source frames without recording a placement.
+
+    :param catalog_page: Reuse a catalog response instead of searching by intent.
+    :returns: Candidate settings, JPEG bytes in sheets and an optional silent comparison path.
+    """
+    from clipflow.application.mcp.vfx import audition as compare
+    from clipflow.application.mcp.visual_context import read_trial, search_digest, session_key
+    from clipflow.application.mcp.visual_trial import BlendSource, trial_context
+
+    if type(start_frame) is not int or start_frame < 0 or type(duration_frames) is not int or not 3 <= duration_frames <= 60:
+        raise ValueError("Use a nonnegative start_frame and 3 to 60 frames.")
+    if cut_frame is not None and type(cut_frame) is not int:
+        raise ValueError("Use an integer cut_frame.")
+    if not isinstance(candidates, list) or not 1 <= len(candidates) <= 3:
+        raise ValueError("Choose one to three candidates.")
+    keys = [c.model_dump(mode="json", exclude_unset=True) if isinstance(c, EffectStack) else c for c in candidates]
+    if not all(isinstance(c, (str, dict)) for c in keys):
+        raise ValueError("Use effect IDs, stacks or candidate objects.")
+    if intent is not None and catalog_page is not None:
+        raise ValueError("Supply intent or catalog_page, not both.")
+    ws = Workspace(Path(workspace))
+    can_expand = combine is None and cut_frame is None and (images or movie)
+    context = trial_context(catalog_page) if catalog_page is not None else None
+    if can_expand and catalog_page is None:
+        if intent is None:
+            context = read_trial(ws, session_key())
+        elif intent:
+            context = read_trial(ws, session_key(), search_digest(intent))
+            if context is None:
+                context = trial_context(visual_catalog(workspace, intent))
+    return compare(
+        ws, str(video), start_frame, duration_frames, keys,
+        cut_frame=cut_frame, images=images, movie=movie,
+        overlay=BlendSource.model_validate(overlay) if overlay is not None else None,
+        include_draft_settings=include_draft_settings, combine=combine,
+        context=context,
+    )
 
 
 class EditSources:
@@ -44,6 +109,74 @@ class EditSources:
         self.fps = fps
         self.files = edit_sources.snapshot_scripts(self.workspace, [str(script), *map(str, helpers)])
         self.cues = {}
+
+    def audition(self, video, start_frame, duration_frames, candidates, **options):
+        """Preview candidates in this workspace without adding cues to the edit."""
+        return audition(self.workspace.root, video, start_frame, duration_frames, candidates, **options)
+
+    @contextmanager
+    def overlay(
+        self, path: str, start_frame: int, duration_frames: int, *, peak_frame: int | None = None,
+        blend_mode: str = "normal", opacity=0.5, source_start_seconds: float | None = None,
+    ):
+        """Yield a streaming overlay for increasing output frames in an OpenCV loop.
+
+        :param peak_frame: Absolute output accent. Explicit source seconds override automatic timing.
+        :returns: A callable taking (BGR uint8 image, output frame) and returning a BGR image.
+        """
+        import numpy as np
+
+        from clipflow.application.mcp.overlay_timing import overlay_plan
+        from clipflow.application.mcp.visual_assets import materialize
+        from clipflow.application.mcp.visual_trial import BlendSource
+
+        if type(start_frame) is not int or start_frame < 0 or type(duration_frames) is not int or duration_frames < 1:
+            raise ValueError("Use a nonnegative start frame and positive frame count.")
+        options = {} if source_start_seconds is None else {"source_start_seconds": source_start_seconds}
+        source = BlendSource(path=str(path), peak_frame=peak_frame, opacity=opacity, **options)
+        if Path(source.path).suffix.lower() == ".ass":
+            raise ValueError("Encode ASS as a transparent video first.")
+        rate = Fraction(str(self.fps)).limit_denominator(1000000)
+        process = shape = None
+        previous = -1
+        with ExitStack() as resources:
+            def apply(bgr, frame):
+                nonlocal process, shape, previous
+                if resources_closed:
+                    raise RuntimeError("Use the overlay inside its context.")
+                if type(frame) is not int:
+                    raise ValueError("Expected an integer output frame.")
+                local = frame - start_frame
+                if not 0 <= local < duration_frames:
+                    return bgr
+                if local <= previous:
+                    raise ValueError("Apply the overlay in increasing frame order.")
+                if bgr.dtype != np.uint8 or bgr.ndim != 3 or bgr.shape[2] != 3:
+                    raise ValueError("Expected an OpenCV BGR uint8 frame.")
+                if process is None:
+                    file = materialize(self.workspace, source.path)
+                    reference = file.relative_to(self.workspace.root).as_posix()
+                    shape = bgr.shape
+                    layer, reader = overlay_plan(
+                        file, reference, "base", rate, shape[1], shape[0], start_frame,
+                        duration_frames, blend_mode, source,
+                    )
+                    process, _ = resources.enter_context(reader)
+                    apply.source_start_seconds = layer.source_start_seconds
+                    apply.path = reference
+                if shape != bgr.shape:
+                    raise ValueError("Keep the same frame dimensions throughout the overlay.")
+                result = process(bgr[..., ::-1].astype(np.float32) / 255, local)
+                if previous < 0:
+                    self.track("overlay:" + Path(apply.path).name[:110], start_frame, duration_frames)
+                previous = local
+                return np.ascontiguousarray(np.rint(result[..., ::-1].clip(0, 1) * 255).astype(np.uint8))
+
+            resources_closed = False
+            try:
+                yield apply
+            finally:
+                resources_closed = True
 
     def track(self, name: str, start_frame: int, duration_frames: int, stack: EffectStack | None = None):
         """Record one effect on the zero-based output clock."""
