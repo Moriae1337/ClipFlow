@@ -44,7 +44,7 @@ class LocalSFX:
                 if check:
                     check()
                 parent = Path(base)
-                dirs[:] = [d for d in dirs if (parent / d).resolve() == parent / d]
+                dirs[:] = [d for d in dirs if not d.startswith(".sfx-stage-") and (parent / d).resolve() == parent / d]
                 for filename in files:
                     if check:
                         check()

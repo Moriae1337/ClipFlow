@@ -27,6 +27,35 @@ from clipflow.rendering.custom_vfx import check_custom_vfx as check_custom_vfx
 from clipflow.rendering.custom_vfx import render_custom_frame
 
 
+def render_sfx_draft(workspace, render, parameters, *, title, description, tags, seed=0, peak_db=-12):
+    """Render a reviewed standalone Python generator twice and save a repeatable WAV draft."""
+    from clipflow.application.editing.custom_sfx import render_sfx_draft as draft
+
+    return draft(workspace, render, parameters, title=title, description=description,
+                 tags=tags, seed=seed, peak_db=peak_db)
+
+
+def save_sfx_generator(workspace, path: str, *, personal=False, check_only=False):
+    """Publish an SDK draft to the project or personal sound library."""
+    from clipflow.application.editing.custom_sfx import publish_sfx
+
+    return publish_sfx(Workspace(Path(workspace)), path, personal, check_only)
+
+
+def checkout_sfx_source(workspace, path: str) -> dict:
+    """Copy verified generator source and controls without executing code."""
+    from clipflow.application.editing.custom_sfx import checkout_sfx
+
+    return checkout_sfx(Workspace(Path(workspace)), path)
+
+
+def audition_sfx(workspace, base, start, end, at, *, paths=None, variants=None, speech=None):
+    """Compare effects in a mix window measured in seconds without changing the base."""
+    from clipflow.application.editing.sfx_audition import audition_sfx as compare
+
+    return compare(Workspace(Path(workspace)), base, start, end, at, variants, speech, paths)
+
+
 def checkout_overlay_source(workspace, path: str) -> dict:
     """Copy a verified editable overlay into a fresh workspace run without executing it."""
     return checkout_overlay(Workspace(Path(workspace)), path)
