@@ -6,7 +6,7 @@ from typing import Optional
 
 from clipflow.infrastructure.data_paths import data_root
 
-DEFAULTS = {"sfx": "sfxs", "fonts": "fonts", "overlays": "overlays"}
+DEFAULTS = {"sfx": "sfxs", "fonts": "fonts", "overlays": "overlays", "assets": "assets"}
 
 
 def settings_path() -> Path:

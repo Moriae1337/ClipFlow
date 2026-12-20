@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Optional
 
 from clipflow.catalog.settings import MODEL, REVISION
 from clipflow.dialogue.constants import DEFAULT_ASR_MODEL
@@ -55,6 +55,14 @@ def prepare_model(profile: str, *, fetch: bool = False, workspace=None) -> dict:
         from clipflow.application.rife_setup import prepare_rife
 
         return prepare_rife(fetch=fetch)
+    if profile in ("sam", "bandit"):  # Player-only profiles; the MCP and CLI choices stay unchanged.
+        from clipflow.application.weights_setup import prepare_file
+
+        return prepare_file(profile, fetch=fetch)
+    if profile == "demucs":
+        from clipflow.application.weights_setup import prepare_demucs
+
+        return prepare_demucs(fetch=fetch)
     if profile == "film":
         from clipflow.application.film_setup import prepare_film
 
@@ -89,3 +97,32 @@ def model_report(profile: ModelProfile, *, fetch: bool = False, workspace=None) 
     except Exception as exc:
         # Do not print request URLs or credentials from Hub exceptions.
         return {"status": "error", "profile": profile, "error": type(exc).__name__}
+
+
+def main(argv: Optional[list] = None) -> int:
+    """Fetch one profile and print its report as JSON; the player runs this in a detached process.
+
+    Heavy libraries such as torch load outside the player, and the download keeps going when the player
+    closes; progress goes to :mod:`clipflow.application.download_status`.
+    """
+    import json
+    import sys
+
+    from clipflow.application import api_keys, download_status, settings
+
+    settings.apply()
+    api_keys.apply()
+    profile = (argv if argv is not None else sys.argv[1:])[0]
+    download_status.begin(profile)
+    report = {"status": "error", "error": "stopped"}
+    try:
+        report = model_report(profile, fetch=True)
+    finally:
+        download_status.finish(report)
+    if sys.stdout is not None:  # pythonw has no console.
+        print(json.dumps(report), flush=True)
+    return 0 if report.get("status") == "present" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

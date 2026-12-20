@@ -33,8 +33,34 @@ From this checkout run `.\.venv\Scripts\clipflow.exe live`. Press Space to
 toggle playback, Home to restart, End to pause at the last frame and Left
 or Right to step one frame. Hold Shift for ten frames, Ctrl for a second
 or Alt for the previous or next known project cut.
-Press F1, H or the `?` button for every key. Enable `pin` to keep watching
-while editing. Close the window to stop.
+Press F1, H or the `?` button for every key. Ctrl+T keeps the window on top
+while you edit. Close the window to stop.
+
+### Cross-platform player (preview)
+
+`clipflow live --qt` opens a Qt window that runs on Windows, macOS and Linux
+and plays sound. Install it with `uv sync --extra player` (PySide6, about
+120 MB). On macOS and Linux `clipflow live` uses it automatically. It has
+the same keys, notes, projects, settings and library as the Windows player,
+except that Shift+Left/Right moves 5% of the clip instead of ten frames;
+F1 lists the keys. In Library (Ctrl+L), Effects and Transitions share
+the [MCP VFX catalog](docs/vfx-discovery.md). Search personal effects by
+name, tag or description. New publications appear while the panel is open.
+Python effects play their saved demo without importing the script. Built-in
+effects, transitions and overlays loop on a short clip with a bypass switch.
+Sounds, music and sound recipes have waveforms. Sources and saved scenes
+play as video. Choose your own preview clip in Settings
+(`CLIPFLOW_PREVIEW_VIDEO`).
+
+The Qt player can also compare versions on one screen. C opens the previous
+version beside the current one and Shift+C adds more, up to four in a 2x2 grid.
+All pictures show the same moment: paused, each decodes its exact frame;
+playing, each follows the main one within a couple of frames. A shorter
+version shows its last frame marked "ended". Zoom and pan are shared. The
+green frame marks the focused picture, whose sound plays and which Tab, notes
+and keys act on; click a picture or press 1-4 to focus it. W turns two
+pictures into a wipe split by a line you drag. Click a picture's V tag to
+change, add or close versions.
 
 ### Native review on Windows
 
@@ -59,9 +85,14 @@ for MCP to receive live events and automatic preview publications.
 | L | Toggle loop playback over the marked range. |
 | N | Show notes, view replies, jump to the original, compare, resolve or reopen. |
 | Up / Down | Previous or next note on the current cut, including suggested matches. |
-| Tab / Shift+Tab | Toggle with the previous revision or V00 at the same elapsed time. |
+| Tab / Shift+Tab | Native player: toggle with the previous revision or V00. Qt player: next / previous version, round, at the same elapsed time. |
+| C / Shift+C / W | Qt player: compare versions side by side, add a version, or wipe between two. |
+| D | Qt player: list what changed since the previous version and mark it on the seek bar. ClipFlow computes the list from the project plan saved with each published version, or compares the pictures when there is none. Below it, in another colour, the agent's own workflow notes say why it made the version and what it checked. Your notes that the agent answered in this version come first, with its status and reply. |
+| R | Qt player: replay the agent's journaled decisions in order across versions. ← → move between decisions; the player opens each decision's version at the first time the agent names, and named times are links. G still follows the agent live. |
 | Ctrl+P | List projects and their earlier sessions, then open one in the same window. |
-| Ctrl+, | Settings: folders, models and tools, registered workspaces and a system check. |
+| Ctrl+, | Settings: what each feature needs and its next step, folders and the agent, and API keys. |
+| Ctrl+L | Library: effects, transitions, sounds, music, overlays, analyzed sources and saved scenes. |
+| Ctrl+T | Keep the player on top of other windows; press again to release. |
 
 Frame numbers start at zero. Paused stepping uses decoded video timestamps,
 including variable frame rates. Playback and loop timing depend on Windows
@@ -81,6 +112,14 @@ only `CLIPFLOW_*` variables that are not already set, so the environment and
 an agent's MCP configuration still win. The settings tab shows the value the
 Codex agent receives from its config. Restart the agent after a change.
 
+API keys (Pixabay, ElevenLabs, Gemini, Fish Audio) saved under Accounts go to
+the system credential store through `keyring`: Windows Credential Manager,
+macOS Keychain or the Linux Secret Service. Without one, such as on a server
+or in Docker, they go to `secrets.json` beside the settings file, readable
+only by you, and the tab says so. They never go into `settings.json`, and the
+tab shows only the last four characters. Both commands load them at startup;
+a variable already set in the environment wins.
+
 Run `clipflow live --check` to list what the player needs. PowerShell, PyAV,
 OpenCV and NumPy are required; FFmpeg is needed for formats other than H.264
 MP4. The player refuses to start without a required part and names the fix.
@@ -90,8 +129,20 @@ through [review workflow](docs/codex-edit-workflow.md#live-comments).
 Offline notes do not launch a model. The original revision remains attached
 when a later edit moves or removes a shot. Source matches are suggestions.
 
+To send notes to Codex or another MCP agent:
+
+1. Connect the agent to `clipflow-mcp --workspace <project> --compact`.
+2. Write notes in the player (M), then ask the agent to check Live comments.
+   Notes reach the agent only through its own `review_edit` calls. Each workflow
+   result includes open notes; `op=feedback` lists them on request. No hook
+   or prompt carries note text.
+3. The agent publishes a fix and replies with `addressed`, `needs_review` or
+   `in_progress`. In the Qt player, D lists the answered note at the top of the
+   new version's changes. You resolve or reopen it in the note list (N).
+
 The green line shows playback. The amber marker shows the last agent event
-on this revision. Click `agent` or press I for the public note. Press G to
+on this revision. In the native player, click `agent` or press I for the public
+note; in the Qt player, click the triangle to jump to it. Press G to
 follow the agent on the newest revision, even before the first preview arrives.
 The player pauses at each reported time and shows an arrow for a supplied image
 point. Press G again, play, seek or select another version to stop tracking.
@@ -103,7 +154,7 @@ updates the public task without moving the playhead.
 Open the Windows player in the same workspace as the compact MCP server.
 Restart an older server and window once after upgrading. All 14 tools report
 their actual calls automatically while the window is open on `output/live`.
-Press I to see the last five events, even before a render. The local
+In the native player, press I to see the last five events, even before a render. The local
 `.activity.json` keeps 64 events with operation, call ID, timing, outcome
 and optional revision IDs. It excludes tool payloads, raw errors and prompts.
 This requires no model calls, tool arguments or extra MCP response content.

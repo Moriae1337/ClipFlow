@@ -4,12 +4,12 @@ On a stylized edit, inspect the current scene and the adjoining frames. Describe
 
 ## Find and inspect alternatives
 
-- Search `compose_layers.catalog` with the visual intent in English. Try "follow the moving sleeve while the face stays sharp". Inspect the returned comparisons and routes. Copy the exact candidate ID. A stack operation can be `transform` while a join can be `transition:elastic`. Never construct an ID by prefixing its route. When the first page repeats a familiar trick, pass recent IDs in `used`, browse a different category without intent, or follow the next page. An empty list from `compose_layers.recipes` covers saved custom IDs only.
+- Search `compose_layers.catalog` with the visual intent in English. Try "follow the moving sleeve while the face stays sharp". Inspect the returned comparisons and routes. Copy the exact candidate ID. A stack operation can be `transform` while a join can be `recipe:elastic`. Never construct an ID by prefixing its route. When the first page repeats a familiar trick, pass recent IDs in `used`, browse a different category without intent, or follow the next page. An empty list from `compose_layers.recipes` covers saved custom IDs only.
 - Explore the mechanism. For a gesture compare a temporal trace with an anchored transform. Test an inline stack from [Jugg timing](jugg.md#tune-a-transform) when the catalog example pivots around the wrong point. For a release compare changing the background with changing the whole frame. Check `project_context(guide_for="compose_layers", action="audition")` when unsure. Use `design_graphics.catalog` for detailed animation and stack controls when needed. For a recipe, expand its ID with `compose_layers.recipe`, read the component order, curves and handle requirements. Identify which operation supplies the accent.
 - Try distinct candidates against bypass over the same actual frames. The following assumes a constant-rate reference and a centered cut at output frame 90. Substitute real IDs and bounds. Keep temporal history inside a shot unless a deliberate overlap is intended.
 
 ```json
-{"action":"audition","options":{"video":"cut.mp4","start_frame":84,"duration_frames":12,"cut_frame":90,"candidates":["transition:whip_pan","transition:elastic"],"movie":true}}
+{"action":"audition","options":{"video":"cut.mp4","start_frame":84,"duration_frames":12,"cut_frame":90,"candidates":["recipe:whip_pan","recipe:elastic"],"movie":true}}
 ```
 
 Compare where the eye lands and when movement settles. Inspect the silent movie for cadence where playback is available. Sampled stills can miss a bump. On a held drawing the hand may leave no temporal trace. If an echo brings the previous scene back, move the start inside the shot. Over transitions in a flat reference hold missing handles. Check the intended clips at the real join.

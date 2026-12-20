@@ -310,12 +310,17 @@ def replace_project_source(
     return _process_project(ws, plan, replacement=(layer_id, source, allow_alpha_loss))
 
 
-def load_project_plan(ws: Workspace, name: str) -> ProjectPlan:
-    """Load a project document without resolving its media."""
+def load_project_plan(ws: Workspace, name: str, *, allow_edit_snapshot: bool = False) -> ProjectPlan:
+    """Load a project document, optionally accepting a timed edit snapshot for inspection."""
     source = ws.contained(ws.root / name)
     if source.suffix.lower() != ".json" or not source.is_file() or source.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("Expected a workspace project JSON up to 16 MiB.")
-    return ProjectPlan.model_validate_json(source.read_bytes())
+    raw = source.read_bytes()
+    if allow_edit_snapshot:
+        data = json.loads(raw)
+        if isinstance(data, dict) and "edit" not in data and data.get("transition_fps"):
+            return ProjectPlan.model_validate(dict(edit=data, fps=data["transition_fps"]))
+    return ProjectPlan.model_validate_json(raw)
 
 
 def _process_project(

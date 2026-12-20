@@ -189,6 +189,19 @@
                 "choices": null
               },
               {
+                "dest": "qt",
+                "option_strings": [
+                  "--qt"
+                ],
+                "required": false,
+                "nargs": 0,
+                "help": "Use the cross-platform player (needs the player extra).",
+                "const": true,
+                "default": false,
+                "type": null,
+                "choices": null
+              },
+              {
                 "dest": "port",
                 "option_strings": [
                   "--port"
@@ -1149,7 +1162,8 @@
                         "choices": [
                           "sfx",
                           "fonts",
-                          "overlays"
+                          "overlays",
+                          "assets"
                         ]
                       },
                       {
@@ -1196,7 +1210,8 @@
                         "choices": [
                           "sfx",
                           "fonts",
-                          "overlays"
+                          "overlays",
+                          "assets"
                         ]
                       }
                     ]

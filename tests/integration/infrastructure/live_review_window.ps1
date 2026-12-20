@@ -88,7 +88,7 @@ $timer.add_Tick({
             }
             9 {
                 $row = $SettingList.Items | Where-Object { $_.Row.key -eq 'CLIPFLOW_CACHE_DIR' } | Select-Object -First 1
-                if (!$row -or $SettingsSystem.Text -notlike '*player:*found*') { throw "Settings list: $($SettingsSystem.Text)" }
+                if (!$row -or $SettingsSystem.Text -notlike '*player:*found*') { throw "Settings list: $($SettingsSystem.Text) / $($ReviewMessage.Text)" }
                 $SettingList.SelectedItem = $row
                 $SettingValue.Text = 'relative\path'
                 [void](Invoke-ReviewKey ([pscustomobject]@{Key='Return';Handled=$false}))
@@ -104,6 +104,30 @@ $timer.add_Tick({
                 if ($SettingMessage.Text -notlike 'Saved*' -or $SettingList.SelectedItem.Label -notlike '*cache*') { throw "Save: $($SettingMessage.Text)" }
                 [void](Invoke-ReviewKey ([pscustomobject]@{Key='Escape';Handled=$false}))
                 if ($SettingsView.IsVisible) { throw 'Esc kept settings open' }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='L';Handled=$false;Modifiers='Control'}))
+                if (!$LibraryView.IsVisible) { throw 'Library did not open' }
+                $check.Step++
+            }
+            12 {
+                if ($LibraryTabs.Children.Count -ne 8 -or !$LibraryList.Items.Count) { throw "Library: $($LibraryCount.Text)" }
+                if (!$LibraryImage.Source) { return }  # Waits for the effect preview.
+                Select-LibrarySection 'sounds'
+                $check.Step++
+            }
+            13 {
+                if ($LibraryList.Items.Count -ne 1 -or $LibraryList.Items[0].Title -ne 'hit') { throw "Sounds: $($LibraryCount.Text)" }
+                if ($PlaySound.Visibility -ne 'Visible' -or !$LibraryImage.Source) { return }
+                Select-LibrarySection 'overlays'
+                $check.Step++
+            }
+            14 {
+                if ($LibraryCount.Text -notlike 'No overlays yet*') { throw "Empty hint: $($LibraryCount.Text)" }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='Escape';Handled=$false}))
+                if ($LibraryView.IsVisible) { throw 'Esc kept the library open' }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='T';Handled=$false;Modifiers='Control'}))
+                if (!$window.Topmost) { throw 'Ctrl+T did not pin the window' }
+                [void](Invoke-ReviewKey ([pscustomobject]@{Key='T';Handled=$false;Modifiers='Control'}))
+                if ($window.Topmost) { throw 'Ctrl+T did not release the window' }
                 [IO.File]::WriteAllText($result,'passed')
                 $window.Close()
             }

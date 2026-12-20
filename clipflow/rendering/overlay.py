@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
@@ -54,6 +55,16 @@ def build_overlay_filter(
     return graph + "[outv]"
 
 
+@lru_cache(maxsize=1)
+def _alpha_tag(ffmpeg: str) -> str:
+    """Older FFmpeg builds unpremultiply without the setparams alpha metadata."""
+    help_text = subprocess.run(
+        [ffmpeg, "-hide_banner", "-h", "filter=setparams"],
+        capture_output=True, check=True, timeout=10,
+    )
+    return "setparams=alpha_mode=premultiplied," if b"alpha_mode" in help_text.stdout + help_text.stderr else ""
+
+
 def _layer_filter(kind: str) -> str:
     """Keep the input frame clock and discard all source pixels."""
     if kind == "png":
@@ -73,7 +84,7 @@ def _layer_filter(kind: str) -> str:
         f"[inv]negate,ass=overlay.ass{fonts},extractplanes=g[light];"
         "[dark]extractplanes=g[black];"
         "[light][black]blend=all_mode=difference,negate[mask];"
-        "[rgb][mask]alphamerge,format=gbrap,setparams=alpha_mode=premultiplied,"
+        f"[rgb][mask]alphamerge,format=gbrap,{_alpha_tag(shutil.which('ffmpeg') or 'ffmpeg')}"
         "unpremultiply=inplace=1:planes=7,format=argb[outv]"
     )
 

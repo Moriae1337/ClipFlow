@@ -2,14 +2,17 @@
 
 import re
 import sqlite3
-from contextlib import closing
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock
 from typing import get_args
 
 from clipflow.application.editing.effect_catalog import unified_catalog
+from clipflow.application.editing.recipe_registry import builtin_identity, builtin_usage
 from clipflow.contracts.compositing import BlendMode
+from clipflow.contracts.temporal import TemporalEffect
+from clipflow.contracts.vfx_usage import VFXUsage
 
 # Concepts describe the visual outcome independently of the JSON implementation.
 _CONCEPTS = {
@@ -49,12 +52,29 @@ class Card:
     title: str
     frames: int = 0
     revision: str = ""
+    description: str = ""
+    tags: tuple[str, ...] = ()
+    usage: VFXUsage = VFXUsage()
+    identity: str = ""
+    scope: str = ""
+    slug: str = ""
+
+    @property
+    def at_cut(self):
+        return "transition" in self.usage.placements
 
     @property
     def terms(self):
+        if self.route in ("asset", "overlay"):
+            path = re.sub(r"[_./:-]+", " ", self.key.partition(":")[2])
+            return " ".join([self.title, *self.tags, self.description, self.family, self.route, path]).strip()
+        if self.route == "python":
+            return " ".join([self.title, self.slug.replace("_", " "), *self.tags, self.description])
         short = self.key.split(":")[-1]
         tags = [hint for hint, names in _CONCEPTS.items() if short in names.split()]
-        return " ".join([self.title.replace("_", " "), *tags, self.family, self.route])
+        return " ".join(
+            [self.title.replace("_", " "), *tags, self.family, self.route, *self.tags, self.description]
+        ).rstrip()
 
 
 @lru_cache(maxsize=1)
@@ -65,24 +85,51 @@ def builtins():
     for key, row in data["effects"].items():
         route = "stack" if "stack" in row else "animation"
         cards.append(Card(key, route, route, key))
-    cards.extend(Card(k, "temporal", "temporal", k) for k in data["temporal"])
+    for key in data["temporal"]:
+        history = TemporalEffect(id="sample", kind=key).lookback()
+        usage = VFXUsage(requires=("frame", "frame_history")) if history else VFXUsage()
+        cards.append(Card(key, "temporal", "temporal", key, usage=usage))
     for group, entries in data["recipes"].items():
         for key, spec in entries.items():
-            route = "transition" if key.startswith("transition:") else "recipe"
-            cards.append(Card(key, group, route, key.split(":")[1], spec.get("frames", 0), spec["revision"]))
-    cards.extend(Card("blend:" + mode, "blend", "blend", mode) for mode in get_args(BlendMode))
+            usage = builtin_usage(key)
+            route = "transition" if "transition" in usage.placements else "recipe"
+            cards.append(
+                Card(
+                    key,
+                    group,
+                    route,
+                    key.split(":", 1)[-1],
+                    spec.get("frames", 0),
+                    spec["revision"],
+                    usage=usage,
+                    identity=builtin_identity(key),
+                )
+            )
+    blend = VFXUsage(placements=("overlay",), requires=("frame", "overlay"))
+    cards.extend(Card("blend:" + mode, "blend", "blend", mode, usage=blend) for mode in get_args(BlendMode))
     return tuple(cards)
 
 
+_LOCK = Lock()
+
+
+@lru_cache(maxsize=2)
+def _index(docs):
+    """Cache only the most recent FTS snapshots, serialized by the caller."""
+    db = sqlite3.connect(":memory:", check_same_thread=False)
+    db.execute("CREATE VIRTUAL TABLE entries USING fts5(title, terms)")
+    db.executemany("INSERT INTO entries VALUES (?,?)", docs)
+    return db
+
+
 def lexical(cards, query):
-    """Run weighted FTS5 BM25 with user input reduced to quoted tokens."""
+    """Search quoted terms without rebuilding FTS for repeated queries."""
     tokens = re.findall(r"\w+", query.replace("_", " "))
     if not tokens:
         return []
-    with closing(sqlite3.connect(":memory:")) as db:
-        db.execute("CREATE VIRTUAL TABLE entries USING fts5(title, terms)")
-        db.executemany("INSERT INTO entries VALUES (?,?)", [(c.title, c.terms) for c in cards])
-        clause = " OR ".join(f'"{term}"' for term in tokens)
+    clause = " OR ".join(f'"{term}"' for term in tokens)
+    with _LOCK:
+        db = _index(tuple((card.title, card.terms) for card in cards))
         return [
             i - 1
             for (i,) in db.execute(
@@ -91,30 +138,45 @@ def lexical(cards, query):
         ]
 
 
-_LOCK = Lock()
+_EMBEDDINGS = OrderedDict()
 
 
-@lru_cache(maxsize=2)
-def _vectors(docs):
-    from clipflow.catalog.encoder import LocalTextEncoder
-
-    encoder = LocalTextEncoder()
-    return encoder, encoder.encode(list(docs))
+def _vectors(encoder, docs):
+    """Reuse unchanged labels across filters and edits, never caching user queries."""
+    identity = tuple(sorted(encoder.identity.items()))
+    keys = [(identity, doc) for doc in docs]
+    missing = list(dict.fromkeys(key for key in keys if key not in _EMBEDDINGS))
+    for start in range(0, len(missing), 128):
+        batch = missing[start:start + 128]
+        vectors = encoder.encode([key[1] for key in batch])
+        for key, vector in zip(batch, vectors):
+            _EMBEDDINGS[key] = vector.copy()
+    values = []
+    for key in keys:
+        values.append(_EMBEDDINGS[key])
+        _EMBEDDINGS.move_to_end(key)
+    while len(_EMBEDDINGS) > 8192:
+        _EMBEDDINGS.popitem(last=False)
+    return values
 
 
 def semantic(cards, query):
-    """Cache only the current catalog vectors. Queries are never persisted."""
+    """Rank with the locally cached text encoder."""
     import numpy as np
 
+    from clipflow.catalog.encoder import LocalTextEncoder
+
     with _LOCK:
-        encoder, vectors = _vectors(tuple(c.terms for c in cards))
-        scores = vectors @ encoder.encode([query])[0]
+        encoder = LocalTextEncoder()
+        vector = encoder.encode([query])[0]
+        scores = np.stack(_vectors(encoder, [c.terms for c in cards])) @ vector
     return [int(i) for i in np.argsort(-scores, kind="stable") if scores[i] >= 0.22]
 
 
 def rank(cards, query, used=()):
     """Fuse independently ranked lists, keeping explicit identifiers first."""
-    query = query.strip().casefold()
+    exact = query.strip()
+    query = exact.casefold()
     if not query or not cards:
         return list(cards), "browse" if not query else "empty"
     mode = "hybrid"
@@ -134,7 +196,9 @@ def rank(cards, query, used=()):
         for pos, i in enumerate(hits[:40], 1):
             scores[i] = scores.get(i, 0) + 1 / (12 + pos)
     for i, card in enumerate(cards):
-        if card.key == query or card.title.casefold().replace("_", " ") == query.replace("_", " "):
+        if card.key == exact:
+            scores[i] = 2
+        elif card.key.casefold() == query or card.title.casefold().replace("_", " ") == query.replace("_", " "):
             scores[i] = 1
         elif i in scores and card.key in used:
             scores[i] *= 0.6

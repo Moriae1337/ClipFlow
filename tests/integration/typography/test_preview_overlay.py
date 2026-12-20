@@ -141,7 +141,11 @@ def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
         )
         async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
-            result = await session.call_tool("preview_overlay", {
+            async def call(action, options):
+                tool = "review_edit" if action == "frames" else "compose_layers"
+                return await session.call_tool(tool, {"action": action, "options": options})
+
+            result = await call("sample", {
                 "video": "silent.mp4", "overlay": "mark.png", "start": 0.4, "end": 1, "height": None,
             })
             assert not result.isError, result.content
@@ -152,11 +156,11 @@ def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
                 "source_start": 0.4, "source_end": 1, "duration": 0.6,
                 "width": 160, "height": 90, "fps": "10/1", "has_audio": False,
             }
-            frames = await session.call_tool("inspect_frames", {"video": str(path), "timestamps": [0, 0.5]})
+            frames = await call("frames", {"video": str(path), "timestamps": [0, 0.5]})
             assert not frames.isError, frames.content
             assert json.loads(frames.content[0].text)["frame_indices"] == [0, 5]
             assert frames.content[2].mimeType == "image/jpeg"
-            final = await session.call_tool("render_overlay", {"video": "silent.mp4", "overlay": "mark.png"})
+            final = await call("encode", {"video": "silent.mp4", "overlay": "mark.png"})
             assert not final.isError, final.content
             export = json.loads(final.content[0].text)
             exported_path = Path(export.pop("output"))
@@ -165,7 +169,7 @@ def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
                 "source_start": 0.0, "source_end": 1, "duration": 1,
                 "width": 160, "height": 90, "fps": "10/1", "has_audio": False,
             }
-            review = await session.call_tool("inspect_frames", {
+            review = await call("frames", {
                 "video": str(exported_path), "timestamps": [0, 0.9],
             })
             assert not review.isError, review.content
@@ -173,13 +177,13 @@ def test_stdio_png_preview_and_export_feed_frame_inspection(workspace):
             assert review.content[2].mimeType == "image/jpeg"
 
             request = {"video": "silent.mp4", "overlay": "mark.png"}
-            plain = await session.call_tool("render_overlay", dict(request, transparent=False))
+            plain = await call("encode", dict(request, transparent=False))
             assert not plain.isError
             previous = json.loads(plain.content[0].text)
             assert previous.pop("output") != str(exported_path)
             assert previous == export
 
-            layer = await session.call_tool("render_overlay", dict(request, transparent=True))
+            layer = await call("encode", dict(request, transparent=True))
             assert not layer.isError, layer.content
             info = json.loads(layer.content[0].text)
             mov = workspace.root / info.pop("output")

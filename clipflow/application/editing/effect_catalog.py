@@ -128,7 +128,7 @@ def unified_catalog(animation=None, writers=None) -> dict:
                     "travel": "Whole pixels left (x) or up (y). Reverse mirrors the travel axis.",
                 },
                 "controls": {name: asdict(spec) for name, spec in SURFACE_CONTROLS.items()},
-                "completion": "Optional normalized visible-frame curve, like wipe. Use plain over.",
+                "completion": "Optional normalized visible-frame curve, like wipe. In over mode apply surface before matte, wipe, light wrap and blending.",
                 "native_export": "unsupported",
             },
             "wipe": {

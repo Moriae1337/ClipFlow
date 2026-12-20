@@ -33,6 +33,7 @@ def test_effect_preset(tmp_path):
             "save_effect_program", plan=dict(video="a.mp4", program=dict(frames=3, steps=steps))
         )
         preset = await call("save_effect_preset", **ref(source), name="Hit")
+        assert preset["duplicate_check"]["compared"] >= 138
         assert b"a.mp4" not in Path(preset["path"]).read_bytes()
         (tmp_path / "a.mp4").unlink()
         rate = dict(numerator=30000, denominator=1001)
@@ -93,6 +94,7 @@ def test_map_bundle(tmp_path):
         with pytest.raises(ToolError, match="include_maps"):
             await call("save_effect_preset", **ref(src), name="Transfer")
         saved = await call("save_effect_preset", **ref(src), name="Transfer", include_maps=True)
+        assert saved["duplicate_check"]["status"] == "unavailable"
         source.unlink()
         folder = Path(saved["path"]).parent
         (asset,) = folder.glob("*.png")

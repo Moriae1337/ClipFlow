@@ -5,7 +5,7 @@ Choose what stays recognizable as the image changes. Inspect the face, action an
 | Look | Experiment | If the look competes with the shot |
 | --- | --- | --- |
 | Clean / natural | Preserve the existing light. Use `compose_layers.grade` to preview a small correction across a mismatched cut. | Match exposure locally and preserve the change of light between places. |
-| Retro / film / VHS | Let a memory arrive warmer and softer. Compare that grade to a brief `transition:vhs` at the boundary. | Move noisy texture to the edges or confine tracking errors to the join. |
+| Retro / film / VHS | Let a memory arrive warmer and softer. Compare that grade to a brief `recipe:vhs` at the boundary. | Move noisy texture to the edges or confine tracking errors to the join. |
 | Dreamy / soft | Let bright windows bloom while the eyes stay sharp. Test `bloom` behind a subject isolated with `compose_layers.segment` and `compose_layers.adjust`. | Pull bloom away from the outline and keep the windows luminous. |
 | Noir / monochrome | Separate the face from the wall by brightness before draining color in a grade preview. | Lift the eyes locally while keeping deep blacks in the room. |
 | Neon / high contrast | Let a sign color the background. Protect skin with a mask and compare a restrained grade against the source. | Keep the strongest hue near the subject and dim rival signs. |

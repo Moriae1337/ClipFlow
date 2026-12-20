@@ -450,9 +450,9 @@ def register_operations(server, jobs, live):
         providers: Optional[list[str]] = None,
         provider: Literal["local", "pixabay"] = "local",
     ) -> dict:
-        """Search local PNG, ASS and video overlays or Pixabay videos.
+        """Search local and shared image, ASS and video assets or Pixabay videos.
 
-        Browse local folders with an empty query. Limit 1-10.
+        Defaults to overlays, assets, shared:overlays and shared:assets. Filter by folders. Limit 1-10.
         Use Pixabay only on explicit request, with limit 3-10.
         Send only visual descriptions, never paths or secrets.
         Show attribution and source links. No automated harvesting.
@@ -510,7 +510,7 @@ def register_operations(server, jobs, live):
     async def inspect_overlay(path: Optional[str] = None, frames: int = 6, asset_id: Optional[str] = None):
         """Inspect a local overlay or cache a Pixabay preview on explicit online request.
 
-        Supply either path or asset_id from search_overlays and 1–16 samples. PNG returns one still.
+        Supply either path or asset_id from search_overlays and 1–16 samples. PNG, JPEG and static WebP return one still.
         ASS times use the script clock. Checkerboard shows sampled transparency.
         Screen is a visual suggestion for dark backgrounds, never applied to the project.
         """
@@ -533,7 +533,7 @@ def register_operations(server, jobs, live):
     ) -> dict:
         """Register a local overlay or import a requested Pixabay video.
 
-        Local assets retain their existing path.
+        Shared files are copied into the project. JPEG and WebP are normalized to PNG.
         Pixabay requires explicit approval and available quality.
         Show creator and source URL. Verify usage rights.
         """
@@ -562,7 +562,7 @@ def register_operations(server, jobs, live):
         mask_space: Literal["canvas", "layer"] = "canvas",
         blend_strength: Union[float, ScalarCurve] = 1.0,
     ) -> dict:
-        """Place a PNG or video on a new top layer. Supply video OR a returned composition path.
+        """Place an image or video from a returned path on a new top layer. Supply video OR a returned composition path.
 
         Whole-frame treatments need no mask. For subject-only or background-only changes,
         reuse a verified registry mask, inverting it for the background.
@@ -1373,7 +1373,7 @@ def register_operations(server, jobs, live):
         end: float,
         height: Optional[int] = 540,
     ) -> dict:
-        """Preview an ASS or PNG overlay on a workspace video.
+        """Preview ASS, PNG, JPEG or static WebP on a workspace video.
 
         Start and end use original video seconds.
         Set height to null to preserve source resolution.

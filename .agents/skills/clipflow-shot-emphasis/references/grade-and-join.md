@@ -35,15 +35,15 @@ Compare a straight cut with one recipe. These examples use 30 fps and a centered
 
 | Cue | recipe_id | Frames | Needed tail / head | Reject when |
 |---|---|---:|---|---|
-| Both angles sweep in the same direction | transition:whip_pan | 8 | 4 / 4 | The push reverses travel or blur hides contact |
-| A foreground edge sweeps across the frame | transition:linear_wipe | 10 | 5 / 5 | The wipe runs ahead of the edge or cuts a face |
-| A bright reflection connects two moments | transition:glow_dissolve | 12 | 6 / 6 | Overlapping faces double or highlights wash out |
+| Both angles sweep in the same direction | recipe:whip_pan | 8 | 4 / 4 | The push reverses travel or blur hides contact |
+| A foreground edge sweeps across the frame | recipe:linear_wipe | 10 | 5 / 5 | The wipe runs ahead of the edge or cuts a face |
+| A bright reflection connects two moments | recipe:glow_dissolve | 12 | 6 / 6 | Overlapping faces double or highlights wash out |
 
 For the first join in a two-shot trial with no existing transitions, use decoded MCP results as follows.
 
 ```python
 fit = compose_layers(action="recipe", options={
-    "recipe_id": "transition:whip_pan", "after_clip": 0, "frames": 8})
+    "recipe_id": "recipe:whip_pan", "after_clip": 0, "frames": 8})
 ```
 
 Inspect timing_warnings and required_at_cut. Verify the outgoing shot continues cleanly after its trim and the incoming shot has clean frames before its trim, measured after retiming. Required counts alone cannot prove availability. Only after verifying sufficient frames on both sides:

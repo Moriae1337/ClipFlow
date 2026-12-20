@@ -36,29 +36,43 @@ def _face(image, left, right, perspective):
     return corner_pin(image, CornerPinSample(corners))
 
 
-def _turn(a, b, op, t, p, yuv):
+def _turn(a, b, op, t, p, yuv, separate):
     h, w = a.shape[:2]
     perspective = op.at("perspective", t)
     shade = op.at("shade", t)
-    bg = _shade(soften(a * (1 - p) + b * p, 0.045 * min(h, w)), 0.36, yuv)
+    backdrop = a if separate else a * (1 - p) + b * p
+    bg = _shade(soften(backdrop, 0.045 * min(h, w)), 0.36, yuv)
     if isinstance(op, CardFlip):
         angle = pi * (p if p < 0.5 else p - 1)
         width = 0.5 * cos(angle)
         depth = 0.5 * sin(angle)
         plane = _face(a if p < 0.5 else b, (-width, depth), (width, -depth), perspective)
         front = _shade(plane, 1 - shade * (1 - cos(angle)), yuv)
+        if separate:
+            if p < 0.5:
+                return front + bg * (1 - front[..., 3:]), np.zeros_like(b)
+            return bg, front
     else:
         c, s = cos(p * pi / 2), sin(p * pi / 2)
         # Both planes share exactly one edge, including its subpixel coverage.
         seam = (0.5 * (c - s), 0.5 * (1 - c - s))
         first = _face(a, (-0.5 * (c + s), 0.5 * (1 + s - c)), seam, perspective)
         second = _face(b, seam, (0.5 * (c + s), 0.5 * (1 + c - s)), perspective)
-        front = _shade(first, 1 - shade * (1 - c), yuv) + _shade(second, 1 - shade * (1 - s), yuv)
+        first = _shade(first, 1 - shade * (1 - c), yuv)
+        second = _shade(second, 1 - shade * (1 - s), yuv)
+        if separate:
+            # Shared edges have additive coverage. Undo the extra attenuation of source-over.
+            edge = w * (0.5 + seam[0] / (1 + perspective * seam[1]))
+            remaining = np.clip(edge - np.arange(w, dtype=np.float32), 0, 1)
+            scale = np.maximum(remaining[None, :, None], first[..., 3:])
+            base = np.divide(first, scale, out=np.zeros_like(first), where=scale > 0)
+            return base + bg * (1 - base[..., 3:]), second
+        front = first + second
         np.minimum(front[..., 3], 1, out=front[..., 3])
     return front + bg * (1 - front[..., 3:])
 
 
-def _page(a, b, op, t, p, yuv):
+def _page(a, b, op, t, p, yuv, separate):
     h, w = a.shape[:2]
     x = (np.arange(w, dtype=np.float32)[None, :] + 0.5) / w
     y = (np.arange(h, dtype=np.float32)[:, None] + 0.5) / h
@@ -88,9 +102,14 @@ def _page(a, b, op, t, p, yuv):
     page[..., :3] += (paper - page[..., :3]) * (highlight * shade)[..., None]
     page = _shade(page, (1 - 0.55 * shade * fold**3)[..., None], yuv)
     coverage = np.clip((1 - u) * radius * w + 0.5, 0, 1) * (source <= 1)
-    page *= coverage[..., None]
     shadow = 1 - 0.55 * shade * np.exp(-3 * np.maximum(u - 1, 0))
-    return page + _shade(b, shadow[..., None], yuv) * (1 - page[..., 3:])
+    under = _shade(b, shadow[..., None], yuv)
+    if separate:
+        # Preserve the sheet's native alpha independently of its geometric edge.
+        base = np.where(coverage[..., None] > 0, page, a)
+        return base, under * (1 - page[..., 3:] * coverage[..., None])
+    page *= coverage[..., None]
+    return page + under * (1 - page[..., 3:])
 
 
 def _slide(a: np.ndarray, b: np.ndarray, op: Slide, p: float) -> np.ndarray:
@@ -124,28 +143,55 @@ def render_surface(
     a: np.ndarray, b: np.ndarray, op: Surface, local: int, frames: int, *, yuv: bool
 ) -> np.ndarray:
     """Evaluate prepared outgoing and incoming layers on a visible-endpoint clock."""
+    return _geometry(a, b, op, local, frames, yuv, separate=False)
+
+
+def surface_layers(
+    a: np.ndarray, b: np.ndarray, op: Surface, local: int, frames: int, *, yuv: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Project A and B separately for screen-space masks and source-over blending."""
+    return _geometry(a, b, op, local, frames, yuv, separate=True)
+
+
+def _geometry(a, b, op, local, frames, yuv, separate):
     t = local / (frames - 1) if frames > 1 else 1.0
     p = op.progress(t)
     if p == 0 or p == 1:
+        if separate:
+            return a, np.zeros_like(b) if p == 0 else b
         return a.copy() if p == 0 else b.copy()
     if isinstance(op, MosaicTransition):
         h, w = a.shape[:2]
         size = max(1, op.at("size", t) * min(w, h) * sin(pi * p) ** 2)
-        small = cv2.resize(
-            a * (1 - p) + b * p,
-            (max(1, round(w / size)), max(1, round(h / size))),
-            interpolation=cv2.INTER_AREA,
-        )
-        return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+
+        def tiles(image):
+            grid = max(1, round(w / size)), max(1, round(h / size))
+            small = cv2.resize(image, grid, interpolation=cv2.INTER_AREA)
+            return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
+
+        if separate:
+            return tiles(a), tiles(b) * p
+        return tiles(a * (1 - p) + b * p)
     if op.axis == "y":
         a, b = a.swapaxes(0, 1), b.swapaxes(0, 1)
     if op.reverse:
         a, b = a[:, ::-1], b[:, ::-1]
     if isinstance(op, Slide):
         result = _slide(a, b, op, p)
+        if separate:
+            # Reuse the exact strip boundaries even for odd canvases and reversed splits.
+            empty = np.zeros(a.shape[:2], dtype=bool)
+            mask = _slide(empty, ~empty, op, p)[..., None]
+            result = np.where(mask, a, result), np.where(mask, result, 0)
     else:
         render = _page if isinstance(op, PageTurn) else _turn
-        result = render(a, b, op, t, p, yuv)
-    if op.reverse:
-        result = result[:, ::-1]
-    return result.swapaxes(0, 1) if op.axis == "y" else result
+        result = render(a, b, op, t, p, yuv, separate)
+
+    def restore(image):
+        if op.reverse:
+            image = image[:, ::-1]
+        return image.swapaxes(0, 1) if op.axis == "y" else image
+
+    if separate:
+        return restore(result[0]), restore(result[1])
+    return restore(result)

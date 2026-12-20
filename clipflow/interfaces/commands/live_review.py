@@ -6,25 +6,39 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 
-from clipflow.application import live_feedback, live_projects, settings, workspaces
+from clipflow.application import api_keys, live_feedback, live_library, live_projects, settings, workspaces
 from clipflow.application.live_activity import revision_key
+from clipflow.application.live_library import thumbnail
 from clipflow.application.live_media import publish, revisions, session_files
 from clipflow.infrastructure.json_io import write_json_atomic
 
 REINSTALL = "Reinstall ClipFlow in this environment: uv sync --locked --extra mcp"
 
 
-def requirements() -> list[dict]:
-    """Report what the native player needs. Missing required parts stop it before the window opens."""
+def requirements(player: str = "native") -> list[dict]:
+    """Report what a player needs. Missing required parts stop it before the window opens.
+
+    :param player: ``native`` for the Windows window, ``qt`` for the cross-platform one.
+    """
     import importlib
     import os
     import sys
 
     rows = []
-    if sys.platform == "win32":
+    if player == "qt":
+        try:
+            import PySide6
+            from PySide6 import QtMultimedia  # noqa: F401
+
+            rows.append(dict(name="PySide6", required=True, ok=True, detail=PySide6.__version__, fix=""))
+        except Exception as exc:
+            rows.append(dict(name="PySide6", required=True, ok=False, detail=str(exc)[:160],
+                             fix="uv sync --extra player"))
+    elif sys.platform == "win32":
         shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         rows.append(dict(name="Windows PowerShell", required=True, ok=shell.is_file(),
                          detail=str(shell), fix="Enable Windows PowerShell 5.1 or use clipflow live --browser."))
@@ -132,29 +146,87 @@ class FrameIndex:
         fixed = all(abs(t - i / self.fps) < 0.00001 for i, t in enumerate(self.times))
         return dict(count=len(self.times), fps=self.fps, times=None if fixed else self.times, duration=self.duration)
 
-    def image(self, index, target):
-        """Decode by presentation timestamp, including reordered B-frames."""
+    CACHE_BYTES = 256 * 1024 * 1024
+    FORWARD_FRAMES = 48  # Decoding on beats seeking when the target is this close ahead.
+
+    def pixels(self, index):
+        """Decode one BGR frame by presentation timestamp, including reordered B-frames.
+
+        Stepping forward continues the open decoder; frames passed on the way are kept in a
+        bounded cache, so stepping back is instant.
+        """
+        from collections import OrderedDict
+
+        if not hasattr(self, "_lock"):
+            self._lock, self._cache, self._decoder = threading.Lock(), OrderedDict(), None
+            self._position = {pts: i for i, pts in enumerate(self.pts)}
+        with self._lock:
+            if index in self._cache:
+                self._cache.move_to_end(index)
+                return self._cache[index]
+            if self._decoder and self._decoder[2] < index <= self._decoder[2] + self.FORWARD_FRAMES:
+                try:
+                    return self._decode_to(index)
+                except ValueError:
+                    pass  # A broken continuation falls back to a fresh seek.
+            self._seek(index)
+            return self._decode_to(index)
+
+    def _seek(self, index):
         import av
+
+        self.close()
+        movie = av.open(str(self.path))
+        stream = movie.streams.video[0]
+        stream.thread_type = "AUTO"
+        movie.seek(self.pts[index], stream=stream, backward=True)
+        self._decoder = [movie, movie.decode(stream), -1]
+
+    def _decode_to(self, index):
+        target = self.pts[index]
+        movie, frames, _ = self._decoder
+        for frame in frames:
+            if frame.pts is None:
+                continue
+            at = self._position.get(frame.pts)
+            if at is None or frame.pts > target:
+                break
+            self._decoder[2] = at
+            size = frame.width * frame.height * 3
+            if frame.pts == target or index - at <= self.CACHE_BYTES // size:
+                pixels = frame.to_ndarray(format="bgr24")
+                rotation = getattr(frame, "rotation", 0) % 360
+                if rotation:
+                    import numpy as np
+
+                    pixels = np.rot90(pixels, int(rotation // 90))
+                self._cache[at] = pixels
+                while len(self._cache) * size > self.CACHE_BYTES:
+                    self._cache.popitem(last=False)
+                if frame.pts == target:
+                    return pixels
+        self.close()
+        raise ValueError("Frame could not be decoded.")
+
+    def close(self):
+        """Release the open decoder; cached frames stay."""
+        decoder, self._decoder = getattr(self, "_decoder", None), None
+        if decoder:
+            decoder[0].close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+    def image(self, index, target):
         import cv2
 
-        pts = self.pts[index]
-        with av.open(str(self.path)) as movie:
-            stream = movie.streams.video[0]
-            movie.seek(pts, stream=stream, backward=True)
-            for frame in movie.decode(stream):
-                if frame.pts == pts:
-                    pixels = frame.to_ndarray(format="bgr24")
-                    rotation = getattr(frame, "rotation", 0) % 360
-                    if rotation:
-                        import numpy as np
-
-                        pixels = np.rot90(pixels, int(rotation // 90))
-                    ok, data = cv2.imencode(".png", pixels, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-                    if ok:
-                        target.write_bytes(data.tobytes())
-                        return
-                    break
-        raise ValueError("Frame could not be decoded.")
+        ok, data = cv2.imencode(".png", self.pixels(index), [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        if not ok:
+            raise ValueError("Frame could not be decoded.")
+        target.write_bytes(data.tobytes())
 
 
 def _navigation(folder, path, clock):
@@ -179,7 +251,10 @@ class ReviewSession:
         self.tmp = tmp
         self.base = Path(base or Path.cwd())
         self.switched = switched
-        self.load = lru_cache(maxsize=3)(self._load)
+        self.library = live_library.Library(self.base)
+        self.load = lru_cache(maxsize=6)(self._load)  # Compare mode shows up to four versions.
+        self.player = "native"  # The Qt window sets "qt", so the system check lists what it needs.
+        self.clips: OrderedDict = OrderedDict()  # Recent moving previews; each holds two short RGB clips.
         self.opening = threading.Lock()
 
     def _load(self, revision, path):
@@ -193,12 +268,38 @@ class ReviewSession:
             row["current"] = row["live"] == current
             if row["kind"] == "live":
                 row["session_rows"] = live_projects.sessions(Path(row["live"]))
+            if not row["hidden"] or row["current"]:
+                row["thumb"] = self._thumb(row)
         if not any(r["current"] for r in rows):
             rows.insert(0, dict(name=self.folder.parent.parent.name or str(self.folder), live=current,
                                 kind="live", current=True, hidden=False, versions=len(session_files(self.folder)),
                                 open_notes=None, sessions=0, modified=0, agent=None,
                                 session_rows=live_projects.sessions(self.folder)))
-        return dict(projects=rows, requirements=requirements())
+        return dict(projects=rows, requirements=requirements(self.player))
+
+    def _thumb(self, row):
+        """Cache one small frame from the newest version. Failures just leave the card plain."""
+        try:
+            if row["kind"] == "live":
+                files = list(session_files(Path(row["live"])).values())
+            else:
+                files = live_projects.previews(Path(row["root"]))
+            if not files:
+                return None
+            return str(thumbnail(files[-1], self.tmp / "thumbs"))
+        except Exception:
+            return None
+
+    def _card_image(self, item):
+        try:
+            path = Path(item["path"])
+            if item["kind"] == "image":
+                return str(path)
+            if path.suffix.lower() in live_library.VIDEO and path.is_file():
+                return str(thumbnail(path, self.tmp / "thumbs", width=128))
+        except Exception:
+            pass
+        return None
 
     def _switch(self, request):
         """Change the watched project. Only listed projects can be opened."""
@@ -218,18 +319,75 @@ class ReviewSession:
             self.switched(folder)
         return dict(session=str(folder / ".session.json"), name=row["name"])
 
+    def _motion(self, category: str, key: str) -> dict:
+        """Play an effect, transition or overlay on the preview video: plain and treated frames, kept for the last few."""
+        chosen = settings.current(settings.PREVIEW_VIDEO)
+        video = Path(chosen) if chosen else None
+        try:
+            stamp = video.stat().st_mtime_ns if video else 0
+        except OSError:
+            video, stamp = None, 0  # A moved file falls back to the built-in clip.
+        sample = (str(video), stamp)
+        if ("sample",) not in self.clips or self.clips[("sample",)][0] != sample:
+            self.clips.clear()
+            self.clips[("sample",)] = (sample, live_library.sample_source(video))
+        frames, cut, fps = self.clips[("sample",)][1]
+        item = self.library.find(category, key)
+        cache_key = (category, key)
+        if category == "overlays":
+            info = Path(item["path"]).stat()
+            cache_key += (item["path"], info.st_mtime_ns, info.st_size)
+        if cache_key not in self.clips:
+            if category == "overlays":
+                made = live_library.overlay_motion(Path(item["path"]), frames, fps, self.tmp / "library")
+            else:
+                made = live_library.motion(self.base, key, frames, cut)
+            self.clips[cache_key] = made
+            while len(self.clips) > 5:  # The sample and four effects, about 30 MB each.
+                oldest = next(k for k in self.clips if k != ("sample",))
+                self.clips.pop(oldest)
+        self.clips.move_to_end(cache_key)
+        plain, treated = self.clips[cache_key]
+        name = video.name if video else "built-in sample"
+        return dict(key=key, fps=fps, plain=plain, treated=treated, sample=name, custom=video is not None)
+
     def _settings(self):
         try:
             spaces = workspaces.list_workspaces()
         except (OSError, ValueError) as exc:
             spaces = {"(unreadable)": str(exc)[:160]}
-        return dict(settings=settings.describe(), file=str(settings.path()), workspaces=spaces,
-                    requirements=requirements())
+        rows = settings.describe()
+        return dict(settings=rows, features=settings.features(rows), agent=settings.agent_status(),
+                    keys=api_keys.describe(), key_store=api_keys.store_name(),
+                    file=str(settings.path()), workspaces=spaces, requirements=requirements(self.player))
 
     def execute(self, request):
         action = request["action"]
+        if action == "library_stamp":
+            return self.library.visual_stamp(request.get("category"))
+        if action == "library":
+            category = request.get("category") or "effects"
+            refresh = bool(request.get("refresh"))
+            counts = self.library.counts(refresh) if refresh else None
+            page = self.library.page(category, request.get("query") or "")
+            if category in ("sources", "overlays", "hyperframes", "blender"):
+                for item in page["items"][:40]:
+                    item["thumb"] = self._card_image(item)
+            return dict(page, category=category, counts=counts)
+        if action == "library_motion":
+            return self._motion(request.get("category") or "effects", request["key"])
+        if action == "library_item":
+            return live_library.preview(self.library, request["category"], request["key"], self.tmp / "library")
         if action == "settings":
             return self._settings()
+        if action == "api_key":
+            if request.get("value"):
+                api_keys.save(request["key"], request["value"])
+            else:
+                api_keys.remove(request["key"])
+            return dict(self._settings(), **{"saved_key" if request.get("value") else "removed_key": request["key"]})
+        if action == "move_agent_values":
+            return dict(self._settings(), moved=settings.move_agent_values())
         if action == "setting":
             settings.save(request["key"], request.get("value") or "")
             return dict(self._settings(), saved=request["key"])

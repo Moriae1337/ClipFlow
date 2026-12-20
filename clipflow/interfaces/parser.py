@@ -41,6 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--point", nargs=2, type=float, metavar="XY", help="Relative image coordinates from 0 to 1.")
     live.add_argument("--check", action="store_true", help="Check what the native player needs and exit.")
     live.add_argument("--browser", action="store_true", help="Use the browser instead of the Windows player.")
+    live.add_argument("--qt", action="store_true", help="Use the cross-platform player (needs the player extra).")
     live.add_argument("--port", type=int, default=8765, help="Local player port (0 selects a free port).")
     live.add_argument("--no-open", action="store_true", help="Print the player URL without opening it.")
 

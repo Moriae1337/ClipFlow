@@ -59,6 +59,12 @@ def staged_snapshot(source: Path, folder: Path):
             final = folder / f"{source.stem}-{staging.stem}.mp4"
             staging.rename(final)
             live_activity.link_snapshot(source, final)
+            from clipflow.application.live_changes import save_plan
+
+            try:
+                save_plan(source, final)
+            except OSError:
+                pass  # The change list is optional; the published video stays valid.
             if source.name == "preview.mp4" and source.with_name("project.json").is_file():
                 from clipflow.application.live_feedback import save_navigation
 

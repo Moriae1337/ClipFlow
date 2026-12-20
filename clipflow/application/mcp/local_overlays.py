@@ -1,7 +1,8 @@
 """Search local paths and inspect selected visual assets on demand."""
 
+from __future__ import annotations
+
 import json
-import os
 import re
 import subprocess
 from io import BytesIO
@@ -10,16 +11,17 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageChops, ImageDraw
 
-from clipflow.application.mcp.workspace import VIDEO_SUFFIXES, Workspace
+from clipflow.application.mcp.visual_assets import SUFFIXES, entries, matches_labels, materialize, still
+from clipflow.application.mcp.workspace import STILL_SUFFIXES, Workspace
 from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 
 
 class LocalOverlays:
     """Search visual assets inside the workspace."""
 
-    suffixes = VIDEO_SUFFIXES | {".png", ".ass"}
+    suffixes = SUFFIXES
 
-    def __init__(self, workspace: Workspace, folders: list[str]):
+    def __init__(self, workspace: Workspace, folders: list[str] | None):
         self.workspace = workspace
         self.folders = folders
 
@@ -27,56 +29,34 @@ class LocalOverlays:
         """Return one stable, one-based page of matching workspace paths."""
         if page < 1 or not 1 <= limit <= 10:
             raise ValueError("Use page >= 1 and limit between 1 and 10")
-        if not self.folders or any(not name.strip() for name in self.folders):
-            raise ValueError("Select at least one overlay folder")
         words = query.casefold().split()
-        root = self.workspace.root
-        matches = set()
-        for name in self.folders:
-            folder = self.workspace.contained(root / name)
-            if not folder.is_dir():
-                raise ValueError(f"Overlay folder not found: {name}")
-            for base, dirs, files in os.walk(folder):
-                parent = Path(base)
-                dirs[:] = [d for d in dirs if (parent / d).resolve() == parent / d]
-                for filename in files:
-                    path = parent / filename
-                    if path.suffix.lower() not in self.suffixes or path.is_symlink():
-                        continue
-                    relative = path.relative_to(root).as_posix()
-                    if all(word in relative.casefold() for word in words) and path.is_file():
-                        matches.add(self.workspace.contained(path).relative_to(root).as_posix())
-        paths = sorted(matches, key=lambda p: (p.casefold(), p))
+        rows = [row for row in entries(self.workspace, self.folders)
+                if matches_labels(row, words)]
         start = (page - 1) * limit
-        results = []
-        for relative in paths[start:start + limit]:
-            path = Path(relative)
-            kind = {".png": "image", ".ass": "subtitle"}.get(path.suffix.lower(), "video")
-            results.append({
-                "provider": "local", "asset_id": f"local:{relative}", "title": path.stem, "path": relative,
-                "kind": kind, "license": None,
-            })
-        return {"results": results, "next_page": page + 1 if start + limit < len(paths) else None}
+        return {"results": rows[start:start + limit], "next_page": page + 1 if start + limit < len(rows) else None}
 
     def _path(self, key: str) -> str:
-        """Accept only workspace-relative keys from the local namespace."""
+        """Keep library references portable and reject arbitrary filesystem IDs."""
+        if key.startswith("shared:"):
+            self.workspace.visual_asset(key)
+            return key
         path = Path(key)
         if path.anchor or ".." in path.parts or ":" in key:
             raise ValueError("Expected a workspace-relative local overlay ID")
-        ws = self.workspace
-        source = ws.video(key, allow_generated=True) if path.suffix.lower() in VIDEO_SUFFIXES else ws.overlay(key)
-        return source.relative_to(ws.root).as_posix()
+        return self.workspace.visual_asset(key).relative_to(self.workspace.root).as_posix()
 
     def inspect(self, key: str, frames: int) -> dict:
         """Sample a local candidate without importing it."""
         return inspect_overlay(self.workspace, self._path(key), frames)
 
     def import_asset(self, key: str) -> dict:
-        """Register path provenance once, leaving local media in place."""
-        relative = self._path(key)
-        record = {"asset_id": f"local:{relative}", "provider": "local", "path": relative, "license": None}
+        """Record the original reference and a portable project path for the selected revision."""
+        reference = self._path(key)
         root = self.workspace.root
-        name = digest_json(record["asset_id"]) + ".json"
+        relative = materialize(self.workspace, reference).relative_to(root).as_posix()
+        asset_id = reference if reference.startswith("shared:") else "local:" + reference
+        record = {"asset_id": asset_id, "provider": "local", "path": relative, "license": None}
+        name = digest_json(asset_id if relative == reference else [asset_id, relative]) + ".json"
         target = self.workspace.contained(root / "output" / "mcp" / "overlay_imports" / name)
         try:
             write_json_atomic(target, record, overwrite=False)
@@ -206,14 +186,14 @@ def inspect_overlay(workspace: Workspace, path: str, frames: int) -> dict:
     if type(frames) is not int or not 1 <= frames <= 16:
         raise ValueError("Expected 1 to 16 frames")
     suffix = Path(path).suffix.lower()
-    source = workspace.video(path, allow_generated=True) if suffix in VIDEO_SUFFIXES else workspace.overlay(path)
-    info = dict(path=source.relative_to(workspace.root).as_posix(), fps=None, duration_seconds=None,
+    source = workspace.visual_asset(path)
+    ref = path if path.startswith("shared:") else source.relative_to(workspace.root).as_posix()
+    info = dict(path=ref, fps=None, duration_seconds=None,
                 has_audio=False, has_alpha=False, sampled_transparency=False)
-    if suffix == ".png":
-        with Image.open(source, formats=("PNG",)) as png:
-            info.update(width=png.width, height=png.height, kind="image",
-                        has_alpha="A" in png.getbands() or "transparency" in png.info)
-            images = [(0.0, png.convert("RGBA"))]
+    if suffix in STILL_SUFFIXES:
+        image = still(source)
+        info.update(width=image.width, height=image.height, kind="image", has_alpha="A" in image.getbands())
+        images = [(0.0, image.convert("RGBA"))]
     elif suffix == ".ass":
         info["kind"] = "subtitle"
         images = _ass_samples(source, frames, info)
