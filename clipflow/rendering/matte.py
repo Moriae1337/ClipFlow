@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from clipflow.contracts.transition import TrackMatte
+from clipflow.contracts.visual_recipe import TrackMatte
 from clipflow.rendering.fractal_noise import noise_field
 
 

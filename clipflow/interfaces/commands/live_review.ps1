@@ -1,5 +1,5 @@
 # The parent reads JSON from stdout after the window handshake. Only this UI can open an editor.
-foreach ($name in 'OpenFile','ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp','Projects','ProjectAll','ProjectFilter','Requirements','ProjectList','SessionList','ShowProjects','ShowSettings','SettingsView','SettingsFile','SettingsSystem','SettingList','SettingTitle','SettingHelp','SettingValue','BrowseSetting','SaveSetting','ClearSetting','SettingSource','SettingMessage') {
+foreach ($name in 'ShowNotes','Still','ReviewPanel','Dismiss','Decision','Jump','CompareNote','NoteList','NoteTitle','NoteBody','Editor','SaveNote','Comment','ReviewMessage','Ticks','Mark','Loop','Help','HelpText','ShowHelp','Projects','ProjectAll','ProjectFilter','Requirements','ProjectList','SessionList','ShowProjects','ShowSettings','SettingsView','SettingsFile','SettingsSystem','SettingList','SettingTitle','SettingHelp','SettingValue','BrowseSetting','SaveSetting','ClearSetting','SettingSource','SettingMessage','SettingsSummary','SettingKey','SettingState','Art','SessionHint','ShowLibrary','LibraryView','LibraryFilter','LibraryTabs','LibraryAbout','LibraryCount','LibraryList','LibraryPlaceholder','LibraryImage','LibraryTitle','LibraryMeta','LibraryDetail','LibraryPath','PlaySound','RevealItem') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 $review = @{
@@ -39,6 +39,8 @@ NOTES
 PROJECTS AND SETTINGS
   Ctrl+P         list projects and earlier sessions, open one here
   Ctrl+,         folders, models and tools; system check
+  Ctrl+L         library: effects, transitions, sounds, overlays, sources, scenes
+  Ctrl+T         keep the player on top of other windows (again to release)
 
 VERSIONS
   Tab            previous version at the same moment
@@ -74,6 +76,7 @@ function Show-Projects {
     if ($review.Editing) { return }
     if ($state.Ready) { Set-Playback $false }
     $Help.Visibility = $SettingsView.Visibility = 'Collapsed'
+    Hide-Library
     $Projects.Visibility = 'Visible'
     $Requirements.Text = 'Reading projects...'
     Send-Review 'projects' @{}
@@ -84,6 +87,7 @@ function Show-Settings {
     if ($review.Editing) { return }
     if ($state.Ready) { Set-Playback $false }
     $Help.Visibility = $Projects.Visibility = 'Collapsed'
+    Hide-Library
     $SettingsView.Visibility = 'Visible'
     $SettingMessage.Text = ''
     $SettingsSystem.Text = 'Checking...'
@@ -98,41 +102,177 @@ function Hide-Settings {
 
 function Join-Lines($Lines) { return ($Lines -join [Environment]::NewLine) }
 
+$artwork = @{  # Not $art: PowerShell names ignore case and $Art is the canvas.
+    CLIPFLOW_DATA_DIR = @(
+        @{d='M12,12 h32 l6,7 h58 v33 h-96 z'; fill='#22292C'; stroke='#68E09F'},
+        @{d='M26,28 h18 v14 h-18 z M51,28 h18 v14 h-18 z M76,28 h18 v14 h-18 z'; fill='#3A4448'},
+        @{text='models  cache  library'; x=24; y=44; size=5; color='#A6B0B4'})
+    CLIPFLOW_LIBRARY_DIR = @(
+        @{d='M8,14 h104 v32 h-104 z'; fill='#1B2023'},
+        @{d='M12,16 h4 v3 h-4 z M24,16 h4 v3 h-4 z M36,16 h4 v3 h-4 z M48,16 h4 v3 h-4 z M60,16 h4 v3 h-4 z M72,16 h4 v3 h-4 z M84,16 h4 v3 h-4 z M96,16 h4 v3 h-4 z M12,41 h4 v3 h-4 z M24,41 h4 v3 h-4 z M36,41 h4 v3 h-4 z M48,41 h4 v3 h-4 z M60,41 h4 v3 h-4 z M72,41 h4 v3 h-4 z M84,41 h4 v3 h-4 z M96,41 h4 v3 h-4 z'; fill='#464D50'},
+        @{d='M14,22 h26 v16 h-26 z'; fill='#9FCBFA'}, @{d='M46,22 h26 v16 h-26 z'; fill='#68E09F'}, @{d='M78,22 h26 v16 h-26 z'; fill='#FFC172'},
+        @{d='M84,30 l6,6 l10,-12'; stroke='#0C0D0F'; width=2.5})
+    CLIPFLOW_CACHE_DIR = @(
+        @{d='M66,4 L38,34 h17 l-6,22 l30,-32 h-17 z'; fill='#FFC172'},
+        @{d='M14,30 h16 M18,22 h12 M18,38 h12 M90,30 h16 M90,22 h12 M90,38 h12'; stroke='#464D50'; width=2})
+    CLIPFLOW_MODELS_DIR = @(
+        @{d='M42,12 h36 v36 h-36 z'; fill='#22292C'; stroke='#68E09F'},
+        @{d='M48,6 v6 M56,6 v6 M64,6 v6 M72,6 v6 M48,48 v6 M56,48 v6 M64,48 v6 M72,48 v6 M36,18 h6 M36,26 h6 M36,34 h6 M36,42 h6 M78,18 h6 M78,26 h6 M78,34 h6 M78,42 h6'; stroke='#68E09F'; width=1.5},
+        @{text='AI'; x=52; y=21; size=13; color='#68E09F'})
+    CLIPFLOW_CLAP_DIR = @(
+        @{d='M6,30 l6,-8 l6,16 l6,-24 l6,30 l6,-18 l6,8 l6,-6 l6,4 l6,-2'; stroke='#68E09F'; width=2},
+        @{d='M76,26 a13,13 0 1 0 26,0 a13,13 0 1 0 -26,0'; stroke='#FFC172'; width=2.5},
+        @{d='M99,36 l12,12'; stroke='#FFC172'; width=3.5},
+        @{text='"punch"'; x=8; y=46; size=7; color='#A6B0B4'})
+    CLIPFLOW_SAM_DIR = @(
+        @{d='M8,6 h104 v48 h-104 z'; fill='#1B2023'},
+        @{d='M14,48 l14,-18 l10,10 l12,-16 l14,24 z'; fill='#2C3438'},
+        @{d='M52,20 a8,8 0 1 0 16,0 a8,8 0 1 0 -16,0 M44,54 q16,-30 32,0 z'; fill='#68E09F'},
+        @{d='M49,20 a11,11 0 1 0 22,0 a11,11 0 1 0 -22,0 M40,54 q20,-36 40,0'; stroke='#FFC172'; width=1.2; dash=$true})
+    CLIPFLOW_BANDIT_DIR = @(
+        @{d='M8,14 l5,-5 l5,10 l5,-8 l5,6 l5,-4 l5,6 l5,-7 l5,5 l5,-3 l5,3'; stroke='#9FCBFA'; width=2},
+        @{d='M8,32 q6,-8 12,0 t12,0 t12,0 t12,0 t12,0'; stroke='#68E09F'; width=2},
+        @{d='M8,48 h10 l3,-8 l3,14 l3,-6 h20 l3,-10 l3,12 h10'; stroke='#FFC172'; width=2},
+        @{text='voice'; x=82; y=8; size=7; color='#9FCBFA'}, @{text='music'; x=82; y=26; size=7; color='#68E09F'},
+        @{text='effects'; x=82; y=43; size=7; color='#FFC172'})
+    CLIPFLOW_VFI_DIR = @(
+        @{d='M8,10 h30 v40 h-30 z M82,10 h30 v40 h-30 z'; fill='#1B2023'; stroke='#464D50'},
+        @{d='M45,10 h30 v40 h-30 z'; fill='#1B2023'; stroke='#68E09F'; dash=$true},
+        @{d='M17,40 a6,6 0 1 0 12,0 a6,6 0 1 0 -12,0 M91,20 a6,6 0 1 0 12,0 a6,6 0 1 0 -12,0'; fill='#9FCBFA'},
+        @{d='M54,30 a6,6 0 1 0 12,0 a6,6 0 1 0 -12,0'; fill='#68E09F'},
+        @{text='new'; x=52; y=51; size=6; color='#68E09F'})
+    CLIPFLOW_BLENDER_EXE = @(
+        @{d='M14,46 l18,-30 h60 l-18,30 z'; fill='#1D2326'; stroke='#464D50'},
+        @{d='M30,48 l14,-24 h20 l-14,24 z'; fill='#68E09F'},
+        @{text='TITLE'; x=52; y=24; size=11; color='#FFC172'},
+        @{d='M56,54 l14,-24 h20 l-14,24 z'; fill='#9FCBFA'})
+    CLIPFLOW_NODE_EXE = @(
+        @{d='M60,6 l22,12 v24 l-22,12 l-22,-12 v-24 z'; fill='#1B2023'; stroke='#68E09F'; width=2},
+        @{text='JS'; x=51; y=21; size=13; color='#68E09F'})
+    CLIPFLOW_HYPERFRAMES_CLI = @(
+        @{d='M10,22 h18 M6,30 h22 M12,38 h16'; stroke='#464D50'; width=2},
+        @{text='Aa'; x=36; y=8; size=34; color='#FFC172'},
+        @{d='M92,14 l8,8 M96,40 l10,-4'; stroke='#68E09F'; width=2})
+    CLIPFLOW_CAPCUT_BUILDER = @(
+        @{d='M8,12 h44 v9 h-44 z M56,12 h30 v9 h-30 z'; fill='#9FCBFA'},
+        @{d='M8,26 h28 v9 h-28 z M40,26 h56 v9 h-56 z'; fill='#68E09F'},
+        @{d='M20,40 h60 v9 h-60 z'; fill='#FFC172'},
+        @{d='M64,6 v50'; stroke='#FF9678'; width=1.5})
+    CLIPFLOW_SFX_CONFIG = @(
+        @{d='M18,24 h12 l14,-12 v36 l-14,-12 h-12 z'; fill='#68E09F'},
+        @{d='M52,20 q8,10 0,20 M60,14 q14,16 0,32 M68,8 q20,22 0,44'; stroke='#9FCBFA'; width=2},
+        @{text='local  online'; x=78; y=26; size=6; color='#A6B0B4'})
+    CLIPFLOW_SAM_CACHE = @(
+        @{d='M22,14 h40 v36 h-40 z'; fill='#1B2023'; stroke='#464D50'},
+        @{d='M30,8 h40 v36 h-40 z'; fill='#1B2023'; stroke='#68E09F'},
+        @{d='M44,20 a6,6 0 1 0 12,0 a6,6 0 1 0 -12,0 M38,44 q12,-22 24,0 z'; fill='#68E09F'},
+        @{d='M80,30 l8,8 l18,-20'; stroke='#68E09F'; width=3})
+}
+
+function Draw-Art($Key) {
+    $Art.Children.Clear()
+    foreach ($shape in @($artwork[$Key])) {
+        if (!$shape) { continue }
+        if ($shape.text) {
+            $label = [Windows.Controls.TextBlock]::new()
+            $label.Text = $shape.text
+            $label.FontSize = $shape.size
+            $label.Foreground = $shape.color
+            [Windows.Controls.Canvas]::SetLeft($label,$shape.x)
+            [Windows.Controls.Canvas]::SetTop($label,$shape.y)
+            [void]$Art.Children.Add($label)
+            continue
+        }
+        $path = [Windows.Shapes.Path]::new()
+        $path.Data = [Windows.Media.Geometry]::Parse($shape.d)
+        if ($shape.fill) { $path.Fill = $shape.fill }
+        if ($shape.stroke) {
+            $path.Stroke = $shape.stroke
+            $path.StrokeThickness = if ($shape.width) { $shape.width } else { 1.5 }
+            $path.StrokeLineJoin = 'Round'
+            $path.StrokeStartLineCap = $path.StrokeEndLineCap = 'Round'
+        }
+        if ($shape.dash) { $path.StrokeDashArray = [Windows.Media.DoubleCollection]::Parse('3 2') }
+        [void]$Art.Children.Add($path)
+    }
+}
+
+function Get-StateText($Row) {
+    switch ($Row.state) {
+        'ready' { if ($Row.kind -eq 'flag') { 'on' } else { 'found' } }
+        'missing' { 'missing' }
+        'builtin' { 'built-in' }
+        default { if ($Row.kind -eq 'flag') { 'off' } else { 'not set' } }
+    }
+}
+
 function Fill-Settings($Result) {
     $key = $SettingList.SelectedItem.Row.key
     if ($Result.saved) { $key = $Result.saved }
-    $SettingsFile.Text = "saved in $($Result.file)"
+    $SettingsFile.Text = "Saved in $($Result.file). Your terminal and the agent's own config still take priority."
     $SettingList.Items.Clear()
+    $group = ''
+    $counts = @{ ready=0; missing=0; off=0; builtin=0 }
     foreach ($row in @($Result.settings)) {
-        $value = if ($row.value) { $row.value } else { '(default)' }
-        $flag = switch ($row.status) { 'ok' { '' } 'default' { '' } default { "  [$($row.status)]" } }
-        if ($row.agent -and $row.agent -ne $row.value) { $flag += '  *agent' }
-        $label = '{0,-8} {1,-21} {2}{3}' -f $row.group,$row.label,$value,$flag
-        $i = $SettingList.Items.Add([pscustomobject]@{Label=$label;Row=$row})
+        if (!$row) { continue }
+        $counts[$row.state]++
+        if ($row.group -ne $group) {
+            $group = $row.group
+            [void]$SettingList.Items.Add([pscustomobject]@{Header=$group.ToUpper();HeaderVis='Visible';RowVis='Collapsed';Selectable=$false;Row=$null})
+        }
+        $where = if ($row.state -eq 'builtin') { 'works without setup' }
+            elseif ($row.where) { $row.where } else { 'not configured' }
+        if ($row.agent -and $row.agent -ne $row.value) { $where = "agent: $($row.agent)" }
+        $item = [pscustomobject]@{Header='';HeaderVis='Collapsed';RowVis='Visible';Selectable=$true;Row=$row
+            Label=$row.label; Where=$where; Dot=$palette[$row.state]; StateText=(Get-StateText $row)}
+        $i = $SettingList.Items.Add($item)
         if ($row.key -eq $key) { $SettingList.SelectedIndex = $i }
     }
-    if ($SettingList.SelectedIndex -lt 0 -and $SettingList.Items.Count) { $SettingList.SelectedIndex = 0 }
+    if ($SettingList.SelectedIndex -lt 0) { $SettingList.SelectedIndex = 1 }
+    $parts = @("$($counts.ready) found")
+    if ($counts.missing) { $parts += "$($counts.missing) missing" }
+    if ($counts.off) { $parts += "$($counts.off) not set" }
+    if ($counts.builtin) { $parts += "$($counts.builtin) built-in" }
+    $SettingsSummary.Text = $parts -join '   '
     $lines = @()
     $spaces = @($Result.workspaces.PSObject.Properties)
-    $lines += if ($spaces.Count) { 'workspaces: ' + (($spaces | ForEach-Object { "$($_.Name) = $($_.Value)" }) -join ';  ') }
-        else { 'workspaces: none registered (clipflow workspace add NAME PATH)' }
+    $lines += if ($spaces.Count) { 'Workspaces: ' + (($spaces | ForEach-Object { "$($_.Name) = $($_.Value)" }) -join ';  ') }
+        else { 'Workspaces: none registered yet (clipflow workspace add NAME PATH).' }
     $missing = @($Result.requirements | Where-Object { !$_.ok })
-    $lines += if ($missing.Count) { $missing | ForEach-Object { "$($_.name): $($_.fix)" } }
-        else { 'player: ' + (($Result.requirements | ForEach-Object { $_.name }) -join ', ') + ' found' }
+    $lines += if ($missing.Count) { $missing | ForEach-Object { "Player: $($_.name) missing. $($_.fix)" } }
+        else { 'Player: ' + (($Result.requirements | ForEach-Object { $_.name }) -join ', ') + ' found.' }
     $SettingsSystem.Text = Join-Lines $lines
     Show-Setting
 }
 
 function Show-Setting {
-    $row = $SettingList.SelectedItem.Row
+    $item = $SettingList.SelectedItem
+    if ($item -and !$item.Selectable) {
+        # Group headers are labels only.
+        $SettingList.SelectedIndex = [math]::Min($SettingList.SelectedIndex + 1, $SettingList.Items.Count - 1)
+        return
+    }
+    $row = $item.Row
     $BrowseSetting.IsEnabled = $SaveSetting.IsEnabled = $ClearSetting.IsEnabled = [bool]$row
     if (!$row) { return }
-    $SettingTitle.Text = "$($row.label)   $($row.key)"
-    $SettingHelp.Text = $row.help
+    Draw-Art $row.key
+    $SettingTitle.Text = $row.label
+    $SettingKey.Text = $row.key
+    $SettingHelp.Text = $row.purpose
     $SettingValue.Text = $row.value
     $BrowseSetting.Visibility = if ($row.kind -eq 'flag') { 'Collapsed' } else { 'Visible' }
+    $SettingState.Foreground = $palette[$row.state]
+    $SettingState.Text = switch ($row.state) {
+        'ready' { if ($row.kind -eq 'flag') { 'On.' } else { "Found: $($row.where)" } }
+        'missing' { "Missing. ClipFlow looks in $($row.where)`n$($row.impact)" }
+        'builtin' { "Works without setup. $($row.impact)" }
+        default { if ($row.kind -eq 'flag') { 'Off.' } else { "Not set. $($row.impact)" } }
+    }
     $notes = @()
-    if ($row.agent) { $notes += "The Codex agent uses its own value: $($row.agent)" }
+    if ($row.agent) {
+        $found = if ($row.agent_state -eq 'ready') { 'found' } else { 'not found' }
+        $notes += "The Codex agent uses its own value ($found): $($row.agent)"
+    }
     if ($row.environment) { $notes += "This terminal overrides it with: $($row.environment)" }
     $SettingSource.Text = Join-Lines $notes
 }
@@ -159,28 +299,203 @@ function Find-Setting {
     }
 }
 
+$library = @{ Category='effects'; Loaded=$false; Counts=@(); Key=$null; Path=$null; Player=$null }
+$glyphs = @{ sources=@('>','#9FCBFA'); effects=@('*','#68E09F'); transitions=@('|>','#68E09F'); overlays=@('[]','#FFC172')
+    sounds=@('~','#9FCBFA'); recipe=@('~~','#FFC172'); hyperframes=@('Aa','#FFC172'); blender=@('3D','#9FCBFA') }
+$libraryInput = [Windows.Threading.DispatcherTimer]::new()
+$libraryInput.Interval = [TimeSpan]::FromMilliseconds(250)
+$libraryInput.add_Tick({ $libraryInput.Stop(); Request-Library $false })
+
+function Request-Library([bool]$Refresh) {
+    $LibraryCount.Text = 'Reading...'
+    Send-Review 'library' @{category=$library.Category;query=$LibraryFilter.Text.Trim();refresh=$Refresh}
+}
+
+function Show-Library {
+    if ($review.Editing) { return }
+    if ($state.Ready) { Set-Playback $false }
+    $Help.Visibility = $Projects.Visibility = $SettingsView.Visibility = 'Collapsed'
+    $LibraryView.Visibility = 'Visible'
+    Request-Library $true
+    [void]$LibraryFilter.Focus()
+}
+
+function Stop-Sound {
+    if ($library.Player) { $library.Player.Stop(); $library.Player.Close() }
+    $PlaySound.Content = 'play'
+}
+
+function Hide-Library {
+    if (!$LibraryView.IsVisible) { return }
+    Stop-Sound
+    $LibraryView.Visibility = 'Collapsed'
+    [void]$window.Focus()
+}
+
+function Fill-LibraryTabs {
+    $LibraryTabs.Children.Clear()
+    foreach ($tab in @($library.Counts)) {
+        if (!$tab) { continue }
+        $count = if ($null -eq $tab.count) { '?' } else { $tab.count }
+        $button = [Windows.Controls.Button]::new()
+        $button.Content = "$($tab.label) $count"
+        $button.Tag = $tab.id
+        $button.ToolTip = $tab.about
+        $button.Foreground = if ($tab.id -eq $library.Category) { '#68E09F' } else { '#A6B0B4' }
+        if ($tab.id -eq $library.Category) { $button.BorderBrush = '#68E09F'; $button.BorderThickness = [Windows.Thickness]::new(0,0,0,2) }
+        $button.add_Click({ param($sender) Select-LibrarySection $sender.Tag })
+        [void]$LibraryTabs.Children.Add($button)
+    }
+}
+
+function Select-LibrarySection($Id) {
+    if ($Id -eq $library.Category) { return }
+    $library.Category = $Id
+    $LibraryFilter.Text = ''
+    Fill-LibraryTabs
+    Request-Library $false
+}
+
+function Fill-Library($Result) {
+    if ($Result.counts) { $library.Counts = @($Result.counts) }
+    Fill-LibraryTabs
+    $LibraryAbout.Text = $Result.about
+    $LibraryList.Items.Clear()
+    foreach ($item in @($Result.items)) {
+        if (!$item) { continue }
+        $glyph = $glyphs[$(if ($item.kind -eq 'recipe') { 'recipe' } else { $library.Category })]
+        [void]$LibraryList.Items.Add([pscustomobject]@{Item=$item; Title=$item.title; Meta=$item.meta
+            Thumb = if ($item.thumb) { $item.thumb } else { $null }
+            Glyph=$glyph[0]; GlyphColor=$glyph[1]; Flag = if ($item.missing) { 'file moved' } else { '' }})
+    }
+    $shown = $LibraryList.Items.Count
+    $LibraryCount.Text = if ($Result.empty) { $Result.empty }
+        elseif ($Result.total -gt $shown) { "Showing $shown of $($Result.total). Type to narrow the list." }
+        else { Format-Count $Result.total "item" }
+    if ($shown) { $LibraryList.SelectedIndex = 0 } else { Clear-LibraryItem }
+}
+
+function Clear-LibraryItem {
+    Stop-Sound
+    $library.Key = $library.Path = $null
+    $LibraryImage.Source = $null
+    $LibraryPlaceholder.Text = ''
+    $LibraryTitle.Text = $LibraryMeta.Text = $LibraryDetail.Text = $LibraryPath.Text = ''
+    $PlaySound.Visibility = 'Collapsed'
+    $RevealItem.IsEnabled = $false
+}
+
+function Request-LibraryItem {
+    $item = $LibraryList.SelectedItem.Item
+    if (!$item) { return }
+    Stop-Sound
+    $library.Key = $item.key
+    $library.Path = $item.path
+    $LibraryTitle.Text = $item.title
+    $LibraryMeta.Text = $item.meta
+    $LibraryDetail.Text = ''
+    $LibraryPath.Text = $item.path
+    $LibraryImage.Source = $null
+    $LibraryPlaceholder.Text = 'Rendering preview...'
+    $PlaySound.Visibility = 'Collapsed'
+    $RevealItem.IsEnabled = [bool]$item.path
+    Send-Review 'library_item' @{category=$library.Category;key=$item.key}
+}
+
+function Show-LibraryItem($Result) {
+    if ($Result.key -ne $library.Key) { return }  # The selection moved on.
+    if ($Result.image -and [IO.File]::Exists($Result.image)) {
+        $bmp = [Windows.Media.Imaging.BitmapImage]::new()
+        $bmp.BeginInit()
+        $bmp.CacheOption = 'OnLoad'
+        $bmp.StreamSource = [IO.MemoryStream]::new([IO.File]::ReadAllBytes($Result.image))
+        $bmp.EndInit()
+        $bmp.Freeze()
+        $LibraryImage.Source = $bmp
+        $LibraryPlaceholder.Text = ''
+    } else {
+        $LibraryPlaceholder.Text = switch ($Result.kind) { 'recipe' { 'Layered sound recipe' } 'subtitle' { 'Subtitle style (.ass)' } default { 'No preview' } }
+    }
+    $lines = @()
+    if ($Result.description) { $lines += $Result.description }
+    if ($Result.tags) { $lines += 'Tags: ' + (@($Result.tags) -join ', ') }
+    if ($Result.problem) { $lines += $Result.problem }
+    if ($Result.kind -eq 'python') {
+        if ($Result.media) {
+            $library.Path = $Result.media
+            $LibraryPath.Text = $Result.media
+            $RevealItem.IsEnabled = $true
+            $lines += 'Saved demo frame. Open the Qt player to play the preview.'
+        }
+    } elseif ($library.Category -eq 'effects') { $lines += 'Left: the plain frame. Right: with this effect.' }
+    if ($library.Category -eq 'transitions') { $lines += 'Left: outgoing shot. Right: the transition at its strongest frame.' }
+    if ($Result.layers) { $lines += 'Layers: ' + (@($Result.layers) -join ', ') }
+    if ($Result.missing) { $lines += 'The file is no longer at this path. Analysis results are kept.' }
+    $LibraryDetail.Text = Join-Lines $lines
+    $PlaySound.Visibility = if ($Result.playable) { 'Visible' } else { 'Collapsed' }
+}
+
+function Switch-Sound {
+    if ($PlaySound.Content -eq 'stop') { Stop-Sound; return }
+    if (!$library.Path) { return }
+    if (!$library.Player) {
+        $library.Player = [Windows.Media.MediaPlayer]::new()
+        $library.Player.add_MediaEnded({ $PlaySound.Content = 'play' })
+    }
+    $library.Player.Open([Uri]::new($library.Path))
+    $library.Player.Play()
+    $PlaySound.Content = 'stop'
+}
+
 function Hide-Projects {
     $Projects.Visibility = 'Collapsed'
     [void]$window.Focus()
+}
+
+$palette = @{ ready='#68E09F'; missing='#FF9678'; off='#70787B'; builtin='#9FCBFA' }
+
+function Format-Ago($Seconds) {
+    $minutes = [int](([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$Seconds) / 60)
+    if ($minutes -lt 1) { return 'agent now' }
+    return "agent $($minutes)m ago"
+}
+
+function Format-Count([int]$Count,[string]$Word) {
+    if ($Count -eq 1) { return "1 $Word" }
+    return "$Count $($Word)s"
 }
 
 function Fill-Projects {
     $selected = $ProjectList.SelectedItem.Row.live
     $ProjectList.Items.Clear()
     $text = $ProjectFilter.Text.Trim()
+    $shown = 0
     foreach ($row in @($review.Projects)) {
+        if (!$row) { continue }
         if ($row.hidden -and !$ProjectAll.IsChecked -and !$row.current) { continue }
         if ($text -and $row.name -notlike "*$text*") { continue }
-        $notes = if ($null -eq $row.open_notes) { '?' } else { $row.open_notes }
-        $kind = switch ($row.kind) { 'live' { "$($row.versions) versions  $notes open" } 'previews' { "$($row.versions) previews" } default { 'unreadable' } }
-        $mark = if ($row.current) { '>' } else { ' ' }
-        $name = if ($row.name.Length -gt 26) { $row.name.Substring(0,25) + '~' } else { $row.name }
-        $label = '{0} {1,-26}  {2}  {3}' -f $mark,$name,(Format-Stamp $row.modified),$kind
-        if ($row.agent -and ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $row.agent) -lt 3600) { $label += '  agent active' }
-        $i = $ProjectList.Items.Add([pscustomobject]@{Label=$label;Row=$row})
+        $notes = [int]$row.open_notes
+        $kind = switch ($row.kind) { 'live' { 'live history' } 'previews' { 'previews only' } default { 'unreadable' } }
+        $recent = $row.agent -and ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $row.agent) -lt 3600
+        $card = [pscustomobject]@{
+            Row=$row; Name=$row.name; When=(Format-Stamp $row.modified); Kind=$kind
+            Versions = Format-Count $row.versions $(if ($row.kind -eq 'previews') { 'preview' } else { 'version' })
+            Notes = if ($notes -eq 1) { '1 open note' } else { "$notes open notes" }
+            NotesVis = if ($notes -gt 0) { 'Visible' } else { 'Collapsed' }
+            Agent = if ($recent) { Format-Ago $row.agent } else { '' }
+            AgentVis = if ($recent) { 'Visible' } else { 'Collapsed' }
+            Current='open now'; CurrentVis = if ($row.current) { 'Visible' } else { 'Collapsed' }
+            Accent = if ($row.current) { '#68E09F' } elseif ($notes -gt 0) { '#FFC172' } else { '#23292C' }
+            Fade = if ($row.hidden) { 0.6 } else { 1.0 }
+            Thumb = if ($row.thumb) { $row.thumb } else { $null }
+            Placeholder = if ($row.thumb) { '' } else { 'no preview' }
+        }
+        $i = $ProjectList.Items.Add($card)
+        $shown++
         if ($row.live -eq $selected -or (!$selected -and $row.current)) { $ProjectList.SelectedIndex = $i }
     }
     if ($ProjectList.SelectedIndex -lt 0 -and $ProjectList.Items.Count) { $ProjectList.SelectedIndex = 0 }
+    if (!$shown) { $SessionHint.Text = 'No project matches the filter.' }
     Fill-Sessions
 }
 
@@ -189,14 +504,18 @@ function Fill-Sessions {
     $row = $ProjectList.SelectedItem.Row
     if (!$row) { return }
     if ($row.kind -eq 'previews') {
-        [void]$SessionList.Items.Add([pscustomobject]@{Label='finished previews become versions';Id=$null})
+        $SessionHint.Text = 'Opening this project turns its finished previews into versions you can review.'
         return
     }
-    foreach ($item in @($row.session_rows)) {
-        if (!$item) { continue }
-        $now = if ($item.active) { '  (current)' } else { '' }
-        $label = '{0}  {1} v  {2}{3}' -f (Format-Stamp $item.started),$item.versions,$item.title,$now
-        $i = $SessionList.Items.Add([pscustomobject]@{Label=$label;Id=$item.id;Active=$item.active})
+    $rows = @($row.session_rows | Where-Object { $_ })
+    $SessionHint.Text = if ($rows.Count -gt 1) { 'Each agent run or opened video starts a session. Pick one to bring it back.' }
+        else { 'One session so far. A new agent run or opened video adds another here.' }
+    foreach ($item in $rows) {
+        $meta = '{0}   {1}' -f (Format-Stamp $item.started),(Format-Count $item.versions 'version')
+        if ($item.active) { $meta += '   current' }
+        $card = [pscustomobject]@{Title=$item.title;Meta=$meta;Id=$item.id;Active=$item.active
+            Accent = if ($item.active) { '#68E09F' } else { '#23292C' }}
+        $i = $SessionList.Items.Add($card)
         if ($item.active) { $SessionList.SelectedIndex = $i }
     }
 }
@@ -415,6 +734,7 @@ function Show-SelectedNote {
 function Update-Notes($Rows) {
     $review.Notes = @($Rows | Where-Object { $_ })
     $ShowNotes.Content = "notes $($review.Notes.Count)"
+    $ShowNotes.Opacity = if ($review.Notes.Count) { 1 } else { 0.45 }
     $selected = $NoteList.SelectedItem.Note.id
     $NoteList.Items.Clear()
     foreach ($row in $review.Notes) {
@@ -547,6 +867,15 @@ function Invoke-ReviewKey($Event) {
         if ($SettingsView.IsVisible) { Hide-Settings } else { Show-Settings }
         return $true
     }
+    if ($mods -eq 'Control' -and $key -eq 'L') {
+        if ($LibraryView.IsVisible) { Hide-Library } else { Show-Library }
+        return $true
+    }
+    if ($LibraryView.IsVisible) {
+        if ($key -eq 'Escape') { Hide-Library; return $true }
+        $Event.Handled = $false
+        return $true
+    }
     if ($SettingsView.IsVisible) {
         if ($key -eq 'Escape') { Hide-Settings; return $true }
         if ($key -eq 'Return') { Save-Setting $SettingValue.Text; return $true }
@@ -570,6 +899,11 @@ function Invoke-ReviewKey($Event) {
     if ($key -eq 'Return') { return $true }
     if ($key -in 'F1','H','OemQuestion') { if (!$Event.IsRepeat) { Switch-Help }; return $true }  # Never re-click a focused resolve button.
     if ($mods -eq 'Control' -and $key -eq 'O') { Open-Dialog; return $true }
+    if ($mods -eq 'Control' -and $key -eq 'T') {
+        $window.Topmost = !$window.Topmost
+        Show-Message $(if ($window.Topmost) { 'Always on top. Ctrl+T releases.' } else { 'No longer on top.' })
+        return $true
+    }
     if (!$state.Ready -or !$review.Clock) { $Event.Handled = $false; return $false }
     $n = Get-CurrentFrame
     switch ($key.ToString()) {
@@ -617,6 +951,19 @@ function Receive-Review($Request,$Result) {
             ($missing | ForEach-Object { "$($_.name): $($_.fix)" }) -join [Environment]::NewLine
         } else { 'Player ready: ' + (($Result.requirements | ForEach-Object { $_.name }) -join ', ') + ' found.' }
         Fill-Projects
+        return
+    }
+    if ($Request.action -eq 'library') {
+        if ($Result.error) { $LibraryCount.Text = $Result.error; return }
+        if ($Result.category -eq $library.Category) { Fill-Library $Result }
+        return
+    }
+    if ($Request.action -eq 'library_item') {
+        if ($Result.error) {
+            if ($Request.key -eq $library.Key) { $LibraryPlaceholder.Text = $Result.error }
+            return
+        }
+        Show-LibraryItem $Result
         return
     }
     if ($Request.action -in 'settings','setting') {
@@ -734,12 +1081,16 @@ $loops.Interval = [TimeSpan]::FromMilliseconds(15)
 $loops.add_Tick({
     if ($review.Loop -and $state.Playing -and $review.Clock -and (Get-CurrentFrame) -gt $review.Out) { Restart-Loop }
 })
-$window.add_Closed({ $loops.Stop(); $responses.Stop(); $messages.Stop() })
+$window.add_Closed({ $loops.Stop(); $responses.Stop(); $messages.Stop(); $libraryInput.Stop(); Stop-Sound })
 $Rail.add_SizeChanged({ Draw-Notes })
-$OpenFile.add_Click({ Open-Dialog })
 $ShowHelp.add_Click({ Switch-Help })
 $ShowProjects.add_Click({ if ($Projects.IsVisible) { Hide-Projects } else { Show-Projects } })
 $ProjectFilter.add_TextChanged({ Fill-Projects })
+$ShowLibrary.add_Click({ if ($LibraryView.IsVisible) { Hide-Library } else { Show-Library } })
+$LibraryFilter.add_TextChanged({ $libraryInput.Stop(); $libraryInput.Start() })
+$LibraryList.add_SelectionChanged({ Request-LibraryItem })
+$PlaySound.add_Click({ Switch-Sound })
+$RevealItem.add_Click({ if ($library.Path) { Start-Process explorer.exe "/select,`"$($library.Path)`"" } })
 $ShowSettings.add_Click({ if ($SettingsView.IsVisible) { Hide-Settings } else { Show-Settings } })
 $SettingList.add_SelectionChanged({ $SettingMessage.Text = ''; Show-Setting })
 $SaveSetting.add_Click({ Save-Setting $SettingValue.Text })

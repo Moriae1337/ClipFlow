@@ -13,6 +13,8 @@ AUDIO_SUFFIXES = {".wav", ".mp3", ".flac", ".aac", ".m4a", ".ogg", ".opus"}
 
 SHARED_SFX = "shared:sfx"
 SHARED_OVERLAYS = "shared:overlays"
+VISUAL_ROOTS = ("overlays", "assets")
+STILL_SUFFIXES = {".png", ".jpeg", ".jpg", ".webp"}
 
 
 def _library(kind: str) -> Optional[Path]:
@@ -132,14 +134,24 @@ class Workspace:
             raise ValueError("Expected a shared sound effect file")
         return source
 
-    def overlay(self, path: str) -> Path:
-        """Resolve local or explicitly shared PNG and ASS inputs."""
-        if path.startswith(SHARED_OVERLAYS + "/"):
-            _, source = _shared_path(path, "overlays")
-            if source.suffix.lower() not in {".ass", ".png"} or not source.is_file():
-                raise ValueError("Expected a shared PNG or ASS overlay")
+    def visual_asset(self, path: str, *, video: bool = True) -> Path:
+        """Resolve a workspace file or a reference under a configured visual library."""
+        suffixes = STILL_SUFFIXES | {".ass"}
+        if video:
+            suffixes |= VIDEO_SUFFIXES
+        if path.startswith("shared:"):
+            kind = path.partition("/")[0].removeprefix("shared:")
+            if kind not in VISUAL_ROOTS:
+                raise ValueError("Unknown shared visual library")
+            _, source = _shared_path(path, kind)
+            if source.suffix.lower() not in suffixes or not source.is_file():
+                raise ValueError("Expected a supported shared visual file")
             return source
-        return self._media(path, {".ass", ".png"})
+        return self._media(path, suffixes)
+
+    def overlay(self, path: str) -> Path:
+        """Resolve a still image or ASS script without broadening the video workspace."""
+        return self.visual_asset(path, video=False)
 
     def create_run(self, job_id: str) -> Path:
         """Create a fresh output directory without reusing existing results."""

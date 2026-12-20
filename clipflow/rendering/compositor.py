@@ -4,13 +4,15 @@ from typing import Callable, Iterable, Optional
 
 import numpy as np
 
-from clipflow.contracts.transition import BlendMode, Transition, TransitionWindow
+from clipflow.contracts.compositing import BlendMode
+from clipflow.contracts.transition import Transition, TransitionWindow
+from clipflow.contracts.visual_recipe import VisualRecipe
 from clipflow.rendering.blend import BlendSpace
 from clipflow.rendering.displace import MapReader
 from clipflow.rendering.layer_merge import apply_matte, merge_layer
 from clipflow.rendering.light_wrap import light_wrap
 from clipflow.rendering.stack_cpu import render_stack
-from clipflow.rendering.surfaces import render_surface
+from clipflow.rendering.surfaces import render_surface, surface_layers
 from clipflow.rendering.wipes import reveal
 
 
@@ -77,66 +79,130 @@ def render_transition_frame(
     if window.mode != step.mode or window.end - window.start != step.duration_frames:
         raise ValueError("Window mode or duration differs from the transition.")
     positions = window.sources(frame)
-    if (step.track_matte is None) != (matte is None):
-        raise ValueError("Track matte plan and coverage must be supplied together.")
-    strength = step.track_matte.strength_at(window.progress(frame)) if step.track_matte else 0.0
 
-    def layers() -> Iterable[np.ndarray]:
-        background = None
-        for side, stack in enumerate((step.outgoing, step.incoming)):
-            position = positions[side]
-            if position is None:
-                continue
-            start, end = window.start, window.end
-            if window.mode == "cut":
-                if side == 0:
-                    end = window.cut
-                else:
-                    start = window.cut
-            image = render_stack(
-                read_layer(step.after_clip + side, position),
+    def read_input(side):
+        position = positions[side]
+        if position is None:
+            raise ValueError("Requested an inactive transition input.")
+        return read_layer(step.after_clip + side, position)
+
+    return render_recipe_frame(
+        step,
+        frame - window.start,
+        step.duration_frames,
+        read_input,
+        cut_frame=window.cut - window.start,
+        yuv=yuv,
+        matte=matte,
+        maps=maps,
+    )
+
+
+def render_recipe_frame(
+    recipe: VisualRecipe,
+    frame: int,
+    frame_count: int,
+    read_input: Callable[[int], np.ndarray],
+    *,
+    cut_frame: Optional[int] = None,
+    yuv: bool = False,
+    matte: Optional[np.ndarray] = None,
+    maps: Optional[MapReader] = None,
+) -> np.ndarray:
+    """Compose one local VFX frame using lazily supplied visual inputs.
+
+    :param frame: Zero-based index in the entire effect window.
+    :param read_input: Read the prepared A (0) or B (1) layer for this frame.
+    :param cut_frame: First local B frame, including either window boundary.
+        Omit for a standalone stack or for a two-input composite.
+    """
+    if type(frame) is not int or type(frame_count) is not int or not 0 <= frame < frame_count:
+        raise ValueError("Frame outside the visual recipe.")
+    if cut_frame is not None and (type(cut_frame) is not int or not 0 <= cut_frame <= frame_count):
+        raise ValueError("Cut outside the visual recipe.")
+    if recipe.mode == "cut" and cut_frame is None and not recipe.standalone:
+        raise ValueError("Side-specific effects need a local cut frame.")
+    visible = int(cut_frame is not None and frame >= cut_frame)
+    progress = frame / frame_count
+    if (recipe.track_matte is None) != (matte is None):
+        raise ValueError("Track matte plan and coverage must be supplied together.")
+    strength = recipe.track_matte.strength_at(progress) if recipe.track_matte else 0.0
+
+    def prepared() -> Iterable[np.ndarray]:
+        for side, stack in enumerate((recipe.outgoing, recipe.incoming)):
+            start, end = 0, frame_count
+            if recipe.mode == "cut":
+                if side != visible:
+                    continue
+                if cut_frame is not None:
+                    if side == 0:
+                        end = cut_frame
+                    else:
+                        start = cut_frame
+            yield render_stack(
+                read_input(side),
                 stack,
-                frame - window.start,
-                frame_count=step.duration_frames,
-                segment_start=start - window.start,
-                segment_end=end - window.start,
+                frame,
+                frame_count=frame_count,
+                segment_start=start,
+                segment_end=end,
                 maps=maps,
                 yuv=yuv,
-                matrix=step.blend_matrix,
+                matrix=recipe.blend_matrix,
             )
 
+    def layers(inputs) -> Iterable[np.ndarray]:
+        background = None
+        for side, image in enumerate(inputs):
             if side == 1 and matte is not None:
-                if matte.shape != image.shape[:2] or not np.isfinite(matte).all() or matte.min() < 0 or matte.max() > 1:
+                if (
+                    matte.shape != image.shape[:2]
+                    or not np.isfinite(matte).all()
+                    or matte.min() < 0
+                    or matte.max() > 1
+                ):
                     raise ValueError("Expected finite canvas-sized matte coverage in [0, 1].")
                 image = apply_matte(image, matte, strength)
-            if side == 1 and step.wipe is not None:
+            if side == 1 and recipe.wipe is not None:
                 image = reveal(
-                    image, step.wipe, frame - window.start, step.duration_frames,
-                    space=step.blend_matrix if yuv else "rgb",
+                    image,
+                    recipe.wipe,
+                    frame,
+                    frame_count,
+                    space=recipe.blend_matrix if yuv else "rgb",
                 )
-            if step.light_wrap is not None:
+            if recipe.light_wrap is not None:
                 if side == 0:
                     background = image
                 else:
-                    radius, gain = step.light_wrap.sample(window.progress(frame))
-                    image = light_wrap(background, image, radius, gain, step.blend_matrix if yuv else "rgb")
+                    radius, gain = recipe.light_wrap.sample(progress)
+                    image = light_wrap(background, image, radius, gain, recipe.blend_matrix if yuv else "rgb")
             yield image
 
-    if step.surface is not None:
-        outgoing, incoming = layers()
-        image = render_surface(
-            outgoing, incoming, step.surface, frame - window.start, step.duration_frames, yuv=yuv
-        )
+    inputs = prepared()
+    split = recipe.surface is not None and bool(
+        recipe.wipe or recipe.track_matte or recipe.light_wrap or recipe.blend_mode != "normal"
+    )
+    if recipe.surface is not None and not split:
+        outgoing, incoming = inputs
+        image = render_surface(outgoing, incoming, recipe.surface, frame, frame_count, yuv=yuv)
     else:
+        if split:
+            inputs = surface_layers(*inputs, recipe.surface, frame, frame_count, yuv=yuv)
         image = composite_frame(
-            layers(),
-            blend_mode=step.blend_mode,
-            strength=step.blend_at(window.progress(frame)),
-            space=step.blend_matrix if yuv else "rgb",
+            layers(inputs),
+            blend_mode=recipe.blend_mode,
+            strength=recipe.blend_at(progress),
+            space=recipe.blend_matrix if yuv else "rgb",
         )
-    if not step.post or not step.post.effects:
+    if not recipe.post or not recipe.post.effects:
         return image
     return render_stack(
-        image, step.post, frame - window.start, frame_count=step.duration_frames,
-        maps=maps, yuv=yuv, matrix=step.blend_matrix,
+        image,
+        recipe.post,
+        frame,
+        frame_count=frame_count,
+        maps=maps,
+        yuv=yuv,
+        matrix=recipe.blend_matrix,
     )

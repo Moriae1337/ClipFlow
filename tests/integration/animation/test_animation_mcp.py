@@ -24,7 +24,7 @@ def test_visual_recipe_contexts(tmp_path):
             return (await server.call_tool(name, kwargs))[1]
 
         catalog = (await call("animation_catalog"))["unified"]["recipes"]
-        recipe = "transition:impact"
+        recipe = "recipe:impact"
         revision = catalog["shake"][recipe]["revision"]
         stack = await call("visual_recipe", recipe_id=recipe, revision=revision, frames=5, as_stack=True)
         cut = await call("visual_recipe", recipe_id=recipe, frames=5, after_clip=2)
@@ -32,13 +32,13 @@ def test_visual_recipe_contexts(tmp_path):
         assert cut["transition"]["after_clip"] == 2
         assert "effects" in await call("visual_recipe", recipe_id="animation:impact", frames=5)
         assert "program" in await call("visual_recipe", recipe_id="builtin:bad_tv", frames=5)
-        over = await call("visual_recipe", recipe_id="transition:push", frames=5, after_clip=0)
+        over = await call("visual_recipe", recipe_id="recipe:push", frames=5, after_clip=0)
         assert over["required_at_cut"] == {"left_tail": 3, "right_head": 2}
         assert "left_tail" not in over["transition"]
         with pytest.raises(ToolError, match="revision"):
             await call("visual_recipe", recipe_id=recipe, frames=5, revision="stale", after_clip=0)
         with pytest.raises(ToolError, match="post-only"):
-            await call("visual_recipe", recipe_id="transition:push", frames=5, as_stack=True)
+            await call("visual_recipe", recipe_id="recipe:push", frames=5, as_stack=True)
 
     anyio.run(run)
 

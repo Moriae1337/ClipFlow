@@ -5,11 +5,15 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, StrictInt
 
+from clipflow.application.editing.personal_effects import Publication
 from clipflow.application.mcp import edit_workflow, review_memory
+from clipflow.application.mcp.project_effects import EffectsAt, ExtractRecipe, project_effects
 from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
 from clipflow.interfaces.mcp.compact_routes import ACTIONS, CompactActions, guide
 from clipflow.interfaces.mcp.render_review import RenderReview, TaskScope
 from clipflow.interfaces.mcp.tools import with_sheets
+
+_EFFECT_ACTIONS = {"effects_at": EffectsAt, "extract_recipe": ExtractRecipe}
 
 
 class TrialTiming(BaseModel):
@@ -107,6 +111,10 @@ def create_compact_server(jobs):
         from clipflow.application.mcp.capabilities import get_capabilities
 
         if guide_for is not None:
+            if guide_for == "compose_layers" and action in _EFFECT_ACTIONS:
+                return dict(group=guide_for, action=action, options=_EFFECT_ACTIONS[action].model_json_schema())
+            if guide_for == "compose_layers" and action == "publish_recipe":
+                return dict(group=guide_for, action=action, options=Publication.model_json_schema())
             if guide_for == "review_edit" and action == "workflow":
                 return dict(group=guide_for, action=action, options=edit_workflow.workflow_schema())
             if guide_for == "review_edit" and action in review_memory.ACTIONS:
@@ -115,6 +123,18 @@ def create_compact_server(jobs):
             if guide_for == "plan_cut" and action in (None, "timing"):
                 return {"group": guide_for, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
             result = await actions.describe(guide_for, action)
+            if guide_for == "compose_layers" and action is None:
+                result["actions"].extend([*_EFFECT_ACTIONS, "publish_recipe"])
+            if guide_for == "compose_layers" and action == "save_recipe":
+                result["example"] = dict(name="Light pass", fps=30, frames=12, recipe={
+                    "mode": "over", "wipe": {"kind": "linear_wipe"},
+                    "post": {"effects": [{"kind": "bloom", "params": {"intensity": 0.4}}]},
+                })
+                result["next"] = (
+                    "Expand with recipe_id, frames and after_clip. Check required_at_cut against real handles. "
+                    "Keep name, fps and frames outside recipe. Bloom intensity is 0 to 1. "
+                    "Use the returned ID. Audition close duplicate_check matches before publishing."
+                )
             if guide_for == "review_edit" and action in ("frames", "listen"):
                 schema = result["options"]
                 result["options"] = {**schema, "properties": {**schema["properties"], "run": {
@@ -133,7 +153,7 @@ def create_compact_server(jobs):
                     "discover": {"action": "catalog", "options": {"intent": "follow fast motion"}},
                     "compare": {"action": "audition", "options": {
                         "video": "cut.mp4", "start_frame": 24, "duration_frames": 12,
-                        "cut_frame": 30, "candidates": ["transition:impact", "echo"]}},
+                        "cut_frame": 30, "candidates": ["recipe:impact", "echo"]}},
                     "example": {
                         "action": "adjust",
                         "options": {
@@ -168,7 +188,7 @@ def create_compact_server(jobs):
             "features": features,
             "executables": info["executables"],
             "shared_sfx": info["shared_sfx_folder"],
-            "vfx": "Discover VFX with compose_layers.catalog, compare via audition, apply timed stacks via adjust.",
+            "vfx": "Discover VFX, assets and overlays with compose_layers.catalog, compare via audition, apply timed stacks via adjust.",
             "inference_tested": False,
         }
 
@@ -318,12 +338,22 @@ def create_compact_server(jobs):
 
     @server.tool(structured_output=False)
     async def compose_layers(action: str, options: dict, task_scope: TaskScope | None = None):
-        """Discover VFX via catalog (intent), audition candidates against video, then adjust, grade or add overlays.
+        """Search VFX, assets and overlays together via catalog (intent, optional types list: vfx, asset, overlay).
 
+        To index new visual assets and overlays, use index_assets (op=next), describe sheets and save until done.
         Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
         Compare blend:screen and blend:overlay via audition with overlay.path and source_start_seconds.
         For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
+        Use effects_at with plan and seconds, then extract_recipe by layer_id or after_clip.
+        Use publish_recipe only when asked to keep a personal preset across projects.
         """
+        if action in _EFFECT_ACTIONS:
+            request = _EFFECT_ACTIONS[action].model_validate(options)
+            return await anyio.to_thread.run_sync(project_effects, jobs.workspace, request)
+        if action == "publish_recipe":
+            from clipflow.application.mcp.custom_recipes import publish_visual
+
+            return await anyio.to_thread.run_sync(publish_visual, jobs.workspace, options)
         if (action in ("render", "stack", "encode") and options.get("preview") is None
                 and not options.get("transparent")):
             return await render("compose_layers", action, options, task_scope)

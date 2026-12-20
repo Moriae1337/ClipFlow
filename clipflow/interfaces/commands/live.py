@@ -235,6 +235,14 @@ def handle_live(args: argparse.Namespace) -> int:
         if args.publish is not None:
             print(publish(args.publish, args.folder))
             return 0
+        if not args.browser and not args.no_open and (getattr(args, "qt", False) or sys.platform != "win32"):
+            try:
+                from clipflow.interfaces.commands import live_qt
+            except ImportError:
+                if getattr(args, "qt", False):
+                    raise ValueError("The cross-platform player needs PySide6: uv sync --extra player") from None
+            else:
+                return live_qt.run(args.folder, base=Path.cwd())
         if sys.platform == "win32" and not args.browser and not args.no_open:
             rows = requirements()
             if any(r["required"] and not r["ok"] for r in rows):

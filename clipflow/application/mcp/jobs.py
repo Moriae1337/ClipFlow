@@ -775,9 +775,10 @@ class EditJobs:
 
     def measure_overlay(self, overlay: str, timestamps: list[float], width: int, height: int) -> dict:
         """Measure sampled ASS layers in output pixels without rendering a video."""
+        from clipflow.application.mcp.visual_assets import materialize
         from clipflow.rendering.measure_overlay import measure_overlay
 
-        return measure_overlay(self.workspace.overlay(overlay), timestamps, width, height)
+        return measure_overlay(materialize(self.workspace, overlay, video=False), timestamps, width, height)
 
     def preview_overlay(
         self,
@@ -868,11 +869,13 @@ class EditJobs:
         transparent: bool = False,
     ) -> dict:
         """Render an excerpt or, with no end bound, the entire video through EOF."""
+        from clipflow.application.mcp.visual_assets import materialize
         from clipflow.application.sources.inventory import probe_video
         from clipflow.rendering.overlay import render_overlay_with_diagnostics
 
         source = self.workspace.video(video, allow_generated=True)
-        asset = self.workspace.overlay(overlay)
+
+        asset = materialize(self.workspace, overlay, video=False)
         duration = probe_video(source)["duration_seconds"]
         source_end = duration if end is None else end
 

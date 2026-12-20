@@ -13,6 +13,7 @@ import numpy as np
 
 from clipflow.application.editing.layer_edit import replace_layer_source
 from clipflow.application.editing.mask_registry import MaskRegistryStore
+from clipflow.application.mcp.visual_assets import materialize
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.compositing import LayerMatte
 from clipflow.contracts.composition import Composition
@@ -41,7 +42,7 @@ def _source(ws: Workspace, path: str) -> Path:
     suffix = Path(path).suffix.lower()
     if suffix == ".ass":
         raise ValueError("Use render_overlay with transparent=True to convert ASS to MOV first")
-    return ws.overlay(path) if suffix == ".png" else ws.video(path, allow_generated=True)
+    return materialize(ws, path)
 
 
 def _check_stack(layer: VisualLayer) -> None:

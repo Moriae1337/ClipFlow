@@ -36,16 +36,20 @@ def register_animation(server, jobs, read, write):
     async def save_visual_recipe(
         name: str, fps: int, transition: Optional[dict] = None, stack: Optional[dict] = None,
         frames: Optional[int] = None, parent: Optional[str] = None, follow_wipe: bool = False,
+        recipe: Optional[dict] = None, keep_variant: bool = False,
     ) -> dict[str, Any]:
         """Save a self-contained transition or stack plus frames as a new immutable custom ID.
 
-        Supply the complete edited transition or a stack with frames, at least three frames.
+        Reuse identical local settings unless keep_variant requests a named copy. Check duplicate_check.
+        Supply recipe plus frames (at least three). Use outgoing, incoming and post stacks.
+        Use mode="over" to combine surface geometry, track_matte, wipe, light_wrap and blend_mode.
+        Also accepts a stack with frames or a complete placed transition on its own.
         Omit external maps. Clip, beat, shortage and handle bindings are discarded.
         Set parent to a prior custom ID to record lineage. Copy the returned file under the
         same relative path to reuse in another workspace. Use save_effect_preset for programs.
         """
         return await anyio.to_thread.run_sync(
-            save_custom, jobs.workspace, name, fps, transition, stack, frames, parent, follow_wipe
+            save_custom, jobs.workspace, name, fps, transition, stack, frames, parent, follow_wipe, recipe, keep_variant
         )
 
     @server.tool(annotations=read)

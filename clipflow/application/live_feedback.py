@@ -155,3 +155,41 @@ def update(folder, key, version, status, reply=None, *, user=False):
                                WHERE id=? AND version=?""", (status, reply, time.time(), key, version))
         if result.rowcount != 1:
             raise ValueError("Comment changed. Refresh before responding.")
+        if not user:
+            # Agents reply after publishing their fix, so the newest revision is the one that answers.
+            newest = next(reversed(session_files(folder)), None)
+            db.execute("CREATE TABLE IF NOT EXISTS answers (note TEXT, revision TEXT, status TEXT, at REAL)")
+            db.execute("INSERT INTO answers VALUES (?,?,?,?)", (key, newest, status, time.time()))
+
+
+def answered(folder: Path) -> dict[str, str]:
+    """Map each replied note to the revision that answered it, for the viewer only.
+
+    Replies logged before the answers table existed fall back to the newest later revision
+    published before the reply. A viewer's resolve moves ``updated``, so those may stay unlinked.
+    """
+    if not (folder / DB).is_file():
+        return {}
+    files = session_files(folder)
+    order = list(files)
+    result = {}
+    with closing(_open(folder)) as db:
+        logged = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='answers'").fetchone():
+            for row in db.execute("SELECT note, revision FROM answers WHERE status != 'in_progress' ORDER BY rowid"):
+                logged[row["note"]] = row["revision"]
+        for note in notes(folder):
+            if note["id"] in logged:
+                if logged[note["id"]] in files and logged[note["id"]] != note["revision"]:
+                    result[note["id"]] = logged[note["id"]]
+                continue
+            if note["status"] not in ("addressed", "needs_review") or not note["reply"]:
+                continue
+            later = order[order.index(note["revision"]) + 1:]
+            try:
+                fitting = [key for key in later if files[key].stat().st_mtime <= note["updated"]]
+            except OSError:
+                continue
+            if fitting:
+                result[note["id"]] = fitting[-1]
+    return result

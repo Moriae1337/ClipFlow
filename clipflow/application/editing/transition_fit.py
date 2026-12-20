@@ -1,5 +1,7 @@
 """Shorten editable transitions without changing the renderer clock."""
 
+from typing import TypeVar
+
 from pydantic import BaseModel
 
 from clipflow.contracts.effect_stack import (
@@ -13,7 +15,10 @@ from clipflow.contracts.effect_stack import (
 from clipflow.contracts.light_sweep import LightSweepEffect
 from clipflow.contracts.plan import EditPlan, PlanTransition
 from clipflow.contracts.scalar_curve import ScalarCurve, ScalarKey
+from clipflow.contracts.visual_recipe import TimedRecipe, VisualRecipe
 from clipflow.contracts.wipes import LinearWipe
+
+_Recipe = TypeVar("_Recipe", TimedRecipe, PlanTransition)
 
 
 def _curve(curve: ScalarCurve, frames: int, start: float, end: float) -> ScalarCurve:
@@ -68,7 +73,7 @@ def _stack(stack: EffectStack, frames: int) -> EffectStack:
     return stack.model_copy(update={"effects": effects})
 
 
-def sweep_for_wipe(step: PlanTransition) -> LightSweepEffect:
+def sweep_for_wipe(step: VisualRecipe) -> LightSweepEffect:
     """Validate the link and return the unique matching sweep."""
     wipe = step.wipe
     effects = step.post.effects if step.post else ()
@@ -81,7 +86,7 @@ def sweep_for_wipe(step: PlanTransition) -> LightSweepEffect:
     return sweep
 
 
-def _follow(step: PlanTransition) -> PlanTransition:
+def _follow(step: _Recipe) -> _Recipe:
     """Place one post sweep on the half-coverage line of a parallel wipe."""
     sweep = sweep_for_wipe(step)
     wipe = step.wipe
@@ -119,13 +124,15 @@ def shorten_transition(
     return result
 
 
-def shorten_recipe(step: PlanTransition, frames: int, *, follow_wipe: bool = False) -> PlanTransition:
+def shorten_recipe(step: _Recipe, frames: int, *, follow_wipe: bool = False) -> _Recipe:
     """Fit a detached recipe. Validate placement and source handles on the final EditPlan."""
     if type(frames) is not int or not 1 <= frames <= step.duration_frames:
         raise ValueError("Choose a positive duration no longer than the authored transition.")
     if frames == step.duration_frames:
         return step.model_copy(deep=True)
     if frames <= 2:
+        if isinstance(step, TimedRecipe):
+            return TimedRecipe(duration_frames=frames, alignment=step.alignment)
         fitted = PlanTransition(
             after_clip=step.after_clip, duration_frames=frames, alignment=step.alignment,
             beat_time=step.beat_time, left_tail=step.left_tail, right_head=step.right_head,

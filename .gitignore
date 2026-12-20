@@ -45,6 +45,7 @@ output/
 
 # JSON files (exclude runtime artifacts, preserve config & fixtures)
 *.json
+!clipflow/application/editing/visual_recipes.json
 !/.codex/hooks.json
 !pyproject.toml
 !tests/fixtures/**

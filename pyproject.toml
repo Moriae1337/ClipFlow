@@ -32,6 +32,12 @@ mcp = [
     "mcp>=1.28,<2; python_version >= '3.10'",
     "tomli>=2; python_version < '3.11'",
 ]
+# Cross-platform review player with sound: clipflow live --qt.
+player = [
+    "PySide6-Essentials>=6.8",
+    "PySide6-Addons>=6.8",  # QtMultimedia: playback with sound.
+    "keyring>=24",  # API keys in the system's credential store.
+]
 dev = [
     "pytest>=7.0.0",
     "pytest-xdist>=3.5.0",
@@ -97,7 +103,7 @@ clipflow-mcp = "clipflow.interfaces.mcp_server:main"
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["effects/adapters/bandit_model/LICENSE", "application/editing/transition_recipes.json", "interfaces/commands/live.html", "interfaces/commands/live.ps1", "interfaces/commands/live_review.ps1"]
+clipflow = ["effects/adapters/bandit_model/LICENSE", "application/editing/visual_recipes.json", "interfaces/commands/live.html", "interfaces/commands/live.ps1", "interfaces/commands/live_review.ps1", "interfaces/commands/clipflow.svg", "interfaces/commands/clipflow.ico"]
 
 [tool.ruff]
 target-version = "py39"

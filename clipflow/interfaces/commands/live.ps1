@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName PresentationFramework
 [xml]$layout = @'
-<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="ClipFlow" Width="876" Height="594" MinWidth="650" MinHeight="380" AllowDrop="True"
  WindowStartupLocation="CenterScreen" Background="#0C0D0F" Foreground="#DBDFE1"
  FontFamily="Consolas" FontSize="13" UseLayoutRounding="True">
@@ -59,6 +59,50 @@ Add-Type -AssemblyName PresentationFramework
     </Setter.Value>
    </Setter>
   </Style>
+  <Style x:Key="ThinThumb" TargetType="Thumb">
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="Thumb">
+      <Border Name="Bar" Background="#3A4144" CornerRadius="2"/>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bar" Property="Background" Value="#68E09F"/></Trigger>
+       <Trigger Property="IsDragging" Value="True"><Setter TargetName="Bar" Property="Background" Value="#68E09F"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style TargetType="ScrollBar">
+   <Setter Property="Width" Value="6"/>
+   <Setter Property="MinWidth" Value="6"/>
+   <Setter Property="Margin" Value="4,0,0,0"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ScrollBar">
+      <Track Name="PART_Track" IsDirectionReversed="True">
+       <Track.Thumb><Thumb Style="{StaticResource ThinThumb}"/></Track.Thumb>
+      </Track>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+   <Style.Triggers>
+    <Trigger Property="Orientation" Value="Horizontal">
+     <Setter Property="Width" Value="Auto"/>
+     <Setter Property="MinWidth" Value="0"/>
+     <Setter Property="Height" Value="6"/>
+     <Setter Property="Margin" Value="0,4,0,0"/>
+     <Setter Property="Template">
+      <Setter.Value>
+       <ControlTemplate TargetType="ScrollBar">
+        <Track Name="PART_Track">
+         <Track.Thumb><Thumb Style="{StaticResource ThinThumb}"/></Track.Thumb>
+        </Track>
+       </ControlTemplate>
+      </Setter.Value>
+     </Setter>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
  </Window.Resources>
  <Grid>
   <Grid.RowDefinitions>
@@ -66,12 +110,11 @@ Add-Type -AssemblyName PresentationFramework
   </Grid.RowDefinitions>
   <DockPanel Margin="12,0">
    <TextBlock VerticalAlignment="Center" Foreground="#68E09F">&gt; clipflow</TextBlock>
-   <Button Name="ShowHelp" Content="?" DockPanel.Dock="Right" ToolTip="Keys and help (F1)"/>
-   <CheckBox Name="Pin" DockPanel.Dock="Right" Content="pin" ToolTip="Always on top"/>
-   <Button Name="OpenFile" Content="open" DockPanel.Dock="Right" ToolTip="Open a new V0 (Ctrl+O or drop a video)"/>
-   <Button Name="ShowSettings" Content="settings" DockPanel.Dock="Right" ToolTip="Folders, models and tools (Ctrl+,)"/>
-   <Button Name="ShowProjects" Content="projects" DockPanel.Dock="Right" ToolTip="Switch project or session (Ctrl+P)"/>
-   <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" ToolTip="Review comments (N)"/>
+   <Button Name="ShowHelp" Content="&#xE897;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Padding="7,4" DockPanel.Dock="Right" ToolTip="Keys and help (F1)"/>
+   <Button Name="ShowLibrary" Content="&#xE8F1;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Padding="7,4" DockPanel.Dock="Right" ToolTip="Library: effects, sounds, overlays, sources, scenes (Ctrl+L)"/>
+   <Button Name="ShowSettings" Content="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Padding="7,4" DockPanel.Dock="Right" ToolTip="Settings: folders, models and tools (Ctrl+,)"/>
+   <Button Name="ShowProjects" Content="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="14" Padding="7,4" DockPanel.Dock="Right" ToolTip="Projects and sessions (Ctrl+P)"/>
+   <Button Name="ShowNotes" Content="notes 0" DockPanel.Dock="Right" Margin="0,0,6,0" ToolTip="Review comments (N)"/>
    <CheckBox Name="TrackAgent" DockPanel.Dock="Right" Content="track" Foreground="#FFC172" Margin="0,0,14,0" ToolTip="Follow each agent marker (G)"/>
    <CheckBox Name="Follow" DockPanel.Dock="Right" Content="latest" IsChecked="True" Margin="14,0" ToolTip="Follow new renders"/>
    <TextBlock Name="Status" VerticalAlignment="Center" Foreground="#A6B0B4" Margin="15,0" TextTrimming="CharacterEllipsis"/>
@@ -84,42 +127,226 @@ Add-Type -AssemblyName PresentationFramework
    </Canvas>
    <TextBlock Name="Hint" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#BDCAD3"
     Text="waiting for render...   F1 help" IsHitTestVisible="False"/>
-   <Border Name="Projects" Visibility="Collapsed" Background="#0C0D0F" Padding="14,10">
+   <Border Name="Projects" Visibility="Collapsed" Background="#0C0D0F" Padding="16,12">
     <DockPanel>
-     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-      <CheckBox Name="ProjectAll" DockPanel.Dock="Right" Content="show all" Margin="10,0,0,0" ToolTip="Include test and cache folders"/>
-      <TextBlock Text="filter " VerticalAlignment="Center" Foreground="#70787B"/>
-      <TextBox Name="ProjectFilter" Padding="4,2" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+      <TextBlock Text="Projects" FontSize="16" Foreground="#68E09F" VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <CheckBox Name="ProjectAll" DockPanel.Dock="Right" Content="show test folders" Margin="12,0,0,0" VerticalAlignment="Center"/>
+      <TextBlock Text="filter" VerticalAlignment="Center" Foreground="#70787B" Margin="0,0,6,0"/>
+      <TextBox Name="ProjectFilter" Padding="5,3" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
      </DockPanel>
      <TextBlock Name="Requirements" DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,8,0,0" TextWrapping="Wrap"/>
-     <TextBlock DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" Text="Enter opens   Esc back   right list: earlier sessions of this project"/>
+     <TextBlock DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" Text="Enter or double click opens   Esc back"/>
      <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="3*"/><ColumnDefinition Width="2*"/></Grid.ColumnDefinitions>
-      <ListBox Name="ProjectList" DisplayMemberPath="Label" Background="#101214" Foreground="#DCE1E3" BorderThickness="0"/>
-      <ListBox Name="SessionList" Grid.Column="1" DisplayMemberPath="Label" Background="#101214" Foreground="#A6B0B4" BorderThickness="0" Margin="8,0,0,0"/>
+      <ListBox Name="ProjectList" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+        <Setter Property="Margin" Value="0,0,0,6"/>
+        <Setter Property="Focusable" Value="{Binding Selectable}"/>
+        <Setter Property="Template">
+         <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+           <Border Name="Bd" BorderBrush="Transparent" BorderThickness="1" Background="Transparent"><ContentPresenter/></Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#68E09F"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#12FFFFFF"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Setter.Value>
+        </Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+       <ListBox.ItemTemplate>
+        <DataTemplate>
+         <Border BorderBrush="{Binding Accent}" BorderThickness="3,0,0,0" Background="#15181A" Padding="8" Opacity="{Binding Fade}">
+          <DockPanel>
+           <Grid DockPanel.Dock="Left" Width="112" Height="63" Background="#050606" Margin="0,0,10,0">
+            <TextBlock Text="{Binding Placeholder}" Foreground="#464D50" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Image Source="{Binding Thumb}" Stretch="UniformToFill"/>
+           </Grid>
+           <TextBlock DockPanel.Dock="Right" Text="{Binding When}" Foreground="#70787B" FontSize="11"/>
+           <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="{Binding Name}" FontSize="14" Foreground="#E6EAEC" TextTrimming="CharacterEllipsis"/>
+            <WrapPanel Margin="0,5,0,0">
+             <Border Background="#68E09F" Padding="6,1" Margin="0,0,6,0" Visibility="{Binding CurrentVis}"><TextBlock Text="{Binding Current}" Foreground="#0C0D0F" FontSize="11"/></Border>
+             <Border Background="#23292C" Padding="6,1" Margin="0,0,6,0"><TextBlock Text="{Binding Kind}" Foreground="#A6B0B4" FontSize="11"/></Border>
+             <Border Background="#23292C" Padding="6,1" Margin="0,0,6,0"><TextBlock Text="{Binding Versions}" Foreground="#DCE1E3" FontSize="11"/></Border>
+             <Border Background="#FFC172" Padding="6,1" Margin="0,0,6,0" Visibility="{Binding NotesVis}"><TextBlock Text="{Binding Notes}" Foreground="#0C0D0F" FontSize="11"/></Border>
+             <Border Background="#1A3326" Padding="6,1" Margin="0,0,6,0" Visibility="{Binding AgentVis}"><TextBlock Text="{Binding Agent}" Foreground="#68E09F" FontSize="11"/></Border>
+            </WrapPanel>
+           </StackPanel>
+          </DockPanel>
+         </Border>
+        </DataTemplate>
+       </ListBox.ItemTemplate>
+      </ListBox>
+      <DockPanel Grid.Column="1" Margin="12,0,0,0">
+       <TextBlock DockPanel.Dock="Top" Text="Sessions" Foreground="#A6B0B4" Margin="0,0,0,4"/>
+       <TextBlock DockPanel.Dock="Top" Name="SessionHint" Foreground="#70787B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6"/>
+       <ListBox Name="SessionList" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+       <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+        <Setter Property="Margin" Value="0,0,0,6"/>
+        <Setter Property="Focusable" Value="{Binding Selectable}"/>
+        <Setter Property="Template">
+         <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+           <Border Name="Bd" BorderBrush="Transparent" BorderThickness="1" Background="Transparent"><ContentPresenter/></Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#68E09F"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#12FFFFFF"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Setter.Value>
+        </Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+        <ListBox.ItemTemplate>
+         <DataTemplate>
+          <Border BorderBrush="{Binding Accent}" BorderThickness="3,0,0,0" Background="#15181A" Padding="8,6">
+           <StackPanel>
+            <TextBlock Text="{Binding Title}" Foreground="#E6EAEC" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Text="{Binding Meta}" Foreground="#70787B" FontSize="11" Margin="0,2,0,0"/>
+           </StackPanel>
+          </Border>
+         </DataTemplate>
+        </ListBox.ItemTemplate>
+       </ListBox>
+      </DockPanel>
      </Grid>
     </DockPanel>
    </Border>
-   <Border Name="SettingsView" Visibility="Collapsed" Background="#0C0D0F" Padding="14,10">
+   <Border Name="SettingsView" Visibility="Collapsed" Background="#0C0D0F" Padding="16,12">
     <DockPanel>
-     <TextBlock Name="SettingsFile" DockPanel.Dock="Top" Foreground="#70787B" Margin="0,0,0,8" TextTrimming="CharacterEllipsis"/>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10">
+      <TextBlock Text="Settings" FontSize="16" Foreground="#68E09F" VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <TextBlock Name="SettingsSummary" VerticalAlignment="Center" Foreground="#A6B0B4"/>
+     </DockPanel>
      <TextBlock Name="SettingsSystem" DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,8,0,0" TextWrapping="Wrap"/>
-     <TextBlock DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" TextWrapping="Wrap" Text="Enter saves   Esc back   a running agent uses new values after it restarts"/>
+     <TextBlock Name="SettingsFile" DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" TextTrimming="CharacterEllipsis"/>
+     <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="1*"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
+      <ListBox Name="SettingList" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+        <Setter Property="Margin" Value="0,0,0,3"/>
+        <Setter Property="Focusable" Value="{Binding Selectable}"/>
+        <Setter Property="Template">
+         <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+           <Border Name="Bd" BorderBrush="Transparent" BorderThickness="1" Background="Transparent"><ContentPresenter/></Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#68E09F"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#12FFFFFF"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Setter.Value>
+        </Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+       <ListBox.ItemTemplate>
+        <DataTemplate>
+         <Grid>
+          <TextBlock Text="{Binding Header}" Visibility="{Binding HeaderVis}" Foreground="#68E09F" FontSize="11" Margin="2,8,0,2"/>
+          <DockPanel Visibility="{Binding RowVis}" Background="#15181A">
+           <Ellipse DockPanel.Dock="Left" Width="9" Height="9" Fill="{Binding Dot}" Margin="8,0,8,0" VerticalAlignment="Center"/>
+           <TextBlock DockPanel.Dock="Right" Text="{Binding StateText}" Foreground="{Binding Dot}" FontSize="11" Margin="8,0" VerticalAlignment="Center"/>
+           <StackPanel Margin="0,5">
+            <TextBlock Text="{Binding Label}" Foreground="#E6EAEC"/>
+            <TextBlock Text="{Binding Where}" Foreground="#70787B" FontSize="11" TextTrimming="CharacterEllipsis"/>
+           </StackPanel>
+          </DockPanel>
+         </Grid>
+        </DataTemplate>
+       </ListBox.ItemTemplate>
+      </ListBox>
+      <ScrollViewer Grid.Column="1" Margin="14,0,0,0" VerticalScrollBarVisibility="Auto">
+       <StackPanel>
+        <Border Background="#15181A" Height="118" Padding="10">
+         <Viewbox><Canvas Name="Art" Width="120" Height="60" ClipToBounds="True"/></Viewbox>
+        </Border>
+        <TextBlock Name="SettingTitle" FontSize="15" Foreground="#E6EAEC" Margin="0,10,0,0"/>
+        <TextBlock Name="SettingKey" Foreground="#70787B" FontSize="11"/>
+        <TextBlock Name="SettingState" TextWrapping="Wrap" Margin="0,6,0,0"/>
+        <TextBlock Text="WHY" Foreground="#68E09F" FontSize="11" Margin="0,10,0,2"/>
+        <TextBlock Name="SettingHelp" TextWrapping="Wrap" Foreground="#DCE1E3"/>
+        <TextBlock Text="VALUE" Foreground="#68E09F" FontSize="11" Margin="0,10,0,2"/>
+        <TextBox Name="SettingValue" Padding="5,3" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
+        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+         <Button Name="BrowseSetting" Content="browse"/>
+         <Button Name="SaveSetting" Content="save" Foreground="#68E09F"/>
+         <Button Name="ClearSetting" Content="use default"/>
+        </StackPanel>
+        <TextBlock Name="SettingSource" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="#FFC172"/>
+        <TextBlock Name="SettingMessage" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="#9FCBFA"/>
+       </StackPanel>
+      </ScrollViewer>
+     </Grid>
+    </DockPanel>
+   </Border>
+   <Border Name="LibraryView" Visibility="Collapsed" Background="#0C0D0F" Padding="16,12">
+    <DockPanel>
+     <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+      <TextBlock Text="Library" FontSize="16" Foreground="#68E09F" VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <TextBox Name="LibraryFilter" DockPanel.Dock="Right" Width="200" Padding="5,3" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
+      <TextBlock Text="filter" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#70787B" Margin="12,0,6,0"/>
+      <WrapPanel Name="LibraryTabs" VerticalAlignment="Center"/>
+     </DockPanel>
+     <TextBlock Name="LibraryAbout" DockPanel.Dock="Top" Foreground="#A6B0B4" TextWrapping="Wrap" Margin="0,0,0,10"/>
+     <TextBlock Name="LibraryCount" DockPanel.Dock="Bottom" Foreground="#70787B" Margin="0,6,0,0" TextWrapping="Wrap"/>
      <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="5*"/><ColumnDefinition Width="4*"/></Grid.ColumnDefinitions>
-      <ListBox Name="SettingList" DisplayMemberPath="Label" Background="#101214" Foreground="#DCE1E3" BorderThickness="0"/>
-      <StackPanel Grid.Column="1" Margin="12,0,0,0">
-       <TextBlock Name="SettingTitle" Foreground="#68E09F"/>
-       <TextBlock Name="SettingHelp" TextWrapping="Wrap" Margin="0,4,0,6" Foreground="#DCE1E3"/>
-       <TextBox Name="SettingValue" Padding="4,2" Background="#181B1E" Foreground="White" CaretBrush="White" BorderBrush="#464D50"/>
-       <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
-        <Button Name="BrowseSetting" Content="browse"/>
-        <Button Name="SaveSetting" Content="save" Foreground="#68E09F"/>
-        <Button Name="ClearSetting" Content="use default"/>
+      <ListBox Name="LibraryList" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingStackPanel.IsVirtualizing="True">
+      <ListBox.ItemContainerStyle>
+       <Style TargetType="ListBoxItem">
+        <Setter Property="Margin" Value="0,0,0,3"/>
+        <Setter Property="Focusable" Value="{Binding Selectable}"/>
+        <Setter Property="Template">
+         <Setter.Value>
+          <ControlTemplate TargetType="ListBoxItem">
+           <Border Name="Bd" BorderBrush="Transparent" BorderThickness="1" Background="Transparent"><ContentPresenter/></Border>
+           <ControlTemplate.Triggers>
+            <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="#68E09F"/></Trigger>
+            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Background" Value="#12FFFFFF"/></Trigger>
+           </ControlTemplate.Triggers>
+          </ControlTemplate>
+         </Setter.Value>
+        </Setter>
+       </Style>
+      </ListBox.ItemContainerStyle>
+       <ListBox.ItemTemplate>
+        <DataTemplate>
+         <DockPanel Background="#15181A">
+          <Grid DockPanel.Dock="Left" Width="64" Height="36" Background="#050606" Margin="0,0,10,0">
+           <TextBlock Text="{Binding Glyph}" Foreground="{Binding GlyphColor}" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="15"/>
+           <Image Source="{Binding Thumb}" Stretch="UniformToFill"/>
+          </Grid>
+          <TextBlock DockPanel.Dock="Right" Text="{Binding Flag}" Foreground="#FF9678" FontSize="11" Margin="8,0" VerticalAlignment="Center"/>
+          <StackPanel VerticalAlignment="Center">
+           <TextBlock Text="{Binding Title}" Foreground="#E6EAEC" TextTrimming="CharacterEllipsis"/>
+           <TextBlock Text="{Binding Meta}" Foreground="#70787B" FontSize="11" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+         </DockPanel>
+        </DataTemplate>
+       </ListBox.ItemTemplate>
+      </ListBox>
+      <ScrollViewer Grid.Column="1" Margin="14,0,0,0" VerticalScrollBarVisibility="Auto">
+       <StackPanel>
+        <Grid Background="#15181A" MinHeight="140">
+         <TextBlock Name="LibraryPlaceholder" Foreground="#464D50" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12"/>
+         <Image Name="LibraryImage" Stretch="Uniform" MaxHeight="260" Margin="6"/>
+        </Grid>
+        <TextBlock Name="LibraryTitle" FontSize="15" Foreground="#E6EAEC" Margin="0,10,0,0" TextWrapping="Wrap"/>
+        <TextBlock Name="LibraryMeta" Foreground="#A6B0B4" Margin="0,2,0,0" TextWrapping="Wrap"/>
+        <TextBlock Name="LibraryDetail" Foreground="#DCE1E3" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <TextBlock Name="LibraryPath" Foreground="#70787B" FontSize="11" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+         <Button Name="PlaySound" Content="play" Foreground="#68E09F" Visibility="Collapsed"/>
+         <Button Name="RevealItem" Content="show in folder"/>
+        </StackPanel>
        </StackPanel>
-       <TextBlock Name="SettingSource" TextWrapping="Wrap" Margin="0,6,0,0" Foreground="#FFC172"/>
-       <TextBlock Name="SettingMessage" TextWrapping="Wrap" Margin="0,4,0,0" Foreground="#9FCBFA"/>
-      </StackPanel>
+      </ScrollViewer>
      </Grid>
     </DockPanel>
    </Border>
@@ -200,10 +427,12 @@ Add-Type -AssemblyName PresentationFramework
 </Window>
 '@
 $window = [Windows.Markup.XamlReader]::Load([Xml.XmlNodeReader]::new($layout))
+$iconPath = Join-Path $PSScriptRoot 'clipflow.ico'
+if (Test-Path -LiteralPath $iconPath) { $window.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$iconPath) }
 $TaskLine = $window.FindName('TaskLine')
 $Recent = $window.FindName('Recent')
 $TrackAgent = $window.FindName('TrackAgent')
-foreach ($name in 'Video','Hint','Play','Restart','Seek','Clock','Volume','Mute','Versions','Follow','Pin','Status','Details','EventTitle','EventNote','Marker','Rail','ImageCursor','Arrow','Agent') {
+foreach ($name in 'Video','Hint','Play','Restart','Seek','Clock','Volume','Mute','Versions','Follow','Status','Details','EventTitle','EventNote','Marker','Rail','ImageCursor','Arrow','Agent') {
     Set-Variable -Name $name -Value $window.FindName($name)
 }
 $state = @{ Items=@(); Current=''; Ready=$false; Playing=$false; Ended=$false; Busy=$false; At=0.0; Last='' }
@@ -339,7 +568,6 @@ $Mute.add_Click({
     $Video.IsMuted = !$Video.IsMuted
     $Mute.Content = if ($Video.IsMuted) { 'unmute' } else { 'mute' }
 })
-$Pin.add_Click({ $window.Topmost = $Pin.IsChecked })
 $Follow.add_Click({
     if ($Follow.IsChecked) { Select-Latest }
     else { $TrackAgent.IsChecked = $false }
@@ -534,7 +762,7 @@ $timer.add_Tick({
     Update-Marker
     if ($state.Items.Count -eq 0) { $Status.Text = 'Waiting for renders' }
     elseif ($state.Current -ne $state.Items[-1].id) { $Status.Text = 'Newer version available' }
-    else { $Status.Text = $Versions.SelectedItem.Label }
+    else { $Status.Text = '' }  # The version picker below already names it.
     if ($state.Ready) {
         $state.Busy = $true
         if (!$Seek.IsMouseCaptureWithin) { $Seek.Value = Get-Position }

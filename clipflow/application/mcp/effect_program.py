@@ -187,6 +187,9 @@ def save_preset(ws: Workspace, path: str, revision: str, name: str, include_maps
     version = "clipflow.preset/2" if files else "clipflow.preset/1"
     preset = EffectPreset(name=name, program=program, version=version)
     data = _payload(preset)
+    from clipflow.application.mcp.visual_checks import program_check
+
+    report = program_check(ws, sha256(data).hexdigest(), preset)
     dest = ws.create_run("preset_" + uuid4().hex) / "effect.preset.json"
     try:
         for key, source in files.items():
@@ -205,6 +208,7 @@ def save_preset(ws: Workspace, path: str, revision: str, name: str, include_maps
         "revision": sha256(data).hexdigest(),
         "name": name,
         "frames": plan.program.frames,
+        "duplicate_check": report,
         **({"map_files": sorted(files)} if files else {}),
     }
 

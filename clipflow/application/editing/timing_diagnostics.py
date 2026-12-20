@@ -2,10 +2,12 @@
 
 from itertools import islice
 from math import isclose, isfinite
+from typing import Union
 
 from clipflow.contracts.effect_stack import ApplyNode, CameraShakeEffect, EffectGraph
 from clipflow.contracts.parameter_links import NoiseToken, ParameterLink
 from clipflow.contracts.plan import PlanTransition
+from clipflow.contracts.visual_recipe import TimedRecipe
 
 
 def _same(a: float, b: float) -> bool:
@@ -49,7 +51,7 @@ def _rates(link: ParameterLink):
                 yield abs(rate), "sine" if op == "sin_turns" else "noise"
 
 
-def _issues(step: PlanTransition):
+def _issues(step: Union[PlanTransition, TimedRecipe]):
     frames = step.duration_frames
     budget = 32768
     for side in ("outgoing", "incoming", "post"):
@@ -90,7 +92,7 @@ def _issues(step: PlanTransition):
                     yield {**target, **issue}
 
 
-def timing_warnings(step: PlanTransition) -> list[dict]:
+def timing_warnings(step: Union[PlanTransition, TimedRecipe]) -> list[dict]:
     """Inspect fitted parameter samples on zero-based frames, excluding shutter subframes."""
     warnings = list(islice(_issues(step), 65))
     if len(warnings) > 64:
