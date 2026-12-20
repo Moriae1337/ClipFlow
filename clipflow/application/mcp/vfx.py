@@ -104,7 +104,7 @@ def preview(ws, key):
     return _reference(card)
 
 
-def motion(ws, key, source, cut):
+def motion(ws, key, source, cut, *, shot=False):
     """Yield ``(index, rgb)`` for the frames of ``source`` this treatment changes.
 
     :param source: RGBA float frames; a transition joins its two sides at frame ``cut``.
@@ -120,10 +120,10 @@ def motion(ws, key, source, cut):
             top = source[(i + len(source) // 2) % len(source)]
             yield i, rgb(composite_frame([frame, top * 0.65], blend_mode=card.title))
         return
-    transition = card.route == "transition"  # Saved custom treatments are transitions too.
+    transition = card.at_cut and not (shot and "shot" in card.usage.placements)
     room = min(cut, len(source) - cut) if transition else len(source)
     count = max(2, min(room, card.frames or room))
-    args, body = _expand(ws, card, count)
+    args, body = _expand(ws, card, count, shot=shot)
     if "transition" in body:
         frames = compare(args, body, count, source=source, cut=cut)
     else:

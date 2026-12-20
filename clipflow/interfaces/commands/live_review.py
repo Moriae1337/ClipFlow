@@ -319,7 +319,7 @@ class ReviewSession:
             self.switched(folder)
         return dict(session=str(folder / ".session.json"), name=row["name"])
 
-    def _motion(self, category: str, key: str) -> dict:
+    def _motion(self, category: str, key: str, shot: bool = False) -> dict:
         """Play an effect, transition or overlay on the preview video: plain and treated frames, kept for the last few."""
         chosen = settings.current(settings.PREVIEW_VIDEO)
         video = Path(chosen) if chosen else None
@@ -333,7 +333,7 @@ class ReviewSession:
             self.clips[("sample",)] = (sample, live_library.sample_source(video))
         frames, cut, fps = self.clips[("sample",)][1]
         item = self.library.find(category, key)
-        cache_key = (category, key)
+        cache_key = (category, key, shot)
         if category == "overlays":
             info = Path(item["path"]).stat()
             cache_key += (item["path"], info.st_mtime_ns, info.st_size)
@@ -341,7 +341,7 @@ class ReviewSession:
             if category == "overlays":
                 made = live_library.overlay_motion(Path(item["path"]), frames, fps, self.tmp / "library")
             else:
-                made = live_library.motion(self.base, key, frames, cut)
+                made = live_library.motion(self.base, key, frames, cut, shot=shot)
             self.clips[cache_key] = made
             while len(self.clips) > 5:  # The sample and four effects, about 30 MB each.
                 oldest = next(k for k in self.clips if k != ("sample",))
@@ -369,13 +369,21 @@ class ReviewSession:
             category = request.get("category") or "effects"
             refresh = bool(request.get("refresh"))
             counts = self.library.counts(refresh) if refresh else None
-            page = self.library.page(category, request.get("query") or "")
+            if counts and category in live_library.BROWSE:
+                counts = live_library.browser_counts(counts)
+            page = self.library.page(category, request.get("query") or "", offset=int(request.get("offset", 0)),
+                                     group=request.get("group", ""), origin=request.get("origin", ""),
+                                     placement=request.get("placement", ""), subtype=request.get("subtype", ""))
+            if category in ("visual", "media"):
+                candidates = (r for r in page["items"] if r["source"] in ("sources", "overlays", "hyperframes", "blender"))
+                for item in list(candidates)[:40]:
+                    item["thumb"] = self._card_image(item)
             if category in ("sources", "overlays", "hyperframes", "blender"):
                 for item in page["items"][:40]:
                     item["thumb"] = self._card_image(item)
             return dict(page, category=category, counts=counts)
         if action == "library_motion":
-            return self._motion(request.get("category") or "effects", request["key"])
+            return self._motion(request.get("category") or "effects", request["key"], bool(request.get("shot")))
         if action == "library_item":
             return live_library.preview(self.library, request["category"], request["key"], self.tmp / "library")
         if action == "settings":

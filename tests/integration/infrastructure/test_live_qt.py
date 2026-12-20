@@ -212,7 +212,7 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         _key(window, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
         library = window.panels["library"]
         preview = library.preview
-        assert _wait(lambda: library.tabs.count() == 8 and library.list.count() > 10)
+        assert _wait(lambda: library.tabs.count() == 3 and library.list.count() > 10)
 
         # Effects loop on the built-in clip; one click shows the plain clip at the same frame.
         assert _wait(lambda: preview.mode == "clip" and preview.playing(), 30)
@@ -228,10 +228,12 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert preview.clip_frame == 5
 
         # Sounds and music play with a waveform and a position bar.
-        library.choose("sounds")
+        library.choose("audio")
         assert _wait(lambda: preview.mode == "audio" and preview.player.source().fileName() == "hit.wav")
         assert preview.play.isVisible() and not preview.effect.isVisible() and preview.seek.isVisible()
-        library.choose("music")
+        library.choose("media")
+        assert _wait(lambda: library.group.findText("Music") >= 0)
+        library.group.setCurrentText("Music")
         assert _wait(lambda: preview.mode == "audio" and preview.player.source().fileName() == "song.wav")
         preview.toggle_play()
         assert _wait(lambda: preview.player.position() > 0 and "/" in preview.clock.text())
@@ -239,7 +241,9 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert not preview.playing()
 
         # Overlays play over the clip: PNG with alpha, opaque video with screen blending, .ass with libass.
-        library.choose("overlays")
+        library.choose("visual")
+        assert _wait(lambda: library.group.findText("Assets") >= 0)
+        library.group.setCurrentText("Assets")
         assert _wait(lambda: library.list.count() == 3)
         for row, kind in enumerate(("glow", "leak", "words")):
             library.list.setCurrentRow(row)
@@ -251,7 +255,8 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert "moved to the start" in library.detail.text()
 
         # Saved scenes and analyzed sources play as videos with sound.
-        library.choose("blender")
+        library.group.setCurrentText("Scenes")
+        library.subtype.setCurrentText("Blender")
         assert _wait(lambda: preview.mode == "video" and preview.player.source().fileName() == "title.mp4")
         preview.toggle_play()
         assert _wait(lambda: preview.player.position() > 0)
