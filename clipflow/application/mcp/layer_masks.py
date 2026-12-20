@@ -205,7 +205,7 @@ def inspect_frame(ws, mask_id, frame, version):
     return [cv2.imencode(".png", item)[1].tobytes() for item in (mask, preview.astype(np.uint8))]
 
 
-def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, count=5):
+def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, count=5, video=None):
     """Review up to eight absolute frame indices from a single registry snapshot."""
     from clipflow.segmentation.review import review_column, select_frames
 
@@ -213,6 +213,8 @@ def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, co
     item = MaskRegistry(masks=store.list_masks()).get(mask_id)
     number = item.active_version if version is None else version
     track = item.resolve(number)
+    if video is not None and ws.video(video, allow_generated=True) != ws.video(track.source_id, allow_generated=True):
+        raise ValueError("The selected mask version belongs to a different video.")
     prior = item.resolve(compare_to) if compare_to is not None else None
     if prior:
         prior.validate_compatibility(

@@ -67,6 +67,13 @@ class RenderReview:
             return _AMBIGUOUS
         return next(iter(turns.values()), None)
 
+    def visual_session(self):
+        """Return the hashed hook session, suppressing sharing across ambiguous turns."""
+        turn = self.capture()
+        if turn is _AMBIGUOUS:
+            return ""
+        return turn.run[:16] if turn else None
+
     async def sample(self, jobs, actions, action, options):
         """Credit only actual media returned for the current baseline."""
         import anyio

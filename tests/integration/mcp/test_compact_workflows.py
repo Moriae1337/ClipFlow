@@ -28,6 +28,62 @@ def server(tmp_path):
     return create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
 
 
+def test_sound_status_remembers_only_successful_search_folders(server, monkeypatch, tmp_path):
+    from clipflow.application.editing import cues
+
+    search = Mock(return_value={"items": []})
+    control = Mock(return_value={"state": "idle"})
+    monkeypatch.setattr(cues, "rank_sfx", search)
+    monkeypatch.setattr(cues, "index_sfx", control)
+    call(server, "design_sound", options={"query": "gate", "folders": ["shared:sfx"]})
+    for options in [{"op": "status"}, {}]:
+        call(server, "design_sound", action="index", options=options)
+        assert control.call_args.args[1:] == (["shared:sfx"], "status")
+    call(server, "design_sound", action="index", options={"action": "status", "folders": ["other"]})
+    assert control.call_args.args[1:] == (["other"], "status")
+    other = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    call(other, "design_sound", action="index", options={})
+    assert control.call_args.args[1:] == (None, "status")
+    with pytest.raises(ToolError, match="only one"):
+        call(server, "design_sound", action="index", options={"action": "start", "op": "status"})
+
+
+def test_compact_review_windows_and_aliases(server, monkeypatch):
+    from clipflow.interfaces.mcp.render_review import RenderReview
+
+    seen = []
+
+    async def capture(self, jobs, actions, action, options):
+        seen.append(options)
+        return []
+
+    monkeypatch.setattr(RenderReview, "sample", capture)
+    for field in ("duration", "end"):
+        seen.clear()
+        args = {"path": "cut.mp4", "start": 0, field: 13.08}
+        asyncio.run(server.call_tool("review_edit", dict(action="listen", options=args)))
+        assert len(seen) == 3
+        assert seen[0]["start"] == 0 and seen[-1]["end"] == 13.08
+        assert all(x["end"] - x["start"] <= 5 for x in seen)
+        assert all(a["end"] == b["start"] for a, b in zip(seen, seen[1:]))
+    frames = {"path": "cut.mp4", "seconds": [11.83, 11.96]}
+    asyncio.run(server.call_tool("review_edit", dict(action="frames", options=frames)))
+    assert seen[-1] == {"video": "cut.mp4", "timestamps": [11.83, 11.96]}
+    with pytest.raises(ToolError, match="only one"):
+        call(server, "review_edit", action="frames", options=dict(frames, video="other.mp4"))
+    with pytest.raises(ToolError, match="15 seconds"):
+        call(server, "review_edit", action="listen", options=dict(args, end=16))
+
+
+def test_segment_generates_distinct_mask_ids(server, monkeypatch):
+    from clipflow.application.mcp import layer_masks
+
+    monkeypatch.setattr(layer_masks, "segment", lambda ws, video, mask_id, *args: {"mask_id": mask_id})
+    opts = dict(video="a.mp4", start_frame=0, duration_frames=12, seed_frame=0, box=[1, 2, 10, 20])
+    ids = [call(server, "compose_layers", action="segment", options=opts)["mask_id"] for _ in range(2)]
+    assert all(ids) and ids[0] != ids[1]
+
+
 def test_server_instructions_cover_delivery_and_public_tools(server):
     from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
 
@@ -257,7 +313,7 @@ def test_private_operation_schemas_match_previous_contract(tmp_path):
             for group, routes in ACTIONS.items():
                 for action, name in routes.items():
                     current = await actions.describe(group, action)
-                    if name in ("visual_catalog", "audition_visual", "index_assets"):
+                    if name in ("visual_catalog", "audition_visual", "index_assets", "overlay_source"):
                         assert name not in reference and group == "compose_layers"
                         assert current["options"]["properties"] and current["description"]
                         continue

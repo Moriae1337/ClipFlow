@@ -3,6 +3,8 @@
 from functools import lru_cache
 from io import BytesIO
 from pathlib import Path
+from subprocess import SubprocessError
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 import numpy as np
@@ -26,16 +28,14 @@ from clipflow.application.editing.vfx_preview import (
 from clipflow.application.mcp import python_vfx, visual_assets
 from clipflow.application.mcp.custom_recipes import Snapshot, detached_body, list_custom, load_custom
 from clipflow.application.mcp.local_overlays import inspect_overlay
+from clipflow.application.mcp.overlay_timing import overlay_plan
 from clipflow.application.mcp.visual_checks import draft_check
-from clipflow.contracts.composition import Composition
+from clipflow.application.mcp.visual_trial import suggested_layer, supports_layer_trial
 from clipflow.contracts.effect_stack import EffectStack
-from clipflow.contracts.layer import VisualLayer
-from clipflow.contracts.layer_effects import Opacity
 from clipflow.contracts.plan import PlanTransition
 from clipflow.contracts.vfx_usage import VFXUsage
 from clipflow.contracts.visual_recipe import TimedRecipe
 from clipflow.rendering.compositor import composite_frame
-from clipflow.rendering.overlay_sources import layer_processor
 
 
 def _registry(ws):
@@ -144,6 +144,33 @@ def _media_tile(ws, row, position):
     return labelled(f"{position}. {row['kind']} / {row['title'][:32]}", [np.asarray(sample)])
 
 
+def _surface_layer(ranked, used):
+    """Expose one nearby media match while preserving the leading three and pagination."""
+    for index, card in enumerate(ranked[:12]):
+        if card.route in ("asset", "overlay") and card.family != "subtitle" and card.key not in used:
+            if index >= 6:
+                ranked.insert(3, ranked.pop(index))
+            break
+
+
+def _layer_trials(items):
+    """Offer a comparison using a compatible shot treatment and up to two layer paths."""
+    effect = next((item["id"] for item in items if supports_layer_trial(item)), None)
+    if not effect:
+        return []
+    trials = []
+    for item in items:
+        if item["engine"] != "media" or item["media_type"] == "subtitle" or item.get("preview") == "unavailable":
+            continue
+        blend = "blend:" + item.get("blend_mode", "normal")
+        if blend not in {card.key for card in builtins() if card.route == "blend"}:
+            blend = "blend:normal"
+        trials.append(dict(candidates=[effect, blend], overlay={"path": item["path"]}, combine=True))
+        if len(trials) == 2:
+            break
+    return trials
+
+
 def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, placement=None,
             types=None, scope=None):
     """Rank treatments and local media together, decoding only the requested page."""
@@ -185,6 +212,8 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
         if identity not in unique or card.key == intent.strip().casefold():
             unique[identity] = card
     ranked = list(unique.values())
+    if intent and "vfx" in types and media:
+        _surface_layer(ranked, used)
     start = (page - 1) * limit
     items, tiles = [], []
     for card in ranked[start : start + limit]:
@@ -200,7 +229,7 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
             row = media[card.key]
             item.update(kind=card.route, path=row["path"], media_type=row["kind"],
                         name=card.title, scope=card.scope)
-            for field in ("description", "tags", "source_provider", "license_verified"):
+            for field in ("description", "tags", "source_provider", "license_verified", "editable", "blend_mode"):
                 if field in row:
                     item[field] = row[field]
         elif card.route == "python":
@@ -253,9 +282,16 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
     if any(item["id"] in media for item in items):
         hint = ("Inspect media via overlay with asset_id=id. Use path with add or audition blend:screen "
                 "with overlay.path. For ASS use sample and encode first. " + hint)
+    if any(item.get("editable") == "python-overlay" for item in items):
+        hint += " For editable generators use overlay_source with path to copy code and settings locally."
     if any(item["route"] == "python" for item in items):
         hint += " For Python, pass the candidate returned by clipflow.sdk.prepare_python_trial with trusted code. Demo tiles show two stored samples."
+    trials = _layer_trials(items) if intent else []
+    if trials:
+        hint = ("Try a layer_trials entry in audition with video, start_frame and duration_frames. "
+                "Compare bypass, VFX, layer and both before choosing. " + hint)
     return dict(
+        **({"layer_trials": trials} if trials else {}),
         mode=mode,
         items=items,
         total=len(ranked),
@@ -295,7 +331,7 @@ def _fit(alignment, cut, frames):
     return min(2 * cut + 1, 2 * (frames - cut))
 
 
-def _blend(ws, video, start, source, rate, card, overlay):
+def _blend(ws, video, start, source, rate, card, overlay, *, preview_path=None):
     """Use the composition renderer so the trial and add share sampling and opacity."""
     if overlay is None:
         raise ValueError(
@@ -305,28 +341,12 @@ def _blend(ws, video, start, source, rate, card, overlay):
 
     if Path(overlay.path).suffix.lower() == ".ass":
         raise ValueError("Encode ASS as a transparent video before audition.")
-    path = materialize(ws, overlay.path)
+    path = preview_path or materialize(ws, overlay.path)
     n = len(source)
     height, width = source[0].shape[:2]
-    layer = VisualLayer(
-        id="blend_trial",
-        source_id=path.relative_to(ws.root).as_posix(),
-        duration_frames=n,
-        source_start_seconds=overlay.source_start_seconds,
-        opacity=Opacity(value=overlay.opacity),
-        blend_mode=card.title,
-    )
-    base = VisualLayer(id="base", source_id=video, duration_frames=n)
-    plan = Composition(
-        id="trial",
-        width=width,
-        height=height,
-        fps_num=rate.numerator,
-        fps_den=rate.denominator,
-        duration_frames=n,
-        layers=(base, layer),
-    )
-    with layer_processor(plan, {layer.id: path}, 0, n) as (process, warnings):
+    reference = overlay.path if preview_path else path.relative_to(ws.root).as_posix()
+    layer, reader = overlay_plan(path, reference, video, rate, width, height, start, n, card.title, overlay)
+    with reader as (process, warnings):
         output = [rgb(process(frame[..., :3], i)) for i, frame in enumerate(source)]
     settings = dict(
         video=video,
@@ -335,7 +355,7 @@ def _blend(ws, video, start, source, rate, card, overlay):
         layer_id=layer.id,
         blend_mode=card.title,
         path=layer.source_id,
-        **overlay.model_dump(mode="json", exclude_unset=True, exclude={"opacity", "path"}),
+        source_start_seconds=layer.source_start_seconds,
         opacity=layer.opacity.model_dump(mode="json", exclude_none=True)["value"],
     )
     return output, dict(
@@ -347,6 +367,27 @@ def _blend(ws, video, start, source, rate, card, overlay):
         settings=settings,
         warnings=warnings,
     )
+
+
+def _pinned_overlay(overlay, settings):
+    """Use the same file and in-point for the standalone and combined rows."""
+    return overlay.model_copy(update={
+        "path": settings["path"],
+        "source_start_seconds": settings["source_start_seconds"],
+    })
+
+
+def _suggested_rows(ws, video, start, source, treated, rate, card, overlay):
+    """Read optional media without importing it or changing the project."""
+    path = ws.visual_asset(overlay.path)
+    with TemporaryDirectory() as temp:
+        if path.suffix.lower() in {".jpg", ".jpeg", ".webp"}:
+            converted = Path(temp) / "sample.png"
+            visual_assets.still(path).save(converted)
+            path = converted
+        layer, item = _blend(ws, video, start, source, rate, card, overlay, preview_path=path)
+        both, _ = _blend(ws, video, start, treated, rate, card, overlay, preview_path=path)
+    return layer, item, both
 
 
 def _draft(candidate, rate):
@@ -395,19 +436,30 @@ def audition(
     movie=False,
     overlay=None,
     include_draft_settings=False,
+    combine=None,
+    context=None,
 ):
     """Compare one to three treatments on matching frames, leaving the baseline untouched."""
+    suggestion = suggested_layer(context, candidates, combine, cut_frame, images, movie, overlay)
     n = duration_frames
     cut = None if cut_frame is None else cut_frame - start_frame
     if cut_frame is not None and not start_frame < cut_frame < start_frame + n:
         raise ValueError("cut_frame must lie strictly inside the preview.")
     cards = {c.key: c for c in _registry(ws)[0]}
+    if combine and (
+        len(candidates) != 2 or overlay is None
+        or not isinstance(candidates[1], str) or not candidates[1].startswith("blend:")
+        or (isinstance(candidates[0], str) and candidates[0].startswith("blend:"))
+    ):
+        raise ValueError("For combine use [one VFX, one blend: mode] and overlay.path.")
     if overlay is not None and not any(isinstance(k, str) and k.startswith("blend:") for k in candidates):
         raise ValueError("Use overlay with at least one blend: candidate.")
     source, rate = read_preview_frames(ws.video(video, allow_generated=True), start_frame, n)
     rows = [[rgb(f) for f in source]]
     items = []
     drafts = {}
+    selected = suggestion[0] if suggestion else 1
+    treated = list(source) if combine or suggestion else None
     for index, key in enumerate(candidates, 1):
         count = n
         draft = None
@@ -418,6 +470,8 @@ def audition(
             if card is None or card.route != "python":
                 raise ValueError("Unknown Python VFX revision.")
             rows.append(python_vfx.prepared_frames(ws, card, key, start_frame, source, rate))
+            if combine:
+                treated = [frame.astype(np.float32) / 255 for frame in rows[-1]]
             items.append(dict(id=effect, route="python", start_frame=start_frame, frames=n, settings=key))
             continue
         if isinstance(key, dict) and ("duration_frames" in key or "transition" in key or "recipe" in key):
@@ -472,6 +526,8 @@ def audition(
         output = rows[0].copy()
         for local, _, result in compare(config, body, count, source, cut):
             output[local] = rgb(result)
+            if treated is not None and index == selected:
+                treated[local] = result.copy()
         item.update(start_frame=start_frame + local - count + 1, frames=count)
         if draft is not None:
             drafts[index] = draft
@@ -479,6 +535,35 @@ def audition(
             item["settings"] = config
         rows.append(output)
         items.append(item)
+    automatic = None
+    if suggestion:
+        _, blend_id, suggested = suggestion
+        automatic = dict(path=suggested.path, status="unavailable")
+        try:
+            if overlay is None:
+                layer_row, layer, output = _suggested_rows(
+                    ws, video, start_frame, source, treated, rate, cards[blend_id], suggested
+                )
+                rows.append(layer_row)
+                items.append(layer)
+            else:
+                pinned = _pinned_overlay(overlay, items[1]["settings"])
+                output, layer = _blend(ws, video, start_frame, treated, rate, cards[blend_id], pinned)
+        except (OSError, ValueError, RuntimeError, SubprocessError, Image.DecompressionBombError):
+            automatic["reason"] = "Check availability, decoding and duration of the suggested file."
+        else:
+            automatic["status"] = "compared"
+    if combine:
+        # Match the sampled timing of row one, including bypass outside a fitted effect.
+        pinned = _pinned_overlay(overlay, items[1]["settings"])
+        output, layer = _blend(ws, video, start_frame, treated, rate, cards[candidates[1]], pinned)
+    if combine or (automatic and automatic["status"] == "compared"):
+        rows.append(output)
+        items.append(dict(
+            id=f"{items[selected - 1]['id']} + {layer['id']}", route="combination",
+            start_frame=start_frame, frames=n, components=[selected, len(items)],
+            order=f"Apply treatment {selected} to the base, then add layer {len(items)} above it.",
+        ))
     memo = {}
     for index, draft in drafts.items():
         item = items[index - 1]
@@ -502,6 +587,7 @@ def audition(
             jpeg(np.vstack([labelled(label, [row[i] for i in samples]) for label, row in zip(labels, rows)]))
         ]
     return dict(
+        **({"automatic_layer": automatic} if automatic else {}),
         video=video,
         start_frame=start_frame,
         frames=n,

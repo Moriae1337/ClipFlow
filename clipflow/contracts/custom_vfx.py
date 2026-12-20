@@ -53,3 +53,11 @@ class RenderFrame(Protocol[_Params]):
     def __call__(self, frame: "np.ndarray", context: VFXContext, params: _Params, /) -> "np.ndarray":
         """Return the same shape and dtype. An identity operation may return the input."""
         ...
+
+
+class GenerateOverlay(Protocol[_Params]):
+    """Generate an independent layer on the local VFX clock without reading a shot."""
+
+    def __call__(self, context: VFXContext, params: _Params, /) -> "np.ndarray":
+        """Return deterministic premultiplied float32 RGBA of shape (height, width, 4)."""
+        ...

@@ -85,6 +85,15 @@ def _metadata(path: Path, visited: set[Path] | None) -> dict:
         result["description"] = description
     if any(tags):
         result["tags"] = [t for t in tags if t]
+    if (
+        path.name == "overlay.mov"
+        and path.parent.parent.parent.name == "custom"
+        and path.with_name("overlay.mov.graphics.json").is_file()
+        and path.with_name("generator.py").is_file()
+    ):
+        result["editable"] = "python-overlay"
+        if isinstance(info.get("blend_mode"), str):
+            result["blend_mode"] = label(info["blend_mode"], 24)
     if provider:
         result["source_provider"] = "pixabay"
         result["license_verified"] = False
@@ -101,7 +110,10 @@ def entries(
             parent = Path(base)
             if visited is not None:
                 visited.add(parent)
-            dirs[:] = [d for d in dirs if (parent / d).resolve() == parent / d]
+            dirs[:] = [
+                d for d in dirs
+                if not d.startswith(".overlay-stage-") and (parent / d).resolve() == parent / d
+            ]
             names = set(files)
             for filename in files:
                 path = parent / filename

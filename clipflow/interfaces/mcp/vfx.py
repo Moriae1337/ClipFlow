@@ -3,24 +3,27 @@
 from typing import Annotated, Literal
 
 import anyio
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import Field, StrictInt
 
+from clipflow.application.mcp.visual_context import publish_trial, read_trial, search_digest, session_key
 from clipflow.application.mcp.visual_labels import Submission
-from clipflow.contracts.scalar_curve import ScalarCurve
+from clipflow.application.mcp.visual_trial import BlendSource as BlendSource
+from clipflow.application.mcp.visual_trial import trial_context
 from clipflow.contracts.vfx_usage import Placement
-
-
-class BlendSource(BaseModel):
-    """Upper image or video layer. Use the same path with another in-point to blend two shots."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    path: str = Field(min_length=1)
-    source_start_seconds: float = Field(default=0.0, ge=0)
-    opacity: float | ScalarCurve = 0.5
 
 
 def register_vfx(registry, jobs):
     from clipflow.interfaces.mcp.tools import with_sheets
+
+    # Retain the in-process fallback for clients without a session binding or writable cache.
+    last_trial = None
+
+    @registry.tool(structured_output=False)
+    async def overlay_source(path: str):
+        """Copy verified generator code and settings for a catalog path without running it."""
+        from clipflow.application.mcp.overlay_packages import checkout_overlay
+
+        return await anyio.to_thread.run_sync(checkout_overlay, jobs.workspace, path)
 
     @registry.tool(structured_output=False)
     async def index_assets(
@@ -56,12 +59,18 @@ def register_vfx(registry, jobs):
         """
         from clipflow.application.mcp.vfx import catalog
 
+        nonlocal last_trial
+        last_trial = None
+        key = session_key()
+        if key:
+            await anyio.to_thread.run_sync(publish_trial, jobs.workspace, key, None)
         if query is not None and intent.strip():
             raise ValueError("Supply one of intent or query.")
+        request = query if query is not None else intent
         result = await anyio.to_thread.run_sync(
             catalog,
             jobs.workspace,
-            query if query is not None else intent,
+            request,
             category,
             page,
             limit,
@@ -71,6 +80,11 @@ def register_vfx(registry, jobs):
             types,
             scope,
         )
+        context = trial_context(result)
+        search = search_digest(request, category=category, page=page, limit=limit, used=used,
+                               placement=placement, types=types, scope=scope)
+        if key != "" and not await anyio.to_thread.run_sync(publish_trial, jobs.workspace, key, context, search):
+            last_trial = (key, context)
         caption = "each tile shows bypass left and example right"
         if any(item["route"] == "python" for item in result["items"]):
             caption = "Demo tiles show stored samples only. Other tiles show bypass left and example right."
@@ -89,6 +103,7 @@ def register_vfx(registry, jobs):
         movie: bool = False,
         overlay: BlendSource | None = None,
         include_draft_settings: bool = False,
+        combine: bool | None = None,
     ):
         """Compare VFX IDs, unsaved recipes or inline stacks {"effects":[...]} on a constant-rate video.
 
@@ -98,8 +113,13 @@ def register_vfx(registry, jobs):
         Reuse the original draft JSON or request include_draft_settings=true. Nothing is saved.
 
         For Python use the candidate object from clipflow.sdk.prepare_python_trial on the same frames.
+        A matching effect from the latest catalog can include a layer and combined trial automatically.
+        Set combine=false to compare only the requested candidates.
+        With combine=true use candidates=[VFX, "blend:screen"] or another blend mode and overlay.path
+        to compare bypass, VFX alone, layer alone and both. Copy layer_trials from catalog.
         For blend:screen or blend:overlay supply overlay with image or video path, source_start_seconds
-        and opacity. Reuse the selected settings in add. Use zero-based absolute frames.
+        and opacity. Overlay files align their strongest sample to the middle or overlay.peak_frame
+        unless source_start_seconds is given. Reuse the settings in add. Use zero-based absolute frames.
         Omit cut_frame for shot-compatible IDs to get reusable stack settings.
         Include cut_frame for transitions with enough space around the cut. Transitions shorten to fit.
         Flat edits hold missing handles for preview only. movie=true saves
@@ -107,6 +127,13 @@ def register_vfx(registry, jobs):
         """
         from clipflow.application.mcp.vfx import audition
 
+        key = session_key()
+        context = None
+        if combine is None and cut_frame is None and (images or movie):
+            if last_trial and last_trial[0] == key:
+                context = last_trial[1]
+            elif key:
+                context = await anyio.to_thread.run_sync(read_trial, jobs.workspace, key)
         result = await anyio.to_thread.run_sync(
             audition,
             jobs.workspace,
@@ -119,5 +146,10 @@ def register_vfx(registry, jobs):
             movie,
             overlay,
             include_draft_settings,
+            combine,
+            context,
         )
-        return with_sheets(result, "VFX", "bypass first, then candidates on identical columns")
+        caption = "bypass first, then candidates on identical columns"
+        if result.get("automatic_layer", {}).get("status") == "compared":
+            caption = "Bypass, requested effects, layer, then combination. Compare subject clarity and motion."
+        return with_sheets(result, "VFX", caption)

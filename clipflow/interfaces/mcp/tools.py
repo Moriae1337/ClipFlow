@@ -4,6 +4,7 @@ import base64
 import json
 from fractions import Fraction
 from typing import List, Literal, Optional, Union
+from uuid import uuid4
 
 from pydantic import StrictBool, StrictFloat, StrictInt
 
@@ -721,8 +722,9 @@ def register_operations(server, jobs, live):
         ))
 
     @server.tool(annotations=write)
-    async def segment_mask(video: str, mask_id: str, start_frame: int, duration_frames: int,
+    async def segment_mask(video: str, start_frame: int, duration_frames: int,
                            seed_frame: int, box: tuple[float, float, float, float],
+                           mask_id: str = "",
                            positive: Optional[list[tuple[float, float]]] = None,
                            negative: Optional[list[tuple[float, float]]] = None,
                            model: Literal["fast", "balanced", "quality"] = "balanced") -> dict:
@@ -732,10 +734,10 @@ def register_operations(server, jobs, live):
         Review with inspect_mask before using the mask in add_overlay. No download.
         Frame indices are absolute, zero-based. Box is left, top, right, bottom in pixels.
         Use only for subject isolation. Check list_masks for existing work first.
-        Supply positive and negative xy points. Reusing the name creates a new version.
+        Omit mask_id for a new ID. Reusing a name creates a new version.
         Use inspect_mask with mode="overview" or mode="detail" for edge pixels.
         """
-        return await anyio.to_thread.run_sync(layer_masks.segment, jobs.workspace, video, mask_id,
+        return await anyio.to_thread.run_sync(layer_masks.segment, jobs.workspace, video, mask_id or "mask_" + uuid4().hex,
                                                start_frame, duration_frames, seed_frame, box,
                                                positive or [], negative or [], model)
 
@@ -778,7 +780,7 @@ def register_operations(server, jobs, live):
     @server.tool(annotations=read, structured_output=False)
     async def inspect_mask_sequence(
         mask_id: str, version: Optional[int] = None, compare_to: Optional[int] = None,
-        frames: Optional[List[int]] = None, count: int = 5,
+        frames: Optional[List[int]] = None, count: int = 5, video: Optional[str] = None,
     ):
         """Review a mask or compare versions on a single compact JPEG with frame numbers.
 
@@ -788,7 +790,7 @@ def register_operations(server, jobs, live):
         Use inspect_mask for original-size detail. No mask is changed.
         """
         info, data = await anyio.to_thread.run_sync(
-            layer_masks.inspect_sequence, jobs.workspace, mask_id, version, compare_to, frames, count
+            layer_masks.inspect_sequence, jobs.workspace, mask_id, version, compare_to, frames, count, video
         )
         return [TextContent(type="text", text=json.dumps(info)),
                 ImageContent(type="image", data=base64.b64encode(data).decode(), mimeType="image/jpeg")]
