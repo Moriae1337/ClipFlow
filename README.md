@@ -2,6 +2,8 @@
 
 Editing tools for agents working with local video and music.
 
+[Video enhancement](docs/video-enhancement.md) compares detail crops and exports larger copies from the Qt player, MCP or Python.
+
 ## Repository and workspaces
 
 - `clipflow/` contains the Python package and the CLI and MCP entry points.

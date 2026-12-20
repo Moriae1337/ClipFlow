@@ -32,7 +32,7 @@ def rendered_video(route, report):
     if route in ("export_edit.timeline", "compose_layers.render"):
         return report.get("video")
     if route in ("explore_motion.render", "mix_audio.render", "design_sound.overlay",
-                 "compose_layers.stack", "compose_layers.encode"):
+                 "compose_layers.stack", "compose_layers.encode", "export_edit.enhance"):
         return report.get("output")
     return None
 
