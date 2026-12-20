@@ -35,6 +35,37 @@ CATEGORIES = (
 )
 ABOUT = {c[0]: c[2] for c in CATEGORIES}
 
+# Browser tabs are projections over the original lists used for playback.
+BROWSE = {
+    "media": {"sources": "Sources", "music": "Music"},
+    "visual": {"effects": "Effects", "transitions": "Effects", "overlays": "Assets",
+               "hyperframes": "Scenes", "blender": "Scenes"},
+    "audio": {"sounds": "Sounds"},
+}
+
+
+def browser_counts(counts: list[dict]) -> list[dict]:
+    """Combine source totals without counting a placement as another item."""
+    totals = {item["id"]: item["count"] for item in counts}
+    result = []
+    for tab, sources in BROWSE.items():
+        values = [totals[key] for key in sources]
+        result.append(dict(id=tab, label=tab.title(), count=sum(values) if None not in values else None))
+    return result
+
+
+def _browser_row(source, group, row):
+    origin = row.get("scope") or ("built-in" if group == "Effects" else "project")
+    uses = row.get("placements", ("overlay",) if source == "overlays" else ())
+    subtype = ""
+    if group == "Scenes":
+        subtype = "Blender" if source == "blender" else "HyperFrames"
+    elif group == "Assets":
+        subtype = row["kind"].capitalize()
+    return dict(row, source=source, group=group, origin="personal" if origin == "shared" else origin,
+                placements=uses, subtype=subtype)
+
+
 
 def _media_roots(base: Path) -> list[Path]:
     """The workspace output plus nested project outputs, where MCP runs are stored."""
@@ -114,6 +145,9 @@ def _visual_sections(base: Path) -> dict[str, list[dict]]:
     from clipflow.application.mcp import vfx
     from clipflow.application.mcp.workspace import Workspace
 
+    from clipflow.application.editing.effect_catalog import unified_catalog
+
+    definitions = unified_catalog()["effects"]
     sections = {"effects": [], "transitions": []}
     for card in vfx.cards(Workspace(base)):
         custom = card.family == "custom"
@@ -125,7 +159,10 @@ def _visual_sections(base: Path) -> dict[str, list[dict]]:
         section = "transitions" if card.route == "transition" else "effects"
         if custom and "shot" in card.usage.placements:
             section = "effects"
+        spec = definitions.get(card.key, {})
+        controls = spec.get("stack", {}).get("fields", list(spec.get("animation", {}).get("params", {})))
         sections[section].append(dict(
+            terms=card.terms, controls=controls, placements=card.usage.placements,
             key=card.key, title=name, meta=meta, kind="python" if card.route == "python" else "effect",
             path="", description=card.description, tags=list(card.tags), slug=card.slug, scope=card.scope,
         ))
@@ -150,24 +187,59 @@ def _overlays(base: Path, visited: set[Path]) -> list[dict]:
 
 
 def _sounds(base: Path) -> list[dict]:
+    from clipflow.contracts.custom_sfx import SoundManifest
+    from clipflow.infrastructure.asset_paths import asset_directory
+
     rows = []
-    for recipe in sorted((base / ".clipflow-library/sfx-recipes").glob("*.json")):
-        try:
-            data = json.loads(recipe.read_text(encoding="utf8"))
-            layers = len(data.get("sources", {}))
-            rows.append(dict(key=str(recipe), title=str(data.get("name") or recipe.stem), kind="recipe",
-                             meta=f"recipe  {layers} layers", path=str(recipe)))
-        except (OSError, ValueError, AttributeError):
-            continue
-    roots = [base / "sfxs"]
-    shared = data_root()
+    roots = [(base / "sfxs", base / ".clipflow-library/sfx-recipes", "project")]
+    try:
+        shared = asset_directory("sfx")
+    except (ValueError, OSError):
+        shared = None
     if shared:
-        roots.append(shared / "sfxs")
-    for root in roots:
+        roots.append((shared, shared / "recipes", "personal"))
+    seen = set()
+    for root, recipes, scope in roots:
+        for recipe in sorted(recipes.glob("*.json")):
+            if recipe in seen or recipe.resolve() != recipe.absolute():
+                continue
+            seen.add(recipe)
+            try:
+                data = json.loads(recipe.read_text(encoding="utf8"))
+                layers = len(data.get("tracks") or data.get("sources", {}))
+                rows.append(dict(key=str(recipe), title=str(data.get("name") or recipe.stem), kind="recipe",
+                                 meta=f"recipe  {layers} layers", path=str(recipe), scope=scope, group="Recipes"))
+            except (OSError, ValueError, AttributeError, TypeError):
+                continue
         for path in _walk(root, AUDIO):
-            rows.append(dict(key=str(path), title=path.stem, meta=path.parent.relative_to(root).as_posix()
-                             if path.parent != root else root.name, path=str(path), kind="sound"))
+            if path in seen:
+                continue
+            seen.add(path)
+            relative = path.relative_to(root)
+            row = dict(key=str(path), title=path.stem, meta=relative.parent.as_posix() if path.parent != root
+                       else root.name, path=str(path), kind="sound", scope=scope, group="Recordings",
+                       reference=("shared:sfx/" if scope == "personal" else "sfxs/") + relative.as_posix())
+            if len(relative.parts) == 3 and relative.parts[0] == "custom":
+                manifest = path.with_name("manifest.json")
+                try:
+                    if manifest.resolve() == manifest.absolute() and manifest.stat().st_size <= 65536:
+                        info = SoundManifest.model_validate_json(manifest.read_bytes())
+                        if path.parent.name == info.wav_sha256[:24]:
+                            row.update(title=info.title, description=info.description, tags=info.tags,
+                                       parameters=info.parameters, meta=f"Python  /  {scope}", group="Generators")
+                except (ValueError, OSError):
+                    pass
+            rows.append(row)
     return rows
+
+
+def _group(category: str, row: dict) -> str:
+    """Return a browsing filter independent of the underlying render route."""
+    if category in ("effects", "transitions"):
+        return "Custom" if row.get("scope") in ("project", "personal") else "Built-in"
+    if category == "overlays":
+        return row["kind"].capitalize()
+    return row.get("group", "")
 
 
 def _scenes(base: Path, prefix: str) -> list[dict]:
@@ -196,6 +268,8 @@ class Library:
         self.cache: dict[str, tuple[float, list[dict]]] = {}
 
     def visual_stamp(self, category="effects"):
+        if category == "visual":
+            return self.visual_stamp("effects"), self.visual_stamp("overlays")
         if category != "overlays":
             return _vfx_stamp(self.base)
         from clipflow.application.mcp.visual_assets import roots
@@ -249,8 +323,26 @@ class Library:
             result.append(dict(id=key, label=label, about=about, count=count))
         return result
 
-    def page(self, category: str, query: str = "", limit: int = LIMIT) -> dict:
+    def page(self, category: str, query: str = "", limit: int = LIMIT, *,
+             offset: int = 0, group: str = "", origin: str = "", placement: str = "", subtype: str = "") -> dict:
+        """Filter the complete selected tab before slicing one page of results."""
         words = query.casefold().split()
+        section = "sounds" if category == "audio" else category
+        combined = category in ("visual", "media")
+        unavailable = []
+        if combined:
+            listing = []
+            for source, family in BROWSE[category].items():
+                try:
+                    entries = self.listing(source)
+                except (OSError, ValueError, RuntimeError):
+                    unavailable.append(source)
+                    continue
+                listing.extend(_browser_row(source, family, row) for row in entries)
+            groups = list(dict.fromkeys(BROWSE[category].values()))
+        else:
+            listing = self.listing(section)
+            groups = sorted({g for r in listing if (g := _group(section, r))})
 
         def matches(row):
             if category == "overlays":
@@ -258,12 +350,37 @@ class Library:
 
                 return matches_labels(row, words)
             text = " ".join([row["title"], row["meta"], row.get("description", ""),
-                             row.get("slug", ""), *row.get("tags", [])]).casefold()
+                             row.get("slug", ""), row.get("terms", ""), *row.get("tags", []),
+                             row.get("reference", ""), row.get("subtype", ""), row.get("group", ""), row.get("scope") or "",
+                             row.get("origin", ""), *row.get("placements", ())]).casefold()
             return all(w in text for w in words)
 
-        rows = [r for r in self.listing(category) if not words or matches(r)]
-        empty = "" if rows else (f"Nothing matches '{query}'." if words else self.empty(category))
-        page = dict(items=rows[:limit], total=len(rows), about=ABOUT[category], empty=empty)
+        rows = [r for r in listing
+                if (not group or group == (r["group"] if combined else _group(section, r)))
+                and (not origin or origin == r.get("origin", r.get("scope")))
+                and (not placement or placement in r.get("placements", ()))
+                and (not subtype or subtype == r.get("subtype"))
+                and (not words or matches(r))]
+        offset = max(0, min(offset, (len(rows) - 1) // limit * limit)) if limit > 0 else 0
+        empty = ""
+        if not rows:
+            if words:
+                empty = f"Nothing matches '{query}'."
+            elif group or origin or placement or subtype:
+                empty = "No matches. Try clearing a filter."
+            elif combined:
+                empty = f"No {category} items yet."
+            else:
+                empty = self.empty(section)
+        items = rows[offset:offset + limit]
+        if category == "audio":
+            items = [_browser_row("sounds", row["group"], row) for row in items]
+        page = dict(items=items, total=len(rows), about=ABOUT.get(category, ""), empty=empty,
+                    groups=groups, offset=offset, limit=limit, unavailable=unavailable)
+        if combined:
+            page["visual_counts"] = {category: len(listing) if not unavailable else None}
+            if category == "visual" and not unavailable:
+                page["stamp"] = self._visual_version, self._media_version
         if category in ("effects", "transitions"):
             page["stamp"] = self._visual_version
             page["visual_counts"] = {k: len(v) for k, v in self._visual_rows.items()}
@@ -473,7 +590,7 @@ def sample_source(video: Optional[Path] = None) -> tuple[list, int, float]:
     return frames, len(frames) // 2, fps
 
 
-def motion(base: Path, key: str, source: list, cut: int) -> tuple[list, list]:
+def motion(base: Path, key: str, source: list, cut: int, *, shot: bool = False) -> tuple[list, list]:
     """Render ``key`` over the preview clip; returns plain and treated RGB uint8 frames of equal length."""
     from clipflow.application.editing.vfx_preview import rgb
     from clipflow.application.mcp import vfx
@@ -481,7 +598,7 @@ def motion(base: Path, key: str, source: list, cut: int) -> tuple[list, list]:
 
     plain = [rgb(frame) for frame in source]
     treated = list(plain)
-    for index, image in vfx.motion(Workspace(base), key, source, cut):
+    for index, image in vfx.motion(Workspace(base), key, source, cut, shot=shot):
         if 0 <= index < len(treated):
             treated[index] = image
     return plain, treated

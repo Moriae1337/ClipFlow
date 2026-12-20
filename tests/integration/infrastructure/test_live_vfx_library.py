@@ -75,7 +75,7 @@ def test_open_qt_panel_detects_publication(tmp_path, monkeypatch):
         panel.typing.stop()
         api.publish("hotspots", revision=local["revision"])
         wait(lambda: panel.preview.mode == "video" and panel.list.count() == 1)
-        assert panel.tabs.count() == 8
+        assert panel.tabs.count() == 3
         assert "colored highlights" in panel.detail.text()
         assert "personal" in panel.meta.text()
         panel.preview.toggle_play()

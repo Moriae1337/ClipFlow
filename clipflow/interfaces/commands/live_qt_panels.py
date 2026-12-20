@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QByteArray, QObject, QRunnable, QSize, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
+    QComboBox,
+    QSplitter,
+    QStyledItemDelegate,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -441,8 +445,40 @@ def _same(first: str, second: str) -> bool:
     return os.path.normcase(os.path.normpath(first or ".")) == os.path.normcase(os.path.normpath(second or "."))
 
 
-GLYPHS = dict(sources=(">", BLUE), effects=("*", GREEN), transitions=("|>", GREEN), overlays=("[]", AMBER),
-              sounds=("~", BLUE), music=("♫", "#C9A0FF"), recipe=("~~", AMBER), hyperframes=("Aa", AMBER), blender=("3D", BLUE))
+class LibraryRow(QStyledItemDelegate):
+    """Paint only visible rows and elide long filenames without widening the pane."""
+
+    def paint(self, painter, option, index):
+        entry = index.data(Qt.ItemDataRole.UserRole)
+        rect = option.rect
+        selected = option.state & QStyle.StateFlag.State_Selected
+        hover = option.state & QStyle.StateFlag.State_MouseOver
+        painter.save()
+        painter.setClipRect(rect)
+        painter.fillRect(rect, QColor("#193128" if selected else "#1B2023" if hover else "#111416"))
+        if selected:
+            painter.fillRect(rect.left(), rect.top(), 3, rect.height(), QColor(GREEN))
+        area = rect.adjusted(12, 0, -10, 0)
+        if entry.get("thumb"):
+            pixmap = QPixmap(entry["thumb"])
+            if not pixmap.isNull():
+                painter.drawPixmap(area.left(), area.center().y() - 14, 50, 28, pixmap)
+                area.adjust(60, 0, 0, 0)
+        metrics = option.fontMetrics
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        meta = "file moved" if entry.get("missing") else entry["meta"].split("  up to")[0]
+        if entry.get("subtype") and not entry.get("missing"):
+            meta = entry["subtype"]
+        elif entry.get("controls") and not entry.get("missing"):
+            meta = count(len(entry["controls"]), "control")
+        meta = metrics.elidedText(meta, Qt.TextElideMode.ElideRight, area.width() // 3)
+        painter.setPen(QColor(RED if entry.get("missing") else GREEN if selected else "#899599"))
+        painter.drawText(area, right, meta)
+        area.adjust(0, 0, -metrics.horizontalAdvance(meta) - 12, 0)
+        painter.setPen(QColor("#F1FFF7" if selected else TEXT))
+        painter.drawText(area, left, metrics.elidedText(entry["title"], Qt.TextElideMode.ElideRight, area.width()))
+        painter.restore()
 
 
 class LibraryPanel(Panel):
@@ -454,7 +490,7 @@ class LibraryPanel(Panel):
         super().__init__("Library", parent)
         self.session, self.background = session, background
         self.motion = Background()  # Its own thread: a slow effect never holds up browsing.
-        self.category = "effects"
+        self.category = "visual"
         self.visual_stamp = None
         self.polling = False
         self.watch = QTimer(self)
@@ -462,35 +498,83 @@ class LibraryPanel(Panel):
         self.watch.timeout.connect(self.check_publications)
         self.counts: list[dict] = []
         self.item: Optional[dict] = None
+        self.offset = 0
         self.tabs = QHBoxLayout()
-        self.tabs.setSpacing(2)
-        self.header.addSpacing(16)
+        self.header.addSpacing(15)
         self.header.addLayout(self.tabs)
+        self.tabs.setSpacing(2)
         self.header.addStretch(1)
+        self.header.addWidget(label("Ctrl+F  search    Space  play", SOFT, 11))
+        self.refresh = button("Refresh", GREEN)
+        self.refresh.clicked.connect(lambda: self.request(True))
+        self.header.addWidget(self.refresh)
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(3)
+        splitter.setStyleSheet("QSplitter::handle { background: #252B2D; }")
+        body.addWidget(splitter, 1)
+        catalog = QWidget()
+        catalog.setMinimumWidth(240)
+        middle = QVBoxLayout(catalog)
+        middle.setContentsMargins(0, 0, 10, 0)
+        tools = QHBoxLayout()
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("filter")
-        self.filter.setFixedWidth(200)
+        self.filter.setClearButtonEnabled(True)
+        self.filter.setMinimumWidth(70)
+        tools.addWidget(self.filter, 1)
+        middle.addLayout(tools)
+        facets = QHBoxLayout()
+        for name in ("group", "origin", "placement", "subtype"):
+            box = QComboBox()
+            box.setAccessibleName(name)
+            box.setStyleSheet("QComboBox { color: #D9DEDF; background: #181B1E; border: 1px solid #464D50; "
+                              "padding: 4px 5px; } QComboBox:hover { border-color: #68E09F; }"
+                              "QComboBox QAbstractItemView { background: #181B1E; color: #D9DEDF; "
+                              "selection-background-color: #224334; }")
+            box.setMinimumWidth(112)
+            box.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+            box.currentIndexChanged.connect(self.filter_changed)
+            setattr(self, name, box)
+            facets.addWidget(box, 1)
+        self.reset_filters()
+        middle.addLayout(facets)
         self.typing = QTimer(self)
         self.typing.setSingleShot(True)
-        self.typing.setInterval(250)
-        self.typing.timeout.connect(lambda: self.request(False))
+        self.typing.setInterval(180)
+        self.typing.timeout.connect(self.search)
         self.filter.textChanged.connect(lambda _: self.typing.start())
-        self.header.addWidget(self.filter)
-        self.about = label("", SOFT, wrap=True)
-        self.layout_.addWidget(self.about)
-        body = QHBoxLayout()
-        self.list = selectable(QListWidget())
+        self.filter.returnPressed.connect(lambda: self.list.setFocus())
+        self.list = QListWidget()
+        self.list.setMouseTracking(True)
+        self.list.setItemDelegate(LibraryRow(self.list))
+        self.list.setUniformItemSizes(True)
+        self.list.setStyleSheet("QListWidget::item { margin: 0 0 1px 0; }")
         self.list.currentItemChanged.connect(lambda *_: self.select())
         self.list.itemDoubleClicked.connect(lambda _: self.preview.toggle_play())
-        body.addWidget(self.list, 5)
-        body.addSpacing(14)
+        middle.addWidget(self.list, 1)
+        page = QHBoxLayout()
+        self.footer = label("", SOFT, 11, wrap=True)
+        self.footer.setTextFormat(Qt.TextFormat.PlainText)
+        page.addWidget(self.footer, 1)
+        self.previous = button("Prev", GREEN)
+        self.next = button("Next", GREEN)
+        for control, step in ((self.previous, -1), (self.next, 1)):
+            control.clicked.connect(lambda _, delta=step: self.turn_page(delta))
+            control.hide()
+            page.addWidget(control)
+        middle.addLayout(page)
+        splitter.addWidget(catalog)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         detail_widget = QWidget()
         detail = QVBoxLayout(detail_widget)
-        detail.setContentsMargins(0, 0, 0, 0)
+        detail.setContentsMargins(10, 0, 0, 0)
         self.preview = MediaPreview()
+        self.preview_title = label("PREVIEW", SOFT, 11)
+        detail.addWidget(self.preview_title)
         self.name = label("", TEXT, 15, wrap=True)
         self.meta = label("", SOFT, wrap=True)
         self.detail = label("", TEXT, wrap=True)
@@ -498,8 +582,11 @@ class LibraryPanel(Panel):
         for field in (self.name, self.detail, self.path):
             field.setTextFormat(Qt.TextFormat.PlainText)
         actions = QHBoxLayout()
-        self.reveal = button("show in folder")
+        self.reveal = button("Show in folder")
         self.reveal.clicked.connect(lambda: self.item and self.item.get("path") and reveal(self.item["path"]))
+        self.copy = button("Copy reference", GREEN)
+        self.copy.clicked.connect(self.copy_reference)
+        actions.addWidget(self.copy)
         actions.addWidget(self.reveal)
         actions.addStretch(1)
         for widget in (self.preview, self.name, self.meta, self.detail, self.path):
@@ -507,10 +594,58 @@ class LibraryPanel(Panel):
         detail.addLayout(actions)
         detail.addStretch(1)
         scroll.setWidget(detail_widget)
-        body.addWidget(scroll, 4)
+        scroll.setMinimumWidth(250)
+        splitter.addWidget(scroll)
+        splitter.setSizes([410, 560])
         self.layout_.addLayout(body, 1)
-        self.footer = label("", DIM, wrap=True)
-        self.layout_.addWidget(self.footer)
+        self.clear()
+
+    def copy_reference(self):
+        if self.item:
+            ref = self.item.get("reference") or self.item["key"]
+            QApplication.clipboard().setText(ref)
+            self.copy.setText("Copied")
+
+    @staticmethod
+    def choices(box, title, values):
+        box.blockSignals(True)
+        box.clear()
+        box.addItem(title, "")
+        for value in values:
+            box.addItem(value[0].upper() + value[1:], value)
+        box.setVisible(bool(values))
+        box.blockSignals(False)
+
+    def reset_filters(self):
+        visual = self.category == "visual"
+        origins = {"media": (), "visual": ("built-in", "personal", "project"), "audio": ("personal", "project")}
+        self.choices(self.group, "All types", ())
+        self.choices(self.origin, "All origins", origins[self.category])
+        self.choices(self.placement, "All uses", ("shot", "transition", "overlay") if visual else ())
+        self.choices(self.subtype, "All formats", ())
+
+    def filter_changed(self):
+        if self.sender() is self.group and self.category == "visual":
+            group = self.group.currentData()
+            if group == "Scenes":
+                self.choices(self.subtype, "All engines", ("Blender", "HyperFrames"))
+            elif group == "Assets":
+                self.choices(self.subtype, "All formats", ("Image", "Video", "Subtitle"))
+            else:
+                self.choices(self.subtype, "All formats", ())
+            if group in ("Scenes", "Assets"):
+                self.choices(self.placement, "All uses", ())
+            elif self.placement.count() <= 1:
+                self.choices(self.placement, "All uses", ("shot", "transition", "overlay"))
+        self.search()
+
+    def search(self):
+        self.offset = 0
+        self.request(False)
+
+    def turn_page(self, step):
+        self.offset = max(0, self.offset + step * self.page_size)
+        self.request(False)
 
     def open(self):
         super().open()
@@ -519,7 +654,7 @@ class LibraryPanel(Panel):
         self.filter.setFocus()
 
     def check_publications(self):
-        if self.isHidden() or self.category not in ("effects", "transitions", "overlays") or self.polling:
+        if self.isHidden() or self.category != "visual" or self.polling:
             return
         self.polling = True
         request = dict(action="library_stamp", category=self.category)
@@ -529,7 +664,7 @@ class LibraryPanel(Panel):
     def _checked(self, stamp):
         self.polling = False
         if (stamp is not None and stamp != self.visual_stamp and not self.isHidden()
-                and self.category in ("effects", "transitions", "overlays")):
+                and self.category == "visual"):
             self.request(False)
 
     def hide(self):
@@ -540,6 +675,11 @@ class LibraryPanel(Panel):
         super().hide()
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_F and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.filter.setFocus()
+            self.filter.selectAll()
+            event.accept()
+            return
         # Space plays from the list; in the filter it still types a space.
         if event.key() == Qt.Key.Key_Space and not self.filter.hasFocus():
             self.preview.toggle_play()
@@ -551,6 +691,9 @@ class LibraryPanel(Panel):
         self.footer.setText("Reading...")
         # A fast search can supersede the first request before its tab counts arrive.
         request = dict(action="library", category=self.category, query=self.filter.text().strip(),
+                       group=self.group.currentData() or "", origin=self.origin.currentData() or "",
+                       placement=self.placement.currentData() or "", subtype=self.subtype.currentData() or "",
+                       offset=self.offset,
                        refresh=refresh or not self.counts)
         self.background.call("library", lambda: self.session.execute(request), self.loaded, self.footer.setText)
 
@@ -558,19 +701,29 @@ class LibraryPanel(Panel):
         while self.tabs.count():
             self.tabs.takeAt(0).widget().deleteLater()
         for tab in self.counts:
-            number = "?" if tab["count"] is None else tab["count"]
-            active = tab["id"] == self.category
-            widget = button(f"{tab['label']} {number}", GREEN if active else SOFT)
-            if active:
-                widget.setStyleSheet(f"color: {GREEN}; border-bottom: 2px solid {GREEN};")
-            widget.setToolTip(tab["about"])
-            widget.clicked.connect(lambda _=False, key=tab["id"]: self.choose(key))
+            key = tab["id"]
+            active = key == self.category
+            number = "?" if tab["count"] is None else f"{tab['count']:,}"
+            widget = button(f"{tab['label']}  {number}")
+            widget.setStyleSheet("QPushButton { padding: 6px 10px; border: none; " +
+                                 ("background: #193128; color: #68E09F; border-bottom: 2px solid #68E09F;"
+                                  if active else "color: #A6B0B4;") +
+                                 "} QPushButton:hover { background: #20292A; }")
+            widget.clicked.connect(lambda _=False, name=key: self.choose(name))
             self.tabs.addWidget(widget)
+            if active:
+                self.filter.setPlaceholderText("Search " + tab["label"].lower())
+                self.preview_title.setText("PREVIEW   /   " + tab["label"].upper())
 
     def choose(self, category: str):
         if category == self.category:
             return
         self.category = category
+        self.typing.stop()
+        self.offset = 0
+        self.reset_filters()
+        self.list.clear()
+        self.clear()
         self.filter.blockSignals(True)
         self.filter.clear()
         self.filter.blockSignals(False)
@@ -587,36 +740,38 @@ class LibraryPanel(Panel):
             if tab["id"] in result.get("visual_counts", {}):
                 tab["count"] = result["visual_counts"][tab["id"]]
         self.fill_tabs()
-        self.about.setText(result["about"])
+        self.group.blockSignals(True)
+        selected = self.group.currentData()
+        self.group.clear()
+        self.group.addItem("All types", "")
+        for group in result.get("groups", []):
+            self.group.addItem(group, group)
+        if selected and self.group.findData(selected) < 0:
+            self.group.addItem(selected, selected)
+        self.group.setCurrentIndex(max(0, self.group.findData(selected)))
+        self.group.setVisible(self.group.count() > 1)
+        self.group.blockSignals(False)
         current_key = self.item["key"] if self.item else None
         self.list.clear()
         for entry in result["items"]:
-            glyph, color = GLYPHS.get("recipe" if entry["kind"] == "recipe" else self.category, ("~", GREEN))
-            frame, line = _card(CARD)
-            picture = thumb(entry.get("thumb"), 64, 36) if entry.get("thumb") else QLabel(glyph)
-            if not entry.get("thumb"):
-                picture.setFixedSize(64, 36)
-                picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                picture.setStyleSheet(f"background: #050606; color: {color}; font-size: 15px;")
-            line.addWidget(picture)
-            column = QVBoxLayout()
-            column.setSpacing(1)
-            title = label(entry["title"], TEXT)
-            title.setTextFormat(Qt.TextFormat.PlainText)
-            column.addWidget(title)
-            column.addWidget(label(entry["meta"], DIM, 11))
-            line.addLayout(column, 1)
-            if entry.get("missing"):
-                line.addWidget(label("file moved", RED, 11))
-            item = QListWidgetItem()
+            item = QListWidgetItem(entry["title"])
             item.setData(Qt.ItemDataRole.UserRole, entry)
-            item.setSizeHint(QSize(0, 48))
+            item.setToolTip(entry["title"] + "  /  " + entry["meta"])
+            item.setSizeHint(QSize(0, max(35, self.list.fontMetrics().height() + 12)))
             self.list.addItem(item)
-            self.list.setItemWidget(item, frame)
         shown = self.list.count()
+        total = result["total"]
+        self.offset = result.get("offset", 0)
+        self.page_size = result.get("limit", 300)
+        for control in (self.previous, self.next):
+            control.setVisible(total > self.page_size)
+        self.previous.setEnabled(self.offset > 0)
+        self.next.setEnabled(self.offset + shown < total)
         self.footer.setText(result.get("empty") or (
-            f"Showing {shown} of {result['total']}. Type to narrow the list." if result["total"] > shown
-            else count(result["total"], "item")))
+            f"{self.offset + 1:,} - {self.offset + shown:,} of {total:,}" if total > shown
+            else count(total, "item")))
+        if result.get("unavailable"):
+            self.footer.setText("Unavailable: " + ", ".join(result["unavailable"]))
         if shown:
             index = next((i for i, row in enumerate(result["items"]) if row["key"] == current_key), 0)
             self.list.setCurrentRow(index)
@@ -628,7 +783,8 @@ class LibraryPanel(Panel):
         self.preview.show_image(None)
         for widget in (self.name, self.meta, self.detail, self.path):
             widget.setText("")
-        self.reveal.setEnabled(False)
+        self.reveal.hide()
+        self.copy.hide()
 
     def select(self):
         chosen = self.list.currentItem()
@@ -637,26 +793,34 @@ class LibraryPanel(Panel):
             return
         self.item = entry
         self.name.setText(entry["title"])
-        self.meta.setText(entry["meta"])
+        fields = [entry.get("subtype") or entry["group"], entry["meta"]]
+        fields.extend(use.title() for use in entry["placements"])
+        self.meta.setText("  /  ".join(dict.fromkeys(fields)))
         self.detail.setText("")
         self.path.setText(entry.get("path") or "")
         self.preview.show_image(None, "Preparing preview...")
-        self.reveal.setEnabled(bool(entry.get("path")))
-        request = dict(action="library_item", category=self.category, key=entry["key"])
+        self.reveal.setVisible(bool(entry.get("path")))
+        self.copy.setText("Copy reference")
+        self.copy.show()
+        request = dict(action="library_item", category=entry["source"], key=entry["key"])
         self.background.call("library_item", lambda: self.session.execute(request), self.shown,
-                             lambda message: self.preview.show_image(None, message))
+                             lambda message: self.item == entry and self.preview.show_image(None, message))
 
     def shown(self, result):
-        if not self.item or result.get("key") != self.item["key"]:
+        if self.isHidden() or not self.item or result.get("key") != self.item["key"]:
             return
         image = QImage(result["image"]) if result.get("image") else QImage()
         lines = [result["description"]] if result.get("description") else []
+        if result.get("controls"):
+            lines.append("Controls: " + ", ".join(result["controls"]))
+        if result.get("parameters"):
+            lines.append("Controls: " + ", ".join(f"{k} = {v}" for k, v in result["parameters"].items()))
         if result.get("tags"):
             lines.append("Tags: " + ", ".join(result["tags"]))
         if result.get("kind") == "python" and result.get("play"):
-            self.item = result
+            self.item.update(result)
             self.path.setText(result["path"])
-            self.reveal.setEnabled(True)
+            self.reveal.show()
             self.preview.play_media("video", result["media"], image)
             lines.append("Saved demo. Press Space or double-click to play.")
         elif result.get("play"):
@@ -670,11 +834,12 @@ class LibraryPanel(Panel):
             self.preview.show_image(image)
         if result.get("motion"):
             lines.insert(0, "Rendering it on the preview clip...")
-            category, key = self.category, result["key"]
+            category, key = self.item["source"], result["key"]
+            shot = self.placement.currentData() == "shot"
             self.motion.call(
                 "library_motion",
-                lambda: self.session.execute(dict(action="library_motion", category=category, key=key)),
-                self.start_motion, self._motion_failed)
+                lambda: self.session.execute(dict(action="library_motion", category=category, key=key, shot=shot)),
+                self.start_motion, lambda message: self.item and self.item["key"] == key and self._motion_failed(message))
         if result.get("layers"):
             lines.append("Layers: " + ", ".join(result["layers"]))
         if result.get("problem"):
@@ -687,7 +852,7 @@ class LibraryPanel(Panel):
         """Loop the item on the preview clip; the plain clip is one click away."""
         if not self.item or result.get("key") != self.item["key"] or self.isHidden():
             return
-        overlay = self.category == "overlays"
+        overlay = self.item["source"] == "overlays"
         self.preview.start_clip(result, ("overlay on", "overlay off") if overlay else ("effect on", "effect off"))
         where = (f"Plays on {result['sample']}." if result.get("custom") else
                  "Plays on the built-in sample. Use your own clip in Settings: Effect preview video.")
