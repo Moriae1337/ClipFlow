@@ -85,12 +85,14 @@ def register_timeline(server, jobs, read, write):
         start: float,
         end: float,
         at: float,
-        variants: list[SfxVariant],
+        variants: Optional[list[SfxVariant]] = None,
         speech: Optional[list[SpeechRange]] = None,
+        paths: Optional[list[str]] = None,
     ) -> dict:
         """Compare Original and 1-8 SFX alternatives over up to five seconds of an existing mix.
 
-        Use base file seconds for start, end, at and optional speech ranges. Each variant has
+        Supply paths for one or two sounds to compare dry, fitted and layered takes.
+        Alternatively supply variants. Use base seconds for start, end, at and speech ranges. Each variant has
         name and tracks as in mix_audio, with role sfx and event at relative to the cue.
         Use shared:sfx, local pool or sfxs, or generated SFX/DSP files. Track automation
         uses window seconds. Listen to previews from 0 to duration. Use local_at to save
@@ -98,7 +100,21 @@ def register_timeline(server, jobs, read, write):
         """
         from clipflow.application.editing.sfx_audition import audition_sfx as compare
 
-        return await anyio.to_thread.run_sync(compare, jobs.workspace, base, start, end, at, variants, speech)
+        return await anyio.to_thread.run_sync(compare, jobs.workspace, base, start, end, at, variants, speech, paths)
+
+    @server.tool(annotations=write)
+    async def publish_custom_sfx(path: str, personal: bool = False, check_only: bool = False) -> dict:
+        """Check an SDK draft for duplicates or save it. Use personal only on request."""
+        from clipflow.application.editing.custom_sfx import publish_sfx
+
+        return await anyio.to_thread.run_sync(publish_sfx, jobs.workspace, path, personal, check_only)
+
+    @server.tool(annotations=write)
+    async def checkout_custom_sfx(path: str) -> dict:
+        """Copy a verified custom sound, parameters and Python generator without running it."""
+        from clipflow.application.editing.custom_sfx import checkout_sfx
+
+        return await anyio.to_thread.run_sync(checkout_sfx, jobs.workspace, path)
 
     @server.tool(
         annotations=write,
@@ -108,35 +124,36 @@ def register_timeline(server, jobs, read, write):
         },
     )
     async def save_sfx_recipe(
-        name: str, path: str, expected_version: str, tracks: list[str], at: float
+        name: str, path: str, expected_version: str, tracks: list[str], at: float, personal: bool = False
     ) -> dict:
         """Save selected nonmusical SFX tracks from audio.json relative to a cue in plan seconds.
 
         Use the unadjusted take plan and its audio_lock.version. Select only reviewed effects
         from shared:sfx, pool or sfxs folders or generated SFX/DSP files. Exclude beds, voices,
         external controls and ducking. Media remain referenced by path and SHA-256.
+        Use personal=true on request for cross-project combinations of shared:sfx sources only.
         """
         from clipflow.application.editing.sfx_recipes import save_sfx_recipe as save
 
-        return await anyio.to_thread.run_sync(save, jobs.workspace, name, path, expected_version, tracks, at)
+        return await anyio.to_thread.run_sync(save, jobs.workspace, name, path, expected_version, tracks, at, personal)
 
     @server.tool(
         annotations=read, meta={"clipflow/category": "audio", "clipflow/related": ["inspect_sfx_recipe"]}
     )
-    async def list_sfx_recipes(query: str = "") -> dict:
-        """Find saved sound combinations by name, layer or source path in this workspace."""
+    async def list_sfx_recipes(query: str = "", personal: bool = False) -> dict:
+        """Find sound combinations by name, layer or source path in the selected library."""
         from clipflow.application.editing.sfx_recipes import list_sfx_recipes as find
 
-        return await anyio.to_thread.run_sync(find, jobs.workspace, query)
+        return await anyio.to_thread.run_sync(find, jobs.workspace, query, personal)
 
     @server.tool(
         annotations=read, meta={"clipflow/category": "audio", "clipflow/related": ["apply_sfx_recipe"]}
     )
-    async def inspect_sfx_recipe(recipe_id: str) -> dict:
+    async def inspect_sfx_recipe(recipe_id: str, personal: bool = False) -> dict:
         """Read relative layers and source provenance. Report missing or changed recordings."""
         from clipflow.application.editing.sfx_recipes import inspect_sfx_recipe as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, recipe_id)
+        return await anyio.to_thread.run_sync(inspect, jobs.workspace, recipe_id, personal)
 
     @server.tool(
         annotations=write,
@@ -146,7 +163,8 @@ def register_timeline(server, jobs, read, write):
         },
     )
     async def apply_sfx_recipe(
-        path: str, expected_version: str, recipe_id: str, recipe_version: str, at: float, prefix: str = ""
+        path: str, expected_version: str, recipe_id: str, recipe_version: str, at: float, prefix: str = "",
+        personal: bool = False,
     ) -> dict:
         """Append checked layers at destination seconds to a new audio.json. Prefix conflicting names.
 
@@ -156,7 +174,7 @@ def register_timeline(server, jobs, read, write):
         from clipflow.application.editing.sfx_recipes import apply_sfx_recipe as apply
 
         return await anyio.to_thread.run_sync(
-            apply, jobs.workspace, path, expected_version, recipe_id, recipe_version, at, prefix
+            apply, jobs.workspace, path, expected_version, recipe_id, recipe_version, at, prefix, personal
         )
 
     @server.tool(
@@ -206,8 +224,10 @@ def register_timeline(server, jobs, read, write):
         local_peak are source seconds. Audition before using a path with mix_audio.
         """
         from clipflow.application.editing.cues import rank_sfx as rank
+        from clipflow.application.editing.custom_sfx import enrich_sounds
 
-        return await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, refresh, tags)
+        result = await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, refresh, tags)
+        return await anyio.to_thread.run_sync(enrich_sounds, jobs.workspace, result)
 
     @server.tool(annotations=write)
     async def render_project(

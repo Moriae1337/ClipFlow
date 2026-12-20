@@ -149,17 +149,24 @@ def _shift(tracks, at, duration, *, saving):
     return layers
 
 
-def _folder(ws):
+def _folder(ws, personal=False):
+    if personal:
+        from clipflow.infrastructure.asset_paths import asset_directory
+
+        root = asset_directory("sfx")
+        if root is None or (root / "recipes").resolve() != root / "recipes":
+            raise ValueError("Configure a direct shared SFX library first.")
+        return root / "recipes"
     path = ws.root / ".clipflow-library" / "sfx-recipes"
     if path.resolve() != path or ws.contained(path) != path:
         raise ValueError("Unsafe sound recipe library.")
     return path
 
 
-def _load(ws, recipe_id, expected=None):
+def _load(ws, recipe_id, expected=None, personal=False):
     if not re.fullmatch("[a-f0-9]{64}", recipe_id):
         raise ValueError("Invalid sound recipe ID.")
-    path = _folder(ws) / (recipe_id + ".json")
+    path = _folder(ws, personal) / (recipe_id + ".json")
     if path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("Expected a regular workspace sound recipe.")
     with path.open("rb") as f:
@@ -178,6 +185,8 @@ def _load(ws, recipe_id, expected=None):
         or not isinstance(data.get("tracks"), list)
     ):
         raise ValueError("Malformed sound recipe.")
+    if personal and any(not key.startswith("shared:sfx/") for key in data["sources"]):
+        raise ValueError("Personal recipes require shared SFX sources.")
     return dict(recipe_id=recipe_id, recipe_version=version, recipe=data)
 
 
@@ -204,7 +213,7 @@ def _check_preview(ws, path, version, sources):
         raise ValueError("Sound source or plan changed since audition. Compare again.")
 
 
-def save_sfx_recipe(ws, name, path, expected_version, tracks, at):
+def save_sfx_recipe(ws, name, path, expected_version, tracks, at, personal=False):
     """Save selected tracks relative to a preview-second anchor, excluding the base."""
     _portable(path)
     _, plan = read_audio_version(ws, path, expected_version)
@@ -214,6 +223,8 @@ def save_sfx_recipe(ws, name, path, expected_version, tracks, at):
         raise ValueError("Select existing tracks once each.")
     variant = SfxVariant(name=name.strip(), tracks=selected)
     sources = _sources(ws, selected)
+    if personal and any(not key.startswith("shared:sfx/") for key in sources):
+        raise ValueError("Personal recipes require shared SFX sources. Publish custom drafts first.")
     protected = {e.path for t in plan.tracks if t.role != "sfx" for e in t.events}
     if protected.intersection(sources) or any(
         record.get("processing", {}).get("source") in protected for record in sources.values()
@@ -228,7 +239,7 @@ def save_sfx_recipe(ws, name, path, expected_version, tracks, at):
         tracks=_shift(variant.model_dump(mode="json")["tracks"], at, plan.duration, saving=True),
     )
     identity = digest_json(data)
-    target = _folder(ws) / (identity + ".json")
+    target = _folder(ws, personal) / (identity + ".json")
     if len(json.dumps(data, indent=2).replace("\n", os.linesep)) > _LIMIT:
         raise ValueError("Sound recipe exceeds 8 MiB.")
     try:
@@ -236,16 +247,16 @@ def save_sfx_recipe(ws, name, path, expected_version, tracks, at):
         reused = False
     except FileExistsError:
         reused = True
-    result = _load(ws, identity)
+    result = _load(ws, identity, personal=personal)
     return dict(recipe_id=identity, recipe_version=result["recipe_version"], name=variant.name, reused=reused)
 
 
-def list_sfx_recipes(ws, query=""):
+def list_sfx_recipes(ws, query="", personal=False):
     """Search local names, layer names and source paths without decoding recordings."""
     recipes, invalid = [], []
-    for path in sorted(_folder(ws).glob("*.json")):
+    for path in sorted(_folder(ws, personal).glob("*.json")):
         try:
-            entry = _load(ws, path.stem)
+            entry = _load(ws, path.stem, personal=personal)
             data = entry.pop("recipe")
             layers = [t["name"] for t in data["tracks"]]
             if query.casefold() in " ".join([data["name"], *layers, *data["sources"]]).casefold():
@@ -255,9 +266,9 @@ def list_sfx_recipes(ws, query=""):
     return dict(recipes=recipes, invalid_ids=invalid)
 
 
-def inspect_sfx_recipe(ws, recipe_id):
+def inspect_sfx_recipe(ws, recipe_id, personal=False):
     """Read the persisted recipe and check referenced source identities."""
-    entry = _load(ws, recipe_id)
+    entry = _load(ws, recipe_id, personal=personal)
     issues = []
     for path, record in entry["recipe"]["sources"].items():
         try:
@@ -268,12 +279,12 @@ def inspect_sfx_recipe(ws, recipe_id):
     return dict(entry, source_issues=issues)
 
 
-def apply_sfx_recipe(ws, path, expected_version, recipe_id, recipe_version, at, prefix=""):
+def apply_sfx_recipe(ws, path, expected_version, recipe_id, recipe_version, at, prefix="", personal=False):
     """Append verified sound layers to a separately published destination timeline."""
     _portable(path)
     data, plan = read_audio_version(ws, path, expected_version)
     _anchor(at, plan.duration)
-    recipe = _load(ws, recipe_id, recipe_version)["recipe"]
+    recipe = _load(ws, recipe_id, recipe_version, personal)["recipe"]
     layers = _shift(recipe["tracks"], at, plan.duration, saving=False)
     for layer in layers:
         layer["name"] = prefix + layer["name"]

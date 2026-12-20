@@ -319,7 +319,9 @@ def create_compact_server(jobs):
     async def design_sound(options: dict, action: str = "search", task_scope: TaskScope | None = None):
         """Search local SFX with English query, folders and limit. Check partial results before deciding.
 
-        Compare uses base, start, end, at and variants to return matched listening copies including Original.
+        Compare uses base, start, end, at and either paths (1–2 sounds, auto-fit and layer) or variants.
+        Use source(path) to copy an editable sound. See docs/custom-sfx.md for clipflow.sdk.render_sfx_draft.
+        Publish a draft path with check_only for duplicates or personal=true on request.
         Index status uses the last search folders by default. Use action=start inside options to start.
         Also supports browse, synthesize, save, recipes and apply. See project_context for fields.
         """

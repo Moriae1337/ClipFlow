@@ -39,6 +39,7 @@ ACTIONS = {
         "inspect_provider": "inspect_provider_overlay", "import_provider": "import_provider_overlay",
     },
     "design_sound": {
+        "publish": "publish_custom_sfx", "source": "checkout_custom_sfx",
         "search": "rank_sfx", "browse": "search_sfx", "index": "index_sfx", "compare": "audition_sfx",
         "recipes": "list_sfx_recipes", "recipe": "inspect_sfx_recipe", "save": "save_sfx_recipe",
         "apply": "apply_sfx_recipe", "synthesize": "synthesize_sfx", "providers": "list_sfx_providers",
