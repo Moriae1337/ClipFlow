@@ -9,6 +9,10 @@ from typing import Literal
 
 from clipflow.application.editing.custom_vfx_library import CustomVFXLibrary as CustomVFXLibrary
 from clipflow.application.mcp import edit_sources, review_memory
+from clipflow.application.mcp.graphics_authoring import create_graphics_scene as create_graphics_scene
+from clipflow.application.mcp.graphics_authoring import prepare_graphics_scene as prepare_graphics_scene
+from clipflow.application.mcp.overlay_packages import checkout_overlay
+from clipflow.application.mcp.overlay_packages import save_graphics_overlay as save_graphics_overlay
 from clipflow.application.mcp.overlay_packages import save_overlay_generator as save_overlay_generator
 from clipflow.application.mcp.python_vfx import prepare_python_trial as prepare_python_trial
 from clipflow.application.mcp.python_vfx import trusted_source
@@ -21,6 +25,18 @@ from clipflow.rendering.custom_overlay import render_overlay_draft as render_ove
 from clipflow.rendering.custom_overlay import render_overlay_frame as render_overlay_frame
 from clipflow.rendering.custom_vfx import check_custom_vfx as check_custom_vfx
 from clipflow.rendering.custom_vfx import render_custom_frame
+
+
+def checkout_overlay_source(workspace, path: str) -> dict:
+    """Copy a verified editable overlay into a fresh workspace run without executing it."""
+    return checkout_overlay(Workspace(Path(workspace)), path)
+
+
+def render_overlay_variant(workspace, path: str, parameters: dict) -> dict:
+    """Render changes to a host-approved graphics package and return its local media path."""
+    from clipflow.application.mcp.adaptive_trial import host_grants, render_variant
+
+    return render_variant(Workspace(Path(workspace)), path, parameters, host_grants())
 
 
 def visual_catalog(workspace, intent: str, *, images=False, **filters):
@@ -41,13 +57,14 @@ def audition(
     workspace, video: str, start_frame: int, duration_frames: int, candidates: list, *,
     intent: str | None = None, catalog_page: dict | None = None, cut_frame: int | None = None,
     images: bool = True, movie: bool = False, overlay: dict | None = None,
-    include_draft_settings: bool = False, combine: bool | None = None,
+    include_draft_settings: bool = False, combine: bool | None = None, adapt: dict | None = None,
 ) -> dict:
     """Compare visual treatments on source frames without recording a placement.
 
     :param catalog_page: Reuse a catalog response instead of searching by intent.
     :returns: Candidate settings, JPEG bytes in sheets and an optional silent comparison path.
     """
+    from clipflow.application.mcp.adaptive_trial import Adaptation, host_grants
     from clipflow.application.mcp.vfx import audition as compare
     from clipflow.application.mcp.visual_context import read_trial, search_digest, session_key
     from clipflow.application.mcp.visual_trial import BlendSource, trial_context
@@ -78,7 +95,8 @@ def audition(
         cut_frame=cut_frame, images=images, movie=movie,
         overlay=BlendSource.model_validate(overlay) if overlay is not None else None,
         include_draft_settings=include_draft_settings, combine=combine,
-        context=context,
+        context=context, adapt=Adaptation.model_validate(adapt) if adapt is not None else None,
+        grants=host_grants(),
     )
 
 
@@ -114,10 +132,15 @@ class EditSources:
         """Preview candidates in this workspace without adding cues to the edit."""
         return audition(self.workspace.root, video, start_frame, duration_frames, candidates, **options)
 
+    def render_overlay_variant(self, path: str, parameters: dict) -> dict:
+        """Render an approved template once for use in multiple trials or placements."""
+        return render_overlay_variant(self.workspace.root, path, parameters)
+
     @contextmanager
     def overlay(
         self, path: str, start_frame: int, duration_frames: int, *, peak_frame: int | None = None,
         blend_mode: str = "normal", opacity=0.5, source_start_seconds: float | None = None,
+        effects: dict | EffectStack | None = None,
     ):
         """Yield a streaming overlay for increasing output frames in an OpenCV loop.
 
@@ -159,7 +182,7 @@ class EditSources:
                     shape = bgr.shape
                     layer, reader = overlay_plan(
                         file, reference, "base", rate, shape[1], shape[0], start_frame,
-                        duration_frames, blend_mode, source,
+                        duration_frames, blend_mode, source, effects,
                     )
                     process, _ = resources.enter_context(reader)
                     apply.source_start_seconds = layer.source_start_seconds

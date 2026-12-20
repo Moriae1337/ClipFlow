@@ -9,9 +9,10 @@ from uuid import uuid4
 from clipflow.application.mcp.blender_cache import BlenderRenderCache
 from clipflow.application.mcp.graphics_revisions import (
     copy_graphics_scene,
-    graphics_fingerprint,
+    graphics_approval,
     prepare_graphics_rerender,
 )
+from clipflow.application.mcp.graphics_bundle import record_render
 from clipflow.application.mcp.graphics_sources import _sha256, save_graphics_source
 from clipflow.application.mcp.workspace import Workspace
 from clipflow.contracts.graphics_source import GraphicsSource
@@ -56,12 +57,17 @@ def prepare_blender_preview(
 
 def blender_fingerprint(ws: Workspace, request: dict) -> str:
     """Bind approval to the script, declared assets, parameters and render settings."""
+    return blender_approval(ws, request, ())[0]
+
+
+def blender_approval(ws: Workspace, request: dict, grants: tuple) -> tuple[str, bool]:
+    """Check scene trust while retaining the full per-render fingerprint."""
     scene, assets = request["scene"], request["assets"]
     if len({PureWindowsPath(name) for name in ("scene.py", *assets)}) != len(assets) + 1:
         raise ValueError("List each asset once and omit scene.py")
-    inputs = graphics_fingerprint(ws, scene, assets, request["parameters"], "scene.py")
+    inputs, trusted = graphics_approval(ws, scene, assets, request["parameters"], "scene.py", grants)
     settings = {k: v for k, v in request.items() if k not in ("scene", "assets", "parameters", "fps")}
-    return digest_json(["blender", inputs, str(request.get("fps")), settings])
+    return digest_json(["blender", inputs, str(request.get("fps")), settings]), trusted
 
 
 def _local_file(ws: Workspace, root: Path, path: Path) -> Path:
@@ -172,6 +178,7 @@ def run_blender_revision(
             alpha_mode="straight" if result.transparent else "opaque", output_sha256=_sha256(movie),
         )
         save_graphics_source(ws, movie.relative_to(ws.root).as_posix(), source)
+        record_render(bundle)
         if progress:
             progress(request["duration_frames"])
         bundle.rename(final)

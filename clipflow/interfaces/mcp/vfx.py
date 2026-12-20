@@ -4,12 +4,14 @@ from typing import Annotated, Literal
 
 import anyio
 from pydantic import Field, StrictInt
+from clipflow.application.mcp.adaptive_trial import Adaptation, host_grants
 
 from clipflow.application.mcp.visual_context import publish_trial, read_trial, search_digest, session_key
 from clipflow.application.mcp.visual_labels import Submission
 from clipflow.application.mcp.visual_trial import BlendSource as BlendSource
 from clipflow.application.mcp.visual_trial import trial_context
 from clipflow.contracts.vfx_usage import Placement
+from clipflow.contracts.compositing import BlendMode
 
 
 def register_vfx(registry, jobs):
@@ -17,6 +19,21 @@ def register_vfx(registry, jobs):
 
     # Retain the in-process fallback for clients without a session binding or writable cache.
     last_trial = None
+    grants = host_grants()
+
+    @registry.tool(structured_output=False)
+    async def save_graphics(
+        media: str, slug: str, title: str, description: str, tags: list[str],
+        blend_mode: BlendMode = "normal", personal: bool = False,
+    ):
+        """Save a Blender or HyperFrames title.mov and declared inputs. Use personal only on request."""
+        from clipflow.application.mcp.overlay_packages import save_graphics_overlay
+
+        path = await anyio.to_thread.run_sync(lambda: save_graphics_overlay(
+            jobs.workspace.root, slug, media=media, title=title, description=description,
+            tags=tags, blend_mode=blend_mode, personal=personal,
+        ))
+        return {"path": path}
 
     @registry.tool(structured_output=False)
     async def overlay_source(path: str):
@@ -104,6 +121,7 @@ def register_vfx(registry, jobs):
         overlay: BlendSource | None = None,
         include_draft_settings: bool = False,
         combine: bool | None = None,
+        adapt: Adaptation | None = None,
     ):
         """Compare VFX IDs, unsaved recipes or inline stacks {"effects":[...]} on a constant-rate video.
 
@@ -123,7 +141,8 @@ def register_vfx(registry, jobs):
         Omit cut_frame for shot-compatible IDs to get reusable stack settings.
         Include cut_frame for transitions with enough space around the cut. Transitions shorten to fit.
         Flat edits hold missing handles for preview only. movie=true saves
-        a silent vertical MP4. Compare the bypass before applying settings. No edits applied.
+        a silent vertical MP4. Editable titles get a fitted row. Use adapt.parameters for an approved
+        scene revision, adapt.scale and adapt.position=[x,y] for normalized placement. No edits applied.
         """
         from clipflow.application.mcp.vfx import audition
 
@@ -148,8 +167,12 @@ def register_vfx(registry, jobs):
             include_draft_settings,
             combine,
             context,
+            adapt,
+            grants,
         )
         caption = "bypass first, then candidates on identical columns"
         if result.get("automatic_layer", {}).get("status") == "compared":
             caption = "Bypass, requested effects, layer, then combination. Compare subject clarity and motion."
+        if "adaptation" in result:
+            caption = "Bypass first. Last row fits the layer to the shot. Check adaptation.status before reuse."
         return with_sheets(result, "VFX", caption)

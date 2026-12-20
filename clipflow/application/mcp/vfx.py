@@ -28,6 +28,7 @@ from clipflow.application.editing.vfx_preview import (
 from clipflow.application.mcp import python_vfx, visual_assets
 from clipflow.application.mcp.custom_recipes import Snapshot, detached_body, list_custom, load_custom
 from clipflow.application.mcp.local_overlays import inspect_overlay
+from clipflow.application.mcp.overlay_packages import audition_controls
 from clipflow.application.mcp.overlay_timing import overlay_plan
 from clipflow.application.mcp.visual_checks import draft_check
 from clipflow.application.mcp.visual_trial import suggested_layer, supports_layer_trial
@@ -232,6 +233,10 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
             for field in ("description", "tags", "source_provider", "license_verified", "editable", "blend_mode"):
                 if field in row:
                     item[field] = row[field]
+            if item.get("editable") and item.get("path", "").endswith("/title.mov"):
+                details = audition_controls(ws, item["path"])
+                if "controls" in details:
+                    item["controls"] = details["controls"]
         elif card.route == "python":
             item.update(
                 kind="python",
@@ -282,8 +287,9 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
     if any(item["id"] in media for item in items):
         hint = ("Inspect media via overlay with asset_id=id. Use path with add or audition blend:screen "
                 "with overlay.path. For ASS use sample and encode first. " + hint)
-    if any(item.get("editable") == "python-overlay" for item in items):
-        hint += " For editable generators use overlay_source with path to copy code and settings locally."
+    if any(item.get("editable") for item in items):
+        hint += (" Audition fits editable titles to the shot. Pass adapt.parameters with matching controls "
+                 "for a trusted render, or use overlay_source to copy the code.")
     if any(item["route"] == "python" for item in items):
         hint += " For Python, pass the candidate returned by clipflow.sdk.prepare_python_trial with trusted code. Demo tiles show two stored samples."
     trials = _layer_trials(items) if intent else []
@@ -331,7 +337,7 @@ def _fit(alignment, cut, frames):
     return min(2 * cut + 1, 2 * (frames - cut))
 
 
-def _blend(ws, video, start, source, rate, card, overlay, *, preview_path=None):
+def _blend(ws, video, start, source, rate, card, overlay, *, preview_path=None, effects=None):
     """Use the composition renderer so the trial and add share sampling and opacity."""
     if overlay is None:
         raise ValueError(
@@ -345,7 +351,7 @@ def _blend(ws, video, start, source, rate, card, overlay, *, preview_path=None):
     n = len(source)
     height, width = source[0].shape[:2]
     reference = overlay.path if preview_path else path.relative_to(ws.root).as_posix()
-    layer, reader = overlay_plan(path, reference, video, rate, width, height, start, n, card.title, overlay)
+    layer, reader = overlay_plan(path, reference, video, rate, width, height, start, n, card.title, overlay, effects)
     with reader as (process, warnings):
         output = [rgb(process(frame[..., :3], i)) for i, frame in enumerate(source)]
     settings = dict(
@@ -358,6 +364,8 @@ def _blend(ws, video, start, source, rate, card, overlay, *, preview_path=None):
         source_start_seconds=layer.source_start_seconds,
         opacity=layer.opacity.model_dump(mode="json", exclude_none=True)["value"],
     )
+    if effects is not None:
+        settings["effects"] = effects.model_dump(mode="json", exclude_unset=True)
     return output, dict(
         id=card.key,
         route="blend",
@@ -425,6 +433,41 @@ def _expand_draft(snapshot, candidate, count, *, shot=False):
     return candidate, body
 
 
+def _adaptive_rows(ws, video, start, source, rate, cards, rows, items, original, options, grants):
+    """Append a revised baseline and a fitted layer with replayable settings."""
+    from clipflow.application.mcp.adaptive_trial import placement, render_variant
+    from clipflow.application.mcp.visual_trial import BlendSource
+
+    trial = next(item for item in items if item["route"] == "blend")
+    settings = trial["settings"]
+    effects = placement(source, options)
+    layer = BlendSource(path=original, opacity=settings["opacity"],
+                        source_start_seconds=settings["source_start_seconds"])
+    result = dict(path=original, status="placement_only")
+    if options.parameters:
+        try:
+            revision = render_variant(ws, original, options.parameters, grants)
+        except (OSError, ValueError, RuntimeError, SubprocessError) as exc:
+            result["reason"] = str(exc)[:240]
+        else:
+            result.update(status=revision["status"], media=revision["media"])
+            layer = layer.model_copy(update={"path": revision["media"]})
+    variants = [("Fitted", effects)]
+    if result["status"] == "rendered":
+        variants.insert(0, ("Revised", None))
+    for label, stack in variants:
+        output, item = _blend(
+            ws, video, start, source, rate, cards[trial["id"]], layer,
+            preview_path=ws.visual_asset(original) if layer.path == original else None, effects=stack,
+        )
+        item["id"] = label + " " + trial["id"]
+        rows.append(output)
+        items.append(item)
+    result["fitted_item"] = len(items)
+    result["sdk"] = {k: v for k, v in items[-1]["settings"].items() if k not in ("video", "layer_id")}
+    return result
+
+
 def audition(
     ws,
     video,
@@ -438,6 +481,8 @@ def audition(
     include_draft_settings=False,
     combine=None,
     context=None,
+    adapt=None,
+    grants=(),
 ):
     """Compare one to three treatments on matching frames, leaving the baseline untouched."""
     suggestion = suggested_layer(context, candidates, combine, cut_frame, images, movie, overlay)
@@ -553,6 +598,14 @@ def audition(
             automatic["reason"] = "Check availability, decoding and duration of the suggested file."
         else:
             automatic["status"] = "compared"
+            automatic.update(audition_controls(ws, suggested.path))
+    elif overlay is not None:
+        details = audition_controls(ws, overlay.path)
+        if details:
+            for item in items:
+                if item.get("route") == "blend":
+                    item["editable_layer"] = dict(path=overlay.path, **details)
+                    break
     if combine:
         # Match the sampled timing of row one, including bypass outside a fitted effect.
         pinned = _pinned_overlay(overlay, items[1]["settings"])
@@ -564,6 +617,17 @@ def audition(
             start_frame=start_frame, frames=n, components=[selected, len(items)],
             order=f"Apply treatment {selected} to the base, then add layer {len(items)} above it.",
         ))
+    adaptive = None
+    matched = automatic if automatic and automatic["status"] == "compared" else None
+    path = matched["path"] if matched else overlay.path if overlay else None
+    details = matched or next((item["editable_layer"] for item in items if "editable_layer" in item), {})
+    if adapt is not None and not path:
+        raise ValueError("Adaptation requires an overlay or a matching catalog layer.")
+    if adapt is not None or (details.get("editable") in ("blender", "hyperframes") and (images or movie)):
+        from clipflow.application.mcp.adaptive_trial import Adaptation
+
+        adaptive = _adaptive_rows(ws, video, start_frame, source, rate, cards, rows, items,
+                                  path, adapt or Adaptation(), grants)
     memo = {}
     for index, draft in drafts.items():
         item = items[index - 1]
@@ -588,6 +652,7 @@ def audition(
         ]
     return dict(
         **({"automatic_layer": automatic} if automatic else {}),
+        **({"adaptation": adaptive} if adaptive else {}),
         video=video,
         start_frame=start_frame,
         frames=n,

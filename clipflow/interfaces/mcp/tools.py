@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from pydantic import StrictBool, StrictFloat, StrictInt
 
+from clipflow.interfaces.mcp.approval import Approval, confirm_graphics
 from clipflow.interfaces.mcp.prompts import SERVER_INSTRUCTIONS
 from clipflow.planning.defaults import DEFAULT_EDIT_SECONDS, DEFAULT_TARGET_THEME
 
@@ -71,6 +72,7 @@ def create_server(jobs):
 
 def register_operations(server, jobs, live):
     """Bind handlers to a registry sharing the caller's graphics session."""
+    import os
     import anyio
     from mcp.server.fastmcp import Context
     from mcp.types import ImageContent, TextContent, ToolAnnotations
@@ -82,6 +84,7 @@ def register_operations(server, jobs, live):
     from clipflow.application.mcp.blender_cache import BlenderRenderCache
     from clipflow.application.mcp.blender_live import LiveStep
     from clipflow.application.mcp.blender_scenes import BlenderAsset, BlenderChange
+    from clipflow.application.mcp.scene_trust import load_grants
     from clipflow.contracts.compositing import BlendMode, LayerMatte
     from clipflow.contracts.despill import Despill
     from clipflow.contracts.effect_stack import EffectStack
@@ -352,45 +355,24 @@ def register_operations(server, jobs, live):
             lambda: jobs.look_source(video, start, end, catalog_path, page, include_frames=include_frames))
         return with_sheets(result, "look")
 
-    class GraphicsApproval(BaseModel):
-        """Approve one trusted graphics render."""
-
-        approve: StrictBool
-
-    def graphics_decision(answer) -> str:
-        if answer.action == "cancel":
-            return "confirmation_cancelled"
-        if answer.action != "accept" or answer.data is None or not answer.data.approve:
-            return "confirmation_declined"
-        return "approved"
+    scene_grants = load_grants(os.environ.get("CLIPFLOW_TRUSTED_SCENES", "[]"))
 
     async def confirm_graphics_render(
         ctx: Context, scene: str, revision: int, profile: str, fingerprint: str,
         *, blender: bool = False,
     ) -> str:
         """Request confirmation before executing scene scripts."""
-        try:
-            answer = await ctx.elicit(
-                message=(
-                    f"Run Blender Python from {scene!r}/scene.py for {profile}, revision {revision}? "
-                    f"Input SHA-256 {fingerprint}. This script is not sandboxed and can access files "
-                    "and the network. Approve only trusted code and assets."
-                ) if blender else (
-                    f"Render trusted HyperFrames scene {scene!r}, "
-                    f"revision {revision}, profile {profile}? "
-                    f"Input SHA-256 {fingerprint}. "
-                    "This executes JavaScript and may access the network. Approve only trusted scenes."
-                ),
-                schema=GraphicsApproval,
-            )
-        except Exception:
-            return "confirmation_unavailable"
-        return graphics_decision(answer)
-
-    class SearchApproval(BaseModel):
-        """Allow one request to the selected sound provider."""
-
-        approve: bool
+        message = (
+            f"Run Blender Python from {scene!r}/scene.py for {profile}, revision {revision}? "
+            f"Input SHA-256 {fingerprint}. This script is not sandboxed and can access files "
+            "and the network. Approve only trusted code and assets."
+        ) if blender else (
+            f"Render trusted HyperFrames scene {scene!r}, "
+            f"revision {revision}, profile {profile}? "
+            f"Input SHA-256 {fingerprint}. "
+            "This executes JavaScript and may access the network. Approve only trusted scenes."
+        )
+        return await confirm_graphics(ctx, message)
 
     @server.tool(annotations=read)
     async def list_sfx_providers() -> dict:
@@ -414,7 +396,7 @@ def register_operations(server, jobs, live):
             try:
                 answer = await ctx.elicit(
                     message=f"Allow one SFX search via {provider} for {query!r} (page {page}, limit {limit})?",
-                    schema=SearchApproval,
+                    schema=Approval,
                 )
             except Exception:
                 raise ValueError("Client confirmation unavailable. Search cancelled.") from None
@@ -947,18 +929,12 @@ def register_operations(server, jobs, live):
         action = "Inspect"
         if "changes" in request:
             action = f"Copy and edit ({len(request['changes'])} changes, {len(request['imports'])} imports)"
-        try:
-            answer = await ctx.elicit(
-                message=(
-                    f"{action} trusted Blender scene {request['blend']!r}? "
-                    f"Input SHA-256 {fingerprint}. Blender runs ClipFlow's Python helper with automatic "
-                    "scripts disabled. Files can reference external resources. Open only trusted inputs."
-                ),
-                schema=GraphicsApproval,
-            )
-        except Exception:
-            return {"status": "cancelled", "reason": "confirmation_unavailable"}
-        decision = graphics_decision(answer)
+        message = (
+            f"{action} trusted Blender scene {request['blend']!r}? "
+            f"Input SHA-256 {fingerprint}. Blender runs ClipFlow's Python helper with automatic "
+            "scripts disabled. Files can reference external resources. Open only trusted inputs."
+        )
+        decision = await confirm_graphics(ctx, message)
         if decision != "approved":
             return {"status": "cancelled", "reason": decision}
         return await anyio.to_thread.run_sync(execute_scene, ws, executable, request, fingerprint)
@@ -1030,18 +1006,12 @@ def register_operations(server, jobs, live):
         ws = jobs.workspace
         request = await anyio.to_thread.run_sync(lambda: prepare_scene(ws, blend=blend))
         digest = await anyio.to_thread.run_sync(scene_fingerprint, ws, request)
-        try:
-            answer = await ctx.elicit(
-                message=(
-                    f"Open trusted scene {blend!r} (SHA-256 {digest}) for inspection, object edits "
-                    "to new copies, PNG frames and silent MP4 drafts until closed or idle for 10 minutes? "
-                    "Automatic scripts disabled. External dependencies are not covered by this digest."
-                ),
-                schema=GraphicsApproval,
-            )
-        except Exception:
-            return {"status": "cancelled", "reason": "confirmation_unavailable"}
-        decision = graphics_decision(answer)
+        message = (
+            f"Open trusted scene {blend!r} (SHA-256 {digest}) for inspection, object edits "
+            "to new copies, PNG frames and silent MP4 drafts until closed or idle for 10 minutes? "
+            "Automatic scripts disabled. External dependencies are not covered by this digest."
+        )
+        decision = await confirm_graphics(ctx, message)
         if decision != "approved":
             return {"status": "cancelled", "reason": decision}
         return await anyio.to_thread.run_sync(live.open, request, digest, anyio.from_thread.check_cancelled)
@@ -1075,16 +1045,16 @@ def register_operations(server, jobs, live):
 
     async def run_blender(ctx: Context, prepared: dict, use_cache: bool = False) -> dict:
         """Confirm one preview or render before starting Blender."""
-        from clipflow.application.mcp.blender_revisions import blender_fingerprint, run_blender_revision
+        from clipflow.application.mcp.blender_revisions import blender_approval, run_blender_revision
         from clipflow.infrastructure.blender_path import blender_path
 
         ws = jobs.workspace
         executable = await anyio.to_thread.run_sync(blender_path)
-        fingerprint = await anyio.to_thread.run_sync(blender_fingerprint, ws, prepared)
+        fingerprint, trusted = await anyio.to_thread.run_sync(blender_approval, ws, prepared, scene_grants)
         action = "final MOV"
         if "frames" in prepared:
             action = f"preview frames {prepared['frames']} at {prepared['scale_percent']}%"
-        decision = await confirm_graphics_render(
+        decision = "approved" if trusted else await confirm_graphics_render(
             ctx, prepared["scene"], prepared.get("revision", 1), action, fingerprint, blender=True,
         )
         if decision != "approved":
@@ -1134,7 +1104,7 @@ def register_operations(server, jobs, live):
         include_images: StrictBool = True, media: Optional[str] = None, composition: Optional[str] = None,
         plan: Optional[str] = None, layer_id: Optional[str] = None, use_cache: StrictBool = False,
     ):
-        """Preview 1–16 unique one-based Blender frames in request order after confirmation.
+        """Preview 1–16 unique one-based Blender frames in request order after approval.
 
         Supply scene.py's directory, full dimensions, duration and assets, or use saved media
         or a composition/plan with layer_id and just the top-level parameters to change.
@@ -1173,7 +1143,7 @@ def register_operations(server, jobs, live):
     async def render_prepared_graphics(ctx: Context, prepared: dict, profile: str, use_cache: bool) -> dict:
         """Confirm and publish one new or revised graphics scene."""
         from clipflow.application.mcp.graphics_revisions import (
-            graphics_fingerprint,
+            graphics_approval,
             render_graphics_revision,
         )
         from clipflow.infrastructure.graphics_paths import hyperframes_paths
@@ -1187,10 +1157,13 @@ def register_operations(server, jobs, live):
 
         ws = jobs.workspace
         node, cli = await anyio.to_thread.run_sync(hyperframes_paths)
-        fingerprint = await anyio.to_thread.run_sync(
-            graphics_fingerprint, ws, prepared["scene"], prepared["assets"], prepared["parameters"]
+        fingerprint, trusted = await anyio.to_thread.run_sync(
+            graphics_approval, ws, prepared["scene"], prepared["assets"], prepared["parameters"],
+            "index.html", scene_grants,
         )
-        decision = await confirm_graphics_render(ctx, prepared["scene"], prepared["revision"], profile, fingerprint)
+        decision = "approved" if trusted else await confirm_graphics_render(
+            ctx, prepared["scene"], prepared["revision"], profile, fingerprint,
+        )
         if decision != "approved":
             return {"status": "cancelled", "reason": decision}
 
@@ -1241,7 +1214,7 @@ def register_operations(server, jobs, live):
         For an opaque Blender scene set require_transparency=false. Use straight alpha for overlays.
         use_cache reuses a matching verified Blender result in this session for deterministic inputs.
         Pass all editable top-level parameters. The dimensions, rate and frame count must
-        match the scene. Client confirmation is required. The edit stays unchanged.
+        match the scene. Host-approved templates can render without a prompt. The edit stays unchanged.
         """
         if not scene.strip() or not source_id.strip():
             raise ValueError("Supply a scene directory and source ID")
@@ -1281,7 +1254,7 @@ def register_operations(server, jobs, live):
         profile: Literal["lossless", "prores"] = "lossless",
         use_cache: StrictBool = False,
     ) -> dict:
-        """Render a new HyperFrames or Blender revision after client confirmation.
+        """Render a HyperFrames or Blender revision with host or client approval.
 
         Supply media alone or a composition or plan path with layer_id.
         Blender regenerates from the saved scene.py. Manual .blend changes are not replayed.

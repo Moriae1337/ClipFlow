@@ -130,9 +130,18 @@ def test_preview_order_and_text_only_client(scene, monkeypatch):
     assert "Python" in approvals[0] and not list(ws.root.rglob("*.graphics.json"))
 
 
+@pytest.mark.parametrize("granted", [True, False])
 @pytest.mark.parametrize("transparent", [True, False])
-def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent):
+def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent, granted):
     ws, server, args, approvals = scene
+    if granted:
+        from clipflow.application.mcp.graphics_revisions import scene_hashes
+        from clipflow.application.mcp.scene_trust import scene_grant
+
+        files = scene_hashes(ws, "input", ("texture.png",), "scene.py")
+        grant = scene_grant("scene.py", files, args["parameters"], {"text": "text"})
+        monkeypatch.setenv("CLIPFLOW_TRUSTED_SCENES", json.dumps([grant]))
+        server = create_server(SimpleNamespace(workspace=ws))
 
     def render(*, script, parameters, output_root, require_transparency, **kwargs):
         assert script.read_bytes() == b"original"
@@ -167,7 +176,10 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent)
         assert "render/scene.blend" in meta["assets"]
     with pytest.raises(ToolError, match="Unknown graphics parameters"):
         _call(server, "rerender_graphics", media=first["media"], parameters={"oops": 1})
-    assert len(approvals) == 2 and approvals[0] != approvals[1]
+    if granted:
+        assert not approvals
+    else:
+        assert len(approvals) == 2 and approvals[0] != approvals[1]
 
     def preview(*, parameters, script, output_root, frames, scale_percent, **kwargs):
         assert json.loads(parameters.read_bytes()) == {"text": "Draft", "seed": 42}
@@ -182,6 +194,7 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent)
     saved = {"media": first["media"], "parameters": {"text": "Draft"}}
     draft = _call(server, "preview_graphics", **saved)
     assert draft["frames"] == [1, 2, 4]
+    assert len(approvals) == (0 if granted else 3)
     assert len(list(ws.root.rglob("*.graphics.json"))) == 2
     with pytest.raises(ToolError, match="inherit"):
         _call(server, "preview_graphics", **saved, width=128)

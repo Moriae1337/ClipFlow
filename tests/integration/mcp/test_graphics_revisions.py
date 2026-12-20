@@ -51,6 +51,38 @@ def request_data(tmp_path, monkeypatch):
     )
 
 
+def test_trusted_render_rechecks_staged_files(request_data, monkeypatch):
+    from clipflow.application.mcp.scene_trust import scene_grant
+
+    ws = request_data["ws"]
+    files = revisions.scene_hashes(ws, "input", request_data["assets"], "index.html")
+    grant = scene_grant("index.html", files, {"title": "First"}, {"title": "text"})
+    fingerprint, allowed = revisions.graphics_approval(
+        ws, "input", request_data["assets"], request_data["parameters"], "index.html", (grant,),
+    )
+    assert allowed
+    (ws.root / "input/lib/gsap.js").write_bytes(b"changed after check")
+    monkeypatch.setattr(revisions, "render_hyperframes", lambda **kw: pytest.fail("Unexpected execution"))
+    with pytest.raises(ValueError, match="inputs changed"):
+        revisions.render_graphics_revision(**request_data, approved_fingerprint=fingerprint)
+
+
+@pytest.mark.parametrize("failures", [1, 4])
+def test_locked_browser_cleanup_preserves_publication(request_data, monkeypatch, failures, caplog):
+    from unittest.mock import Mock
+
+    error = PermissionError("Directory in use")
+    error.winerror = 32
+    cleanup = Mock(side_effect=[error] * failures + [None])
+    monkeypatch.setattr(revisions.TemporaryDirectory, "cleanup", cleanup)
+    monkeypatch.setattr(revisions.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(revisions, "validate_graphics_render", lambda *a, **kw: {})
+    result = revisions.render_graphics_revision(**request_data)
+    assert (request_data["ws"].root / result["media"]).is_file()
+    assert cleanup.call_count == min(failures + 1, 4)
+    assert ("still in use" in caplog.text) == (failures == 4)
+
+
 def test_publish_independent_revision(request_data, monkeypatch):
     monkeypatch.setattr(revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
     result = revisions.render_graphics_revision(**request_data)
