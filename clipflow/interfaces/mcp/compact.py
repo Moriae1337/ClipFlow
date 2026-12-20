@@ -402,6 +402,7 @@ def create_compact_server(jobs):
         Use EditSources.overlay(path, start_frame, duration_frames, peak_frame=hit) in a with block to
         blend a library file on BGR frames. Overlay timing aligns to the accent or the window center.
         For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
+        Use enhancement_models and compare_enhancement to test upscaling before export_edit(action='enhance').
         Use effects_at with plan and seconds, then extract_recipe by layer_id or after_clip.
         Use publish_recipe only when asked to keep a personal preset across projects.
         """
@@ -497,6 +498,7 @@ def create_compact_server(jobs):
         Repeat with render=true after checking compatibility. For a completed preview_edit use
         cut or cuts instead of plan to carry its picture and scene mix forward. Use timeline
         with composition for a layered file instead. Full renders queue review on hooked turns.
+        Use enhance with video and enhancement (model, scale, strength) to upscale a finished copy.
         For a targeted fix only, set task_scope="targeted" on the first full render.
         """
         if action == "project" and ("cut" in options or "cuts" in options):
@@ -512,7 +514,7 @@ def create_compact_server(jobs):
             result = await render("export_edit", action, options, task_scope)
             report = result if isinstance(result, dict) else json.loads(result[0].text)
             return dict(report, handoff_warnings=source["warnings"])
-        if action in ("project", "timeline") and options.get("preview") is None:
+        if action in ("project", "timeline", "enhance") and options.get("preview") is None:
             return await render("export_edit", action, options, task_scope)
         return await actions.call("export_edit", action, options)
 

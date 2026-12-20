@@ -48,6 +48,8 @@ def render_preview(
     scale_width: int = 1280,
     scale_height: int = 720,
     fps: int = 30,
+    *,
+    enhancement: Optional[dict] = None,
 ) -> str:
     """Render a preview with frame-quantized cuts and black timeline gaps.
 
@@ -58,7 +60,7 @@ def render_preview(
     :raises ValueError: If dimensions, timeline, timestamps, or output/input paths are invalid.
     :raises RuntimeError: If timestamp probing or rendering fails.
     """
-    return _render(edit_plan, output_path, scale_width, scale_height, fps, ())
+    return _render(edit_plan, output_path, scale_width, scale_height, fps, (), enhancement)
 
 
 @traced("render.ffmpeg_preview")
@@ -70,8 +72,12 @@ def render_reviewed_preview(edit_plan: EditPlan, output_path: str, observations:
     return _render(edit_plan, output_path, 1280, 720, 30, offscreen)
 
 
-def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips):
+def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips, enhancement=None):
     """Use the same preview and audio pipeline for both review modes."""
+    if enhancement is not None:
+        from clipflow.rendering.enhancement import Enhancement, enhance_video
+
+        enhancement = Enhancement.model_validate(enhancement)
     mapped = any(clip.time_map is not None for clip in edit_plan.clips)
     effects = _has_effects(edit_plan)
     video_parts, total_frames = _preview_video_parts(
@@ -151,7 +157,10 @@ def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_cli
                 "FFmpeg completed with %d diagnostic lines: %s", len(diagnostic_lines), diagnostic_lines[0]
             )
             logger.debug("FFmpeg diagnostics:\n%s", result.stderr)
-        os.replace(temporary, destination)
+        if enhancement is None:
+            os.replace(temporary, destination)
+        else:
+            enhance_video(temporary, destination, enhancement)
     finally:
         for leftover in (temporary, script):
             try:

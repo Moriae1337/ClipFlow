@@ -887,6 +887,13 @@ dialogue = [
     { name = "demucs", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.10' and platform_machine != 'x86_64') or (python_full_version < '3.10' and platform_machine != 'x86_64' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (python_full_version >= '3.10' and sys_platform != 'darwin') or (platform_machine == 'x86_64' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (sys_platform != 'darwin' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "faster-whisper" },
 ]
+enhancement = [
+    { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
+    { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.10' and sys_platform == 'win32' and extra != 'extra-8-clipflow-cpu' and extra != 'extra-8-clipflow-cuda') or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
+    { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(python_full_version >= '3.10' and sys_platform == 'win32' and extra == 'extra-8-clipflow-cpu') or (python_full_version < '3.10' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (sys_platform != 'win32' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
+    { name = "torch", version = "2.11.0+cu128", source = { registry = "https://download.pytorch.org/whl/cu128" }, marker = "(python_full_version >= '3.10' and sys_platform == 'win32' and extra == 'extra-8-clipflow-cuda') or (python_full_version < '3.10' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (sys_platform != 'win32' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
+    { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.10' and sys_platform != 'win32') or (python_full_version < '3.10' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (sys_platform == 'win32' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
+]
 interpolation = [
     { name = "torch", version = "2.8.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(python_full_version >= '3.10' and sys_platform == 'win32' and extra != 'extra-8-clipflow-cpu' and extra != 'extra-8-clipflow-cuda') or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
@@ -953,11 +960,12 @@ requires-dist = [
     { name = "torch", marker = "python_full_version >= '3.10' and sys_platform == 'win32' and extra == 'cuda'", specifier = "==2.11.0", index = "https://download.pytorch.org/whl/cu128", conflict = { package = "clipflow", extra = "cuda" } },
     { name = "torch", marker = "extra == 'bandit'", specifier = ">=2.5" },
     { name = "torch", marker = "extra == 'clap'", specifier = ">=2.5" },
+    { name = "torch", marker = "extra == 'enhancement'", specifier = ">=2.6" },
     { name = "torch", marker = "extra == 'interpolation'", specifier = ">=2.5" },
     { name = "transformers", marker = "extra == 'clap'", specifier = ">=4.41,<5" },
     { name = "transformers", marker = "extra == 'semantic'", specifier = ">=4.41,<5" },
 ]
-provides-extras = ["interpolation", "retiming", "mcp", "player", "dev", "semantic", "whisper", "demucs", "dialogue", "bandit", "clap", "speakers", "cpu", "cuda"]
+provides-extras = ["enhancement", "interpolation", "retiming", "mcp", "player", "dev", "semantic", "whisper", "demucs", "dialogue", "bandit", "clap", "speakers", "cpu", "cuda"]
 
 [[package]]
 name = "cloudpickle"

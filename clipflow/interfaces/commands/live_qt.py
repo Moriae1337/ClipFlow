@@ -596,6 +596,10 @@ class LiveWindow(QWidget):
         top.addWidget(self.track)
         top.addSpacing(10)
         top.addWidget(self.notes)
+        upscale = QPushButton("Upscale")
+        upscale.setToolTip("Compare enhancement models or export a larger copy")
+        upscale.clicked.connect(self._upscale)
+        top.addWidget(upscale)
         for widget in self.buttons.values():
             top.addWidget(widget)
 
@@ -1649,6 +1653,20 @@ class LiveWindow(QWidget):
         self.latest.setChecked(index == len(self.items) - 1)
         self.select(index)
         self._lay_out()
+
+    def _upscale(self):
+        """Open the enhancement dialog at the displayed revision and frame."""
+        from clipflow.interfaces.commands.live_qt_enhancement import UpscaleDialog
+
+        times = self._times()
+        if not self.current or not times:
+            self.show_message("Open a video to compare models.")
+            return
+        seconds = self.media.position() / 1000 if self._playing() else times[min(self.frame, len(times)-1)]
+        self.media.pause()
+        dialog = UpscaleDialog(self, self.current["path"], seconds)
+        dialog.exec()
+        dialog.deleteLater()
 
     def _version_menu(self, screen: "Screen"):
         """The tag on each picture opens a list of versions, plus add and close."""

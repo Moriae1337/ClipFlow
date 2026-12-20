@@ -22,6 +22,7 @@ ACTIONS = {
         "bake": "bake_animation_prefix",
     },
     "compose_layers": {
+        "enhancement_models": "list_enhancement_models", "compare_enhancement": "compare_enhancement",
         "overlay_source": "overlay_source", "index_assets": "index_assets", "catalog": "visual_catalog", "audition": "audition_visual",
         "add": "add_overlay", "adjust": "add_adjustment", "stack": "composite_layers",
         "preview": "preview_composition", "inspect": "inspect_composition", "render": "render_composition",
@@ -50,6 +51,7 @@ ACTIONS = {
         "process": "apply_audio_dsp",
     },
     "export_edit": {
+        "enhance": "enhance_video",
         "timeline": "render_composition",
         "project": "render_project", "composition": "export_composition", "animation": "export_animation",
         "package": "package_animation", "capcut": "build_capcut_draft", "after_effects": "build_ae_project",

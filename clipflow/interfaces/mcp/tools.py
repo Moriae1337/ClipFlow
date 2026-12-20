@@ -104,6 +104,9 @@ def register_operations(server, jobs, live):
     from clipflow.segmentation.keys import KeyRecipe
 
     read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+    from clipflow.interfaces.mcp.enhancement import register_enhancement
+
+    register_enhancement(server, jobs, read)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
     def card_sheets(request_id, cards) -> list:
