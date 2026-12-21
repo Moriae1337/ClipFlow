@@ -3,8 +3,12 @@
 import re
 import sqlite3
 from collections import OrderedDict
+from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
 from threading import Lock
 from typing import get_args
 
@@ -13,6 +17,7 @@ from clipflow.application.editing.recipe_registry import builtin_identity, built
 from clipflow.contracts.compositing import BlendMode
 from clipflow.contracts.temporal import TemporalEffect
 from clipflow.contracts.vfx_usage import VFXUsage
+from clipflow.infrastructure.json_io import digest_json
 
 # Concepts describe the visual outcome independently of the JSON implementation.
 _CONCEPTS = {
@@ -139,6 +144,7 @@ def lexical(cards, query):
 
 
 _EMBEDDINGS = OrderedDict()
+_CACHE = ContextVar("visual_vectors", default=None)
 
 
 def _vectors(encoder, docs):
@@ -160,6 +166,61 @@ def _vectors(encoder, docs):
     return values
 
 
+def _matrix(encoder, docs):
+    """Keep one validated, non-pickle matrix per workspace across server restarts."""
+    from tempfile import NamedTemporaryFile
+
+    import numpy as np
+
+    path = _CACHE.get()
+    identity = tuple(sorted(encoder.identity.items()))
+    if (path is None or len(docs) < 32 or not getattr(encoder, "dimension", None)
+            or all((identity, doc) in _EMBEDDINGS for doc in docs)):
+        return np.stack(_vectors(encoder, docs))
+    key = digest_json([encoder.identity, docs]).encode("ascii")
+    shape = (len(docs), encoder.dimension)
+    size = shape[0] * shape[1] * 4
+    try:
+        with path.open("rb") as stream:
+            if stream.read(len(key)) == key:
+                payload = stream.read(size)
+                if len(payload) == size and stream.read(33) == sha256(payload).digest():
+                    values = np.frombuffer(payload, dtype="<f4").reshape(shape)
+                    for doc, vector in zip(docs, values):
+                        _EMBEDDINGS[(identity, doc)] = vector.copy()
+                    while len(_EMBEDDINGS) > 8192:
+                        _EMBEDDINGS.popitem(last=False)
+                    return values
+    except OSError:
+        pass
+    values = np.stack(_vectors(encoder, docs))
+    if values.dtype == np.float32 and values.shape == shape:
+        tmp = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+                tmp = Path(stream.name)
+                payload = values.astype("<f4", copy=False).tobytes()
+                stream.write(key + payload + sha256(payload).digest())
+            tmp.replace(path)
+        except OSError:
+            if tmp is not None:
+                with suppress(OSError):
+                    tmp.unlink(missing_ok=True)
+    return values
+
+
+def workspace_rank(ws, cards, query, used=(), *, fast=False):
+    """Bind the private vector cache only for the duration of this search."""
+    if fast or not query:
+        return rank(cards, query, used, fast=fast)
+    token = _CACHE.set(ws.cache_path("visual-vectors-v1"))
+    try:
+        return rank(cards, query, used)
+    finally:
+        _CACHE.reset(token)
+
+
 def semantic(cards, query):
     """Rank with the locally cached text encoder."""
     import numpy as np
@@ -169,11 +230,11 @@ def semantic(cards, query):
     with _LOCK:
         encoder = LocalTextEncoder()
         vector = encoder.encode([query])[0]
-        scores = np.stack(_vectors(encoder, [c.terms for c in cards])) @ vector
+        scores = _matrix(encoder, [c.terms for c in cards]) @ vector
     return [int(i) for i in np.argsort(-scores, kind="stable") if scores[i] >= 0.22]
 
 
-def rank(cards, query, used=()):
+def rank(cards, query, used=(), *, fast=False):
     """Fuse independently ranked lists, keeping explicit identifiers first."""
     exact = query.strip()
     query = exact.casefold()
@@ -187,9 +248,11 @@ def rank(cards, query, used=()):
         terms = set(re.findall(r"\w+", query.replace("_", " ")))
         words = [i for i, c in enumerate(cards) if terms.intersection(c.terms.lower().split())]
     try:
-        meaning = semantic(cards, query)
+        meaning = [] if fast else semantic(cards, query)
     except (ImportError, OSError, ValueError, RuntimeError, KeyError):
         meaning = []
+        fast = True
+    if fast:
         mode = "bm25" if mode == "hybrid" else "tokens"
     scores = {}
     for hits in (words, meaning):

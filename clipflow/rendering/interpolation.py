@@ -61,6 +61,28 @@ def _load(name: str) -> FrameInterpolator:
     return (Film if name == "film" else Rife)(path, device)
 
 
+_project_models = ContextVar("project_interpolation_models", default=None)
+
+
+@contextmanager
+def project_models():
+    """Reuse weights only while rendering consecutive clips in one project."""
+    token = _project_models.set({})
+    try:
+        yield
+    finally:
+        _project_models.reset(token)
+
+
+def _model(name):
+    models = _project_models.get()
+    if models is None:
+        return _load(name)
+    if name not in models:
+        models[name] = _load(name)
+    return models[name]
+
+
 class InterpolationSession:
     """Reuse model weights across shots, with no cross-shot frame history."""
 
@@ -150,7 +172,7 @@ class InterpolationSession:
                 self.record(self.unavailable)
                 return left
             try:
-                self.models[backend] = _load(backend)
+                self.models[backend] = _model(backend)
             except MissingInterpolationDependency:
                 if mode != "auto":
                     raise

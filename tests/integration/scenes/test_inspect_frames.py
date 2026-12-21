@@ -93,3 +93,19 @@ def test_mcp_returns_ordered_jpeg_without_indexing(video, tmp_path, generated):
     height, width = sheet.shape
     centers = sheet[height // 4::height // 2, width // 4::width // 2]
     np.testing.assert_allclose(centers, [[225, 0], [100, 100]], atol=4)
+
+
+def test_sheet_decoder_falls_back_when_thread_limit_is_unsupported(monkeypatch):
+    from unittest.mock import Mock
+
+    from clipflow.scenes.adapters.cards import _sheet_capture
+
+    rejected = Mock()
+    rejected.isOpened.return_value = False
+    fallback = Mock()
+    open_video = Mock(side_effect=[rejected, fallback])
+    monkeypatch.setattr(cv2, "CAP_PROP_N_THREADS", 70, raising=False)
+    monkeypatch.setattr(cv2, "VideoCapture", open_video)
+    assert _sheet_capture("sample.mp4", 4) is fallback
+    rejected.release.assert_called_once()
+    open_video.assert_called_with("sample.mp4")

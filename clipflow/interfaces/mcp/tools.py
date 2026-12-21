@@ -29,7 +29,7 @@ def with_sheets(result: dict, title: str, caption: str = "each SCENE header is a
     from mcp.types import ImageContent, TextContent
 
     sheets = result.pop("sheets")
-    parts: list = [TextContent(type="text", text=json.dumps(result, indent=0))]
+    parts: list = [TextContent(type="text", text=json.dumps(result, separators=(",", ":")))]
     for number, sheet in enumerate(sheets, 1):
         parts.append(TextContent(type="text", text=f"{title} sheet {number}: {caption}"))
         parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
@@ -73,6 +73,7 @@ def create_server(jobs):
 def register_operations(server, jobs, live):
     """Bind handlers to a registry sharing the caller's graphics session."""
     import os
+
     import anyio
     from mcp.server.fastmcp import Context
     from mcp.types import ImageContent, TextContent, ToolAnnotations
@@ -712,33 +713,39 @@ def register_operations(server, jobs, live):
                            mask_id: str = "",
                            positive: Optional[list[tuple[float, float]]] = None,
                            negative: Optional[list[tuple[float, float]]] = None,
-                           model: Literal["fast", "balanced", "quality"] = "balanced") -> dict:
+                           model: Literal["fast", "balanced", "quality"] = "balanced",
+                           ranked: bool = False) -> dict:
         """Isolate a moving subject for a cutout or background treatment with local SAM 2.1.
 
         Track one CFR shot. For a time map, track the rendered output on its new frame grid.
+        Set ranked=true to choose among seed masks by point agreement, confidence and box spill.
         Review with inspect_mask before using the mask in add_overlay. No download.
         Frame indices are absolute, zero-based. Box is left, top, right, bottom in pixels.
         Use only for subject isolation. Check list_masks for existing work first.
         Omit mask_id for a new ID. Reusing a name creates a new version.
         Use inspect_mask with mode="overview" or mode="detail" for edge pixels.
         """
-        return await anyio.to_thread.run_sync(layer_masks.segment, jobs.workspace, video, mask_id or "mask_" + uuid4().hex,
-                                               start_frame, duration_frames, seed_frame, box,
-                                               positive or [], negative or [], model)
+        return await anyio.to_thread.run_sync(
+            lambda: layer_masks.segment(jobs.workspace, video, mask_id or "mask_" + uuid4().hex,
+                                        start_frame, duration_frames, seed_frame, box,
+                                        positive or [], negative or [], model, **({"ranked": True} if ranked else {}))
+        )
 
     @server.tool(annotations=write)
     async def correct_mask(mask_id: str, frame: int, box: tuple[float, float, float, float],
                            positive: Optional[list[tuple[float, float]]] = None,
                            negative: Optional[list[tuple[float, float]]] = None,
                            model: Literal["fast", "balanced", "quality"] = "balanced",
-                           version: Optional[int] = None) -> dict:
+                           version: Optional[int] = None, ranked: bool = False) -> dict:
         """Replace prompts at an absolute frame and retrack the tail into a new version.
 
         Use inspect_mask with mode="compare" and compare_to set to the previous version.
         Use activate_mask to undo if another part of the object was lost.
         """
-        return await anyio.to_thread.run_sync(layer_masks.correct, jobs.workspace, mask_id, frame,
-                                               box, positive or [], negative or [], model, version)
+        return await anyio.to_thread.run_sync(
+            lambda: layer_masks.correct(jobs.workspace, mask_id, frame, box, positive or [], negative or [],
+                                        model, version, **({"ranked": True} if ranked else {}))
+        )
 
     @server.tool(annotations=write)
     async def key_mask(video: str, mask_id: str, start_frame: int, duration_frames: int, key: KeyRecipe) -> dict:

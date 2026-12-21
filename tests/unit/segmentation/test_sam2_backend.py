@@ -71,6 +71,22 @@ def test_two_frames_share_one_model(backend):
     assert segmenter.device == "cpu"
 
 
+def test_ranked_mask_respects_points_and_reuses_image(backend):
+    segmenter, _, predictor = backend
+    frame = np.zeros((4, 5, 3), dtype=np.uint8)
+    full = np.ones((4, 5), dtype=bool)
+    target = full.copy()
+    target[:, 3:] = False
+    predictor.predict.side_effect = [
+        ([full], [0.99], None),
+        ([~target, target, full], [0.95, 0.8, 1.0], None),
+    ]
+    mask = segmenter.segment(frame, (0, 0, 3, 4), positive=((1, 1),), negative=((4, 1),), ranked=True)
+    np.testing.assert_array_equal(mask, target * 255)
+    predictor.set_image.assert_called_once()
+    assert [c.kwargs["multimask_output"] for c in predictor.predict.call_args_list] == [False, True]
+
+
 def test_invalid_inputs_do_not_reach_predictor(backend):
     segmenter, _, predictor = backend
     frame = np.zeros((2, 3, 3), dtype=np.uint8)

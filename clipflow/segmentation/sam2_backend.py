@@ -68,6 +68,28 @@ def build_video_predictor(model: str):
     )
 
 
+def select_mask(masks, scores, box, positive=(), negative=()):
+    """Prefer nonempty predictions satisfying prompts, then balance confidence and box spill."""
+    left, top = np.floor(box[:2]).astype(int)
+    right, bottom = np.ceil(box[2:]).astype(int)
+    ranked = []
+    for i, (mask, confidence) in enumerate(zip(masks, scores)):
+        area = np.count_nonzero(mask)
+        if not area or not np.isfinite(confidence):
+            continue
+        misses = sum(not mask[int(y), int(x)] for x, y in positive)
+        misses += sum(bool(mask[int(y), int(x)]) for x, y in negative)
+        spill = 1 - np.count_nonzero(mask[top:bottom, left:right]) / area
+        # For sparse subjects a small boundary shift can erase a thin feature.
+        # Keep an already well-contained, prompt-consistent seed in that case.
+        if i == 0 and not misses and spill < 0.02 and area < 0.35 * (right - left) * (bottom - top):
+            return 0
+        ranked.append((misses, 0.5 * spill - float(confidence), i))
+    if not ranked:
+        raise ValueError("No usable mask. Revise the box or points.")
+    return min(ranked)[2]
+
+
 class SamSegmenter:
     """Generate foreground masks using local SAM 2.1 weights."""
 
@@ -106,6 +128,7 @@ class SamSegmenter:
         *,
         positive: Points = (),
         negative: Points = (),
+        ranked: bool = False,
     ) -> np.ndarray:
         """Segment one object on a uint8 BGR frame.
 
@@ -128,7 +151,7 @@ class SamSegmenter:
         self.predictor.set_image(rgb)
         self._box = np.array(box, dtype=np.float32)
         self._size = (w, h)
-        return self._predict(positive, negative)
+        return self._predict(positive, negative, ranked=ranked)
 
     @staticmethod
     def _validate_points(positive: Points, negative: Points, w: int, h: int) -> None:
@@ -147,13 +170,19 @@ class SamSegmenter:
         self._validate_points(positive, negative, *self._size)
         return self._predict(positive, negative)
 
-    def _predict(self, positive: Points, negative: Points) -> np.ndarray:
+    def _predict(self, positive: Points, negative: Points, *, ranked=False) -> np.ndarray:
         points = (*positive, *negative)
         labels = [1] * len(positive) + [0] * len(negative)
-        masks, _, _ = self.predictor.predict(
+        prompts = dict(
             box=self._box,
             point_coords=np.asarray(points, dtype=np.float32) if points else None,
             point_labels=np.asarray(labels, dtype=np.int32) if points else None,
-            multimask_output=False,
         )
-        return masks[0].astype(np.uint8) * 255
+        masks, scores, _ = self.predictor.predict(**prompts, multimask_output=False)
+        if not ranked:
+            return masks[0].astype(np.uint8) * 255
+        # SAM's multimask output can omit the original single-mask prediction.
+        extra, confidence, _ = self.predictor.predict(**prompts, multimask_output=True)
+        options = [*masks, *extra]
+        index = select_mask(options, [*scores, *confidence], self._box, positive, negative)
+        return options[index].astype(np.uint8) * 255

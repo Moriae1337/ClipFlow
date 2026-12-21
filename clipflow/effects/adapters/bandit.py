@@ -32,8 +32,13 @@ class BanditEffectsSeparator:
     sample_rate = 44100
 
     def __init__(self, weights_dir: Optional[Path] = None) -> None:
-        root = weights_dir or model_directory(os.environ.get("CLIPFLOW_BANDIT_DIR") or None, DEFAULT_WEIGHTS_DIR)
+        explicit = weights_dir or os.environ.get("CLIPFLOW_BANDIT_DIR") or None
+        root = model_directory(str(explicit) if explicit else None, DEFAULT_WEIGHTS_DIR)
         self.weights = Path(root) / WEIGHTS
+        if (not explicit and not os.environ.get("CLIPFLOW_MODELS_DIR") and not self.weights.is_file()
+                and (DEFAULT_WEIGHTS_DIR / WEIGHTS).is_file()):
+            self.weights = DEFAULT_WEIGHTS_DIR / WEIGHTS
+            logger.info("Using existing local BandIt weights at %s", self.weights)
         self._model: Any = None
         self._device = "cpu"
         self._force_cpu = False

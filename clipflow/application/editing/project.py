@@ -23,6 +23,7 @@ from clipflow.infrastructure.json_io import digest_json, write_json_atomic
 from clipflow.infrastructure.source_identity import source_signature
 from clipflow.rendering.commands import _build_audio_filtergraph
 from clipflow.rendering.mapped_renderer import _validate_dialogue
+from clipflow.rendering.project_join import project_inputs, tagged_bt709
 from clipflow.rendering.project_qa import inspect_output
 from clipflow.rendering.project_trace import trace_block
 from clipflow.rendering.renderer import render_preview
@@ -234,6 +235,9 @@ def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total, bindi
         titles = typography(ws, clock.relative_to(ws.root).as_posix(), p.typography, True)
         args += ["-i", str(ws.video(titles["output"], allow_generated=True))]
         graph[-1] += f"[base];[base][{len(labels) + 1}:v]overlay=shortest=1"
+    # Raw YUV pipes lose tags. Restore them on frames before encoder negotiation.
+    if binding or (not p.lut and tagged_bt709(clip.asset_path for clip in edit.clips)):
+        graph.append("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
     graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS[v]")
     audio = f"[{len(labels)}:a]apad,atrim=start={start / fps}:end={end / fps},asetpts=PTS-STARTPTS[a]"
     output = args + [
@@ -465,14 +469,26 @@ def _process_project(
     if linked:
         blocks = [(0, None, total)]
     pieces, hits = [], []
-    for offset, index, length in blocks:
+    from clipflow.rendering.interpolation import project_models
+    from clipflow.rendering.project_schedule import render_blocks
+
+    def build(block):
+        offset, index, length = block
         path, hit, trace = _piece(ws, folder, p, edit, index, length, linked, reuse)
+        return path, hit, trace
+
+    with project_models():
+        results = render_blocks(blocks, edit, build)
+    for (offset, index, length), (path, hit, trace) in zip(blocks, results):
         pieces.append(path)
         hits.append(dict(frame=offset, clip=index, cached=hit, first_input=trace))
-    if p.animation:
-        animated, report["animation"] = _animate(ws, folder, pieces, animation)
-        pieces = [animated]
-    mix, titles, warnings = _finish(ws, folder, p, edit, files, pieces, blocks[0][0], start, end, total, binding)
+    with project_inputs(folder, pieces, p.fps) as inputs:
+        if p.animation:
+            animated, report["animation"] = _animate(ws, folder, inputs, animation)
+            inputs = [animated]
+        mix, titles, warnings = _finish(
+            ws, folder, p, edit, files, inputs, blocks[0][0], start, end, total, binding
+        )
     report["compatibility"].extend(warnings)
     output = folder / "preview.mp4"
     qa = inspect_output(output, start, end, p.fps, anchors, qa_policy or ReviewPolicy())

@@ -30,11 +30,12 @@ def listen_audio(workspace: Workspace, path: str, start: float, end: float) -> b
         return buffer.getvalue()
 
 
-def _report(path, first, stop, threshold):
+def _report(path, first, stop, threshold, full=None):
     pcm, info = decode_window(path, first, stop, allow_missing=True)
     padding = info["leading_padding_samples"]
     intervals = quiet_intervals(pcm[padding:], first + padding, threshold)
-    full = measure_mix(path)
+    if full is None:
+        full = measure_mix(path)
     return pcm, dict(stream=info, full_file=full, unavailable=[k for k, v in full.items() if v is None],
                      window=levels(pcm, first), actual_end_s=(first + len(pcm)) / RATE if len(pcm) else None,
                      quiet_intervals_s=intervals[:100], more_intervals=len(intervals) > 100)
@@ -53,6 +54,31 @@ def _mark(pcm, padding, first, left, right, threshold):
     return dict(**values, flags=flags)
 
 
+def _window_report(source, path, first, stop, quiet_dbfs, full=None):
+    pcm, target = _report(source, first, stop, quiet_dbfs, full)
+    return pcm, dict(path=path, start_s=first / RATE, requested_end_s=stop / RATE, analysis_rate=RATE,
+                     quiet_dbfs=quiet_dbfs, target=target, marks=[], listening="not_verified")
+
+
+def inspect_audio_ranges(workspace: Workspace, path: str, ranges: list[list[float]]) -> list[dict]:
+    """Measure up to three file-relative windows using one full-file loudness pass."""
+    from clipflow.catalog.cache import source_signature
+
+    if not 1 <= len(ranges) <= 3 or any(len(pair) != 2 for pair in ranges):
+        raise ValueError("Use one to three [start, end] pairs")
+    windows = [_bounds(start, end, 30) for start, end in ranges]
+    source = _media(workspace, path)
+    signature = source_signature(source)
+    reports, full = [], None
+    for first, stop in windows:
+        _, report = _window_report(source, path, first, stop, -70.0, full)
+        full = report["target"]["full_file"]
+        reports.append(report)
+    if source_signature(source) != signature:
+        raise ValueError("Audio changed during measurement")
+    return reports
+
+
 def inspect_audio(workspace: Workspace, path: str, start: float, end: float, reference=None,
                   marks=None, quiet_dbfs=-70.0) -> dict:
     """Measure a file and optionally compare the same file-relative interval in a reference."""
@@ -69,9 +95,8 @@ def inspect_audio(workspace: Workspace, path: str, start: float, end: float, ref
         ranges.append(_bounds(a, b, 30))
     source = _media(workspace, path)
     other = _media(workspace, reference) if reference is not None else None
-    pcm, target = _report(source, first, stop, quiet_dbfs)
-    result = dict(path=path, start_s=first / RATE, requested_end_s=stop / RATE, analysis_rate=RATE,
-                  quiet_dbfs=quiet_dbfs, target=target, marks=[], listening="not_verified")
+    pcm, result = _window_report(source, path, first, stop, quiet_dbfs)
+    target = result["target"]
     if other is not None:
         ref, baseline = _report(other, first, stop, quiet_dbfs)
         result.update(reference=dict(path=reference, **baseline), comparison=compare_windows(pcm, ref))

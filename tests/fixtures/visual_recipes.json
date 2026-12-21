@@ -484,5 +484,23 @@
       "stack": false
     },
     "expansions": "3d83c445c13c8c33a706f5f0b303a53a86ca10d1023271211a98aeacce09b614"
+  },
+  "transition:focus_pulse": {
+    "catalog": {
+      "revision": "fea23aa820d193ce536e9ad829ab9614b871e5b98e5087ffecde1588f3a4277a",
+      "number": 131,
+      "frames": 16,
+      "stack": true
+    },
+    "expansions": "f8feafd964651840493b5317f4564d1f409f82b92e83e9c4abf2c3ef0d4956e6"
+  },
+  "transition:diagonal_sweep": {
+    "catalog": {
+      "revision": "0250b2e83079dbc46825453e9cf2a3f1dea53d223203fec6eeab3a525d5171d9",
+      "number": 132,
+      "frames": 14,
+      "stack": false
+    },
+    "expansions": "c19b6e2a38af8988e2037d7cfd79aa6cbfa68ee4c44ab08066b6af7a81d69a56"
   }
 }

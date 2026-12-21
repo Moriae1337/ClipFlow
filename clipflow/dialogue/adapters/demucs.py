@@ -26,6 +26,7 @@ class DemucsDialogueSeparator:
     def __init__(self, *, runner: Optional[Callable[[list[str]], None]] = None) -> None:
         self.runner = runner if runner is not None else _run
         self._device: Optional[str] = None
+        self._vocal_separator = None
 
     def vocals(self, audio: np.ndarray) -> np.ndarray:
         """Separate decoded stereo 44.1 kHz frames without modifying the input."""
@@ -55,7 +56,9 @@ class DemucsDialogueSeparator:
                 self._samplerate = self._model.samplerate
 
         device = self._device or ("cuda" if torch.cuda.is_available() else "cpu")
-        separator = CachedSeparator(model=DEFAULT_SEPARATOR_MODEL, device=device, shifts=0)
+        if self._vocal_separator is None or self._vocal_separator[0] != device:
+            self._vocal_separator = (device, CachedSeparator(model=DEFAULT_SEPARATOR_MODEL, device=device, shifts=0))
+        separator = self._vocal_separator[1]
         if separator.samplerate != AUDIO_SAMPLE_RATE:
             raise ValueError("Expected a 44.1 kHz Demucs model.")
         waveform = torch.from_numpy(audio.T.copy())

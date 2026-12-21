@@ -122,6 +122,7 @@ def render_video(source: Path, destination: Path, plan: Animation, profile: str 
 def render_frames(
     source: Path, destination: Path, plan: Animation, profile: str, *,
     process: Callable[[np.ndarray, int], np.ndarray], include_audio: bool = True,
+    process_rgb24: Optional[Callable[[bytes, int], Optional[bytes]]] = None,
 ) -> dict:
     """Use the supplied RGB frame processor on the existing CFR decode and encode path."""
     if profile not in PROFILES or destination.suffix.lower() != PROFILES[profile][0]:
@@ -152,6 +153,13 @@ def render_frames(
                     data = reader.stdout.read(size)
                     if len(data) != size:
                         raise ValueError(f"Source ended at output frame {frame} of {plan.frames}. Check trim and FPS.")
+                    if profile == "preview" and process_rgb24 is not None:
+                        packed = process_rgb24(data, frame)
+                        if packed is not None:
+                            if len(packed) != size:
+                                raise ValueError("Invalid RGB24 frame size")
+                            writer.stdin.write(packed)
+                            continue
                     rgb = np.frombuffer(data, dtype=dtype).reshape(height, width, 3).astype(np.float32) / maximum
                     result = process(rgb, frame)
                     writer.stdin.write(np.rint(result * maximum).clip(0, maximum).astype(dtype).tobytes())

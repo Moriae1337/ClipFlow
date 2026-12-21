@@ -8,8 +8,12 @@ from clipflow.rendering.frame_decoder import decode_frames
 from clipflow.rendering.source_clock import SourceVideoClock
 
 
-def _small(frame):
-    return frame.reformat(width=96, height=54, format="gray").to_ndarray().astype("float32")
+def _small(frame, scaler=None):
+    if scaler is None:
+        small = frame.reformat(width=96, height=54, format="gray")
+    else:
+        small = scaler.reformat(frame, width=96, height=54, format="gray")
+    return small.to_ndarray().astype("float32")
 
 
 def _match(image, clip, clocks, policy=ReviewPolicy()):
@@ -55,12 +59,17 @@ def inspect_output(path, start, end, fps, anchors, policy=ReviewPolicy()):
                 intervals.append(dict(kind=kind, start=left, end=stop))
 
     with av.open(str(path)) as container:
+        # Bound frame parallelism and reuse the scaling context across the entire preview.
+        video = container.streams.video[0]
+        video.thread_count = 4
+        video.thread_type = "AUTO"
+        scaler = av.video.reformatter.VideoReformatter()
         audio = container.streams.audio[0]
         seconds = float(audio.duration * audio.time_base) if audio.duration is not None else None
         for frame in container.decode(video=0):
             max_clock_error = max(max_clock_error, abs(frame.time - count / fps))
             i = start + count
-            image = _small(frame)
+            image = _small(frame, scaler)
             track("black", image.mean() < policy.black_luma, i, i)
             track(
                 "still",

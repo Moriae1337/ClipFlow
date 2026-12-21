@@ -37,6 +37,35 @@ def rendered_video(route, report):
     return None
 
 
+async def review_windows(windows, sample, limit):
+    """Collect independent windows in request order, including deferred review evidence."""
+    import anyio
+
+    if len(windows) == 1:
+        return await sample(windows[0])
+    results = [None] * len(windows)
+    workers = anyio.Semaphore(limit)
+
+    async def collect(index, window):
+        async with workers:
+            try:
+                results[index] = await sample(window)
+            except Exception as error:
+                results[index] = error
+
+    async with anyio.create_task_group() as group:
+        for index, window in enumerate(windows):
+            group.start_soon(collect, index, window)
+    parts, pending = [], []
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
+        media, evidence = result
+        parts.extend(media)
+        pending.extend(evidence)
+    return parts, pending
+
+
 class RenderReview:
     """Keep hook bindings local to each connection. Never guess between overlapping turns."""
 
@@ -74,7 +103,7 @@ class RenderReview:
             return ""
         return turn.run[:16] if turn else None
 
-    async def sample(self, jobs, actions, action, options):
+    async def sample(self, jobs, actions, action, options, *, pending=None):
         """Credit only actual media returned for the current baseline."""
         import anyio
 
@@ -114,10 +143,96 @@ class RenderReview:
                         window = [first / rate, (first + wav.getnframes()) / rate]
                     break
         if indices or window:
-            await anyio.to_thread.run_sync(
-                edit_workflow.record_samples, jobs.workspace, run, path, signature, indices, window
-            )
+            evidence = (jobs.workspace, run, path, signature, indices, window)
+            if pending is None:
+                await anyio.to_thread.run_sync(edit_workflow.record_samples, *evidence)
+            else:
+                pending.append(evidence)
         return result
+
+    async def sync(self, jobs, actions, request):
+        """Return simultaneous evidence and defer review credit until both streams succeed."""
+        import anyio
+
+        path = jobs.workspace.video(request.video, allow_generated=True)
+        signature = edit_workflow.frame_signature(path)
+
+        async def sample(bounds):
+            start, end = bounds
+            window = request.model_copy(update={"start": start, "end": end, "ranges": None})
+            evidence = []
+            return await self._window(jobs, actions, window, evidence), evidence
+
+        windows = request.ranges or [(request.start, request.end)]
+        if len(windows) == 1:
+            parts, pending = await sample(windows[0])
+        else:
+            from clipflow.application.editing.inspection import review_decoder_threads
+
+            token = review_decoder_threads.set(4)
+            try:
+                parts, pending = await review_windows(windows, sample, limit=3)
+            finally:
+                review_decoder_threads.reset(token)
+        if edit_workflow.frame_signature(path) != signature:
+            raise ValueError("Video changed during review")
+        for evidence in pending:
+            await anyio.to_thread.run_sync(edit_workflow.record_samples, *evidence)
+        return parts
+
+    async def _window(self, jobs, actions, request, pending):
+        import anyio
+        from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
+
+        from clipflow.application.editing.iteration import native_excerpt
+
+        start, end = request.start, request.end
+        times = [start + i * (end - start) / request.frames for i in range(request.frames)]
+        args = {"run": request.run}
+        results = {}
+
+        async def collect(key, operation, *params):
+            try:
+                results[key] = await operation(*params)
+            except Exception as error:
+                results[key] = error
+
+        async def sample(action, options):
+            evidence = []
+            parts = await self.sample(jobs, actions, action, options, pending=evidence)
+            return parts, evidence
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(collect, "frames", sample, "frames", dict(args, video=request.video, timestamps=times))
+            group.start_soon(collect, "listen", sample, "listen", dict(args, path=request.video, start=start, end=end))
+            if request.native:
+                group.start_soon(collect, "native", anyio.to_thread.run_sync, native_excerpt, jobs.workspace, request)
+
+        # Keep error priority and review credit independent of completion order.
+        for key in ("frames", "listen"):
+            if isinstance(results.get(key), Exception):
+                raise results[key]
+        pictures, visual = results["frames"]
+        sound, audio = results["listen"]
+        if not any(p.type == "image" for p in pictures) or not any(p.type == "audio" for p in sound):
+            raise ValueError("Both visual and sound evidence are required")
+        parts = [TextContent(type="text", text=json.dumps(dict(
+            file=request.video, seconds=[start, end], native=request.native,
+            evidence="Same-window samples. Playback not verified.",
+        ))), *pictures, *sound]
+        if request.native:
+            from hashlib import sha256
+
+            data = results["native"]
+            if isinstance(data, Exception):
+                raise data
+            parts.append(EmbeddedResource(type="resource", resource=BlobResourceContents(
+                uri=f"clipflow://review/{sha256(data).hexdigest()}.mp4", mimeType="video/mp4",
+                blob=base64.b64encode(data).decode("ascii"),
+            )))
+        pending.extend(visual)
+        pending.extend(audio)
+        return parts
 
     async def attach(self, jobs, turn, scope, route, result):
         """Attach review status only after the host returns a completed video."""

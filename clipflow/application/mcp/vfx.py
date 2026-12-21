@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from clipflow.application.editing.recipe_registry import canonical_recipe_id, expand_recipe, visual_recipe
-from clipflow.application.editing.vfx_catalog import Card, builtins, rank
+from clipflow.application.editing.vfx_catalog import Card, builtins, workspace_rank
 from clipflow.application.editing.vfx_preview import (
     H,
     W,
@@ -173,7 +173,7 @@ def _layer_trials(items):
 
 
 def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, placement=None,
-            types=None, scope=None):
+            types=None, scope=None, fast=False):
     """Rank treatments and local media together, decoding only the requested page."""
     intent = intent.strip()
     if not intent.startswith(("local:", "shared:")):
@@ -205,7 +205,7 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
         and (scope is None or scope == (c.scope or "builtin"))
         and (placement is None or placement in c.usage.placements)
     ]
-    ranked, mode = rank(candidates, intent, used)
+    ranked, mode = workspace_rank(ws, candidates, intent, used, fast=fast)
     # Collapse exact equivalents after matching so every saved name remains searchable.
     unique = {}
     for card in ranked:

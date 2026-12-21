@@ -110,6 +110,31 @@ def _hyperframes_status() -> dict:
     return {"configured": True, "runtime_verified": False}
 
 
+def health_report(ws, warning=None):
+    """Probe actual output access and installed models without downloading weights."""
+    import tempfile
+
+    from clipflow.application.model_setup import model_report
+
+    try:
+        folder = ws.contained(ws.root / "output" / "mcp")
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            probe = Path(tmp) / "probe"
+            probe.write_bytes(b"ok")
+            probe.replace(probe.with_suffix(".done"))
+        writable = True
+    except (OSError, ValueError):
+        writable = False
+    info = get_capabilities(ws, probe_runtime=True)
+    models = {key: model_report(key, workspace=ws) for key in (
+        "whisper", "semantic", "clap", "sam", "bandit", "demucs", "rife", "film"
+    )}
+    missing = {k: v["missing_modules"] for k, v in info["features"].items() if v.get("missing_modules")}
+    return dict(writable=writable, executables=info["executables"], cuda=info["cuda"],
+                warning=warning, models=models, missing_modules=missing, inference_tested=False)
+
+
 def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     """Report module discovery and local weight files separately from runtime probes."""
     from clipflow.application.mcp.workspace import SHARED_SFX, shared_sfx_root

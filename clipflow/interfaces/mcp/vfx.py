@@ -4,14 +4,14 @@ from typing import Annotated, Literal
 
 import anyio
 from pydantic import Field, StrictInt
-from clipflow.application.mcp.adaptive_trial import Adaptation, host_grants
 
+from clipflow.application.mcp.adaptive_trial import Adaptation, host_grants
 from clipflow.application.mcp.visual_context import publish_trial, read_trial, search_digest, session_key
 from clipflow.application.mcp.visual_labels import Submission
 from clipflow.application.mcp.visual_trial import BlendSource as BlendSource
 from clipflow.application.mcp.visual_trial import trial_context
-from clipflow.contracts.vfx_usage import Placement
 from clipflow.contracts.compositing import BlendMode
+from clipflow.contracts.vfx_usage import Placement
 
 
 def register_vfx(registry, jobs):
@@ -67,9 +67,11 @@ def register_vfx(registry, jobs):
         placement: Placement | None = None,
         types: Annotated[list[Literal["vfx", "asset", "overlay"]], Field(min_length=1, max_length=3)] | None = None,
         scope: Literal["builtin", "personal", "project", "shared"] | None = None,
+        fast: bool = False,
     ):
         """Rank VFX, assets and overlays by English intent with local BM25 and MiniLM. Empty intent browses.
 
+        Set fast=true for lexical ranking without loading MiniLM.
         Query is an alias for intent. Supply one. Optional category such as distortion,
         transition, stack, blend or temporal. Filter by placement for shot, transition or overlay. Pass used IDs to
         soften repetition. Python tiles show stored samples only. Other tiles compare bypass and result. images=false skips previews.
@@ -96,10 +98,13 @@ def register_vfx(registry, jobs):
             placement,
             types,
             scope,
+            fast,
         )
         context = trial_context(result)
         search = search_digest(request, category=category, page=page, limit=limit, used=used,
                                placement=placement, types=types, scope=scope)
+        if fast:
+            search = "bm25:" + search
         if key != "" and not await anyio.to_thread.run_sync(publish_trial, jobs.workspace, key, context, search):
             last_trial = (key, context)
         caption = "each tile shows bypass left and example right"

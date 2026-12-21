@@ -119,7 +119,7 @@ def key_video(ws, video, mask_id, start, count, key):
     return {"mask_id": mask_id, **result.model_dump(mode="json")}
 
 
-def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negative, model, previous=None):
+def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negative, model, previous=None, *, ranked=False):
     """Track from a prompt or replace only the tail of an existing revision."""
     store = registry(ws)
     path, grid = _source(ws, video, start, count)
@@ -141,7 +141,8 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
             if i == index - first:
                 try:
                     seed = predictors.image.segment(
-                        frame, box, positive=tuple(positive), negative=tuple(negative)
+                        frame, box, positive=tuple(positive), negative=tuple(negative),
+                        **({"ranked": True} if ranked else {})
                     )
                 finally:
                     predictors.image.reset()
@@ -149,7 +150,9 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
                         predictors.image = None
                 if not seed.any():
                     raise ValueError("Empty prediction. Revise the box or points.")
-            if not cv2.imwrite(str(Path(folder) / f"{i:06}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 98]):
+            if count - first > 1 and not cv2.imwrite(
+                str(Path(folder) / f"{i:06}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 98]
+            ):
                 raise OSError("Cannot prepare tracking frame.")
         if count - first == 1:
             masks = (seed,)
@@ -165,13 +168,15 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
         )
     track = store.storage.save(revision, source_id=source, start_frame=start, fps=grid.fps)
     recipe = dict(seed_frame=seed_frame, box=box, positive=positive, negative=negative, model=model)
+    if ranked:
+        recipe["ranked"] = True
     if previous:
         recipe["source_version"] = previous.version
     result = store.register(mask_id, track, "sam2", recipe)
     return {"mask_id": mask_id, **result.model_dump(mode="json")}
 
 
-def correct(ws, mask_id, frame, box, positive, negative, model, version):
+def correct(ws, mask_id, frame, box, positive, negative, model, version, *, ranked=False):
     """Keep earlier masks intact when prompting a replacement at an absolute frame."""
     store = registry(ws)
     record = MaskRegistry(masks=store.list_masks()).get(mask_id)
@@ -190,6 +195,7 @@ def correct(ws, mask_id, frame, box, positive, negative, model, version):
         negative,
         model,
         entry,
+        ranked=ranked,
     )
 
 

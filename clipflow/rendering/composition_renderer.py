@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Protocol
+from typing import Optional, Protocol
 
 import numpy as np
 
@@ -25,6 +25,85 @@ def _grade(image: np.ndarray, grade: LayerGrade) -> None:
     primary = PrimaryGrade(grade.exposure, grade.contrast, grade.saturation)
     corrected = map_rgb(straight.reshape(-1, 3), None, 0, curves=grade.curves, primary=primary)
     rgb[:] = corrected.reshape(rgb.shape) * alpha
+
+
+def opaque_grade(composition: Composition, frame: int) -> Optional[LayerGrade]:
+    """Identify a pointwise grade that does not require alpha or other layers."""
+    layers = composition.active_layers(frame)
+    if len(layers) != 2:
+        return None
+    base, adjustment = layers
+    if base.id != "base" or base.adjustment or not adjustment.adjustment or adjustment.grade is None:
+        return None
+    for layer in layers:
+        if (layer.children or layer.effects.effects or layer.mask or layer.include_mask or layer.exclude_mask
+                or layer.despill or layer.track_matte or layer.matte_only or layer.blend_mode != "normal"
+                or layer.opacity.sample((frame - layer.start_frame) / layer.duration_frames) != 1):
+            return None
+    return adjustment.grade
+
+
+def grade_opaque_base(rgb: np.ndarray, composition: Composition, frame: int) -> Optional[np.ndarray]:
+    """Grade a plain opaque base directly, falling back for layers that need RGBA."""
+    grade = opaque_grade(composition, frame)
+    if grade is None or rgb.dtype != np.float32 or rgb.shape != (composition.height, composition.width, 3):
+        return None
+    return _apply_grade(rgb, grade)
+
+
+def _apply_grade(rgb: np.ndarray, grade: LayerGrade) -> np.ndarray:
+    primary = PrimaryGrade(grade.exposure, grade.contrast, grade.saturation)
+    result = np.empty_like(rgb)
+    # Tile the pointwise transform to keep temporary arrays small. Match the
+    # float32 adjustment buffer and subtraction order of the general compositor.
+    for top in range(0, len(rgb), 16):
+        tile = rgb[top:top + 16]
+        corrected = map_rgb(tile.reshape(-1, 3), None, 0, curves=grade.curves, primary=primary)
+        result[top:top + 16] = tile + (corrected.reshape(tile.shape).astype(np.float32, copy=False) - tile)
+    if not np.isfinite(result).all() or not np.isfinite(rgb).all():
+        raise ValueError("Expected finite layer pixels with alpha in [0, 1].")
+    return result
+
+
+def rgb24_lookup(plan: Composition, start: int, count: int):
+    """Build one exact 48 MiB RGB table for a long run of the same opaque grade.
+
+    :returns: A byte processor or None. Ineligible frames return None for normal compositing.
+    """
+    # Amortize the 2**24-color setup over at least eight times as many input pixels.
+    pixels = plan.width * plan.height
+    threshold = 8 * (1 << 24)
+    if count * pixels < threshold:
+        return None
+    grade = opaque_grade(plan, start)
+    if grade is None or not grade.exposure:
+        return None
+    eligible = bytearray(opaque_grade(plan, start + i) == grade for i in range(count))
+    if sum(eligible) * pixels < threshold:
+        return None
+    table = np.empty((1 << 24, 3), dtype=np.uint8)
+    # Evaluate every possible input once with the same float math and rounding as export.
+    colors = np.empty((256, 256, 3), dtype=np.float32)
+    axis = np.arange(256, dtype=np.float32) / 255
+    colors[..., 1] = axis[:, None]
+    colors[..., 2] = axis
+    for red in range(256):
+        colors[..., 0] = axis[red]
+        result = _apply_grade(colors, grade)
+        table[red << 16:(red + 1) << 16] = np.rint(result * 255).clip(0, 255).reshape(-1, 3)
+
+    def process(data: bytes, offset: int) -> Optional[bytes]:
+        if not eligible[offset]:
+            return None
+        rgb = np.frombuffer(data, np.uint8).reshape(pixels, 3)
+        index = rgb[:, 0].astype(np.intp)
+        index <<= 8
+        index |= rgb[:, 1]
+        index <<= 8
+        index |= rgb[:, 2]
+        return table.take(index, axis=0, mode="clip").tobytes()
+
+    return process
 
 
 class StackRenderer(Protocol):
