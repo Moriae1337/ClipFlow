@@ -121,7 +121,7 @@ def test_mcp_tools_return_json_and_sheets(options, expected):
     assert calls == [("look_source", ("v.mp4", 5, 9, None, None)),
                      ("try_cut", ("v.mp4", ["abcdefgh"], [0], "a.mp3", 3, 20, None, None, None, None, None))]
     assert [p.type for p in look] == ["text", "text", "image"]
-    assert '"scene": 0' in look[0].text and "sheets" not in look[0].text
+    assert json.loads(look[0].text) == {"shots": [{"scene": 0}]}
     assert [p.type for p in cut] == ["text", "text", "image", "text", "image"]
 
 
@@ -142,7 +142,7 @@ def test_look_source_optional_frames_through_mcp(tmp_path, monkeypatch, page):
     video.write_bytes(b"fixture")
     candidates = [CandidateSegment(asset_id="source", file_path=str(video), source_start=i, source_end=i + 1)
                   for i in range(60)]
-    with SourceCatalog(tmp_path / ".clipflow-library/catalog.sqlite3") as catalog:
+    with SourceCatalog(Workspace(tmp_path).catalog()) as catalog:
         catalog.import_source(video, candidates, analysis_version=SOURCE_ANALYSIS_VERSION)
     monkeypatch.setattr(agent_cut, "muted_spans", lambda video: [(0, 2)])
     monkeypatch.setattr(agent_cut, "source_speech", lambda database, source_id: [(2, 5)])

@@ -10,7 +10,9 @@ Judge picture and sound together. Aim for clear storytelling, readable action, p
 
 ## 2. Understand the editing environment
 
-Use project_context to check capabilities, models and dependencies. Installed weights alone do not prove inference works. Below, tool.action abbreviates tool(action="action", options={...}) for finishing. For unfamiliar operations, request project_context(guide_for=tool, action=action).
+Use project_context to check capabilities, models and dependencies. Installed weights alone do not prove inference works. Below, tool.action abbreviates tool(action="action", options={...}) for finishing. Batch field lookups with project_context(guides=["@picture","@audio"]) when building both timelines. For one type use guides=["tool.action.Definition"]. Request guide_for and action for full constraints only when needed.
+
+Keep independent checks together in one tool turn. In Codex use yield_time_ms=60000 for exec and wait on analysis, inference and renders. Avoid millisecond polling. Use inspect_scene.prepare with video and options.music for parallel source and song preparation. Retry preparing views and rendering preview_edit with wait_seconds=90. Use review_edit.timeline for project events and export_edit.changes for local trials. Summarize long logs locally. Keep actual images, listening copies and warnings.
 
 Consult the relevant skills when available:
 - clipflow-editing for storytelling, planning and delivery.
@@ -22,11 +24,11 @@ Use ClipFlow for supported work to preserve editable decisions and relationships
 
 ## 3. Understand the material
 
-Check language and audio streams when ambiguous. Explore the footage with inspect_scene. Examine promising shots individually, including the approach, action and reaction. Look for expressions, gestures, relationships, movement direction, reveals and meaningful details. Explore alternatives beyond the first obvious shots.
+Check language and audio streams when ambiguous. For metadata scans use inspect_scene with include_frames=false and table=true. Inspect promising shots visually, up to four IDs per shots list. Check each result, including the approach, action and reaction. Look for expressions, gestures, relationships, movement direction, reveals and meaningful details. Explore alternatives beyond the first obvious shots.
 
-If a transcript is missing, request an inspect_scene overview and repeat while preparing. Use Whisper timings to locate lines. Inspect the speaker and listen across word boundaries. A transcript alone cannot establish visible speech or lip sync.
+Use Whisper timings to locate lines. Inspect the speaker and listen across word boundaries. A transcript alone cannot establish visible speech or lip sync.
 
-For supplied music, use inspect_music to understand structure, energy changes, accents, pauses and phrasing. Examine detailed cues around important moments.
+For supplied music, use inspect_music to understand structure, energy changes, accents, pauses and phrasing. Start cues with options.view="summary". Examine detailed cues around important moments.
 
 ## 4. Develop the creative direction
 
@@ -46,7 +48,7 @@ Keep source time, music time, edit time and output frames distinct. Carry select
 
 Include an intelligible source line with complete word edges. Check every visible speaking passage. Restore missing words or change the shot. Respect explicitly requested silence. Never invent missing speech.
 
-Use BandIt by default for dialogue and environment. For selected lines, call prepare_audio.compare with model=both and environment=true. Listen to Original, BandIt and Demucs in context. Check breaths, leakage, artifacts and sync. Explain rejected BandIt takes.
+Use BandIt by default for dialogue and environment. For selected lines, call prepare_audio.compare with model=both and environment=true. If a model fails and the brief permits a substitute, use model=auto for voice. Check failures and environment_available. Listen to the available takes in context. Check breaths, leakage, artifacts and sync. Explain rejected BandIt takes.
 
 Extract location sound, movement and contact with prepare_audio.separate (model=bandit). Prefer stems.effects after listening. Trim relative to stem_origin. Keep convincing details without duplicating ambience already in the take.
 
@@ -72,7 +74,7 @@ Check review_edit.workflow op=feedback for Live comments before revising an exis
 
 With a ClipFlow turn key, full video renders queue review automatically. For a targeted fix set top-level task_scope="targeted" on the first render and repeat it when polling. For a full edit call review_edit.workflow once with op=start, run=key and baseline=first finished draft. Use iterations for an exact requested count or max_iterations for an upper bound (default 2, zero for review only). Carry intent and preserve when useful. Follow next. Each cycle starts with refine. Review the entire cut afresh, including untouched scenes. Choose samples with edit_map and listen. Consider new ideas and revisit unresolved critique, strengths and regressions from history. Recut or combine changes freely within locks. Advance with run, stage, observation and outcome. Use compared with a recorded comparison ID or keep with a reason. At review recheck the chosen cut. Undo a weaker revision with outcome=restore and review the recovered cut again. Use verified with critique to close the cycle. Exact cycles repeat automatically. Otherwise set next_goal to continue within budget or omit it to finish. Use blocked if evidence is missing. Pause before asking for input. Never simulate hook events.
 
-Use review_edit on the rendered draft. Before verified, call review_edit.frames on the current baseline. Inspect transitions, visible speech, key actions, synchronization and the ending. Listen to the actual mix when playback is available.
+Use review_edit on the rendered draft. Before verified, sample the current baseline with review_edit.frames or review_edit.sync. For sync use video, start and end up to five seconds apart. Enable native only on clients accepting MP4 resources. Check transitions, speech, action, synchronization and the ending. Never describe paired frames and audio as uninterrupted playback.
 
 For visual revisions, resume with review_edit.memory on the original baseline. Use review_edit.compare on the weakest passage, then review_edit.record with a concrete observation. Retry for a specific unresolved problem. Stop on a tie or no improvement. Recheck the chosen passage in context. For stylized edits, report the VFX name and verified export timestamp or explain the rejection or blocker. Timeline vfx_layers lists scheduled effects only. Check actual frames.
 

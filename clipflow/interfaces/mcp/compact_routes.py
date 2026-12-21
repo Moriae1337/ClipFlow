@@ -2,6 +2,7 @@
 
 import re
 from contextlib import asynccontextmanager
+from difflib import get_close_matches
 
 from clipflow.interfaces.mcp.operations import create_operations
 
@@ -73,6 +74,80 @@ _NAMES = {
     "analyze_color": "compose_layers(action='color')", "find_lines": "inspect_scene(action='lines')",
 }
 _PATTERN = re.compile(r"\b(?:" + "|".join(_NAMES) + r")\b")
+
+
+GUIDE_SETS = {
+    "@effects": tuple(f"compose_layers.adjust.{name}" for name in (
+        "LayerGrade", "EffectStack", "TransformEffect", "ScalarCurve", "LightEffect",
+        "OpacityEffect", "CameraShakeEffect", "ZoomBlurEffect", "ScalarKey",
+    )),
+    "@picture": ("export_edit.project", "export_edit.project.ProjectPlan",
+                 "export_edit.project.EditPlan", "export_edit.project.TimelineClip"),
+    "@audio": ("mix_audio.render", "mix_audio.render.AudioTimeline", "mix_audio.render.AudioTrack",
+               "mix_audio.render.AudioEvent", "mix_audio.render.GainPoint"),
+}
+
+
+def expand_guides(names):
+    """Resolve common lookup chains and deduplicate before generating schemas."""
+    expanded = dict.fromkeys(item for name in names for item in GUIDE_SETS.get(name, (name,)))
+    if len(expanded) > 16:
+        raise ValueError("Choose at most 16 distinct guides after expanding sets")
+    return list(expanded)
+
+
+def shot_table(report):
+    """Store common shot keys once without rounding source times or omitting review flags."""
+    rows = report["shots"]
+    if not rows:
+        return dict(report, shot_columns=[])
+    columns = [key for key in rows[0] if all(key in row for row in rows)]
+    values = [[row[key] for key in columns] for row in rows]
+    # Optional flags such as no_sound may appear on only a few shots.
+    if any(len(row) != len(columns) for row in rows):
+        for record, row in zip(values, rows):
+            record.append({key: value for key, value in row.items() if key not in columns})
+        columns.append("extras")
+    return dict(report, shot_columns=columns, shots=values)
+
+
+def field_guide(report, definition=None):
+    """Describe one schema level without copying nested definitions into the conversation."""
+    schema = report["timing"] if report.get("group") == "plan_cut" else report["options"]
+    if definition:
+        definitions = schema.get("$defs", {})
+        if definition not in definitions:
+            matches = get_close_matches(definition, definitions, cutoff=0.35)
+            raise ValueError(f"Unknown definition {definition}. Nearby definitions: {matches}")
+        schema = definitions[definition]
+
+    def describe(field):
+        if "$ref" in field:
+            return field["$ref"].rsplit("/", 1)[-1]
+        if "enum" in field:
+            return field["enum"]
+        if "const" in field:
+            return {"const": field["const"]}
+        for union in ("anyOf", "oneOf"):
+            if union in field:
+                return [describe(item) for item in field[union]]
+        if "items" in field:
+            return {"list": describe(field["items"])}
+        return field.get("type", "any")
+
+    fields = schema.get("properties", {})
+    if not fields:
+        return {"choices": describe(schema)}
+    limits = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+              "minItems", "maxItems", "minLength", "maxLength"}
+    bounds = {name: {k: v for k, v in spec.items() if k in limits}
+              for name, spec in fields.items() if limits.intersection(spec)}
+    return {
+        "required": schema.get("required", []),
+        "fields": {name: describe(spec) for name, spec in fields.items()},
+        "defaults": {name: spec["default"] for name, spec in fields.items() if spec.get("default") is not None},
+        **({"bounds": bounds} if bounds else {}),
+    }
 
 
 def guide(result):

@@ -1,6 +1,7 @@
 """Observe compact MCP calls without changing tool arguments, results or instructions."""
 
 import json
+import os
 import time
 import uuid
 
@@ -12,6 +13,7 @@ from clipflow.infrastructure import live_windows
 from clipflow.infrastructure.json_io import write_json_atomic
 from clipflow.interfaces.mcp.compact_routes import ACTIONS
 from clipflow.interfaces.mcp.render_review import rendered_video
+from clipflow.observability import record_operation
 
 _DEFAULT = {
     "inspect_scene": "view",
@@ -24,8 +26,12 @@ _DEFAULT = {
     "export_edit": "project",
 }
 _CUSTOM = {
+    "inspect_media": {"frames", "listen", "sync", "measure"},
+    "inspect_catalog": {"shots", "lines", "song"},
     "mix_audio": {"place"},
-    "review_edit": {"compare", "workflow", "record", "memory"},
+    "review_edit": {"compare", "workflow", "record", "memory", "sync", "timeline"},
+    "inspect_scene": {"prepare"},
+    "export_edit": {"changes", "deliver"},
     "explore_motion": {"compare"},
 }
 
@@ -103,6 +109,10 @@ class Observation:
     def send(self, phase, result=None, background=False):
         """Isolate every viewer failure from MCP, including an unavailable workspace."""
         try:
+            if phase != "started" and os.environ.get("CLIPFLOW_PROFILE"):
+                status = _phase(_payload(result), result) if phase == "done" else phase
+                record_operation(self.route, time.monotonic() - self.clock, call=self.call,
+                                 status=status, background=background)
             folder = self.workspace.root / "output/live"
             if not folder.is_dir() or folder.resolve() != folder:
                 return

@@ -1,10 +1,14 @@
 """Prepare a source once for every editing path: its shots with motion, then its transcript."""
 
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, Tuple, Union
 
+from clipflow.observability import record_operation
+
 PathLike = Union[str, Path]
+shots_ready = ContextVar("shots_ready", default=None)
 
 
 def ensure_shots(video: PathLike, catalog: PathLike) -> dict:
@@ -59,6 +63,10 @@ def prepare_source(video: PathLike, catalog: PathLike) -> Dict[str, Any]:
     clock = time.monotonic()
     snapshot = ensure_shots(video, catalog)
     seconds = dict(shots=round(time.monotonic() - clock, 1))
+    record_operation("source.shots", time.monotonic() - clock, count=len(snapshot["shots"]))
+    notify = shots_ready.get()
+    if notify is not None:
+        notify(len(snapshot["shots"]), seconds["shots"])
     clock = time.monotonic()
     try:
         document, _ = ensure_transcript(video, catalog)
@@ -66,4 +74,5 @@ def prepare_source(video: PathLike, catalog: PathLike) -> Dict[str, Any]:
     except ValueError as error:  # no speech is a usable music-only source, not a failure
         lines, note = 0, str(error)
     seconds["transcript"] = round(time.monotonic() - clock, 1)
+    record_operation("source.transcript", time.monotonic() - clock, count=lines)
     return dict(shots=len(snapshot["shots"]), lines=lines, transcript=note, seconds=seconds)

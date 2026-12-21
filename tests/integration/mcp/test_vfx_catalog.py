@@ -71,7 +71,7 @@ def test_discovery(editor, monkeypatch):
     with pytest.raises(ToolError, match="one of intent or query"):
         call(editor, "catalog", intent="echo", query="trails")
     result, images = call(editor, "catalog", category="transition", images=False, page=2, limit=4)
-    assert result["total"] == 54 and result["next_page"] == 3 and not images
+    assert result["total"] == 56 and result["next_page"] == 3 and not images
     with pytest.raises(ToolError):
         call(editor, "catalog", limit=9)
     with pytest.raises(ToolError):
@@ -84,7 +84,7 @@ def test_all_cards_render(tmp_path):
         data = catalog(Workspace(tmp_path), page=page, limit=8)
         assert data["sheets"][0].startswith(b"\xff\xd8")
         ids.extend(row["id"] for row in data["items"])
-    assert len(ids) == len(set(ids)) == 138
+    assert len(ids) == len(set(ids)) == 140
     assert data["next_page"] is None
 
 
@@ -429,8 +429,8 @@ def test_vfx_placement_filters_and_requirements(editor):
         return rows
 
     shots, cuts, overlays = map(browse, ("shot", "transition", "overlay"))
-    assert len(shots.keys() | cuts.keys() | overlays.keys()) == 138
-    assert len(shots.keys() & cuts.keys()) == 13
+    assert len(shots.keys() | cuts.keys() | overlays.keys()) == 140
+    assert len(shots.keys() & cuts.keys()) == 14
     assert cuts["recipe:impact"]["placements"] == ["shot", "transition"]
     assert cuts["recipe:shake_cut"]["requires"] == ["frame", "cut_frame"]
     assert cuts["recipe:linear_wipe"]["requires"] == ["frame", "second_frame", "cut_frame"]
@@ -447,7 +447,7 @@ def test_same_recipe_on_shot_and_cut(editor, tmp_path):
     video(tmp_path)
     key = "recipe:impact"
     data, images = call(editor, "catalog", category="transition", placement="shot", limit=1)
-    assert data["total"] == 13 and images
+    assert data["total"] == 14 and images
     args = dict(video="cut.mp4", start_frame=14, duration_frames=12, candidates=[key])
     shot, shot_images = call(editor, "audition", **args)
     cut, cut_images = call(editor, "audition", **args, cut_frame=20)
@@ -609,7 +609,7 @@ def test_python_packages_are_data_and_share_ranking(editor, tmp_path, monkeypatc
     assert item["preview"] == "stored_demo" and images[0].startswith(b"\xff\xd8")
     assert call(editor, "catalog", category="python", placement="transition")[0]["total"] == 1
     assert item["sdk_transition_roles"] == ["outgoing", "incoming", "post"]
-    assert call(editor, "catalog", images=False)[0]["total"] == 139
+    assert call(editor, "catalog", images=False)[0]["total"] == 141
     other = tmp_path / "other"
     other.mkdir()
     second = create_compact_server(SimpleNamespace(workspace=Workspace(other)))

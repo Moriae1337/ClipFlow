@@ -48,10 +48,12 @@ class Rife:
     @torch.inference_mode()
     def predict(self, a, b, t):
         """Predict a BGR uint8 image at fraction t between two source frames."""
+        import cv2
+
         h, w = a.shape[:2]
 
         def encode(x):
-            x = torch.as_tensor(np.ascontiguousarray(x[:, :, ::-1]), device=self.device)
+            x = torch.as_tensor(cv2.cvtColor(x, cv2.COLOR_BGR2RGB), device=self.device)
             return F.pad(x.permute(2, 0, 1)[None].float() / 255, (0, (-w) % 32, 0, (-h) % 32))
 
         left, right = encode(a), encode(b)
@@ -92,17 +94,18 @@ class Rife:
         out = torch.lerp(warped_right, warped_left, mask.sigmoid())
         if not torch.isfinite(out).all():
             raise ValueError("Nonfinite RIFE prediction")
-        return (
+        rgb = (
             out[0, :, :h, :w]
             .permute(1, 2, 0)
             .mul(255)
             .round()
             .clamp(0, 255)
             .byte()
+            .contiguous()
             .cpu()
-            .numpy()[:, :, ::-1]
-            .copy()
+            .numpy()
         )
+        return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
 class Film:

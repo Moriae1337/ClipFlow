@@ -615,17 +615,23 @@ class EditJobs:
             self._launch(job, "step")
             return self._snapshot(job)
 
-    def prepare_source(self, video: str, catalog_path: Optional[str] = None) -> dict:
+    def prepare_source(self, video: str, catalog_path: Optional[str] = None, *, wait_seconds: float = 0,
+                       until_shots: bool = False) -> dict:
         """Start or check the background preparation of a source: shots, then its transcript.
 
         Repeat the call until state is not preparing; a new episode's cutting and Whisper take minutes.
 
+        :param wait_seconds: Maximum time to wait for this preparation before returning its current state.
+        :param until_shots: End the wait after indexing while transcription continues in the same job.
         :returns: ``state`` "preparing", "done" with ``sources.preparation.prepare_source``'s result, or
             "failed" with ``error``.
         """
+        if not 0 <= wait_seconds <= 120:
+            raise ValueError("Wait must be between 0 and 120 seconds")
         catalog = self.workspace.catalog(catalog_path)
         source = self.workspace.video(video)
-        key = (str(source), str(catalog))
+        stat = source.stat()
+        key = (str(source), str(catalog), stat.st_ino, stat.st_mtime_ns, stat.st_size)
         with self._condition:
             task = self._preps.get(key)
             if task is not None and task["state"] == "failed" and not task.pop("_reported", False):
@@ -637,17 +643,33 @@ class EditJobs:
                 self._journal("prepare_source", video=source.name)
                 completed = live_activity.worker_completed.get()
                 Thread(target=self._prepare, args=(source, catalog, task, completed), daemon=True).start()
-            return dict(task)
+            if wait_seconds:
+                self._condition.wait_for(
+                    lambda: task["state"] != "preparing" or (until_shots and "shots" in task), wait_seconds
+                )
+                if task["state"] == "failed":
+                    task["_reported"] = True
+            return {k: v for k, v in task.items() if k != "_reported"}
 
     def _prepare(self, source: Path, catalog: Path, task: dict, completed=None) -> None:
         """Run ``prepare_source`` and record its result or error in ``task``."""
-        from clipflow.application.sources.preparation import prepare_source
+        from clipflow.application.sources.preparation import prepare_source, shots_ready
 
+        def publish(count, seconds):
+            with self._condition:
+                task.update(shots=count, seconds={"shots": seconds}, transcript="preparing")
+                self._condition.notify_all()
+
+        token = shots_ready.set(publish)
         try:
             result = dict(state="done", **prepare_source(source, catalog))
         except Exception as error:  # reported to the agent; the server keeps running
             result = dict(state="failed", error=f"{type(error).__name__}: {error}")
+        finally:
+            shots_ready.reset(token)
         with self._condition:
+            for field in ("shots", "seconds", "transcript"):
+                task.pop(field, None)
             task.update(result)
             self._condition.notify_all()
         if completed:
@@ -1073,6 +1095,16 @@ class EditJobs:
 
         return self.workspace.contained(self.workspace.root / "output" / "mcp" / ("song-" + fingerprint_source(audio)[:12]))
 
+    def cached_song(self, audio: str) -> dict:
+        """Read the existing summary without initiating music analysis."""
+        directory = self._song_dir(self.workspace.audio(audio))
+        summary = directory / "song.json"
+        if (self.workspace.contained(summary) != summary or not summary.is_file()
+                or summary.stat().st_nlink != 1 or summary.stat().st_size > 1024 * 1024):
+            raise ValueError("Prepare this song with inspect_music first")
+        data = json.loads(summary.read_text(encoding="utf-8"))
+        return {key: data[key] for key in ("duration", "bpm", "energy", "chapters")}
+
     def look_song(self, audio: str, start: Optional[float] = None, end: Optional[float] = None) -> dict:
         """Describe a workspace song for chapter planning, or zoom into a range; see ``agent_cut.look_song``."""
         from clipflow.application.editing.agent_cut import look_song
@@ -1320,6 +1352,17 @@ class EditJobs:
             completed = live_activity.worker_completed.get()
             Thread(target=self._render_cut, args=(found, request, output, completed), daemon=True).start()
             return _with_next(dict(task))
+
+    def wait_for_cut(self, plans: list[str], seconds: float) -> bool:
+        """Wait for a render to leave the active registry before rechecking its receipt."""
+        if not 0 <= seconds <= 120:
+            raise ValueError("Wait must be between 0 and 120 seconds")
+        key = tuple(Path(name) for name in plans)
+        with self._condition:
+            def finished():
+                return key not in self._cuts or self._cuts[key][1]["state"] != "rendering"
+
+            return self._condition.wait_for(finished, seconds)
 
     def _scene_digest(self, result: dict) -> Optional[str]:
         """Hash the separate scene audio when available."""

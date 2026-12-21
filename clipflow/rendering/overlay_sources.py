@@ -16,7 +16,7 @@ from clipflow.animation.model import Animation, Rate
 from clipflow.contracts.composition import Composition
 from clipflow.contracts.layer import VisualLayer
 from clipflow.rendering.animation_video import frame_count, preview_stream, probe_video, render_frames
-from clipflow.rendering.composition_renderer import render_composition_frame
+from clipflow.rendering.composition_renderer import grade_opaque_base, render_composition_frame, rgb24_lookup
 from clipflow.rendering.stack_cpu import render_stack
 
 
@@ -302,7 +302,10 @@ def preview_layers(
         rate=Rate(numerator=plan.fps_num, denominator=plan.fps_den),
     )
     with layer_processor(plan, paths, start, count, read_mask) as (process, warnings):
-        result = render_frames(base, output, clock, profile, process=process, include_audio=include_audio)
+        result = render_frames(
+            base, output, clock, profile, process=process, include_audio=include_audio,
+            process_rgb24=rgb24_lookup(plan, start, count) if profile == "preview" else None,
+        )
     return {
         **result,
         "warnings": warnings,
@@ -337,6 +340,10 @@ def layer_processor(plan: Composition, paths: dict[str, Path], start: int, count
                 return read(local_frame)
 
             frame = start + offset
+            if not readers:
+                graded = grade_opaque_base(rgb, plan, frame)
+                if graded is not None:
+                    return graded
             image = render_composition_frame(
                 plan, frame, read_source, read_mask=read_mask, render_stack=render_stack
             )

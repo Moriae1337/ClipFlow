@@ -92,8 +92,10 @@ def analyze_window(job):
             cap.set(cv2.CAP_PROP_POS_FRAMES, read_start)
         if round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != read_start:
             raise ValueError("Decoder could not seek to window context")
+        # Only resized copies survive an iteration, so OpenCV can reuse the full-size buffer.
+        frame = None
         for frame_index in range(read_start, read_end):
-            ok, frame = cap.read()
+            ok, frame = cap.read() if frame is None else cap.read(frame)
             if not ok:
                 raise ValueError("Incomplete window decode")
             timestamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000

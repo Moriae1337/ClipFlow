@@ -4,9 +4,28 @@ import json
 import logging
 import os
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Lock
 from typing import Iterator, Optional
+
+_profile_lock = Lock()
+
+
+def record_operation(name, seconds, **metrics):
+    """Append opt-in local timing data without collecting prompts, paths or media."""
+    path = os.environ.get("CLIPFLOW_PROFILE")
+    if not path:
+        return
+    try:
+        line = json.dumps(dict(operation=name, end=time.time(), seconds=round(seconds, 6),
+                               pid=os.getpid(), **metrics), allow_nan=False)
+        with _profile_lock, open(path, "a", encoding="utf-8") as stream:
+            stream.write(line + "\n")
+    except (OSError, ValueError, TypeError):
+        # Diagnostics must not obscure the operation's result or exception.
+        return
 
 
 class ProgressReporter:

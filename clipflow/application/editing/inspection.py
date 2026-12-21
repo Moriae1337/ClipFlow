@@ -1,9 +1,14 @@
 """Inspect rendered or source video without a scene catalog."""
 
 import math
+from contextvars import ContextVar
 from pathlib import Path
 
 from clipflow.application.editing.picture_review import sample_review
+
+
+# AnyIO copies the request context into the sampling worker.
+review_decoder_threads = ContextVar("review_decoder_threads", default=0)
 
 
 def inspect_frames(video: Path, timestamps: list[float]) -> dict:
@@ -30,6 +35,7 @@ def inspect_frames(video: Path, timestamps: list[float]) -> dict:
         str(video),
         times,
         sample_stats=stats,
+        decoder_threads=review_decoder_threads.get(),
         column_width=640,
         columns=2,
         per_sheet=4,

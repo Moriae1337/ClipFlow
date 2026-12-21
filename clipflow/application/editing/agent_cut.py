@@ -4,6 +4,8 @@ import functools
 import json
 import math
 import subprocess
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -31,6 +33,42 @@ def transcript_snapshot(database: Any, source_id: str) -> Tuple[Optional[str], O
     transcript_id = latest_transcript_id(database.connection, source_id)
     analysis = None if transcript_id is None else get_transcript(database.connection, transcript_id)
     return transcript_id, analysis
+
+
+_inspection = ContextVar("source_inspection", default=None)
+
+
+@contextmanager
+def inspection_batch(*, shots: bool):
+    """Share a single immutable source revision across sequential windows in one request."""
+    from clipflow.catalog.cache import source_signature
+
+    signatures = {}
+
+    @functools.lru_cache(maxsize=1)
+    def read(video, catalog):
+        from clipflow.application.editing.dialogue_timing import spoken_spans
+        from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
+        from clipflow.catalog import SourceCatalog, fingerprint_source
+
+        signatures.setdefault(video, source_signature(video))
+        source_id = fingerprint_source(video)
+        with SourceCatalog(Path(catalog)) as database:
+            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION) if shots else None
+            if shots and snapshot is None:
+                raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
+            revision, analysis = transcript_snapshot(database, source_id)
+        speech = spoken_spans(analysis.model_dump(mode="json")) if shots and analysis is not None else None
+        return source_id, snapshot, revision, analysis, speech
+
+    token = _inspection.set(read)
+    try:
+        yield
+        if any(source_signature(path) != signature for path, signature in signatures.items()):
+            raise ValueError("Source changed during inspection; inspect it again")
+    finally:
+        _inspection.reset(token)
+        read.cache_clear()
 
 
 def load_transcript(database: Any, source_id: str) -> Optional[Any]:
@@ -224,12 +262,16 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
 
     if not end > start:
         raise ValueError("end must be after start")
-    source_id = fingerprint_source(video)
-    with SourceCatalog(Path(catalog)) as database:
-        snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
-        if snapshot is None:
-            raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
-        speech = source_speech(database, source_id)
+    batch = _inspection.get()
+    if batch is not None:
+        _, snapshot, _, _, speech = batch(video, catalog)
+    else:
+        source_id = fingerprint_source(video)
+        with SourceCatalog(Path(catalog)) as database:
+            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+            if snapshot is None:
+                raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
+            speech = source_speech(database, source_id)
     muted = muted_spans(video)
     # Live 2026-12-09: thinning hid which shots were left out; skipped names them, page shows them.
     found = shots_in_range(snapshot, start, end)
@@ -319,10 +361,14 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
             or not (0 <= crop[0] < crop[2] <= 1 and 0 <= crop[1] < crop[3] <= 1)
             or crop[2] - crop[0] < 0.1 or crop[3] - crop[1] < 0.1):
         raise ValueError("crop must be [x0, y0, x1, y1] fractions from 0 to 1, each side at least 0.1")
-    with SourceCatalog(Path(catalog)) as database:
-        source_id = fingerprint_source(video)
-        snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
-        speech, analysis = source_speech(database, source_id), load_transcript(database, source_id)
+    batch = _inspection.get()
+    if batch is not None:
+        _, snapshot, _, analysis, speech = batch(video, catalog)
+    else:
+        with SourceCatalog(Path(catalog)) as database:
+            source_id = fingerprint_source(video)
+            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+            speech, analysis = source_speech(database, source_id), load_transcript(database, source_id)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     if shot is not None:
@@ -407,9 +453,13 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
 
     if not end > start:
         raise ValueError("end must be after start")
-    with SourceCatalog(Path(catalog)) as database:
-        source_id = fingerprint_source(video)
-        revision, analysis = transcript_snapshot(database, source_id)
+    batch = _inspection.get()
+    if batch is not None:
+        source_id, _, revision, analysis, _ = batch(video, catalog)
+    else:
+        with SourceCatalog(Path(catalog)) as database:
+            source_id = fingerprint_source(video)
+            revision, analysis = transcript_snapshot(database, source_id)
     if analysis is None:
         analysis = manual_audio(video, selections)
     broken = unreliable_segments(analysis)

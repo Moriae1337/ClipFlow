@@ -17,10 +17,10 @@ from clipflow.scenes.refinement.shot_bounds import inclusive_frame_bounds, scene
 from clipflow.scenes.settings import (
     DESCRIPTION_FRAME_LIMIT,
     FRAME_LIMIT_ERROR,
-    valid_frame_limit,
     SCENE_CARD_HEIGHT,
     SCENE_CARD_JPEG_QUALITY,
     SCENE_CARD_WIDTH,
+    valid_frame_limit,
 )
 from clipflow.tracing import annotate_trace, traced
 
@@ -329,6 +329,20 @@ def create_frame_cards(
     return cards
 
 
+def _sheet_capture(file_path, decoder_threads):
+    """Limit concurrent FFmpeg decoders where supported, retaining the default backend as fallback."""
+    if decoder_threads and hasattr(cv2, "CAP_PROP_N_THREADS"):
+        try:
+            capture = cv2.VideoCapture(file_path, cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, decoder_threads])
+        except cv2.error:
+            pass
+        else:
+            if capture.isOpened():
+                return capture
+            capture.release()
+    return cv2.VideoCapture(file_path)
+
+
 def create_timed_frame_sheets(
     file_path: str,
     times: Sequence[float],
@@ -340,6 +354,7 @@ def create_timed_frame_sheets(
     jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
     labels: Optional[Sequence[str]] = None,
     sample_stats: Optional[list[dict]] = None,
+    decoder_threads: int = 0,
 ) -> list[bytes]:
     """Return JPEG sheets of frames at ``times`` (source seconds), each headed by its number and time.
 
@@ -349,15 +364,26 @@ def create_timed_frame_sheets(
         in request order. Levels use 0–255. The first change is None.
     :raises ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
     """
-    capture = cv2.VideoCapture(file_path)
+    capture = _sheet_capture(file_path, decoder_threads)
     if not capture.isOpened():
         raise ValueError(f"Could not open video '{file_path}'.")
     tiles = []
     previous = None
     try:
         fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+        cursor = None
         for number, timestamp in enumerate(times):
-            frame = _read_frame(capture, timestamp, fps)
+            target = round(timestamp * fps)
+            # Nearby samples share a GOP. Avoid seeking back to its keyframe for each tile.
+            if cursor is not None and 0 <= target - cursor <= 24 and all(
+                capture.grab() for _ in range(target - cursor)
+            ):
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    frame = _read_frame(capture, timestamp, fps)
+            else:
+                frame = _read_frame(capture, timestamp, fps)
+            cursor = target + 1 if capture.get(cv2.CAP_PROP_POS_FRAMES) == target + 1 else None
             if crop:
                 h, w = frame.shape[:2]
                 frame = frame[round(crop[1] * h):round(crop[3] * h), round(crop[0] * w):round(crop[2] * w)]

@@ -1,6 +1,6 @@
 """Record custom Python edits and effect ranges for later reuse."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict
 from fractions import Fraction
 from math import isfinite
@@ -25,6 +25,37 @@ from clipflow.rendering.custom_overlay import render_overlay_draft as render_ove
 from clipflow.rendering.custom_overlay import render_overlay_frame as render_overlay_frame
 from clipflow.rendering.custom_vfx import check_custom_vfx as check_custom_vfx
 from clipflow.rendering.custom_vfx import render_custom_frame
+
+
+@asynccontextmanager
+async def editing_session(workspace, *, timeout=2400):
+    """Open one local compact MCP session and reuse its jobs and models across calls.
+
+    :param timeout: Maximum seconds per response, including long renders.
+    :returns: An async context manager yielding an initialized MCP ClientSession.
+    """
+    import os
+    import sys
+    from datetime import timedelta
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    root = Workspace(Path(workspace)).root
+    if not isfinite(timeout) or timeout <= 0:
+        raise ValueError("Expected a positive timeout in seconds")
+    env = {key: value for key, value in os.environ.items()
+           if key.startswith("CLIPFLOW_") or key in {
+               "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "TORCH_HOME", "SENTENCE_TRANSFORMERS_HOME",
+               "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "CUDA_VISIBLE_DEVICES",
+           }}
+    server = StdioServerParameters(
+        command=sys.executable, args=["-m", "clipflow.interfaces.mcp_server", "--workspace", str(root)], env=env
+    )
+    async with stdio_client(server) as streams:
+        async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=timeout)) as session:
+            await session.initialize()
+            yield session
 
 
 def render_sfx_draft(workspace, render, parameters, *, title, description, tags, seed=0, peak_db=-12):

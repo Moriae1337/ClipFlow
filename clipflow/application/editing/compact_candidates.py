@@ -18,7 +18,7 @@ class SourceComparison(BaseModel):
     path: str
     start: float = Field(ge=0)
     end: float
-    model: Literal["bandit", "demucs", "both"] = "both"
+    model: Literal["bandit", "demucs", "both", "auto", "adaptive"] = "both"
     environment: bool = True
     bed: str | None = None
     bed_start: float = Field(default=0, ge=0)
@@ -55,10 +55,12 @@ def compare_source(ws, request: SourceComparison) -> dict:
         if request.bed:
             tracks.append(track("Context", "scene", request.bed, request.bed_start))
         tracks.append(track(name, "scene" if key == "original" else "voice", stems[key]))
-        if key != "original" and request.environment:
+        if key != "original" and request.environment and "effects" in stems:
             tracks.append(track("Environment", "scene", stems["effects"]))
         mix = mix_audio(ws, AudioTimeline(duration=duration, tracks=tracks))
         warnings = list(mix.get("warnings", []))
+        if key != "original" and request.environment and "effects" not in stems:
+            warnings.append("Voice only. No environment stem available. Review original ambience separately.")
         if any(event["source_short"] or event["trimmed"] for event in mix["events"]):
             warnings.append("An input was short or trimmed. Check the comparison window.")
         rows.append(dict(name=name, warnings=warnings,
