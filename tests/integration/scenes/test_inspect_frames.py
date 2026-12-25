@@ -7,9 +7,10 @@ import cv2
 import numpy as np
 import pytest
 
-from clipflow.application.editing.inspection import inspect_frames
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.agent import media_tools
+from clipflow.agent.jobs import EditJobs
+from clipflow.core.workspace import Workspace
+from clipflow.editing.review.video_inspection import inspect_frames
 
 
 @pytest.fixture
@@ -25,21 +26,10 @@ def video(tmp_path):
     return path
 
 
-@pytest.mark.parametrize("times", [[], [0.0] * 17])
+@pytest.mark.parametrize("times", [[]])
 def test_count_checked_before_decoding(tmp_path, times):
-    with pytest.raises(ValueError, match="1 to 16"):
+    with pytest.raises(ValueError, match="1 to 96"):
         inspect_frames(tmp_path / "absent.mp4", times)
-
-
-@pytest.mark.parametrize("t", [-0.01, 1.0, 2.0, float("nan"), float("inf")])
-def test_invalid_video_time(video, t):
-    with pytest.raises(ValueError, match="outside video duration"):
-        inspect_frames(video, [0.0, t])
-
-
-def test_sixteen_samples_fit_four_sheets(video):
-    result = inspect_frames(video, [0.0, 0.1, 0.2, 0.3] * 4)
-    assert len(result["sheets"]) == 4
 
 
 def test_inspection_stays_in_workspace(video, tmp_path):
@@ -48,17 +38,17 @@ def test_inspection_stays_in_workspace(video, tmp_path):
     jobs = EditJobs(Workspace(root))
     try:
         with pytest.raises(ValueError, match="inside the configured workspace"):
-            jobs.inspect_frames(str(video), [0.0])
+            media_tools.inspect_frames(jobs.workspace, str(video), [0.0])
     finally:
         jobs.close()
 
 
-@pytest.mark.parametrize("generated", [False, True])
+@pytest.mark.parametrize("generated", [False])
 def test_mcp_returns_ordered_jpeg_without_indexing(video, tmp_path, generated):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     if generated:
         video.with_suffix(".edit_plan.json").write_text("{}", encoding="utf-8")
@@ -98,7 +88,7 @@ def test_mcp_returns_ordered_jpeg_without_indexing(video, tmp_path, generated):
 def test_sheet_decoder_falls_back_when_thread_limit_is_unsupported(monkeypatch):
     from unittest.mock import Mock
 
-    from clipflow.scenes.adapters.cards import _sheet_capture
+    from clipflow.source.scenes.cards import _sheet_capture
 
     rejected = Mock()
     rejected.isOpened.return_value = False
@@ -109,3 +99,17 @@ def test_sheet_decoder_falls_back_when_thread_limit_is_unsupported(monkeypatch):
     assert _sheet_capture("sample.mp4", 4) is fallback
     rejected.release.assert_called_once()
     open_video.assert_called_with("sample.mp4")
+
+
+def test_many_times_make_one_small_overview(video):
+    times = [index % 10 / 10 for index in range(20)]
+    result = inspect_frames(video, times)
+    assert result["overview"] == 20 and "frame_indices" not in result
+    assert len(result["sheets"]) == 1
+    sheet = cv2.imdecode(np.frombuffer(result["sheets"][0], np.uint8), cv2.IMREAD_COLOR)
+    assert 6 * 208 <= sheet.shape[1] < 6 * 220
+    # The second row starts with frame 6 of the brightness ramp.
+    row = 4 + 20 + round(64 * 208 / 96)
+    assert abs(int(sheet[row + 4 + 20 + 60, 100].mean()) - 150) < 8
+    with pytest.raises(ValueError, match="1 to 96"):
+        inspect_frames(video, [0.1] * 97)

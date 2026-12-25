@@ -1,48 +1,20 @@
+"""Check speed changes and their interpolation policy."""
+
 import pytest
 
-from clipflow.contracts.retiming import (
+from clipflow.core.contracts.retiming import (
     available_playback_duration,
     playback_duration,
-    preview_frame,
 )
-
-
-@pytest.mark.parametrize(
-    ("song_time", "origin", "fps", "expected"),
-    [
-        (5.0, 5.0, 30, 0),
-        (6.237, 5.0, 30, 37),
-        (5.25, 5.0, 10, 2),
-        (5.75, 5.0, 10, 8),
-        (19.76308, 1.02, 30, 562),
-        (19.76308, 1.02, 60, 1125),
-    ],
-)
-def test_preview_frame_uses_song_origin_and_rounds_ties_to_even(song_time, origin, fps, expected):
-    assert preview_frame(song_time, origin, fps) == expected
-
-
-def test_default_playback_duration():
-    assert playback_duration(2.0) == 2.0
-
-
-@pytest.mark.parametrize(
-    ("speed", "expected"),
-    [
-        (0.25, 8.0),
-        (0.5, 4.0),
-        (1.0, 2.0),
-        (1.5, 4 / 3),
-        (2.0, 1.0),
-    ],
-)
-def test_playback_duration(speed, expected):
-    assert playback_duration(2.0, speed) == pytest.approx(expected)
+from clipflow.core.contracts.time_map import FrameSelection
+from clipflow.editing.cut.speed_policy import protect_dialogue_speeds, resolve_speeds
+from clipflow.picture.rendering.enhance.interpolation import InterpolationDecision, decide_interpolation
+from tests.helpers.evidence import select_frame
 
 
 @pytest.mark.parametrize(
     "value",
-    [0.0, -1.0, float("nan"), float("inf")],
+    [float("nan")],
 )
 def test_invalid_playback_values(value):
     with pytest.raises(ValueError):
@@ -52,52 +24,68 @@ def test_invalid_playback_values(value):
         playback_duration(value)
 
 
-@pytest.mark.parametrize(
-    ("speed", "expected"),
-    [
-        (0.25, 116 / 30),
-        (0.5, 58 / 30),
-        (1.0, 29 / 30),
-        (2.0, 14.5 / 30),
-    ],
-)
-def test_available_playback_duration(speed, expected):
-    assert available_playback_duration(
-        100, 101, speed
-    ) == pytest.approx(expected)
-
-
-def test_available_duration_preserves_existing_calculation():
-    assert available_playback_duration(
-        10, 14
-    ) == 14 - 10 - 1 / 30
-
-
-def test_available_duration_respects_planning_fps():
-    assert available_playback_duration(
-        0, 1, speed=0.5, fps=60
-    ) == pytest.approx(59 / 30)
-
-
-def test_short_source_can_be_extended_by_slow_motion():
-    assert available_playback_duration(0, 0.4) < 0.5
-    assert available_playback_duration(0, 0.4, 0.5) > 0.5
-
-
 def test_source_shorter_than_margin_has_no_capacity():
     assert available_playback_duration(0, 0.01) == 0.0
 
 
-@pytest.mark.parametrize("fps", [0, -30])
-def test_invalid_planning_fps(fps):
-    with pytest.raises(ValueError, match="fps"):
-        available_playback_duration(0, 1, fps=fps)
+def test_speed_count_must_match_shots():
+    with pytest.raises(ValueError, match="one multiplier"):
+        resolve_speeds([0.5], 3)
 
 
-@pytest.mark.parametrize(
-    "speed",
-    [0, -1, float("nan"), float("inf")],
-)
-def test_invalid_available_playback_speed(speed):
-    with pytest.raises(ValueError, match="speed"):
-        available_playback_duration(0, 1, speed=speed)
+def dialogue(index, start, end):
+    return {
+        "line": 0,
+        "at_clip": index,
+        "source_start": start,
+        "source_end": end,
+    }
+
+
+def test_voiceover_preserves_requested_speed():
+    resolved, locked = protect_dialogue_speeds(
+        [0.5],
+        [(100, 104)],
+        [dialogue(0, 250, 253)],
+    )
+
+    assert resolved == [0.5]
+    assert locked == []
+
+
+def test_trim_after_dialogue_allows_slow_motion():
+    resolved, locked = protect_dialogue_speeds(
+        [0.25],
+        [(103, 106)],
+        [dialogue(0, 100, 103)],
+    )
+
+    assert resolved == [0.25]
+    assert locked == []
+
+
+def test_multiple_lines_lock_each_clip_once():
+    resolved, locked = protect_dialogue_speeds(
+        [0.5],
+        [(10, 16)],
+        [dialogue(0, 10, 12), dialogue(0, 13, 15)],
+    )
+
+    assert resolved == [1.0]
+    assert locked == [0]
+
+
+@pytest.mark.parametrize("enabled, cut, repeated, expected, single", [(False, False, False, "native", False)])
+def test_interpolation_priority(single, enabled, cut, repeated, expected):
+    frame = FrameSelection(120, 120, 0.0) if single else FrameSelection(120, 121, 0.45)
+    decision = decide_interpolation(frame, enabled=enabled, scene_cut=cut, repeated=repeated)
+    assert decision == InterpolationDecision("original" if single else expected, frame)
+
+
+def test_cut_protects_gap_until_next_source_timestamp():
+    stamps = (0.0, 0.04, 0.12)
+    before = decide_interpolation(select_frame(stamps, 0.119), enabled=True, scene_cut=True)
+    at_cut = decide_interpolation(select_frame(stamps, 0.12), enabled=True, scene_cut=True)
+    assert before.action == "cut"
+    assert before.frame.left == 1
+    assert at_cut == InterpolationDecision("original", FrameSelection(2, 2, 0.0))

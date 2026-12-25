@@ -24,6 +24,9 @@ validation findings before requesting a costly render.
 - **First render.** Call `design_graphics.render` for a transparent overlay using
   the actual dimensions, rational frame rate, frame count and all editable
   controls. Use lossless for exact overlay comparisons.
+- **Full frame.** For a finished picture instead of an overlay, give the scene
+  an opaque background and set `require_transparency=false`. Use the returned
+  MOV as a normal clip.
 - **Parameter change.** Call `design_graphics.inspect`, then
   `design_graphics.revise` with the same locator and changed top-level keys.
   Send a complete nested value when changing one of its fields.

@@ -9,8 +9,36 @@ import pytest
 
 from tests.helpers.paths import PROJECT_ROOT
 
-FEATURES = {"dialogue", "music", "scenes", "planning", "rendering"}
-LEGACY_PACKAGES = {"clipflow.core", "clipflow.adapters", "clipflow.render", "clipflow.application.planning"}
+# Lowest first: a package may import only packages listed before it, also inside functions.
+LAYERS = (
+    "core.contracts", "core", "source.catalog", "source.music", "source.scenes", "source.dialogue",
+    "picture.rendering", "picture.segmentation", "picture.animation", "source", "picture.graphics",
+    "sound", "picture.blender", "picture.effects", "picture.overlays", "picture.trials", "editing", "setup", "live",
+    "agent", "sdk", "doctor", "cli",
+)
+# Folders that only group packages; importing anything inside them also imports these.
+GROUPS = {"clipflow", "clipflow.core", "clipflow.source", "clipflow.picture"}
+
+
+def _package(module):
+    """Return the layer that owns a module: `clipflow.source.music.music_cues` belongs to `source.music`."""
+    parts = module.split(".")[1:]
+    nested = ".".join(parts[:2])
+    return nested if nested in LAYERS else parts[0] if parts else ""
+
+
+# Modules that drive models, decoders or FFmpeg; other features use their own feature's public modules instead.
+ENGINES = tuple(f"clipflow.source.{name}" for name in (
+    "dialogue.demucs", "dialogue.whisper",
+    "scenes.cards", "scenes.motion_analysis", "scenes.shot_windows", "scenes.span_decoder",
+))
+FEATURES = {"source.dialogue", "source.music", "source.scenes", "picture.rendering"}
+LEGACY_PACKAGES = {"clipflow.adapters", "clipflow.render", "clipflow.agent.planning"}
+# Entry points over the interfaces; nothing else may import them (the player, setup and features stay below).
+ENTRY_MODULES = {"clipflow.cli"}
+INTERFACES = ("clipflow.agent.mcp", "clipflow.cli")
+# A module past this many lines mixes topics; split it by topic instead of raising the limit.
+MAX_MODULE_LINES = 1500
 
 
 def _module_name(path, root):
@@ -22,7 +50,7 @@ def _module_name(path, root):
 
 def _architecture_violations(source, module, aliases):
     package = module.rpartition(".")[0]
-    owner = module.split(".")[1] if "." in module else ""
+    owner = _package(module)
     violations = []
     for node in ast.walk(ast.parse(source)):
         references = []
@@ -45,24 +73,27 @@ def _architecture_violations(source, module, aliases):
             parts = reference.split(".")
             if len(parts) < 2 or parts[0] != "clipflow":
                 continue
-            target = parts[1]
-            if owner in FEATURES and target in FEATURES and target != owner and "adapters" in parts[2:]:
-                violations.append(f"{node.lineno}: foreign adapter {reference}")
-            if owner == "contracts" and target != "contracts":
+            target = _package(reference)
+            if owner in FEATURES and target in FEATURES and target != owner and reference.startswith(ENGINES):
+                violations.append(f"{node.lineno}: foreign engine {reference}")
+            if reference.startswith(INTERFACES) and owner != "agent" and module not in ENTRY_MODULES:
+                violations.append(f"{node.lineno}: interface dependency {reference}")
+            if owner == "core.contracts" and target != "core.contracts" and reference != "clipflow.core":
                 violations.append(f"{node.lineno}: contract dependency {reference}")
-            # The retained cache facade explicitly composes feature caches during migration.
-            if owner == "infrastructure" and target in FEATURES and module != "clipflow.infrastructure.cache":
+            if owner == "core" and target in FEATURES:
                 violations.append(f"{node.lineno}: feature dependency {reference}")
     return violations
 
 
 @pytest.mark.parametrize("module,source,reason", [
-    ("clipflow.planning.example", "from ..dialogue.adapters import transcription", "foreign adapter"),
-    ("clipflow.planning.example", "from clipflow.cli import main", "legacy"),
-    ("clipflow.planning.example", "from clipflow.core.planner import build_plan", "legacy"),
-    ("clipflow.planning.example", "import importlib; importlib.import_module('clipflow.cli')", "legacy"),
-    ("clipflow.contracts.example", "from clipflow.scenes.models import SceneCard", "contract dependency"),
-    ("clipflow.infrastructure.example", "from clipflow.scenes import create_scene_cards", "feature dependency"),
+    ("clipflow.source.scenes.example", "from ..dialogue import whisper", "foreign engine"),
+    ("clipflow.source.scenes.example", "from clipflow.cli import main", "legacy"),
+    ("clipflow.source.scenes.example", "from clipflow.render.planner import build_plan", "legacy"),
+    ("clipflow.source.scenes.example", "import importlib; importlib.import_module('clipflow.cli')", "legacy"),
+    ("clipflow.core.contracts.example", "from clipflow.source.scenes.models import SceneCard", "contract dependency"),
+    ("clipflow.core.example", "from clipflow.source.scenes import create_scene_cards", "feature dependency"),
+    ("clipflow.live.example", "from clipflow.agent.mcp import tools", "interface dependency"),
+    ("clipflow.setup.example", "import clipflow.cli", "interface dependency"),
 ])
 def test_architecture_policy_rejects_absolute_and_relative_violations(module, source, reason):
     aliases = {"clipflow.cli"}
@@ -70,61 +101,17 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
 
 
 @pytest.mark.parametrize("module,source", [
-    ("clipflow.planning.example", "from ..music.models import CutGrid"),
-    ("clipflow.planning.example", "from clipflow.scenes import compute_visual_focus_features"),
-    ("clipflow.bootstrap", "from clipflow.dialogue.adapters.whisper import SourceDialogueTranscriber"),
-    ("clipflow.contracts.example", "from .media import CandidateSegment"),
-    ("clipflow.application.example", "from clipflow.dialogue.story.timing import DialoguePlacementPolicy"),
+    ("clipflow.source.scenes.example", "from ..music.models import CutGrid"),
+    ("clipflow.source.scenes.example", "from clipflow.source.scenes import compute_visual_focus_features"),
+    ("clipflow.agent.example", "from clipflow.source.dialogue.whisper import SourceDialogueTranscriber"),
+    ("clipflow.core.contracts.example", "from .media import CandidateSegment"),
+    ("clipflow.agent.example", "from clipflow.source.dialogue.story.timing import DialoguePlacementPolicy"),
 ])
 def test_architecture_policy_allows_public_operations_and_composition(module, source):
     assert _architecture_violations(source, module, set()) == []
 
 
-def test_shared_and_planning_contracts_do_not_load_models_or_decoders():
-    code = """
-import sys
-from clipflow.contracts.plan import EditPlan
-from clipflow.planning.models import MusicPacingPlan
-from clipflow.planning.ports import DirectorRequest
-from clipflow.dialogue.models import DialogueOption
-from clipflow.music.models import CutGrid
-assert not any(name in sys.modules for name in ('cv2','librosa','faster_whisper','demucs'))
-"""
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-
-
-def test_public_cache_entries_keep_filenames_and_survive_legacy_access(tmp_path):
-    from clipflow.infrastructure.cache import VideoAnalysisCache
-    from clipflow.infrastructure.cache import VideoAnalysisCache as LegacyCache
-
-    store = VideoAnalysisCache(tmp_path)
-    assert store.read_entry("speech", "example", "json") is None
-    store.write_entry("speech", "example", "json", b'{"segments":[]}')
-    assert (tmp_path / "cf-speech-example.json").read_bytes() == b'{"segments":[]}'
-    assert LegacyCache(tmp_path).read_entry("speech", "example", "json") == b'{"segments":[]}'
-    with pytest.raises(ValueError):
-        store.write_entry("speech", "../escape", "json", b"bad")
-    with pytest.raises(ValueError):
-        store.write_entry("other", "example", "json", b"bad")
-    store.clear()
-    assert not (tmp_path / "cf-speech-example.json").exists()
-
-
-def test_description_and_director_share_model_contract_without_feature_cycle():
-    from clipflow.contracts.inference import ModelRequest, StructuredModel
-    from clipflow.contracts.media import SceneCard
-    from clipflow.planning.ports import DirectorModel, DirectorRequest
-    from clipflow.scenes.models import SceneCard as SceneValue
-
-    assert DirectorRequest is ModelRequest
-    assert DirectorModel is StructuredModel
-    assert SceneCard is SceneValue
-    request = ModelRequest("prompt", {}, [SceneCard(0, b"image", "image/jpeg")], dict)
-    assert request.scene_cards[0].image_bytes == b"image"
-
-
-def test_features_use_canonical_imports_and_do_not_access_foreign_adapters():
+def test_features_use_canonical_imports_and_do_not_access_foreign_engines():
     root = PROJECT_ROOT / "clipflow"
     sources = {path: path.read_text(encoding="utf-8") for path in root.rglob("*.py")}
     aliases = {_module_name(path, root) for path, source in sources.items() if "sys.modules[__name__]" in source}
@@ -140,18 +127,103 @@ def test_features_use_canonical_imports_and_do_not_access_foreign_adapters():
     assert violations == []
 
 
-def test_shared_cache_budget_does_not_remove_durable_assets(tmp_path):
-    from clipflow.infrastructure.cache import VideoAnalysisCache
+UPWARD_IMPORTS = {
+    # A graphics layer is looked up in the composition or project that places it.
+    ("clipflow.picture.graphics.sources", "clipflow.picture.overlays"), ("clipflow.picture.graphics.sources", "clipflow.editing"),
+    # Weight downloads report progress to the player's settings.
+    ("clipflow.picture.rendering.enhance.enhancement_models", "clipflow.setup"),
+}
 
-    durable = tmp_path / "voice.wav"
-    catalog = tmp_path / "index.json"
-    durable.write_bytes(b"saved plan audio")
-    catalog.write_text("{}", encoding="utf-8")
-    store = VideoAnalysisCache(tmp_path, max_bytes=8)
-    store.write_entry("speech", "first", "json", b"123456")
-    store.write_entry("speech", "second", "json", b"654321")
-    assert store.size_bytes() <= 8
-    assert store.entry_count() == 1
-    store.clear()
-    assert durable.read_bytes() == b"saved plan audio"
-    assert catalog.read_text(encoding="utf-8") == "{}"
+
+def test_packages_import_only_lower_layers():
+    root = PROJECT_ROOT / "clipflow"
+    paths = {_module_name(path, root): path for path in root.rglob("*.py")}
+    owners = {module.split(".")[1] for module in paths if "." in module}
+    assert owners - {name.split(".")[0] for name in LAYERS} == {"moved"}
+    rank = {name: index for index, name in enumerate(LAYERS)}
+    upward = set()
+    for module, path in paths.items():
+        owner = _package(module)
+        for target in _imported_modules(path, module, paths, commands=False) - GROUPS:
+            package = _package(target)
+            if owner in rank and package in rank and rank[package] > rank[owner]:
+                upward.add((module, f"clipflow.{package}"))
+    assert upward == UPWARD_IMPORTS
+
+
+def test_former_module_names_reach_current_modules_and_library_code_does_not_use_them():
+    from clipflow.moved import MOVED, current_name
+
+    for old, new in MOVED.items():
+        assert importlib.util.find_spec(new) is not None, new
+        assert not (PROJECT_ROOT.joinpath(*old.split(".")).with_suffix(".py")).exists(), old
+    from clipflow.contracts import custom_vfx as former
+    from clipflow.core.contracts.effects import custom_vfx
+    from clipflow.picture.rendering.raster import blurs
+    from clipflow.rendering.directional import directional_blur
+    assert former is custom_vfx  # A second copy would break type checks between saved and current code.
+    assert directional_blur is blurs.directional_blur and blurs.__spec__.name == blurs.__name__
+    root = PROJECT_ROOT / "clipflow"
+    used = {name for path in root.rglob("*.py") if path.name != "moved.py"
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            for name in ([node.module] if isinstance(node, ast.ImportFrom) else
+                         [item.name for item in node.names] if isinstance(node, ast.Import) else [])}
+    assert {name for name in used if name and current_name(name)} == set()
+
+
+def test_programs_start_by_their_former_names():
+    name = "clipflow.interfaces.scene_grant"
+    result = subprocess.run([sys.executable, "-m", name, "--help"], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0 and "usage:" in result.stdout, result.stderr
+
+
+def test_no_module_grows_past_the_line_limit():
+    root = PROJECT_ROOT / "clipflow"
+    sizes = {path.relative_to(root).as_posix(): len(path.read_text(encoding="utf-8").splitlines())
+             for path in root.rglob("*.py")}
+    assert {path: lines for path, lines in sizes.items() if lines > MAX_MODULE_LINES} == {}
+
+
+# Everything shipped must be reachable from what users run; Blender loads two scripts by path and
+# the SFX worker runs as its own process.
+ENTRY_POINTS = {
+    "clipflow.cli", "clipflow.agent.mcp_server", "clipflow.live.window.main", "clipflow.sdk",
+    "clipflow.setup.models", "clipflow.agent.scene_grant", "clipflow.agent.live_command",
+    "clipflow.agent.blender_command", "clipflow.doctor",
+    "clipflow.picture.blender.scene_runtime", "clipflow.picture.blender.live_runtime", "clipflow.picture.blender.device_runtime",
+    "clipflow.sound.sfx.worker",
+}
+
+
+def _imported_modules(path, module, modules, commands=True):
+    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names.update(item.name for item in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
+            names.update([base, *(f"{base}.{item.name}" for item in node.names)])
+        elif commands and isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("clipflow."):
+            names.add(node.value)  # import_module("clipflow...") and "-m clipflow..." commands
+    found = set()
+    for name in names:
+        while name and name not in modules:
+            name = name.rpartition(".")[0]
+        parts = name.split(".")
+        found.update(".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in modules)
+    return found
+
+
+def test_every_module_is_reachable_from_an_entry_point():
+    root = PROJECT_ROOT / "clipflow"
+    paths = {_module_name(path, root): path for path in root.rglob("*.py")}
+    missing = ENTRY_POINTS - set(paths)
+    assert missing == set()
+    seen, stack = set(), list(ENTRY_POINTS)
+    while stack:
+        module = stack.pop()
+        if module not in seen:
+            seen.add(module)
+            stack.extend(_imported_modules(paths[module], module, paths))
+    assert sorted(set(paths) - seen) == []

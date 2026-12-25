@@ -1,11 +1,11 @@
 """Check sequential assembly across block boundaries."""
 
-from fractions import Fraction
+import subprocess
 
 import numpy as np
 import pytest
 
-from clipflow.rendering.project_join import project_inputs, tagged_bt709
+from clipflow.editing.project.project_join import input_args, project_inputs, tagged_bt709
 
 av = pytest.importorskip("av")
 
@@ -30,20 +30,20 @@ def test_many_blocks_keep_decoded_pixels_and_constant_clock(tmp_path):
     assert tagged_bt709([pieces[1]])
     assert not tagged_bt709(pieces)
     assert not tagged_bt709([])
-    with project_inputs(tmp_path, pieces, 24) as inputs:
+    with project_inputs(tmp_path, pieces) as inputs:
         assert inputs is pieces
     expected = []
     for piece in pieces:
         with av.open(str(piece)) as media:
             expected.extend(frame.to_ndarray().tobytes() for frame in media.decode(video=0))
-    with project_inputs(tmp_path, pieces * 5, 24) as inputs:
+    with project_inputs(tmp_path, pieces * 5) as inputs:
         assert len(inputs) == 1
-        with av.open(str(inputs[0])) as media:
-            frames = list(media.decode(video=0))
-            assert [f.to_ndarray().tobytes() for f in frames] == expected * 5
-            assert all(f.pts * f.time_base == Fraction(i, 24) for i, f in enumerate(frames))
+        raw = subprocess.run(
+            ["ffmpeg", "-v", "error", *input_args(inputs[0]), "-vf", "settb=1/24,setpts=N", "-r", "24",
+             "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        assert raw == b"".join(expected * 5)
     assert not inputs[0].exists()
     with pytest.raises(FileNotFoundError):
-        with project_inputs(tmp_path, pieces * 4 + [tmp_path / "missing.mp4"], 24):
+        with project_inputs(tmp_path, pieces * 4 + [tmp_path / "missing.mp4"]):
             pytest.fail("A failed input should prevent delivery")
     assert set(tmp_path.iterdir()) == set(pieces)

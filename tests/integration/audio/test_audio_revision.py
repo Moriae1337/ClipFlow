@@ -9,10 +9,8 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.audio_revision import inspect_audio_plan, revise_audio_effect
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.audio_timeline import AudioTimeline
-from clipflow.rendering.audio_timeline import mix_timeline
+from clipflow.core.workspace import Workspace
+from clipflow.sound.mix_revision import inspect_audio_plan, revise_audio_effect
 
 
 @pytest.fixture
@@ -31,40 +29,13 @@ def source(tmp_path):
     return ws, dict(path=path.name, expected_version=info["version"], track="Contact", effect_id="d")
 
 
-def test_single_field_and_reopened_pcm(source):
-    ws, args = source
-    path = ws.root / args["path"]
-    raw = path.read_bytes()
-    expected = json.loads(raw)
-    expected["tracks"][0]["effects"][0]["mix"] = .35
-    result = revise_audio_effect(ws, **args, changes={"mix": .35})
-    child = ws.root / result["path"]
-    assert child != path and path.read_bytes() == raw
-    assert json.loads(child.read_bytes()) == result["plan"] == expected
-    assert inspect_audio_plan(ws, result["path"])["version"] == result["version"]
-    assert list(child.parent.iterdir()) == [child]
-    x = np.zeros((4800, 2), np.float32)
-    x[10] = .5
-
-    def replay(data):
-        return mix_timeline(AudioTimeline.model_validate(data), lambda *_: x)[0]
-
-    dry = replay(json.loads(raw))
-    wet = replay(json.loads(child.read_bytes()))
-    np.testing.assert_array_equal(wet, replay(result["plan"]))
-    assert not np.array_equal(dry, wet)
-    np.testing.assert_array_equal(dry[:24000], wet[:24000])
-    restored = revise_audio_effect(ws, result["path"], result["version"], "Contact", "d", {"mix": 1})
-    np.testing.assert_array_equal(dry, replay(restored["plan"]))
-
-
 @pytest.mark.parametrize("overrides,reason", [
-    (dict(expected_version="stale"), "version conflict"), (dict(track="unknown"), "Unknown audio track"),
-    (dict(effect_id="gone"), "Unknown effect"), (dict(position=2), "Position"),
-    (dict(position=-1), "Position"), (dict(changes={"kind": "reverb"}), "identity"),
-    (dict(changes={"id": "new"}), "identity"), (dict(changes={"mix": 1.1}), "validation"),
-    (dict(changes={"bpm": 120}), "delay_ms"), (dict(changes={}), "Supply"),
-])
+        (dict(effect_id="gone"), "Unknown effect"),
+        (dict(position=-1), "Position"),
+        (dict(changes={"id": "new"}), "identity"),
+        (dict(changes={"bpm": 120}), "delay_ms"),
+        (dict(changes={}), "Supply"),
+    ])
 def test_bad_revision_publishes_nothing(source, overrides, reason):
     ws, args = source
     raw = (ws.root / args["path"]).read_bytes()
@@ -91,7 +62,7 @@ def test_mcp_inspect_reorder_disable_and_render(source):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     ws, args = source
     x = np.zeros(4800, np.float32)

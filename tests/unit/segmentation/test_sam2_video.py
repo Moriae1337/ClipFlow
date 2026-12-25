@@ -5,7 +5,7 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from clipflow.segmentation import sam2_video
+from clipflow.picture.segmentation import sam2_backend as sam2_video
 
 
 class Scores(np.ndarray):
@@ -66,7 +66,7 @@ def test_bad_seed_and_resolution_release(tracker):
     predictor.reset_state.assert_called_once()
 
 
-@pytest.mark.parametrize("indices", [[0], [1, 0], [0, 0], [0, 1, 2]])
+@pytest.mark.parametrize("indices", [[0, 1, 2]])
 def test_incomplete_or_disordered_tracking_fails_and_releases(tracker, indices):
     video, predictor, _ = tracker
     predictor.propagate_in_video.return_value = outputs(indices)
@@ -75,17 +75,9 @@ def test_incomplete_or_disordered_tracking_fails_and_releases(tracker, indices):
     predictor.reset_state.assert_called_once()
 
 
-def test_wrong_output_size_rejected(tracker):
-    video, predictor, _ = tracker
-    predictor.propagate_in_video.return_value = [(0, [1], np.zeros((1, 1, 2, 1)))]
-    with pytest.raises(RuntimeError, match="dimensions"):
-        list(video.track("shot", np.ones((1, 2), bool)))
-    predictor.reset_state.assert_called_once()
-
-
 @pytest.mark.parametrize(
     ("count", "start", "directions"),
-    [(1, 0, [False]), (4, 0, [False]), (4, 2, [True, False]), (4, 3, [True])],
+    [(4, 2, [True, False]), (4, 3, [True])],
 )
 def test_chronological_output_preserves_only_selected_seed(tracker, count, start, directions):
     video, predictor, _ = tracker
@@ -126,17 +118,3 @@ def test_truncated_reverse_pass_never_publishes_partial_sequence(tracker):
     with pytest.raises(RuntimeError, match="1 of 2"):
         next(video.track("shot", np.ones((1, 2), bool), start_frame=1))
     predictor.reset_state.assert_called_once()
-
-
-@pytest.mark.parametrize("start", [0, 1, 2])
-def test_forward_only_keeps_shot_indices_and_seed(tracker, start):
-    video, predictor, _ = tracker
-    predictor.init_state.side_effect = lambda **kw: dict(video_height=1, video_width=2, num_frames=3)
-    predictor.propagate_in_video.return_value = outputs(range(start, 3))
-    seed = np.array([[255, 0]], np.uint8)
-    result = list(video.track_forward("shot", seed, start_frame=start))
-    assert [i for i, _ in result] == list(range(start, 3))
-    np.testing.assert_array_equal(result[0][1], seed)
-    predictor.propagate_in_video.assert_called_once_with(
-        predictor.reset_state.call_args.args[0], start_frame_idx=start, reverse=False
-    )

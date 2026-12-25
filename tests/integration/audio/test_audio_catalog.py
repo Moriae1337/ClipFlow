@@ -8,10 +8,10 @@ from typing import get_args
 import numpy as np
 import pytest
 
-from clipflow.application.editing.audio_effect_catalog import audio_effect_catalog
-from clipflow.contracts.audio_effects import AudioEffect
-from clipflow.contracts.audio_timeline import AudioTimeline
-from clipflow.rendering.audio_timeline import mix_timeline
+from clipflow.core.contracts.sound.audio_effects import AudioEffect
+from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
+from clipflow.sound.effect_catalog import audio_effect_catalog
+from clipflow.sound.mix.mix_render import mix_timeline
 
 KINDS = [k for model in get_args(AudioEffect) for k in get_args(model.model_fields["kind"].annotation)]
 
@@ -35,7 +35,7 @@ def test_mcp_catalog_and_example():
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     async def check():
         server = create_server(SimpleNamespace())

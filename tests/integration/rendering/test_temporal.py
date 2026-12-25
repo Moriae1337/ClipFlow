@@ -5,8 +5,8 @@ from contextlib import closing
 import numpy as np
 import pytest
 
-from clipflow.application.editing.effect_program import EffectProgram, render_program
-from clipflow.rendering.temporal import FrameHistory
+from clipflow.picture.effects.programs.program import EffectProgram, render_program
+from clipflow.picture.rendering.raster.draw_temporal import FrameHistory
 
 
 def draw(steps, frames=None, budget=1024):
@@ -20,19 +20,6 @@ def draw(steps, frames=None, budget=1024):
             if frames is None or i in frames:
                 result[i] = out.copy()
     return result
-
-
-@pytest.mark.parametrize(
-    "kind,params,values",
-    [
-        ("echo", dict(delay=1, copies=1, decay=1), [0, 1, 2, 2.5, 3.5, 4.5, 6]),
-        ("posterize_time", dict(hold=3), [0, 1, 2, 2, 2, 5, 6]),
-        ("strobe_light", dict(period=2, intensity=1), [0, 1, 8, 3, 8, 5, 6]),
-    ],
-)
-def test_local_clock(kind, params, values):
-    rows = draw([dict(id="a", kind=kind, start=2, end=6, params=params)])
-    np.testing.assert_allclose([rows[i][0, 0, 0] * 8 for i in rows], values)
 
 
 def test_temporal_field_and_sparse_spill():

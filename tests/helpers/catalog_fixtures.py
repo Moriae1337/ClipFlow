@@ -2,10 +2,11 @@
 
 import pytest
 
-from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
-from clipflow.catalog import SourceCatalog
-from clipflow.catalog.cache import save_evidence_image
-from clipflow.contracts.media import CandidateSegment
+from clipflow.core.contracts.media import CandidateSegment
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
+from tests.helpers.evidence import save_evidence_image
+
 
 @pytest.fixture
 def library(tmp_path):
@@ -24,4 +25,3 @@ def library(tmp_path):
                 "subject": "Blond man <script>", "action": "Raises hand",
                 "final_visible_state": "Hand up", "action_completion": "uncertain", "uncertainty": ""})
     return source, db, tmp_path / "sequence.json", snapshot
-

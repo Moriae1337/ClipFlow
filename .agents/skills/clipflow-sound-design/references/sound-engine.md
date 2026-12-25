@@ -67,12 +67,11 @@ its returned plan. A saved edit alone makes no audio.
 
 | What worked | What to save | Transfer check |
 | --- | --- | --- |
-| A reusable chain on one track | [Track preset](track-presets.md) via `mix_audio.save` | Inspect before appending to another sound. Render and listen for doubled effects. |
 | Placement of several SFX around one cue | `design_sound.save` with selected SFX track names and `at=local_at` from the audition | Inspect source issues, apply at the destination cue, render and check offsets. |
 | A generated texture | WAV and `recipe_path` from `design_sound.synthesize` | Replay with the same seed and compare WAV hashes. |
 | A relationship driven by the input waveform | [Custom DSP](custom-dsp.md) graph | Measure first, render and check a second input. |
 
-Search `mix_audio.presets` and `design_sound.recipes` first. Inspect likely
+Search `design_sound.recipes` first. Inspect likely
 matches. Save a new reusable winner when listening supports the choice.
 Use the source plan's path and version, then inspect the saved ID. Apply
 with the destination plan's own version and the saved entry's version.

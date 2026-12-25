@@ -11,10 +11,10 @@ import av
 import numpy as np
 import pytest
 
-from clipflow.contracts.plan import EditPlan, TimelineClip
-from clipflow.rendering import enhancement as sr
-from clipflow.rendering import enhancement_models as registry
-from clipflow.rendering.renderer import render_preview
+from clipflow.core.contracts.plan import EditPlan, TimelineClip
+from clipflow.picture.rendering.enhance import enhancement as sr
+from clipflow.picture.rendering.enhance import enhancement_models as registry
+from clipflow.picture.rendering.renderer import render_preview
 
 
 @pytest.fixture
@@ -132,11 +132,11 @@ def test_tile_context_and_blend():
 
 def test_compact_tools(video, tmp_path):
     pytest.importorskip("mcp")
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.compact_routes import CompactActions
-    from clipflow.interfaces.mcp.render_review import rendered_video
+    from clipflow.agent.mcp.render_review import rendered_video
+    from clipflow.agent.mcp.routes import RoutedActions
+    from clipflow.core.workspace import Workspace
 
-    actions = CompactActions(SimpleNamespace(workspace=Workspace(tmp_path)))
+    actions = RoutedActions(SimpleNamespace(workspace=Workspace(tmp_path)))
 
     def call(group, action, options):
         reply = asyncio.run(actions.call(group, action, options))
@@ -149,31 +149,22 @@ def test_compact_tools(video, tmp_path):
     assert (tmp_path / rendered_video("export_edit.enhance", report)).exists()
 
 
-def test_qt_comparison_slider(video, tmp_path, monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6.QtMultimedia")
-    from PySide6.QtWidgets import QApplication, QWidget
+@pytest.mark.parametrize("gain", [1.0, 1e5])
+def test_half_precision_matches_full_precision_and_survives_overflow(gain):
+    torch = pytest.importorskip("torch")
+    if not torch.cuda.is_available():
+        pytest.skip("needs an NVIDIA card")
+    from clipflow.picture.rendering.enhance.sr_network import network
 
-    from clipflow.interfaces.commands.live_qt_enhancement import UpscaleDialog
-    from clipflow.interfaces.commands.live_qt_panels import Background
-
-    app = QApplication.instance() or QApplication([])
-    parent = QWidget()
-    parent.session = SimpleNamespace(tmp=tmp_path)
-    parent.background = Background()
-    dialog = UpscaleDialog(parent, video, 0.125)
-    dialog.show()
-    try:
-        dialog.mix.setValue(0)
-        dialog.run("pair")
-        assert parent.background.pool.waitForDone(15000)
-        app.processEvents()
-        assert not dialog.busy and dialog.split.isVisible(), dialog.status.text()
-        assert "400" in dialog.scale.currentText()
-        dialog.split.setValue(20)
-        assert not dialog.preview.pixmap().isNull()
-        dialog.model.setCurrentIndex(0)
-        assert not dialog.mix.isEnabled()
-    finally:
-        parent.background.close()
-        dialog.close()
+    torch.manual_seed(3)
+    # The second gain passes the largest half-precision number between the two layers.
+    params = {"body.0.weight": torch.randn(8, 3, 3, 3) * 0.2 * gain, "body.0.bias": torch.zeros(8),
+              "body.1.weight": torch.full((8,), 0.2),
+              "body.2.weight": torch.randn(48, 8, 3, 3) * 0.02 / gain, "body.2.bias": torch.zeros(48)}
+    data = io.BytesIO()
+    torch.save(dict(params=params), data)
+    block = np.random.default_rng(3).integers(0, 256, (1, 40, 56, 3), dtype=np.uint8)
+    full = network("anime", data.getvalue(), "cpu")(block)
+    fast = network("anime", data.getvalue(), "cuda")(block)
+    assert full.shape == (1, 160, 224, 3) and full.std() > 10
+    assert np.abs(full.astype(int) - fast).max() <= 2

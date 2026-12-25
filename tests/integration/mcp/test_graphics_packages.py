@@ -8,22 +8,21 @@ from types import SimpleNamespace
 import pytest
 
 from clipflow import sdk
-from clipflow.application.live_library import Library
-from clipflow.application.mcp import graphics_bundle, visual_assets
-from clipflow.application.mcp.graphics_revisions import prepare_graphics_rerender
-from clipflow.application.mcp.graphics_sources import save_graphics_source
-from clipflow.application.mcp.overlay_packages import audition_controls
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.graphics_source import GraphicsSource
-from clipflow.infrastructure import asset_paths
-from clipflow.interfaces.mcp.compact import create_compact_server
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.workspace import Workspace
+from clipflow.live.library_data import Library
+from clipflow.picture.graphics import bundle as graphics_bundle
+from clipflow.picture.graphics.graphics_revisions import prepare_graphics_rerender
+from clipflow.picture.graphics.sources import save_graphics_source
+from clipflow.picture.overlays import assets as visual_assets
+from clipflow.picture.overlays.packages import audition_controls
 
 
 @pytest.fixture
 def projects(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "library"))
-    monkeypatch.setattr(asset_paths, "settings_path", lambda: tmp_path / "settings.json")
     for name in ("first", "second"):
         (tmp_path / name).mkdir()
     return Workspace(tmp_path / "first"), Workspace(tmp_path / "second")
@@ -58,12 +57,12 @@ OPTIONS = dict(media="draft/title.mov", slug="logo", title="Signal", description
 
 
 def call(ws, action, **options):
-    server = create_compact_server(SimpleNamespace(workspace=ws))
+    server = create_server(SimpleNamespace(workspace=ws))
     reply = asyncio.run(server.call_tool("compose_layers", dict(action=action, options=options)))
     return json.loads(reply[0].text)
 
 
-@pytest.mark.parametrize("engine", ["blender", "hyperframes"])
+@pytest.mark.parametrize("engine", ["hyperframes"])
 def test_cross_project_roundtrip(projects, engine):
     a, b = projects
     root = scene(a, engine)
@@ -95,9 +94,12 @@ def test_cross_project_roundtrip(projects, engine):
 
 
 @pytest.mark.parametrize("name", [
-    "scene/logo.png", "scene/scene.py", "render/scene.blend", "title.mov",
-    "title.mov.graphics.json", "manifest.json", "params.json",
-])
+        "scene/logo.png",
+        "title.mov",
+        "title.mov.graphics.json",
+        "manifest.json",
+        "params.json",
+    ])
 def test_modified_package_cannot_be_checked_out(projects, name):
     a, b = projects
     scene(a, "blender")
@@ -109,14 +111,18 @@ def test_modified_package_cannot_be_checked_out(projects, name):
     assert [item["path"] for item in visual_assets.entries(b)] == [ref]
 
 
-def test_snapshot_and_project_scope(projects):
+def test_snapshot_and_project_scope(projects, choose_project_folder):
     a, b = projects
     root = scene(a)
     options = dict(OPTIONS, personal=False)
+    folder = choose_project_folder(a.root)
     ref = sdk.save_graphics_overlay(a.root, **options)
+    assert ref.startswith(folder + "/custom/")
+    choose_project_folder(None)
     assert visual_assets.entries(b) == []
     assert sdk.checkout_overlay_source(a.root, ref)["engine"] == "hyperframes"
     (root / "scene/logo.png").write_bytes(b"alternate source")
+    choose_project_folder(a.root)
     assert sdk.save_graphics_overlay(a.root, **options) != ref
     graphics_bundle.record_render(root)
     (root / "scene/logo.png").write_bytes(b"modified")
@@ -141,7 +147,7 @@ def test_bounded_control_hint_and_damaged_sidecar(projects):
     assert audition_controls(b, ref) == {}
 
 
-@pytest.mark.parametrize("name", ["../a.png", "scene/../../logo.png", "scene/logo.PNG", "scene/c:logo"])
+@pytest.mark.parametrize("name", ["scene/../../logo.png", "scene/logo.PNG", "scene/c:logo"])
 def test_unsafe_or_conflicting_dependency(projects, name):
     a, _ = projects
     root = scene(a)

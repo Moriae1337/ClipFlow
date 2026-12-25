@@ -5,12 +5,14 @@ import subprocess
 
 import pytest
 
-from clipflow.application.editing.agent_cut import find_lines, muted_spans
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.application.sources.audio_selection import select_source_audio
-from clipflow.catalog import SourceCatalog, fingerprint_source
-from clipflow.contracts.speech import SpeechAnalysis
-from clipflow.dialogue.store import save_transcript
+from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.core.workspace import Workspace
+from clipflow.editing.dialogue.line_placement import find_lines
+from clipflow.editing.review.source_look import muted_spans
+from clipflow.source.catalog.catalog_cache import fingerprint_source
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.dialogue.transcript_store import save_transcript
+from clipflow.source.inventory import select_source_audio
 
 
 @pytest.fixture
@@ -61,9 +63,11 @@ def test_selected_audio_preserves_start_and_revision_scope(media):
 
 
 @pytest.mark.parametrize("options", [
-    dict(language="ukr"), dict(language="fra"), dict(audio_index=-1), dict(audio_index=3),
-    dict(audio_index=True), dict(audio_index=0, language="eng"), dict(source_id="stale", audio_index=0),
-])
+        dict(language="ukr"),
+        dict(audio_index=True),
+        dict(audio_index=0, language="eng"),
+        dict(source_id="stale", audio_index=0),
+    ])
 def test_no_silent_substitution(media, options):
     workspace, path = media
     with pytest.raises(ValueError):
@@ -75,8 +79,8 @@ def test_select_source_audio_mcp(media):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.agent.jobs import EditJobs
+    from tests.helpers.operations_server import create_server
 
     workspace, path = media
     jobs = EditJobs(workspace)

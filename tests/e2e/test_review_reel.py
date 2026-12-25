@@ -11,8 +11,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from clipflow.application.editing.review_reel import ReviewRange, review_reel
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.editing.review.review_reel import ReviewRange, review_reel
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Needs FFmpeg")
@@ -20,7 +20,7 @@ def test_review_reel(tmp_path):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     root = Workspace(tmp_path)
     for index, color in enumerate(["black", "white"]):

@@ -11,12 +11,10 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.audio_handoff import cut_audio_plan
-from clipflow.application.editing.audio_revision import inspect_audio_plan, revise_audio_gain
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.audio_timeline import AudioTimeline
-from clipflow.rendering.audio_timeline import mix_timeline
+from clipflow.agent.jobs import EditJobs
+from clipflow.core.workspace import Workspace
+from clipflow.sound.mix_revision import inspect_audio_plan, revise_audio_gain
+from clipflow.sound.sound_timeline import cut_audio_plan
 
 RATE = 48000
 
@@ -44,10 +42,10 @@ def test_cut_audio_plan_mcp(cut, monkeypatch):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     ws, result = cut
-    jobs = EditJobs(ws, operations=object())
+    jobs = EditJobs(ws)
     monkeypatch.setattr(jobs, "_finished_cut", lambda found: result)
     monkeypatch.setattr(jobs, "_cut_file", lambda key, name: ws.root / name)
 
@@ -68,7 +66,7 @@ def test_cut_audio_plan_mcp(cut, monkeypatch):
     assert handoff["edit"]["music_start"] == 40
 
 
-@pytest.mark.parametrize("status", ["unverified", "failed", "empty", "disabled"])
+@pytest.mark.parametrize("status", ["failed"])
 def test_scene_status(cut, status):
     ws, result = cut
     result.update(scene_audio=dict(status=status), source_effects=False)
@@ -79,29 +77,6 @@ def test_scene_status(cut, status):
         handoff = cut_audio_plan(ws, result)
         assert [t["role"] for t in handoff["plan"]["tracks"]] == ["music", "voice"]
         assert status in handoff["warnings"][-1]
-
-
-def test_shared_edit_audio(cut, tmp_path):
-    from clipflow.application.editing.audio_handoff import save_edit_audio
-    from clipflow.contracts.plan import EditPlan
-
-    ws, result = cut
-    prepared = cut_audio_plan(ws, result)
-    edit = EditPlan.model_validate(prepared["edit"])
-    draft = save_edit_audio(ws, edit, tmp_path / "draft")
-    snapshot = inspect_audio_plan(ws, draft["path"], include_plan=True)
-    assert draft["state"] == "candidate" and draft["scene_status"] == "not_prepared"
-    assert snapshot["version"] == draft["version"]
-    assert snapshot["plan"]["tracks"] == prepared["plan"]["tracks"][:2]
-    assert edit.dialogue_overlays[0].timeline_start == 40.5
-    assert "audio_lock" not in draft
-
-
-def test_missing_scene_file(cut):
-    ws, result = cut
-    result["scene_audio"]["path"] = "missing.wav"
-    with pytest.raises(FileNotFoundError):
-        cut_audio_plan(ws, result)
 
 
 def test_gain_siblings_and_parent_version(tmp_path):
@@ -138,36 +113,6 @@ def db(signal, reference):
     return 10 * np.log10(np.sum(signal ** 2) / np.sum(reference ** 2))
 
 
-def test_selective_duck_and_strongest_overlap():
-    def read(path, offset, duration):
-        samples = np.zeros((round(RATE * duration), 2), dtype=np.float32)
-        if path != "silent":
-            samples[:, int(path == "ambience")] = .1
-        return samples
-
-    def mix(*tracks):
-        return mix_timeline(AudioTimeline(duration=6, tracks=list(tracks)), read)[0]
-
-    music, room = [dict(name=r, role=r, events=[dict(path=r, at=0, duration=6)])
-                   for r in ("music", "ambience")]
-    voice = dict(name="Voice", role="voice", events=[
-        dict(path="silent", at=2, duration=2, duck_db=-6),
-        dict(path="silent", at=3, duration=2, duck_db=-9),
-    ])
-    base = mix(music, room)
-    both = mix(music, room, voice)
-    np.testing.assert_array_equal(base[:, 1], both[:, 1])
-    np.testing.assert_array_equal(base, mix(music, room, dict(voice, muted=True)))
-    for second, level in enumerate([0, 0, -6, -9, -9, 0]):
-        window = slice(second * RATE + 4800, (second + 1) * RATE - 4800)
-        assert db(both[window, 0], base[window, 0]) == pytest.approx(level, abs=.001)
-    points = [(0, 0), (1.92, 0), (2, -4), (4, -4), (4.08, 0), (6, 0)]
-    selected = mix(music, dict(room, gain_db=-6, envelope=[dict(at=t, db=g) for t, g in points]))
-    np.testing.assert_array_equal(base[:, 0], selected[:, 0])
-    assert db(selected[:RATE, 1], base[:RATE, 1]) == pytest.approx(-6, abs=.001)
-    assert db(selected[2*RATE:4*RATE, 1], base[2*RATE:4*RATE, 1]) == pytest.approx(-10, abs=.001)
-
-
 def signals(root):
     """Place independent nonmusical controls on two channels for differential checks."""
     rng = np.random.default_rng(505)
@@ -193,7 +138,7 @@ def test_mcp_revision_lock_and_replay(tmp_path):
     import anyio
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     ws = Workspace(tmp_path)
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",

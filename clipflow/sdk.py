@@ -1,38 +1,81 @@
 """Record custom Python edits and effect ranges for later reuse."""
 
+import json
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from fractions import Fraction
 from math import isfinite
 from pathlib import Path
 from typing import Literal
+from weakref import WeakSet
 
-from clipflow.application.editing.custom_vfx_library import CustomVFXLibrary as CustomVFXLibrary
-from clipflow.application.mcp import edit_sources, review_memory
-from clipflow.application.mcp.graphics_authoring import create_graphics_scene as create_graphics_scene
-from clipflow.application.mcp.graphics_authoring import prepare_graphics_scene as prepare_graphics_scene
-from clipflow.application.mcp.overlay_packages import checkout_overlay
-from clipflow.application.mcp.overlay_packages import save_graphics_overlay as save_graphics_overlay
-from clipflow.application.mcp.overlay_packages import save_overlay_generator as save_overlay_generator
-from clipflow.application.mcp.python_vfx import prepare_python_trial as prepare_python_trial
-from clipflow.application.mcp.python_vfx import trusted_source
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.custom_vfx import VFXContext, VFXParams
-from clipflow.contracts.effect_stack import EffectStack
-from clipflow.contracts.transition import Transition, TransitionWindow
-from clipflow.rendering.custom_overlay import check_custom_overlay as check_custom_overlay
-from clipflow.rendering.custom_overlay import render_overlay_draft as render_overlay_draft
-from clipflow.rendering.custom_overlay import render_overlay_frame as render_overlay_frame
-from clipflow.rendering.custom_vfx import check_custom_vfx as check_custom_vfx
-from clipflow.rendering.custom_vfx import render_custom_frame
+from clipflow.core.contracts.effects.custom_vfx import VFXContext, VFXParams
+from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.core.contracts.effects.transition import Transition, TransitionWindow
+from clipflow.core.files import file_digest
+from clipflow.core.workspace import Workspace
+from clipflow.editing.project import edit_sources
+from clipflow.editing.project.script_render import render_script
+from clipflow.picture.effects.python.python_effect import check_custom_vfx as check_custom_vfx
+from clipflow.picture.effects.python.python_effect import render_custom_frame
+from clipflow.picture.effects.python.python_library import CustomVFXLibrary as CustomVFXLibrary
+from clipflow.picture.effects.python.python_trials import prepare_python_trial as prepare_python_trial
+from clipflow.picture.effects.python.python_trials import trusted_source
+from clipflow.picture.graphics.authoring import create_graphics_scene as create_graphics_scene
+from clipflow.picture.graphics.authoring import prepare_graphics_scene as prepare_graphics_scene
+from clipflow.picture.overlays.generator import check_custom_overlay as check_custom_overlay
+from clipflow.picture.overlays.generator import render_overlay_draft as render_overlay_draft
+from clipflow.picture.overlays.generator import render_overlay_frame as render_overlay_frame
+from clipflow.picture.overlays.packages import checkout_overlay
+from clipflow.picture.overlays.packages import save_graphics_overlay as save_graphics_overlay
+from clipflow.picture.overlays.packages import save_overlay_generator as save_overlay_generator
+
+
+@dataclass(frozen=True)
+class EditReply:
+    """Parsed JSON reports and original MCP content in delivery order."""
+
+    reports: tuple[dict, ...]
+    content: tuple
+
+    @property
+    def media(self) -> tuple:
+        """Return the original image, audio and resource blocks without decoding."""
+        return tuple(item for item in self.content if item.type in {"image", "audio", "resource"})
+
+
+async def call_edit(session, tool: str, **arguments) -> EditReply:
+    """Call a ClipFlow tool and parse all JSON reports, retaining captions and media.
+
+    Raises:
+        RuntimeError: The server returned a tool error.
+    """
+    result = await session.call_tool(tool, arguments)
+    content = tuple(result.content)
+    if result.isError:
+        message = next((part.text for part in content if part.type == "text"), "Tool failed")
+        raise RuntimeError(f"{tool}: {message}")
+    reports = []
+    for part in content:
+        if part.type == "text" and part.text.lstrip().startswith("{"):
+            try:
+                reports.append(json.loads(part.text))
+            except ValueError:
+                continue
+    if not reports and isinstance(getattr(result, "structuredContent", None), dict):
+        reports.append(result.structuredContent)
+    return EditReply(tuple(reports), content)
 
 
 @asynccontextmanager
 async def editing_session(workspace, *, timeout=2400):
     """Open one local compact MCP session and reuse its jobs and models across calls.
 
-    :param timeout: Maximum seconds per response, including long renders.
-    :returns: An async context manager yielding an initialized MCP ClientSession.
+    Args:
+        timeout: Maximum seconds per response, including long renders.
+
+    Returns:
+        An async context manager yielding an initialized MCP ClientSession.
     """
     import os
     import sys
@@ -50,7 +93,7 @@ async def editing_session(workspace, *, timeout=2400):
                "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "CUDA_VISIBLE_DEVICES",
            }}
     server = StdioServerParameters(
-        command=sys.executable, args=["-m", "clipflow.interfaces.mcp_server", "--workspace", str(root)], env=env
+        command=sys.executable, args=["-m", "clipflow.agent.mcp_server", "--workspace", str(root)], env=env
     )
     async with stdio_client(server) as streams:
         async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=timeout)) as session:
@@ -60,7 +103,7 @@ async def editing_session(workspace, *, timeout=2400):
 
 def render_sfx_draft(workspace, render, parameters, *, title, description, tags, seed=0, peak_db=-12):
     """Render a reviewed standalone Python generator twice and save a repeatable WAV draft."""
-    from clipflow.application.editing.custom_sfx import render_sfx_draft as draft
+    from clipflow.sound.sfx.custom import render_sfx_draft as draft
 
     return draft(workspace, render, parameters, title=title, description=description,
                  tags=tags, seed=seed, peak_db=peak_db)
@@ -68,21 +111,21 @@ def render_sfx_draft(workspace, render, parameters, *, title, description, tags,
 
 def save_sfx_generator(workspace, path: str, *, personal=False, check_only=False):
     """Publish an SDK draft to the project or personal sound library."""
-    from clipflow.application.editing.custom_sfx import publish_sfx
+    from clipflow.sound.sfx.custom import publish_sfx
 
     return publish_sfx(Workspace(Path(workspace)), path, personal, check_only)
 
 
 def checkout_sfx_source(workspace, path: str) -> dict:
     """Copy verified generator source and controls without executing code."""
-    from clipflow.application.editing.custom_sfx import checkout_sfx
+    from clipflow.sound.sfx.custom import checkout_sfx
 
     return checkout_sfx(Workspace(Path(workspace)), path)
 
 
 def audition_sfx(workspace, base, start, end, at, *, paths=None, variants=None, speech=None):
     """Compare effects in a mix window measured in seconds without changing the base."""
-    from clipflow.application.editing.sfx_audition import audition_sfx as compare
+    from clipflow.sound.sfx.sfx_audition import audition_sfx as compare
 
     return compare(Workspace(Path(workspace)), base, start, end, at, variants, speech, paths)
 
@@ -94,16 +137,15 @@ def checkout_overlay_source(workspace, path: str) -> dict:
 
 def render_overlay_variant(workspace, path: str, parameters: dict) -> dict:
     """Render changes to a host-approved graphics package and return its local media path."""
-    from clipflow.application.mcp.adaptive_trial import host_grants, render_variant
+    from clipflow.picture.trials.adaptive import host_grants, render_variant
 
     return render_variant(Workspace(Path(workspace)), path, parameters, host_grants())
 
 
 def visual_catalog(workspace, intent: str, *, images=False, **filters):
     """Search the workspace and shared visual library for a reusable audition page."""
-    from clipflow.application.mcp.vfx import catalog
-    from clipflow.application.mcp.visual_context import publish_trial, search_digest, session_key
-    from clipflow.application.mcp.visual_trial import trial_context
+    from clipflow.picture.trials.context import publish_trial, search_digest, session_key, trial_context
+    from clipflow.picture.trials.visual_audition import catalog
 
     ws = Workspace(Path(workspace))
     key = session_key()
@@ -121,13 +163,21 @@ def audition(
 ) -> dict:
     """Compare visual treatments on source frames without recording a placement.
 
-    :param catalog_page: Reuse a catalog response instead of searching by intent.
-    :returns: Candidate settings, JPEG bytes in sheets and an optional silent comparison path.
+    Args:
+        catalog_page: Reuse a catalog response instead of searching by intent.
+
+    Returns:
+        Candidate settings, JPEG bytes in sheets and an optional silent comparison path.
     """
-    from clipflow.application.mcp.adaptive_trial import Adaptation, host_grants
-    from clipflow.application.mcp.vfx import audition as compare
-    from clipflow.application.mcp.visual_context import read_trial, search_digest, session_key
-    from clipflow.application.mcp.visual_trial import BlendSource, trial_context
+    from clipflow.picture.trials.adaptive import Adaptation, host_grants
+    from clipflow.picture.trials.context import (
+        BlendSource,
+        read_trial,
+        search_digest,
+        session_key,
+        trial_context,
+    )
+    from clipflow.picture.trials.visual_audition import audition as compare
 
     if type(start_frame) is not int or start_frame < 0 or type(duration_frames) is not int or not 3 <= duration_frames <= 60:
         raise ValueError("Use a nonnegative start_frame and 3 to 60 frames.")
@@ -160,12 +210,25 @@ def audition(
     )
 
 
+_recorders: WeakSet = WeakSet()
+
+
+def _take_cues() -> list:
+    """Hand over the effects recorded in this process since the last call, as JSON rows."""
+    rows = []
+    for recorder in _recorders:
+        rows += [cue.model_dump(mode="json") for cue in recorder.cues.values()]
+        recorder.cues = {}
+    return rows
+
+
 class EditSources:
     """Snapshot the entry script and named helpers before rendering.
 
-    :param workspace: Root also used by the ClipFlow MCP server.
-    :param script: Entry script relative to the workspace or an absolute path inside it.
-    :param fps: Output frames per second.
+    Args:
+        workspace: Root also used by the ClipFlow MCP server.
+        script: Entry script relative to the workspace or an absolute path inside it.
+        fps: Output frames per second.
     """
 
     @staticmethod
@@ -174,9 +237,7 @@ class EditSources:
         ws = Workspace(Path(workspace))
         if not edit.strip() or edit in (".", "..") or any(c in edit for c in "/\\:"):
             raise ValueError("Expected a single edit folder name.")
-        path = ws.root / "output" / edit / "scripts"
-        if ws.contained(path) != path or path.resolve() != path:
-            raise ValueError("Redirected script directory.")
+        path = ws.direct(ws.root / "output" / edit / "scripts")
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -187,6 +248,36 @@ class EditSources:
         self.fps = fps
         self.files = edit_sources.snapshot_scripts(self.workspace, [str(script), *map(str, helpers)])
         self.cues = {}
+        _recorders.add(self)
+
+    def render(self, draw, frame_count: int, video, *, audio=None, cuts=(), together=(), changed=None, base=None,
+               workers=None, crf=14) -> dict:
+        """Draw a whole film in several processes, then add its sound; call `finish` afterwards.
+
+        Args:
+            draw: A top-level function of the saved script: `draw(frame_number)` returns a BGR uint8 image.
+                Load pictures inside it through `functools.lru_cache`, since every process loads its own.
+            video: Output path inside the workspace.
+            cuts: First frames of new shots.
+            together: `[start, end)` ranges whose frames use earlier frames of the same range.
+            changed: `[start, end)` ranges to redraw in a new version; `[]` changes only the sound.
+            base: The earlier video to keep the other frames from, `video` itself by default.
+            workers: Number of processes, chosen by processor and memory when omitted.
+
+        Returns:
+            `frames`, `redrawn`, `workers` and `seconds`.
+        """
+        ws = self.workspace
+        own = dict(self.cues)
+        report = render_script(
+            draw, frame_count, ws.direct(ws.root / str(video)), fps=self.fps, audio=ws.contained(ws.root / str(audio)) if audio else None,
+            cuts=cuts, together=together, changed=changed, base=ws.video(str(base), allow_generated=True) if base else None,
+            workers=workers, crf=crf, collect=_take_cues,
+        )
+        self.cues = own
+        for row in report.pop("notes"):
+            self._record((_PythonCue if "python_id" in row else edit_sources.Cue).model_validate_json(json.dumps(row)))
+        return report
 
     def audition(self, video, start_frame, duration_frames, candidates, **options):
         """Preview candidates in this workspace without adding cues to the edit."""
@@ -204,21 +295,22 @@ class EditSources:
     ):
         """Yield a streaming overlay for increasing output frames in an OpenCV loop.
 
-        :param peak_frame: Absolute output accent. Explicit source seconds override automatic timing.
-        :returns: A callable taking (BGR uint8 image, output frame) and returning a BGR image.
+        Args:
+            peak_frame: Absolute output accent. Explicit source seconds override automatic timing.
+
+        Returns:
+            A callable taking (BGR uint8 image, output frame) and returning a BGR image.
         """
         import numpy as np
 
-        from clipflow.application.mcp.overlay_timing import overlay_plan
-        from clipflow.application.mcp.visual_assets import materialize
-        from clipflow.application.mcp.visual_trial import BlendSource
+        from clipflow.picture.overlays.assets import materialize
+        from clipflow.picture.overlays.overlay_timing import overlay_plan
+        from clipflow.picture.trials.context import BlendSource
 
         if type(start_frame) is not int or start_frame < 0 or type(duration_frames) is not int or duration_frames < 1:
             raise ValueError("Use a nonnegative start frame and positive frame count.")
         options = {} if source_start_seconds is None else {"source_start_seconds": source_start_seconds}
         source = BlendSource(path=str(path), peak_frame=peak_frame, opacity=opacity, **options)
-        if Path(source.path).suffix.lower() == ".ass":
-            raise ValueError("Encode ASS as a transparent video first.")
         rate = Fraction(str(self.fps)).limit_denominator(1000000)
         process = shape = None
         previous = -1
@@ -291,7 +383,7 @@ class EditSources:
         self, layer, stack: EffectStack, frame: int, *, name: str, start_frame: int, frame_count: int
     ):
         """Render an active output frame and register the whole stack once."""
-        from clipflow.rendering.stack_cpu import render_stack
+        from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
         local = frame - start_frame
         if not 0 <= local < frame_count:
@@ -306,11 +398,11 @@ class EditSources:
         path = ws.video(str(video), allow_generated=True)
         name = path.relative_to(ws.root).as_posix()
         manifest = edit_sources.bind(
-            ws, name, review_memory._digest(path), self.files, self.fps, self.cues.values()
+            ws, name, file_digest(path), self.files, self.fps, self.cues.values()
         )
         result = dict(video=name, manifest=manifest)
         if run is not None:
-            from clipflow.application.mcp import edit_workflow
+            from clipflow.agent import edit_workflow
 
             key = edit_workflow.Control(op="status", run=run).run
             result["review_workflow"] = edit_workflow.register_render(ws, key, name)
@@ -390,10 +482,11 @@ class PythonEffect:
     ):
         """Render one active RGB transition frame, treating one source or the composite.
 
-        :param read_layer: Return normalized premultiplied RGBA by clip index and source position.
-        :param role: Process one input before its native stack or the output after native post.
+        Args:
+            read_layer: Return normalized premultiplied RGBA by clip index and source position.
+            role: Process one input before its native stack or the output after native post.
         """
-        from clipflow.rendering.compositor import render_transition_frame
+        from clipflow.picture.rendering.compositor import render_transition_frame
 
         if role not in ("outgoing", "incoming", "post"):
             raise ValueError("Choose outgoing, incoming or post.")

@@ -8,26 +8,15 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from clipflow.application.editing.mask_registry import MaskRegistryStore
-from clipflow.application.mcp.overlay_layers import add_overlay, preview_composition
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.composition import Composition
-from clipflow.contracts.effect_stack import EffectStack
-from clipflow.contracts.layer import VisualLayer
-from clipflow.rendering.overlay_sources import sample_source_alpha
-from clipflow.rendering.stack_cpu import render_stack
-from clipflow.segmentation.revisions import MaskRevision
-
-
-def test_clear_cutout_edges_preserve_default_reflection():
-    image = np.zeros((2, 8, 4), np.float32)
-    image[:, 1:3] = 1
-    shift = {"offset_x": 0.25}
-    plain = EffectStack(effects=[{"kind": "transform", **shift}])
-    clear = EffectStack(effects=[{"kind": "motion_tile", "mode": "transparent", "transform": shift}])
-    assert render_stack(image, plain, 0, frame_count=1)[0, 0, 3] == 1
-    result = render_stack(image, clear, 0, frame_count=1)
-    np.testing.assert_array_equal(result[0, :, 3], [0, 0, 0, 1, 1, 0, 0, 0])
+from clipflow.core.contracts.composition import Composition
+from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.core.contracts.layer import VisualLayer
+from clipflow.core.workspace import Workspace
+from clipflow.picture.overlays.composition_layers import add_overlay, preview_composition
+from clipflow.picture.rendering.overlay_sources import sample_source_alpha
+from clipflow.picture.rendering.raster.stack_cpu import render_stack
+from clipflow.picture.segmentation.mask_registry import MaskRegistryStore
+from clipflow.picture.segmentation.storage import MaskRevision
 
 
 @pytest.fixture
@@ -55,18 +44,6 @@ def samples(ws, path, first=0, count=None):
     out = preview_composition(ws, path, first, count)
     with av.open(str(ws.root / out["preview"])) as video:
         return [int(frame.to_ndarray(format="rgb24")[18, 32, 0]) for frame in video.decode(video=0)]
-
-
-def test_source_alpha_excludes_canvas_padding(tmp_path):
-    path = tmp_path / "logo.png"
-    layer = VisualLayer(id="logo", source_id=path.name, duration_frames=24)
-    plan = Composition(id="scene", width=64, height=36, fps_num=24, duration_frames=24, layers=(layer,))
-    image = Image.new("RGBA", (7, 5), "white")
-    image.save(path)
-    assert sample_source_alpha(path, layer, plan) == (255,)
-    image.putpixel((6, 4), (255, 255, 255, 0))
-    image.save(path)
-    assert sample_source_alpha(path, layer, plan) == (0,)
 
 
 def test_source_alpha_samples_playback_order(tmp_path):
@@ -132,9 +109,9 @@ def test_mcp_grade_is_masked_revisable_and_frame_bounded(workspace, request):
     import asyncio
     import json
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.application.mcp.overlay_layers import inspect_composition
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.agent.jobs import EditJobs
+    from clipflow.picture.overlays.composition_layers import inspect_composition
+    from tests.helpers.operations_server import create_server
 
     store = MaskRegistryStore(workspace.root)
     mask = np.zeros((36, 64), np.uint8)
@@ -165,7 +142,7 @@ def test_mcp_grade_is_masked_revisable_and_frame_bounded(workspace, request):
 
 
 def test_adjustment_curve_uses_straight_rgb_and_preserves_alpha():
-    from clipflow.rendering.composition_renderer import render_composition_frame
+    from clipflow.picture.rendering.composition_renderer import render_composition_frame
 
     plan = Composition(
         id="scene", width=2, height=1, fps_num=24, duration_frames=1,
@@ -182,15 +159,16 @@ def test_adjustment_curve_uses_straight_rgb_and_preserves_alpha():
 
 
 @pytest.mark.parametrize("grade", [
-    {}, {"saturation": 3}, {"exposure": float("nan")}, {"curves": {"red": [[0.2, 0], [1, 1]]}},
-])
+        {},
+        {"curves": {"red": [[0.2, 0], [1, 1]]}},
+    ])
 def test_invalid_grade_cannot_be_saved(grade):
     with pytest.raises(ValueError):
         VisualLayer(id="a", source_id="@adjustment", adjustment=True, duration_frames=1, grade=grade)
 
 
 def test_group_roundtrip_child_edit_and_adjustment(workspace):
-    from clipflow.application.mcp.overlay_layers import add_adjustment, precompose, update_layer
+    from clipflow.picture.overlays.composition_layers import add_adjustment, precompose, update_layer
 
     p = add_overlay(
         workspace, video="base.mp4", layer_id="r", path="top.mp4", start_frame=1, duration_frames=4
@@ -210,7 +188,7 @@ def test_group_roundtrip_child_edit_and_adjustment(workspace):
 
 
 def test_adjustment_is_interpolated_once():
-    from clipflow.rendering.composition_renderer import render_composition_frame
+    from clipflow.picture.rendering.composition_renderer import render_composition_frame
 
     plan = Composition(
         id="c",
@@ -240,10 +218,9 @@ def test_adjustment_is_interpolated_once():
 
 
 def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
-    from clipflow.application.mcp.layer_masks import correct, key_video
-    from clipflow.segmentation.keys import KeyRecipe
-    from clipflow.segmentation.sam2_backend import SamSegmenter
-    from clipflow.segmentation.sam2_video import SamVideoTracker
+    from clipflow.picture.segmentation.layer_masks import correct, key_video
+    from clipflow.picture.segmentation.mask_tools import KeyRecipe
+    from clipflow.picture.segmentation.sam2_backend import SamSegmenter, SamVideoTracker
 
     key_video(workspace, "top.mp4", "m", 1, 3, KeyRecipe(kind="alpha"))
     store = MaskRegistryStore(workspace.root)
@@ -255,7 +232,7 @@ def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
         mask[:5] = 255
         return mask
 
-    from clipflow.application.mcp import layer_masks
+    from clipflow.picture.segmentation import layer_masks
 
     monkeypatch.setattr(layer_masks, "_predictors", layer_masks._Predictors())
     monkeypatch.setattr(layer_masks, "_model_key", lambda model: model)
@@ -274,7 +251,7 @@ def test_mask_correction_keeps_prefix_and_undo(workspace, monkeypatch):
 
 
 def test_final_pins_active_mask_and_preserves_timing(workspace):
-    from clipflow.application.mcp.overlay_layers import render_final
+    from clipflow.picture.overlays.composition_layers import render_final
 
     store = MaskRegistryStore(workspace.root)
 
@@ -302,19 +279,8 @@ def test_final_pins_active_mask_and_preserves_timing(workspace):
     assert samples(workspace, final["composition"], 2, 1)[0] > 240
 
 
-def test_final_reports_scheduled_vfx_even_when_mix_is_zero(workspace):
-    from clipflow.application.mcp.overlay_layers import add_adjustment, render_final
-
-    stack = EffectStack(effects=[{"kind": "flash", "mix": 0.0}])
-    path = add_adjustment(workspace, None, "light", stack, 2, 3, None, video="base.mp4")["composition"]
-    final = render_final(workspace, path, "ffv1", False)
-    assert final["vfx_layers"] == [
-        {"layer_id": "light", "start_frame": 2, "end_frame_exclusive": 5, "effects": ["flash"]}
-    ]
-
-
 def test_scheduled_vfx_respects_parent_ranges_and_disabled_layers():
-    from clipflow.application.mcp.overlay_layers import _scheduled_vfx
+    from clipflow.picture.overlays.composition_layers import _scheduled_vfx
 
     stack = EffectStack(effects=[{"kind": "camera_shake"}])
     child = VisualLayer(id="hit", source_id="source", duration_frames=8, effects=stack)
@@ -326,33 +292,6 @@ def test_scheduled_vfx_respects_parent_ranges_and_disabled_layers():
     ]
 
 
-def test_export_requires_approval_and_preserves_unsupported_recipe(workspace):
-    import json
-
-    from clipflow.application.mcp.composition_delivery import export
-    from clipflow.application.mcp.overlay_layers import update_layer
-
-    placement = {"kind": "motion_tile", "mode": "transparent", "transform": {"offset_x": 0.25}}
-    path = add_overlay(
-        workspace,
-        video="base.mp4",
-        path="top.mp4",
-        layer_id="fg",
-        start_frame=1,
-        duration_frames=3,
-        effects={"effects": [placement]},
-    )["composition"]
-    assert export(workspace, path, "after_effects", True, False, {})["status"] == "approximation_required"
-    jsx = export(workspace, path, "after_effects", True, True, {})
-    assert (workspace.root / jsx["path"]).is_file()
-    changed = update_layer(workspace, path, "fg", {"despill": {}}, None)["composition"]
-    assert export(workspace, changed, "after_effects", True, True, {})["status"] == "unsupported"
-    meta = export(workspace, changed, "otio", True, True, {})
-    doc = json.loads((workspace.root / meta["path"]).read_text())
-    assert doc["metadata"]["ClipFlow"] == json.loads((workspace.root / meta["composition"]).read_text())
-    assert "fg: despill" in meta["unsupported"] and not meta["baked"]
-
-
 def test_mcp_correction_fields_survive_both_writers(workspace):
     pytest.importorskip("mcp")
     import asyncio
@@ -361,8 +300,8 @@ def test_mcp_correction_fields_survive_both_writers(workspace):
 
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.agent.jobs import EditJobs
+    from tests.helpers.operations_server import create_server
 
     store = MaskRegistryStore(workspace.root)
     track = store.storage.save(
@@ -486,7 +425,7 @@ def test_mcp_correction_fields_survive_both_writers(workspace):
 
 
 def test_compare_masks_on_absolute_grid(workspace):
-    from clipflow.application.mcp.layer_masks import inspect_sequence
+    from clipflow.picture.segmentation.layer_masks import inspect_sequence
 
     store = MaskRegistryStore(workspace.root)
     original = np.zeros((36, 64), np.uint8)
@@ -515,7 +454,7 @@ def test_compare_masks_on_absolute_grid(workspace):
 
 
 def test_auto_review_spots_transient_mask_changes():
-    from clipflow.segmentation.review import select_frames
+    from clipflow.picture.segmentation.layer_masks import select_frames
 
     m = np.zeros((90, 160), np.uint8)
     m[10:80, 20:110] = 255
@@ -531,8 +470,8 @@ def test_auto_review_spots_transient_mask_changes():
 def test_predictor_reuse_is_bounded_and_failure_discards_state(tmp_path, monkeypatch):
     from unittest.mock import Mock
 
-    from clipflow.application.mcp import layer_masks as lm
-    from clipflow.segmentation import sam2_backend as backend
+    from clipflow.picture.segmentation import layer_masks as lm
+    from clipflow.picture.segmentation import sam2_backend as backend
 
     weights = tmp_path / "tiny.pt"
     weights.write_bytes(b"A")

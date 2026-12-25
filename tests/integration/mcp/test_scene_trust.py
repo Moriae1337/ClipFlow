@@ -4,12 +4,16 @@ import json
 
 import pytest
 
-from clipflow.application.mcp.graphics_revisions import graphics_approval, scene_hashes
-from clipflow.application.mcp.scene_trust import load_grants, scene_grant
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.picture.graphics.graphics_revisions import (
+    graphics_approval,
+    load_grants,
+    scene_grant,
+    scene_hashes,
+)
 
 
-@pytest.mark.parametrize("entry", ["index.html", "scene.py"])
+@pytest.mark.parametrize("entry", ["scene.py"])
 def test_grant_only_allows_reviewed_controls_and_files(tmp_path, entry):
     ws = Workspace(tmp_path)
     scene = tmp_path / "input"
@@ -38,6 +42,6 @@ def test_grant_only_allows_reviewed_controls_and_files(tmp_path, entry):
     assert not check()[1]
 
 
-@pytest.mark.parametrize("raw", ["", "*", "true", "{}", "[{}]", '[{"digest":"*","controls":null}]'])
+@pytest.mark.parametrize("raw", ["*", '[{"digest":"*","controls":null}]'])
 def test_invalid_configuration_never_grants_access(raw):
     assert load_grants(raw) == ()

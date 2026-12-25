@@ -3,10 +3,8 @@
 import numpy as np
 import pytest
 
-from clipflow.application.editing.effect_program import EffectProgram, render_program
-from clipflow.contracts.effect_stack import EffectStack
-from clipflow.rendering.blend import _encode
-from clipflow.rendering.stack_cpu import render_stack
+from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
 
 def draw(effect, size=4):
@@ -38,33 +36,3 @@ def test_cells_and_rotation():
     np.testing.assert_array_equal(draw(dict(grid, line_width=0)), 0)
     with pytest.raises(ValueError, match="cell_width"):
         draw(dict(check, cell_width=0))
-
-
-@pytest.mark.parametrize("kind", ["gradient_ramp", "four_color_gradient", "grid", "checkerboard"])
-def test_generator_coverage_and_timing(kind):
-    a = np.random.default_rng(56).random((13, 17, 4), dtype=np.float32)
-    a[0] = 0
-    a[..., :3] *= a[..., 3:]
-    original = a.copy()
-    stack = EffectStack(effects=[dict(kind=kind)])
-    out = render_stack(a, stack, 0, frame_count=1)
-    np.testing.assert_array_equal(out[..., 3], a[..., 3])
-    np.testing.assert_array_equal(out[0], 0)
-    np.testing.assert_array_equal(a, original)
-
-    def encode(x, space):
-        alpha = x[..., 3:]
-        rgb = np.divide(x[..., :3], alpha, out=np.zeros_like(x[..., :3]), where=alpha > 0)
-        return np.concatenate((_encode(rgb, space) * alpha, alpha), axis=2)
-
-    for space in ("bt601", "bt709"):
-        yuv = render_stack(encode(a, space), stack, 0, frame_count=1, yuv=True, matrix=space)
-        np.testing.assert_allclose(yuv, encode(out, space), atol=0.002)
-    program = EffectProgram(
-        frames=2,
-        rate=dict(numerator=30000, denominator=1001),
-        steps=[dict(effects=stack.effects, windows=[dict(index=0, start=1, end=2, mix=0.5)])],
-    )
-    assert EffectProgram.model_validate_json(program.model_dump_json()) == program
-    np.testing.assert_array_equal(render_program(a, program, 0), a)
-    np.testing.assert_allclose(render_program(a, program, 1), 0.5 * a + 0.5 * out, atol=1e-6)

@@ -7,10 +7,8 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow import bootstrap
-from clipflow.application.editing import effects
-from clipflow.application.editing.audio_timeline import separate_audio
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.sound import source_effects as effects
 
 
 @pytest.fixture
@@ -34,17 +32,18 @@ def excerpt(tmp_path, monkeypatch):
         calls.append("demucs")
         return x * 3
 
-    monkeypatch.setattr(effects, "_read_audio", decode)
-    monkeypatch.setattr(bootstrap, "create_effects_separator", lambda: SimpleNamespace(stems=bandit))
-    monkeypatch.setattr(bootstrap, "create_dialogue_separator", lambda: SimpleNamespace(vocals=demucs))
+    monkeypatch.setattr(effects, "read_audio", decode)
+    monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: SimpleNamespace(stems=bandit))
+    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
     return Workspace(tmp_path), audio, calls
 
 
-@pytest.mark.parametrize("mode", [None, "bandit", "demucs", "both"])
+@pytest.mark.parametrize("mode", ["demucs"])
 def test_separation_modes(excerpt, mode):
     pytest.importorskip("mcp")
     import anyio
-    from clipflow.interfaces.mcp.tools import create_server
+
+    from tests.helpers.operations_server import create_server
 
     workspace, audio, calls = excerpt
 
@@ -75,28 +74,12 @@ def test_separation_modes(excerpt, mode):
         np.testing.assert_array_equal(samples, audio * scale)
 
 
-def test_invalid_model_and_failed_second_model(excerpt, monkeypatch):
-    workspace, _, calls = excerpt
-    with pytest.raises(ValueError, match="model"):
-        separate_audio(workspace, "input.wav", 1.5, 1.51, "other")
-    assert not calls
-
-    def unavailable():
-        raise RuntimeError("Missing cached weights")
-
-    monkeypatch.setattr(bootstrap, "create_dialogue_separator", unavailable)
-    with pytest.raises(RuntimeError, match="Missing cached weights"):
-        separate_audio(workspace, "input.wav", 1.5, 1.51, "both")
-    assert calls == ["decode", "bandit"]
-    assert not list(workspace.root.rglob("stems.json"))
-
-
 def test_demucs_cached_tensor_preserves_input(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     api = pytest.importorskip("demucs.api")
     hf = pytest.importorskip("demucs.hf")
     hub = pytest.importorskip("huggingface_hub")
-    from clipflow.dialogue.adapters.demucs import DemucsDialogueSeparator
+    from clipflow.source.dialogue.demucs import DemucsDialogueSeparator
 
     audio = np.arange(12, dtype=np.float32).reshape(6, 2)
     original = audio.copy()

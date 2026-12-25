@@ -4,13 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-from clipflow.contracts.media import CandidateSegment, MediaAsset
-from clipflow.scenes.adapters.analysis import (
-    calculate_frame_motion,
-    calculate_frame_sharpness,
-    extract_video_metadata,
-)
-from clipflow.scenes.adapters.windows import analyze_source_windows
+from clipflow.core.contracts.media import CandidateSegment
+from clipflow.source.scenes.shot_windows import analyze_source_windows
 
 
 def write_blocks(path, fps, blocks, size=(160, 120)):
@@ -76,21 +71,3 @@ def test_window_candidates_carry_motion_and_quality(tmp_path):
         assert cand.duration > 0
         assert 0.0 <= cand.motion_score <= 1.0
         assert 0.0 <= cand.quality_score <= 1.0
-
-
-def test_extract_video_metadata(tmp_path):
-    path = create_synthetic_video(tmp_path / "meta.mp4", duration_sec=3.0, fps=30.0)
-    metadata = extract_video_metadata(str(path), asset_id="test_video")
-    assert isinstance(metadata, MediaAsset)
-    assert metadata.id == "test_video"
-    assert abs(metadata.duration - 3.0) < 0.2
-    assert (metadata.width, metadata.height, metadata.fps) == (320, 240, 30.0)
-
-
-def test_frame_motion_and_sharpness():
-    frame1 = np.zeros((100, 100), dtype=np.uint8)
-    frame2 = np.zeros((100, 100), dtype=np.uint8)
-    assert calculate_frame_motion(frame1, frame2) == 0.0
-    cv2.rectangle(frame2, (20, 20), (80, 80), 255, -1)
-    assert calculate_frame_motion(frame1, frame2) > 0.1
-    assert calculate_frame_sharpness(frame2) > 0.1

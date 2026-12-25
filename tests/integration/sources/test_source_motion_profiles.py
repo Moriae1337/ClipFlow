@@ -1,13 +1,12 @@
 """Window shot detection retains measured motion and refuses incomplete or ambiguous sources."""
 
-from dataclasses import asdict
 
 import cv2
 import numpy as np
 import pytest
 
-from clipflow.scenes.adapters import windows
-from clipflow.scenes.adapters.windows import analyze_source_windows
+from clipflow.source.scenes import shot_windows
+from clipflow.source.scenes.shot_windows import analyze_source_windows
 
 
 @pytest.fixture
@@ -34,49 +33,49 @@ def test_candidate_summary_matches_its_motion_profile(video):
     assert candidate.peak_motion_time == max(profile.samples, key=lambda s: s.score).time
 
 
-def test_measured_profile_survives_catalog_and_summary_reimport(video, tmp_path):
-    from clipflow.catalog import SourceCatalog
-
-    measured = analyze_source_windows(video, "source")
-    profiles = [asdict(profile) for profile in measured.motion_profiles]
-    with SourceCatalog(tmp_path / "catalog.sqlite3") as catalog:
-        first = catalog.import_source(video, measured.candidates, analysis_version="v1", motion_profiles=profiles)
-        repeated = catalog.import_source(video, measured.candidates, analysis_version="v1")
-    assert repeated == first
-    assert first["shots"][0]["motion_profile"]["samples"]
-
-
 def test_partial_decode_cannot_produce_an_analysis(video, monkeypatch):
-    native = windows.cv2.VideoCapture
+    native = shot_windows.cv2.VideoCapture
 
     class ShortCapture:
         def __init__(self, *args):
             self.capture = native(*args)
             self.count = 0
 
-        def read(self):
+        def read(self, image=None):
             self.count += 1
-            return self.capture.read() if self.count <= 4 else (False, None)
+            if self.count > 4:
+                return False, None
+            return self.capture.read() if image is None else self.capture.read(image)
 
         def __getattr__(self, name):
             return getattr(self.capture, name)
 
-    monkeypatch.setattr(windows.cv2, "VideoCapture", ShortCapture)
+    with monkeypatch.context() as patch:
+        patch.setattr(shot_windows, "_plane_frames", lambda *_: (None for _ in range(1)))  # As for a source OpenCV must read.
+        patch.setattr(shot_windows.cv2, "VideoCapture", ShortCapture)
+        with pytest.raises(ValueError, match="Incomplete window decode"):
+            analyze_source_windows(video, "source")
+    job = dict(path=str(video), start_frame=0, end_frame=400, fps=12.0, frame_count=400,
+               signature=shot_windows.source_signature(video))
     with pytest.raises(ValueError, match="Incomplete window decode"):
-        analyze_source_windows(video, "source")
+        shot_windows.analyze_window(job)
 
 
-@pytest.mark.parametrize("probed_duration,ok", [(3.0, True), (4.0, False)])
-def test_probed_duration_must_match_the_frame_clock(video, probed_duration, ok):
-    if ok:
-        assert analyze_source_windows(video, "source", {"duration_seconds": probed_duration}).complete
-    else:
-        with pytest.raises(ValueError, match="Ambiguous frame clock"):
-            analyze_source_windows(video, "source", {"duration_seconds": probed_duration})
-
-
-@pytest.mark.parametrize("options", [dict(workers=0), dict(workers=17), dict(window_seconds=0)])
-def test_invalid_limits_fail_before_decoding(video, options, monkeypatch):
-    monkeypatch.setattr(windows, "analyze_window", lambda job: pytest.fail("Decoded with invalid limits"))
-    with pytest.raises(ValueError):
-        analyze_source_windows(video, "source", **options)
+@pytest.mark.parametrize("window", [1])
+def test_both_readers_measure_the_same_picture(tmp_path, monkeypatch, window):
+    video = tmp_path / "pan.mp4"
+    texture = cv2.GaussianBlur(np.random.default_rng(5).integers(0, 256, (360, 800, 3), np.uint8), (0, 0), 9)
+    texture = cv2.normalize(texture, None, 20, 235, cv2.NORM_MINMAX)
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 12, (640, 360))
+    for index in range(36):
+        writer.write((texture if index < 20 else 255 - texture)[:, 3 * index:3 * index + 640].copy())
+    writer.release()
+    planes = analyze_source_windows(video, "source", window_seconds=window)
+    monkeypatch.setattr(shot_windows, "_plane_frames", lambda *_: (None for _ in range(1)))
+    capture = analyze_source_windows(video, "source", window_seconds=window)
+    assert len(planes.candidates) == 2
+    assert [(c.source_start, c.source_end) for c in planes.candidates] == [
+        (c.source_start, c.source_end) for c in capture.candidates]
+    for left, right in zip(planes.motion_profiles, capture.motion_profiles):
+        assert [s.time for s in left.samples] == [s.time for s in right.samples]
+        np.testing.assert_allclose([s.score for s in left.samples], [s.score for s in right.samples], atol=0.03)

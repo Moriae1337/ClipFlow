@@ -1,13 +1,13 @@
 """Compare opt-in line evidence with the actual single-line selection policy."""
 
-import json
 
 import pytest
 
-from clipflow.application.editing.agent_cut import find_lines, line_spans
-from clipflow.catalog import SourceCatalog, fingerprint_source
-from clipflow.contracts.speech import SpeechAnalysis
-from clipflow.dialogue.store import save_transcript
+from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.editing.dialogue.line_placement import find_lines, line_spans
+from clipflow.source.catalog.catalog_cache import fingerprint_source
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.dialogue.transcript_store import save_transcript
 
 
 @pytest.fixture
@@ -65,39 +65,3 @@ def test_explicit_evidence_matches_placement(source):
         for key, value in row["single_line"].items():
             assert value == pytest.approx(span[key], abs=1e-6)
     assert find_lines(video, 9, 11, catalog=catalog, include_details=True)["lines"] == []
-
-
-def test_mcp_details_are_optional(tmp_path, source):
-    pytest.importorskip("mcp")
-    import anyio
-
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.tools import create_server
-
-    video, catalog, _, revision = source
-
-    async def run():
-        jobs = EditJobs(Workspace(tmp_path))
-        try:
-            server = create_server(jobs)
-            tool = next(t for t in await server.list_tools() if t.name == "find_lines")
-            assert tool.inputSchema["properties"]["include_details"]["default"] is False
-            args = dict(video=video.name, catalog_path=catalog.name, start=1.1, end=1.2)
-            for extra in ({}, {"include_details": True}):
-                reply = await server.call_tool("find_lines", {**args, **extra})
-                content = reply[0] if isinstance(reply, tuple) else reply
-                result = json.loads(content[0].text)
-                assert result.get("transcript_id") == (revision if extra else None)
-                assert [r["line"] for r in result["lines"]] == [0]
-                assert ("single_line" in result["lines"][0]) == bool(extra)
-            selection = dict(segments=[0], word_range=[1, 2], padding=[.1, .15])
-            reply = await server.call_tool("find_lines", dict(args, selections=[selection]))
-            content = reply[0] if isinstance(reply, tuple) else reply
-            selected, = json.loads(content[0].text)["selections"]
-            assert selected["source_start"] == pytest.approx(1.4) and selected["source_end"] == pytest.approx(1.9)
-            assert selected["text"] == "confidence"
-        finally:
-            jobs.close()
-
-    anyio.run(run)

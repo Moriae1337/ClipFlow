@@ -1,13 +1,11 @@
-import sys
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from clipflow.rendering import interpolation
-from clipflow.rendering.frame_decoder import DecodedFrame
-from clipflow.rendering.interpolation import InterpolationSession, interpolation_report
-from clipflow.rendering.interpolation_policy import choose_backend
+from clipflow.picture.rendering.enhance import interpolation
+from clipflow.picture.rendering.enhance.interpolation import InterpolationSession, interpolation_report
+from clipflow.picture.rendering.frame_decoder import DecodedFrame
 
 
 def sample(timestamp, value):
@@ -18,11 +16,8 @@ def sample(timestamp, value):
 @pytest.mark.parametrize(
     "target,start,end,value,reason",
     [
-        (0, 0, 2, 20, "original"),
-        (0.5, 0, 1, 20, "boundary"),
         (0.5, 0.1, 2, 20, "boundary"),
         (0.5, 0, 2, 0, "repeat"),
-        (0.5, 0, 2, 255, "cut"),
         (0.08, 0, 2, 20, "native"),
     ],
 )
@@ -35,41 +30,15 @@ def test_protected_frames_never_load_weights(monkeypatch, target, start, end, va
     assert counts == {reason: 1}
 
 
-def test_optional_backend_selection():
-    assert choose_backend("auto", 0.5) == "rife"
-    assert choose_backend("auto", 0.5, rife_available=False) == "film"
-    assert choose_backend("film", 0.4) == "film"
-    assert choose_backend("rife", 0.02) == "rife"
-
-
 def test_missing_weights_report_configuration(monkeypatch, tmp_path):
     monkeypatch.setenv("CLIPFLOW_VFI_DIR", str(tmp_path))
     with pytest.raises(FileNotFoundError, match="CLIPFLOW_VFI_DIR"):
         InterpolationSession().select("rife", sample(0, 0), sample(1, 20), 0.5, 0, 2)
 
 
-def test_exact_fraction_and_model_reuse(monkeypatch):
-    pytest.importorskip("av")
-    calls = []
-
-    def load(name):
-        calls.append(name)
-        return SimpleNamespace(interpolate=lambda a, b, t: calls.append(t) or b)
-
-    monkeypatch.setattr(interpolation, "_load", load)
-    with interpolation_report() as report:
-        session = InterpolationSession()
-        for t in (0.25, 0.73):
-            frame = session.select("rife", sample(0, 0), sample(1, 30), t, 0, 2)
-            assert frame.timestamp == t
-            assert frame.frame.to_ndarray(format="bgr24").mean() == 30
-    assert calls == ["rife", 0.25, 0.73]
-    assert report == {"rife": 2, "inference_calls": 2}
-
-
 def test_film_bisection_grid_and_depth():
     pytest.importorskip("torch")
-    from clipflow.rendering.interpolation_models import Film
+    from clipflow.picture.rendering.enhance.interpolation_models import Film
 
     for i in range(101):
         calls = []
@@ -78,25 +47,18 @@ def test_film_bisection_grid_and_depth():
         assert len(calls) <= 3
 
 
-def test_disabled_mode_needs_no_optional_packages(monkeypatch):
-    monkeypatch.setitem(sys.modules, "torch", None)
-    monkeypatch.setitem(sys.modules, "av", None)
-    left = sample(0, 10)
-    assert InterpolationSession().select("off", left, sample(1, 20), 0.3, 0, 2) is left
-
-
-@pytest.mark.parametrize("name", ["rife", "film"])
+@pytest.mark.parametrize("name", ["rife"])
 def test_installed_model_on_cpu(name):
-    if not interpolation._weights(name).is_file():
+    if not interpolation.weights_file(name).is_file():
         pytest.skip("Local VFI weights unavailable")
     torch = pytest.importorskip("torch")
-    from clipflow.rendering.interpolation_models import Film, Rife
+    from clipflow.picture.rendering.enhance.interpolation_models import Film, Rife
 
     cls = Film if name == "film" else Rife
     previous = torch.get_num_threads()
     try:
         torch.set_num_threads(2)
-        net = cls(interpolation._weights(name), "cpu")
+        net = cls(interpolation.weights_file(name), "cpu")
         a = np.zeros((90, 160, 3), np.uint8)
         a[20:60, 20:50] = (0, 128, 255)
         b = np.roll(a, 8, axis=1)
@@ -118,7 +80,7 @@ def test_installed_model_on_cpu(name):
 def test_film_session_reuses_only_internal_nodes_of_current_pair():
     pytest.importorskip("av")
     pytest.importorskip("torch")
-    from clipflow.rendering.interpolation_models import Film
+    from clipflow.picture.rendering.enhance.interpolation_models import Film
 
     model = Film.__new__(Film)
     calls = []

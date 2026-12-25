@@ -4,12 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
-from tests.integration.rendering import test_mapped_renderer
 
-from clipflow.application.editing.time_map_render import render_time_map
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.plan import EditPlan, TimelineClip
-from clipflow.contracts.time_map import TimeKeyframe, TimeMap
+from clipflow.core.contracts.plan import EditPlan, TimelineClip
+from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
+from clipflow.core.workspace import Workspace
+from clipflow.editing.project.time_map_render import render_time_map
+from tests.integration.rendering import test_mapped_renderer
 
 media = test_mapped_renderer.media
 
@@ -33,7 +33,18 @@ def test_default_omitted_and_mapped_options_round_trip():
         original = plan(mode=mode)
         assert EditPlan.model_validate_json(original.model_dump_json()) == original
     with pytest.raises(ValidationError, match="requires a time_map"):
-        TimelineClip.model_validate(dict(plan(mode="rife").clips[0].model_dump(), time_map=None))
+        TimelineClip(asset_path="a.mkv", source_start=0, source_end=2, timeline_start=0, timeline_end=2,
+                     interpolation="rife")
+
+
+def test_interpolated_constant_speed_becomes_a_straight_map():
+    slow = dict(asset_path="input.mkv", source_start=0, source_end=1, timeline_start=0, timeline_end=2, speed=0.5)
+    clip = TimelineClip.model_validate(dict(slow, interpolation="rife"))
+    assert clip == plan(mode="rife").clips[0]
+    assert TimelineClip.model_validate_json(clip.model_dump_json()) == clip
+    assert TimelineClip.model_validate(slow).time_map is None
+    with pytest.raises(ValidationError, match="does not match"):
+        TimelineClip.model_validate(dict(slow, interpolation="rife", timeline_end=1.5))
 
 
 def test_workspace_rejects_external_source(tmp_path):
@@ -45,8 +56,8 @@ def test_sdk_render_report_and_replayable_snapshot(media, monkeypatch):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
-    from clipflow.rendering import interpolation
+    from clipflow.picture.rendering.enhance import interpolation
+    from tests.helpers.operations_server import create_server
 
     workspace = Workspace(Path(media[0]).parent)
     server = create_server(SimpleNamespace(workspace=workspace))
@@ -76,7 +87,7 @@ def test_sdk_effects_without_time_map(media):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     workspace = Workspace(Path(media[0]).parent)
     server = create_server(SimpleNamespace(workspace=workspace))

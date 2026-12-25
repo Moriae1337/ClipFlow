@@ -2,19 +2,18 @@
 
 import io
 import json
-from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.effects.adapters import openverse
+from clipflow.agent.jobs import EditJobs
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx import registry as openverse
+from clipflow.sound.sfx.registry import SFXRegistry
 
 
 @pytest.fixture
 def jobs(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
     instance = EditJobs(Workspace(tmp_path))
     try:
         yield instance
@@ -22,10 +21,9 @@ def jobs(tmp_path, monkeypatch):
         instance.close()
 
 
-def test_shared_sounds_are_explicit_and_scoped(tmp_path, monkeypatch):
+def test_project_folder_leads_the_shared_library(tmp_path, monkeypatch, choose_project_folder):
     data = tmp_path / "data"
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(data))
-    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
     root = tmp_path / "edit"
     sound = data / "sfxs" / "Hits" / "click.wav"
     for path in (sound, root / "sfxs" / "click.wav", data / "private.wav", sound.with_suffix(".txt")):
@@ -33,8 +31,25 @@ def test_shared_sounds_are_explicit_and_scoped(tmp_path, monkeypatch):
         path.touch()
     jobs = EditJobs(Workspace(root))
     try:
-        assert jobs.search_sfx("click", None, 1, 5)["results"][0]["path"] == "sfxs/click.wav"
-        rows = jobs.search_sfx("click", ["shared:sfx", "shared:sfx/Hits"], 1, 5)["results"]
+        found = [row["path"] for row in SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=None)["results"]]
+        assert found == ["shared:sfx/Hits/click.wav"]  # A workspace folder is not picked up on its own.
+        mine = tmp_path / "My SFX"
+        mine.mkdir()
+        (mine / "click.wav").touch()
+        folder = choose_project_folder(mine)
+        found = [row["path"] for row in SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=None)["results"]]
+        assert found == [folder + "/click.wav", "shared:sfx/Hits/click.wav"]
+        for ref in (folder + "/../data/private.wav", "project:00000000/click.wav/x", str(mine / "click.wav")):
+            with pytest.raises(ValueError):
+                jobs.workspace.sound_effect(ref)
+        # An edit keeps its sound after another folder, or none, is chosen; a moved folder is found again.
+        choose_project_folder(root)
+        assert jobs.workspace.sound_effect(found[0]) == mine / "click.wav"
+        choose_project_folder(mine.rename(tmp_path / "Moved"))
+        assert jobs.workspace.sound_effect(found[0]) == tmp_path / "Moved/click.wav"
+        choose_project_folder(None)
+        assert not list(root.glob("over*")) and len(SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=None)["results"]) == 1
+        rows = SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=["shared:sfx", "shared:sfx/Hits"])["results"]
         assert [row["path"] for row in rows] == ["shared:sfx/Hits/click.wav"]
         assert jobs.workspace.sound_effect(rows[0]["path"]) == sound
         for ref in ("shared:sfx/../private.wav", "shared:sfx/Hits/click.txt", str(sound)):
@@ -44,7 +59,7 @@ def test_shared_sounds_are_explicit_and_scoped(tmp_path, monkeypatch):
             jobs.workspace.audio(rows[0]["path"])
         monkeypatch.delenv("CLIPFLOW_DATA_DIR")
         with pytest.raises(ValueError, match="unavailable"):
-            jobs.search_sfx("", ["shared:sfx"], 1, 5)
+            SFXRegistry(jobs.workspace).search("local", "", 1, 5, folders=["shared:sfx"])
     finally:
         jobs.close()
 
@@ -55,17 +70,18 @@ def test_local_library(jobs, tmp_path, monkeypatch):
         path = tmp_path / name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.touch()
-    assert jobs.search_sfx("", None, 1, 10)["results"][0]["path"] == "sfxs/Whoosh/Deep.WAV"
+    with pytest.raises(ValueError, match="Settings"):
+        SFXRegistry(jobs.workspace).search("local", "", 1, 10, folders=None)
     folders = ["sfxs", "sfxs/Whoosh", "pack"]
-    first = jobs.search_sfx("DEEP whoosh", folders, 1, 1)
+    first = SFXRegistry(jobs.workspace).search("local", "DEEP whoosh", 1, 1, folders=folders)
     assert first["results"][0]["path"] == "pack/Deep Whoosh.ogg"
     assert first["next_page"] == 2
-    second = jobs.search_sfx("deep whoosh", folders, 2, 1)
+    second = SFXRegistry(jobs.workspace).search("local", "deep whoosh", 2, 1, folders=folders)
     assert second["results"][0]["path"] == "sfxs/Whoosh/Deep.WAV"
     assert second["next_page"] is None
     for invalid in [[".."], ["absent"], [], [""]]:
         with pytest.raises(ValueError):
-            jobs.search_sfx("", invalid, 1, 10)
+            SFXRegistry(jobs.workspace).search("local", "", 1, 10, folders=invalid)
 
 
 def test_online_metadata(jobs, monkeypatch):
@@ -81,7 +97,7 @@ def test_online_metadata(jobs, monkeypatch):
         return io.BytesIO(json.dumps({"page_count": 2, "results": items}).encode())
 
     monkeypatch.setattr(openverse, "urlopen", respond)
-    result = jobs.search_openverse_sfx("whoosh & hit", 1, 3)
+    result = SFXRegistry(jobs.workspace).search("openverse", "whoosh & hit", 1, 3)
     assert result["next_page"] == 2
     item, = result["results"]
     assert item["duration_ms"] == 490
@@ -96,119 +112,53 @@ def test_invalid_requests_and_network_errors(jobs, monkeypatch):
     monkeypatch.setattr(openverse, "urlopen", offline)
     for query, page, limit in [(" ", 1, 1), ("wind", 0, 1), ("wind", 1, 11)]:
         with pytest.raises(ValueError):
-            jobs.search_openverse_sfx(query, page, limit)
+            SFXRegistry(jobs.workspace).search("openverse", query, page, limit)
     with pytest.raises(RuntimeError, match="Openverse"):
-        jobs.search_openverse_sfx("wind", 1, 1)
+        SFXRegistry(jobs.workspace).search("openverse", "wind", 1, 1)
 
 
-@pytest.fixture
-def config(tmp_path, monkeypatch):
-    path = tmp_path / "sfx.toml"
-    monkeypatch.setenv("CLIPFLOW_SFX_CONFIG", str(path))
+def test_freesound_sends_its_key_only_in_a_header_and_keeps_licences(jobs, monkeypatch):
+    import io
 
-    def write(text):
-        path.write_text(text, encoding="utf-8")
+    from clipflow.sound.sfx import registry as freesound
 
-    return write
+    monkeypatch.delenv("FREESOUND_API_KEY", raising=False)
+    monkeypatch.setattr(freesound, "urlopen", lambda *a, **kw: pytest.fail("unexpected network"))
+    registry = SFXRegistry(jobs.workspace)
+    assert {p["name"]: p["status"] for p in registry.describe()["providers"]}["freesound"] == "missing_key"
+    with pytest.raises(ValueError, match="API key"):
+        registry.search("freesound", "rain", 1, 2)
 
+    monkeypatch.setenv("FREESOUND_API_KEY", "fs-secret-1234")
+    seen = []
 
-def test_builtin_settings(jobs, tmp_path, config):
-    config('[sfx.local]\nfolders=["my pack"]\n[sfx.openverse]\nenabled=false')
-    folder = tmp_path / "my pack"
-    folder.mkdir()
-    (folder / "swish.wav").touch()
-    assert jobs.search_sfx("swish", None, 1, 1)["results"][0]["path"] == "my pack/swish.wav"
-    with pytest.raises(ValueError, match="disabled"):
-        jobs.search_openverse_sfx("air", 1, 1)
-    config("[sfx.local]\nenabled=false")
-    with pytest.raises(ValueError, match="disabled"):
-        jobs.search_sfx("", ["my pack"], 1, 1)
+    def respond(request, timeout):
+        seen.append(request)
+        body = {"next": "https://freesound.org/apiv2/search/text/?page=2", "results": [
+            {"id": 7, "name": "Rain on tin", "username": "someone", "duration": 2.5,
+             "license": "http://creativecommons.org/licenses/by/4.0/", "url": "https://freesound.org/s/7/"},
+            {"id": 8, "name": "Drops", "username": "other", "duration": 1,
+             "license": "http://creativecommons.org/publicdomain/zero/1.0/", "url": "https://freesound.org/s/8/"}]}
+        return io.BytesIO(json.dumps(body).encode())
 
+    monkeypatch.setattr(freesound, "urlopen", respond)
+    result = SFXRegistry(jobs.workspace).search("freesound", "rain", 1, 2)
+    assert [(r["title"], r["license"], r["duration_ms"]) for r in result["results"]] == [
+        ("Rain on tin", "cc-by", 2500), ("Drops", "cc0", 1000)]
+    assert result["next_page"] == 2 and result["results"][0]["creator"] == "someone"
+    assert "fs-secret" not in seen[0].full_url and seen[0].get_header("Authorization") == "Token fs-secret-1234"
 
-@pytest.mark.parametrize("bad", ["[sfx", "[sfx.local]\nplugin='bad'", "[sfx.demo]\napi_key='private'"])
-def test_invalid_config(jobs, config, bad):
-    config(bad)
-    with pytest.raises(ValueError, match="CLIPFLOW_SFX_CONFIG") as exc:
-        jobs.sfx_registry()
-    assert "private" not in str(exc.value)
+    def broken(request, timeout):
+        raise OSError("401 for fs-secret-1234")
 
-
-def test_status_and_explicit_activation(jobs, config, monkeypatch):
-    from clipflow.application.mcp import sfx_registry
-
-    config('[sfx.hidden]\nplugin="demo"\n[sfx.studio]\nplugin="demo"\nenabled=true\napi_key_env="DEMO_KEY"')
-    monkeypatch.delenv("DEMO_KEY", raising=False)
-    for matches, status in [([], "not_installed"), ([1, 2], "ambiguous"), ([1], "missing_key")]:
-        monkeypatch.setattr(sfx_registry.metadata, "entry_points", lambda matches=matches, **kw: matches)
-        registry = jobs.sfx_registry()
-        assert [item["name"] for item in registry.describe()["providers"]] == ["local", "openverse", "studio"]
-        assert registry.describe()["providers"][-1]["status"] == status
-        with pytest.raises(ValueError, match=status):
-            registry.needs_confirmation("studio")
-        with pytest.raises(ValueError, match="disabled"):
-            registry.search("hidden", "wind", 1, 1)
+    monkeypatch.setattr(freesound, "urlopen", broken)
+    with pytest.raises(RuntimeError) as error:
+        SFXRegistry(jobs.workspace).search("freesound", "rain", 1, 2)
+    assert "fs-secret" not in str(error.value) and error.value.__cause__ is None
 
 
-def test_plugin_discovery_and_consent(jobs, tmp_path, config, monkeypatch):
-    import sys
-
-    pytest.importorskip("mcp")
-    import anyio
-    from mcp.server.fastmcp import Context
-    from mcp.server.fastmcp.exceptions import ToolError
-
-    from clipflow.interfaces.mcp.tools import create_server
-
-    metadata = tmp_path / "demo_sound-1.0.dist-info"
-    metadata.mkdir()
-    (metadata / "METADATA").write_text("Name: demo-sound\nVersion: 1.0\n")
-    (metadata / "entry_points.txt").write_text("[clipflow.sfx]\ndemo = demo_sound:Library\n")
-    (tmp_path / "demo_sound.py").write_text(
-        "class Library:\n"
-        "    def __init__(self, api_key): self.key = api_key\n"
-        "    def search(self, query, page, limit):\n"
-        "        if query == 'error': raise RuntimeError(self.key)\n"
-        "        if query == 'leak': return [{'title': self.key}], False\n"
-        "        return [{'title': query, 'duration_ms': 320}], page == 1\n"
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setenv("DEMO_KEY", "example-private-value")
-    config('[sfx.studio]\nplugin="demo"\nenabled=true\napi_key_env="DEMO_KEY"')
-    args = {"provider": "studio", "query": "whoosh", "limit": 1}
-
-    async def call(name, params):
-        response = await server.call_tool(name, params)
-        parts = response[0] if isinstance(response, tuple) else response
-        return json.loads(parts[0].text)
-
-    async def check():
-        sources = await call("list_sfx_providers", {})
-        assert sources["providers"][-1] == {"name": "studio", "status": "ready", "require_confirmation": True}
-        assert "DEMO_KEY" not in str(sources)
-        with pytest.raises(ValueError, match="requires confirmation"):
-            jobs.sfx_registry().search("studio", "wind", 1, 1)
-        with pytest.raises(ToolError, match="confirmation unavailable"):
-            await call("search_provider_sfx", args)
-
-        async def ask(self, message, schema):
-            assert "studio" in message and "whoosh" in message
-            return SimpleNamespace(action=action, data=schema(approve=True))
-
-        monkeypatch.setattr(Context, "elicit", ask)
-        action = "decline"
-        assert await call("search_provider_sfx", args) == {"cancelled": True}
-        assert "demo_sound" not in sys.modules
-        action = "accept"
-        result = await call("search_provider_sfx", args)
-        assert result == {"results": [{"provider": "studio", "title": "whoosh", "duration_ms": 320}],
-                          "next_page": 2}
-        for query in ["error", "leak"]:
-            with pytest.raises(RuntimeError, match="plugin failed") as exc:
-                jobs.sfx_registry().search("studio", query, 1, 1, confirmed=True)
-            assert "example-private-value" not in str(exc.value)
-
-    server = create_server(jobs)
-    try:
-        anyio.run(check)
-    finally:
-        sys.modules.pop("demo_sound", None)
+def test_only_named_libraries_are_searched(jobs):
+    names = [row["name"] for row in SFXRegistry(jobs.workspace).describe()["providers"]]
+    assert names == ["local", "openverse", "freesound"]
+    with pytest.raises(ValueError, match="Unknown"):
+        SFXRegistry(jobs.workspace).search("studio", "wind", 1, 1)

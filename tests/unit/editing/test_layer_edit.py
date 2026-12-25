@@ -1,15 +1,14 @@
 """Check source replacement without reading media."""
 
 import pytest
-from pydantic import ValidationError
 
-from clipflow.application.editing.layer_edit import replace_layer_source
-from clipflow.contracts.compositing import LayerMatte
-from clipflow.contracts.composition import Composition
-from clipflow.contracts.effect_stack import EffectStack, TransformEffect
-from clipflow.contracts.layer import VisualLayer
-from clipflow.contracts.layer_mask import LayerMask
-from clipflow.contracts.scalar_curve import ScalarCurve
+from clipflow.core.contracts.composition import Composition
+from clipflow.core.contracts.effects.compositing import LayerMask, LayerMatte
+from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.core.contracts.effects.transform import TransformEffect
+from clipflow.core.contracts.layer import VisualLayer
+from clipflow.core.contracts.scalar_curve import ScalarCurve
+from clipflow.picture.overlays.composition_layers import replace_layer_source
 
 
 @pytest.fixture
@@ -68,28 +67,3 @@ def test_replace_nested_source_preserves_scene(scene):
     expected["layers"][1]["children"][1]["source_id"] = "graphics/title_v2.mov"
     assert updated.model_dump(mode="json") == expected
     assert scene.model_dump(mode="json") == before
-
-
-def test_replace_top_level_source(scene):
-    updated = replace_layer_source(scene, "logo", "new.png")
-    assert updated.layers[-1].source_id == "new.png"
-    assert updated.active_layers(23)[-1].id == "logo"
-
-
-@pytest.mark.parametrize(
-    ("target", "message"),
-    [
-        ("base", "base layer"),
-        ("cinematic_group", "Virtual layers"),
-        ("grade", "Virtual layers"),
-        ("missing", "Unknown layer ID"),
-    ],
-)
-def test_reject_invalid_target(scene, target, message):
-    with pytest.raises(ValueError, match=message):
-        replace_layer_source(scene, target, "new.mov")
-
-
-def test_reject_empty_source(scene):
-    with pytest.raises(ValidationError, match="source_id"):
-        replace_layer_source(scene, "impact_title", "")

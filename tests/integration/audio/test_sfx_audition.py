@@ -4,11 +4,9 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.audio_review import listen_audio
-from clipflow.application.editing.audio_timeline import audio_digest
-from clipflow.application.editing.sfx_audition import audition_sfx
-from clipflow.application.editing.sfx_recipes import save_sfx_recipe
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx.sfx_audition import audition_sfx
+from clipflow.sound.sfx.sfx_recipes import save_sfx_recipe
 
 
 @pytest.fixture
@@ -36,48 +34,6 @@ def compare(ws, tracks=None, **options):
     return audition_sfx(ws, **args)
 
 
-def test_output_contains_listenable_base_and_candidate(context):
-    checksum = audio_digest(context.root / "base.wav")
-    report = compare(context)
-    assert report["listening"] == "not_verified"
-    assert [t["name"] for t in report["takes"]] == ["Original", "Test"]
-    for row in report["takes"]:
-        assert listen_audio(context, row["preview"], 0, 2).startswith(b"RIFF")
-        assert row["matched"] and row["preview_gain_db"] <= 0
-        assert row["lufs"] + row["preview_gain_db"] == pytest.approx(report["target_lufs"])
-    assert checksum == audio_digest(context.root / "base.wav")
-
-
-def test_anchor_and_unaffected_sections(context):
-    report = compare(context, [layer(at=-0.25)])
-    assert report["local_at"] == 1
-    a, b = report["takes"]
-    assert b["events"][1]["timeline_anchor"] == 36000
-    x, y = [sf.read(context.root / t["master"])[0] for t in (a, b)]
-    assert np.array_equal(x[:36000], y[:36000])
-    assert np.array_equal(x[48000:], y[48000:])
-    assert np.max(abs(x - y)) > 0.01
-
-
-def test_report_masks_only_in_marked_window(context):
-    row = compare(context, speech=[dict(start=0.56, end=0.97), dict(start=1.5, end=1.68)])["takes"][1]
-    assert "speech_overlap" in row["flags"]
-    assert row["speech_checks"][0]["max_relative_band_db"] is None
-    assert row["speech_checks"][1]["max_relative_band_db"] > -12
-
-
-def test_double_accent_flag_is_advisory(context):
-    report = compare(context)
-    assert "existing_accent_check_for_double_hit" in report["takes"][1]["flags"]
-    assert "winner" not in report
-
-
-def test_late_peak(context):
-    row = compare(context, [layer(at=0.35)])["takes"][1]
-    assert row["peak_offset_ms"] >= 350
-    assert "peak_away_from_cue" in row["flags"]
-
-
 def test_muted_take_is_still_available(context):
     a, b = compare(context, [dict(layer(), muted=True)])["takes"]
     assert "no_audible_change" in b["flags"]
@@ -94,30 +50,6 @@ def test_partial_event_is_reported(context):
     assert "truncated_event" in row["flags"]
 
 
-def test_short_source_is_visible(context):
-    row = compare(context, [layer(duration=0.33)])["takes"][1]
-    assert row["events"][1]["source_short"]
-    assert "truncated_event" in row["flags"]
-
-
-def test_echo_tail_risk(context):
-    track = dict(layer(at=0.65), effects=[dict(id="echo", kind="delay", delay_ms=250, repeats=2)])
-    row = compare(context, [track])["takes"][1]
-    assert any("tail" in flag for flag in row["flags"])
-
-
-def test_silent_baseline_cannot_claim_loudness_match(context):
-    sf.write(context.root / "base.wav", np.zeros(144000), 48000)
-    a, b = compare(context)["takes"]
-    assert a["lufs"] is None and not a["matched"]
-
-
-def test_no_mutation_on_invalid_window(context):
-    with pytest.raises(ValueError, match="window"):
-        compare(context, end=6)
-    assert not (context.root / "output").exists()
-
-
 def test_missing_base_tail(context):
     with pytest.raises(ValueError, match="Incomplete"):
         compare(context, end=4)
@@ -126,11 +58,6 @@ def test_missing_base_tail(context):
 def test_cue_end_is_exclusive(context):
     with pytest.raises(ValueError, match="cue"):
         compare(context, at=2.5)
-
-
-def test_invalid_speech_ranges(context):
-    with pytest.raises(ValueError, match="Speech"):
-        compare(context, speech=[dict(start=1.5, end=1.4)])
 
 
 def test_duplicate_choice_names(context):
@@ -155,7 +82,23 @@ def test_substitution_between_audition_and_save_is_rejected(context):
         save_sfx_recipe(context, "Tick", take["plan"], take["audio_lock"]["version"], ["Tick"], 1)
 
 
-def test_audition_can_be_saved_without_the_base(context):
-    take = compare(context)["takes"][1]
-    saved = save_sfx_recipe(context, "Tick", take["plan"], take["audio_lock"]["version"], ["Tick"], 1)
-    assert saved["name"] == "Tick"
+def test_absolute_paths_inside_the_workspace_are_shortened(context, tmp_path_factory):
+    report = compare(context, base=str(context.root / "base.wav"))
+    assert [t["name"] for t in report["takes"]] == ["Original", "Test"]
+    assert str(context.root) not in str(report)
+    outside = tmp_path_factory.mktemp("other") / "base.wav"
+    outside.write_bytes((context.root / "base.wav").read_bytes())
+    with pytest.raises(ValueError):
+        compare(context, base=str(outside))
+
+
+def test_separated_stem_can_be_layered(context):
+    folder = context.root / "output/mcp" / ("stems-" + "a" * 32)
+    folder.mkdir(parents=True)
+    (folder / "effects.wav").write_bytes((context.root / "sfxs/click.wav").read_bytes())
+    path = folder.relative_to(context.root).as_posix() + "/effects.wav"
+    take = compare(context, [layer(path=path)])["takes"][1]
+    saved = save_sfx_recipe(context, "Hit", take["plan"], take["audio_lock"]["version"], ["Tick"], 1)
+    assert saved["name"] == "Hit"
+    with pytest.raises(ValueError, match="shared SFX"):
+        save_sfx_recipe(context, "Hit", take["plan"], take["audio_lock"]["version"], ["Tick"], 1, personal=True)

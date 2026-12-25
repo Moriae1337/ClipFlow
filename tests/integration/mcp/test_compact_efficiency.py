@@ -1,6 +1,7 @@
 """Check compact requests against the original operation and evidence contracts."""
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -10,10 +11,12 @@ from unittest.mock import Mock
 
 import pytest
 
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.mcp.compact import create_compact_server
-from clipflow.interfaces.mcp.compact_routes import CompactActions
+from clipflow.agent.jobs import EditJobs
+from clipflow.agent.mcp.replies import compact_report
+from clipflow.agent.mcp.routes import RoutedActions
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.workspace import Workspace
+from clipflow.editing.dialogue.voice_selection import LINE_FORMAT
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
@@ -24,7 +27,7 @@ def call(server, name, **arguments):
 
 
 def test_guide_sets_are_deduplicated_and_preserve_structured_fields():
-    server = create_compact_server(Mock())
+    server = create_server(Mock())
     result = call(server, "project_context", guides=["@picture", "@audio", "mix_audio.render"])
     data = json.loads(result[0].text)
     assert "\n" not in result[0].text
@@ -42,7 +45,7 @@ def test_scene_table_keeps_sparse_flags_nulls_and_thinning():
     jobs.prepare_source.return_value = {"state": "done"}
     rows = [{"shot": "a", "speech": None, "no_sound": 0.9}, {"shot": "b", "speech": 0.0}]
     jobs.look_source.return_value = dict(shots=rows, thinned=True, skipped=[[1, 2]], sheets=[])
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     args = dict(video="v.mp4", start=0, end=4, table=True)
     jobs.look_source.return_value["sheets"] = [b"preview"]
     visual = call(server, "inspect_scene", **args)
@@ -56,26 +59,43 @@ def test_scene_table_keeps_sparse_flags_nulls_and_thinning():
     assert data["thinned"] and data["skipped"] == [[1, 2]]
 
 
-def test_batch_shot_details_stay_ordered_across_missing_shot():
+def test_batch_shot_details_share_one_sheet_across_missing_shot():
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    strips = [cv2.imencode(".jpg", np.full((20, 80, 3), level, np.uint8))[1].tobytes() for level in (0, 255)]
     jobs = Mock()
     jobs.prepare_source.return_value = {"state": "done"}
-    jobs.look_shot.side_effect = [dict(shot="a", sheets=[b"a"]), ValueError("missing"), dict(shot="b", sheets=[b"b"])]
-    server = create_compact_server(jobs)
-    for invalid in ([], ["a", "a"], [" "], list("abcde")):
+    looks = dict(a=strips[:1], b=strips[1:])
+
+    def look(video, shot, **_):
+        if shot not in looks:
+            raise ValueError("missing")
+        return dict(shot=shot, sheets=looks[shot])
+
+    jobs.look_shot.side_effect = look
+    server = create_server(jobs)
+    for invalid in ([], ["a", "a"], [" "], list("abcdefghijklmnopq")):
         with pytest.raises(ToolError):
             call(server, "inspect_scene", video="v.mp4", shots=invalid)
     jobs.prepare_source.assert_not_called()
     parts = call(server, "inspect_scene", video="v.mp4", shots=["a", "x", "b"])
     jobs.prepare_source.assert_called_once_with("v.mp4")
     assert json.loads(parts[0].text)["shot"] == "a"
-    assert json.loads(parts[3].text) == {"shot": "x", "error": "missing"}
-    assert json.loads(parts[4].text)["shot"] == "b"
-    assert [part.type for part in parts].count("image") == 2
+    assert json.loads(parts[1].text) == {"shot": "x", "error": "missing"}
+    assert json.loads(parts[2].text)["shot"] == "b"
+    assert json.loads(parts[3].text) == {"rows": ["a", "b"]}
+    assert [part.type for part in parts].count("image") == 1
+    sheet = cv2.imdecode(np.frombuffer(base64.b64decode(parts[-1].data), np.uint8), cv2.IMREAD_COLOR)
+    assert sheet.shape == (40, 80, 3) and sheet[5].max() < 20 and sheet[35].min() > 235
+    assert [c.kwargs["size"] for c in jobs.look_shot.call_args_list] == ["strip"] * 3
+    jobs.look_shot.side_effect = [dict(shot="a", sheets=[b"a"])]
+    call(server, "inspect_scene", video="v.mp4", shot="a")
+    assert jobs.look_shot.call_args.kwargs["size"] == "large"
 
 
 def test_delivery_copies_mp4_without_overwriting_or_escaping(tmp_path):
     av = pytest.importorskip("av")
-    server = create_compact_server(EditJobs(Workspace(tmp_path)))
+    server = create_server(EditJobs(Workspace(tmp_path)))
     source = tmp_path / "output/mcp/test/composition.mp4"
     source.parent.mkdir(parents=True)
     with av.open(str(source), "w") as media:
@@ -86,7 +106,7 @@ def test_delivery_copies_mp4_without_overwriting_or_escaping(tmp_path):
     options = {"video": str(source), "filename": "final.mp4"}
     result = json.loads(call(server, "export_edit", action="deliver", options=options)[0].text)
     assert result["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
-    assert result["output"] == "output/final.mp4"
+    assert result["output"] == "output/final/final.mp4"
     assert (tmp_path / result["output"]).read_bytes() == source.read_bytes()
     for name in ("final.mp4", "../bad.mp4", "NUL.mp4", "C:bad.mp4", "bad.mp4:data"):
         with pytest.raises(ToolError):
@@ -96,7 +116,7 @@ def test_delivery_copies_mp4_without_overwriting_or_escaping(tmp_path):
 
 
 def test_batch_fields_are_small_and_full_schema_is_unchanged():
-    server = create_compact_server(Mock())
+    server = create_server(Mock())
     names = ["export_edit.project", "mix_audio.render", "compose_layers.adjust", "explore_motion.render"]
     full = [call(server, "project_context", guide_for=g, action=a)[0].text
             for g, a in (name.split(".") for name in names)]
@@ -109,7 +129,11 @@ def test_batch_fields_are_small_and_full_schema_is_unchanged():
         assert fields[name]["required"] == schema["required"]
     assert fields[names[0]]["defaults"]["reuse"] is True
     timing = call(server, "project_context", guides=["plan_cut.timing"])
-    assert "cut_times" in json.loads(timing[0].text)["guides"]["plan_cut.timing"]["fields"]
+    timing = json.loads(timing[0].text)["guides"]["plan_cut.timing"]
+    assert "cut_times" in timing["fields"]
+    # An agent that sees only "a list of objects" has to guess the field names of a line.
+    assert timing["formats"] == {"lines": LINE_FORMAT}
+    assert '\\"at_music\\": song_seconds' in call(server, "project_context", guide_for="plan_cut")[0].text
     sdk = call(server, "project_context", guide_for="python")
     assert json.loads(sdk[0].text)["interpreter"] == sys.executable
     assert "edit" in fields["export_edit.project.ProjectPlan"]["required"]
@@ -125,7 +149,7 @@ def test_batch_fields_are_small_and_full_schema_is_unchanged():
 
 
 def test_source_wait_observes_one_failure_then_recovers(tmp_path, monkeypatch):
-    from clipflow.application.sources import preparation
+    from clipflow.source import preparation
 
     jobs = EditJobs(Workspace(tmp_path))
     (tmp_path / "sample.mp4").touch()
@@ -143,7 +167,7 @@ def test_preview_wait_rechecks_same_request_only_on_completion():
     pending = dict(state="rendering", plans=["chapter"])
     jobs.apply_cut.side_effect = [pending, pending, dict(state="done", preview="result.mp4")]
     jobs.wait_for_cut.side_effect = [False, True]
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     for expected in ("rendering", "done"):
         reply = call(server, "preview_edit", plan="chapter", duck_db=-3, wait_seconds=10)
         assert json.loads(reply[0].text)["state"] == expected
@@ -160,8 +184,8 @@ def test_listen_batch_preserves_order_and_checks_bounds_before_sampling(monkeypa
         seen.append((action, args["start"], args["end"]))
         return []
 
-    monkeypatch.setattr(CompactActions, "call", sample)
-    server = create_compact_server(Mock())
+    monkeypatch.setattr(RoutedActions, "call", sample)
+    server = create_server(Mock())
     args = {"path": "cut.mp4", "ranges": [[12, 22], [0, 5]]}
     call(server, "review_edit", action="listen", options=args)
     assert seen == [("listen", 12, 17), ("listen", 17, 22), ("listen", 0, 5)]
@@ -178,8 +202,8 @@ def test_project_summary_keeps_qa_and_full_report(monkeypatch):
     async def render(self, group, action, options):
         return report
 
-    monkeypatch.setattr(CompactActions, "call", render)
-    server = create_compact_server(Mock())
+    monkeypatch.setattr(RoutedActions, "call", render)
+    server = create_server(Mock())
     args = {"options": {"plan": "edit.json", "render": True}}
     result = json.loads(call(server, "export_edit", **args, summary=True)[0].text)
     assert result["report"] == "output/run/report.json"
@@ -189,15 +213,15 @@ def test_project_summary_keeps_qa_and_full_report(monkeypatch):
 
 
 def test_batch_error_never_credits_undelivered_audio(tmp_path, monkeypatch):
-    from clipflow.application.editing import audio_review
-    from clipflow.application.mcp import edit_workflow
+    from clipflow.agent import edit_workflow
+    from clipflow.sound import sound_review as audio_review
 
     wav = io.BytesIO()
     with wave.open(wav, "wb") as stream:
         stream.setparams((2, 2, 48000, 0, "NONE", ""))
         stream.writeframes(bytes(48000))
     (tmp_path / "cut.mp4").write_bytes(b"test")
-    server = create_compact_server(EditJobs(Workspace(tmp_path)))
+    server = create_server(EditJobs(Workspace(tmp_path)))
     record = Mock()
     monkeypatch.setattr(edit_workflow, "record_samples", record)
     reader = Mock(side_effect=[wav.getvalue(), ValueError("missing audio"), wav.getvalue(), wav.getvalue()])
@@ -220,14 +244,14 @@ def test_clip_revision_revalidates_source_duration_and_preserves_original(tmp_pa
     path = tmp_path / "project.json"
     path.write_text(json.dumps(plan))
     jobs = Mock(workspace=Workspace(tmp_path))
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     received = []
 
     async def render(self, group, action, options):
         received.append(options)
         return {"total": 48}
 
-    monkeypatch.setattr(CompactActions, "call", render)
+    monkeypatch.setattr(RoutedActions, "call", render)
     update = {"index": 0, "speed": 0.5, "source_end": 1}
     for render_now in (False, True):
         args = {"plan": path.name, "clip_updates": [update], "render": render_now}
@@ -247,7 +271,7 @@ def test_clip_revision_revalidates_source_duration_and_preserves_original(tmp_pa
 def test_music_batch_checks_all_windows_and_preserves_song_seconds():
     jobs = Mock()
     jobs.look_song.side_effect = lambda audio, a, b: {"range": [a, b], "beats": [[a, 0.125]]}
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     for spans in ([], [[0, 3], [4, 35]], [[0, 1]] * 4, [[1]], [[2, 1]]):
         with pytest.raises(ToolError):
             call(server, "inspect_music", audio="music.wav", options={"ranges": spans})
@@ -259,48 +283,49 @@ def test_music_batch_checks_all_windows_and_preserves_song_seconds():
     assert json.loads(batch[0].text)["windows"] == expected
 
 
-def test_effects_guide_matches_explicit_fields():
-    server = create_compact_server(Mock())
-    result = call(server, "project_context", guides=["@effects", "compose_layers.adjust.ScalarKey"])
-    guides = json.loads(result[0].text)["guides"]
-    assert len(guides) == 9
-    assert all("fields" in item for item in guides.values())
-    explicit = call(server, "project_context", guides=list(guides))
-    assert json.loads(explicit[0].text)["guides"] == guides
-
-
-def test_table_with_frames_waits_for_complete_preparation():
+@pytest.mark.parametrize("table", [True])
+def test_pictures_come_before_the_transcript_and_say_so(table):
     jobs = Mock()
     jobs.prepare_source.return_value = {"state": "preparing", "shots": 3}
-    result = call(create_compact_server(jobs), "inspect_scene", video="clip.mp4", start=0, end=3,
-                  table=True, include_frames=True, wait_seconds=1)
-    assert json.loads(result[0].text)["state"] == "preparing"
-    jobs.look_source.assert_not_called()
-
-
-@pytest.mark.parametrize("name,action", [
-    ("compose_layers", "color"), ("mix_audio", "render"), ("export_edit", "project"),
-])
-def test_plain_reports_preserve_all_fields_and_review_instructions(monkeypatch, name, action):
-    report = {"timeline": [0.0, None, 1.123456789], "review_workflow": {"next": "Check: a, b"}}
-
-    async def respond(self, group, action, options):
-        return report
-
-    monkeypatch.setattr(CompactActions, "call", respond)
-    parts = call(create_compact_server(Mock()), name, action=action, options={})
-    assert json.loads(parts[0].text) == report
-    assert len(parts[0].text) < len(json.dumps(report, indent=2))
+    jobs.look_source.return_value = {"shots": [{"shot": "abc", "speech": None}], "sheets": [b"sheet"]}
+    jobs.look_shot.side_effect = lambda *args, **kwargs: {"shot": "abc", "speech": None, "lines": [], "sheets": []}
+    server = create_server(jobs)
+    result = call(server, "inspect_scene", video="clip.mp4", start=0, end=3, table=table, wait_seconds=1)
+    assert json.loads(result[0].text)["transcript"] == "preparing" and result[-1].mimeType == "image/jpeg"
+    jobs.prepare_source.assert_called_with("clip.mp4", wait_seconds=1, until_shots=True)
+    close = json.loads(call(server, "inspect_scene", video="clip.mp4", shot="abc")[0].text)
+    assert close["lines"] is None and close["transcript"] == "preparing"
+    jobs.prepare_source.return_value = {"state": "done"}
+    close = json.loads(call(server, "inspect_scene", video="clip.mp4", shot="abc")[0].text)
+    assert close["lines"] == [] and "transcript" not in close
 
 
 def test_already_wrapped_reports_keep_metadata_and_media():
     from mcp.types import TextContent
 
-    from clipflow.interfaces.mcp.compact import _compact_report
-
     block = TextContent(type="text", text='{ "time": 1.5 }')
-    assert _compact_report([block])[0].text == '{"time":1.5}'
+    assert compact_report([block])[0].text == '{"time":1.5}'
     assert block.text == '{ "time": 1.5 }'
-    assert _compact_report([block, block]) == [block, block]
+    assert compact_report([block, block]) == [block, block]
     block.text = "{unfinished"
-    assert _compact_report([block]) == [block]
+    assert compact_report([block]) == [block]
+
+
+def test_several_sound_passages_separate_in_one_call(tmp_path, monkeypatch):
+    from clipflow.sound import sound_timeline
+
+    def separate(workspace, path, start, end, model):
+        if start == 5:
+            raise ValueError("No audio in the requested interval.")
+        return dict(source=path, stem_origin=start, model=model)
+
+    monkeypatch.setattr(sound_timeline, "separate_audio", separate)
+    server = create_server(EditJobs(Workspace(tmp_path)))
+    options = dict(path="v.mp4", ranges=[[1, 3], [5, 6], [8, 9.5]])
+    takes = json.loads(call(server, "prepare_audio", action="separate", options=options)[0].text)["takes"]
+    assert [take.get("stem_origin") for take in takes] == [1, None, 8]
+    assert takes[0]["model"] == "bandit" and takes[1] == {
+        "range": [5, 6], "error": "No audio in the requested interval."}
+    for wrong in (dict(ranges=[]), dict(ranges=[[1, 2]] * 5), dict(ranges=[[1]]), dict(start=1), dict(ranges=[[5, 6]])):
+        with pytest.raises(ToolError):
+            call(server, "prepare_audio", action="separate", options=options | wrong)

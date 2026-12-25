@@ -1,4 +1,4 @@
-from clipflow.application.editing.picture_review import clip_review, sample_review
+from clipflow.editing.review.video_inspection import clip_review, sample_review
 
 
 def samples(*steps):

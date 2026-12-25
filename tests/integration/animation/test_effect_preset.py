@@ -11,8 +11,8 @@ def test_effect_preset(tmp_path):
     import anyio
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.core.workspace import Workspace
+    from tests.helpers.operations_server import create_server
 
     server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
     for name in ("a.mp4", "b.mp4"):
@@ -73,8 +73,8 @@ def test_map_bundle(tmp_path):
     import anyio
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.core.workspace import Workspace
+    from tests.helpers.operations_server import create_server
 
     server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
     (tmp_path / "clip.mp4").touch()

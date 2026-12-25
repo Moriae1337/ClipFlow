@@ -12,7 +12,8 @@ from pathlib import Path
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
-from clipflow.interfaces.commands.live_qt import SHORTCUTS, LiveWindow
+from clipflow.live.window.main import LiveWindow
+from clipflow.live.window.shortcuts import SHORTCUTS
 
 KEYS = {"C": 0x43, "W": 0x57, "M": 0x4D, "L": 0x4C, "[": 0xDB, "]": 0xDD, "=": 0xBB, "-": 0xBD, "0": 0x30}
 

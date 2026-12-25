@@ -8,7 +8,7 @@ version = "0.0.1"
 description = "Video editing tools for agents"
 authors = [{ name = "ClipFlow Team" }]
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "librosa>=0.10.0",
     "pydantic>=2.0.0",
@@ -19,6 +19,13 @@ dependencies = [
     "av>=15.1,<19",
     "scipy>=1.13",
     "soundfile>=0.12.1",
+    "msgpack>=1.0",
+    "anyio>=4.5",
+    "mcp>=1.28,<2",
+    "tomli>=2; python_version < '3.11'",
+    "PySide6-Essentials>=6.8",
+    "PySide6-Addons>=6.8",  # QtMultimedia: playback with sound.
+    "keyring>=24",  # API keys in the system's credential store.
 ]
 
 [project.optional-dependencies]
@@ -27,19 +34,6 @@ enhancement = [
 ]
 interpolation = [
     "torch>=2.5",
-]
-# Keep existing installation commands valid now that PyAV ships with core.
-retiming = []
-mcp = [
-    "anyio>=4.5; python_version >= '3.10'",
-    "mcp>=1.28,<2; python_version >= '3.10'",
-    "tomli>=2; python_version < '3.11'",
-]
-# Cross-platform review player with sound: clipflow live --qt.
-player = [
-    "PySide6-Essentials>=6.8",
-    "PySide6-Addons>=6.8",  # QtMultimedia: playback with sound.
-    "keyring>=24",  # API keys in the system's credential store.
 ]
 dev = [
     "pytest>=7.0.0",
@@ -65,11 +59,6 @@ bandit = ["torch>=2.5"]
 clap = [
     "torch>=2.5",
     "transformers>=4.41,<5",
-]
-speakers = [
-    "sherpa-onnx==1.13.8",
-    # Windows wheels need the matching native core, absent from the universal package metadata.
-    "sherpa-onnx-core==1.13.8",
 ]
 cpu = [
     "torch==2.11.0; sys_platform == 'win32' and python_version >= '3.10'",
@@ -100,20 +89,20 @@ torch = [
 
 [project.scripts]
 clipflow = "clipflow.cli:main"
-clipflow-mcp = "clipflow.interfaces.mcp_server:main"
+clipflow-mcp = "clipflow.agent.mcp_server:main"
 
 [tool.setuptools.packages.find]
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["effects/adapters/bandit_model/LICENSE", "application/editing/visual_recipes.json", "interfaces/commands/live.html", "interfaces/commands/live.ps1", "interfaces/commands/live_review.ps1", "interfaces/commands/clipflow.svg", "interfaces/commands/clipflow.ico"]
+clipflow = ["sound/bandit_model/LICENSE", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
 [tool.ruff]
-target-version = "py39"
+target-version = "py310"
 line-length = 110
 src = ["clipflow", "tests"]
 # Vendored BandIt inference code stays as upstream wrote it.
-extend-exclude = ["clipflow/effects/adapters/bandit_model"]
+extend-exclude = ["clipflow/sound/bandit_model"]
 
 [tool.ruff.lint]
 select = [

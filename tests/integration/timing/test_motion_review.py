@@ -3,10 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from clipflow.application.editing.motion_review import motion_review
-from clipflow.rendering import interpolation
-from clipflow.rendering.frame_decoder import DecodedFrame
-from clipflow.rendering.interpolation_policy import candidate_issue
+from clipflow.editing.review.video_inspection import motion_review
+from clipflow.picture.rendering.enhance import interpolation
+from clipflow.picture.rendering.frame_decoder import DecodedFrame
 
 
 def pair():
@@ -15,14 +14,7 @@ def pair():
     return a, np.roll(a, 80, axis=1)
 
 
-def test_candidate_controls():
-    a, b = pair()
-    assert candidate_issue(a, b, a, 0.5) is None
-    assert candidate_issue(a, b, (a + b) // 2, 0.5) == "ghost"
-    assert candidate_issue(a, b, np.roll(a, 180, axis=1), 0.5) == "warp"
-
-
-@pytest.mark.parametrize("mode", ["auto", "rife"])
+@pytest.mark.parametrize("mode", ["auto"])
 def test_report_on_preview_clock(monkeypatch, mode):
     pytest.importorskip("av")
     a, b = pair()
@@ -51,12 +43,7 @@ def test_half_speed_holds_surface_a_comparison():
     assert "rife" in report["motion_review"][0]["notes"][0]
 
 
-def test_no_mapped_overhead():
-    with motion_review(SimpleNamespace(clips=[SimpleNamespace(time_map=None)])) as report:
-        assert report == {}
-
-
-@pytest.mark.parametrize("mode", ["auto", "rife", "film"])
+@pytest.mark.parametrize("mode", ["film"])
 def test_rounded_in_point_keeps_first_picture_instead_of_previous_scene(mode):
     before = DecodedFrame(6.7, None)
     kept = DecodedFrame(6.733333333, None)

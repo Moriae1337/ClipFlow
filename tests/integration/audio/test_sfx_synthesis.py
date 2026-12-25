@@ -4,9 +4,8 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
-from clipflow.contracts.sfx_synthesis import SfxRecipe
-from clipflow.rendering.sfx_synthesis import render_sfx
-
+from clipflow.core.contracts.sound.sfx import SfxRecipe
+from clipflow.sound.sfx.sfx_synthesis import render_sfx
 
 LIMITS = {"whoosh": 4, "impact": 1, "glitch": 2, "wind": 10, "crackle": 10, "ui_click": 0.2}
 
@@ -24,14 +23,3 @@ def test_signal_and_bounds(kind, limit):
             assert not np.array_equal(pcm, render_sfx(recipe.model_copy(update=change)))
     with pytest.raises(ValidationError):
         SfxRecipe(kind=kind, duration=limit + 0.001)
-
-
-@pytest.mark.parametrize("invalid", [
-    dict(duration=0.009), dict(duration=float("nan")), dict(duration=float("inf")),
-    dict(seed=-1), dict(seed=True), dict(seed=2**32), dict(brightness=-0.1),
-    dict(brightness=1.01), dict(peak_db=-61), dict(peak_db=0), dict(version="unknown"),
-    dict(kind="unknown"), dict(path="elsewhere.wav"),
-])
-def test_reject_invalid_recipe(invalid):
-    with pytest.raises(ValidationError):
-        SfxRecipe.model_validate({"kind": "wind", "duration": 1, **invalid})

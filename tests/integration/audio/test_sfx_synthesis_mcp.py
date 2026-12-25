@@ -14,8 +14,8 @@ import soundfile as sf
 
 def test_synthesis_operation_annotations(tmp_path):
     pytest.importorskip("mcp")
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.operations import create_operations
+    from clipflow.agent.mcp.routes import create_operations
+    from clipflow.core.workspace import Workspace
 
     registry = create_operations(SimpleNamespace(workspace=Workspace(tmp_path)), {"synthesize_sfx"})
     try:
@@ -35,7 +35,7 @@ def test_fresh_synthesis_and_mix(tmp_path):
     async def run():
         params = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "clipflow.interfaces.mcp_server", "--workspace", str(tmp_path)],
+            args=["-m", "clipflow.agent.mcp_server", "--workspace", str(tmp_path)],
             env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
         )
         with anyio.fail_after(45), (tmp_path / "server.log").open("w") as log:

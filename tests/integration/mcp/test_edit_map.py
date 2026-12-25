@@ -7,8 +7,8 @@ import pytest
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
 
-from clipflow.application.mcp import edit_map
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.editing.review import edit_map
 from tests.integration.mcp.test_codex_workflow import call, client, frames, key, render, respond
 from tests.integration.mcp.test_live_events import make_movie
 
@@ -158,8 +158,8 @@ def test_candidate_map_follows_selection_and_rollback(tmp_path, monkeypatch):
 def test_full_project_render_supplies_map_without_a_second_tool(tmp_path):
     import wave
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.interfaces.mcp.compact import create_compact_server
+    from clipflow.agent.jobs import EditJobs
+    from clipflow.agent.mcp.server import create_server
 
     make_movie(tmp_path / "source.mp4")
     with wave.open(str(tmp_path / "silence.wav"), "wb") as wav:
@@ -167,7 +167,7 @@ def test_full_project_render_supplies_map_without_a_second_tool(tmp_path):
         wav.writeframes(bytes(2 * 48000 * 4))
     jobs = EditJobs(Workspace(tmp_path))
     try:
-        server = create_compact_server(jobs)
+        server = create_server(jobs)
         run = key(server)
         edit = dict(
             music_path="silence.wav",

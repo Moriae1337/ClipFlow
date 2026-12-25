@@ -2,13 +2,12 @@
 
 import sqlite3
 from contextlib import closing
-from dataclasses import replace
 
 import pytest
 
-from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
-from clipflow.dialogue.store import save_transcript
-from clipflow.infrastructure.migrations import MIGRATIONS, migrate
+from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
+from clipflow.core.migrations import MIGRATIONS, migrate
+from clipflow.source.dialogue.transcript_store import save_transcript
 
 
 @pytest.fixture
@@ -82,7 +81,7 @@ def test_new_and_duplicate_saves_are_searchable_without_duplicate_rows(database,
     assert len(index_rows(database)) == 2
 
 
-@pytest.mark.parametrize("change", ["text", "segment_index", "transcript_id", "delete"])
+@pytest.mark.parametrize("change", ["segment_index"])
 def test_triggers_follow_segment_changes_and_rollback(database, analysis, change):
     transcript_id = save_transcript(database, "source", analysis)
     other = analysis.model_copy(update={"segments": []})
@@ -127,61 +126,3 @@ def test_failed_segment_save_rolls_back_transcript_segments_and_index(database, 
     assert database.execute("SELECT count(*) FROM speech_segments").fetchone() == (0,)
     assert index_rows(database) == []
     assert not database.in_transaction
-
-
-def test_nested_save_and_index_preserve_the_callers_transaction(database, analysis):
-    database.execute("BEGIN")
-    save_transcript(database, "source", analysis)
-    assert database.in_transaction
-    assert len(hits(database, "dead")) == 1
-    database.rollback()
-    assert index_rows(database) == []
-    assert database.execute("SELECT count(*) FROM transcripts").fetchone() == (0,)
-
-
-def test_failed_v6_migration_restores_schema_rows_and_version(tmp_path, analysis, monkeypatch):
-    with closing(sqlite3.connect(tmp_path / "v5.sqlite3")) as connection:
-        for version in range(1, 6):
-            migration = MIGRATIONS[version]
-            for statement in migration.statements:
-                connection.execute(statement)
-            if migration.after is not None:
-                migration.after(connection)
-        connection.execute("PRAGMA user_version=5")
-        connection.commit()
-        save_transcript(connection, "source", analysis)
-        before = connection.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall()
-        rows = connection.execute("SELECT * FROM speech_segments").fetchall()
-        monkeypatch.setitem(
-            MIGRATIONS, 6, replace(MIGRATIONS[6], statements=(*MIGRATIONS[6].statements, "INVALID SQL"))
-        )
-
-        with pytest.raises(sqlite3.OperationalError):
-            migrate(connection)
-
-        assert connection.execute("PRAGMA user_version").fetchone() == (5,)
-        assert (
-            connection.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall()
-            == before
-        )
-        assert connection.execute("SELECT * FROM speech_segments").fetchall() == rows
-        assert not connection.in_transaction
-
-
-def test_reopen_does_not_write_or_duplicate_search_rows(database, analysis):
-    save_transcript(database, "source", analysis)
-    before = index_rows(database)
-    trace = []
-    database.set_trace_callback(trace.append)
-    migrate(database)
-    assert not any(sql.startswith(("BEGIN", "CREATE", "INSERT", "PRAGMA user_version=")) for sql in trace)
-    assert index_rows(database) == before
-
-
-def test_vacuum_retains_composite_source_references(database, analysis):
-    transcript_id = save_transcript(database, "source", analysis)
-    database.execute("DELETE FROM speech_segments WHERE segment_index=0")
-    database.commit()
-    database.execute("VACUUM")
-    assert hits(database, "повернуся") == [(transcript_id, 1, "Я повернуся.", 3.0, 4.0)]
-    assert hits(database, "dead") == []

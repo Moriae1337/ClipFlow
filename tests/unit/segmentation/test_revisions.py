@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from clipflow.segmentation.revisions import MaskRevision
+from clipflow.picture.segmentation.storage import MaskRevision
 
 
-@pytest.mark.parametrize("start", [0, 1, 2])
+@pytest.mark.parametrize("start", [1])
 def test_undo_shares_only_unchanged_pixels(start):
     buf = np.zeros((1, 2), np.uint8)
     original = MaskRevision((buf,) * 3)

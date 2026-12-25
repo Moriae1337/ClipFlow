@@ -3,21 +3,9 @@
 import numpy as np
 import pytest
 
-from clipflow.animation.model import Animation, catalog
-from clipflow.application.editing.effect_catalog import unified_catalog
-from clipflow.application.editing.effect_program import EffectProgram, render_program
-from clipflow.contracts.effect_stack import EffectStack
-from clipflow.rendering.animation import apply_animation
-
-
-def test_catalog_formats():
-    rows = unified_catalog()["effects"]
-    stack = EffectStack.model_json_schema()["properties"]["effects"]["items"]["discriminator"]["mapping"]
-    assert set(rows) == set(catalog()) | set(stack)
-    assert rows["blur"]["animation"]["params"]["sigma"]["default"] == 0.01
-    assert rows["blur"]["stack"]["defaults"]["sigma"] == 0
-    assert "animation" not in rows["mesh_warp"]
-    assert "stack" not in rows["invert"]
+from clipflow.core.contracts.animation import Animation
+from clipflow.picture.effects.programs.program import EffectProgram, render_program
+from clipflow.picture.rendering.animation_frames import apply_animation
 
 
 def test_mixed_program_order_alpha_and_gate():
@@ -50,15 +38,5 @@ def test_animation_adapter():
             dict(id="b", kind="blur", mask=dict(shape="linear", angle_deg=135)),
         ],
     )
-    actual = render_program(a, EffectProgram.from_animation(plan), 0)
+    actual = render_program(a, EffectProgram(frames=plan.frames, rate=plan.rate, steps=plan.effects), 0)
     np.testing.assert_array_equal(actual[..., :3], apply_animation(a[..., :3], plan, 0))
-
-
-def test_program_compound_blur_uses_straight_rgb_luma():
-    image = np.zeros((21, 21, 4), np.float32)
-    image[..., 3] = 0.5
-    image[10, 10, :3] = 0.5
-    plan = EffectProgram(frames=1, steps=[dict(effects=[dict(kind="compound_blur", max_sigma=0.05)])])
-    out = render_program(image, plan, 0)
-    assert 0 < out[10, 10, 1] < 0.5
-    np.testing.assert_allclose(out[..., 3], 0.5)

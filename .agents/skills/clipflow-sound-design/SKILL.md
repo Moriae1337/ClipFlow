@@ -13,4 +13,4 @@ On full edits follow the steps below. For a repair, work only on the affected la
 4. **Compare in context.** Listen to the original, two distinct candidates and a [layered take](references/sound-trials.md) via `design_sound.compare`. Align the [audible contact](references/synchronization.md). Keep the source on a tie. Reject masking, wrong distance and doubled impacts.
 5. **Verify.** Render the [updated mix](references/audio-workflow.md) with `mix_audio`. Replay the exported passage through the next word with `review_edit.listen`. Check [picture and sound](references/review.md) together before claiming sync.
 
-For specific repairs see [levels](references/mixing.md), [processing](references/sound-engine.md), [presets](references/track-presets.md), [DSP](references/custom-dsp.md), [noise](references/procedural-sfx.md) or [music timing](references/music-editing.md).
+For specific repairs see [levels](references/mixing.md), [processing](references/sound-engine.md), [DSP](references/custom-dsp.md), [noise](references/procedural-sfx.md) or [music timing](references/music-editing.md).

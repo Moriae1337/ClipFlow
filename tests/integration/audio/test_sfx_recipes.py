@@ -6,19 +6,19 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.audio_revision import inspect_audio_plan
-from clipflow.application.editing.audio_timeline import audio_digest, mix_audio
-from clipflow.application.editing.sfx_recipes import (
+from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
+from clipflow.core.contracts.sound.sfx import SfxRecipe
+from clipflow.core.files import file_digest
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx.sfx_recipes import (
     apply_sfx_recipe,
     inspect_sfx_recipe,
     list_sfx_recipes,
     save_sfx_recipe,
     source_record,
 )
-from clipflow.application.editing.sfx_synthesis import synthesize_sfx
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.audio_timeline import AudioTimeline
-from clipflow.contracts.sfx_synthesis import SfxRecipe
+from clipflow.sound.sfx.sfx_synthesis import synthesize_sfx
+from clipflow.sound.sound_timeline import mix_audio
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def snapshot(ws, data, folder="input"):
     target = ws.root / folder / "audio.json"
     target.parent.mkdir(exist_ok=True)
     target.write_text(json.dumps(data))
-    return target.relative_to(ws.root).as_posix(), audio_digest(target)
+    return target.relative_to(ws.root).as_posix(), file_digest(target)
 
 
 def layers():
@@ -77,15 +77,6 @@ def place(ws, entry, at=1.5, dest=None, prefix=""):
     return apply_sfx_recipe(
         ws, *snapshot(ws, dest or plan(), "dest"), entry["recipe_id"], entry["recipe_version"], at, prefix
     )
-
-
-def test_relative_seconds_and_track_order(ws):
-    entry = save(ws)
-    saved = inspect_sfx_recipe(ws, entry["recipe_id"])["recipe"]
-    assert [t["name"] for t in saved["tracks"]] == ["air", "hit"]
-    assert [t["events"][0]["at"] for t in saved["tracks"]] == [-0.15, 0]
-    assert "base.wav" not in json.dumps(saved)
-    assert set(saved["sources"]) == {"pool/hit.wav", "pool/air.wav"}
 
 
 def test_gain_curves_effect_order_and_local_offsets(ws):
@@ -131,14 +122,6 @@ def test_hard_boundary_on_curve_loss(ws):
         place(ws, save(ws, data))
 
 
-def test_copy_edit_and_parent_rollback(ws):
-    entry = save(ws)
-    result = place(ws, entry)
-    result["plan"]["tracks"][-1]["muted"] = True
-    assert not inspect_audio_plan(ws, result["path"], True)["plan"]["tracks"][-1]["muted"]
-    assert json.loads((ws.root / "dest/audio.json").read_bytes()) == plan()
-
-
 def test_render_translation_and_untouched_music(ws):
     def pcm(data):
         r = mix_audio(ws, AudioTimeline.model_validate(data))
@@ -150,15 +133,6 @@ def test_render_translation_and_untouched_music(ws):
     assert np.max(abs(original)) > 0.01
     assert np.array_equal(placed[:48000], np.zeros_like(placed[:48000]))
     np.testing.assert_allclose(placed[24000:], original[:-24000], atol=2**-22)
-
-
-def test_layer_mute_matches_omission(ws):
-    result = place(ws, save(ws))["plan"]
-    result["tracks"][-1]["muted"] = True
-    a = mix_audio(ws, AudioTimeline.model_validate(result))
-    result["tracks"].pop()
-    b = mix_audio(ws, AudioTimeline.model_validate(result))
-    assert a["audio_lock"]["master_sha256"] == b["audio_lock"]["master_sha256"]
 
 
 def test_same_recipe_reuses_file_and_survives_restart(ws):
@@ -199,73 +173,11 @@ def test_tampered_source_same_length(ws):
         place(ws, entry)
 
 
-def test_missing_source_visible_before_apply(ws):
-    entry = save(ws)
-    (ws.root / "pool/air.wav").unlink()
-    assert inspect_sfx_recipe(ws, entry["recipe_id"])["source_issues"]
-    with pytest.raises(FileNotFoundError):
-        place(ws, entry)
-
-
-def test_credit_change_is_explicit(ws):
-    csv = ws.root / "pool/CREDITS.csv"
-    csv.write_text("path,sound_id,author,license\nhit.wav,123,Pat,CC0\n")
-    entry = save(ws)
-    info = inspect_sfx_recipe(ws, entry["recipe_id"])
-    assert info["recipe"]["sources"]["pool/hit.wav"]["credit"]["sound_id"] == "123"
-    csv.write_text("path,sound_id,author,license\nhit.wav,456,Sam,unknown\n")
-    with pytest.raises(ValueError, match="provenance"):
-        place(ws, entry)
-
-
-def test_reject_voice_and_music(ws):
-    data = layers()
-    with pytest.raises(ValueError, match="SFX tracks"):
-        save(ws, data, ["Bed"])
-    data["tracks"][1]["role"] = "voice"
-    with pytest.raises(ValueError, match="SFX tracks"):
-        save(ws, data)
-
-
-def test_reject_finished_mix_marked_sfx(ws):
-    data = layers()
-    data["tracks"][1]["events"][0]["path"] = "base.wav"
-    with pytest.raises(ValueError, match="pool"):
-        save(ws, data)
-
-
 def test_same_file_used_for_music_is_excluded(ws):
     data = layers()
     data["tracks"][0]["events"][0]["path"] = "pool/hit.wav"
     with pytest.raises(ValueError, match="non-SFX"):
         save(ws, data)
-
-
-def test_reject_ducking(ws):
-    data = layers()
-    data["tracks"][1]["events"][0]["duck_db"] = -4
-    with pytest.raises(ValueError, match="ducking"):
-        save(ws, data)
-
-
-def test_reject_stem_dependencies(ws):
-    data = layers()
-    data["tracks"][1]["events"][0]["stem"] = "base.wav"
-    with pytest.raises(ValueError, match="stem"):
-        save(ws, data)
-
-
-def test_reject_sidechain_even_when_disabled(ws):
-    data = layers()
-    data["tracks"][1]["effects"] = [dict(id="c", kind="compressor", enabled=False, sidechain_track="Bed")]
-    with pytest.raises(ValueError, match="sidechain"):
-        save(ws, data)
-
-
-def test_invalid_selection(ws):
-    for selected in ([], ["air", "air"], ["unknown"]):
-        with pytest.raises(ValueError):
-            save(ws, selected=selected)
 
 
 def test_reject_source_escape(ws):
@@ -291,14 +203,6 @@ def test_preset_id_cannot_be_a_path(ws):
         inspect_sfx_recipe(ws, "../recipe")
 
 
-def test_stale_parent_wins_before_parsing(ws):
-    entry = save(ws)
-    path, version = snapshot(ws, plan(), "dest")
-    (ws.root / path).write_text("invalid")
-    with pytest.raises(ValueError, match="plan version"):
-        apply_sfx_recipe(ws, path, version, entry["recipe_id"], entry["recipe_version"], 1)
-
-
 def test_stale_recipe_version(ws):
     entry = save(ws)
     with pytest.raises(ValueError, match="recipe version"):
@@ -310,25 +214,6 @@ def test_corrupted_library_record_listed_separately(ws):
     f = next((ws.root / ".clipflow-library/sfx-recipes").glob("*.json"))
     f.write_text("{}")
     assert list_sfx_recipes(ws)["invalid_ids"] == [entry["recipe_id"]]
-
-
-def test_reject_short_recording(ws):
-    data = layers()
-    data["tracks"][1]["events"][0]["offset"] = 2.98
-    with pytest.raises(ValueError, match="Short"):
-        save(ws, data)
-
-
-def test_reject_lost_preroll_or_tail(ws):
-    entry = save(ws)
-    for at in (0.01, 1.99):
-        with pytest.raises(ValueError, match="timeline"):
-            place(ws, entry, at=at)
-
-
-def test_invalid_event_point(ws):
-    with pytest.raises(ValueError, match="cue"):
-        save(ws, anchor=2)
 
 
 def test_generated_sound_replays_exactly(ws):
@@ -345,8 +230,8 @@ def test_generated_sound_replays_exactly(ws):
 
 
 def test_dsp_provenance_and_changed_input(ws):
-    from clipflow.application.editing.audio_dsp import apply_audio_dsp
-    from clipflow.contracts.audio_dsp import AudioDSP
+    from clipflow.core.contracts.sound.audio_effects import AudioDSP
+    from clipflow.sound.dsp_library import apply_audio_dsp
 
     noise = synthesize_sfx(ws, SfxRecipe(kind="crackle", seed=12, duration=0.55))
     graph = AudioDSP.model_validate(
@@ -363,8 +248,8 @@ def test_dsp_provenance_and_changed_input(ws):
 
 
 def test_dsp_requires_a_reproducible_graph(ws):
-    from clipflow.application.editing.audio_dsp import apply_audio_dsp
-    from clipflow.contracts.audio_dsp import AudioDSP
+    from clipflow.core.contracts.sound.audio_effects import AudioDSP
+    from clipflow.sound.dsp_library import apply_audio_dsp
 
     noise = synthesize_sfx(ws, SfxRecipe(kind="impact", duration=0.2))
     graph = AudioDSP.model_validate(

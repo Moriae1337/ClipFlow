@@ -3,34 +3,11 @@
 import numpy as np
 import pytest
 
-from clipflow.contracts.effect_stack import DisplacementEffect, EffectStack
-from clipflow.contracts.fractal_noise import FractalNoise
-from clipflow.contracts.transition import TrackMatte
-from clipflow.rendering.fractal_noise import noise_field
-from clipflow.rendering.matte import matte_frames
-from clipflow.rendering.stack_cpu import render_stack
-
-
-def field(**kw):
-    sample = FractalNoise(**kw).sample(0, width=48, height=32)
-    return noise_field(sample, 48, 32)
-
-
-def test_seed_and_octaves():
-    a = field(seed=28)
-    assert not np.array_equal(a, field(seed=29))
-    assert not np.array_equal(a, field(seed=28, evolution=-0.5))
-    np.testing.assert_array_equal(a, field(seed=28))
-    np.testing.assert_array_equal(field(persistence=0), field(octaves=1))
-    assert np.isfinite(field(seed=4294967295, scale=0.005, offset_x=-1000)).all()
-
-
-@pytest.mark.parametrize(
-    "options", [dict(scale=0), dict(seed=True), dict(octaves=9), dict(contrast=float("nan"))]
-)
-def test_bad_controls(options):
-    with pytest.raises(ValueError):
-        FractalNoise(**options)
+from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.core.contracts.effects.fractal_noise import FractalNoise
+from clipflow.core.contracts.effects.visual_recipe import TrackMatte
+from clipflow.picture.rendering.raster.matte import matte_frames
+from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
 
 def test_fill_and_matte():
@@ -49,7 +26,7 @@ def test_fill_and_matte():
         np.testing.assert_allclose(a, 1 - v if mode.endswith("inverted") else v)
 
 
-@pytest.mark.parametrize("cls", [DisplacementEffect, TrackMatte])
+@pytest.mark.parametrize("cls", [TrackMatte])
 def test_source_conflicts(cls):
     extra = (
         dict(mode="luma") if cls is TrackMatte else dict(kind="displacement_map", amount_x=0.1, amount_y=0)
@@ -69,25 +46,3 @@ def test_procedural_maps_without_reader():
     op = dict(kind="compound_blur", blur_map=noise, max_sigma=0.04)
     blurred = render_stack(layer, EffectStack(effects=[op]), 0, frame_count=2)
     assert blurred[0, 0, 0] > 0
-
-
-def test_independent_channels_and_neutral_map():
-    op = FractalNoise(seed=28).sample(0.5, width=48, height=32)
-    assert not np.array_equal(noise_field(op, 48, 32), noise_field(op, 48, 32, channel=1))
-    layer = np.random.default_rng(28).random((32, 48, 4), dtype=np.float32)
-    layer[..., 3] = 1
-    effect = dict(kind="displacement_map", noise=dict(contrast=0))
-    np.testing.assert_array_equal(render_stack(layer, EffectStack(effects=[effect]), 0, frame_count=2), layer)
-
-
-def test_sample_checks_overshoot():
-    n = FractalNoise(
-        scale=dict(
-            keys=[
-                dict(at=0, value=0.2, outgoing=dict(value=-2)),
-                dict(at=1, value=0.2, incoming=dict(value=-2)),
-            ]
-        )
-    )
-    with pytest.raises(ValueError, match="scale"):
-        n.sample(0.5, width=48, height=32)

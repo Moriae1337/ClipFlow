@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.audio_review import inspect_audio, listen_audio
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.rendering.audio_review import compare_windows, levels, quiet_intervals
+from clipflow.core.workspace import Workspace
+from clipflow.sound.mix import mix_measure
+from clipflow.sound.mix.mix_measure import compare_windows, levels, quiet_intervals
+from clipflow.sound.sound_review import inspect_audio, listen_audio
 
 RATE = 48000
 
@@ -43,7 +44,7 @@ def test_mcp_review(source):
     import anyio
     from mcp.shared.memory import create_connected_server_and_client_session
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     video = _video(source, 0)
 
@@ -77,17 +78,6 @@ def test_mcp_review(source):
             assert set(source.root.rglob("*")) == before
 
     anyio.run(run)
-
-
-def test_delayed_stream(source):
-    path = _video(source, .2)
-    full, _ = sf.read(io.BytesIO(listen_audio(source, path, 0, 1)))
-    part, _ = sf.read(io.BytesIO(listen_audio(source, path, .3, .6)))
-    np.testing.assert_array_equal(part, full[14400:28800])
-    assert np.argmax(abs(full[:, 0])) / RATE == pytest.approx(.45, abs=.002)
-    result = inspect_audio(source, path, 0, .1)
-    assert result["target"]["stream"]["leading_padding_samples"] == 4800
-    assert result["target"]["quiet_intervals_s"] == []
 
 
 def test_loss_and_missing_coverage(source):
@@ -131,3 +121,22 @@ def test_invalid_review(source):
         inspect_audio(source, "sample.wav", 0, 1, marks=[dict(preview_start=None, preview_end=1)])
     with pytest.raises((ValueError, FileNotFoundError)):
         listen_audio(source, "../sample.wav", 0, 1)
+
+
+@pytest.mark.parametrize("name, extra", [("late.mov", ["-itsoffset", "0.31"])])
+def test_a_late_excerpt_seeks_and_returns_the_same_samples(tmp_path, monkeypatch, name, extra):
+    noise = np.random.default_rng(4).uniform(-.4, .4, (80 * 44100, 2))
+    sf.write(tmp_path / "source.wav", noise, 44100)
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=black:s=32x32:r=5:d=80", *extra,
+                    "-i", str(tmp_path / "source.wav"), "-map", "1:a", *(["-map", "0:v"] if extra else []),
+                    "-c:a", "pcm_s16le", str(tmp_path / name)], check=True, timeout=30)
+    commands = []
+    run = mix_measure.processes.check_output
+    monkeypatch.setattr(mix_measure.processes, "check_output", lambda args, **kw: commands.append(args) or run(args, **kw))
+    window = round(71.234 * RATE), round(73.1 * RATE)
+    fast, timing = mix_measure.decode_window(tmp_path / name, *window)
+    assert "-ss" in commands[-1]
+    monkeypatch.setattr(mix_measure, "_SEEK_FROM_SECONDS", 1000)
+    slow, expected = mix_measure.decode_window(tmp_path / name, *window)
+    assert "-ss" not in commands[-1] and timing == expected
+    np.testing.assert_array_equal(fast, slow)

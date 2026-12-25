@@ -1,18 +1,17 @@
 """Probe the proposed generator boundary using existing ClipFlow graphics operations."""
 
-from fractions import Fraction
 
 import numpy as np
 import pytest
 from PIL import Image
 from pydantic import Field
 
-from clipflow.contracts.composition import Composition
-from clipflow.contracts.custom_vfx import GenerateOverlay, VFXContext, VFXParams
-from clipflow.contracts.layer import VisualLayer
-from clipflow.rendering.custom_vfx import validate_vfx_frame
-from clipflow.rendering.overlay_sources import layer_processor
-from clipflow.sdk import check_custom_overlay, render_overlay_draft, render_overlay_frame
+from clipflow.core.contracts.effects.custom_vfx import GenerateOverlay, VFXContext, VFXParams
+from clipflow.picture.overlays.generator import (
+    check_custom_overlay,
+    render_overlay_draft,
+    render_overlay_frame,
+)
 
 
 class Controls(VFXParams):
@@ -28,53 +27,6 @@ def render(context: VFXContext, params: Controls) -> np.ndarray:
 
 
 generator: GenerateOverlay[Controls] = render
-
-
-@pytest.mark.parametrize("count", [1, 4])
-def test_overlay_without_input_replays_by_local_index(count):
-    settings = Controls.model_validate_json(Controls().model_dump_json())
-    ctx = VFXContext(width=32, height=16, frame=count - 1, frame_count=count, fps=24)
-    expected = generator(ctx, settings)
-    validate_vfx_frame(expected, ctx, "Generated layer")
-    generator(ctx.model_copy(update={"frame": 0}), settings)
-    np.testing.assert_array_equal(generator(ctx, settings), expected)
-    assert np.count_nonzero(expected[..., 3]) == 4 * ctx.height
-
-
-def test_overlay_round_trip_through_existing_graphics_and_compositor(tmp_path):
-    """Catch double premultiplication, lost alpha and frame offsets after MOV encoding."""
-    rate = Fraction(24000, 1001)
-    frames = []
-    for index in range(4):
-        ctx = VFXContext(width=32, height=16, frame=index, frame_count=4, fps=float(rate))
-        rgba = generator(ctx, Controls())
-        validate_vfx_frame(rgba, ctx, "Generated layer")
-        frames.append(rgba)
-
-    movie = render_overlay_draft(
-        generator, Controls(), tmp_path / "layer.mov", width=32, height=16, fps=rate, frame_count=4
-    )
-    plan = Composition(
-        id="overlay-probe",
-        width=32,
-        height=16,
-        fps_num=rate.numerator,
-        fps_den=rate.denominator,
-        duration_frames=5,
-        layers=(
-            VisualLayer(id="base", source_id="base.mp4", duration_frames=5),
-            VisualLayer(id="strip", source_id=movie.name, start_frame=1, duration_frames=4),
-        ),
-    )
-    with layer_processor(plan, {"strip": movie}, 0, 5) as (process, _):
-        for index in range(5):
-            base = np.full((16, 32, 3), index % 2, np.float32)
-            actual = process(base, index)
-            expected = base
-            if index:
-                layer = frames[index - 1]
-                expected = layer[..., :3] + (1 - layer[..., 3:]) * base
-            np.testing.assert_allclose(actual, expected, atol=1 / 255)
 
 
 def test_single_png_is_straight_and_never_replaces_files(tmp_path):
@@ -124,44 +76,3 @@ def test_bad_intermediate_frame_leaves_no_draft(tmp_path):
             bad, Controls(), tmp_path / "bad.mov", width=32, height=16, fps=24, frame_count=5
         )
     assert not list(tmp_path.iterdir())
-
-
-@pytest.mark.parametrize(
-    "filename,fps,count",
-    [
-        ("test.mp4", 24, 4),
-        ("test.png", 24, 2),
-        ("test.mov", 0, 1),
-        ("test.mov", True, 1),
-        ("test.mov", 24, 0),
-        ("test.mov", 241, 1),
-    ],
-)
-def test_invalid_drafts(tmp_path, filename, fps, count):
-    with pytest.raises(ValueError):
-        render_overlay_draft(
-            generator, Controls(), tmp_path / filename, width=32, height=16, fps=fps, frame_count=count
-        )
-    assert not list(tmp_path.iterdir())
-
-
-def test_examples_replay_with_visible_motion():
-    from examples.overlays.generators import (
-        Embers,
-        Leak,
-        Lines,
-        anime_speed_lines,
-        cinematic_embers,
-        light_leak,
-    )
-
-    ctx = VFXContext(width=160, height=90, frame=6, frame_count=24, fps=24)
-    for generate, params in [
-        (cinematic_embers, Embers()),
-        (anime_speed_lines, Lines()),
-        (light_leak, Leak()),
-    ]:
-        a = check_custom_overlay(generate, ctx, params)
-        b = render_overlay_frame(generate, ctx.model_copy(update={"frame": 0}), params)
-        assert a[..., :3].max() > 0.3
-        assert not np.array_equal(a, b)

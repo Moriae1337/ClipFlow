@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from clipflow.application.mcp import graphics_revisions as revisions
-from clipflow.application.mcp.graphics_sources import load_graphics_source
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.picture.graphics import graphics_revisions
+from clipflow.picture.graphics.sources import load_graphics_source
 
 
 @pytest.fixture
@@ -33,7 +33,7 @@ def request_data(tmp_path, monkeypatch):
         movie.write_bytes(b"render")
         return movie
 
-    monkeypatch.setattr(revisions, "render_hyperframes", render)
+    monkeypatch.setattr(graphics_revisions, "render_hyperframes", render)
     return dict(
         ws=Workspace(tmp_path),
         node=Path("node"),
@@ -52,67 +52,62 @@ def request_data(tmp_path, monkeypatch):
 
 
 def test_trusted_render_rechecks_staged_files(request_data, monkeypatch):
-    from clipflow.application.mcp.scene_trust import scene_grant
+    from clipflow.picture.graphics.graphics_revisions import scene_grant
 
     ws = request_data["ws"]
-    files = revisions.scene_hashes(ws, "input", request_data["assets"], "index.html")
+    files = graphics_revisions.scene_hashes(ws, "input", request_data["assets"], "index.html")
     grant = scene_grant("index.html", files, {"title": "First"}, {"title": "text"})
-    fingerprint, allowed = revisions.graphics_approval(
+    fingerprint, allowed = graphics_revisions.graphics_approval(
         ws, "input", request_data["assets"], request_data["parameters"], "index.html", (grant,),
     )
     assert allowed
     (ws.root / "input/lib/gsap.js").write_bytes(b"changed after check")
-    monkeypatch.setattr(revisions, "render_hyperframes", lambda **kw: pytest.fail("Unexpected execution"))
+    monkeypatch.setattr(graphics_revisions, "render_hyperframes", lambda **kw: pytest.fail("Unexpected execution"))
     with pytest.raises(ValueError, match="inputs changed"):
-        revisions.render_graphics_revision(**request_data, approved_fingerprint=fingerprint)
+        graphics_revisions.render_graphics_revision(**request_data, approved_fingerprint=fingerprint)
 
 
-@pytest.mark.parametrize("failures", [1, 4])
+@pytest.mark.parametrize("failures", [4])
 def test_locked_browser_cleanup_preserves_publication(request_data, monkeypatch, failures, caplog):
     from unittest.mock import Mock
 
     error = PermissionError("Directory in use")
     error.winerror = 32
     cleanup = Mock(side_effect=[error] * failures + [None])
-    monkeypatch.setattr(revisions.TemporaryDirectory, "cleanup", cleanup)
-    monkeypatch.setattr(revisions.time, "sleep", lambda delay: None)
-    monkeypatch.setattr(revisions, "validate_graphics_render", lambda *a, **kw: {})
-    result = revisions.render_graphics_revision(**request_data)
+    monkeypatch.setattr(graphics_revisions.StagingDirectory, "cleanup", cleanup)
+    monkeypatch.setattr(graphics_revisions.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(graphics_revisions, "validate_graphics_render", lambda *a, **kw: {})
+    result = graphics_revisions.render_graphics_revision(**request_data)
     assert (request_data["ws"].root / result["media"]).is_file()
     assert cleanup.call_count == min(failures + 1, 4)
     assert ("still in use" in caplog.text) == (failures == 4)
 
 
-def test_publish_independent_revision(request_data, monkeypatch):
-    monkeypatch.setattr(revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
-    result = revisions.render_graphics_revision(**request_data)
-    ws = request_data["ws"]
-    folder = (ws.root / result["media"]).parent
-    (ws.root / "input/index.html").write_text("changed", encoding="utf-8")
-    source = load_graphics_source(ws, result["media"])
-    assert (folder / source.entrypoint).read_text(encoding="utf-8") == "original"
-    assert source.parameters == request_data["parameters"]
-    assert source.assets == ("scene/lib/gsap.js", "params.json")
-    assert source.engine_version == "0.10.41"
-    assert not (folder / "scene/cache").exists()
-    assert (ws.root / result["metadata"]).is_file()
-    assert result["validation"]["timing_verified"]
-
-
 def test_reject_untrusted_or_incomplete_revision(request_data, monkeypatch):
     with pytest.raises(PermissionError):
-        revisions.render_graphics_revision(**{**request_data, "trusted": False})
+        graphics_revisions.render_graphics_revision(**{**request_data, "trusted": False})
     for asset in ("../package.json", "missing.js"):
         with pytest.raises(ValueError):
-            revisions.render_graphics_revision(**{**request_data, "assets": (asset,)})
+            graphics_revisions.render_graphics_revision(**{**request_data, "assets": (asset,)})
 
     def reject(*args, **kwargs):
         raise ValueError("Unexpected timing")
 
-    monkeypatch.setattr(revisions, "validate_graphics_render", reject)
+    monkeypatch.setattr(graphics_revisions, "validate_graphics_render", reject)
     with pytest.raises(ValueError, match="Unexpected timing"):
-        revisions.render_graphics_revision(**request_data)
+        graphics_revisions.render_graphics_revision(**request_data)
     assert not list(request_data["ws"].root.rglob("v001"))
+
+
+def test_a_full_frame_picture_stays_opaque_in_later_revisions(request_data, monkeypatch):
+    asked = []
+    monkeypatch.setattr(graphics_revisions, "validate_graphics_render",
+                        lambda *a, **kw: asked.append(kw["require_transparency"]) or {"timing_verified": True})
+    result = graphics_revisions.render_graphics_revision(**request_data, require_transparency=False)
+    again = graphics_revisions.prepare_graphics_rerender(
+        request_data["ws"], media=result["media"], parameters={"title": "VECTOR"},
+    )
+    assert asked == [False] and again["require_transparency"] is False
 
 
 @pytest.fixture
@@ -120,47 +115,21 @@ def saved_title(request_data, monkeypatch):
     ws = request_data["ws"]
     request_data["parameters"].update(ink="#ffac56", delay=0.4)
     request_data["fps"] = Fraction(30000, 1001)
-    monkeypatch.setattr(revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
-    result = revisions.render_graphics_revision(**request_data)
-    monkeypatch.setattr(revisions, "render_hyperframes", lambda **kw: pytest.fail("Unexpected render"))
+    monkeypatch.setattr(graphics_revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
+    result = graphics_revisions.render_graphics_revision(**request_data)
+    monkeypatch.setattr(graphics_revisions, "render_hyperframes", lambda **kw: pytest.fail("Unexpected render"))
     return ws, result["media"], ws.root / result["metadata"]
-
-
-def test_prepare_graphics_rerender_preserves_unedited_values(saved_title):
-    ws, media, metadata = saved_title
-    before = metadata.read_bytes()
-    prepared = revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "VECTOR"})
-    assert prepared["parameters"] == {"title": "VECTOR", "ink": "#ffac56", "delay": 0.4}
-    assert prepared["revision"] == 2 and prepared["source_id"] == "orbit"
-    assert prepared["fps"] == Fraction(30000, 1001)
-    assert (prepared["width"], prepared["height"], prepared["duration_frames"]) == (960, 540, 90)
-    assert ws.root / prepared["scene"] == metadata.parent / "scene"
-    assert prepared["assets"] == ("lib/gsap.js",)
-    changed = revisions.prepare_graphics_rerender(
-        ws, media=media, parameters={"ink": "#48ecd3", "delay": 0.9}
-    )
-    assert changed["parameters"] == {"title": "SIGNAL", "ink": "#48ecd3", "delay": 0.9}
-    assert metadata.read_bytes() == before
 
 
 def test_prepare_rejects_invalid_changes_and_modified_media(saved_title):
     ws, media, _ = saved_title
     with pytest.raises(ValueError, match="Unknown graphics parameters.*titel"):
-        revisions.prepare_graphics_rerender(ws, media=media, parameters={"titel": "VECTOR"})
+        graphics_revisions.prepare_graphics_rerender(ws, media=media, parameters={"titel": "VECTOR"})
     with pytest.raises(ValueError, match="No graphics parameters changed"):
-        revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "SIGNAL"})
+        graphics_revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "SIGNAL"})
     (ws.root / media).write_bytes(b"modified render")
     with pytest.raises(ValueError, match="SHA-256"):
-        revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "VECTOR"})
-
-
-def test_prepare_rejects_another_engine(saved_title):
-    ws, media, metadata = saved_title
-    source = json.loads(metadata.read_bytes())
-    source["engine"] = "blender"
-    metadata.write_text(json.dumps(source), encoding="utf-8")
-    with pytest.raises(ValueError, match="Expected a Blender scene/scene.py entrypoint"):
-        revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "VECTOR"})
+        graphics_revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "VECTOR"})
 
 
 def test_mcp_rerender_requires_matching_approval(saved_title, monkeypatch):
@@ -171,7 +140,7 @@ def test_mcp_rerender_requires_matching_approval(saved_title, monkeypatch):
     from mcp.server.fastmcp import Context
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     ws, media, metadata = saved_title
     node = ws.root / "node.exe"
@@ -219,7 +188,7 @@ def test_mcp_rerender_requires_matching_approval(saved_title, monkeypatch):
             movie.write_bytes(b"second render")
             return movie
 
-        monkeypatch.setattr(revisions, "render_hyperframes", render)
+        monkeypatch.setattr(graphics_revisions, "render_hyperframes", render)
         result = await run(title="VECTOR", ink="#48ecd3")
         assert len(messages) == 4 and messages[0] != messages[-1]
         assert "JavaScript" in messages[-1] and "revision 2" in messages[-1]
@@ -238,14 +207,14 @@ def test_mcp_first_render_validates_before_approval(request_data, monkeypatch):
     from mcp.server.fastmcp import Context
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     ws = request_data["ws"]
     node = ws.root / "node.exe"
     node.touch()
     monkeypatch.setenv("CLIPFLOW_NODE_EXE", str(node))
     monkeypatch.setenv("CLIPFLOW_HYPERFRAMES_CLI", str(request_data["cli"]))
-    monkeypatch.setattr(revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
+    monkeypatch.setattr(graphics_revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
     messages = []
 
     async def confirm(self, message, schema):

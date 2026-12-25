@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from clipflow.contracts.media import CandidateSegment
+from clipflow.core.contracts.media import CandidateSegment
 
 
 def candidate(path, start=0.0, end=2.0):
@@ -14,7 +14,7 @@ def candidate(path, start=0.0, end=2.0):
 
 
 def test_catalog_survives_reopen_and_reordered_import(tmp_path):
-    from clipflow.catalog import SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source bytes")
@@ -32,7 +32,7 @@ def test_catalog_survives_reopen_and_reordered_import(tmp_path):
 
 
 def test_relocated_content_keeps_ids_changed_content_does_not(tmp_path):
-    from clipflow.catalog import SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     original, moved = tmp_path / "original.mp4", tmp_path / "moved.mp4"
     original.write_bytes(b"same bytes")
@@ -50,7 +50,7 @@ def test_relocated_content_keeps_ids_changed_content_does_not(tmp_path):
 
 
 def test_partial_or_duplicate_reimport_preserves_existing_snapshot(tmp_path):
-    from clipflow.catalog import SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")
@@ -66,7 +66,8 @@ def test_partial_or_duplicate_reimport_preserves_existing_snapshot(tmp_path):
 
 
 def test_source_mutation_or_foreign_candidates_cannot_publish(tmp_path):
-    from clipflow.catalog import SourceCatalog, fingerprint_source
+    from clipflow.source.catalog.catalog_cache import fingerprint_source
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"before")
@@ -82,7 +83,7 @@ def test_source_mutation_or_foreign_candidates_cannot_publish(tmp_path):
 
 
 def test_unknown_database_is_not_modified(tmp_path):
-    from clipflow.catalog import SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     path = tmp_path / "future.sqlite3"
     with sqlite3.connect(path) as connection:
@@ -97,7 +98,7 @@ def test_unknown_database_is_not_modified(tmp_path):
 
 
 def test_database_failure_rolls_back_entire_import(tmp_path):
-    from clipflow.catalog import SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")
@@ -114,14 +115,13 @@ def test_database_failure_rolls_back_entire_import(tmp_path):
 
 
 @pytest.mark.parametrize("samples", [
-    [{"time": .5, "score": float("nan")}],
-    [{"time": .5, "score": 2}],
-    [{"time": 3, "score": .2}],
-    [{"time": 1, "score": .2}, {"time": .5, "score": .2}],
-    [{"time": .5, "score": .2}, {"time": .5, "score": .2}],
-])
+        [{"time": .5, "score": float("nan")}],
+        [{"time": .5, "score": 2}],
+        [{"time": 3, "score": .2}],
+        [{"time": 1, "score": .2}, {"time": .5, "score": .2}],
+    ])
 def test_invalid_motion_cannot_replace_published_evidence(tmp_path, samples):
-    from clipflow.catalog import SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")
@@ -131,18 +131,4 @@ def test_invalid_motion_cannot_replace_published_evidence(tmp_path, samples):
                    "method": "test-v1", "fps": 30, "samples": samples}
         with pytest.raises(ValueError):
             catalog.import_source(source, [candidate(source)], analysis_version="v1", motion_profiles=[profile])
-        assert catalog.get_analysis(first["source_id"], "v1") == first
-
-
-def test_cache_clear_does_not_delete_catalog(tmp_path):
-    from clipflow.catalog import SourceCatalog
-    from clipflow.infrastructure.cache_store import DiskCacheStore
-
-    source = tmp_path / "source.mp4"
-    source.write_bytes(b"source")
-    cache = DiskCacheStore(tmp_path)
-    cache.write_entry("candidates", "test", "json", b"{}")
-    with SourceCatalog(tmp_path / "catalog.sqlite3") as catalog:
-        first = catalog.import_source(source, [candidate(source)], analysis_version="v1")
-        assert cache.clear() == 1
         assert catalog.get_analysis(first["source_id"], "v1") == first

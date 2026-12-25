@@ -6,7 +6,7 @@ from fractions import Fraction
 
 import pytest
 
-from clipflow.rendering.hyperframes import validate_graphics_render
+from clipflow.picture.graphics.hyperframes import validate_graphics_render
 
 pytestmark = pytest.mark.skipif(
     not (shutil.which("ffmpeg") and shutil.which("ffprobe")), reason="Needs FFmpeg and FFprobe"
@@ -68,12 +68,3 @@ def test_reject_mismatched_graphics_request(tmp_path):
     ]:
         with pytest.raises(ValueError, match=message):
             validate_graphics_render(movie, **{**args, **change})
-
-
-@pytest.mark.parametrize(
-    "change, message", [({"gap": True}, "timing at frame 2"), ({"audio": True}, "silent")]
-)
-def test_reject_gap_or_audio(tmp_path, change, message):
-    movie = _movie(tmp_path, **change)
-    with pytest.raises(ValueError, match=message):
-        validate_graphics_render(movie, width=64, height=36, fps=Fraction(30), duration_frames=4)

@@ -1,0 +1,145 @@
+"""Measure and fit dialogue loudness against the ducked music, without a model."""
+
+import logging
+import subprocess
+from typing import Optional
+
+import numpy as np
+
+from clipflow.core import processes
+from clipflow.core.contracts.plan import EditPlan
+from clipflow.picture.rendering.commands import VOICE_BAND_HZ, build_audio_filtergraph
+
+logger = logging.getLogger(__name__)
+
+RATE = 44100
+# 2 dB above the eval pass mark, so a line still clears it after the limiter.
+TARGET_VOICE_OVER_MUSIC_DB = 8.0
+# About +8.5 dB over the 0.75 base; more would lean on the limiter and distort.
+MAX_VOICE_GAIN = 2.0
+
+
+def _render_audio(plan: EditPlan) -> np.ndarray:
+    """Mix the plan's audio exactly as the preview render does; returns mono samples."""
+    inputs = ["-i", plan.music_path]
+    for overlay in plan.dialogue_overlays:
+        inputs += ["-i", overlay.asset_path]
+    graph = "".join(build_audio_filtergraph(plan, 0, 1))
+    # Raw samples on stdout: soundfile and librosa hung inside the MCP server process.
+    done = processes.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y", *inputs, "-filter_complex", graph,
+         "-map", "[outa]", "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"],
+        check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
+    )
+    return np.frombuffer(done.stdout, dtype="<f4").astype(np.float64)
+
+
+def _rms_db(samples: np.ndarray) -> float:
+    """Loudness of a sample span in dB full scale."""
+    return float(20 * np.log10(np.sqrt(np.mean(samples ** 2)) + 1e-9)) if len(samples) else -180.0
+
+
+def _voice_band(samples: np.ndarray) -> np.ndarray:
+    """Keep only the voice band of a sample span, where speech competes with the music."""
+    spectrum = np.fft.rfft(samples)
+    hz = np.fft.rfftfreq(len(samples), 1 / RATE)
+    spectrum[(hz < VOICE_BAND_HZ[0]) | (hz > VOICE_BAND_HZ[1])] = 0
+    return np.fft.irfft(spectrum, len(samples))
+
+
+def measure_voice_levels(plan: EditPlan) -> Optional[list[dict]]:
+    """Return voice and ducked-music dB under each overlay, or `None` when FFmpeg cannot mix.
+
+    Returns:
+        One `dict(voice_db, music_db, voice_band_db, music_band_db)` per overlay, in overlay order; the band
+        values keep only 300-4000 Hz.
+    """
+    try:
+        mix = _render_audio(plan)
+        silent = plan.model_copy(update={"dialogue_overlays": [
+            o.model_copy(update={"gain": 0.0}) for o in plan.dialogue_overlays]})
+        music = _render_audio(silent)
+    except (OSError, subprocess.SubprocessError) as error:
+        logger.warning("Voice levels not measured; keeping base voice gains: %s", error)
+        return None
+    levels = []
+    for o in plan.dialogue_overlays:
+        a = max(0, round((o.timeline_start - plan.music_start) * RATE))
+        b = a + round((o.source_end - o.source_start) * RATE)
+        voice = mix[a:b] - music[a:b]
+        levels.append(dict(voice_db=_rms_db(voice), music_db=_rms_db(music[a:b]),
+                           voice_band_db=_rms_db(_voice_band(voice)), music_band_db=_rms_db(_voice_band(music[a:b]))))
+    return levels
+
+
+def fitted_gains(gains, levels) -> list[float]:
+    """Raise each overlay gain until its voice sits `TARGET_VOICE_OVER_MUSIC_DB` over the music; never lower it."""
+    fitted = []
+    for gain, level in zip(gains, levels):
+        if level["voice_db"] >= -80:
+            missing_db = TARGET_VOICE_OVER_MUSIC_DB - (level["voice_db"] - level["music_db"])
+            gain = round(min(max(gain, gain * 10 ** (missing_db / 20)), max(gain, MAX_VOICE_GAIN)), 3)
+        fitted.append(gain)
+    return fitted
+
+
+DEFAULT_DUCK_DB = -4.0
+MAX_DUCK_DB = 12.0  # the deepest dip a person may ask for, in dB
+# A line this close to the music in the voice band gets a note; the agent decides whether to dip deeper.
+QUIET_VOICE_OVER_MUSIC_DB = 3.0
+
+
+def duck_gain(duck_db: float) -> float:
+    """Return the music gain for a dip of `duck_db` (0 to -12 dB).
+
+    Raises:
+        ValueError: The dip is positive or deeper than 12 dB.
+    """
+    if not -MAX_DUCK_DB <= duck_db <= 0:
+        raise ValueError(f"duck_db must be 0 to -{MAX_DUCK_DB:g} dB")
+    return round(10 ** (duck_db / 20), 3)
+
+
+def quiet_notes(levels: list[dict], ducks_db: list[float]) -> list[str]:
+    """Name lines that sit close to the music in the voice band, with a deeper dip than their own to try."""
+    return [f"line {k} sits {lv['voice_band_db'] - lv['music_band_db']:.1f} dB over the music; "
+            f"pass duck_db={max(-MAX_DUCK_DB, round(ducks_db[k]) - 2):g} if it is hard to hear"
+            for k, lv in enumerate(levels)
+            if "voice_band_db" in lv and lv["voice_band_db"] - lv["music_band_db"] < QUIET_VOICE_OVER_MUSIC_DB]
+
+
+def _with_mix(plan: EditPlan, gains, ducks) -> EditPlan:
+    return plan.model_copy(update={"dialogue_overlays": [
+        o.model_copy(update={"gain": g, "music_duck": d}) for o, g, d in zip(plan.dialogue_overlays, gains, ducks)]})
+
+
+def fit_voice_mix(plan: EditPlan, duck_db: Optional[float] = None, *, fixed_gains=()) -> Optional[dict]:
+    """Fit unlocked gains and preserve every explicitly requested music dip.
+
+    The limiter squeezes a lifted voice, so levels are measured again after the change rather
+    than predicted from gain ratios.
+
+    Args:
+        duck_db: Music dip under every line (0 to -12 dB); `None` keeps each overlay's own.
+        fixed_gains: Overlay indexes whose linear gains were explicitly selected.
+
+    Returns:
+        `dict(gains, ducks, levels, notes)` per overlay with the final measured levels, or `None` when
+        FFmpeg cannot mix.
+
+    Raises:
+        ValueError: `duck_db` is out of range.
+    """
+    ducks = ([duck_gain(duck_db)] * len(plan.dialogue_overlays) if duck_db is not None
+             else [o.music_duck for o in plan.dialogue_overlays])
+    levels = measure_voice_levels(_with_mix(plan, [o.gain for o in plan.dialogue_overlays], ducks))
+    if levels is None:
+        return None
+    gains = fitted_gains([o.gain for o in plan.dialogue_overlays], levels)
+    for i in fixed_gains:
+        gains[i] = plan.dialogue_overlays[i].gain
+    levels = measure_voice_levels(_with_mix(plan, gains, ducks))
+    if levels is None:
+        return None
+    ducks_db = [DEFAULT_DUCK_DB if d is None else 20 * np.log10(d) for d in ducks]
+    return dict(gains=gains, ducks=ducks, levels=levels, notes=quiet_notes(levels, ducks_db))

@@ -1,5 +1,6 @@
 """Matched project renders with deterministic picture and audio clocks."""
 
+import json
 import shutil
 import subprocess
 from statistics import median
@@ -8,10 +9,9 @@ from time import perf_counter
 import numpy as np
 import pytest
 
-from clipflow.application.editing.project import render_project, replace_project_source
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.project import Adjustment, ProjectPlan
-from clipflow.contracts.review_policy import ReviewPolicy
+from clipflow.core.contracts.project import Adjustment, ProjectPlan, ReviewPolicy
+from clipflow.core.workspace import Workspace
+from clipflow.editing.project.project_render import render_project, replace_project_source
 
 
 def _luma(path):
@@ -22,7 +22,7 @@ def _luma(path):
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-def test_project(tmp_path):
+def test_project(tmp_path, monkeypatch):
     pytest.importorskip("av")
     ws = Workspace(tmp_path)
     subprocess.run(
@@ -113,8 +113,19 @@ def test_project(tmp_path):
         return result, _luma(tmp_path / result["output"])
 
     result, reference = run()
+    profile = tmp_path / "profile.jsonl"
+    monkeypatch.setenv("CLIPFLOW_PROFILE", str(profile))
     full = render_project(ws, restored, True)
+    monkeypatch.delenv("CLIPFLOW_PROFILE")
     assert all(block["cached"] for block in full["blocks"])
+    rows = [json.loads(line) for line in profile.read_text(encoding="utf-8").splitlines()]
+    stages = {row["operation"] for row in rows}
+    assert {"project.prepare", "project.piece", "project.finish", "project.qa"} <= stages
+    assert [row["cached"] for row in rows if row["operation"] == "project.piece"] == [True] * len(full["blocks"])
+    assert any(stage.startswith("process.") for stage in stages)
+    saved = json.loads((tmp_path / full["output"]).with_name("report.json").read_text(encoding="utf-8"))
+    assert saved["stage_seconds"].keys() == {"prepare", "pieces", "finish", "qa"}
+    assert all(block["seconds"] >= 0 for block in saved["blocks"])
     assert np.flatnonzero(_luma(tmp_path / full["output"]) > 240).tolist() == [23]
     last = render_project(ws, full["plan"], True, start=23, end=24)
     assert full["editable_audio"]["version"] == last["editable_audio"]["version"]
@@ -157,14 +168,11 @@ def test_project(tmp_path):
     print("range max", max(abs(excerpt - reference[8:17])))
     np.testing.assert_allclose(excerpt, reference[8:17], atol=5)
     plan.animation = [dict(id="pulse", kind="invert", start=6, end=7)]
-    targets = render_project(ws, plan)["animation_targets"]
-    print("support", {k: v["supported"] for k, v in targets.items()})
-    assert targets["preview"]["supported"]
     animated, pixels = run()
     print("invert", pixels - reference)
     assert abs(pixels[6] - reference[6]) > 50
     assert np.flatnonzero(abs(pixels - reference) > 5).tolist() == [6]
-    from clipflow.application.mcp.animation import load_animation
+    from clipflow.picture.animation.snapshots import load_animation
 
     assert load_animation(ws, animated["animation"]["path"]).effects[0].start == 6
     plan.animation = []
@@ -180,3 +188,59 @@ def test_project(tmp_path):
     assert len(short["blocks"]) == 1
     with pytest.raises(ValueError):
         render_project(ws, plan, True, 10, 5)
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_linked_picture_renders_when_the_song_range_starts_late(tmp_path):
+    pytest.importorskip("av")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=3", "-f", "lavfi",
+         "-i", "sine=f=440:d=8", str(tmp_path / "test.mp4")],
+        check=True,
+    )
+    clips = [
+        dict(asset_path="test.mp4", source_start=1 + i, source_end=1.5 + i,
+             timeline_start=6 + i / 2, timeline_end=6.5 + i / 2)
+        for i in range(2)
+    ]
+    # The song range starts after the one-second edit would have run out of silence.
+    edit = dict(music_path="test.mp4", music_start=6, music_end=7, clips=clips, transition_fps=24,
+                transitions=[dict(after_clip=0, duration_frames=4)])
+    result = render_project(Workspace(tmp_path), ProjectPlan(width=160, height=90, edit=edit), render=True)
+    assert result["linked_picture"] and result["qa"]["frames"] == 24
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+def test_only_joined_shots_render_together_and_finished_shots_are_encoded_once(tmp_path):
+    av = pytest.importorskip("av")
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=5", "-f", "lavfi",
+         "-i", "sine=f=440:d=8", str(tmp_path / "test.mp4")],
+        check=True,
+    )
+    clips = [
+        dict(asset_path="test.mp4", source_start=0.5 + i, source_end=1 + i, timeline_start=i / 2, timeline_end=i / 2 + 0.5,
+             effect_stack=dict(effects=[dict(kind="transform", scale=1.1)]) if i == 3 else None)
+        for i in range(4)
+    ]
+    edit = dict(music_path="test.mp4", music_start=0, music_end=2.25, clips=clips, transition_fps=24,
+                transitions=[dict(after_clip=1, duration_frames=4, post=dict(effects=[dict(kind="flash", mix=0.5)]))])
+    ws, plan = Workspace(tmp_path), ProjectPlan(width=160, height=90, edit=edit)
+    result = render_project(ws, plan, render=True)
+    assert [(b["frame"], b["clip"], b.get("clips")) for b in result["blocks"]] == [
+        (0, 0, None), (12, None, [1, 2]), (36, 3, None), (48, None, None)]
+    assert result["picture_encodes"] == 1 and result["qa"]["clock_ok"] and result["qa"]["frames"] == 54
+    with av.open(str(tmp_path / result["output"])) as media:
+        shown = [frame.pts * frame.time_base for frame in media.decode(video=0)]
+    assert [round(at * 24, 3) for at in shown] == list(range(54))
+    joined = _luma(tmp_path / result["output"])
+
+    # A grade needs a second encode, yet it reuses every shot and keeps the same frames in place.
+    graded = render_project(ws, plan.model_copy(update=dict(adjustments=[Adjustment(brightness=0)])), render=True)
+    assert graded["picture_encodes"] == 2 and all(b["cached"] for b in graded["blocks"])
+    assert abs(_luma(tmp_path / graded["output"]) - joined).max() < 1.5
+
+    plan.edit.clips[0].source_start += 0.125
+    plan.edit.clips[0].source_end += 0.125
+    changed = render_project(ws, plan, render=True)
+    assert [b["cached"] for b in changed["blocks"]] == [False, True, True, True]

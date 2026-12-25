@@ -6,7 +6,8 @@ import subprocess
 import numpy as np
 import pytest
 
-from clipflow.rendering.sfx import RATE, SoundCue, _decode, _place, mix_sfx
+from clipflow.agent import media_tools
+from clipflow.sound.mix.accents import RATE, SoundCue, _place, decode_excerpt, mix_sfx
 
 
 def test_peak_alignment_reverse_and_pan():
@@ -24,8 +25,8 @@ def test_peak_alignment_reverse_and_pan():
 
 
 def test_invalid_cues_and_paths(tmp_path):
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.application.mcp.workspace import Workspace
+    from clipflow.agent.jobs import EditJobs
+    from clipflow.core.workspace import Workspace
 
     video = tmp_path / "src.mp4"
     video.touch()
@@ -39,7 +40,7 @@ def test_invalid_cues_and_paths(tmp_path):
     jobs = EditJobs(Workspace(tmp_path))
     try:
         with pytest.raises(ValueError, match="workspace"):
-            jobs.mix_sfx("src.mp4", [cue])
+            media_tools.mix_sfx(jobs.workspace, "src.mp4", [cue])
     finally:
         jobs.close()
 
@@ -62,6 +63,6 @@ def test_render_preserves_frames_and_places_sound(tmp_path):
                                         "-c:v", "copy", "-f", "hash", "-"])
 
     assert stream(video) == stream(output)
-    x = _decode(output, 0, 1)
+    x = decode_excerpt(output, 0, 1)
     assert np.max(np.abs(x[:RATE // 4])) < 0.001
     assert np.max(np.abs(x[25920:26880])) > 0.05

@@ -4,11 +4,11 @@
 
 # Documentation
 
-- Write Python docstrings in English, using concise Sphinx/reStructuredText style.
+- Write Python docstrings in English, in concise Google style, as `mistral-common` does.
 - Start with one sentence. A one-line docstring is enough for simple helpers.
-- Add `:param name:`, `:returns:`, `:raises Error:` or `:ivar name:` only for useful contract details: units, time axes, mutation, ordering and failure boundaries.
-- Keep type annotations in signatures; do not repeat them with `:type:`/`:rtype:`. Skip obvious `self`/`cls`, constructors and trivial getters.
-- Keep ordinary `#` comments for reasons, invariants and workarounds; Sphinx fields belong in docstrings. Avoid comments that repeat the next statement.
+- Add `Args:`, `Returns:`, `Raises:` or `Attributes:` (`name: Description.`, indented by 4) only for useful contract details: units, time axes, mutation, ordering and failure boundaries. Put code names in single backticks and the closing quotes of a multi-line docstring on their own line.
+- Keep type annotations in signatures; do not repeat them in the docstring. Skip obvious `self`/`cls`, constructors and trivial getters.
+- Keep ordinary `#` comments for reasons, invariants and workarounds; they are short sentences without divider lines. Avoid comments that repeat the next statement.
 - Do not change prompt text, schema descriptions, signatures or behavior during documentation edits. Avoid duplicating canonical docs in compatibility aliases.
 - Preserve Pydantic class docstrings: they feed JSON Schema and cache keys. Use `#` comments for additional model explanations.
 - Prefer 1–6 lines; longer public APIs may need more, but omit boilerplate and implementation walkthroughs. Keep documentation accurate when code changes.
@@ -16,10 +16,15 @@
 # Architecture
 
 - For editing, MCP or media review work, read [the agent editing architecture](docs/agent-editing-architecture.md). Extend existing operations incrementally, preserve clients without native video, and keep editorial control independent of media support.
-- Use canonical feature imports in new code; legacy redirects preserve existing callers and patch locations.
-- Shared contracts stay independent of features. Features use public operations and policies, never another feature's adapters; application/bootstrap own composition. The retained VideoAnalysisCache facade is an explicit migration exception.
+- Layout: eight folders, `agent`, `source`, `editing`, `picture`, `sound`, `live`, `setup` and `core`; [the map](clipflow/README.md) says what each holds and where to change what, so update it when a module it names moves. Put new code in the feature it serves, not in a folder for its technical kind. Give a topic its own folder when it has several modules, not one or two. Join a small helper to its only user; split a module when it mixes topics. Import the defining module; there are no re-export facades.
+- Shared contracts (`core.contracts`) stay independent of features. Packages import only lower layers, and never the model and decoder modules of another source feature; `agent` owns composition. Only entry points import `agent.mcp`. `clipflow/moved.py` maps former module names for saved Python effects and installed launchers only; add a line there when a module they import moves.
+- `tests/contracts/test_feature_architecture.py` enforces the layer order and these boundaries, a 1500-line module limit and that every module is reachable from an entry point: delete code nothing uses instead of keeping it.
 - Preserve schema JSON, prompt literals, cache keys/versions, time axes and failure ordering during refactors. Prefer prepared evidence and pure decision/command helpers to hidden I/O.
-- See README.md for offline checks and supported-import policy.
+- See README.md for offline checks and supported-import policy, and [docs/README.md](docs/README.md) for the docs by topic.
+
+# ClipFlow services
+
+- Check `project_context(guide_for="services")` before asking for an API key. A sandbox or a different Windows profile may hide saved credentials. Distinguish local visibility from verified access. Use `search_online(action="fish_status", options={})` for an authorized Fish Audio check. Never print credentials.
 
 # ClipFlow skills
 

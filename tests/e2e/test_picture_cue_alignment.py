@@ -27,11 +27,11 @@ def compare_renders(folder, noise):
     import anyio
     from scipy.signal import correlate, correlation_lags
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.contracts.plan import EditPlan, TimelineClip
-    from clipflow.interfaces.mcp.tools import create_server
-    from clipflow.rendering.renderer import render_preview
+    from clipflow.agent.jobs import EditJobs
+    from clipflow.core.contracts.plan import EditPlan, TimelineClip
+    from clipflow.core.workspace import Workspace
+    from clipflow.picture.rendering.renderer import render_preview
+    from tests.helpers.operations_server import create_server
 
     video = folder / "marker.mp4"
     graph = ("drawbox=c=blue:t=fill:enable='between(n,330,334)',"

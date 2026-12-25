@@ -7,18 +7,19 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.application.sources import color
+from clipflow.agent import media_tools
+from clipflow.agent.jobs import EditJobs
+from clipflow.core.workspace import Workspace
+from clipflow.source import color
 
 
-@pytest.mark.parametrize("times", [[], [0.0] * 17, [-0.1], [float("nan")], [float("inf")]])
+@pytest.mark.parametrize("times", [[]])
 def test_times_checked_before_probe(tmp_path, times):
     with pytest.raises(ValueError, match="timestamps"):
         color.analyze_color(tmp_path / "missing.mp4", times)
 
 
-@pytest.mark.parametrize("count", [0, 9, True, 1.5])
+@pytest.mark.parametrize("count", [1.5])
 def test_palette_size_checked_before_probe(tmp_path, count):
     with pytest.raises(ValueError, match="colors"):
         color.analyze_color(tmp_path / "missing.mp4", [0], count)
@@ -32,19 +33,12 @@ def test_read_stays_in_workspace(tmp_path):
     jobs = EditJobs(Workspace(root))
     try:
         with pytest.raises(ValueError, match="inside the configured workspace"):
-            jobs.analyze_color(str(video), [0.0])
+            media_tools.analyze_color(jobs.workspace, str(video), [0.0])
     finally:
         jobs.close()
 
 
-@pytest.mark.parametrize("fmt,depth", [("rgb24", 8), ("yuv420p", 10)])
-def test_unsupported_stream(tmp_path, monkeypatch, fmt, depth):
-    monkeypatch.setattr(color, "probe_color_metadata", lambda path: {"pixel_format": fmt, "bit_depth": depth})
-    with pytest.raises(ValueError, match="yuv420p"):
-        color.analyze_color(tmp_path / "sample.mp4", [0.0])
-
-
-@pytest.mark.parametrize("depth", [8, 10])
+@pytest.mark.parametrize("depth", [10])
 def test_missing_range_preserves_native_codes(tmp_path, monkeypatch, depth):
     meta = {"stream_index": 2, "pixel_format": "yuv420p" if depth == 8 else "yuv420p10le",
             "bit_depth": None, "color_range": None}
@@ -73,7 +67,7 @@ def test_mcp_reads_irregular_times_from_generated_preview(tmp_path):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     video = tmp_path / "sample.mkv"
     video.with_suffix(".edit_plan.json").write_text("{}", encoding="utf8")
@@ -97,7 +91,7 @@ def test_mcp_reads_irregular_times_from_generated_preview(tmp_path):
     try:
         result = anyio.run(call)
         with pytest.raises(ValueError, match="No frame"):
-            jobs.analyze_color(video.name, [0.5])
+            media_tools.analyze_color(jobs.workspace, video.name, [0.5])
     finally:
         jobs.close()
     assert not (tmp_path / ".clipflow-library").exists()

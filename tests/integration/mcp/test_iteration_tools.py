@@ -10,11 +10,12 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 
-from clipflow.application.editing import effects, vfx_catalog
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.project import ProjectPlan
-from clipflow.interfaces.mcp.compact import create_compact_server
+from clipflow.agent.jobs import EditJobs
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.contracts.project import ProjectPlan
+from clipflow.core.workspace import Workspace
+from clipflow.picture.effects.search import effect_search as vfx_catalog
+from clipflow.sound import source_effects as effects
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
@@ -26,7 +27,7 @@ def call(server, tool, action, **options):
 
 @pytest.fixture
 def server(tmp_path):
-    return create_compact_server(EditJobs(Workspace(tmp_path)))
+    return create_server(EditJobs(Workspace(tmp_path)))
 
 
 def make_plan(tmp_path):
@@ -79,8 +80,11 @@ def test_sync_batch_preserves_order_and_profiles_without_media(tmp_path, server,
                and "evidence" in p.text]
     assert windows == args["ranges"]
     assert [p.type for p in parts if p.type != "text"] == ["image", "audio"] * 2
-    row = json.loads(log.read_text())
-    assert row["operation"] == "review_edit.sync" and row["seconds"] > 0
+    # Child programs add process.<name> rows; the tool route is recorded once.
+    rows = [json.loads(line) for line in log.read_text().splitlines()]
+    (row,) = [item for item in rows if item["operation"] == "review_edit.sync"]
+    assert row["seconds"] > 0
+    assert all(item["operation"].startswith("process.") for item in rows if item is not row)
     assert "media.mp4" not in log.read_text()
     for invalid in (dict(native=True), dict(end=1), dict(ranges=[[1, 0]]), dict(ranges=[[0, 1]] * 4)):
         with pytest.raises(ToolError):
@@ -90,7 +94,7 @@ def test_sync_batch_preserves_order_and_profiles_without_media(tmp_path, server,
 def test_early_shot_table_does_not_wait_for_speech(tmp_path, monkeypatch):
     from threading import Event
 
-    from clipflow.application.sources import preparation
+    from clipflow.source import preparation
 
     (tmp_path / "clip.mp4").touch()
     release = Event()
@@ -104,7 +108,7 @@ def test_early_shot_table_does_not_wait_for_speech(tmp_path, monkeypatch):
     monkeypatch.setattr(preparation, "ensure_transcript", transcript)
     monkeypatch.setattr(jobs, "look_source", lambda *args, **kwargs: dict(shots=[dict(id=7)], sheets=[]))
     try:
-        result = asyncio.run(create_compact_server(jobs).call_tool("inspect_scene", dict(
+        result = asyncio.run(create_server(jobs).call_tool("inspect_scene", dict(
             video="clip.mp4", start=0, end=1, table=True, include_frames=False, wait_seconds=5
         )))
         report = json.loads(result[0].text)
@@ -118,15 +122,14 @@ def test_early_shot_table_does_not_wait_for_speech(tmp_path, monkeypatch):
 
 
 def test_adaptive_voice_retains_environment_and_handles_unavailable_backup(tmp_path, server, monkeypatch):
-    from clipflow import bootstrap
 
     (tmp_path / "voice.wav").touch()
     source = np.full((8820, 2), 0.2, dtype=np.float32)
     silent = np.zeros_like(source)
-    monkeypatch.setattr(effects, "_read_audio", lambda *_: source)
+    monkeypatch.setattr(effects, "read_audio", lambda *_: source)
     bandit, demucs = Mock(), Mock()
-    monkeypatch.setattr(bootstrap, "create_effects_separator", bandit)
-    monkeypatch.setattr(bootstrap, "create_dialogue_separator", demucs)
+    monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", bandit)
+    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", demucs)
     args = dict(path="voice.wav", start=0, end=0.2, model="adaptive")
 
     def separate():
@@ -197,11 +200,17 @@ def test_parallel_prep_uses_one_video_and_song(tmp_path):
         return {"state": "done"}
 
     jobs.prepare_source.side_effect = jobs.look_song.side_effect = ready
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     args = dict(action="prepare", video="v.mp4", options=dict(music="m.wav", wait_seconds=30))
     report = asyncio.run(server.call_tool("inspect_scene", args))
-    assert json.loads(report[0].text)["music"]["state"] == "done"
+    report = json.loads(report[0].text)
+    assert report["music"]["state"] == "done" and "next" not in report
     jobs.prepare_source.assert_called_once_with("v.mp4", wait_seconds=30)
+    tools = {tool.name: tool.annotations for tool in asyncio.run(server.list_tools())}
+    for name in ("inspect_scene", "inspect_music", "plan_cut", "check_cut", "prepare_audio", "mix_audio",
+                 "explore_motion", "preview_edit", "review_edit", "design_sound", "compose_layers", "export_edit"):
+        hints = tools[name]
+        assert (hints.readOnlyHint, hints.destructiveHint, hints.openWorldHint) == (False, False, False)
 
     jobs.prepare_source.side_effect = [{"state": "preparing"}, {"state": "preparing", "shots": 3}]
     jobs.look_song.side_effect = None
@@ -209,22 +218,87 @@ def test_parallel_prep_uses_one_video_and_song(tmp_path):
     jobs.look_source.return_value = {"shots": [{"id": 1}, {"id": 2}], "sheets": []}
     args["options"]["overview"] = [0, 3]
     report = asyncio.run(server.call_tool("inspect_scene", args))
-    assert json.loads(report[0].text)["overview"] == {"shots": [[1], [2]], "shot_columns": ["id"]}
+    report = json.loads(report[0].text)
+    assert report["overview"] == {"shots": [[1], [2]], "shot_columns": ["id"]}
+    assert "song" in report["next"]
     jobs.look_source.assert_called_once_with("v.mp4", 0, 3, include_frames=False)
     assert jobs.prepare_source.call_args_list[1].kwargs["until_shots"] is True
 
 
+def test_only_tools_without_network_or_destructive_actions_are_labelled_local(tmp_path):
+    from clipflow.agent.mcp.routes import ACTIONS, RoutedActions
+
+    jobs = Mock(workspace=Workspace(tmp_path))
+    operations = RoutedActions(jobs).operations
+    tools = {tool.name: tool.annotations for tool in asyncio.run(create_server(jobs).list_tools())}
+    # These reach the network only with arguments that local tools refuse.
+    guarded = {"search_overlays", "inspect_overlay", "import_overlay", "compare_enhancement", "enhance_video"}
+    assert tools["search_online"].openWorldHint and tools["design_graphics"].openWorldHint
+    for group, actions in ACTIONS.items():
+        found = {name: operations.get(name).annotations for name in actions.values()}
+        hints = [hint for name, hint in found.items() if name not in guarded]
+        local = all(hint and hint.openWorldHint is False and hint.destructiveHint is False for hint in hints)
+        labelled = bool(tools[group] and tools[group].openWorldHint is False)
+        assert local or not labelled, group
+    assert not operations.pending
+
+
+@pytest.mark.parametrize("tool, action, options", [
+    ("compose_layers", "overlays", dict(query="rain", provider="pixabay")),
+    ("compose_layers", "overlay", dict(asset_id="pixabay:7")),
+    ("compose_layers", "import", dict(asset_id="pixabay:7", quality="tiny")),
+    ("compose_layers", "compare_enhancement", dict(video="v.mp4", download=True)),
+    ("export_edit", "enhance", dict(video="v.mp4", enhancement=dict(model="general", download=True))),
+])
+def test_local_tools_refuse_network_arguments(tmp_path, monkeypatch, tool, action, options):
+    from clipflow.agent.mcp.routes import OperationRegistry
+
+    reached = []
+
+    async def call(self, name, arguments):
+        reached.append(name)
+        return {}
+
+    monkeypatch.setattr(OperationRegistry, "call", call)
+    server = create_server(Mock(workspace=Workspace(tmp_path)))
+    with pytest.raises(ToolError, match="search_online"):
+        asyncio.run(server.call_tool(tool, dict(action=action, options=options)))
+    assert not reached
+    for name in ("provider", "openverse", "search_provider", "inspect_provider", "import_provider"):
+        with pytest.raises(ToolError, match="Unknown|Input should"):
+            asyncio.run(server.call_tool("design_sound", dict(action=name, options={})))
+    asyncio.run(server.call_tool("search_online", dict(
+        action="compare_enhancement", options=dict(video="v.mp4", download=True))))
+    assert reached == ["compare_enhancement"]
+
+
+def test_prepare_accepts_wait_seconds_at_the_top_level(tmp_path):
+    # Live 3702022: the tool description offers wait_seconds with prepare; the first call failed.
+    jobs = Mock(workspace=Workspace(tmp_path))
+    (tmp_path / "v.mp4").touch()
+    (tmp_path / "m.wav").touch()
+    jobs.prepare_source.return_value = jobs.look_song.return_value = {"state": "done"}
+    server = create_server(jobs)
+    for options in (dict(music="m.wav"), dict(music="m.wav", wait_seconds=90)):
+        args = dict(action="prepare", video="v.mp4", options=options, wait_seconds=90)
+        asyncio.run(server.call_tool("inspect_scene", args))
+        jobs.prepare_source.assert_called_with("v.mp4", wait_seconds=90.0)
+    for args in (dict(action="prepare", options=dict(music="m.wav", wait_seconds=30), wait_seconds=90),
+                 dict(action="streams", wait_seconds=90)):
+        with pytest.raises(ToolError, match="wait_seconds once|options alone"):
+            asyncio.run(server.call_tool("inspect_scene", dict(video="v.mp4", **args)))
+
+
 def test_model_fallback_reuses_success_and_honors_explicit_selection(server, tmp_path, monkeypatch):
-    from clipflow import bootstrap
 
     (tmp_path / "excerpt.wav").touch()
     audio = np.zeros((4410, 2), dtype=np.float32)
-    monkeypatch.setattr(effects, "_read_audio", lambda *_: audio)
+    monkeypatch.setattr(effects, "read_audio", lambda *_: audio)
     missing = Mock(side_effect=RuntimeError("missing weights"))
     fallback = Mock()
     fallback.return_value.vocals.return_value = audio
-    monkeypatch.setattr(bootstrap, "create_effects_separator", missing)
-    monkeypatch.setattr(bootstrap, "create_dialogue_separator", fallback)
+    monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", missing)
+    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", fallback)
     args = dict(path="excerpt.wav", start=0, end=0.1)
     for _ in range(2):
         report = json.loads(call(server, "prepare_audio", "separate", model="auto", **args)[0].text)
@@ -239,7 +313,7 @@ def test_model_fallback_reuses_success_and_honors_explicit_selection(server, tmp
 
 
 def test_vector_snapshot_invalidates_changed_documents(tmp_path, monkeypatch):
-    from clipflow.catalog import encoder
+    from clipflow.source.catalog import encoder
 
     ws = Workspace(tmp_path)
     path = tmp_path / "vectors"
@@ -267,7 +341,7 @@ def test_vector_snapshot_invalidates_changed_documents(tmp_path, monkeypatch):
 
 
 def test_bandit_legacy_discovery_honors_explicit_paths(tmp_path, monkeypatch):
-    from clipflow.effects.adapters import bandit
+    from clipflow.sound import bandit
 
     monkeypatch.delenv("CLIPFLOW_BANDIT_DIR", raising=False)
     monkeypatch.delenv("CLIPFLOW_MODELS_DIR", raising=False)
@@ -283,8 +357,8 @@ def test_bandit_legacy_discovery_honors_explicit_paths(tmp_path, monkeypatch):
 
 
 def test_sync_partial_failure_has_no_credit(server, tmp_path, monkeypatch):
-    from clipflow.application.mcp import edit_workflow
-    from clipflow.interfaces.mcp.compact_routes import CompactActions
+    from clipflow.agent import edit_workflow
+    from clipflow.agent.mcp.routes import RoutedActions
 
     (tmp_path / "cut.mp4").touch()
     record = Mock()
@@ -298,7 +372,7 @@ def test_sync_partial_failure_has_no_credit(server, tmp_path, monkeypatch):
                     ImageContent(type="image", data="eA==", mimeType="image/jpeg")]
         raise ValueError("No audio")
 
-    monkeypatch.setattr(CompactActions, "call", fail_audio)
+    monkeypatch.setattr(RoutedActions, "call", fail_audio)
     with pytest.raises(ToolError, match="No audio"):
         call(server, "review_edit", "sync", video="cut.mp4", start=0, end=1, run="a" * 32)
     record.assert_not_called()

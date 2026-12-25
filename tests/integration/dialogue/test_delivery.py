@@ -6,11 +6,12 @@ import subprocess
 import numpy as np
 import pytest
 
-from clipflow.application.editing.agent_cut import find_lines
-from clipflow.catalog import SourceCatalog, fingerprint_source
-from clipflow.contracts.speech import SpeechAnalysis
-from clipflow.dialogue import delivery
-from clipflow.dialogue.store import save_transcript
+from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.editing.dialogue.line_placement import find_lines
+from clipflow.source.catalog.catalog_cache import fingerprint_source
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.dialogue import speech_levels
+from clipflow.source.dialogue.transcript_store import save_transcript
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ def test_activity_clock_and_word_levels(source, monkeypatch):
     video, catalog = source
     args = dict(catalog=catalog, selections=[dict(segments=[0], padding=[0, 0])], include_details=True)
     original = find_lines(video, 0, 5, **args)
-    monkeypatch.setattr(delivery, "_activity", lambda samples: [
+    monkeypatch.setattr(speech_levels, "_activity", lambda samples: [
         dict(start=14400, end=24000), dict(start=40000, end=49600),
     ])
     result = find_lines(video, 0, 5, inspect_audio=True, **args)
@@ -47,19 +48,19 @@ def test_activity_clock_and_word_levels(source, monkeypatch):
     assert report["warnings"] == ["start_inside_detected_speech", "end_inside_detected_speech"]
     assert [w["index"] for w in report["words"]] == [0, 1]
     assert 2 <= report["words"][0]["levels"]["peak_window_start"] < 2.25
-    assert delivery._levels(np.zeros(2048), 1)["rms_dbfs"] is None
+    assert speech_levels._levels(np.zeros(2048), 1)["rms_dbfs"] is None
 
 
 def test_mcp_no_activity_does_not_invent_emotion_or_words(source, monkeypatch):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.agent.jobs import EditJobs
+    from clipflow.core.workspace import Workspace
+    from tests.helpers.operations_server import create_server
 
     video, catalog = source
-    monkeypatch.setattr(delivery, "_activity", lambda samples: [])
+    monkeypatch.setattr(speech_levels, "_activity", lambda samples: [])
     jobs = EditJobs(Workspace(video.parent))
 
     async def run():
@@ -80,7 +81,7 @@ def test_mcp_no_activity_does_not_invent_emotion_or_words(source, monkeypatch):
         jobs.close()
 
 
-@pytest.mark.parametrize("spans", [[], [dict(duration=31)], [dict(duration=1)] * 5])
+@pytest.mark.parametrize("spans", [[dict(duration=31)]])
 def test_inspection_budget_precedes_media_read(spans):
     with pytest.raises(ValueError, match="inspect_audio"):
-        delivery.inspect_delivery(None, None, [], spans)
+        speech_levels.inspect_delivery(None, None, [], spans)

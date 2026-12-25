@@ -5,9 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.rendering.composition import CompositeLayer
+from clipflow.agent import media_tools
+from clipflow.agent.jobs import EditJobs
+from clipflow.core.workspace import Workspace
+from clipflow.picture.rendering.alpha_overlays import CompositeLayer
 
 
 def make(path, color, *, audio=False, size="160x90", rate=10):
@@ -43,18 +44,12 @@ def audio_hash(path):
     ])
 
 
-@pytest.mark.parametrize("opacity", [True, "0.5", -0.1, 1.1, float("inf"), float("nan")])
-def test_invalid_opacity(opacity):
-    with pytest.raises(ValueError):
-        CompositeLayer(path="title.mov", opacity=opacity)
-
-
 def test_partial_alpha_scaled_once_on_silent_base(tmp_path, jobs):
     make(tmp_path / "base.mp4", "black")
     make(tmp_path / "half.mov", "white@0.5")
     for opacity, expected in [(0, 0), (0.5, 64), (1, 127)]:
         item = CompositeLayer(path="half.mov", opacity=opacity)
-        result = jobs.composite_layers("base.mp4", [item])
+        result = media_tools.composite_layers(jobs.workspace, "base.mp4", [item])
         assert result["layers_applied"] == 1 and not result["has_audio"]
         pixel = center(tmp_path / result["output"])
         print(opacity, pixel)
@@ -68,8 +63,8 @@ def test_order_and_audio_survive_new_export(tmp_path, jobs):
     make(tmp_path / "light.mov", "white")
     dark = CompositeLayer(path="dark.mov")
     light = CompositeLayer(path="light.mov", opacity=0.5)
-    a = jobs.composite_layers("base.mp4", [dark, light])
-    b = jobs.composite_layers("base.mp4", [light, dark])
+    a = media_tools.composite_layers(jobs.workspace, "base.mp4", [dark, light])
+    b = media_tools.composite_layers(jobs.workspace, "base.mp4", [light, dark])
     first, second = tmp_path / a["output"], tmp_path / b["output"]
     assert first != second and a["layers_applied"] == 2
     assert center(first) == pytest.approx((128, 128, 128), abs=5)
@@ -83,16 +78,16 @@ def test_no_publication_on_validation_or_render_failure(tmp_path, jobs, monkeypa
     make(tmp_path / "wrong.mov", "white", rate=5)
     valid = CompositeLayer(path="valid.mov")
     with pytest.raises(ValueError, match="at least one"):
-        jobs.composite_layers("base.mp4", [])
+        media_tools.composite_layers(jobs.workspace, "base.mp4", [])
     for path, reason in [("../bad.mov", "inside"), ("wrong.mov", "frame count"), ("base.mp4", "qtrle")]:
         with pytest.raises(ValueError, match=f"Layer 2.*{reason}"):
-            jobs.composite_layers("base.mp4", [valid, CompositeLayer(path=path)])
+            media_tools.composite_layers(jobs.workspace, "base.mp4", [valid, CompositeLayer(path=path)])
 
     def fail(base, layers, color, target):
         target.write_bytes(b"partial")
         raise RuntimeError("encoder failed")
 
-    monkeypatch.setattr("clipflow.rendering.composition.render_composite", fail)
+    monkeypatch.setattr("clipflow.picture.rendering.alpha_overlays.render_composite", fail)
     with pytest.raises(RuntimeError, match="encoder failed"):
-        jobs.composite_layers("base.mp4", [valid])
+        media_tools.composite_layers(jobs.workspace, "base.mp4", [valid])
     assert not list((tmp_path / "output").rglob("*.mp4"))

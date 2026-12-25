@@ -1,24 +1,13 @@
 """ClipFlow — Video editing tools for agents."""
 
-from importlib import import_module
-from typing import Any
+import os
+
+# NumPy and SciPy each reserve about 30 MB per math thread, 1 GB per process on 16 cores, although four threads are
+# as fast here. With several processes open Windows then refuses memory. The value is read when NumPy loads.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
+
+from clipflow.moved import install as _install_moved_modules
 
 __version__ = "0.0.1"
 
-_EXPORTS = {
-    "generate_edit": "clipflow.application.generate",
-    "catalog_edit": "clipflow.application.editing.edit",
-    "EditPlan": "clipflow.contracts.plan",
-    "CandidateSegment": "clipflow.contracts.media",
-}
-
-__all__ = ["__version__", *list(_EXPORTS)]
-
-
-def __getattr__(name: str) -> Any:
-    if name in _EXPORTS:
-        module = import_module(_EXPORTS[name])
-        value = getattr(module, name)
-        globals()[name] = value
-        return value
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+_install_moved_modules()

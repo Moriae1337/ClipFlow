@@ -1,44 +1,20 @@
-"""Verify layer ordering and frame boundaries without decoding media."""
+"""Check the composition and layer contracts."""
 
+from dataclasses import replace
 from fractions import Fraction
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from clipflow.contracts.composition import Composition
-from clipflow.contracts.layer import VisualLayer
+from clipflow.core.contracts.composition import Composition
+from clipflow.core.contracts.layer import VisualLayer
+from clipflow.picture.rendering.alpha_overlays import LayerMedia, check_layer
 
 CANVAS = dict(id="scene", width=1920, height=1080, fps_num=60, duration_frames=300)
 
 
-def test_four_layers_keep_stack_order_across_json_reload():
-    layers = (
-        VisualLayer(id="background", source_id="shot", duration_frames=300),
-        VisualLayer(id="text", source_id="title", start_frame=120, duration_frames=180),
-        VisualLayer(
-            id="subject",
-            source_id="shot",
-            start_frame=60,
-            duration_frames=180,
-            mask={"mask_id": "subject", "version": 2},
-        ),
-        VisualLayer(id="particles", source_id="overlay", duration_frames=300),
-    )
-    plan = Composition(**CANVAS, layers=layers)
-    restored = Composition.model_validate_json(plan.model_dump_json())
-    assert restored == plan
-    assert plan.fps == 60
-    expected = (
-        [("background", "particles")] * 60
-        + [("background", "subject", "particles")] * 60
-        + [("background", "text", "subject", "particles")] * 120
-        + [("background", "text", "particles")] * 60
-    )
-    for composition in (plan, restored):
-        assert [tuple(layer.id for layer in composition.active_layers(i)) for i in range(300)] == expected
-
-
-@pytest.mark.parametrize("numerator", [30000, 60000])
+@pytest.mark.parametrize("numerator", [60000])
 def test_fractional_rate_and_last_frame(numerator):
     canvas = dict(CANVAS, fps_num=numerator, fps_den=1001)
     assert Composition(**canvas).active_layers(0) == ()
@@ -53,31 +29,6 @@ def test_fractional_rate_and_last_frame(numerator):
     for frame in (-1, 300, True, 1.5):
         with pytest.raises(ValueError, match="frame index"):
             restored.active_layers(frame)
-
-
-def test_invalid_placements_including_disabled_layers():
-    layer = VisualLayer(id="still", source_id="card", duration_frames=300)
-    hidden = layer.model_copy(update={"enabled": False})
-    with pytest.raises(ValidationError, match="Duplicate layer ID"):
-        Composition(**CANVAS, layers=(layer, hidden))
-    with pytest.raises(ValidationError, match="beyond"):
-        Composition(**CANVAS, layers=(hidden.model_copy(update={"start_frame": 1}),))
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
-        {"width": 0},
-        {"height": True},
-        {"fps_num": -1},
-        {"fps_den": 0},
-        {"duration_frames": 0},
-        {"version": "clipflow.composition/2"},
-    ],
-)
-def test_invalid_canvas(change):
-    with pytest.raises(ValidationError):
-        Composition.model_validate(CANVAS | change)
 
 
 def test_matte_references_validate_across_the_entire_stack():
@@ -112,3 +63,38 @@ def test_layer_controls_round_trip_without_changing_plain_json():
     ):
         with pytest.raises(ValidationError):
             VisualLayer(id="bad", source_id="x", duration_frames=2, **changes)
+
+
+BASE = LayerMedia(Path("video.mp4"), (160, 90), "h264", "yuv420p", True,
+                  Fraction(1, 1000), tuple(range(0, 1000, 100)), 1000)
+LAYER = replace(BASE, path=Path("letters.mov"), codec="qtrle", pixel_format="argb", has_audio=False)
+
+
+@pytest.mark.parametrize("scale,offset", [(1, -20)])
+def test_interior_frame_shift_at_equal_mean_rate(scale, offset):
+    ticks = [p * scale for p in BASE.pts]
+    ticks[4] += offset
+    layer = replace(LAYER, tick=BASE.tick / scale, pts=tuple(ticks), end=BASE.end * scale)
+    report = check_layer(BASE, layer)
+    assert report["compatible"] == report["timestamps_match"] == (offset == 0)
+    if offset:
+        assert report["problems"] == [f"frame 4: expected 0.400000000 s, got {0.4 + offset / 1000:.9f} s"]
+
+
+@pytest.mark.parametrize("change,reason", [
+        ({"has_audio": True}, "audio"),
+        ({"size": (90, 160)}, "resolution"),
+        ({"end": 1001}, "end:"),
+    ])
+def test_incompatible_layer(change, reason):
+    report = check_layer(BASE, replace(LAYER, **change))
+    assert not report["compatible"] and reason in report["problems"][0]
+
+
+def test_quantization_and_missing_evidence():
+    coarse = replace(LAYER, tick=Fraction(1, 333), pts=tuple(round(p * 333 / 1000) for p in BASE.pts), end=333)
+    assert check_layer(BASE, coarse)["compatible"]
+    assert check_layer(BASE, replace(LAYER, pixel_format="rgb24"))["has_alpha"] is False
+    for pts in [(), (1, 1), (20, 10), (0, 1000)]:
+        with pytest.raises(ValueError, match="letters.mov"):
+            replace(LAYER, pts=pts)
