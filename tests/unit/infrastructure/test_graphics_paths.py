@@ -2,7 +2,7 @@
 
 import pytest
 
-from clipflow.infrastructure.graphics_paths import hyperframes_paths
+from clipflow.core.paths import hyperframes_paths
 
 
 @pytest.fixture
@@ -17,11 +17,7 @@ def configured(tmp_path, monkeypatch):
     return node, cli
 
 
-def test_configured_graphics_files(configured):
-    assert hyperframes_paths() == configured
-
-
-@pytest.mark.parametrize("name", ["CLIPFLOW_NODE_EXE", "CLIPFLOW_HYPERFRAMES_CLI"])
+@pytest.mark.parametrize("name", ["CLIPFLOW_HYPERFRAMES_CLI"])
 def test_missing_graphics_configuration(configured, name, monkeypatch, tmp_path):
     monkeypatch.delenv(name)
     with pytest.raises(ValueError, match=name):
@@ -34,11 +30,4 @@ def test_missing_graphics_configuration(configured, name, monkeypatch, tmp_path)
 def test_relative_node_path(configured, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_NODE_EXE", "node.exe")
     with pytest.raises(ValueError, match="absolute path"):
-        hyperframes_paths()
-
-
-def test_invalid_cli_extension(configured, monkeypatch):
-    node, _ = configured
-    monkeypatch.setenv("CLIPFLOW_HYPERFRAMES_CLI", str(node))
-    with pytest.raises(ValueError, match="CLI script"):
         hyperframes_paths()

@@ -9,22 +9,22 @@ from fractions import Fraction
 
 import pytest
 
-from clipflow.application.mcp.blender_live import LiveSession, LiveStep
-from clipflow.application.mcp.blender_revisions import (
+from clipflow.core.workspace import Workspace
+from clipflow.picture.blender.blender_render import preview_blender_graphics, render_blender_graphics
+from clipflow.picture.blender.blender_revisions import (
     blender_fingerprint,
     prepare_blender_preview,
     run_blender_revision,
 )
-from clipflow.application.mcp.blender_scenes import (
+from clipflow.picture.blender.executable import blender_command, blender_path
+from clipflow.picture.blender.scenes import (
     BlenderAsset,
     BlenderChange,
     execute_scene,
     prepare_scene,
     scene_fingerprint,
 )
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.infrastructure.blender_path import blender_path
-from clipflow.rendering.blender import blender_command, preview_blender_graphics, render_blender_graphics
+from clipflow.picture.blender.session import LiveSession, LiveStep
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("CLIPFLOW_BLENDER_EXE"), reason="Set CLIPFLOW_BLENDER_EXE for native Blender tests"
@@ -146,11 +146,9 @@ def test_native_package_in_another_workspace(tmp_path, monkeypatch):
     import numpy as np
 
     from clipflow import sdk
-    from clipflow.application.mcp.graphics_revisions import prepare_graphics_rerender
-    from clipflow.infrastructure import asset_paths
+    from clipflow.picture.graphics.graphics_revisions import prepare_graphics_rerender
 
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(asset_paths, "settings_path", lambda: tmp_path / "config.json")
     (tmp_path / "a/scene").mkdir(parents=True)
     (tmp_path / "b").mkdir()
     a, b = Workspace(tmp_path / "a"), Workspace(tmp_path / "b")

@@ -1,6 +1,6 @@
 # Process an existing short recording
 
-Start with mix_audio.effects or a [track preset](track-presets.md) for
+Start with mix_audio.effects for
 ordinary filtering, dynamics and delay. Use a DSP graph when the input itself
 must drive a relationship those controls cannot express. For example, to
 suppress quiet detail relative to a changing noise texture, compare multiplying

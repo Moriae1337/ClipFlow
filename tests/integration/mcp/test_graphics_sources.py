@@ -8,9 +8,9 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from clipflow.application.mcp.graphics_sources import load_graphics_source, save_graphics_source
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.graphics_source import GraphicsSource
+from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.workspace import Workspace
+from clipflow.picture.graphics.sources import load_graphics_source, save_graphics_source
 
 
 @pytest.fixture
@@ -40,7 +40,7 @@ def graphics(tmp_path):
     return ws, source
 
 
-@pytest.mark.parametrize("extension", ["mov", "png"])
+@pytest.mark.parametrize("extension", ["png"])
 def test_graphics_revision_is_portable_and_write_once(graphics, tmp_path, extension):
     ws, source = graphics
     media = f"graphics/title.{extension}"
@@ -94,8 +94,8 @@ def test_mcp_inspects_graphics_without_writing(graphics):
 
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.agent.jobs import EditJobs
+    from tests.helpers.operations_server import create_server
 
     ws, source = graphics
     media = "graphics/title.mov"

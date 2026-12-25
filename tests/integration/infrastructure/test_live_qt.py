@@ -10,14 +10,17 @@ import pytest
 pytest.importorskip("PySide6.QtMultimedia")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent  # noqa: E402
-from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
+from PySide6.QtMultimedia import QMediaDevices
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QLabel
 
-from clipflow.application import live_activity  # noqa: E402
-from clipflow.application.live_media import publish  # noqa: E402
-from clipflow.interfaces.commands.live_qt import LiveWindow  # noqa: E402
+from clipflow.live import activity as live_activity
+from clipflow.live.soundtrack import placed_sounds
+from clipflow.live.versions import file_name, publish, revisions
+from clipflow.live.window.main import LiveWindow
+from clipflow.live.window.panels.media_preview import SystemAudioOutput
 
 
 def _movie(path: Path, color: str, seconds: float = 2) -> Path:
@@ -45,16 +48,16 @@ def _key(window, key, mods=Qt.KeyboardModifier.NoModifier):
 def test_qt_player_follows_versions_and_steps_exact_frames(tmp_path):
     app = QApplication.instance() or QApplication([])
     folder = tmp_path / "output/live"
-    first = publish(_movie(tmp_path / "a.mp4", "red"), folder)
+    first = publish(_movie(tmp_path / "a.mp4", "red"), folder, why="A test version for the Live replay.")
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.show()
     try:
         assert _wait(lambda: window.meta is not None), window.status.text()
         assert window.versions.count() == 1 and window.meta["count"] == 48
-        assert window.rate.text() == "24fps"
+        assert window.format.text() == "160\u00d790 24fps"
 
         _key(window, Qt.Key.Key_Right)
-        assert _wait(lambda: window.screen.still is not None)
+        assert _wait(lambda: window.view.still is not None)
         assert window.frame == 1 and window.counter.text() == "F1/48"
         _key(window, Qt.Key.Key_Right, Qt.KeyboardModifier.ShiftModifier)
         # Shift steps 5% of the clip: two of these 48 frames.
@@ -71,30 +74,33 @@ def test_qt_player_follows_versions_and_steps_exact_frames(tmp_path):
         _key(window, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
         assert _wait(lambda: window.media.position() == 1000)
         time.sleep(0.05)
-        second = publish(_movie(tmp_path / "b.mp4", "blue"), folder)
+        second = publish(_movie(tmp_path / "b.mp4", "blue"), folder, why="A test version for the Live replay.")
         assert _wait(lambda: window.versions.count() == 2 and window.meta is not None
                      and window.current["path"] == second)
-        assert window.versions.currentText().startswith("V01")
+        assert window.versions.currentText().startswith("V02")
         assert abs(window.at - 1.0) < 0.05
 
         _key(window, Qt.Key.Key_PageUp)
         assert window.current["path"] == first and not window.latest.isChecked()
 
-        # The agent's marker shows on the bar; with tracking on, the player jumps to it.
-        live_activity.mark(folder, live_activity.revision_key(first), 1.5, "edit", "Tighter cut here", None)
-        _key(window, Qt.Key.Key_G)
-        assert window.track.isChecked()
+        # The agent's marker shows on the bar but never moves the picture.
+        frame = window.frame
         live_activity.mark(folder, live_activity.revision_key(first), 0.5, "edit", "Look here", None)
-        assert _wait(lambda: window.seek.agent == 0.5 and window.frame == 12), (window.seek.agent, window.frame, window.meta is not None, window.track.isChecked(), window.marker_seen)
+        assert _wait(lambda: window.seek.agent == 0.5)
+        assert window.frame == frame and window.current["path"] == first
 
         (folder / ".session.json").write_text(json.dumps(dict(title="Cut", message="Rendering", previous=[])))
         assert _wait(lambda: window.task.text() == "> Cut / Rendering")
+        (folder / ".session.json").write_text(json.dumps(dict(title="Cut", message="Rendering", previous=[],
+                                                              phrase="Make every cut count.")))
+        assert _wait(lambda: window.task.text() == "> Cut / Make every cut count.")
+        assert window.task.toolTip() == "Rendering"
 
         # The question-mark button and F1 open the help panel; Esc and F1 close it.
         window.buttons["help"].click()
         assert window.help.isVisible() and window.buttons["help"].styleSheet()
         window.help.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
-        assert not window.help.isVisible() and not window.buttons["help"].styleSheet()
+        assert not window.help.isVisible() and "transparent" in window.buttons["help"].styleSheet()
         _key(window, Qt.Key.Key_F1)
         assert window.help.isVisible()
         _key(window, Qt.Key.Key_F1)
@@ -104,6 +110,21 @@ def test_qt_player_follows_versions_and_steps_exact_frames(tmp_path):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_qt_sound_follows_the_default_device_and_keeps_volume_and_mute(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    assert app
+    if len(QMediaDevices.audioOutputs()) < 2:
+        pytest.skip("needs two audio outputs")
+    output = SystemAudioOutput()
+    output.setVolume(0.3)
+    output.setMuted(True)
+    other = next(device for device in QMediaDevices.audioOutputs() if device != output.device())
+    monkeypatch.setattr(QMediaDevices, "defaultAudioOutput", staticmethod(lambda: other))
+    output.devices.audioOutputsChanged.emit()
+    assert output.device() == other
+    assert output.volume() == pytest.approx(0.3) and output.isMuted()
 
 
 def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, monkeypatch):
@@ -118,25 +139,19 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
     for name in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_CACHE_DIR"):
         monkeypatch.delenv(name, raising=False)
     folder = tmp_path / "output/live"
-    publish(_movie(tmp_path / "a.mp4", "red"), folder)
-    publish(_movie(tmp_path / "b.mp4", "blue"), tmp_path / "output/second/output/live")
-    publish(_movie(tmp_path / "c.mp4", "green"), tmp_path / "output/second/output/live")
-    (tmp_path / "sfxs").mkdir()
-    soundfile.write(str(tmp_path / "sfxs/hit.wav"), np.zeros(2205), 22050)
+    publish(_movie(tmp_path / "a.mp4", "red"), folder, why="A test version for the Live replay.")
+    publish(_movie(tmp_path / "b.mp4", "blue"), tmp_path / "output/second/output/live", why="A test version for the Live replay.")
+    publish(_movie(tmp_path / "c.mp4", "green"), tmp_path / "output/second/output/live", why="A test version for the Live replay.")
+    (tmp_path / "mine/sfxs").mkdir(parents=True)
+    soundfile.write(str(tmp_path / "mine/sfxs/hit.wav"), np.zeros(2205), 22050)
     tone = np.sin(np.arange(22050 * 2) / 22050 * 2 * np.pi * 330) * 0.3
     (tmp_path / "edit").mkdir()
     soundfile.write(str(tmp_path / "edit/song.wav"), tone, 22050)
-    (tmp_path / "overlays").mkdir()
+    (tmp_path / "mine/overlays").mkdir()
     glow = np.zeros((90, 160, 4), np.uint8)
     glow[20:70, 40:120] = (40, 200, 255, 200)
-    cv2.imwrite(str(tmp_path / "overlays/glow.png"), glow)
-    _movie(tmp_path / "overlays/leak.mp4", "white")
-    (tmp_path / "overlays/words.ass").write_text(
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: 480\nPlayResY: 270\n\n[V4+ Styles]\n"
-        "Format: Name, Fontname, Fontsize, PrimaryColour, Outline, Alignment\n"
-        "Style: Default,Arial,40,&H0000FFFF,2,2\n\n[Events]\n"
-        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-        "Dialogue: 0,0:00:40.00,0:00:44.00,Default,,0,0,0,,Big title\n", encoding="utf8")
+    cv2.imwrite(str(tmp_path / "mine/overlays/glow.png"), glow)
+    _movie(tmp_path / "mine/overlays/leak.mp4", "white")
     scene = tmp_path / "output/mcp/blender-1/v001"
     scene.mkdir(parents=True)
     _movie(scene / "title.mp4", "yellow")
@@ -158,43 +173,82 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         _key(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
         settings_panel = window.panels["settings"]
         assert projects.isHidden() and not settings_panel.isHidden()
-        # Integrations come first: features on this computer, then online services; raw folders wait behind
-        # "advanced".
-        from clipflow.application import api_keys
+        # General opens first, then Editing, Models and Services; a program keeps its path behind "Change location".
+        from clipflow.setup import api_keys
 
         def shown():
             return [settings_panel.list.item(i).data(Qt.ItemDataRole.UserRole)
                     for i in range(settings_panel.list.count())]
-        assert _wait(lambda: settings_panel.list.count() == 2 + 11 + len(api_keys.KEYS))
+        assert _wait(lambda: settings_panel.selected_id() == "CLIPFLOW_DATA_DIR")
+        settings_panel.nav.setCurrentRow(2)
+        assert settings_panel.list.count() == 11
         cards = [c for c in shown() if c and c["kind"] == "feature"]
         assert "capcut" not in {c["id"] for c in cards}
+        from clipflow.live.window.art import ART
+        assert not [f["id"] for f in settings_panel.result["features"] if (f["keys"] or [f["id"]])[0] not in ART]
         assert [c["label"] for c in cards][:2] == ["Whisper", "CLAP"]
+        assert not {"titles", "scenes", "openverse"} & {c["id"] for c in cards}
+        settings_panel.nav.setCurrentRow(3)  # Services: Blender and HyperFrames, Openverse and the API keys.
+        assert settings_panel.list.count() == 3 + len(api_keys.KEYS)
         titles = next(i for i, c in enumerate(shown()) if c and c.get("id") == "titles")
         settings_panel.list.setCurrentRow(titles)
         assert not settings_panel.part.isHidden() and settings_panel.part.count() == 2  # Node.js and HyperFrames
-        assert settings_panel.key.text() == ""  # No variable names unless advanced.
-        settings_panel.nav.setCurrentRow(1)  # General: files, library and the agent under headers.
+        widths = set()
+        for index in range(settings_panel.list.count()):  # A long path never squeezes the list.
+            settings_panel.list.setCurrentRow(index)
+            QTest.qWait(10)
+            widths.add(settings_panel.list.width())
+        assert len(widths) == 1
+        settings_panel.nav.setCurrentRow(2)
+        ready = next((i for i, c in enumerate(shown()) if c["state"] == "ready" and c["keys"]), None)
+        if ready is not None:
+            settings_panel.list.setCurrentRow(ready)
+            assert settings_panel.value.isHidden() and settings_panel.change.isHidden()
+        program = dict(next(c for c in cards if c["id"] == "sound_search"), state="ready", note="")
+        for group, hidden in (("local", True), ("tool", False)):
+            settings_panel._show_feature(dict(program, group=group))
+            assert settings_panel.change.isHidden() == hidden and settings_panel.value.isHidden()
+        settings_panel.change.click()
+        assert not settings_panel.value.isHidden() and settings_panel.change.isHidden()
+        settings_panel.nav.setCurrentRow(1)  # Editing: each default is picked from a list and saved at once.
+        assert [c["key"] for c in shown() if c] == ["size", "fps", "CLIPFLOW_VIDEO_CRF", "CLIPFLOW_EDIT_CYCLES",
+                                                      "CLIPFLOW_OPEN_LIVE"]
+        settings_panel.list.setCurrentRow(2)
+        assert not settings_panel.choice.isHidden() and settings_panel.value.isHidden()
+        assert settings_panel.choice.currentData() == "" and settings_panel.state.text() == "Default"
+        settings_panel.choice.setCurrentIndex(1)
+        settings_panel.choice.activated.emit(1)
+        assert _wait(lambda: settings_panel.message.text() == "Saved Export quality."), settings_panel.message.text()
+        assert settings_panel.choice.currentData() == "14" and settings_panel.state.text() == "Your choice"
+        settings_panel.choice.setEditText("52")
+        settings_panel.choice_save.click()
+        assert _wait(lambda: "from 0 to 51" in settings_panel.message.text()), settings_panel.message.text()
+        settings_panel.choice.setEditText("19")
+        QTest.keyClick(settings_panel.choice.lineEdit(), Qt.Key.Key_Return)
+        assert _wait(lambda: settings_panel.choice.currentText() == "19"), settings_panel.message.text()
+        settings_panel.list.setCurrentRow(settings_panel.list.count() - 1)  # Rounds are picked, never typed.
+        assert not settings_panel.choice.isEditable() and settings_panel.hint.isHidden()
+        settings_panel.nav.setCurrentRow(0)  # General: the folders and the agent.
+
         def general():
             return [settings_panel.list.item(i).data(Qt.ItemDataRole.UserRole) or {}
                     for i in range(settings_panel.list.count())]
         assert "CLIPFLOW_CACHE_DIR" not in {row.get("key") for row in general()}
-        assert {"CLIPFLOW_DATA_DIR", "CLIPFLOW_SFX_CONFIG", "system:codex"} <= {row.get("key") for row in general()}
-        assert settings_panel.selected_id() == "CLIPFLOW_DATA_DIR"  # Headers are skipped.
-        settings_panel.advanced.setChecked(True)
-        keys = general()
-        settings_panel.list.setCurrentRow(next(i for i, row in enumerate(keys) if row.get("key") == "CLIPFLOW_CACHE_DIR"))
-        assert not settings_panel.art.pixmap().isNull() and settings_panel.key.text() == "Variable: CLIPFLOW_CACHE_DIR"
+        assert {"CLIPFLOW_DATA_DIR", "CLIPFLOW_PROJECT_DIR", "system:codex"} <= {row.get("key") for row in general()}
+        assert settings_panel.choice.isHidden() and not settings_panel.value.isHidden()
+        assert settings_panel.selected_id() == "CLIPFLOW_DATA_DIR"
+        assert not settings_panel.art.pixmap().isNull() and settings_panel.change.isHidden()
         settings_panel.save("relative/path")
         assert _wait(lambda: settings_panel.message.text().startswith("Use a full path")), settings_panel.message.text()
-        settings_panel.save(str(tmp_path / "cache"))
-        assert _wait(lambda: settings_panel.message.text() == "Saved Cache."), settings_panel.message.text()
-        assert settings_panel.selected_id() == "CLIPFLOW_CACHE_DIR"
+        settings_panel.save(str(tmp_path / "data"))
+        assert _wait(lambda: settings_panel.message.text() == "Saved Global folder."), settings_panel.message.text()
+        assert settings_panel.selected_id() == "CLIPFLOW_DATA_DIR"
 
         # Online services keep API keys out of settings.json and never show them back.
         real = api_keys._keyring
         api_keys._keyring = lambda: None  # No credential store: the separate owner-only file.
         try:
-            settings_panel.nav.setCurrentRow(0)
+            settings_panel.nav.setCurrentRow(3)
             settings_panel.list.setCurrentRow(next(i for i, c in enumerate(shown()) if c and c["kind"] == "api_key"))
             assert settings_panel.selected_id() == "PIXABAY_API_KEY" and not settings_panel.secret.isHidden()
             settings_panel.secret.setText("pixabay-test-7777")
@@ -207,16 +261,49 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
             assert not (tmp_path / "secrets.json").exists()
         finally:
             api_keys._keyring = real
-        assert json.loads((tmp_path / "settings.json").read_text())["CLIPFLOW_CACHE_DIR"] == str(tmp_path / "cache")
+        assert json.loads((tmp_path / "settings.json").read_text())["CLIPFLOW_DATA_DIR"] == str(tmp_path / "data")
+
+        settings_panel.nav.setCurrentRow(0)
+        settings_panel.list.setCurrentRow([row.get("key") for row in general()].index("CLIPFLOW_PROJECT_DIR"))
+        settings_panel.save(str(tmp_path / "missing"))
+        assert _wait(lambda: "does not exist" in settings_panel.message.text()) and not (tmp_path / "missing").exists()
+        (tmp_path / "data").mkdir(exist_ok=True)
+        settings_panel.save(str(tmp_path / "mine"))
+        assert _wait(lambda: settings_panel.message.text() == "Saved Project folder."), settings_panel.message.text()
+        # The global folder is offered only while it is not set or missing.
+        assert "CLIPFLOW_DATA_DIR" not in {row.get("key") for row in general()}
+        # Agent Memory lists the rules, opens their file and switches off without losing them.
+        (tmp_path / "data/memory.md").write_text("- Grade <b>every</b> shot.\n")
+        settings_panel.open()
+        settings_panel.list.setCurrentRow([row.get("key") for row in general()].index("CLIPFLOW_MEMORY"))
+        assert _wait(lambda: settings_panel.purpose.text() == "\u2022 Grade <b>every</b> shot.")
+        assert settings_panel.state.text() == "On" and settings_panel.value.isHidden()
+        opened = []
+        settings_module = sys.modules[type(settings_panel).__module__]
+        open_text = settings_module.open_text
+        settings_module.open_text = lambda path: opened.append(path) or True
+        try:
+            settings_panel.action.click()
+            assert _wait(lambda: opened) and Path(opened[0]) == tmp_path / "data/memory.md"
+        finally:
+            settings_module.open_text = open_text
+        for word in ("off", "on"):
+            settings_panel.toggle.click()
+            assert _wait(lambda word=word: settings_panel.message.text() == f"Agent Memory is {word}."), settings_panel.message.text()
+            assert settings_panel.state.text() == word.capitalize() and settings_panel.selected_id() == "CLIPFLOW_MEMORY"
+            assert "every" in settings_panel.purpose.text()
 
         _key(window, Qt.Key.Key_L, Qt.KeyboardModifier.ControlModifier)
         library = window.panels["library"]
         preview = library.preview
-        assert _wait(lambda: library.tabs.count() == 3 and library.list.count() > 10)
+        monkeypatch.setattr(library.session.meaning, "search", lambda category, query: ["bloom"])
+        assert library.category == "media"
+        library.choose("visual")
+        assert _wait(lambda: library.list.count() > 10)
 
         # Effects loop on the built-in clip; one click shows the plain clip at the same frame.
         assert _wait(lambda: preview.mode == "clip" and preview.playing(), 30)
-        assert preview.effect.isVisible() and "built-in sample" in library.detail.text()
+        assert preview.effect.isVisible()
         start = preview.clip_frame
         assert _wait(lambda: preview.clip_frame != start)
         preview.toggle_play()
@@ -227,12 +314,29 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         preview.seek.sliderMoved.emit(5)
         assert preview.clip_frame == 5
 
-        # Sounds and music play with a waveform and a position bar.
+        # A search lists the names it matches, then the closest by meaning in front.
+        library.filter.setText("soft light")
+        assert _wait(lambda: library.list.count() and library.item and library.item["key"] == "bloom")
+
+        # Sounds and music play with a waveform and a position bar; Media belongs to the version on screen.
+        version = Path(window.current["path"])
+        (version.parent / f".plan-{live_activity.revision_key(version)}.json").write_text(json.dumps(dict(
+            edit=dict(clips=[dict(asset_path="a.mp4", source_start=0.25, source_end=0.75, timeline_start=0)]),
+            audio=dict(tracks=[dict(role="music", events=[dict(path="edit/song.wav")])]))))
         library.choose("audio")
         assert _wait(lambda: preview.mode == "audio" and preview.player.source().fileName() == "hit.wav")
         assert preview.play.isVisible() and not preview.effect.isVisible() and preview.seek.isVisible()
         library.choose("media")
-        assert _wait(lambda: library.group.findText("Music") >= 0)
+        assert _wait(lambda: library.list.count() == 2)  # The song, then the only clip.
+        library.list.setCurrentRow(1)
+        assert _wait(lambda: preview.mode == "video") and library.item["used"]
+        assert _wait(lambda: Path(library.list.item(1).data(Qt.ItemDataRole.UserRole).get("thumb") or "").is_file())
+        # Only the chosen part of a video plays, then it returns to its start.
+        preview.play_media("video", str(tmp_path / "a.mp4"), span=(0.25, 0.75))
+        assert _wait(lambda: preview.player.position() >= 250)
+        preview.toggle_play()
+        assert _wait(lambda: preview.playing()) and _wait(lambda: not preview.playing())
+        assert _wait(lambda: preview.player.position() < 300)
         library.group.setCurrentText("Music")
         assert _wait(lambda: preview.mode == "audio" and preview.player.source().fileName() == "song.wav")
         preview.toggle_play()
@@ -240,28 +344,46 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         preview.toggle_play()
         assert not preview.playing()
 
-        # Overlays play over the clip: PNG with alpha, opaque video with screen blending, .ass with libass.
+        # Overlays play over the clip: PNG with alpha, opaque video with screen blending.
         library.choose("visual")
-        assert _wait(lambda: library.group.findText("Assets") >= 0)
-        library.group.setCurrentText("Assets")
-        assert _wait(lambda: library.list.count() == 3)
-        for row, kind in enumerate(("glow", "leak", "words")):
+        assert _wait(lambda: library.group.findText("Overlays") >= 0)
+        library.group.setCurrentText("Overlays")
+        assert _wait(lambda: library.list.count() == 2)
+        for row, kind in enumerate(("glow", "leak")):
             library.list.setCurrentRow(row)
             assert _wait(lambda k=kind: library.item["title"] == k and preview.mode == "clip"
                          and preview.clip["key"] == library.item["key"], 30), kind
             assert preview.effect.text() == "overlay on"
             plain, treated = preview.clip["plain"], preview.clip["treated"]
             assert any(not np.array_equal(a, b) for a, b in zip(plain, treated)), kind
-        assert "moved to the start" in library.detail.text()
 
-        # Saved scenes and analyzed sources play as videos with sound.
+        # Saved scenes play as videos with sound.
         library.group.setCurrentText("Scenes")
-        library.subtype.setCurrentText("Blender")
         assert _wait(lambda: preview.mode == "video" and preview.player.source().fileName() == "title.mp4")
         preview.toggle_play()
         assert _wait(lambda: preview.player.position() > 0)
         library.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier))
         assert library.isHidden() and not preview.playing()
+
+        # A result of the agent's search opens in the Library, and can be attached to a note.
+        window.show_in_library("audio", "hit", library.session.library.listing("sounds")[0]["reference"])
+        assert _wait(lambda: library.item and library.item["title"] == "hit")
+        library.take.click()
+        panel = window.note_panel
+        assert library.isHidden() and panel.writing and len(panel.attached) == 1
+        panel.comment.setText("Softer")
+        panel.library.click()  # A second item joins the same note; the written words stay.
+        assert not library.isHidden()
+        library.show_item("visual", "bloom", "bloom")
+        assert _wait(lambda: library.item and library.item["key"] == "bloom")
+        library.take.click()
+        assert len(panel.attached) == 2 and panel.comment.text() == "Softer"
+        panel.attached[1][0].click()
+        words = panel.words()
+        assert words.startswith("Softer [Use this sound here: hit (project:") and words.endswith("sfxs/hit.wav)]")
+        panel.save_button.click()
+        assert _wait(lambda: [note["text"] for note in window.note_rows] == [words]) and not panel.attached
+        window.close_notes()
 
         _key(window, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier)
         assert window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint
@@ -273,8 +395,8 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
 def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
     app = QApplication.instance() or QApplication([])
     folder = tmp_path / "output/live"
-    first = publish(_movie(tmp_path / "a.mp4", "red"), folder)
-    second = publish(_movie(tmp_path / "b.mp4", "blue"), folder)
+    first = publish(_movie(tmp_path / "a.mp4", "red"), folder, why="A test version for the Live replay.")
+    second = publish(_movie(tmp_path / "b.mp4", "blue"), folder, why="A test version for the Live replay.")
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.show()
     try:
@@ -294,7 +416,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         _key(window, Qt.Key.Key_BracketRight)
         assert window.range == [10, 20] and window.seek.range[0] is not None
         _key(window, Qt.Key.Key_M)
-        assert window.note_panel.writing and window.note_panel.title.text() == "V1  F10-20"
+        assert window.note_panel.writing and window.note_panel.title.text() == "V02  F10-20"
         _key(window, Qt.Key.Key_Space)  # Keys go to the comment box, not to playback.
         assert window.media.playbackState() != window.media.PlaybackState.PlayingState
         window.note_panel.comment.setText("Hold the blue frame longer")
@@ -310,11 +432,18 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         assert window.note_panel.title.text() == "pending  /  original"
         window.note_panel.decision.click()
         assert _wait(lambda: window.note_rows[0]["status"] == "resolved")
-        assert window.notes.text() == "notes 0" and window.note_panel.decision.text() == "reopen"
+        # A resolved note leaves the list and the rail; "resolved 1" brings it back to reopen it.
+        panel = window.note_panel
+        assert window.notes.text() == "notes 0" and panel.list.count() == 0 and not window.seek.notes
+        assert panel.title.text().startswith("All notes are resolved") and not panel.decision.isEnabled()
+        assert panel.finished.isVisible() and panel.finished.text() == "resolved 1"
+        panel.finished.click()
+        assert panel.list.count() == 1 and window.seek.notes and panel.decision.text() == "reopen"
+        panel.finished.click()
         _key(window, Qt.Key.Key_N)
         assert window.note_panel.isHidden()
 
-        # L loops the range; Tab walks the versions round (V01 -> V00 -> V01) and carries the range.
+        # L loops the range; Tab walks the versions round (V02 -> V01 -> V02) and carries the range.
         _key(window, Qt.Key.Key_L)
         assert window.looping and window.loop.text() == "looping"
         window.event(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
@@ -327,8 +456,9 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         _key(window, Qt.Key.Key_Escape)
         assert window.range == [None, None] and not window.looping
 
-        # The other note was written on V01; from V00 it shows only as a mapped or missing match.
+        # The other note was written on V02; from V01 it shows only as a mapped or missing match.
         _key(window, Qt.Key.Key_N)
+        panel.finished.click()
         assert window.note_panel.title.text().endswith("original only - no unique match")
         window.note_panel.original_button.click()
         assert _wait(lambda: window.current["path"] == second and window.meta is not None and window.frame == 10), (window.current["path"].name, window.meta is not None, window.frame, window.note_panel.note())
@@ -343,7 +473,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         assert jumps == [0.75]
         _key(window, Qt.Key.Key_Return)
 
-        # Ctrl+O and drag and drop open a video as a new V00.
+        # Ctrl+O and drag and drop open a video as a new V01.
         window.open_video(str(_movie(tmp_path / "c.mp4", "green")), confirm=False)
         assert _wait(lambda: window.versions.count() == 1 and window.meta is not None, 30)
     finally:
@@ -351,10 +481,107 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         app.processEvents()
 
 
+def test_qt_save_copies_the_version_on_screen(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    first = publish(_movie(tmp_path / "a.mp4", "red"), folder, why="A test version for the Live replay.")
+    publish(_movie(tmp_path / "b.mp4", "blue"), folder, why="A test version for the Live replay.")
+    (folder / ".session.json").write_text(json.dumps(dict(title="Night / 10s", previous=[])))
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.show()
+    target, asked = tmp_path / "saved" / "mine.mp4", []
+    target.parent.mkdir()
+    try:
+        assert _wait(lambda: window.meta is not None and window.versions.count() == 2)
+        _key(window, Qt.Key.Key_PageUp)
+        assert _wait(lambda: window.meta is not None and window.current["path"] == first)
+
+        monkeypatch.setattr(window, "ask_target", lambda name: asked.append(name) or "")
+        _key(window, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+        assert asked == ["Night 10s V01.mp4"] and not list(target.parent.iterdir())
+
+        # A copy among the versions would appear as a new one.
+        monkeypatch.setattr(window, "ask_target", lambda name: str(folder / name))
+        window.buttons["save"].click()
+        assert _wait(lambda: window.status.text().startswith("Choose another folder")) and window.versions.count() == 2
+
+        target.write_bytes(b"older file")
+        monkeypatch.setattr(window, "ask_target", lambda name: str(target))
+        window.buttons["save"].click()
+        assert _wait(lambda: window.status.text().startswith("Saved") and "mine.mp4" in window.status.text())
+        assert target.read_bytes() == first.read_bytes() and list(target.parent.iterdir()) == [target]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_qt_a_picked_size_waits_for_the_next_version(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    publish(_movie(tmp_path / "a.mp4", "red"), folder, why="A test version for the Live replay.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.show()
+    try:
+        assert _wait(lambda: window.meta is not None)
+        actions = {action.text(): action for action in window.format_menu().actions() if action.text()}
+        assert "3840\u00d72160  4K" in actions and "1080\u00d71920  vertical" in actions
+        actions["1280\u00d7720  720p"].trigger()
+        assert _wait(lambda: window.format.text() == "160\u00d790 \u2192 1280\u00d7720 24fps")
+        assert "Ask the agent to continue" in window.status.text() and window.notes.text() == "notes 0"
+
+        window.pick_format(size=(1080, 1920))  # Another shape is work for the agent, so it shows among the notes.
+        assert _wait(lambda: window.notes.text() == "notes 1")
+        assert "Reframe every shot" in window.note_rows[0]["text"]
+
+        # Settings shows and changes the same choice.
+        panel = window.panels["settings"]
+        assert _wait(lambda: panel.result, 30)  # Read before the first look, so the cards are there at once.
+        _key(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
+        panel.nav.setCurrentRow(1)
+        assert panel.selected_id() == "size"
+        assert _wait(lambda: panel.choice.currentData() == "1080\u00d71920" and panel.state.text() == "Your choice")
+        panel.choice.setEditText("1281x720")
+        panel.choice_save.click()
+        assert _wait(lambda: "even" in panel.message.text())
+        panel.choice.setEditText("1280x720")
+        panel.choice_save.click()
+        assert _wait(lambda: window.format.text() == "160\u00d790 \u2192 1280\u00d7720 24fps")
+        assert _wait(lambda: window.notes.text() == "notes 0" and panel.message.text() == "Saved Video size.")
+        panel.choice.setCurrentIndex(0)
+        panel.choice.activated.emit(0)
+        assert _wait(lambda: window.format.text() == "160\u00d790 24fps") and panel.state.text() == "Default"
+        window.toggle_panel("settings")
+
+        # The frame rate goes the same two ways.
+        window.pick_format(fps=60)
+        assert _wait(lambda: window.format.text() == "160\u00d790 24 \u2192 60fps")
+        window.toggle_panel("settings")
+        assert _wait(lambda: panel._rows()["fps"]["chosen"] == "60")
+        panel.list.setCurrentRow(1)
+        panel.choice.setEditText("23.976")
+        panel.choice_save.click()
+        assert _wait(lambda: "whole number" in panel.message.text())
+        panel.choice.setCurrentIndex(0)
+        panel.choice.activated.emit(0)
+        assert _wait(lambda: window.format.text() == "160\u00d790 24fps")
+        window.toggle_panel("settings")
+
+        window.pick_format(size=(160, 90))  # What the edit already is needs no new version.
+        assert _wait(lambda: window.format.text() == "160\u00d790 24fps" and window.notes.text() == "notes 0")
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("title, name", [("Toji | 10s", "Toji 10s.mp4"), ("...", "video.mp4"), ("Caf\u00e9: V01", "Caf\u00e9 V01.mp4")])
+def test_saved_file_names_work_on_every_system(title, name):
+    assert file_name(title) == name
+
+
 def test_qt_tab_walks_versions_round(tmp_path):
     app = QApplication.instance() or QApplication([])
     folder = tmp_path / "output/live"
-    paths = [publish(_movie(tmp_path / f"{name}.mp4", color), folder)
+    paths = [publish(_movie(tmp_path / f"{name}.mp4", color), folder, why="A test version for the Live replay.")
              for name, color in (("a", "red"), ("b", "blue"), ("c", "green"))]
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.show()
@@ -363,13 +590,13 @@ def test_qt_tab_walks_versions_round(tmp_path):
     try:
         assert _wait(lambda: window.meta is not None and window.current["path"] == paths[2])
         window.step(12 - window.frame)
-        assert _wait(lambda: window.screen.still is not None)
+        assert _wait(lambda: window.view.still is not None)
         # Record every rail value and frame counter the player shows while it switches versions.
         rail_values, frames = [], []
         set_value, show_clock = window.seek.setValue, window._show_clock
         window.seek.setValue = lambda value: (rail_values.append(value), set_value(value))[1]
         window._show_clock = lambda: (show_clock(), frames.append(window.counter.text()))[0]
-        for expected in (0, 1, 2, 0):  # From V02, Tab wraps to V00 and keeps going.
+        for expected in (0, 1, 2, 0):  # From V03, Tab wraps to V01 and keeps going.
             window.event(tab)
             assert _wait(lambda e=expected: window.current["path"] == paths[e] and window.meta is not None)
             assert _wait(lambda: window.frame == 12)
@@ -412,9 +639,9 @@ def test_qt_tab_walks_versions_round(tmp_path):
         window.toggle_play()
 
         # The wheel zooms at the cursor: the image point under it stays put.
-        screen = window.screen
-        assert _wait(lambda: screen._image() is not None)
-        image = screen._image()
+        screen = window.view
+        assert _wait(lambda: screen.shown_image() is not None)
+        image = screen.shown_image()
         spot = QPointF(screen.width() * 0.3, screen.height() * 0.4)
         before = screen.target(image)
         under = ((spot.x() - before.x()) / before.width(), (spot.y() - before.y()) / before.height())
@@ -443,7 +670,7 @@ def test_qt_tab_walks_versions_round(tmp_path):
         window.event(tab)
         assert _wait(lambda: window.current["path"] == paths[1] and window.meta is not None)
         assert screen.zoom > 1
-        assert _wait(lambda: screen._image() is not None)
+        assert _wait(lambda: screen.shown_image() is not None)
         _key(window, Qt.Key.Key_Minus)
         assert abs(screen.zoom - 1.25) < 1e-6
         _key(window, Qt.Key.Key_0)
@@ -456,7 +683,7 @@ def test_qt_tab_walks_versions_round(tmp_path):
 def test_qt_tab_keeps_the_moment_through_a_shorter_version(tmp_path):
     app = QApplication.instance() or QApplication([])
     folder = tmp_path / "output/live"
-    paths = [publish(_movie(tmp_path / f"{name}.mp4", color, seconds), folder)
+    paths = [publish(_movie(tmp_path / f"{name}.mp4", color, seconds), folder, why="A test version for the Live replay.")
              for name, color, seconds in (("a", "red", 2), ("b", "blue", 0.5), ("c", "green", 2))]
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.show()
@@ -466,10 +693,10 @@ def test_qt_tab_keeps_the_moment_through_a_shorter_version(tmp_path):
         window.select(0)
         assert _wait(lambda: window.meta is not None and window.current["path"] == paths[0])
         window.step(36 - window.frame)  # 1.5 s: past the end of the 0.5 s version.
-        assert _wait(lambda: window.screen.still is not None and window.frame == 36)
+        assert _wait(lambda: window.view.still is not None and window.frame == 36)
         window.event(tab)
         assert _wait(lambda: window.meta is not None and window.current["path"] == paths[1])
-        assert _wait(lambda: window.frame == len(window._times()) - 1)  # The short version shows its end.
+        assert _wait(lambda: window.frame == len(window.frame_times()) - 1)  # The short version shows its end.
         window.event(tab)
         assert _wait(lambda: window.meta is not None and window.current["path"] == paths[2])
         assert _wait(lambda: window.frame == 36), window.frame
@@ -483,7 +710,7 @@ def test_qt_tab_keeps_the_moment_through_a_shorter_version(tmp_path):
 def test_qt_compare_shows_versions_side_by_side_at_one_moment(tmp_path):
     app = QApplication.instance() or QApplication([])
     folder = tmp_path / "output/live"
-    paths = [publish(_movie(tmp_path / f"{name}.mp4", color, seconds), folder)
+    paths = [publish(_movie(tmp_path / f"{name}.mp4", color, seconds), folder, why="A test version for the Live replay.")
              for name, color, seconds in (("a", "red", 2), ("b", "blue", 0.5), ("c", "green", 2))]
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.resize(900, 600)
@@ -491,78 +718,116 @@ def test_qt_compare_shows_versions_side_by_side_at_one_moment(tmp_path):
     try:
         assert _wait(lambda: window.meta is not None and window.current["path"] == paths[2])
         window.step(24 - window.frame)  # 1.0 s
-        assert _wait(lambda: window.screen.still is not None)
+        assert _wait(lambda: window.view.still is not None)
 
         # C puts the previous version beside this one; both show the same moment.
         _key(window, Qt.Key.Key_C)
-        assert len(window.followers) == 1 and len(window.order) == 2
-        short = window.followers[0]
+        assert len(window.comparison.followers) == 1 and len(window.comparison.order) == 2
+        short = window.comparison.followers[0]
         assert short.item["path"] == paths[1]
         # The 0.5 s version has no frame at 1.0 s: it shows its last frame, marked as ended.
-        assert _wait(lambda: short.screen.still is not None and short.screen.note.startswith("ended"))
-        assert [s.tag for s in window.order] == ["1  V01", "2  V02"]
-        assert window.screen.framed == "#68E09F" and short.screen.framed != window.screen.framed
+        assert _wait(lambda: short.view.still is not None and short.view.note.startswith("ended"))
+        assert [s.tag for s in window.comparison.order] == ["1  V02", "2  V03"]
+        assert window.view.framed == "#68E09F" and short.view.framed != window.view.framed
 
         # Shift+C adds the remaining version; a frame step moves every picture to the same frame.
         _key(window, Qt.Key.Key_C, Qt.KeyboardModifier.ShiftModifier)
-        first = window.followers[1]
-        assert first.item["path"] == paths[0] and len(window.order) == 3
+        first = window.comparison.followers[1]
+        assert first.item["path"] == paths[0] and len(window.comparison.order) == 3
         _key(window, Qt.Key.Key_Right)
-        assert _wait(lambda: first.screen.counter == "F25/48"), first.screen.counter
+        assert _wait(lambda: first.view.counter == "F25/48"), first.view.counter
         assert window.counter.text() == "F25/48"
 
         # Zoom is shared, so the same detail is compared.
-        window.screen.set_zoom(2.0)
-        assert all(abs(s.zoom - 2.0) < 1e-6 for s in window.order)
+        window.view.set_zoom(2.0)
+        assert all(abs(s.zoom - 2.0) < 1e-6 for s in window.comparison.order)
         _key(window, Qt.Key.Key_0)
-        assert all(s.zoom == 1.0 for s in window.order)
+        assert all(s.zoom == 1.0 for s in window.comparison.order)
 
         # Playing keeps every picture within a couple of frames of the main one.
         window.audio.setMuted(True)
         window.go_to_time(0.2)
-        assert _wait(lambda: window.screen.still is not None)
+        assert _wait(lambda: window.view.still is not None)
         _key(window, Qt.Key.Key_Space)
         assert _wait(lambda: window.media.position() >= 700)
         assert first.media.playbackState() == first.media.PlaybackState.PlayingState
         assert abs(first.media.position() - window.media.position()) < 200
         _key(window, Qt.Key.Key_Space)
 
-        # 3 focuses the third picture: the main player now plays V00 there; nothing changes place.
-        tags = [screen.tag for screen in window.order]
+        # 3 focuses the third picture: the main player now plays V01 there; nothing changes place.
+        tags = [screen.tag for screen in window.comparison.order]
         _key(window, Qt.Key.Key_3)
         assert _wait(lambda: window.meta is not None and window.current["path"] == paths[0])
-        assert window.order[2] is window.screen and [screen.tag for screen in window.order] == tags
+        assert window.comparison.order[2] is window.view and [screen.tag for screen in window.comparison.order] == tags
         assert first.item["path"] == paths[2]  # The old main version stays in its place, now as a follower.
 
         # W wipes two pictures; it needs exactly two.
         _key(window, Qt.Key.Key_W)
-        assert not window.wiping
-        window.close_picture(short.screen)
+        assert not window.comparison.wiping
+        window.comparison.close(short.view)
         _key(window, Qt.Key.Key_W)
-        assert window.wiping and window.screen.other is first.screen and first.screen.isHidden()
+        assert window.comparison.wiping and window.view.other is first.view and first.view.isHidden()
         _key(window, Qt.Key.Key_W)
-        assert not window.wiping and not first.screen.isHidden()
+        assert not window.comparison.wiping and not first.view.isHidden()
 
         # C again returns to one picture.
         _key(window, Qt.Key.Key_C)
-        assert not window.followers and window.order == [window.screen] and window.screen.tag == ""
+        assert not window.comparison.followers and window.comparison.order == [window.view] and window.view.tag == ""
     finally:
         window.close()
         app.processEvents()
 
 
+def test_qt_viewing_speed_is_shared_by_compared_versions_and_kept_between_them(tmp_path):
+    from clipflow.live.window.screen import SPEEDS
+
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    paths = [publish(_movie(tmp_path / f"{name}.mp4", color, 6), folder, why="A test version for the Live replay.")
+             for name, color in (("a", "red"), ("b", "blue"))]
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.show()
+    try:
+        assert _wait(lambda: window.meta is not None and window.current["path"] == paths[1])
+        window.audio.setMuted(True)
+        assert window.speed.text() == "1x"
+        assert [action.text() for action in window.speed.options().actions()] == ["2x", "1.5x", "1x", "0.5x", "0.25x"]
+        for _ in SPEEDS:  # The slowest speed is where it stops.
+            _key(window, Qt.Key.Key_Less)
+        assert window.speed.text() == "0.25x" and window.media.playbackRate() == 0.25
+        _key(window, Qt.Key.Key_Greater)
+
+        # Another version opens at the chosen speed, and a compared one plays along at it.
+        _key(window, Qt.Key.Key_PageUp)
+        assert _wait(lambda: window.meta is not None and window.current["path"] == paths[0])
+        _key(window, Qt.Key.Key_C)
+        other = window.comparison.followers[0]
+        _key(window, Qt.Key.Key_Home)
+        assert _wait(lambda: window.media.position() >= 400)
+        before, began = window.media.position(), time.perf_counter()
+        assert _wait(lambda: window.media.position() >= before + 600)
+        assert 0.35 < 0.6 / (time.perf_counter() - began) < 0.65
+        assert window.media.playbackRate() == 0.5 and abs(other.media.playbackRate() - 0.5) <= 0.041
+        assert abs(other.media.position() - window.media.position()) < 200
+
+        window.speed.options().actions()[0].trigger()  # 2x while playing: the other picture follows.
+        assert _wait(lambda: window.media.playbackRate() == 2 and abs(other.media.playbackRate() - 2) <= 0.17)
+    finally:
+        window.close()
+        app.processEvents()
+
 
 def test_qt_letter_keys_are_shortcuts_that_qt_matches_on_any_layout(tmp_path):
-    from clipflow.interfaces.commands import live_qt
+    from clipflow.live.window.shortcuts import SHORTCUTS
 
     app = QApplication.instance() or QApplication([])
     window = LiveWindow(tmp_path / "output/live", tmp_path / "tmp", base=tmp_path, poll_ms=100)
     try:
-        keys = {(int(k), m) for k, m, _, _ in live_qt.SHORTCUTS}
+        keys = {(int(k), m) for k, m, _, _ in SHORTCUTS}
         for key in (Qt.Key.Key_C, Qt.Key.Key_W, Qt.Key.Key_M, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
             assert (int(key), Qt.KeyboardModifier.NoModifier) in keys
         assert (int(Qt.Key.Key_Comma), Qt.KeyboardModifier.ControlModifier) in keys
-        assert len(window.shortcuts) == len(live_qt.SHORTCUTS)
+        assert len(window.shortcuts) == len(SHORTCUTS)
         # Player keys pause while a panel owns the keyboard; Ctrl+, and help keep working.
         window.toggle_panel("settings")
         enabled = {shortcut.key().toString(): shortcut.isEnabled() for shortcut, _ in window.shortcuts}
@@ -574,33 +839,23 @@ def test_qt_letter_keys_are_shortcuts_that_qt_matches_on_any_layout(tmp_path):
         app.processEvents()
 
 
-
-def _installed_layouts():
-    import ctypes
-
-    user = ctypes.windll.user32
-    count = user.GetKeyboardLayoutList(0, None)
-    layouts = (ctypes.c_void_p * count)()
-    user.GetKeyboardLayoutList(count, layouts)
-    return list(layouts)
-
-
 @pytest.mark.skipif(sys.platform != "win32", reason="asks Windows for the Latin layout")
 def test_qt_punctuation_keys_are_read_in_the_users_latin_layout():
-    from clipflow.interfaces.commands import live_qt
+    from clipflow.live.window import shortcuts as keys
 
-    if live_qt._latin_layout() is None:
+    if keys._latin_layout() is None:
         pytest.skip("no Latin keyboard layout installed")
 
     def press(key, text, vk, scan, mods=Qt.KeyboardModifier.NoModifier):
         return QKeyEvent(QEvent.Type.KeyPress, key, mods, scan, vk, 0, text)
 
     # The keys right of P type "х" and "ї" on a Ukrainian layout; Windows says what they are in a Latin one.
-    assert live_qt.latin_key(press(0x425, "х", 0xDB, 0x1A)) == Qt.Key.Key_BracketLeft
-    assert live_qt.latin_key(press(0x407, "ї", 0xDD, 0x1B)) == Qt.Key.Key_BracketRight
-    assert live_qt.latin_key(press(0x411, "б", 0xBC, 0x33, Qt.KeyboardModifier.ControlModifier)) == Qt.Key.Key_Comma
-    assert live_qt.latin_key(press(0x2E, ".", 0xBF, 0x35, Qt.KeyboardModifier.ShiftModifier)) == Qt.Key.Key_Question
-    assert live_qt.latin_key(press(Qt.Key.Key_Left, "", 0x25, 0x4B)) is None  # Arrows need no help.
+    assert keys.latin_key(press(0x425, "х", 0xDB, 0x1A)) == Qt.Key.Key_BracketLeft
+    assert keys.latin_key(press(0x407, "ї", 0xDD, 0x1B)) == Qt.Key.Key_BracketRight
+    assert keys.latin_key(press(0x411, "б", 0xBC, 0x33, Qt.KeyboardModifier.ControlModifier)) == Qt.Key.Key_Comma
+    assert keys.latin_key(press(0x2E, ".", 0xBF, 0x35, Qt.KeyboardModifier.ShiftModifier)) == Qt.Key.Key_Question
+    assert keys.latin_key(press(0x411, "Б", 0xBC, 0x33, Qt.KeyboardModifier.ShiftModifier)) == Qt.Key.Key_Less
+    assert keys.latin_key(press(Qt.Key.Key_Left, "", 0x25, 0x4B)) is None  # Arrows need no help.
 
 
 @pytest.mark.skipif(sys.platform != "win32" or os.environ.get("CLIPFLOW_DESKTOP_TESTS") != "1",
@@ -629,9 +884,9 @@ def test_qt_d_lists_what_changed_and_marks_the_rail(tmp_path):
     folder = tmp_path / "output/live"
     clip = dict(asset_path="a.mp4", source_start=0, source_end=1, timeline_start=0, timeline_end=1, speed=1)
     second = dict(clip, asset_path="b.mp4", source_start=4, source_end=5, timeline_start=1, timeline_end=2)
-    publish(_project_render(tmp_path / "one", "red", [clip, second]), folder)
+    publish(_project_render(tmp_path / "one", "red", [clip, second]), folder, why="A test version for the Live replay.")
     replaced = dict(second, asset_path="c.mp4", source_start=9, source_end=10)
-    latest = publish(_project_render(tmp_path / "two", "blue", [clip, replaced]), folder)
+    latest = publish(_project_render(tmp_path / "two", "blue", [clip, replaced]), folder, why="A test version for the Live replay.")
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.resize(900, 600)
     window.show()
@@ -641,11 +896,11 @@ def test_qt_d_lists_what_changed_and_marks_the_rail(tmp_path):
         assert window.seek.changes == []  # Marks appear only while the list is shown.
         _key(window, Qt.Key.Key_D)
         assert not window.change_panel.isHidden()
-        assert window.change_panel.list.count() == 1
-        assert "b.mp4 4.00s -> c.mp4 9.00s" in window.change_panel.list.item(0).text()
+        assert _wait(lambda: window.change_panel.list.count() == 3)  # Both versions and one change.
+        assert "b.mp4 4.00s -> c.mp4 9.00s" in window.change_panel.list.item(2).text()
         assert window.seek.changes == [(1.0, 2.0, False)]
-        window.change_panel._clicked(window.change_panel.list.item(0))
-        assert _wait(lambda: abs(window._times()[window.frame] - 1.0) < 0.05)
+        window.change_panel._clicked(window.change_panel.list.item(2))
+        assert _wait(lambda: abs(window.frame_times()[window.frame] - 1.0) < 0.05)
         # The first version has nothing before it.
         window.select(0)
         assert _wait(lambda: window.meta is not None and window.change_rows is None and window.seek.changes == [])
@@ -657,29 +912,8 @@ def test_qt_d_lists_what_changed_and_marks_the_rail(tmp_path):
         app.processEvents()
 
 
-def test_qt_d_compares_pictures_when_no_plan_was_saved(tmp_path):
-    app = QApplication.instance() or QApplication([])
-    folder = tmp_path / "output/live"
-    publish(_movie(tmp_path / "a.mp4", "red"), folder)
-    latest = publish(_movie(tmp_path / "b.mp4", "blue"), folder)
-    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
-    window.resize(900, 600)
-    window.show()
-    try:
-        assert _wait(lambda: window.meta is not None and window.current["path"] == latest)
-        assert _wait(lambda: window.change_rows is not None, 20)
-        _key(window, Qt.Key.Key_D)
-        assert "Compared by picture only" in window.change_panel.title.text()
-        assert window.change_rows and window.change_rows[0]["area"] == "picture"
-        assert window.seek.changes and window.seek.changes[0][0] < 0.2
-        assert list(folder.glob(".diff-*.json"))  # Cached for the next time.
-    finally:
-        window.close()
-        app.processEvents()
-
-
 def test_qt_change_panel_shows_the_agents_words_apart_from_facts():
-    from clipflow.interfaces.commands.live_qt_changes import ChangePanel
+    from clipflow.live.window.panels.changes_panel import ChangePanel
 
     app = QApplication.instance() or QApplication([])
     panel = ChangePanel()
@@ -691,24 +925,36 @@ def test_qt_change_panel_shows_the_agents_words_apart_from_facts():
     assert not panel.reasons.isHidden() or not panel.isVisible()
     panel.show_reasons([])
     assert panel.reasons.text() == ""
+
+    # A search opens to what it found; a result asks for itself in the Library.
+    found = [dict(title="glow", key="edge_glow", used=True), dict(title="bloom", key="bloom", used=False)]
+    panel.show_history([dict(kind="call", at=5.0, text="Searched for effects", note="", phase="done", ms=0, count=1,
+                             version=None, seconds=None, found=found, tab="visual")], {})
+    asked = []
+    panel.wanted.connect(lambda *item: asked.append(item))
+    for index in (1, 2, 4):  # The folded actions, the search, its second result.
+        panel._clicked(panel.list.item(index))
+    rows = [panel.list.item(i).text().strip() for i in range(panel.list.count())]
+    assert "2 found" in rows[2] and rows[3:] == ["1  glow  \u2190 used", "2  bloom"]
+    assert asked == [("visual", "bloom", "bloom")]
     app.processEvents()
 
 
 def test_qt_d_lists_the_notes_a_version_answered(tmp_path):
-    from clipflow.application import live_feedback
-    from clipflow.application.live_media import session_files
+    from clipflow.live import feedback as live_feedback
+    from clipflow.live.versions import session_files
 
     app = QApplication.instance() or QApplication([])
     folder = tmp_path / "output/live"
     clip = dict(asset_path="a.mp4", source_start=0, source_end=1, timeline_start=0, timeline_end=1, speed=1)
     second = dict(clip, asset_path="b.mp4", source_start=4, source_end=5, timeline_start=1, timeline_end=2)
-    first = publish(_project_render(tmp_path / "one", "red", [clip, second]), folder)
+    first = publish(_project_render(tmp_path / "one", "red", [clip, second]), folder, why="A test version for the Live replay.")
     old = next(iter(session_files(folder)))
     key = live_feedback.add(folder, old, "Harsh cut", 30, 33, 1.25, 1.375, live_feedback.read_navigation(first))
     # A reply before any new version answers nothing yet.
     live_feedback.update(folder, key, 1, "in_progress", "Looking at it")
     assert live_feedback.answered(folder) == {}
-    latest = publish(_project_render(tmp_path / "two", "blue", [clip, second]), folder)
+    latest = publish(_project_render(tmp_path / "two", "blue", [clip, second]), folder, why="A test version for the Live replay.")
     live_feedback.update(folder, key, 2, "addressed", "Softened the cut")
     new = list(session_files(folder))[-1]
     assert live_feedback.answered(folder) == {key: new}
@@ -719,10 +965,11 @@ def test_qt_d_lists_the_notes_a_version_answered(tmp_path):
         assert _wait(lambda: window.meta is not None and window.current["path"] == latest)
         assert _wait(lambda: window.change_panel.answers)
         _key(window, Qt.Key.Key_D)
-        row = window.change_panel.list.item(0).text()
+        assert _wait(lambda: window.change_panel.versions)
+        row = window.change_panel.list.item(2).text()
         assert "your note" in row and "Harsh cut" in row and "addressed" in row and "Softened the cut" in row
-        window.change_panel._clicked(window.change_panel.list.item(0))
-        assert _wait(lambda: abs(window._times()[window.frame] - 1.25) < 0.05)
+        window.change_panel._clicked(window.change_panel.list.item(2))
+        assert _wait(lambda: abs(window.frame_times()[window.frame] - 1.25) < 0.05)
         # The version the note was written on answered nothing.
         window.select(0)
         assert _wait(lambda: window.meta is not None and window.current["path"] == first)
@@ -743,8 +990,10 @@ def test_qt_r_replays_the_agents_decisions_across_versions(tmp_path):
         render.parent.mkdir(parents=True)
         _movie(render, color)
         renders.append(render.relative_to(tmp_path).as_posix())
-        latest = publish(render, folder)
+        latest = publish(render, folder, why="A test version for the Live replay.")
     first, second = renders
+    for described in folder.glob(".why-*.json"):
+        described.unlink()  # This test walks journaled steps only; descriptions are tested on their own.
     history = [
         dict(stage="story", outcome="keep", observation="The turn lands at 0.5 s.", before=first, after=first),
         dict(stage="color", outcome="rendered", observation="Warmer faces at 1.25.", before=first, after=second),
@@ -761,30 +1010,30 @@ def test_qt_r_replays_the_agents_decisions_across_versions(tmp_path):
         assert _wait(lambda: window.meta is not None and window.current["path"] == latest)
         _key(window, Qt.Key.Key_R)
         # Opens on the first step about the shown version and goes to the time it names.
-        assert _wait(lambda: window.replay_steps and "Replay 2/3" in window.replay_panel.title.text())
-        assert _wait(lambda: window.meta is not None and abs(window._times()[window.frame] - 1.25) < 0.05)
+        assert _wait(lambda: window.replay.steps and "Replay 2/3" in window.replay.panel.title.text())
+        assert _wait(lambda: window.meta is not None and abs(window.frame_times()[window.frame] - 1.25) < 0.05)
         assert abs(window.seek.value() - 1250) < 50
-        assert "V01" in window.replay_panel.title.text() and "made this version" in window.replay_panel.title.text()
-        assert "Warmer faces" in window.replay_panel.body.text()
+        assert "V02" in window.replay.panel.title.text() and "made this version" in window.replay.panel.title.text()
+        assert "Warmer faces" in window.replay.panel.body.text()
         # The left arrow steps back a decision: the player opens its version at the time it names.
         _key(window, Qt.Key.Key_Left)
-        assert "Replay 1/3" in window.replay_panel.title.text()
+        assert "Replay 1/3" in window.replay.panel.title.text()
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 0
-                     and abs(window._times()[window.frame] - 0.5) < 0.05)
+                     and abs(window.frame_times()[window.frame] - 0.5) < 0.05)
         # Stepping onto the newest version keeps the step's time; "latest" must not open it first.
         _key(window, Qt.Key.Key_Right)
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 1
-                     and abs(window._times()[window.frame] - 1.25) < 0.05)
+                     and abs(window.frame_times()[window.frame] - 1.25) < 0.05)
         assert window.latest.isChecked()
         _key(window, Qt.Key.Key_Right)
-        assert "Replay 3/3" in window.replay_panel.title.text() and "no time named" in window.replay_panel.times.text()
+        assert "Replay 3/3" in window.replay.panel.title.text() and "no time named" in window.replay.panel.times.text()
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 1)
         # A named time is a link on its version.
         _key(window, Qt.Key.Key_Left)
-        window.replay_panel.picked.emit(1.25)
-        assert _wait(lambda: window.meta is not None and abs(window._times()[window.frame] - 1.25) < 0.05)
+        window.replay.panel.picked.emit(1.25)
+        assert _wait(lambda: window.meta is not None and abs(window.frame_times()[window.frame] - 1.25) < 0.05)
         _key(window, Qt.Key.Key_Escape)
-        assert window.replay_panel.isHidden()
+        assert window.replay.panel.isHidden()
         # Closed, the arrows step frames again.
         frame = window.frame
         _key(window, Qt.Key.Key_Right)
@@ -798,39 +1047,598 @@ def test_qt_settings_download_runs_detached_and_reports_through_status_files(tmp
     app = QApplication.instance() or QApplication([])
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
-    monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch"))
-    from clipflow.application import download_status, weights_setup
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("CLIPFLOW_ENHANCEMENT_DIR", raising=False)
+    from clipflow.picture.rendering.enhance.enhancement_models import WEIGHTS
+    from clipflow.setup import downloads as download_status
+    from clipflow.setup import settings as setup_settings
 
-    cached = weights_setup.target("demucs")
+    monkeypatch.setattr(setup_settings, "CHECKOUT_MODELS", tmp_path / "checkout")  # Never a real model folder.
+    cached = tmp_path / "data/models/enhancement/anime.pth"
     cached.parent.mkdir(parents=True)
-    cached.write_bytes(b"w" * weights_setup.FILES["demucs"][4])  # Present, so no network is needed.
+    cached.write_bytes(b"w" * WEIGHTS["anime"][1])  # Present, so no network is needed.
     folder = tmp_path / "output/live"
-    publish(_movie(tmp_path / "a.mp4", "red"), folder)
+    publish(_movie(tmp_path / "a.mp4", "red"), folder, why="A test version for the Live replay.")
     window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
     window.show()
     try:
         _key(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
         panel = window.panels["settings"]
         assert _wait(lambda: panel.list.count() > 0)
-        panel.download("demucs")
-        assert _wait(lambda: panel.message.text() == "Demucs downloaded.", 60), panel.message.text()
+        panel.nav.setCurrentRow(2)  # Models
+        panel.download("upscale_anime")
+        assert _wait(lambda: panel.message.text() == "AnimeVideo v3 downloaded.", 60), panel.message.text()
         assert download_status.read_all() == {}  # Shown once, then forgotten.
 
+        # Removal asks first, then deletes only this model.
+        monkeypatch.chdir(tmp_path)
+        neighbour = cached.with_name("general.pth")
+        neighbour.write_bytes(b"w")
+
+        def select():
+            ids = [panel._id(panel.list.item(i)) for i in range(panel.list.count())]
+            panel.list.setCurrentRow(ids.index("upscale_anime"))
+            return panel.item()
+        assert _wait(lambda: select()["state"] != "download")
+        if select()["state"] == "ready":  # Needs PyTorch.
+            panel.remove_button.click()
+            assert "plain upscaling" in panel.warning.text() and panel.confirm.text() == "Remove 3 MB"
+            panel.keep.click()
+            assert cached.is_file() and panel.warning.isHidden() and not panel.remove_button.isHidden()
+            panel.remove_button.click()
+            panel.confirm.click()
+            assert _wait(lambda: panel.message.text() == "Removed AnimeVideo v3. 3 MB freed."), panel.message.text()
+            assert not cached.exists() and neighbour.is_file()
+            assert panel.item()["state"] == "download" and panel.remove_button.isHidden()
+
         # Progress written by another process shows on the card, and in the window when the panel is closed.
-        download_status._write(download_status._file("demucs"), dict(
-            profile="demucs", state="running", done=42, total=100, updated=time.time()))
-        panel.result["features"] = [dict(f, state="download", profile="demucs") if f["id"] == "demucs" else f
+        download_status._write(download_status._file("upscale_anime"), dict(
+            profile="upscale_anime", state="running", done=42, total=100, updated=time.time()))
+        panel.result["features"] = [dict(f, state="download", profile="upscale_anime") if f["id"] == "upscale_anime" else f
                                      for f in panel.result["features"]]
         panel.check_downloads()
         cards = [panel.list.itemWidget(panel.list.item(i)) for i in range(panel.list.count())]
         assert any("42%" in child.text() for card in cards if card for child in card.findChildren(QLabel))
         panel.hide()
         panel.check_downloads()
-        assert window.status.text() == "Downloading Demucs 42%"
-        download_status._write(download_status._file("demucs"), dict(
-            profile="demucs", state="failed", reason="network", updated=time.time()))
+        assert window.status.text() == "Downloading AnimeVideo v3 42%"
+        download_status._write(download_status._file("upscale_anime"), dict(
+            profile="upscale_anime", state="failed", reason="network", updated=time.time()))
         panel.check_downloads()
-        assert window.status.text() == "Demucs download failed: network."
+        assert window.status.text() == "AnimeVideo v3 download failed: network."
     finally:
         window.close()
         app.processEvents()
+
+
+def test_a_long_note_never_widens_the_notes_panel():
+    from clipflow.live.window.panels.notes import NotePanel
+
+    QApplication.instance() or QApplication([])
+    panel = NotePanel()
+    short = panel.minimumSizeHint().width()
+    note = dict(id=1, frame=166, end_frame=202, status="addressed", revision="r", text="slow cross " * 60,
+                reply="Faster page turn at 6.3s.", position=None)
+    panel.update_notes([note], {"r": 6})
+    assert panel.list.currentText().startswith("V07  F166-202  addressed")
+    assert panel.minimumSizeHint().width() <= short + 40
+
+
+def test_changes_tab_groups_agent_actions_under_their_version(tmp_path):
+    from clipflow.live import journal
+
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    folder.mkdir(parents=True)
+
+    def act(call, route, options, phase="done", **ending):
+        journal.begin(folder, call, route, options, time.time())
+        if phase != "started":
+            journal.finish(folder, call, phase, 4200, **ending)
+
+    act("one", "inspect_scene.view", dict(video="a.mp4"))
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.show()
+    panel = window.change_panel
+
+    def lines():
+        return [panel.list.item(i).text().strip() for i in range(panel.list.count())]
+
+    def click(text):
+        panel._clicked(panel.list.item(next(i for i, line in enumerate(lines()) if text in line)))
+
+    try:
+        _key(window, Qt.Key.Key_D)  # Work shows before the first version exists.
+        assert _wait(lambda: len(lines()) == 2 and lines()[0] == "Since the last version"), lines()
+        first = publish(_movie(tmp_path / "a.mp4", "red"), folder, why="The first cut of this test.")
+        act("two", "export_edit.project", {}, "failed", error="No source")
+        act("three", "export_edit.project", {})
+        second = publish(_movie(tmp_path / "b.mp4", "blue"), folder, why="A second version of this test.")
+        assert _wait(lambda: window.meta is not None and window.current["path"] == second)
+        assert _wait(lambda: len([line for line in lines() if "agent action" in line]) == 2), lines()
+        assert "V01" in lines()[0] and "V02" in lines()[2] and "A second version" in lines()[2]
+        folded = next(line for line in lines() if "2 agent actions" in line)
+        assert "8 s" in folded and "1 not successful" in folded and not any("No source" in line for line in lines())
+        click("2 agent actions")
+        assert any("failed" in line and "No source" in line for line in lines())
+        # A running call appears by itself, then turns into its result.
+        act("four", "review_edit.listen", dict(path="a.mp4", start=1, end=2), "started")
+        assert _wait(lambda: "the agent is working" in lines()[-2] and "Listened" in lines()[-1]), lines()
+        journal.finish(folder, "four", "done", 4200, version=live_activity.revision_key(first))
+        assert _wait(lambda: lines()[-2] == "Since the last version"), lines()
+        assert any("No source" in line for line in lines())  # Groups stay unfolded while the list refreshes.
+        click("last: ")
+        click("Listened")
+        assert _wait(lambda: window.meta is not None and window.current["path"] == first and window.frame == 24)
+        click("V02")
+        assert _wait(lambda: window.meta is not None and window.current["path"] == second)
+        _key(window, Qt.Key.Key_Escape)
+        assert panel.isHidden()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_viewing_an_older_edit_shows_where_the_agent_works(tmp_path, monkeypatch):
+    from clipflow.live import journal
+    from clipflow.live import projects as live_projects
+
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    folder.mkdir(parents=True)
+
+    def begin(name):
+        live_projects.archive(folder)
+        (folder / ".session.json").write_text(json.dumps(dict(title=name, phrase="Cutting", started=time.time(),
+                                                              previous=list(revisions(folder)))))
+
+    begin("Old")
+    old = publish(_movie(tmp_path / "a.mp4", "red"), folder, why="The only version of the old edit.")
+    journal.begin(folder, "one", "inspect_scene.view", dict(video="a.mp4"), time.time())
+    begin("New")
+    new = publish(_movie(tmp_path / "b.mp4", "blue"), folder, why="The first version of the new edit.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.show()
+    panel = window.panels["projects"]
+    try:
+        assert _wait(lambda: window.meta is not None and window.current["path"] == new)
+        assert window.task.text() == "> New / Cutting" and window.task.button.isHidden()
+        window.toggle_panel("projects")
+        assert _wait(lambda: [row["name"] for row in panel.rows] == ["New", "Old"])
+        assert panel.open_button.isHidden()  # Already open.
+        side = panel.side
+        lines = lambda: [w.text() for w in side.findChildren(QLabel) if not w.isHidden()]  # noqa: E731
+        assert _wait(lambda: "The first version of the new edit." in lines())
+        assert "LAST VERSION  V01" in lines() and "fps" in panel.facts.text() and "TO CHECK" not in lines()
+        panel.projects.setCurrentRow(1)
+        assert not panel.open_button.isHidden()
+        panel.open_button.click()  # The agent has just worked in the new edit, so that one stays its own.
+        assert _wait(lambda: window.meta is not None and window.current["path"] == old)
+        assert live_projects.title(folder) == "New" and "goes on in its own edit" in window.status.text()
+        assert "viewing Old" in window.task.text() and "New / Cutting" in window.task.text()
+        _key(window, Qt.Key.Key_D)
+        assert _wait(lambda: any("1 agent action" in window.change_panel.list.item(i).text()
+                                 for i in range(window.change_panel.list.count())))
+        latest = publish(_movie(tmp_path / "c.mp4", "green"), folder, why="A second version of the new edit.")
+        window.refresh()
+        assert [item["path"] for item in window.items] == [old]
+        window.task.button.click()
+        assert _wait(lambda: window.meta is not None and window.current["path"] == latest)
+        assert [item["path"] for item in window.items] == [new, latest] and window.task.button.isHidden()
+        assert window.task.here.isHidden()
+        window.toggle_panel("projects")
+        assert _wait(lambda: not panel.isHidden() and panel.rows[0]["name"] == "New")
+        panel.projects.setCurrentRow(1)
+        panel.open_button.click()
+        assert _wait(lambda: window.meta is not None and window.current["path"] == old)
+        assert _wait(lambda: not window.task.here.isHidden())
+        window.task.here.click()
+        assert _wait(lambda: live_projects.title(folder) == "Old" and window.task.here.isHidden())
+        assert _wait(lambda: window.meta is not None and window.current["path"] == old)
+        monkeypatch.setattr(live_projects, "AGENT_ACTIVE", 0)  # From here on the agent is idle.
+        addition = publish(_movie(tmp_path / "d.mp4", "orange"), folder, why="Continue the reopened edit.")
+        window.refresh()
+        assert _wait(lambda: [item["path"] for item in window.items] == [old, addition])
+        assert {row["title"]: row["versions"] for row in live_projects.sessions(folder)} == {"Old": 2, "New": 2}
+        for name, target in [("New", latest), ("Old", addition)]:
+            window.toggle_panel("projects")
+            assert _wait(lambda name=name: panel.rows[0]["name"] != name and panel.rows[0]["versions"] == 2)
+            panel.projects.setCurrentRow(1)
+            assert panel.current()["name"] == name
+            if name == "New":
+                QTest.keyClick(panel.filter, Qt.Key.Key_Return)
+            else:
+                panel.projects.itemDoubleClicked.emit(panel.projects.currentItem())
+            assert _wait(lambda target=target: window.meta is not None and window.current["path"] == target)
+            assert live_projects.title(folder) == name
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_the_rail_shows_loudness_and_jumps_to_a_placed_sound(tmp_path):
+    import shutil
+
+    from PySide6.QtCore import QPoint
+
+    app = QApplication.instance() or QApplication([])
+    folder, runs = tmp_path / "output/live", tmp_path / "output/mcp"
+    quiet, loud = runs / "audio-quiet", runs / "audio-loud"
+
+    def event(at, **change):
+        return dict(dict(at=at, duration=0.5, rate=1.0, tempo=1.0, anchor="start"), **change)
+
+    for run, volume, name in [(loud, "if(lt(t,1),1,0.2)", "Hit"), (quiet, "if(lt(t,1),0.2,1)", "Other")]:
+        run.mkdir(parents=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=440:d=2:r=44100",
+                        "-af", f"volume='{volume}':eval=frame", str(run / "master.wav")], check=True)
+        tracks = [dict(name="Song", role="music", muted=False, events=[event(0.0)]),
+                  dict(name=name, role="sfx", muted=False, events=[event(1.0), event(1.01, anchor="peak")]),
+                  dict(name="Off", role="sfx", muted=True, events=[event(0.5)])]
+        (run / "audio.json").write_text(json.dumps(dict(duration=2.0, tracks=tracks)), encoding="utf8")
+    movie = tmp_path / "one.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(_movie(tmp_path / "plain.mp4", "red")), "-i",
+                    str(loud / "master.wav"), "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                    str(movie)], check=True)
+    publish(movie, folder, why="The loud mix, put under the picture without a plan.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.resize(1500, 700)
+    window.show()
+    rail = window.seek
+    try:
+        assert _wait(lambda: len(rail.levels) and rail.sounds)
+        assert [s["name"] for s in rail.sounds] == ["Hit", "Hit"]  # The mix is known by its loudness alone.
+        assert min(rail.levels[20:80]) > 0.8 and max(rail.levels[120:180]) < 0.4
+        spot = QPoint(round(rail._x(1.0)), 3)
+        QTest.mouseMove(rail, spot)
+        assert [rail._describe(s) for s in rail.hovered] == ["Hit  1.0-1.5 s", "Hit  1.0 s"]
+        QTest.mouseClick(rail, Qt.MouseButton.LeftButton, pos=spot)
+        assert _wait(lambda: window.frame == window.frame_at(1.0))
+        shutil.rmtree(loud)
+        assert placed_sounds(window.current["path"]) == []  # Another mix is never taken for it.
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_playback_controls_give_their_room_to_an_open_panel(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    publish(_movie(tmp_path / "one.mp4", "red"), folder, why="A test version for the Live replay.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.resize(1500, 700)  # Wide enough for the controls in any font, so the window keeps its size.
+    window.show()
+    try:
+        assert _wait(lambda: window.meta is not None)
+        app.processEvents()
+        picture = window.stage.geometry()
+        for name in ("projects", "library"):
+            window.toggle_panel(name)
+            assert window.transport.isHidden() and not window.task.isHidden()
+            assert window.panels[name].size() == window.stage.size() and window.stage.height() > picture.height()
+        assert window.panels["library"].take.text() == f"Attach to note at F{window.frame}"
+        _key(window.panels["library"], Qt.Key.Key_Escape)
+        assert not window.transport.isHidden() and window.stage.geometry() == picture
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_qt_note_keeps_what_the_user_drew_on_its_frame(tmp_path):
+    from PySide6.QtCore import QPoint
+
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    publish(_movie(tmp_path / "one.mp4", "red"), folder, why="A test version for the Live replay.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path, poll_ms=100)
+    window.resize(900, 600)
+    window.show()
+
+    def drag(*spots):
+        shown = window.view.target(window.view.shown_image())
+        points = [QPoint(round(shown.x() + x * shown.width()), round(shown.y() + y * shown.height())) for x, y in spots]
+        QTest.mousePress(window.view, Qt.MouseButton.LeftButton, pos=points[0])
+        for point in points[1:]:
+            QTest.mouseMove(window.view, point)
+        QTest.mouseRelease(window.view, Qt.MouseButton.LeftButton, pos=points[-1])
+
+    def pink():
+        shown = window.view.target(window.view.shown_image())
+        image = window.view.grab().toImage()
+        x, y = round(shown.x() + 0.5 * shown.width()), round(shown.y() + 0.25 * shown.height())
+        return any(image.pixelColor(x, y + off).name().upper() == "#FF4D8D" for off in (-2, -1, 0, 1, 2))
+    try:
+        assert _wait(lambda: window.meta is not None)
+        window.step(5)
+        _key(window, Qt.Key.Key_M)
+        assert _wait(lambda: window.sketch._shown() == 5)
+        drag((0.3, 0.25), (0.5, 0.25), (0.7, 0.25))
+        window.note_panel.tools["arrow"].click()
+        window.note_panel.color.click()
+        palette = window.sketch.palette
+        assert palette.isVisible()
+        QTest.mouseClick(palette, Qt.MouseButton.LeftButton, pos=palette.strip.center().toPoint())
+        QTest.mouseClick(palette, Qt.MouseButton.LeftButton, pos=palette.square.bottomLeft().toPoint())
+        palette.close()
+        drag((0.2, 0.8), (0.6, 0.6), (0.8, 0.8))
+        drag((0.5, 0.5), (0.5, 0.5))  # A stray click draws nothing.
+        assert [mark["tool"] for mark in window.sketch.marks] == ["pen", "arrow"] and pink()
+        assert window.focusWidget() is window.note_panel.comment  # Typing and Ctrl+Z follow a stroke.
+        assert [mark["color"] for mark in window.sketch.marks] == ["#FF4D8D", "#000000"]
+        QTest.keyClicks(window.note_panel.comment, "x")
+        QTest.keyClick(window.note_panel.comment, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert not window.note_panel.comment.text() and len(window.sketch.marks) == 2  # Newest first: the typing.
+        QTest.keyClick(window.note_panel.comment, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        assert len(window.sketch.marks) == 1 and window.view.zoom == 1
+        window.go_to_time(0)  # Another frame hides the drawing, and a new stroke returns to its own frame.
+        assert _wait(lambda: window.sketch._shown() == 0) and not pink()
+        drag((0.1, 0.1), (0.2, 0.2))
+        assert _wait(lambda: window.sketch._shown() == 5) and len(window.sketch.marks) == 1 and pink()
+        QTest.keyClicks(window.note_panel.comment, "Remove this glow")
+        QTest.keyClick(window.note_panel.comment, Qt.Key.Key_Return)
+        assert _wait(lambda: window.note_rows)
+        note = window.note_rows[0]
+        assert note["sketch"]["frame"] == 5 and note["sketch"]["marks"][0]["points"][0] == pytest.approx([0.3, 0.25], abs=0.01)
+        assert not window.sketch.marks and not pink()
+        _key(window, Qt.Key.Key_M)
+        window.sketch.shortcut.activated.emit()  # The next note never brings back the previous text.
+        assert not window.note_panel.comment.text()
+        window.close_notes()
+        _key(window, Qt.Key.Key_N)
+        assert _wait(pink)  # The open note shows its drawing again.
+        window.step(1)
+        assert _wait(lambda: window.sketch._shown() == 6) and not pink()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("layout", ["i420", "nv12"])
+def test_a_playback_picture_is_shrunk_with_its_colors(layout):
+    import cv2
+    import numpy as np
+
+    from clipflow.live.window.playback import convert
+
+    picture = np.zeros((360, 640, 3), np.uint8)
+    picture[:, :320], picture[:, 320:] = (40, 60, 200), (190, 120, 30)
+    planes, code = cv2.cvtColor(picture, cv2.COLOR_BGR2YUV_I420), cv2.COLOR_YUV2BGR_I420
+    if layout == "nv12":
+        chroma = planes[360:].reshape(2, 180, 320)
+        planes, code = np.vstack([planes[:360], np.dstack(list(chroma)).reshape(180, 640)]), cv2.COLOR_YUV2BGR_NV12
+
+    image = convert(planes, code, (330, 1000))
+    assert (image.width(), image.height()) == (330, 186)
+    for x, expected in ((60, (200, 60, 40)), (270, (30, 120, 190))):
+        color = image.pixelColor(x, 90)
+        assert np.abs(np.subtract((color.red(), color.green(), color.blue()), expected)).max() <= 4
+    assert convert(planes, code, (2000, 2000)).width() == 640
+
+
+def test_unfolding_agent_actions_keeps_the_clicked_line_in_place():
+    from clipflow.live.window.panels.changes_panel import ChangePanel
+
+    app = QApplication.instance() or QApplication([])
+    entries, keys = [], [f"v{number}" for number in range(20)]
+    for number, key in enumerate([*keys, None]):
+        entries += [dict(kind="call", at=number * 100 + i, text="Looked", count=1, ms=0, phase="done", note="",
+                         version="", seconds=None, found=[]) for i in range(9)]
+        if key:
+            entries.append(dict(kind="version", version=key, at=number * 100 + 50, note=""))
+    panel = ChangePanel()
+    panel.resize(900, 300)
+    panel.version = 19
+    panel.show_history(entries, {key: number for number, key in enumerate(keys)})
+    panel.show()
+    rows, bar = panel.list, panel.list.verticalScrollBar()
+    assert _wait(lambda: bar.value() == bar.maximum() > 0)
+
+    def click(row):
+        QTest.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=rows.visualItemRect(rows.item(row)).center())
+        app.processEvents()
+
+    bar.setValue(20)
+    for _ in range(2):  # Unfold, then fold.
+        height = rows.visualItemRect(rows.item(23)).y()
+        click(23)
+        assert (bar.value(), rows.visualItemRect(rows.item(23)).y()) == (20, height)
+
+    # The last line has no room below it: its first actions come into view and it stays visible.
+    bar.setValue(bar.maximum())
+    last = rows.count() - 1
+    click(last)
+    seen = rows.viewport().rect()
+    assert all(seen.contains(rows.visualItemRect(rows.item(last + i)).center()) for i in range(4))
+
+    # A new agent action does not move a list that is not at its end.
+    bar.setValue(20)
+    panel.show_history([*entries, dict(entries[0], at=9000)], panel.versions)
+    app.processEvents()
+    assert bar.value() == 20
+    panel.close()
+
+
+def test_resolving_a_note_moves_on_to_the_next_one():
+    from clipflow.live.window.panels.notes import NotePanel
+
+    app = QApplication.instance() or QApplication([])
+    panel = NotePanel()
+    notes = [dict(id=number, revision="a", frame=number, end_frame=number, text=f"note {number}", status="pending",
+                  reply=None) for number in range(4)]
+    panel.update_notes(notes, {"a": 0})
+    panel.open_list()
+    app.processEvents()
+    assert panel.note()["id"] == 3 and panel.finished.isHidden()
+
+    panel.select_id(1)
+    notes[1] = dict(notes[1], status="resolved")
+    panel.update_notes(list(notes), {"a": 0}, 1)
+    assert [note["id"] for note in panel.notes] == [0, 2, 3] and panel.note()["id"] == 2
+    panel.finished.click()
+    assert len(panel.notes) == 4 and panel.note()["id"] == 2
+    panel.finished.click()
+    panel.select_id(3)
+    notes[3] = dict(notes[3], status="resolved")
+    panel.update_notes(list(notes), {"a": 0}, 3)
+    assert panel.note()["id"] == 2
+    panel.close()
+
+
+def test_a_project_is_deleted_only_after_a_confirming_click(tmp_path):
+    from PySide6.QtWidgets import QWidget
+
+    from clipflow.live.window.panels.projects_panel import ProjectsPanel
+
+    app = QApplication.instance() or QApplication([])
+    rows = [dict(live=str(tmp_path), session=name, name=name, place=name, kind="live", versions=2, modified=1.0,
+                 agent=None, waiting=0, to_check=0, current=name == "a", active=name == "a", latest=None,
+                 size=3_000_000, thumb=None) for name in "ab"]
+    deleted = []
+
+    class Session:
+        def execute(self, request):
+            if request["action"] == "delete_project":
+                deleted.append((request["session"], request["files"]))
+                rows.pop()
+            if request["action"] == "project_files":
+                return dict(size=2_000_000, whole=None)
+            if request["action"] == "project_details":
+                return dict(video=None, why=None, version=1, notes=[])
+            return dict(projects=[dict(row) for row in rows], requirements=[])
+
+    class Now:
+        def call(self, channel, work, then, failed):
+            then(work())
+
+    window = QWidget()
+    window.resize(900, 600)
+    panel = ProjectsPanel(window, Session(), Now(), lambda result: None)
+    window.show()
+    panel.open()
+    assert not panel.delete_button.isEnabled() and "another project" in panel.delete_button.toolTip()
+    panel.projects.setCurrentRow(1)
+    panel.delete_button.click()
+    assert panel.confirm.text() == "Project only  ·  2 versions, 3 MB" and panel.confirm.isVisible()
+    assert panel.everything.isEnabled() and panel.everything.text() == "Project and working files  ·  5 MB"
+    assert "audio, trials and drafts" in panel.warning.text()
+    for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
+        panel.ask_deletion()
+        QTest.keyClick(panel, key)
+        assert panel.confirm.isHidden() and panel.delete_button.isVisible()
+    panel.ask_deletion()
+    panel.keep.click()
+    assert not deleted
+    panel.delete_button.click()
+    panel.confirm.click()
+    assert deleted == [("b", False)] and panel.projects.count() == 1 and panel.confirm.isHidden()
+    assert panel.status.text() == ""
+    window.close()
+    app.processEvents()
+
+
+def test_projects_are_read_before_the_panel_first_opens(tmp_path):
+    from PySide6.QtWidgets import QWidget
+
+    from clipflow.live.window.panels.projects_panel import ProjectsPanel
+
+    app = QApplication.instance() or QApplication([])
+    row = dict(live=str(tmp_path), session="a", name="a", place="a", kind="live", versions=1, modified=1.0, agent=None,
+               waiting=0, to_check=0, current=True, active=True, latest=None, size=1, thumb=None)
+
+    class Session:
+        def execute(self, request):
+            if request["action"] == "project_details":
+                return dict(video=None, why=None, version=1, notes=[])
+            return dict(projects=[dict(row)], requirements=[])
+
+    class Never:
+        def call(self, channel, work, then, failed):
+            pass
+
+    window = QWidget()
+    panel = ProjectsPanel(window, Session(), Never(), lambda result: None)
+    deadline = time.time() + 10
+    while not panel.rows and time.time() < deadline:
+        app.processEvents()
+        time.sleep(.01)
+    window.show()
+    panel.open()
+    assert panel.projects.count() == 1 and panel.status.text() == ""
+    panel.stop()
+    window.close()
+    app.processEvents()
+
+
+def test_projects_open_again_without_being_drawn_anew(tmp_path):
+    from PySide6.QtWidgets import QWidget
+
+    from clipflow.live.window.panels.projects_panel import ProjectsPanel
+
+    app = QApplication.instance() or QApplication([])
+    rows = [dict(live=str(tmp_path), session=name, name=name, place=name, kind="saved", versions=2, modified=1.0,
+                 agent=None, waiting=0, to_check=0, current=name == "a", active=name == "a", latest=None,
+                 size=3_000_000, thumb=None) for name in "abc"]
+    whys, asked = dict(a="First cut", b="Louder", c="Calmer"), []
+
+    class Session:
+        def execute(self, request):
+            asked.append(request["action"])
+            if request["action"] == "projects":
+                return dict(projects=[dict(row) for row in rows], requirements=[])
+            return dict(video=None, why=whys[request["session"]], version=1, notes=[])
+
+    class Now:
+        """Answer later, when the test says so."""
+
+        def __init__(self):
+            self.waiting = []
+
+        def call(self, channel, work, then, failed):
+            self.waiting.append(lambda: then(work()))
+
+        def answer(self):
+            while self.waiting:
+                self.waiting.pop(0)()
+
+    window, background = QWidget(), Now()
+    window.resize(900, 600)
+    panel = ProjectsPanel(window, Session(), background, lambda result: None)
+    window.show()
+    panel.open()
+    assert panel.side.isHidden() and panel.status.text() == "Reading projects..."
+    background.answer()
+
+    def shown():
+        cards = [panel.projects.itemWidget(panel.projects.item(i)) for i in range(panel.projects.count())]
+        story = [panel.story.itemAt(i).widget() for i in range(panel.story.count())]
+        return cards, panel.picture.itemAt(0).widget(), [line for line in story if line]
+
+    def words():
+        return [line.text() for line in shown()[2]]
+
+    assert "First cut" in words() and len(shown()[0]) == 3
+    before = shown()
+    panel.hide()
+    panel.open()
+    assert shown() == before and panel.status.text() == ""  # Nothing is emptied while it reads.
+    rows[1]["agent"] = 5.0  # An old sign of life changes no card.
+    background.answer()
+    assert shown() == before and asked == ["projects", "project_details"] * 2
+
+    # What did change is still drawn: a new version of the open edit, and one more note on another.
+    whys["a"], rows[2]["to_check"] = "Second cut", 1
+    panel.open()
+    background.answer()
+    assert "Second cut" in words() and shown()[1] is before[1] and shown()[0] != before[0]
+    assert panel.current()["name"] == "a"
+
+    # An answer dropped by a quicker choice is asked for again.
+    panel.projects.setCurrentRow(1)
+    background.waiting.clear()
+    panel.projects.setCurrentRow(2)
+    background.answer()
+    panel.projects.setCurrentRow(1)
+    background.answer()
+    assert any(text in ("Louder", "Calmer") for text in words()) and len(panel.details) == 3
+    window.close()
+    app.processEvents()

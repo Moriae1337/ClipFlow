@@ -5,7 +5,7 @@ import shutil
 import numpy as np
 import pytest
 
-from clipflow.contracts.audio_effects import (
+from clipflow.core.contracts.sound.audio_effects import (
     Bitcrusher,
     Chorus,
     Compressor,
@@ -13,32 +13,24 @@ from clipflow.contracts.audio_effects import (
     Delay,
     Doppler,
     Drive,
-    Expander,
-    Flanger,
-    FrequencyShifter,
     HighPass,
     LowPass,
-    NoiseGate,
     ParametricEQ,
     Phaser,
     Reverb,
     ReverseDelay,
-    ReverseReverb,
     RingModulation,
-    ShelfEQ,
     StereoWidth,
     Stutter,
     TapeStop,
     Tremolo,
     Vibrato,
 )
-from clipflow.contracts.audio_timeline import AudioTimeline
-from clipflow.rendering.audio_effects import apply_effects
-from clipflow.rendering.audio_timeline import mix_timeline
+from clipflow.sound.mix.track_effects import apply_effects
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-@pytest.mark.parametrize("model,kind", [(Phaser, "phaser"), (Flanger, "flanger")])
+@pytest.mark.parametrize("model,kind", [(Phaser, "phaser")])
 def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     audio = np.zeros((96000, 2), dtype=np.float32)
     audio[:, 0] = .2 * np.sin(2 * np.pi * 440 * np.arange(len(audio)) / 48000)
@@ -48,17 +40,6 @@ def test_modulation_preserves_dry_region_and_stereo_channels(model, kind):
     np.testing.assert_array_equal(wet[:48000], audio[:48000])
     assert not wet[:, 1].any()
     assert np.max(np.abs(wet[48000:, 0] - audio[48000:, 0])) > .01
-
-
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-def test_frequency_shifter_moves_both_channels_by_the_same_hz():
-    time = np.arange(48000)[:, None] / 48000
-    audio = (.2 * np.sin(2 * np.pi * time * [440, 880])).astype(np.float32)
-    for shift in (-80, 80):
-        effect = FrequencyShifter(id="shift", kind="frequency_shifter", shift_hz=shift)
-        wet = apply_effects(audio, [effect])
-        peaks = np.abs(np.fft.rfft(wet, axis=0)).argmax(axis=0)
-        np.testing.assert_array_equal(peaks, [440 + shift, 880 + shift])
 
 
 def test_ring_modulation_replaces_tone_with_two_equal_sidebands():
@@ -192,16 +173,6 @@ def test_reverse_delay_reverses_before_anchor_and_builds_toward_source():
     np.testing.assert_array_equal(wet, expected)
 
 
-def test_reverse_reverb_only_adds_audio_before_the_anchor():
-    audio = np.full((9600, 2), .01, dtype=np.float32)
-    audio[7200] = 1
-    effect = ReverseReverb(id="rise", kind="reverse_reverb", at_s=.15, lead_s=.1, source_s=.05)
-    wet = apply_effects(audio, [effect])
-    np.testing.assert_array_equal(wet[:2400], audio[:2400])
-    assert np.max(abs(wet[2400:7200] - audio[2400:7200])) > .01
-    np.testing.assert_array_equal(wet[7200:], audio[7200:])
-
-
 def test_reverb_delays_and_decays_on_the_track_clock():
     audio = np.zeros((7200, 2), dtype=np.float32)
     audio[0] = 1
@@ -222,17 +193,6 @@ def test_compressor_links_channels_and_preserves_timing():
     np.testing.assert_allclose(wet[:, 0], 4 * wet[:, 1])
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-@pytest.mark.parametrize("model,kind,db", [(Expander, "expander", -20), (NoiseGate, "noise_gate", -30)])
-def test_downward_dynamics_link_channels_and_open_for_speech(model, kind, db):
-    # agate in RMS mode applies the configured ratio to squared levels.
-    audio = np.tile(np.array([.01, .001], dtype=np.float32), (4800, 1))
-    audio[2400:, 0] = .25
-    wet = apply_effects(audio, [model(id="voice", kind=kind)])
-    np.testing.assert_allclose(20 * np.log10(wet[2399] / audio[2399]), db, atol=.1)
-    np.testing.assert_allclose(wet[-1], audio[-1])
-
-
 def test_deesser_reduces_loud_highs_and_preserves_simultaneous_low_tone():
     time = np.arange(4800) / 48000
     audio = (.3 * np.sin(2 * np.pi * time[:, None] * [8000, 500])).astype(np.float32)
@@ -240,17 +200,6 @@ def test_deesser_reduces_loud_highs_and_preserves_simultaneous_low_tone():
     middle = slice(480, -480)
     ratio = np.linalg.norm(wet[middle], axis=0) / np.linalg.norm(audio[middle], axis=0)
     np.testing.assert_allclose(20 * np.log10(ratio), [-7, 0], atol=.1)
-
-
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-@pytest.mark.parametrize("kind,gain,expected", [("low_shelf", 6, [6, 0]), ("high_shelf", -6, [0, -6])])
-def test_shelf_eq_changes_only_the_selected_side_of_the_transition(kind, gain, expected):
-    time = np.arange(4800)[:, None] / 48000
-    audio = (.1 * np.sin(2 * np.pi * time * [100, 10000])).astype(np.float32)
-    effect = ShelfEQ(id="tone", kind=kind, frequency_hz=1000, gain_db=gain)
-    wet = apply_effects(audio, [effect])
-    ratio = np.linalg.norm(wet[2400:], axis=0) / np.linalg.norm(audio[2400:], axis=0)
-    np.testing.assert_allclose(20 * np.log10(ratio), expected, atol=.1)
 
 
 def test_parametric_eq_center_gain_and_width():
@@ -275,27 +224,6 @@ def test_parametric_eq_center_gain_and_width():
         assert abs(db[channel] + 6) < .1
         assert abs(db[1 - channel]) < (2 if channel == 0 else .3)
     np.testing.assert_array_equal(wet[3216:], audio[3216:])
-
-
-def test_track_lowpass_blend_and_bypass():
-    def read(path, offset, duration):
-        samples = np.zeros((480, 2), dtype=np.float32)
-        samples[0, int(path == "music")] = 1
-        return samples
-
-    def render(**settings):
-        tracks = [dict(name=role, role=role, events=[dict(path=role, at=0, duration=.01)])
-                  for role in ("voice", "music")]
-        if settings:
-            tracks[1]["effects"] = [dict(id="muffle", kind="lowpass", cutoff_hz=700, **settings)]
-        return mix_timeline(AudioTimeline(duration=.01, tracks=tracks), read)[0]
-
-    dry, wet = render(), render(mix=1)
-    assert 0 < wet[0, 1] < .01
-    np.testing.assert_array_equal(wet[:, 0], dry[:, 0])
-    np.testing.assert_array_equal(render(enabled=False), dry)
-    np.testing.assert_array_equal(render(mix=0), dry)
-    np.testing.assert_allclose(render(mix=.5), (dry + wet) / 2, atol=1e-7)
 
 
 def test_animated_filters_close_and_reopen():

@@ -45,18 +45,13 @@ output/
 
 # JSON files (exclude runtime artifacts, preserve config & fixtures)
 *.json
-!clipflow/application/editing/visual_recipes.json
+!clipflow/picture/effects/visual_recipes.json
 !/.codex/hooks.json
 !pyproject.toml
 !tests/fixtures/**
 
-# Local project media and versioned plugin assets
+# Local project media
 /media/
-!/plugin/plugin.json
-!/plugin/mcp.json
-!/plugin/assets/*.png
-!/plugin/assets/*.jpg
-!/.agents/plugins/marketplace.json
 
 # IDE & Environment
 .env

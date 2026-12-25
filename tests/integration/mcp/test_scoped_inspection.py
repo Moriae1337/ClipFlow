@@ -6,10 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from clipflow.application.mcp.jobs import EditJobs
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.mcp.compact import create_compact_server
-from clipflow.interfaces.mcp.live_events import route_for
+from clipflow.agent.jobs import EditJobs
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.workspace import Workspace
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
@@ -27,24 +26,9 @@ def scoped(tmp_path, monkeypatch):
     (tmp_path / "input").mkdir()
     jobs = EditJobs(Workspace(tmp_path))
     try:
-        yield create_compact_server(jobs), jobs
+        yield create_server(jobs), jobs
     finally:
         jobs.close()
-
-
-def test_optional_surface(scoped, monkeypatch):
-    server, jobs = scoped
-    monkeypatch.delenv("CLIPFLOW_SCOPED_INSPECTION")
-    legacy = create_compact_server(jobs)
-    before = {t.name for t in asyncio.run(legacy.list_tools())}
-    after = {t.name: t for t in asyncio.run(server.list_tools())}
-    assert len(before) == 14
-    assert set(after) == before | {"inspect_media", "inspect_catalog"}
-    for name in set(after) - before:
-        assert after[name].annotations.readOnlyHint is False
-        assert after[name].annotations.openWorldHint is False
-    assert route_for("inspect_media", {"action": "sync"}) == "inspect_media.sync"
-    assert route_for("inspect_catalog", {"action": "shots"}) == "inspect_catalog.shots"
 
 
 @pytest.mark.parametrize("path", [
@@ -58,21 +42,16 @@ def test_reject_nonlocal_and_unscoped_paths(scoped, path):
         call(server, "inspect_media", path=path, action="frames", options={"timestamps": [0]})
 
 
-@pytest.mark.parametrize("action,options", [
-    ("listen", {"ranges": [[0, 1]] * 4}),
-    ("listen", {"ranges": [[0, 1], [1, 17]]}),
-    ("workflow", {"op": "start"}),
-    ("sync", {"start": 0, "end": 1, "native": True}),
-    ("sync", {"start": 0, "end": 1, "video": "outside.mp4"}),
-    ("frames", {"timestamps": [0] * 17}),
-    ("measure", {"start": 0, "end": 1, "reference": "../outside.wav"}),
-    ("measure", {"start": 0, "end": 31}),
-])
-def test_reject_other_operations_and_extra_inputs(scoped, tmp_path, action, options):
+def test_absolute_workspace_paths_keep_every_check(scoped, tmp_path):
     server, _ = scoped
-    (tmp_path / "input/a.mp4").touch()
-    with pytest.raises(ToolError):
-        call(server, "inspect_media", action=action, path="input/a.mp4", options=options)
+    make_media(tmp_path / "input")
+    video = next((tmp_path / "input").glob("*.mp4"))
+    reply = call(server, "inspect_media", path=str(video), action="frames", options={"timestamps": [0]})
+    assert any(part.type == "image" for part in reply)
+    (tmp_path / "private.mp4").write_bytes(video.read_bytes())
+    for path in (tmp_path / "private.mp4", tmp_path.parent / "x.mp4", tmp_path / "input/../private.mp4"):
+        with pytest.raises(ToolError, match="Use input"):
+            call(server, "inspect_media", path=str(path), action="frames", options={"timestamps": [0]})
 
 
 def test_catalog_requires_prepared_media(scoped, tmp_path):
@@ -134,7 +113,7 @@ def test_hardlink_rejected(scoped, tmp_path):
 
 
 def test_measure_ranges_matches_single_reports_with_one_full_pass(scoped, tmp_path, monkeypatch):
-    from clipflow.application.editing import audio_review
+    from clipflow.sound import sound_review as audio_review
 
     server, _ = scoped
     make_media(tmp_path / "input")
@@ -150,7 +129,7 @@ def test_measure_ranges_matches_single_reports_with_one_full_pass(scoped, tmp_pa
 
 
 def test_measure_validates_entire_batch_before_reading(scoped, tmp_path, monkeypatch):
-    from clipflow.application.editing import audio_review
+    from clipflow.sound import sound_review as audio_review
 
     server, _ = scoped
     (tmp_path / "input/a.mp4").touch()
@@ -163,7 +142,7 @@ def test_measure_validates_entire_batch_before_reading(scoped, tmp_path, monkeyp
 
 
 def test_measure_rejects_changed_media(scoped, tmp_path, monkeypatch):
-    from clipflow.application.editing import audio_review
+    from clipflow.sound import sound_review as audio_review
 
     server, _ = scoped
     source = tmp_path / "input/a.mp4"
@@ -178,54 +157,26 @@ def test_measure_rejects_changed_media(scoped, tmp_path, monkeypatch):
         call(server, "inspect_media", path="input/a.mp4", action="measure", options=dict(ranges=[[0, 1]]))
 
 
-def test_sync_decoder_limit_applies_only_to_parallel_windows(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from clipflow.application.editing.inspection import review_decoder_threads
-    from clipflow.application.editing.iteration import Sync
-    from clipflow.interfaces.mcp.render_review import RenderReview
-
-    review = RenderReview(None)
-    jobs = SimpleNamespace(workspace=Workspace(tmp_path))
-    (tmp_path / "clip.mp4").write_bytes(b"placeholder")
-
-    async def window(jobs, actions, request, pending):
-        if request.start == 2:
-            await asyncio.sleep(0.01)
-        return [(request.start, review_decoder_threads.get())]
-
-    monkeypatch.setattr(review, "_window", window)
-
-    async def run():
-        single = Sync(video="clip.mp4", start=0, end=1)
-        batch = Sync(video="clip.mp4", ranges=[[2, 3], [0, 1]])
-        assert await review.sync(jobs, None, batch) == [(2, 4), (0, 4)]
-        assert await review.sync(jobs, None, single) == [(0, 0)]
-        assert review_decoder_threads.get() == 0
-
-    asyncio.run(run())
-
-
 def test_shots_with_lines_share_one_revision_per_request(scoped, tmp_path, monkeypatch):
-    from clipflow import catalog
-    from clipflow.application.editing import agent_cut
-    from clipflow.application.sources.constants import SOURCE_ANALYSIS_VERSION
-    from clipflow.contracts.media import CandidateSegment
-
-    from clipflow.contracts.speech import SpeechAnalysis
+    from clipflow.core.contracts.media import CandidateSegment
+    from clipflow.core.contracts.sound.speech import SpeechAnalysis
+    from clipflow.editing.review import source_look
+    from clipflow.source.catalog import catalog_cache
+    from clipflow.source.catalog.catalog_store import SourceCatalog
+    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     server, jobs = scoped
     video = tmp_path / "input/a.mp4"
     video.write_bytes(b"source")
     candidates = [CandidateSegment(asset_id="source", file_path=str(video), source_start=i, source_end=i + 1)
                   for i in range(3)]
-    with catalog.SourceCatalog(jobs.workspace.catalog()) as store:
+    with SourceCatalog(jobs.workspace.catalog()) as store:
         store.import_source(video, candidates, analysis_version=SOURCE_ANALYSIS_VERSION)
-    fingerprint = Mock(wraps=catalog.fingerprint_source)
-    monkeypatch.setattr(catalog, "fingerprint_source", fingerprint)
-    monkeypatch.setattr(agent_cut, "muted_spans", lambda path: [])
+    fingerprint = Mock(wraps=catalog_cache.fingerprint_source)
+    monkeypatch.setattr(catalog_cache, "fingerprint_source", fingerprint)
+    monkeypatch.setattr(source_look, "muted_spans", lambda path: [])
     transcript = Mock(return_value=("id", SpeechAnalysis(file_path=str(video), duration=3, segments=[])))
-    monkeypatch.setattr(agent_cut, "transcript_snapshot", transcript)
+    monkeypatch.setattr(source_look, "transcript_snapshot", transcript)
     args = dict(path="input/a.mp4", action="shots")
     spans = [[2, 3], [0, 1], [2, 3]]
     for count in (1, 2):
@@ -248,14 +199,53 @@ def test_combined_catalog_checks_speech_limits_before_reading(scoped, tmp_path):
 
 
 def test_inspection_batch_rejects_source_replacement_and_resets(tmp_path, monkeypatch):
-    from clipflow.application.editing import agent_cut
+    from clipflow.editing.dialogue import line_placement
+    from clipflow.editing.review import source_look
 
     video = tmp_path / "source.mp4"
     video.write_bytes(b"first")
-    monkeypatch.setattr(agent_cut, "transcript_snapshot", lambda *args: ("id", None))
+    monkeypatch.setattr(source_look, "transcript_snapshot", lambda *args: ("id", None))
     with pytest.raises(ValueError, match="Source changed"):
-        with agent_cut.inspection_batch(shots=False):
+        with source_look.inspection_batch(shots=False):
             with pytest.raises(ValueError, match="no transcript"):
-                agent_cut.find_lines(video, 0, 1, catalog=tmp_path / "catalog.sqlite3")
+                line_placement.find_lines(video, 0, 1, catalog=tmp_path / "catalog.sqlite3")
             video.write_bytes(b"replacement")
-    assert agent_cut._inspection.get() is None
+    assert source_look.inspection_state.get() is None
+
+
+def test_listening_reaches_the_shared_library_and_nothing_beside_it(scoped, tmp_path, monkeypatch):
+    import numpy as np
+    import soundfile as sf
+
+    server, _ = scoped
+    library = tmp_path / "sfx"
+    library.mkdir()
+    sf.write(library / "hit.wav", np.full((48000, 2), 0.25), 48000)
+    monkeypatch.setattr("clipflow.core.workspace.asset_directory", lambda kind: library)
+    reply = call(server, "inspect_media", action="listen", path="shared:sfx/hit.wav", options={"start": 0, "end": 0.5})
+    assert [item.type for item in reply][-1] == "audio" and len(reply[-1].data) > 1000
+    for path in ("shared:sfx/../secret.wav", "shared:sfx/missing.wav"):
+        with pytest.raises(ToolError):
+            call(server, "inspect_media", action="listen", path=path, options={"start": 0, "end": 1})
+
+
+def test_path_inside_options_passes_the_same_checks(scoped):
+    server, _ = scoped
+    for name, action in (("inspect_media", "frames"), ("inspect_catalog", "shots")):
+        with pytest.raises(ToolError, match="input/"):
+            call(server, name, action=action, options={"path": "../x.mp4", "timestamps": [0]})
+        with pytest.raises(ToolError, match="Give path beside action"):
+            call(server, name, action=action, options={"timestamps": [0]})
+
+
+def test_catalog_waits_for_shots_that_are_still_preparing(scoped, tmp_path, monkeypatch):
+    server, jobs = scoped
+    (tmp_path / "input/a.mp4").touch()
+    monkeypatch.setattr("clipflow.agent.mcp.tools.scoped_inspection._local", lambda ws, name: name)
+    monkeypatch.setattr(jobs, "is_preparing", lambda source: True)
+    monkeypatch.setattr(jobs, "prepare_source", Mock(return_value={"state": "preparing"}))
+    jobs.workspace.catalog().parent.mkdir(parents=True, exist_ok=True)
+    jobs.workspace.catalog().touch()
+    result = call(server, "inspect_catalog", action="shots", path="input/a.mp4", options={"start": 0, "end": 1})
+    assert json.loads(result[0].text) == {"state": "preparing"}
+    jobs.prepare_source.assert_called_once_with("input/a.mp4", wait_seconds=90, until_shots=True)

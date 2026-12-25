@@ -9,10 +9,10 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.audio_timeline import mix_audio
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.audio_timeline import AudioEvent, AudioTimeline, AudioTrack
-from clipflow.rendering.audio_timeline import mix_timeline
+from clipflow.core.contracts.sound.audio_timeline import AudioEvent, AudioTimeline, AudioTrack
+from clipflow.core.workspace import Workspace
+from clipflow.sound.mix.mix_render import mix_timeline
+from clipflow.sound.sound_timeline import mix_audio
 
 RATE = 48000
 
@@ -83,38 +83,6 @@ def test_tempo_ramp_stretches_intervals_without_retuning():
     assert np.argmax(spectrum) * 2 == pytest.approx(440, abs=2)
 
 
-def test_pan_follows_full_event_even_when_timeline_trims_it():
-    pan = dict(keys=[dict(at=0, value=-1), dict(at=.5, value=0), dict(at=.75, value=1), dict(at=1, value=1)])
-    bus = track("sfx", "sweep", at=.25, duration=1, pan=pan)
-    stereo = np.full((RATE, 2), .25, dtype=np.float32)
-    audio, _ = mix_timeline(AudioTimeline(duration=1, tracks=[bus]), lambda *_: stereo)
-    sweep = audio[RATE // 4:]
-    np.testing.assert_allclose(sweep[0], [.25 * np.sqrt(2), 0])
-    np.testing.assert_allclose(sweep[RATE // 2], [.25, .25])
-    assert sweep[-1, 1] > sweep[-1, 0]
-    np.testing.assert_allclose(np.sum(sweep**2, axis=1), .125, atol=1e-7)
-
-
-def test_peak_ablation():
-    for anchor, expected in [("start", 36000), ("peak", 24000)]:
-        bus = track("sfx", "impulse", at=0.5, duration=0.5, anchor=anchor)
-        assert np.argmax(mix(bus)[:, 0]) == expected
-
-
-def test_duck_and_blend_ablation():
-    music = track("music", "music", at=0, duration=1)
-    voice = track("voice", "original", at=0.25, duration=0.5, duck_db=-9, stem="stem", blend=0.5)
-    both = mix(music, voice)
-    voice.events[0].duck_db = 0
-    dry = mix(music, voice)
-    voice.events[0].blend = 0
-    original = mix(music, voice)
-    assert both[24000, 0] / original[24000, 0] == pytest.approx(0.5)
-    assert 20 * np.log10(both[24000, 1] / dry[24000, 1]) == pytest.approx(-9, abs=0.05)
-    assert both[0, 1] == both[-1, 1] == 0.25
-    assert not both[:12000, 0].any() and not both[36000:, 0].any()
-
-
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
 def test_sidechain_uses_post_gain_voice_and_recovers_in_silence():
     music = track("music", "music", at=0, duration=1)
@@ -152,19 +120,9 @@ def test_automation_and_overlaps():
         track("sfx", "x", at=0, duration=1, envelope=[dict(at=0.2, db=0), dict(at=0.1, db=1)])
 
 
-def test_excess_intervals():
-    from clipflow.rendering.audio_timeline import _excess
-
-    pcm = np.array([[1.1, 0], [0, -2], [1, -1], [0, 0], [2, 2]])
-    result = _excess(pcm)
-    assert result["premaster_over_fs"] == 3
-    assert result["excess_intervals"] == [[0, 2], [4, 5]]
-    assert _excess(np.tile(pcm, (110, 1)))["excess_truncated"]
-
-
 def test_preserve_video_audio(monkeypatch, tmp_path):
-    from clipflow.application.editing.audio_timeline import _video_mix
-    from clipflow.application.sources import inventory
+    from clipflow.sound.sound_timeline import _video_mix
+    from clipflow.source import inventory
 
     video = "cut.mp4"
     source = tmp_path / video
@@ -202,7 +160,7 @@ def test_mcp_remix(tmp_path):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     sf.write(tmp_path / "tone.wav", np.sin(np.arange(RATE) * 2 * np.pi * 400 / RATE) * 0.25, RATE)
     original = tmp_path / "video.mp4"

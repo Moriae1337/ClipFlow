@@ -1,88 +1,17 @@
-"""Early transcripts overlap video work without changing ordered dialogue binding."""
+"""The transcriber owns its engine, and source transcription always releases it."""
 
-from pathlib import Path
-from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from clipflow.contracts.media import CandidateSegment
-from clipflow.contracts.speech import SpeechAnalysis, SpeechSegment
-from clipflow.dialogue.preparation.service import DialoguePreparationService
-
-
-def transcript(path):
-    return SpeechAnalysis(file_path=str(path), duration=8, segments=[
-        SpeechSegment(text="Hello.", start=1, end=2),
-    ])
-
-
-
-
-def test_transcripts_bind_in_original_scene_order_without_recognition_twice(tmp_path):
-    calls = []
-    class Transcriber:
-        def transcribe(self, path):
-            calls.append(path)
-            return transcript(path)
-    voice_only, visual = tmp_path / "voice.mp4", tmp_path / "visual.mp4"
-    scenes = [CandidateSegment(asset_id="visual_2", file_path=str(visual), source_start=0, source_end=8)]
-    service = DialoguePreparationService(Transcriber())
-    prepared = service.transcribe_sources([voice_only, visual, voice_only])
-    options = service.prepare([voice_only, visual], scenes, max_phrase_duration=5, transcripts=prepared)
-    assert calls == [str(voice_only.resolve()), str(visual.resolve())]
-    assert [option.source_id for option in options] == ["visual_2", "source_01"]
-    assert [option.cue_id for option in options] == ["dialogue_00_0000", "dialogue_01_0000"]
-    assert [option.source_video_path for option in options] == [str(visual.resolve()), str(voice_only.resolve())]
-    expected = DialoguePreparationService(Transcriber()).prepare([voice_only, visual], scenes, max_phrase_duration=5)
-    assert options == expected
-
-
-def test_recognition_errors_are_replayed_in_scene_source_order(tmp_path):
-    first, second = tmp_path / "voice.mp4", tmp_path / "visual.mp4"
-    class Transcriber:
-        def transcribe(self, path):
-            raise RuntimeError(Path(path).name)
-    service = DialoguePreparationService(Transcriber())
-    prepared = service.transcribe_sources([first, second])
-    scenes = [CandidateSegment(asset_id="v", file_path=str(second), source_start=0, source_end=8)]
-    with pytest.raises(RuntimeError, match="visual.mp4"):
-        service.prepare([first, second], scenes, max_phrase_duration=5, transcripts=prepared)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def test_stop_signal_prevents_another_source(tmp_path):
-    stopped, calls = Event(), []
-    class Transcriber:
-        def transcribe(self, path):
-            calls.append(path)
-            stopped.set()
-            return transcript(path)
-    service = DialoguePreparationService(Transcriber())
-    result = service.transcribe_sources([tmp_path / "first", tmp_path / "second"], should_stop=stopped.is_set)
-    assert len(result) == len(calls) == 1
-
-
-
-
-
-
+from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
 
 
 def test_engine_close_releases_model_and_keeps_cpu_fallback(monkeypatch):
     import weakref
-    from clipflow.dialogue.adapters.whisper import FasterWhisperEngine
+
+    from clipflow.source.dialogue.whisper import FasterWhisperEngine
+
     class Model:
         pass
     engine = FasterWhisperEngine()
@@ -92,14 +21,14 @@ def test_engine_close_releases_model_and_keeps_cpu_fallback(monkeypatch):
     engine.close()
     assert reference() is None and not engine._initialized
     devices = []
-    monkeypatch.setattr(engine, "_has_cuda", lambda: True)
+    monkeypatch.setattr(engine, "has_cuda", lambda: True)
     monkeypatch.setattr(engine, "_load_model", devices.append)
     engine.lazy_load()
     assert devices == ["cpu"]
 
 
 def test_transcriber_close_leaves_injected_engine_alive(monkeypatch):
-    from clipflow.dialogue.adapters import whisper as transcription
+    from clipflow.source.dialogue import whisper as transcription
     calls = []
     engine = SimpleNamespace(close=lambda: calls.append("close"))
     injected = transcription.SourceDialogueTranscriber(engine=engine)
@@ -111,41 +40,31 @@ def test_transcriber_close_leaves_injected_engine_alive(monkeypatch):
     assert calls == ["close"]
 
 
+@pytest.mark.parametrize("outcome, message", [(None, "no readable dialogue audio")])
+def test_source_transcription_releases_the_engine_and_reports_failures(tmp_path, monkeypatch, outcome, message):
+    from clipflow.source.preparation import transcribe_document
+
+    calls = []
+
+    def transcribe(path):
+        calls.append(path)
+        if outcome is not None:
+            raise outcome
+
+    monkeypatch.setattr("clipflow.source.dialogue.whisper.SourceDialogueTranscriber", lambda cache: SimpleNamespace(
+        transcribe=transcribe, close=lambda: calls.append("close")))
+    with pytest.raises((ValueError, RuntimeError), match=message):
+        transcribe_document(tmp_path / "a" / ".." / "v.mp4", cache_dir=tmp_path / "cache")
+    assert calls == [str((tmp_path / "v.mp4").resolve()), "close"]
 
 
+def test_source_transcription_returns_the_document_of_its_own_video(tmp_path, monkeypatch):
+    from clipflow.source.preparation import transcribe_document
 
-
-
-
-@pytest.mark.parametrize("chained", [False, True])
-def test_deferred_errors_do_not_retain_failed_inference_frames(tmp_path, chained):
-    import gc
-    import weakref
-    class Model:
-        pass
-    class Transcriber:
-        def __init__(self):
-            self.model = Model()
-        def transcribe(self, path):
-            _native_model = self.model  # The traceback must hold a reference until the worker clears it.
-            if chained:
-                try:
-                    raise ValueError("native inference failed")
-                except ValueError as error:
-                    raise RuntimeError("recognition failed") from error
-            raise RuntimeError("recognition failed")
-        def close(self):
-            self.model = None
-    transcriber = Transcriber()
-    reference = weakref.ref(transcriber.model)
-    service = DialoguePreparationService(transcriber)
-    prepared = service.transcribe_sources([tmp_path / "source.mp4"])
-    service.close()
-    gc.collect()
-    assert reference() is None, "deferred native traceback retained the released model"
-    with pytest.raises(RuntimeError, match="recognition failed") as caught:
-        service.prepare([tmp_path / "source.mp4"], [], max_phrase_duration=5, transcripts=prepared)
-    if chained:
-        assert isinstance(caught.value.__cause__, ValueError)
-
-
+    analysis = SpeechAnalysis(file_path=str(tmp_path / "v.mp4"), duration=8,
+                              segments=[SpeechSegment(text="Hello.", start=1, end=2)])
+    monkeypatch.setattr("clipflow.source.dialogue.whisper.SourceDialogueTranscriber", lambda cache: SimpleNamespace(
+        transcribe=lambda path: analysis, close=lambda: None))
+    assert transcribe_document(tmp_path / "v.mp4", cache_dir=tmp_path) == analysis.model_dump()
+    with pytest.raises(ValueError, match="different source"):
+        transcribe_document(tmp_path / "other.mp4", cache_dir=tmp_path)

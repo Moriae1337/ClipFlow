@@ -4,14 +4,15 @@ import asyncio
 import base64
 import json
 import sys
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.mcp.compact import create_compact_server
-from clipflow.interfaces.mcp.compact_routes import ACTIONS
+from clipflow.agent.mcp.routes import ACTIONS
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.workspace import Workspace
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp import Context
@@ -25,23 +26,23 @@ def call(server, name, **args):
 
 @pytest.fixture
 def server(tmp_path):
-    return create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    return create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
 
 
 def test_sound_status_remembers_only_successful_search_folders(server, monkeypatch, tmp_path):
-    from clipflow.application.editing import cues
+    from clipflow.sound.sfx import sound_cues
 
     search = Mock(return_value={"items": []})
     control = Mock(return_value={"state": "idle"})
-    monkeypatch.setattr(cues, "rank_sfx", search)
-    monkeypatch.setattr(cues, "index_sfx", control)
+    monkeypatch.setattr(sound_cues, "rank_sfx", search)
+    monkeypatch.setattr(sound_cues, "index_sfx", control)
     call(server, "design_sound", options={"query": "gate", "folders": ["shared:sfx"]})
     for options in [{"op": "status"}, {}]:
         call(server, "design_sound", action="index", options=options)
         assert control.call_args.args[1:] == (["shared:sfx"], "status")
     call(server, "design_sound", action="index", options={"action": "status", "folders": ["other"]})
     assert control.call_args.args[1:] == (["other"], "status")
-    other = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    other = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
     call(other, "design_sound", action="index", options={})
     assert control.call_args.args[1:] == (None, "status")
     with pytest.raises(ToolError, match="only one"):
@@ -49,7 +50,7 @@ def test_sound_status_remembers_only_successful_search_folders(server, monkeypat
 
 
 def test_compact_review_windows_and_aliases(server, monkeypatch):
-    from clipflow.interfaces.mcp.render_review import RenderReview
+    from clipflow.agent.mcp.render_review import RenderReview
 
     seen = []
 
@@ -76,7 +77,7 @@ def test_compact_review_windows_and_aliases(server, monkeypatch):
 
 
 def test_segment_generates_distinct_mask_ids(server, monkeypatch):
-    from clipflow.application.mcp import layer_masks
+    from clipflow.picture.segmentation import layer_masks
 
     monkeypatch.setattr(layer_masks, "segment", lambda ws, video, mask_id, *args: {"mask_id": mask_id})
     opts = dict(video="a.mp4", start_frame=0, duration_frames=12, seed_frame=0, box=[1, 2, 10, 20])
@@ -85,29 +86,14 @@ def test_segment_generates_distinct_mask_ids(server, monkeypatch):
 
 
 def test_server_instructions_cover_delivery_and_public_tools(server):
-    from clipflow.interfaces.mcp.compact_instructions import SERVER_INSTRUCTIONS
+    from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
 
     assert server.instructions == SERVER_INSTRUCTIONS
     opening = server.instructions.split("\n", 1)[0]
-    assert len(opening) <= 512
-    for component in ("source dialogue", "environmental audio", "sound design", "motion treatment", "visual composition"):
-        assert component in opening
-    assert "user explicitly excludes" in opening
+    for part in ("project_context first", "dialogue", "ambience", "sound design", "motion", "color", "unless the user says"):
+        assert part in opening
     for tool in asyncio.run(server.list_tools()):
         assert tool.name in server.instructions
-
-
-def test_short_vfx_guide_uses_real_effect_contracts(server):
-    from clipflow.contracts.effect_stack import EffectStack
-
-    reply = call(server, "project_context", guide_for="compose_layers")
-    assert len(json.dumps(reply)) < 2500
-    guide = reply["vfx"]
-    assert guide["example"]["action"] in reply["actions"]
-    options = guide["example"]["options"]
-    assert EffectStack.model_validate(options["effects"]).effects[0].kind == "camera_shake"
-    assert EffectStack(effects=guide["alternatives"]).effects[-1].kind == "bloom"
-    assert "vfx_layers" in server.instructions
 
 
 def test_vfx_guide_to_export_changes_only_target_frames(tmp_path):
@@ -123,7 +109,7 @@ def test_vfx_guide_to_export_changes_only_target_frames(tmp_path):
             stream.mux(track.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")))
         stream.mux(track.encode())
 
-    editor = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    editor = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
     example = call(editor, "project_context", guide_for="compose_layers")["vfx"]["example"]
     plan = call(editor, "compose_layers", **example)
     result = call(editor, "export_edit", action="timeline", options={
@@ -142,8 +128,10 @@ def test_vfx_guide_to_export_changes_only_target_frames(tmp_path):
 def test_advanced_actions_and_schema_budget(server):
     async def run():
         tools = await server.list_tools()
-        assert len(tools) == 14
-        assert sum(len(t.model_dump_json(exclude_none=True)) for t in tools) < 16000
+        assert len(tools) == 15
+        # Annotations are approval hints for the client, not instructions for the agent.
+        text = (t.model_dump_json(exclude_none=True, exclude={"annotations"}) for t in tools)
+        assert sum(map(len, text)) < 16350
         for group, routes in ACTIONS.items():
             names = await server.call_tool("project_context", {"guide_for": group})
             listed = json.loads(names[0].text)["actions"]
@@ -157,8 +145,8 @@ def test_advanced_actions_and_schema_budget(server):
 
 def test_trial_checks_and_previous_chapters():
     jobs = Mock()
-    server = create_compact_server(jobs)
-    request = dict(video="a.mp4", audio="a.wav", brief="Turn", chapters=[{}, {}])
+    server = create_server(jobs)
+    request = dict(video="a.mp4", audio="a.wav", brief="Turn", chapters=[dict(music_start=0, duration=8, source=[0, 9])] * 2)
     with pytest.raises(ToolError, match="index"):
         call(server, "plan_cut", **request, trial_chapter=-1)
     with pytest.raises(ToolError, match="require trial"):
@@ -178,7 +166,7 @@ def test_trial_checks_and_previous_chapters():
 
 def test_preview_and_review_keep_trial_identity():
     jobs = Mock()
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     jobs.apply_cut.return_value = dict(state="done", plan="rendered", look_final_args={"plans": ["a", "b"]})
     preview = call(server, "preview_edit", plans=["a", "b"], source_effects=False)
     jobs.apply_cut.assert_called_once_with(None, False, plans=["a", "b"], keep=None, duck_db=None)
@@ -190,9 +178,9 @@ def test_preview_and_review_keep_trial_identity():
         call(server, "review_edit", action="listen", plan="a")
 
 
-@pytest.mark.parametrize("engine", ["blender", "hyperframes"])
+@pytest.mark.parametrize("engine", ["blender"])
 def test_graphics_approval_cannot_be_bypassed(tmp_path, server, monkeypatch, engine):
-    from clipflow.infrastructure import graphics_paths
+    from clipflow.core import paths as graphics_paths
 
     scene = tmp_path / "scene"
     scene.mkdir()
@@ -221,8 +209,8 @@ def test_unknown_action_and_invalid_arguments(server):
         call(server, "compose_layers", action="render_graphics", options={})
     with pytest.raises(ToolError, match="missing"):
         call(server, "design_sound", action="search", options={})
-    with pytest.raises(ToolError, match="exceeds|five seconds"):
-        call(server, "prepare_audio", options=dict(path="v", start=0, end=6))
+    with pytest.raises(ToolError, match="ten seconds"):
+        call(server, "prepare_audio", options=dict(path="v", start=0, end=11))
     with pytest.raises(ToolError, match="Environment"):
         call(server, "prepare_audio", options=dict(path="v", start=0, end=1, model="demucs"))
     with pytest.raises(ToolError, match="30 seconds"):
@@ -233,7 +221,7 @@ def test_compare_source_and_place_one_voice_without_bed(tmp_path, server, monkey
     import numpy as np
     import soundfile as sf
 
-    from clipflow.application.editing import compact_candidates as candidates
+    from clipflow.editing.review import compact_candidates as candidates
 
     stems = {}
     for i, name in enumerate(("original", "speech", "demucs_vocals", "effects", "context")):
@@ -245,6 +233,12 @@ def test_compare_source_and_place_one_voice_without_bed(tmp_path, server, monkey
     takes = json.loads(media[0].text)["takes"]
     assert [t["name"] for t in takes] == ["Original", "BandIt", "Demucs"]
     assert len([x for x in media if x.type == "audio" and base64.b64decode(x.data).startswith(b"RIFF")]) == 3
+    long = dict(original="long.wav")
+    sf.write(tmp_path / "long.wav", np.random.default_rng(9).normal(0, .01, (7 * 48000, 2)), 48000)
+    monkeypatch.setattr(candidates, "separate_audio", lambda *args: dict(stems=long, samples=7 * 48000, sample_rate=48000))
+    media = asyncio.run(server.call_tool("prepare_audio", {"options": dict(path="original.wav", start=0, end=7)}))
+    heard = [sf.info(BytesIO(base64.b64decode(x.data))).duration for x in media if x.type == "audio"]
+    assert heard == pytest.approx([5, 2])
     track = dict(name="bed", role="ambience", events=[dict(path="context.wav", at=0, duration=.5)])
     mix = call(server, "mix_audio", options=dict(plan=dict(duration=2, tracks=[track])))
     args = dict(path=mix["plan"], expected_version=mix["audio_lock"]["version"], take=takes[2]["audio_lock"], at=1)
@@ -262,7 +256,7 @@ def test_compare_source_and_place_one_voice_without_bed(tmp_path, server, monkey
 
 
 def test_motion_keeps_other_takes_if_interpolation_unavailable(server, monkeypatch):
-    from clipflow.application.editing import time_map_render
+    from clipflow.editing.project import time_map_render
 
     def render(ws, plan, width, height, fps):
         if plan.clips[0].interpolation == "film":
@@ -280,7 +274,7 @@ def test_motion_keeps_other_takes_if_interpolation_unavailable(server, monkeypat
 def test_compact_owns_handlers_without_another_server(monkeypatch, tmp_path):
     from mcp.server.fastmcp import FastMCP
 
-    from clipflow.interfaces.mcp_server import create_server
+    from clipflow.agent.mcp.server import create_server
 
     instances = []
     init = FastMCP.__init__
@@ -294,7 +288,7 @@ def test_compact_owns_handlers_without_another_server(monkeypatch, tmp_path):
 
     async def check():
         async with editor.settings.lifespan(editor):
-            assert len(await editor.list_tools()) == 14
+            assert len(await editor.list_tools()) == 15
             await editor.call_tool("project_context", {"guide_for": "design_sound", "action": "search"})
 
     asyncio.run(check())
@@ -302,13 +296,13 @@ def test_compact_owns_handlers_without_another_server(monkeypatch, tmp_path):
 
 
 def test_private_operation_schemas_match_previous_contract(tmp_path):
-    from clipflow.interfaces.mcp.compact_routes import CompactActions
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.agent.mcp.routes import RoutedActions
+    from tests.helpers.operations_server import create_server
 
     async def check():
         jobs = SimpleNamespace(workspace=Workspace(tmp_path))
         reference = {tool.name: tool for tool in await create_server(jobs).list_tools()}
-        actions = CompactActions(jobs)
+        actions = RoutedActions(jobs)
         async with actions.lifespan(None):
             for group, routes in ACTIONS.items():
                 for action, name in routes.items():
@@ -321,3 +315,15 @@ def test_private_operation_schemas_match_previous_contract(tmp_path):
                     assert current["description"] == reference[name].description
 
     asyncio.run(check())
+
+
+def test_agent_writes_and_corrects_its_own_effect(server):
+    guide = json.loads(asyncio.run(server.call_tool("project_context", {
+        "guide_for": "compose_layers", "action": "pixel_code"}))[0].text)
+    code = guide["examples"]["red_light"]
+    options = dict(code=code, params={"strength": 1.2}, width=128, height=72)
+    checked = call(server, "compose_layers", action="pixel_code", options=options)
+    assert checked["valid"] and checked["passes"] == ["pick", "blur", "add"] and checked["ms_per_frame"] > 0
+    with pytest.raises(ToolError, match="Line 3: glow is not available"):
+        call(server, "compose_layers", action="pixel_code", options=dict(
+            code="def p(x, y, src):\n    r, g, b = src(x, y)\n    return glow(r), g, b\ndef effect(src):\n    return p(src)"))

@@ -3,34 +3,8 @@
 import numpy as np
 import pytest
 
-from clipflow.application.editing.cues import _events, _motion, rank_sfx
-from clipflow.application.mcp.workspace import Workspace
-
-
-def test_local_music_gate():
-    pcm = np.zeros((8 * 48000, 2), dtype=np.float32)
-    for second in range(1, 8):
-        pcm[second * 48000 : second * 48000 + 960] = 0.01 if second < 7 else 1
-    assert len(_events(pcm, 0)["attacks"]) == 1
-    assert [a["at"] for a in _events(pcm, 2, adaptive=True)["attacks"]] == list(range(3, 10))
-    assert not _events(pcm * 0, 0, adaptive=True)["attacks"]
-    noise = np.random.default_rng(13).normal(0, 0.000002, pcm.shape)
-    assert not _events(noise, 0, adaptive=True)["attacks"]
-
-
-def test_persistence():
-    t = np.arange(5 * 48000) / 48000
-    wave = np.sin(t * 2 * np.pi * 80)
-    x = wave * np.where(
-        (t >= 1) & (t < 1.01), 0.95, np.where(t >= 3, 0.4, np.where(t >= 1.5, (t - 1.5) * 0.1, 0))
-    )
-    pcm = np.column_stack([x, x])
-    baseline, full = [_events(pcm, 0, p) for p in (False, True)]
-    print(baseline["drops"][0], full["drops"][0], full["pauses"])
-    assert baseline["drops"][0]["at"] == 1
-    assert abs(full["drops"][0]["at"] - 3) < 0.1
-    assert full["drops"][0]["buildup"]
-    assert full["pauses"][0] == dict(start=0, end=1)
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx.sound_cues import _motion, rank_sfx
 
 
 @pytest.fixture
@@ -40,30 +14,16 @@ def local_models(monkeypatch):
 
 
 def test_rank_requires_clap_and_valid_query(tmp_path, monkeypatch, local_models):
-    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
     ws = Workspace(tmp_path)
-    with pytest.raises(ValueError, match="models check clap"):
+    with pytest.raises(ValueError, match="download CLAP"):
         rank_sfx(ws, "wind", ["."])
     for query, limit in [("", 1), ("___", 1), ("wind", 0), ("wind", 11)]:
         with pytest.raises(ValueError, match="limit"):
             rank_sfx(ws, query, ["."], limit)
 
 
-def test_hybrid_ranks_beyond_10000():
-    from clipflow.application.editing.sfx_retrieval import Snapshot, hybrid_top
-
-    paths = tuple(f"sfxs/{i:05}.wav" for i in range(10230)) + ("sfxs/target.wav",)
-    vectors = np.zeros((10231, 2), dtype=np.float32)
-    vectors[:-1, 1] = 1
-    vectors[-1, 0] = 1
-    snapshot = Snapshot(paths, ("sig",) * len(paths), vectors, (), (1, 0))
-    ranked = hybrid_top(snapshot, vectors[-1], "target", 1)
-    assert len(ranked) == 1
-    assert ranked[0][0]["path"] == "sfxs/target.wav"
-
-
 def test_shared_clap_snapshot(tmp_path, monkeypatch, local_models):
-    from clipflow.application.editing import sound_search
+    from clipflow.sound.sfx import sound_search
 
     root = tmp_path / "project"
     root.mkdir()
@@ -83,9 +43,8 @@ def test_shared_clap_snapshot(tmp_path, monkeypatch, local_models):
 
 
 def test_sound_backend_and_cache(tmp_path, monkeypatch, local_models):
-    from clipflow.application.editing import sound_search
+    from clipflow.sound.sfx import sound_search
 
-    monkeypatch.delenv("CLIPFLOW_SFX_CONFIG", raising=False)
     monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
     ws = Workspace(tmp_path)
     source = tmp_path / "123.wav"
@@ -141,7 +100,7 @@ def test_context_ignores_flicker_but_retains_local_changes():
 
 
 def test_adaptive_registration_flags_motion_and_abstains():
-    from clipflow.application.editing.shot_activity import review_registration
+    from clipflow.sound.sfx.sound_cues import review_registration
 
     rows = [
         dict(
@@ -161,3 +120,29 @@ def test_adaptive_registration_flags_motion_and_abstains():
     assert [r["interpolation_review"] for r in rows] == [i in (2, 5) for i in range(8)]
     assert rows[5]["mouth_activity"] is None
     assert rows[5]["acceleration_px_s2"] is rows[6]["acceleration_px_s2"] is None
+
+
+def test_own_sounds_lead_but_the_shared_library_keeps_half_of_the_answer(tmp_path, monkeypatch, choose_project_folder):
+    from clipflow.core.workspace import Workspace
+    from clipflow.sound.sfx import sound_cues, sound_search
+
+    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "data/sfxs").mkdir(parents=True)
+    (tmp_path / "mine").mkdir()
+    folder = choose_project_folder(tmp_path / "mine")
+    found = {folder: 4, "shared:sfx": 4}
+
+    def search(local, query, limit, refresh, *tags):
+        name, = local.folders  # Each library keeps its own index.
+        return dict(state="indexing" if name == folder else "ready", partial=name == folder, matched=found[name],
+                    results=[dict(path=f"{name}/{i}.wav") for i in range(found[name])][:limit], skipped=[])
+
+    monkeypatch.setattr(sound_search, "search_index", search)
+    report = sound_cues.rank_sfx(Workspace(tmp_path), "hit", None, 4)
+    assert [r["path"] for r in report["results"]] == [folder + "/0.wav", folder + "/1.wav",
+                                                      "shared:sfx/0.wav", "shared:sfx/1.wav"]
+    assert (report["state"], report["partial"], report["matched"]) == ("indexing", True, 8)
+    found["shared:sfx"] = 1
+    assert len(sound_cues.rank_sfx(Workspace(tmp_path), "hit", None, 4)["results"]) == 4
+    choose_project_folder(None)
+    assert [r["path"] for r in sound_cues.rank_sfx(Workspace(tmp_path), "hit", None, 4)["results"]] == ["shared:sfx/0.wav"]

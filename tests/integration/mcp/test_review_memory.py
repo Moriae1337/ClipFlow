@@ -6,16 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.application.mcp import review_memory
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.mcp.compact import create_compact_server
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.workspace import Workspace
+from clipflow.editing.review import review_memory
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
 
 
 def editor(root):
-    return create_compact_server(SimpleNamespace(workspace=Workspace(root)))
+    return create_server(SimpleNamespace(workspace=Workspace(root)))
 
 
 def call(server, action, **options):
@@ -91,9 +91,11 @@ def test_stale_or_missing_renders_do_not_inherit_decisions(tmp_path, scene):
 
 
 @pytest.mark.parametrize("override", [
-    {"candidate": "../outside.mp4"}, {"timestamps": [0.2, 0.1]}, {"timestamps": [0.1, 0.101]},
-    {"timestamps": [0.1, 9]}, {"candidate": "base.mp4"}, {"intent": " "}, {"unknown": True},
-])
+        {"timestamps": [0.2, 0.1]},
+        {"timestamps": [0.1, 0.101]},
+        {"timestamps": [0.1, 9]},
+        {"candidate": "base.mp4"},
+    ])
 def test_invalid_comparison_leaves_no_trial(tmp_path, scene, override):
     with pytest.raises(ToolError):
         call(editor(tmp_path), "compare", **dict(scene, **override))

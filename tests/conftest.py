@@ -12,6 +12,11 @@ def pytest_configure(config):
     """Register marker descriptions for pytest --markers and strict mode."""
     # Entry points read the user's settings file; tests must never inherit it.
     os.environ["CLIPFLOW_SETTINGS"] = str(Path(__file__).parent / ".no-user-settings.json")
+    # Naming an edit opens the Live player; tests must not put windows on the screen.
+    os.environ["CLIPFLOW_OPEN_LIVE"] = "0"
+    # A data folder set for the whole system would receive every test's catalog, cache and saved effects.
+    for key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_LIBRARY_DIR", "CLIPFLOW_CACHE_DIR"):
+        os.environ.pop(key, None)
     for marker in (
         "unit: focused logic and numerical checks",
         "contract: interfaces, schemas, exports and architecture",
@@ -33,3 +38,35 @@ def pytest_itemcollected(item):
         item.add_marker(level)
     if level in ("unit", "contract") and item.get_closest_marker("core") is None:
         item.add_marker("core")
+
+
+@pytest.fixture(autouse=True)
+def _restore_applied_settings():
+    """Undo settings a test's `settings.save` filled into this process, so they never leak into later tests."""
+    from clipflow.setup import settings
+
+    before, applied = dict(os.environ), set(settings._applied)
+    yield
+    for key in settings._applied - applied:
+        if key in before:
+            os.environ[key] = before[key]
+        else:
+            os.environ.pop(key, None)
+    settings._applied.clear()
+    settings._applied.update(applied)
+
+
+@pytest.fixture
+def choose_project_folder(tmp_path_factory, monkeypatch):
+    """Return a function that sets the project folder as the player's Settings do, or clears it with `None`."""
+    from clipflow.core import project_folder
+    from clipflow.setup import settings
+
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path_factory.mktemp("settings") / "settings.json"))
+
+    def choose(folder):
+        settings.save(settings.PROJECT_DIR, str(folder or ""))
+        chosen = project_folder.current()
+        return chosen and chosen[0]
+
+    return choose

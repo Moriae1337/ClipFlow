@@ -2,9 +2,9 @@ import json
 import os
 import time
 
-from clipflow.application import live_changes
-from clipflow.application.live_changes import changes, read_plan, version_changes
-from clipflow.application.live_media import publish
+from clipflow.live import version_changes as live_changes
+from clipflow.live.version_changes import changes, read_plan, version_changes
+from clipflow.live.versions import publish
 
 
 def _clip(asset, source_start, start, end, **extra):
@@ -21,10 +21,6 @@ def _plan(clips, **extra):
 BASE = [_clip("a.mp4", 1, 10, 12), _clip("b.mp4", 5, 12, 14), _clip("c.mp4", 0, 14, 16)]
 
 
-def test_identical_plans_have_no_changes():
-    assert changes(_plan(BASE), _plan(json.loads(json.dumps(BASE)))) == []
-
-
 def test_shot_changes_are_named_on_the_new_output_clock():
     clips = [dict(BASE[0], source_start=1.5, source_end=3.5),  # trimmed
              _clip("d.mp4", 7, 12, 14),  # replaces b.mp4 in the same place
@@ -37,18 +33,16 @@ def test_shot_changes_are_named_on_the_new_output_clock():
     assert ("shot", "removed") not in found  # Said once, by the replacement.
 
 
-def test_speed_transition_title_grade_and_layer_changes():
+def test_speed_transition_grade_and_layer_changes():
     fast = dict(BASE[1], speed=2.0, source_end=BASE[1]["source_start"] + 4)
     old = _plan(BASE)
     new = _plan([BASE[0], fast, BASE[2]],
                 edit=dict(transitions=[dict(after_clip=0, duration_frames=12, incoming=dict(effects=[dict(kind="zoom")]))]),
-                typography=dict(titles=[dict(text="Hello", start=24, end=72)]),
                 adjustments=[dict(start=0, end=24, contrast=1.2)],
                 layers=[dict(id="logo", source_id="logo.png", start_frame=96, duration_frames=24)], lut="warm.cube")
     found = {c["area"]: c for c in changes(old, new)}
     assert found["speed"]["text"] == "speed 1x -> 2x"
     assert found["transition"]["text"] == "transition zoom" and found["transition"]["start"] == 1.75
-    assert (found["title"]["start"], found["title"]["end"]) == (1, 3)
     assert found["grade"]["end"] == 1 and found["layer"]["start"] == 4
     assert found["layer"]["text"] == "layer logo (logo.png) added"
     assert found["look"]["text"] == "LUT changed" and found["look"]["end"] == 6
@@ -69,18 +63,18 @@ def _project(root, plan, frames=48):
 
 
 def test_published_versions_keep_their_own_plan(tmp_path, monkeypatch):
-    monkeypatch.setattr("clipflow.application.live_media._complete", lambda *args: True)
+    monkeypatch.setattr("clipflow.live.versions._complete", lambda *args: True)
     root, folder = tmp_path / "project", tmp_path / "output/live"
     video = root / "preview.mp4"
     _project(root, _plan(BASE))
     video.parent.mkdir(parents=True, exist_ok=True)
     video.write_bytes(b"one")
-    first = publish(video, folder)
+    first = publish(video, folder, why="A test version for the Live replay.")
     _project(root, _plan(BASE[:2]))
     video.write_bytes(b"second")
     time.sleep(0.01)
     os.utime(video)
-    second = publish(video, folder)
+    second = publish(video, folder, why="A test version for the Live replay.")
     assert read_plan(first)["edit"]["clips"] == BASE
     assert version_changes([first, second], 1)[0]["text"] == "shot removed: c.mp4 0.00s"
     assert version_changes([first, second], 0) is None

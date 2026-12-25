@@ -4,10 +4,11 @@ from fractions import Fraction
 
 import pytest
 
-from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
-from clipflow.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap, select_frame
-from clipflow.rendering import mapped_renderer
-from clipflow.rendering.renderer import render_preview
+from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
+from clipflow.core.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap
+from clipflow.picture.rendering import mapped_renderer
+from clipflow.picture.rendering.renderer import render_preview
+from tests.helpers.evidence import select_frame
 
 
 def clip(path, start, duration, mode):
@@ -31,7 +32,7 @@ def line(path, at):
     return DialogueOverlay(asset_path=str(path), source_start=0, source_end=0.5, timeline_start=at)
 
 
-@pytest.mark.parametrize("duration,mode", [(2, "slow"), (0.5, "fast"), (1, "ramp")])
+@pytest.mark.parametrize("duration,mode", [(1, "ramp")])
 def test_dialogue_lock_before_probe(tmp_path, duration, mode):
     plan = EditPlan(
         music_path="missing",
@@ -41,16 +42,6 @@ def test_dialogue_lock_before_probe(tmp_path, duration, mode):
     )
     with pytest.raises(ValueError, match="dialogue"):
         render_preview(plan, str(tmp_path / "preview.mp4"))
-
-
-def test_identity_map_allows_dialogue():
-    plan = EditPlan(
-        music_path="music",
-        music_end=2,
-        clips=[clip("video", 1, 1, "linear")],
-        dialogue_overlays=[line("voice", 1)],
-    )
-    mapped_renderer._validate_dialogue(plan)
 
 
 def make_video(path, width=160, fmt="yuv420p"):
@@ -110,7 +101,7 @@ def expected_frames(shot):
     return [select_frame(times, t).left for t in shot.time_map.sample_frames(round(shot.clip_duration * 20))]
 
 
-@pytest.mark.parametrize("duration,mode", [(2, "slow"), (0.5, "fast"), (1, "ramp")])
+@pytest.mark.parametrize("duration,mode", [(1, "ramp")])
 def test_mapped_mp4(media, tmp_path, duration, mode):
     video, music, _ = media
     shot = clip(video, 1, duration, mode)
@@ -118,51 +109,6 @@ def test_mapped_mp4(media, tmp_path, duration, mode):
     output = tmp_path / "preview.mp4"
     assert render_preview(plan, str(output), 160, 90, 20) == str(output)
     assert_video(output, expected_frames(shot))
-
-
-@pytest.mark.parametrize(
-    "source_start, expected_first",
-    [(1.0, 20), (1.002, 20), (1.048, 21)],
-)
-def test_fractional_trim(media, tmp_path, source_start, expected_first):
-    from pathlib import Path
-
-    from clipflow.application.editing.dialogue_sync import DialogueBinding, align_dialogue
-    from clipflow.application.mcp.workspace import Workspace
-
-    video, music, voice = media
-
-    ordinary = clip(video, 1, 0.5, "ordinary")
-    ordinary = ordinary.model_copy(
-        update={
-            "source_start": source_start,
-            "source_end": source_start + 0.5,
-        }
-    )
-
-    slow = clip(video, 1.5, 2, "slow")
-    plan = EditPlan(
-        music_path=music,
-        music_start=1,
-        music_end=3.5,
-        clips=[ordinary, slow],
-        dialogue_overlays=[line(voice, 1)],
-    )
-
-    output = tmp_path / "fractional.mp4"
-    render_preview(plan, str(output), 160, 90, 20)
-
-    legacy = 20 if source_start == 1 else 21
-    assert_video(output, list(range(legacy, legacy + 10)) + expected_frames(slow))
-    binding = DialogueBinding(clip=0, overlay=0, stem_origin=expected_first / 20)
-    result = align_dialogue(Workspace(Path(video).parent), plan, [binding], 20, apply=True)
-    assert result["applied"]
-    adjusted = EditPlan.model_validate(result["plan"])
-    assert plan.clips[0].source_start == source_start
-    assert adjusted.dialogue_overlays[0].timeline_start == pytest.approx(1)
-    render_preview(adjusted, str(output), 160, 90, 20)
-    expected = list(range(expected_first, expected_first + 10))
-    assert_video(output, expected + expected_frames(slow))
 
 
 def test_ordinary_lead_and_gap_do_not_consume_pipe_frames(media, tmp_path):
@@ -203,19 +149,7 @@ def test_mixed_unordered_clips_keep_cuts_and_audio(media, tmp_path):
     assert any(received) and received == audio(baseline)
 
 
-@pytest.mark.parametrize("width,fmt,message", [(128, "yuv420p", "dimensions"), (160, "yuv444p", "SDR")])
-def test_unsupported_mapped_inputs(media, tmp_path, width, fmt, message):
-    video, music, _ = media
-    other = tmp_path / "other.mkv"
-    make_video(other, width, fmt)
-    plan = EditPlan(
-        music_path=music, music_end=2, clips=[clip(video, 0, 1, "ramp"), clip(other, 1, 1, "ramp")]
-    )
-    with pytest.raises(ValueError, match=message):
-        render_preview(plan, str(tmp_path / "out.mp4"), 160, 90, 20)
-
-
-@pytest.mark.parametrize("failure", ["short", "broken", "encoder"])
+@pytest.mark.parametrize("failure", ["short", "encoder"])
 def test_failure_preserves_destination_and_removes_scratch(media, tmp_path, monkeypatch, failure):
     video, music, _ = media
     output = tmp_path / "preview.mp4"

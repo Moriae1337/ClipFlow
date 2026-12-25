@@ -6,9 +6,8 @@ from zipfile import ZipFile
 import numpy as np
 import pytest
 
-from clipflow.contracts.mask_track import MaskTrack
-from clipflow.segmentation.revisions import MaskRevision
-from clipflow.segmentation.storage import MaskStorage
+from clipflow.core.contracts.mask import MaskTrack
+from clipflow.picture.segmentation.storage import MaskRevision, MaskStorage
 
 
 @pytest.fixture

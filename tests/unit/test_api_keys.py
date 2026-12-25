@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from clipflow.application import api_keys
+from clipflow.setup import api_keys
 
 
 class FakeStore:
@@ -44,8 +44,8 @@ def test_without_a_credential_store_keys_go_to_a_separate_owner_file(home, monke
         assert (home / "secrets.json").stat().st_mode & 0o777 == 0o600
     row = next(r for r in api_keys.describe() if r["key"] == "PIXABAY_API_KEY")
     assert row["where"] == "file" and row["tail"] == "1234" and "abcd" not in json.dumps(row)
-    environ = {"GEMINI_API_KEY": "from-env"}
-    assert api_keys.apply(environ) == ["PIXABAY_API_KEY"] and environ["GEMINI_API_KEY"] == "from-env"
+    environ = {"FREESOUND_API_KEY": "from-env"}
+    assert api_keys.apply(environ) == ["PIXABAY_API_KEY"] and environ["FREESOUND_API_KEY"] == "from-env"
     assert api_keys.apply({"PIXABAY_API_KEY": "outside"}) == []  # The environment wins.
     api_keys.remove("PIXABAY_API_KEY")
     assert not (home / "secrets.json").exists() and api_keys.get("PIXABAY_API_KEY") == ("", "")
@@ -53,12 +53,47 @@ def test_without_a_credential_store_keys_go_to_a_separate_owner_file(home, monke
 
 def test_a_credential_store_takes_keys_and_clears_the_file_copy(home, monkeypatch):
     monkeypatch.setattr(api_keys, "_keyring", lambda: None)
-    api_keys.save("FISH_API_KEY", "old-key-0000")
+    api_keys.save("FREESOUND_API_KEY", "old-key-0000")
     store = FakeStore()
     monkeypatch.setattr(api_keys, "_keyring", lambda: store)
-    assert api_keys.save("FISH_API_KEY", "new-key-9999") == "keyring"
-    assert store.items == {("clipflow", "FISH_API_KEY"): "new-key-9999"}
+    assert api_keys.save("FREESOUND_API_KEY", "new-key-9999") == "keyring"
+    assert store.items == {("clipflow", "FREESOUND_API_KEY"): "new-key-9999"}
     assert not (home / "secrets.json").exists()
-    assert api_keys.get("FISH_API_KEY") == ("new-key-9999", "keyring")
-    api_keys.remove("FISH_API_KEY")
+    assert api_keys.get("FREESOUND_API_KEY") == ("new-key-9999", "keyring")
+    api_keys.remove("FREESOUND_API_KEY")
     assert store.items == {}
+
+
+def test_reload_saved_keys_without_disclosing_or_overwriting_environment(home, monkeypatch):
+    store = FakeStore()
+    monkeypatch.setattr(api_keys, "_keyring", lambda: store)
+    monkeypatch.setattr(api_keys, "_applied", {})
+    key = "FISH_API_KEY"
+    monkeypatch.setenv(key, "")
+    api_keys.save(key, "first-1234")
+    report = api_keys.refresh()
+    assert report["fish"] == dict(state="configured", source="keyring")
+    assert "1234" not in json.dumps(report)
+    api_keys.save(key, "second-5678")
+    api_keys.refresh()
+    assert os.environ[key] == "second-5678"
+    api_keys.remove(key)
+    assert api_keys.refresh()["fish"]["state"] in ("missing", "not_visible")
+    assert key not in os.environ
+    api_keys.save(key, "third")
+    api_keys.refresh()
+    monkeypatch.setenv(key, "override")
+    api_keys.remove(key)
+    assert api_keys.refresh()["fish"]["source"] == "environment"
+    assert os.environ[key] == "override"
+
+
+def test_inaccessible_store(home, monkeypatch):
+    def denied(*args):
+        raise PermissionError("private")
+
+    store = FakeStore()
+    monkeypatch.setattr(api_keys, "_keyring", lambda: store)
+    monkeypatch.setattr(api_keys, "_applied", {})
+    monkeypatch.setattr(store, "get_password", denied)
+    assert api_keys.refresh()["fish"] == dict(state="unavailable")

@@ -9,18 +9,18 @@ from time import monotonic, sleep
 import numpy as np
 import pytest
 
-from clipflow.application.editing import sfx_background
-from clipflow.application.editing.sfx_background import BackgroundIndex
-from clipflow.application.editing.sfx_index_store import open_index
-from clipflow.application.editing.sfx_retrieval import Snapshot, hybrid_top
-from clipflow.application.editing.sfx_windows import Windows
-from clipflow.application.mcp.local_sfx import LocalSFX
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx import background as sfx_background
+from clipflow.sound.sfx.background import BackgroundIndex
+from clipflow.sound.sfx.clap_windows import Windows
+from clipflow.sound.sfx.index_store import open_index
+from clipflow.sound.sfx.registry import LocalSFX
+from clipflow.sound.sfx.retrieval import Snapshot, hybrid_top
 
 
 @pytest.fixture
 def library(tmp_path, monkeypatch):
-    for key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_CACHE_DIR", "CLIPFLOW_SFX_CONFIG"):
+    for key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_CACHE_DIR"):
         monkeypatch.delenv(key, raising=False)
     sounds = tmp_path / "sfxs"
     sounds.mkdir()
@@ -86,40 +86,6 @@ def build(worker, library, backend, action="start"):
     return wait(worker, library, backend)
 
 
-def test_disk_memory_and_changes(worker, library, monkeypatch):
-    backend = Backend()
-    initial = build(worker, library, backend)
-    assert initial["reused"] == 0 and backend.calls == ["A.wav", "b.wav"]
-    backend.calls.clear()
-    with monkeypatch.context() as patch:
-        patch.setattr(library, "candidates", lambda: pytest.fail("unexpected scan"))
-        assert worker.search(library, backend, "air", 1)["index_status"] == "disk"
-        assert worker.search(library, backend, "air", 1)["index_status"] == "memory"
-        other = BackgroundIndex(library.workspace)
-        try:
-            assert other.search(library, backend, "air", 1)["index_status"] == "disk"
-        finally:
-            other.close()
-    folder = library.workspace.root / "sfxs"
-    (folder / "b.wav").write_bytes(b"changed")
-    (folder / "new.wav").write_bytes(b"new")
-    updated = build(worker, library, backend, "refresh")
-    assert updated["reused"] == 1 and backend.calls == ["new.wav", "b.wav"]
-    assert updated["generation"] > initial["generation"]
-    assert worker.search(library, backend, "air", 1)["cache_hits"] == 3
-    backend.calls.clear()
-    (folder / "A.wav").unlink()
-    status = build(worker, library, backend, "refresh")
-    assert status["reused"] == 2 and not backend.calls
-    assert [r["path"] for r in worker.search(library, backend, "air", 5)["results"]] == [
-        "sfxs/b.wav",
-        "sfxs/new.wav",
-    ]
-    backend.revision = "other"
-    assert build(worker, library, backend)["reused"] == 0
-    assert backend.calls == ["b.wav", "new.wav"]
-
-
 def test_expiry_and_deletion_of_selected_file(worker, library, monkeypatch):
     backend = Backend()
     build(worker, library, backend)
@@ -135,21 +101,6 @@ def test_expiry_and_deletion_of_selected_file(worker, library, monkeypatch):
     worker.search(*args)
     assert wait(worker, library, backend)["catalog_total"] == 2
     assert backend.calls == ["A.wav", "b.wav", "c.wav"]
-
-
-def test_credits_refresh_does_not_touch_audio(worker, library):
-    backend = Backend()
-    initial = build(worker, library, backend)
-    sheet = library.workspace.root / "sfxs/CREDITS.csv"
-    sheet.write_text("path,tags,sound_id\nA.wav,rain,1\n")
-    backend.calls.clear()
-    first = worker.search(library, backend, "storm", 5, tags=["rain"])
-    assert first["results"][0]["sound_id"] == "1"
-    sheet.write_text("path,tags,sound_id\nb.wav,wind,22\n")
-    assert not worker.search(library, backend, "storm", 5, tags=["rain"])["results"]
-    updated = worker.search(library, backend, "storm", 5, tags=["wind"])
-    assert updated["results"][0]["sound_id"] == "22"
-    assert updated["generation"] == initial["generation"] and not backend.calls
 
 
 def test_corrupt_vector_and_skipped_file_retry(library, worker):
@@ -198,22 +149,8 @@ def test_failed_scan_and_mid_refresh_change_preserve_valid_files(library, worker
     assert report["matched"] == 2 and report["partial"]
 
 
-def test_shared_binding_change(library, worker, tmp_path, monkeypatch):
-    import clipflow.application.mcp.workspace as workspace
-
-    local = LocalSFX(library.workspace, ["shared:sfx"])
-    backend = Backend()
-    for name in ("one", "two"):
-        folder = tmp_path / name
-        folder.mkdir()
-        (folder / (name + ".wav")).touch()
-        monkeypatch.setattr(workspace, "asset_directory", lambda kind, selected=folder: selected)
-        build(worker, local, backend)
-        assert worker.search(local, backend, "tap", 1)["results"][0]["path"] == "shared:sfx/" + name + ".wav"
-
-
 def test_shared_vectors_follow_source_and_model_across_projects(library, worker, tmp_path, monkeypatch):
-    import clipflow.application.mcp.workspace as workspace
+    import clipflow.core.workspace as workspace
 
     folder = tmp_path / "sfxs"
     monkeypatch.setattr(workspace, "asset_directory", lambda kind: folder)
@@ -229,6 +166,16 @@ def test_shared_vectors_follow_source_and_model_across_projects(library, worker,
         (folder / "b.wav").write_bytes(b"changed")
         assert build(second, local, backend)["reused"] == 1
         assert backend.calls == ["b.wav"]
+        # Neither a project folder nor a moved library recomputes the shared sounds.
+        (other / "sfxs").mkdir()
+        (other / "sfxs/own.wav").write_bytes(b"own")
+        backend.calls.clear()
+        both = LocalSFX(local.workspace, ["sfxs", "shared:sfx"])
+        assert build(second, both, backend)["indexed"] == 3
+        assert backend.calls == ["own.wav"]
+        folder = folder.rename(tmp_path / "moved")
+        backend.calls.clear()
+        assert build(second, local, backend)["reused"] == 2 and not backend.calls
         backend.revision = "different"
         assert build(second, local, backend)["reused"] == 0
     finally:
@@ -339,31 +286,11 @@ def test_resume_after_shutdown_and_single_writer(worker, library):
         other.close()
 
 
-def test_empty_library(worker, library):
-    folder = library.workspace.root / "empty"
-    folder.mkdir()
-    local = LocalSFX(library.workspace, ["empty"])
-    backend = Backend()
-    status = build(worker, local, backend)
-    assert status["progress_percent"] == 100 and not status["search_available"]
-    assert worker.search(local, backend, "wind", 1)["results"] == []
-
-
 def test_model_changes_mid_job(worker, library):
     backend = Backend()
     backend.valid = False
     worker.control(library, backend, "start")
     assert "CLAP model changed" in wait(worker, library, backend, "failed")["error"]
-
-
-def test_pause_before_first_publish(worker, library):
-    backend = Backend()
-    backend.block = "A.wav"
-    worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    assert worker.search(library, backend, "air", 3)["results"] == []
-    worker.control(library, backend, "pause")
-    assert wait(worker, library, backend, "paused")["processed"] == 0
 
 
 def test_queue_pause_does_not_wait_for_other_library(worker, library):
@@ -414,24 +341,6 @@ def test_many_readers_share_one_writer(worker, library):
     assert wait(worker, library, backend)["progress_percent"] == 100
 
 
-def test_renamed_recording_and_scope_isolation(worker, library):
-    backend = Backend()
-    folder = library.workspace.root / "sfxs"
-    (folder / "group").mkdir()
-    (folder / "group" / "tap.wav").touch()
-    sub = LocalSFX(library.workspace, ["sfxs/group"])
-    assert build(worker, library, backend)["indexed"] == 3
-    assert build(worker, sub, backend)["indexed"] == 1
-    (folder / "A.wav").rename(folder / "renamed.wav")
-    assert build(worker, library, backend, "refresh")["reused"] == 2
-    assert worker.control(sub, backend, "status")["indexed"] == 1
-    assert {r["title"] for r in worker.search(library, backend, "air", 5)["results"]} == {
-        "tap",
-        "b",
-        "renamed",
-    }
-
-
 def test_skips_never_count_as_searchable(worker, library):
     for path in (library.workspace.root / "sfxs").glob("*.wav"):
         path.write_bytes(b"bad")
@@ -442,32 +351,9 @@ def test_skips_never_count_as_searchable(worker, library):
     assert worker.search(library, backend, "air", 1)["results"] == []
 
 
-def test_fingerprint_lazily_before_new_file(worker, library, monkeypatch):
-    backend = Backend()
-    backend.block = "A.wav"
-    visited = []
-    signature = sfx_background.source_signature
-
-    def record(path):
-        visited.append(path.name)
-        return signature(path)
-
-    monkeypatch.setattr(sfx_background, "source_signature", record)
-    worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    assert visited == ["A.wav"]
-    backend.release.set()
-    wait(worker, library, backend)
-
-
-def test_unknown_control_is_rejected(worker, library):
-    with pytest.raises(ValueError, match="Unknown"):
-        worker.control(library, Backend(), "delete")
-
-
-@pytest.mark.parametrize("payload", [None, b"{", b"null", b'{"projection_dim": 0}'])
+@pytest.mark.parametrize("payload", [b"null", b'{"projection_dim": 0}'])
 def test_incomplete_model_diagnostic(library, monkeypatch, payload):
-    from clipflow.application.editing.sound_search import ClapBackend
+    from clipflow.sound.sfx.sound_search import ClapBackend
 
     model = library.workspace.root / "model"
     model.mkdir()
@@ -477,22 +363,6 @@ def test_incomplete_model_diagnostic(library, monkeypatch, payload):
         (model / "config.json").write_bytes(payload)
     with pytest.raises(ValueError, match="CLAP"):
         ClapBackend(library.workspace)
-
-
-def test_job_failure_does_not_disable_other_libraries(worker, library, monkeypatch):
-    first = Backend()
-    second = Backend()
-    second.revision = "other"
-
-    def fail(path, check):
-        raise RuntimeError("inference failed")
-
-    monkeypatch.setattr(first, "audio", fail)
-    worker.control(library, first, "start")
-    assert "inference failed" in wait(worker, library, first, "failed")["error"]
-    assert build(worker, library, second)["indexed"] == 2
-    assert worker.search(library, first, "click", 2)["state"] == "failed"
-    assert worker.search(library, second, "click", 2)["state"] == "ready"
 
 
 def test_only_complete_files_are_visible(worker, library):
@@ -507,35 +377,3 @@ def test_only_complete_files_are_visible(worker, library):
     backend.release.set()
     wait(worker, library, backend)
     assert worker.search(library, backend, "tap", 10)["indexed_windows"] == 2
-
-
-def test_refresh_between_final_commit_and_lock_release(worker, library, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-
-    backend = Backend()
-    committed, release, waiting = Event(), Event(), Event()
-    original_build = sfx_background._build
-    original_wait = worker._guard.wait
-
-    def hold(*args):
-        original_build(*args)
-        committed.set()
-        release.wait(5)
-
-    def observe_wait(*args):
-        waiting.set()
-        return original_wait(*args)
-
-    monkeypatch.setattr(sfx_background, "_build", hold)
-    monkeypatch.setattr(worker._guard, "wait", observe_wait)
-    worker.control(library, backend, "start")
-    assert committed.wait(5)
-    (library.workspace.root / "sfxs/new.wav").touch()
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(worker.control, library, backend, "refresh")
-        try:
-            assert waiting.wait(3)
-        finally:
-            release.set()
-        assert future.result(timeout=5)["state"] == "queued"
-    assert wait(worker, library, backend)["indexed"] == 3

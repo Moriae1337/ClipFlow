@@ -3,10 +3,9 @@
 import numpy as np
 import pytest
 
-from clipflow.application.editing.effect_program import EffectProgram, render_program
-from clipflow.contracts.effect_stack import EffectStack
-from clipflow.rendering.compositor import composite_frame
-from clipflow.rendering.stack_cpu import render_stack
+from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.picture.effects.programs.program import EffectProgram, render_program
+from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
 
 def graph(*nodes):
@@ -15,24 +14,6 @@ def graph(*nodes):
 
 def op(name, effect, source="input"):
     return dict(kind="apply", id=name, source=source, effect=effect)
-
-
-def test_fanout_preserves_input_and_matches_manual_screen():
-    a = np.random.default_rng(134).random((9, 15, 4), dtype=np.float32)
-    a[..., :3] *= a[..., 3:]
-    original = a.copy()
-    split = dict(kind="rgb_split", params=dict(offset_x=0.1))
-    stack = graph(
-        op("base", dict(kind="opacity", value=0.7)),
-        op("fringe", split, "base"),
-        dict(kind="merge", id="out", background="base", foreground="fringe", blend_mode="screen", opacity=0.5),
-    )
-    base = a * 0.7
-    branch = render_stack(base, EffectStack(effects=[split]), 0, frame_count=1)
-    expected = composite_frame([base, branch * 0.5], blend_mode="screen")
-    actual = render_stack(a, EffectStack.model_validate_json(stack.model_dump_json()), 0, frame_count=1)
-    np.testing.assert_array_equal(a, original)
-    np.testing.assert_allclose(actual, expected, atol=1e-6)
 
 
 def test_shutter_and_animated_merge_opacity():

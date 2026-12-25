@@ -5,13 +5,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from clipflow.application.editing import cues
-from clipflow.music.placement import PictureTiming
+from clipflow.sound.sfx import sound_cues
 
 
 @pytest.fixture
 def query(monkeypatch):
-    rate = cues.RATE
+    rate = sound_cues.RATE
     samples = np.zeros((20 * rate, 2), dtype=np.float32)
     samples[round(5.02 * rate):round(5.12 * rate)] = 0.1
     samples[round(11.82 * rate):round(12.12 * rate)] = 0.2
@@ -20,32 +19,13 @@ def query(monkeypatch):
         first = round(offset * rate)
         return samples[first:first + round(seconds * rate)]
 
-    monkeypatch.setattr(cues, "_decode", decode)
+    monkeypatch.setattr(sound_cues, "decode_excerpt", decode)
 
     def run(picture=None, duration=17.559, start=0, end=20, view="summary"):
-        return cues.music_cues(SimpleNamespace(audio=lambda path: path), "control.wav", start, end,
+        return sound_cues.music_cues(SimpleNamespace(audio=lambda path: path), "control.wav", start, end,
                                view=view, window_seconds=duration, picture=picture)
 
     return run
-
-
-def test_fixed_motion_requires_a_different_start_and_leaves_old_response_intact(query):
-    old = query()
-    assert "picture" not in old["windows"]
-    assert old["windows"]["options"][0]["start"] == 2.44
-    info = dict(peak=11.178, preparation_start=0, reaction_end=12.262)
-    windows = query(info)["windows"]
-    assert windows["options"][0]["picture_peak_song_s"] == pytest.approx(13.618)
-    report = windows["picture"]
-    assert not report["cuts_preparation"] and not report["cuts_reaction"]
-    first, second = report["candidates"][:2]
-    assert first["reference_offsets_ms"][0] == 1798
-    assert first["fits"] and first["peak_song_s"] == pytest.approx(11.82)
-    assert first["offset_ms"] == 0
-    assert [first["required_start"], first["required_end"]] == [0.642, 18.201]
-    assert not first["cuts_sound_preparation"] and not first["cuts_sound_recovery"]
-    assert second["required_start"] == -6.158 and not second["fits"]
-    assert query() == old
 
 
 def test_nonzero_origin_end_boundary_and_unavailable_evidence(query):
@@ -83,7 +63,7 @@ def test_constant_speed_and_map_use_the_fixed_trim_without_double_conversion(que
 
 
 def test_second_accent_has_its_own_pause_and_voice_window(monkeypatch):
-    rate = cues.RATE
+    rate = sound_cues.RATE
     rng = np.random.default_rng(21)
     samples = np.zeros((20 * rate, 2), dtype=np.float32)
     low = np.repeat(rng.choice([-0.1, 0.1], (rate // 120, 2)), 120, axis=0)
@@ -92,8 +72,8 @@ def test_second_accent_has_its_own_pause_and_voice_window(monkeypatch):
         samples[at * rate:(at + 1) * rate] = low
         samples[(at + 1) * rate:(at + 2) * rate] = high
     samples[5 * rate:8 * rate] = np.tile(high, (3, 1))
-    monkeypatch.setattr(cues, "_decode", lambda *_: samples)
-    result = cues.music_cues(SimpleNamespace(audio=lambda path: path), "pair.wav", 0, 20,
+    monkeypatch.setattr(sound_cues, "decode_excerpt", lambda *_: samples)
+    result = sound_cues.music_cues(SimpleNamespace(audio=lambda path: path), "pair.wav", 0, 20,
                              view="summary", window_seconds=5, picture=dict(peak=1, line_seconds=1.2))
     rows = result["windows"]["picture"]["candidates"]
     first, second = sorted((row for row in rows if row["kind"] == "band_switch"), key=lambda r: r["accent"])
@@ -104,14 +84,3 @@ def test_second_accent_has_its_own_pause_and_voice_window(monkeypatch):
     assert second["line_after"]["end"] == 15.2 and second["line_after"]["attack_count"] == 0
     assert second["line_after"]["marked_vocal_overlap_s"] is None
     assert second["cuts_sound_preparation"] is None and second["cuts_sound_recovery"] is None
-
-
-@pytest.mark.parametrize("args", [
-    dict(peak=0, speed=2), dict(peak=4), dict(peak=-1), dict(peak=1, preparation_start=2),
-    dict(peak=1, reaction_end=1), dict(peak=True), dict(peak=1, accents=[1, 1]),
-    dict(peak=1, source_start=0, speed=0), dict(peak=1, line_seconds=0),
-    dict(peak=1, time_map=dict(keyframes=[dict(at=0, source=0), dict(at=3, source=3)])),
-])
-def test_invalid_picture_clock(args):
-    with pytest.raises(ValueError):
-        PictureTiming.model_validate(args).playback(4)

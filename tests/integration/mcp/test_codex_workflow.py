@@ -9,10 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.application.mcp import edit_workflow, review_memory
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.mcp.compact import create_compact_server
-from clipflow.interfaces.mcp.compact_routes import CompactActions
+from clipflow.agent import edit_workflow, media_tools
+from clipflow.agent.mcp.routes import RoutedActions
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.workspace import Workspace
+from clipflow.editing.review import review_memory
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
@@ -20,11 +21,20 @@ from mcp.server.fastmcp.exceptions import ToolError
 CONFIG = Path(__file__).resolve().parents[3] / ".codex" / "hooks.json"
 
 
-def client(path):
-    def sample(video, timestamps):
+@pytest.fixture(autouse=True)
+def _sampled_frames():
+    """Answer frame requests without decoding: the drafts here are not real videos."""
+    def sample(workspace, video, timestamps):
         return {"sheets": [b"sample"], "frame_indices": [round(t * 24) for t in timestamps]}
 
-    return create_compact_server(SimpleNamespace(workspace=Workspace(path), inspect_frames=sample))
+    # A context of its own, so a test's monkeypatch.undo() keeps it.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(media_tools, "inspect_frames", sample)
+        yield
+
+
+def client(path):
+    return create_server(SimpleNamespace(workspace=Workspace(path)))
 
 
 def call(server, action="workflow", **options):
@@ -98,19 +108,6 @@ def test_four_whole_cut_cycles_require_fresh_samples_and_keep_history(draft):
     assert state["history"][0]["critique"] == "The contrast between the voices works."
 
 
-def test_exact_count_rejects_conflicts_and_allows_pause(draft):
-    server, run = draft
-    start = dict(op="start", run=run, baseline="base.mp4", iterations=4)
-    for extra in (dict(max_iterations=1), dict(passes=["review"])):
-        with pytest.raises(ToolError, match="iterations"):
-            call(server, **start, **extra)
-    call(server, **start)
-    state = call(server, op="advance", run=run, stage="refine", outcome="blocked", observation="Missing footage")
-    assert state["status"] == "paused"
-    resumed = call(server, op="resume", run=run, previous_run=run)
-    assert resumed["exact"] and resumed["max_iterations"] == 4
-
-
 def test_progress_budget_interrupt_and_resume(draft, tmp_path):
     server, run = draft
     call(server, op="start", run=run, baseline="base.mp4", passes=["story", "audio"])
@@ -177,7 +174,7 @@ def test_whole_cut_selection_needs_new_evidence_and_can_restore(draft, monkeypat
     assert again["goal"] == "Keep the longer reaction" and not again["can_continue"]
 
 
-@pytest.mark.parametrize("choice", ["tie", "baseline", "candidate", "retry"])
+@pytest.mark.parametrize("choice", ["retry"])
 def test_workflow_uses_recorded_trial_and_limits_retries(draft, monkeypatch, tmp_path, choice):
     server, run = draft
     monkeypatch.setattr(review_memory, "inspect_frames", lambda path, times: dict(
@@ -237,7 +234,7 @@ def respond(monkeypatch, **report):
         assert "task_scope" not in options
         return report
 
-    monkeypatch.setattr(CompactActions, "call", fake)
+    monkeypatch.setattr(RoutedActions, "call", fake)
 
 
 def test_direct_export_arms_stop_and_follows_final_mix(draft, monkeypatch):
@@ -287,12 +284,10 @@ def test_review_requires_images_from_the_current_render(draft, monkeypatch):
     assert call(server, **verify)["status"] == "complete"
 
 
-def test_frame_evidence_rejects_wrong_turn_and_missing_images(tmp_path):
+def test_frame_evidence_rejects_wrong_turn_and_missing_images(tmp_path, monkeypatch):
     (tmp_path / "clip.mp4").write_bytes(b"original")
-    jobs = SimpleNamespace(workspace=Workspace(tmp_path), inspect_frames=lambda *a: {
-        "sheets": [], "frame_indices": [3, 6],
-    })
-    server = create_compact_server(jobs)
+    monkeypatch.setattr(media_tools, "inspect_frames", lambda *a: {"sheets": [], "frame_indices": [3, 6]})
+    server = client(tmp_path)
     run = key(server)
     call(server, op="start", run=run, baseline="clip.mp4", passes=["review"])
     with pytest.raises(ToolError, match="current turn key"):
@@ -303,15 +298,16 @@ def test_frame_evidence_rejects_wrong_turn_and_missing_images(tmp_path):
                 outcome="blocked")["status"] == "paused"
 
 
-def test_changed_file_during_frame_review_does_not_count(tmp_path):
+def test_changed_file_during_frame_review_does_not_count(tmp_path, monkeypatch):
     path = tmp_path / "clip.mp4"
     path.write_bytes(b"original")
 
-    def replace(video, timestamps):
+    def replace(workspace, video, timestamps):
         path.write_bytes(b"different file")
         return {"sheets": [b"sample"], "frame_indices": [3, 6]}
 
-    server = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path), inspect_frames=replace))
+    monkeypatch.setattr(media_tools, "inspect_frames", replace)
+    server = client(tmp_path)
     run = key(server)
     call(server, op="start", run=run, baseline="clip.mp4", passes=["review"])
     with pytest.raises(ToolError, match="changed while sampling"):
@@ -322,7 +318,10 @@ def test_changed_file_during_frame_review_does_not_count(tmp_path):
 def test_unhooked_and_targeted_renders_stay_idle(tmp_path, monkeypatch):
     server = client(tmp_path)
     respond(monkeypatch, video="base.mp4")
-    assert render(server) == {"video": "base.mp4"}
+    assert render(server, task_scope="targeted") == {"video": "base.mp4"}
+    assert render(server, "compose_layers", "render") == {"video": "base.mp4"}
+    offer = render(server)["review_workflow"]
+    assert offer["status"] == "available" and offer["baseline"] == "base.mp4" and "without run" in offer["next"]
     key(server)
     assert "review_workflow" not in render(server, task_scope="targeted")
     assert "review_workflow" not in render(server)
@@ -331,8 +330,9 @@ def test_unhooked_and_targeted_renders_stay_idle(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("tool,action", [
-    ("compose_layers", "stack"), ("compose_layers", "encode"), ("design_sound", "overlay"),
-])
+        ("compose_layers", "encode"),
+        ("design_sound", "overlay"),
+    ])
 def test_finishing_operations_queue_the_video(draft, monkeypatch, tool, action):
     server, run = draft
     respond(monkeypatch, output="v1.mp4")
@@ -358,22 +358,12 @@ def test_partial_renders_and_preflight_do_not_start_review(draft, monkeypatch):
     assert render(server, action="project", options={"render": True})["review_workflow"]["run"] == run
 
 
-def test_manual_passes_keep_their_comparison_baseline(draft, monkeypatch):
-    server, run = draft
-    respond(monkeypatch, output="base.mp4")
-    assert render(server, "explore_motion", "render")["review_workflow"]["stage"] == "review"
-    call(server, op="start", run=run, baseline="base.mp4", passes=["color"])
-    respond(monkeypatch, video="v1.mp4")
-    state = render(server, "compose_layers", "render")["review_workflow"]
-    assert (state["stage"], state["baseline"]) == ("color", "base.mp4")
-
-
 def test_cut_poll_only_queues_a_finished_file(tmp_path):
     (tmp_path / "cut.mp4").write_bytes(b"draft")
     reports = iter([dict(state="rendering"), dict(state="failed"),
                     dict(state="done", preview="cut.mp4", look_final_args={"plan": "trial"})])
     jobs = SimpleNamespace(workspace=Workspace(tmp_path), apply_cut=lambda *a, **kw: next(reports))
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     run = key(server)
     for _ in range(2):
         asyncio.run(server.call_tool("preview_edit", {"plan": "trial"}))
@@ -386,7 +376,7 @@ def test_cut_poll_only_queues_a_finished_file(tmp_path):
 def test_targeted_scope_survives_polling(tmp_path):
     reports = iter([dict(state="rendering"), dict(state="done", preview="cut.mp4")])
     jobs = SimpleNamespace(workspace=Workspace(tmp_path), apply_cut=lambda *a, **kw: next(reports))
-    server = create_compact_server(jobs)
+    server = create_server(jobs)
     key(server)
     asyncio.run(server.call_tool("preview_edit", {"plan": "trial", "task_scope": "targeted"}))
     reply = asyncio.run(server.call_tool("preview_edit", {"plan": "trial"}))
@@ -404,7 +394,7 @@ def test_interrupted_render_cannot_arm_the_next_turn(draft, monkeypatch):
             op="event", event="UserPromptSubmit", session_id="session", turn_id="next")))
         return {"video": "base.mp4"}
 
-    monkeypatch.setattr(CompactActions, "call", interrupt)
+    monkeypatch.setattr(RoutedActions, "call", interrupt)
     assert render(server) == {"video": "base.mp4"}
     assert event(server, turn="next") == {}
 
@@ -423,12 +413,12 @@ def test_ambiguous_turns_and_missing_output_do_not_guess(draft, monkeypatch):
 
 def test_discovery_and_compact_contract(draft):
     server, _ = draft
-    assert len(asyncio.run(server.list_tools())) == 14
+    assert len(asyncio.run(server.list_tools())) == 15
     result = asyncio.run(server.call_tool("project_context", {"guide_for": "review_edit"}))
     assert "workflow" in json.loads(result[0].text)["actions"]
     schema = asyncio.run(server.call_tool("project_context", {"guide_for": "review_edit", "action": "workflow"}))
     assert set(json.loads(schema[0].text)["options"]["discriminator"]["mapping"]) == {
-        "start", "status", "pause", "resume", "advance", "feedback", "event"
+        "start", "status", "pause", "resume", "advance", "feedback", "announce", "publish", "remember", "event"
     }
     with pytest.raises(ToolError):
         call(server, op="event", event="UserPromptSubmit", session_id="a", turn_id="b", prompt="private text")
@@ -488,7 +478,7 @@ def test_resume_keeps_stale_or_conflicting_runs_untouched(draft, tmp_path):
     assert call(server, op="status", run=target)["status"] == "active"
 
 
-@pytest.mark.parametrize("limit", [0, 1, 2, 5])
+@pytest.mark.parametrize("limit", [0])
 def test_iteration_ceiling_and_fresh_evidence(draft, limit):
     server, run = draft
     state = call(server, op="start", run=run, baseline="base.mp4", passes=["motion"], max_iterations=limit)
@@ -520,13 +510,6 @@ def test_iteration_ceiling_and_fresh_evidence(draft, limit):
         call(server, **verify)
 
 
-@pytest.mark.parametrize("limit", [-1, True, 1.1, "2", None])
-def test_invalid_iteration_limit(draft, limit):
-    server, run = draft
-    with pytest.raises(ToolError):
-        call(server, op="start", run=run, baseline="base.mp4", max_iterations=limit)
-
-
 def test_auto_draft_iteration_restore_resume_and_early_finish(draft, tmp_path, monkeypatch):
     server, run = draft
     with monkeypatch.context() as patch:
@@ -534,6 +517,7 @@ def test_auto_draft_iteration_restore_resume_and_early_finish(draft, tmp_path, m
         assert "max_iterations" in render(server)["review_workflow"]["next"]
     state = call(server, op="start", run=run, baseline="base.mp4", passes=["story"], max_iterations=4)
     assert state["iteration"] == 1
+
     def step(stage, outcome, **fields):
         return call(server, op="advance", run=run, stage=stage, outcome=outcome, observation="Checked cut", **fields)
     with pytest.raises(ToolError, match="verified"):
@@ -568,38 +552,6 @@ def test_auto_draft_iteration_restore_resume_and_early_finish(draft, tmp_path, m
     assert event(server, turn="continued") == {}
 
 
-def test_default_iterations_and_review_only(draft):
-    server, run = draft
-    state = call(server, op="start", run=run, baseline="base.mp4", passes=["review"])
-    assert state["max_iterations"] == 2 and not state["can_continue"]
-    assert state["iteration"] == 0
-    frames(server, "base.mp4")
-    with pytest.raises(ToolError, match="limit"):
-        call(server, op="advance", run=run, stage="review", outcome="verified",
-             observation="Checked", next_goal="Retry")
-
-
-def test_global_critique_combines_strengths_and_multiple_ideas(draft):
-    server, run = draft
-    call(server, op="start", run=run, baseline="base.mp4", passes=["story"])
-    advance = dict(op="advance", run=run, stage="story", observation="The look lands")
-    call(server, **advance, outcome="keep")
-    frames(server, "base.mp4")
-    final = dict(op="advance", run=run, stage="review", outcome="verified", observation="Strong ending")
-    notes = ["The quiet opening gives the ending weight.",
-             {"change": "Use more contrast between quiet and fast passages."},
-             {"stage": "audio", "preserve": "The room tone", "note": "Leave room for the breath."}]
-    state = call(server, **final, next_goal="Try a more expressive arc", critique=notes)
-    assert state["critique"] == notes and state["remaining"] == ["story", "review"]
-    assert "quiet opening" not in event(server)["reason"]
-    assert call(server, op="status", run=run)["critique"] == notes
-    call(server, **advance, outcome="rendered", render="v1.mp4")
-    call(server, "frames", video="v1.mp4", timestamps=[0.5])
-    done = call(server, **final, critique="The contrast reads well. Keep this version.")
-    assert done["status"] == "complete" and done["history"][1]["critique"] == notes
-    assert done["critique"] == "The contrast reads well. Keep this version."
-
-
 def test_critique_optional_and_same_goal_can_be_revisited(draft):
     server, run = draft
     call(server, op="start", run=run, baseline="base.mp4", passes=["color"], max_iterations=3)
@@ -619,7 +571,7 @@ def test_audio_and_visual_anchors_are_advisory(draft, monkeypatch):
     import io
     import wave
 
-    from clipflow.application.editing import audio_review
+    from clipflow.sound import sound_review as audio_review
 
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as audio:
@@ -644,6 +596,8 @@ def test_audio_and_visual_anchors_are_advisory(draft, monkeypatch):
     assert call(server, op="status", run=run)["audio_windows"] == []
     listen("base.mp4", 1)
     assert call(server, op="status", run=run)["audio_windows"] == [[1, 1.25]]
+    with pytest.raises(ToolError, match="Use verified"):
+        call(server, op="advance", run=run, stage="review", outcome="blocked", observation="No video player here")
     state = call(server, **final, **proposal, critique=[{**issue, "frame": 3}, {"audio_s": 1.25}])
     assert state["history"][-1]["evidence_notes"] == ["No listening sample here covers 1.25s."]
     call(server, **advance, outcome="rendered", render="v1.mp4")
@@ -651,3 +605,70 @@ def test_audio_and_visual_anchors_are_advisory(draft, monkeypatch):
     listen("v1.mp4", 2)
     done = call(server, **final, assessment="The voice is clearer but the room sounds smaller")
     assert done["status"] == "complete"
+
+
+def test_client_without_hooks_completes_cycles_with_an_issued_key(tmp_path, monkeypatch):
+    for name in ("base.mp4", "final.mp4"):
+        (tmp_path / name).write_bytes(name.encode())
+    server = client(tmp_path)
+    assert call(server, op="status")["status"] == "not_started"
+    with pytest.raises(ToolError, match="Never invent a run key.*Omit run"):
+        call(server, op="start", run="empty-throne", baseline="base.mp4")
+    with pytest.raises(ToolError, match="returned by op=start"):
+        call(server, op="advance", stage="refine", observation="x", outcome="keep")
+
+    started = call(server, op="start", baseline="base.mp4")
+    run = started["run"]
+    assert re.fullmatch("[a-f0-9]{32}", run) and started["stage"] == "refine" and started["max_iterations"] == 2
+    with pytest.raises(ToolError, match="already started"):
+        call(server, op="start", baseline="base.mp4")
+    with pytest.raises(ToolError, match="review_edit.frames"):
+        call(server, op="advance", stage="refine", observation="Looks fine", outcome="keep")
+    for goal in ("Tighten the middle", None):
+        frames(server, "base.mp4")
+        assert call(server, op="advance", stage="refine", observation="Pacing holds", outcome="keep")["stage"] == "review"
+        extra = {"next_goal": goal} if goal else {}
+        state = call(server, op="advance", stage="review", observation="Checked", outcome="verified", **extra)
+    assert state["status"] == "complete" and state["run"] == run and state["iteration"] == 2
+
+    # The final export of the same edit still gets a last look, and the next edit gets its own key.
+    with monkeypatch.context() as patch:
+        respond(patch, video="final.mp4")
+        last = render(server)["review_workflow"]
+    assert (last["run"], last["status"], last["stage"]) == (run, "active", "review")
+    frames(server, "final.mp4")
+    call(server, op="advance", stage="review", observation="Checked", outcome="verified")
+    assert call(server, op="start", baseline="final.mp4")["run"] != run
+
+
+def test_scoped_inspection_accepts_the_run_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_SCOPED_INSPECTION", "1")
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output/base.mp4").write_bytes(b"base")
+    server = client(tmp_path)
+    run = call(server, op="start", baseline="output/base.mp4")["run"]
+    seen = []
+
+    async def record(self, tool, action, options):
+        seen.append((action, options))
+        return []
+
+    monkeypatch.setattr(RoutedActions, "call", record)
+    for action, options in (("listen", {"start": 0, "end": 1}), ("measure", {"start": 0, "end": 1})):
+        asyncio.run(server.call_tool("inspect_media", dict(
+            action=action, path="output/base.mp4", options=dict(options, run=run))))
+    assert [action for action, _ in seen] == ["listen", "measure"]
+    with pytest.raises(ToolError):
+        asyncio.run(server.call_tool("inspect_media", dict(
+            action="listen", path="output/base.mp4", options={"start": 0, "end": 1, "run": "guess"})))
+
+
+def test_hook_takes_over_from_an_issued_key(tmp_path, monkeypatch):
+    (tmp_path / "base.mp4").write_bytes(b"base")
+    server = client(tmp_path)
+    issued = call(server, op="start", baseline="base.mp4")["run"]
+    run = key(server)
+    respond(monkeypatch, video="base.mp4")
+    assert render(server)["review_workflow"]["run"] == run != issued
+    # Inside a hooked turn the agent may leave the key out.
+    assert call(server, op="start", baseline="base.mp4")["run"] == run

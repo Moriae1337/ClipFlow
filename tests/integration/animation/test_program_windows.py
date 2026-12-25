@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from clipflow.application.editing.effect_program import EffectProgram, render_program
+from clipflow.picture.effects.programs.program import EffectProgram, render_program
 
 
 def plan(effects, windows, **options):
@@ -69,8 +69,8 @@ def test_program_edits(tmp_path):
     import anyio
     from mcp.server.fastmcp.exceptions import ToolError
 
-    from clipflow.application.mcp.workspace import Workspace
-    from clipflow.interfaces.mcp.tools import create_server
+    from clipflow.core.workspace import Workspace
+    from tests.helpers.operations_server import create_server
 
     (tmp_path / "in.mp4").touch()
     server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))

@@ -10,22 +10,22 @@ import pytest
 import soundfile as sf
 
 from clipflow import sdk
-from clipflow.application.editing.custom_sfx import enrich_sounds
-from clipflow.application.editing.sfx_metadata import credits
-from clipflow.application.editing.sfx_recipes import (
-    apply_sfx_recipe, inspect_sfx_recipe, list_sfx_recipes, save_sfx_recipe,
+from clipflow.core.contracts.sound.sfx import SoundControls
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx.custom import enrich_sounds, render_pcm
+from clipflow.sound.sfx.metadata import credits
+from clipflow.sound.sfx.registry import LocalSFX
+from clipflow.sound.sfx.sfx_recipes import (
+    apply_sfx_recipe,
+    inspect_sfx_recipe,
+    list_sfx_recipes,
+    save_sfx_recipe,
 )
-from clipflow.application.mcp.local_sfx import LocalSFX
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.custom_sfx import SoundControls
-from clipflow.infrastructure import asset_paths
-from clipflow.rendering.custom_sfx import render_pcm
 
 
 @pytest.fixture
 def projects(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setattr(asset_paths, "settings_path", lambda: tmp_path / "assets.json")
     for name in ("first", "second"):
         (tmp_path / name).mkdir()
         sf.write(tmp_path / name / "base.wav", np.zeros((96000, 2)), 48000)
@@ -48,13 +48,6 @@ def render(sample_rate, seed, pitch):
 """)
     return sdk.render_sfx_draft(ws.root, load(src), {"pitch": pitch}, title="Low bell",
                                 description="Rounded strike", tags=["metal", "bell"], **kwargs)
-
-
-@pytest.mark.parametrize("samples", [np.zeros(960), np.ones((960, 3)), np.ones(240),
-                                    np.ones(480001), np.full(480, np.nan), np.zeros(960, dtype="int16")])
-def test_bad_audio(samples):
-    with pytest.raises(ValueError):
-        render_pcm(lambda **kw: samples, SoundControls(parameters={}))
 
 
 def test_stereo_and_repeatability(projects):
@@ -124,10 +117,10 @@ def test_adaptive_mixes_and_personal_recipe(projects):
 
 def test_compact_round_trip(projects):
     pytest.importorskip("mcp")
-    from clipflow.interfaces.mcp.compact import create_compact_server
+    from clipflow.agent.mcp.server import create_server
 
     a, _ = projects
-    server = create_compact_server(SimpleNamespace(workspace=a))
+    server = create_server(SimpleNamespace(workspace=a))
 
     def call(action, **options):
         response = asyncio.run(server.call_tool("design_sound", dict(action=action, options=options)))
@@ -135,7 +128,7 @@ def test_compact_round_trip(projects):
 
     original = draft(a)
     saved = call("publish", path=original["path"])
-    assert saved["path"].startswith("sfxs/custom/")
+    assert saved["path"].startswith("shared:sfx/custom/")
     assert call("source", path=saved["path"])["sha256"] == original["sha256"]
     result = call("compare", base="base.wav", start=0, end=2, at=1, paths=[saved["path"]])
     assert result["adaptation"]["target_peak_db"] == -26

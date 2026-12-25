@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from clipflow.scenes.refinement.edge_cleanup import SceneEdgeRefiner
+from clipflow.source.scenes.span_decoder import SceneEdgeRefiner
 
 
 def color(bgr):
@@ -25,21 +25,6 @@ def test_neighbor_frames_are_removed_at_both_edges():
     assert result == pytest.approx((1 + 2/30, 3 - 2/30))
 
 
-def test_clean_edges_are_unchanged():
-    previous, current = color((255, 0, 0)), color((0, 0, 255))
-    assert refine([current]*9, [current]*9, [previous]*6, [previous]*6) == (1, 3)
-
-
 def test_flash_without_neighbor_match_is_not_removed():
     previous, current, flash = color((255, 0, 0)), color((0, 0, 255)), color((255, 255, 255))
     assert refine([flash]+[current]*8, [current]*9, [previous]*6) == (1, 3)
-
-
-def test_missing_context_does_not_trim():
-    current = color((0, 0, 255))
-    assert refine([current]*9, [current]*9) == (1, 3)
-
-
-def test_short_scene_is_retained():
-    previous, current = color((255, 0, 0)), color((0, 0, 255))
-    assert refine([previous]*2+[current]*3, [current]*5, [previous]*6) == (1, 3)

@@ -11,8 +11,8 @@ pytest.importorskip("mcp")
 import anyio
 from mcp.server.fastmcp.exceptions import ToolError
 
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.mcp.tools import create_server
+from clipflow.core.workspace import Workspace
+from tests.helpers.operations_server import create_server
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Requires FFmpeg")
@@ -86,6 +86,6 @@ def test_mixed_program(tmp_path):
         assert preview["frames"] == 4 and preview["fps"] == "30000/1001"
         assert preview["revision"] == revised["revision"]
         assert Path(preview["video"]).is_file()
-        assert not any(t["supported"] for t in (await call("check_animation", path=path))["targets"])
+        assert "preview" in (await call("check_animation", path=path))["local_profiles"]
 
     anyio.run(run)

@@ -6,13 +6,13 @@ from time import monotonic, sleep
 
 import pytest
 
-from clipflow.application.editing import sfx_worker
-from clipflow.application.editing.sfx_background import _status
-from clipflow.application.editing.sfx_index_store import open_index
-from clipflow.application.editing.sfx_watch import inventory, notifications, writable_by_others
-from clipflow.application.mcp.local_sfx import LocalSFX
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.catalog.cache import catalog_lock
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx import worker as sfx_worker
+from clipflow.sound.sfx.background import _status
+from clipflow.sound.sfx.index_store import open_index
+from clipflow.sound.sfx.registry import LocalSFX
+from clipflow.sound.sfx.worker import inventory, notifications, writable_by_others
+from clipflow.source.catalog.catalog_cache import catalog_lock
 
 
 @pytest.fixture
@@ -100,7 +100,7 @@ def test_retries_a_crashed_pass_and_keeps_checkpoints(workspace, monkeypatch):
 
         monkeypatch.setattr(sfx_worker, "_spawn", launch)
         monkeypatch.setattr(sfx_worker, "sleep", step)
-        sfx_worker._watch(workspace, "abc", LocalSFX(workspace, ["sounds"]), db)
+        sfx_worker._Monitor(workspace, "abc", LocalSFX(workspace, ["sounds"]), db).run()
         assert len(starts) == 2
         assert db.execute("SELECT indexed,state FROM sfx_progress").fetchone() == (3, "stopped")
 
@@ -127,3 +127,27 @@ def test_open_copy_and_windows_events(tmp_path):
         event()
         renamed.unlink()
         event()
+
+
+def test_worker_runs_the_same_copy_of_clipflow_and_reports_a_crash(workspace, tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+
+    copy = tmp_path / "copy"
+    package = copy / "clipflow/sound/sfx"
+    package.mkdir(parents=True)
+    for folder in (copy / "clipflow", copy / "clipflow/sound", package):
+        (folder / "__init__.py").touch()
+    (package / "worker.py").write_text("def main(root, scope, mode):\n    raise SystemExit('copy ' + mode)\n")
+    monkeypatch.setattr(sfx_worker, "__file__", str(package / "worker.py"))
+
+    def request(action):
+        return sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
+
+    assert request("start")["state"] == "queued"
+    sfx_worker._MONITORS[workspace.root, "abc"].wait(timeout=60)
+    report = request("search")
+    assert report["state"] == "failed" and "copy watch" in report["error"]
+    assert request("status")["state"] == "failed"
+    shutil.rmtree(copy)
+    assert Path(sfx_worker._MONITORS.pop((workspace.root, "abc")).args[0]).is_file()

@@ -3,9 +3,9 @@ from pathlib import Path
 
 import pytest
 
-from clipflow.application.mcp.animation import animate_cut, load_animation
-from clipflow.application.mcp.animation_cut import Placement, bind_cut
-from clipflow.application.mcp.workspace import Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.picture.animation.cut import Placement, bind_cut
+from clipflow.picture.animation.snapshots import animate_cut, load_animation
 
 
 @pytest.fixture
@@ -17,7 +17,7 @@ def cut(tmp_path, monkeypatch):
         {"asset_path": "two.mp4", "timeline_start": 12.5, "timeline_end": 13,
          "source_start": 3, "source_end": 4, "speed": 2}]}
     (tmp_path / "cut.edit_plan.json").write_text(json.dumps(data))
-    monkeypatch.setattr("clipflow.rendering.animation_video.probe_video",
+    monkeypatch.setattr("clipflow.picture.rendering.animation_video.probe_stream",
                         lambda path: {"nb_frames": "30", "avg_frame_rate": "30/1"})
     return Workspace(tmp_path)
 
@@ -44,7 +44,7 @@ def test_rejects_disagreement(cut, monkeypatch):
     with pytest.raises(ValueError, match="exceeds"):
         bind_cut(cut, "cut.mp4", "cut.edit_plan.json", [
             Placement(clips=[0], effects=[{"kind": "flash", "id": "hit", "end": 11}])], 30)
-    monkeypatch.setattr("clipflow.rendering.animation_video.probe_video",
+    monkeypatch.setattr("clipflow.picture.rendering.animation_video.probe_stream",
                         lambda path: {"nb_frames": "29", "avg_frame_rate": "30/1"})
     with pytest.raises(ValueError, match="matching"):
         bind_cut(cut, "cut.mp4", "cut.edit_plan.json", [], 30)

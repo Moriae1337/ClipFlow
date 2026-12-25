@@ -4,17 +4,16 @@ import asyncio
 import json
 import sys
 from contextlib import nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("mcp")
 
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.infrastructure import live_windows
-from clipflow.interfaces.mcp.compact import create_compact_server
-from clipflow.interfaces.mcp.live_events import Observation, observe
+from clipflow.agent.mcp.live_events import Observation, observe
+from clipflow.agent.mcp.server import create_server
+from clipflow.core.workspace import Workspace
+from clipflow.live import activity as live_windows
 
 
 @pytest.fixture
@@ -32,11 +31,11 @@ def events(folder):
 def test_all_tools_report_even_validation_failures(tmp_path, active):
     from mcp.server.fastmcp.exceptions import ToolError
 
-    server = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
 
     async def exercise():
         tools = await server.list_tools()
-        assert len(tools) == 14
+        assert len(tools) == 15
         for tool in tools:
             if tool.name == "project_context":
                 args = {"guide_for": "compose_layers"}
@@ -50,7 +49,7 @@ def test_all_tools_report_even_validation_failures(tmp_path, active):
             assert start["call"] == end["call"]
             assert start["phase"] == "started"
             assert end["phase"] == ("done" if tool.name == "project_context" else "failed")
-        assert len(events(active)) == 28
+        assert len(events(active)) == 2 * len(tools)
         assert "PRIVATE_ARGUMENT" not in (active / ".activity.json").read_text()
 
     asyncio.run(exercise())
@@ -95,7 +94,9 @@ def test_inactive_or_broken_viewer_preserves_result(tmp_path, monkeypatch):
 
             monkeypatch.setattr(live_windows, "writer", fail)
         assert asyncio.run(observe(workspace, invoke, "preview_edit", {})) is result
-        assert not list(folder.iterdir())
+        # No player: nothing is published, and only the journal keeps the call, without its result.
+        assert [path.name for path in folder.iterdir()] == [".journal.sqlite3"]
+        assert b"do not serialize" not in (folder / ".journal.sqlite3").read_bytes()
 
 
 def make_movie(path):
@@ -144,39 +145,19 @@ def test_worker_completion_snapshots_and_seeks_only_matching_file(tmp_path, acti
     assert len(list(active.glob("*.mp4"))) == 1
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell and WPF")
-def test_native_stdio_live(tmp_path, monkeypatch):
-    """Follow a real stdio timeline export and frame inspection without any marker commands."""
-    import subprocess
-    from concurrent.futures import ThreadPoolExecutor
-
+def test_native_stdio_live(tmp_path):
+    """Follow a real stdio timeline export and frame inspection while a player shows the folder."""
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    from clipflow.interfaces.commands import live
-
     make_movie(tmp_path / "cut.mp4")
     folder = tmp_path / "output/live"
-    ready = tmp_path / "ready"
-    harness = Path(__file__).with_name("live_window.ps1")
-    original = subprocess.Popen
-
-    def launch(command, **kwargs):
-        if isinstance(command, list) and "-STA" in command:
-            command = [*command[:5], str(harness), *command[6:], command[5], str(ready)]
-        return original(command, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", launch)
+    folder.mkdir(parents=True)
 
     async def exercise():
-        for _ in range(160):
-            if ready.exists():
-                break
-            await asyncio.sleep(0.05)
-        assert ready.exists()
         params = StdioServerParameters(
             command=sys.executable,
-            args=["-m", "clipflow.interfaces.mcp_server", "--workspace", str(tmp_path)],
+            args=["-m", "clipflow.agent.mcp_server", "--workspace", str(tmp_path)],
         )
         async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
             await session.initialize()
@@ -210,11 +191,8 @@ def test_native_stdio_live(tmp_path, monkeypatch):
                 "review_edit", action="frames", options={"video": render["video"], "timestamps": [1, 2.5]}
             )
 
-    with ThreadPoolExecutor(1) as pool:
-        viewer = pool.submit(live._desktop, folder)
+    with live_windows.listener(folder.resolve()):  # What the Qt player holds while it shows the folder.
         asyncio.run(exercise())
-        assert viewer.result(timeout=40) == 0
-        assert ready.read_text().strip() == "passed"
     assert [item["phase"] for item in events(folder)] == ["started", "done"] * 5
     assert events(folder)[-1]["marker"] == events(folder)[-5]["render"]
     assert events(folder)[-3]["render"] != events(folder)[-5]["render"]
@@ -225,9 +203,9 @@ def test_native_stdio_live(tmp_path, monkeypatch):
 def test_preview_worker_publishes_without_a_second_call(tmp_path, active, monkeypatch):
     from threading import Event
 
-    from clipflow.application.editing import agent_cut
-    from clipflow.application.mcp.jobs import EditJobs
-    from clipflow.interfaces.mcp import live_events
+    from clipflow.agent.jobs import EditJobs
+    from clipflow.agent.mcp import live_events
+    from clipflow.editing.cut import agent_cut
 
     plan = tmp_path / "trial.edit_plan.json"
     plan.write_text("{}")
@@ -248,9 +226,9 @@ def test_preview_worker_publishes_without_a_second_call(tmp_path, active, monkey
 
     monkeypatch.setattr(live_events, "write_json_atomic", record)
     monkeypatch.setattr(agent_cut, "apply_cut", render)
-    jobs = EditJobs(Workspace(tmp_path), operations=object())
+    jobs = EditJobs(Workspace(tmp_path))
     try:
-        server = create_compact_server(jobs)
+        server = create_server(jobs)
         reply = asyncio.run(server.call_tool("preview_edit", {"plan": str(plan)}))
         assert json.loads(reply[0].text)["state"] == "rendering"
         assert not list(active.glob("*.mp4"))
@@ -265,7 +243,6 @@ def test_preview_worker_publishes_without_a_second_call(tmp_path, active, monkey
         jobs.close()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Native registration")
 def test_parallel_events_isolated_bounded_and_session_scoped(tmp_path):
     import time
     from collections import Counter
@@ -304,7 +281,7 @@ def test_parallel_events_isolated_bounded_and_session_scoped(tmp_path):
 def test_observer_does_not_add_tokens_or_change_failures(tmp_path, active, monkeypatch):
     from mcp.server.fastmcp.exceptions import ToolError
 
-    server = create_compact_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
 
     async def call():
         result = await server.call_tool("project_context", {"guide_for": "compose_layers"})
@@ -316,3 +293,30 @@ def test_observer_does_not_add_tokens_or_change_failures(tmp_path, active, monke
     monkeypatch.setattr(live_windows, "writer", lambda folder: nullcontext(False))
     assert asyncio.run(call()) == enabled
     assert len(events(active)) == 4
+
+
+def test_the_first_video_of_an_unnamed_edit_opens_the_player_and_appears_there(tmp_path, monkeypatch):
+    from clipflow.agent import live_command
+
+    started, running = [], SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(live_command, "_opened", None)
+    monkeypatch.setattr(live_command, "_offered", set())
+    monkeypatch.setattr(live_command, "find_spec", lambda name: object())
+    monkeypatch.setattr(live_command, "_screen", lambda env: env)
+    monkeypatch.setattr(live_command.processes, "popen", lambda command, **o: started.append(command) or running)
+    monkeypatch.delenv("CLIPFLOW_OPEN_LIVE")
+    make_movie(tmp_path / "cut.mp4")
+    workspace, folder = Workspace(tmp_path), tmp_path / "output/live"
+
+    def finish(route, result):
+        Observation(workspace, route, {}).send("done", result)
+
+    finish("preview_edit", {"state": "failed", "error": "No video"})
+    finish("inspect_music", {"state": "done"})
+    assert not started and not folder.exists()
+    finish("preview_edit", {"state": "done", "preview": "cut.mp4"})
+    assert len(started) == 1 and len(list(folder.glob("*.mp4"))) == 1
+    assert events(folder)[-1]["render"]
+    running.poll = lambda: 0  # The user closed the window.
+    finish("preview_edit", {"state": "done", "preview": "cut.mp4"})
+    assert len(started) == 1

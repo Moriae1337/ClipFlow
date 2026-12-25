@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.application.editing.narration import narrate
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.narration import Narration
-from clipflow.narration import cloud
+from clipflow.core.contracts.sound.speech import Narration
+from clipflow.core.workspace import Workspace
+from clipflow.sound import cloud_voices
+from clipflow.sound.narration import narrate
 
 
 def test_import_retimes_by_sample_and_checks_content(tmp_path):
@@ -61,7 +61,7 @@ def test_provider_approval_and_word_clock(monkeypatch, tmp_path):
             )
         ).encode()
 
-    monkeypatch.setattr(cloud, "_request", fake)
+    monkeypatch.setattr(cloud_voices, "_request", fake)
     ws = Workspace(tmp_path)
     args = dict(phrases=[dict(text="A b")], voice="demo", start=0.4)
     with pytest.raises(ValueError, match="approval"):
@@ -79,7 +79,7 @@ def test_provider_approval_and_word_clock(monkeypatch, tmp_path):
         assert phrase["start"] == 0.4 and phrase["end"] == 0.5
         host, path, headers, body = calls[-1]
         if name == "elevenlabs":
-            assert cloud.eleven_voices()["voices"] == [dict(id="demo", name="Demo")]
+            assert cloud_voices.eleven_voices()["voices"] == [dict(id="demo", name="Demo")]
             assert host == "api.elevenlabs.io" and path.endswith(
                 "/demo/with-timestamps?output_format=wav_24000"
             )
@@ -105,8 +105,78 @@ def test_cloud_error_has_no_credentials_or_response_body(monkeypatch):
         def close(self):
             pass
 
-    monkeypatch.setattr(cloud, "HTTPSConnection", lambda *a, **kw: Denied())
+    monkeypatch.setattr(cloud_voices, "HTTPSConnection", lambda *a, **kw: Denied())
     monkeypatch.setenv("ELEVENLABS_API_KEY", "private-value")
     with pytest.raises(ValueError, match="429") as err:
-        cloud.speak("elevenlabs", "some text", "test", "custom")
+        cloud_voices.speak("elevenlabs", "some text", "test", "custom")
     assert "private-value" not in str(err.value)
+
+
+def test_compact_tools_keep_cloud_voices_out_of_local_calls(monkeypatch, tmp_path):
+    import asyncio
+    from unittest.mock import Mock
+
+    pytest.importorskip("mcp")
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    from clipflow.agent.mcp.server import create_server
+
+    sent = []
+    wav = tmp_path / "result.wav"
+    sf.write(wav, np.ones(2400) * 0.1, 24000)
+    monkeypatch.setattr(cloud_voices, "_request", lambda *args: sent.append(args) or wav.read_bytes())
+    monkeypatch.setenv("FISH_API_KEY", "secret-test-only")
+    server = create_server(Mock(workspace=Workspace(tmp_path)))
+
+    def call(tool, request):
+        result = asyncio.run(server.call_tool(tool, dict(action="narrate", options=dict(request=request))))
+        return json.loads(result[0].text)
+
+    speech = dict(provider="fish", allow_cloud="fish", voice="demo", phrases=[dict(text="Hello")])
+    for request in (speech, json.dumps(speech)):
+        with pytest.raises(ToolError, match="search_online"):
+            call("prepare_audio", request)
+    with pytest.raises(ToolError, match="approval"):
+        call("search_online", dict(speech, allow_cloud=None))
+    assert not sent
+    take = call("search_online", speech)
+    assert len(sent) == 1 and take["audio"]["tracks"][0]["role"] == "voice"
+    assert call("prepare_audio", dict(provider="wav", phrases=[dict(wav="result.wav")]))["phrases"][0]["samples"] == 4800
+
+
+def test_fish_inline_reference_and_streaming_header(monkeypatch, tmp_path):
+    import msgpack
+
+    path = tmp_path / "sample.wav"
+    sf.write(path, np.ones(2400) * 0.1, 24000)
+    raw = path.read_bytes()
+    stream = raw[:4] + b"\xff" * 4 + raw[8:40] + b"\x00\xff\xff\xff" + raw[44:]
+    assert cloud_voices._fish_wav(stream) == raw
+    sent = []
+    monkeypatch.setenv("FISH_API_KEY", "test")
+    monkeypatch.setattr(cloud_voices, "_request", lambda *args: sent.append(args) or stream)
+    args = dict(provider="fish", allow_cloud="fish", reference_wav=path.name,
+                reference_text="Sample", phrases=[dict(text="Test")], reuse=True)
+    for change in (dict(voice="id"), dict(reference_text=None), dict(provider="wav")):
+        with pytest.raises(ValueError):
+            Narration(**(args | change))
+    for text in ("Sample", "Sample", "Updated"):
+        narrate(Workspace(tmp_path), Narration(**(args | dict(reference_text=text))))
+    assert len(sent) == 2
+    item = msgpack.unpackb(sent[0][-1], raw=False)["references"][0]
+    assert item["text"] == "Sample" and item["audio"].startswith(b"RIFF")
+
+
+def test_fish_status_excludes_account_details(monkeypatch):
+    from unittest.mock import Mock
+
+    conn = Mock()
+    monkeypatch.setattr(cloud_voices, "HTTPSConnection", lambda *args, **kwargs: conn)
+    monkeypatch.setenv("FISH_API_KEY", "test")
+    response = conn.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b'{"credit": 123}'
+    assert cloud_voices.check_fish() == dict(state="authenticated")
+    response.status = 403
+    assert cloud_voices.check_fish() == dict(state="forbidden", status=403)
+    assert conn.request.call_args.args == ("GET", "/wallet/self/api-credit")

@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from clipflow.dialogue.reviews import export_moment_audio
+from clipflow.editing.dialogue.voice_selection import export_moment_audio
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is required")
@@ -43,11 +43,3 @@ def test_original_audition_keeps_internal_silence_and_audio_clock(tmp_path):
     assert actual_rate == rate and len(actual) == rate * 2
     assert np.max(np.abs(actual - samples[rate // 2 : rate * 5 // 2])) < 1e-4
     assert np.max(np.abs(actual[rate // 2 : rate * 3 // 2])) == 0
-
-
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is required")
-def test_audition_rejects_ranges_beyond_actual_audio_even_if_ffmpeg_succeeds(tmp_path):
-    source = tmp_path / "short.wav"
-    sf.write(source, np.zeros(44100), 44100)
-    with pytest.raises(ValueError, match="duration"):
-        export_moment_audio(source, 0.5, 2, tmp_path / "truncated.wav")

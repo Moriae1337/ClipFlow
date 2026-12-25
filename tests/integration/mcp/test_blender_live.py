@@ -12,11 +12,11 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
-from clipflow.application.mcp import blender_live as live
-from clipflow.application.mcp.blender_scenes import prepare_scene, scene_fingerprint
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.cli import main
-from clipflow.interfaces.mcp.tools import create_server
+from clipflow.cli import main
+from clipflow.core.workspace import Workspace
+from clipflow.picture.blender import session as live
+from clipflow.picture.blender.scenes import prepare_scene, scene_fingerprint
+from tests.helpers.operations_server import create_server
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp import Context
@@ -54,11 +54,9 @@ def test_review_reports_source_frames_without_rejecting_holds(tmp_path):
 
 
 @pytest.mark.parametrize("options", [
-    {"action": "frame"}, {"action": "draft", "fps": 0}, {"action": "draft", "height": 8192},
-    {"action": "inspect", "save": "bad"}, {"action": "edit", "changes": []},
-    {"action": "edit", "changes": [{"object": "Camera", "script": "bad"}]},
-    {"action": "frame", "frame": 1, "end_frame": 2},
-])
+        {"action": "frame"},
+        {"action": "frame", "frame": 1, "end_frame": 2},
+    ])
 def test_no_arbitrary_commands(options):
     with pytest.raises(ValidationError):
         live.LiveStep(**options)

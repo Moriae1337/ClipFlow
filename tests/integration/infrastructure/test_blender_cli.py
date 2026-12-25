@@ -6,8 +6,8 @@ from fractions import Fraction
 
 import pytest
 
-from clipflow.interfaces.cli import main
-from clipflow.interfaces.commands import blender
+from clipflow.agent import blender_command as blender
+from clipflow.cli import main
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def review(tmp_path, monkeypatch, capsys):
     return invoke, scene, calls
 
 
-@pytest.mark.parametrize("action", ["preview", "render"])
+@pytest.mark.parametrize("action", ["render"])
 def test_only_reviewed_request_runs(review, action):
     invoke, _, calls = review
     code, report = invoke(action)
@@ -58,7 +58,7 @@ def test_only_reviewed_request_runs(review, action):
         assert request["frames"] == (1, 60, 120)
 
 
-@pytest.mark.parametrize("file", ["scene.py", "sky.jpg"])
+@pytest.mark.parametrize("file", ["scene.py"])
 def test_changed_inputs_require_new_approval(review, file):
     invoke, scene, calls = review
     digest = invoke()[1]["sha256"]

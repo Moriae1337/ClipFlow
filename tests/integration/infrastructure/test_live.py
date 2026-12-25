@@ -1,17 +1,15 @@
 """Exercise local preview publication, isolation and seeking."""
 
 import json
-import threading
-from http.client import HTTPConnection
 from types import SimpleNamespace
 
 import pytest
 
-from clipflow.application import live_activity
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.interfaces.cli import main
-from clipflow.interfaces.commands import live
-from clipflow.interfaces.commands.live import Player, publish, revisions
+from clipflow.agent import live_command as live
+from clipflow.cli import main
+from clipflow.core.workspace import Workspace
+from clipflow.live import activity as live_activity
+from clipflow.live.versions import publish, revisions
 
 
 def box(kind, payload):
@@ -22,68 +20,20 @@ def box(kind, payload):
 MP4 = box(b"ftyp", b"isom") + box(b"moov", b"header") + box(b"mdat", b"frame data")
 
 
-def test_windows_player_default_and_browser_opt_in(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    monkeypatch.setattr(live, "_desktop", lambda path: calls.append(path) or 0)
-    monkeypatch.setattr(live.Player, "serve_forever", lambda self: calls.append("server"))
-    monkeypatch.setattr(live.webbrowser, "open", lambda url: calls.append("open"))
-    args = ["live", "--port", "0", "--folder", str(tmp_path)]
-    assert main(args) == main([*args, "--browser"]) == main([*args, "--no-open"]) == 0
-    assert calls == [tmp_path, "open", "server", "server"]
-
-
-def test_native_playlist_preserves_order_and_unicode(tmp_path):
-    playlist = tmp_path / "versions.json"
-    live._write_playlist(playlist, {})
-    assert json.loads(playlist.read_text()) == []
-    files = {"v1": tmp_path / "First draft.mp4", "v2": tmp_path / "Final \u2605-tmp01234567.mp4"}
-    for source in files.values():
-        source.write_bytes(MP4)
-    live._write_playlist(playlist, files)
-    entries = json.loads(playlist.read_text())
-    assert [entry["id"] for entry in entries] == list(files)
-    assert [entry["name"] for entry in entries] == ["First draft", "Final \u2605"]
-    assert [entry["path"] for entry in entries] == list(map(str, files.values()))
-    assert not playlist.with_suffix(".tmp").exists()
-
-
-@pytest.fixture
-def request_player(tmp_path):
-    with Player(tmp_path, 0) as server:
-        thread = threading.Thread(target=server.serve_forever, args=(0.02,))
-        thread.start()
-
-        def fetch(path, method="GET", **headers):
-            connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
-            try:
-                connection.request(method, path, headers=headers)
-                response = connection.getresponse()
-                return response.status, response.headers, response.read()
-            finally:
-                connection.close()
-
-        try:
-            yield fetch
-        finally:
-            server.shutdown()
-            thread.join()
-
-
 def test_live_revisions_are_snapshots(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "draft.mp4"
     folder = tmp_path / "output/live"
     source.write_bytes(MP4)
-    assert main(["live", "--publish", str(source)]) == 0
+    assert main(["live", "--publish", str(source), "--why", "A test version for the Live replay."]) == 0
     first = revisions(folder)
     assert len(first) == 1
     source.write_bytes(MP4[:-1])
-    assert main(["live", "--publish", str(source)]) == 1
+    assert main(["live", "--publish", str(source), "--why", "A test version for the Live replay."]) == 1
     assert revisions(folder) == first
     assert not list(folder.glob("*.part"))
     source.write_bytes(MP4 + box(b"free", b"extra"))
-    second = publish(source, folder)
+    second = publish(source, folder, why="A test version for the Live replay.")
     assert second.read_bytes() == source.read_bytes()
     assert next(iter(first.values())).read_bytes() == MP4
     assert len(revisions(folder)) == 2
@@ -94,14 +44,14 @@ def test_agent_marker_is_bound_to_one_snapshot(tmp_path):
     source = tmp_path / "draft.mp4"
     source.write_bytes(MP4)
     args = ["live", "--folder", str(folder), "--at", "3.25", "--note", "Hold this frame"]
-    first = publish(source, folder)
+    first = publish(source, folder, why="A test version for the Live replay.")
     assert main([*args, "--point", "0.45", "0.6"]) == 0
     marker = folder / f".agent-{live_activity.revision_key(first)}.json"
     cue = json.loads(marker.read_text())
     assert cue["point"] == [0.45, 0.6] and cue["seconds"] == 3.25
     assert main([*args, "--point", "1.1", "0"]) == 1
     assert json.loads(marker.read_text()) == cue
-    second = publish(source, folder)
+    second = publish(source, folder, why="A test version for the Live replay.")
     response = [
         SimpleNamespace(type="text", text='{"sampled_times":[1,2,4.25]}'),
         SimpleNamespace(type="image", data="data"),
@@ -144,50 +94,24 @@ def test_live_session_waits_for_new_preview(tmp_path, monkeypatch):
     folder = tmp_path / "live"
     source = tmp_path / "draft.mp4"
     source.write_bytes(MP4)
-    publish(source, folder)
+    publish(source, folder, why="A test version for the Live replay.")
     args = ["live", "--folder", str(folder)]
-    monkeypatch.setattr(live.sys, "platform", "win32")
-    monkeypatch.setattr(live, "_desktop", lambda folder: 0)
+    monkeypatch.setattr("clipflow.live.window.main.run", lambda folder, base=None: 0)
     assert main([*args, "--begin", "First cut"]) == 0
     assert main([*args, "--at", "1"]) == 1
     assert main([*args, "--status", "Checking dialogue"]) == 0
     assert json.loads((folder / ".session.json").read_text())["message"] == "Checking dialogue"
-    new = publish(source, folder)
+    assert main([*args, "--phrase", "Make every\ncut count."]) == 0
+    session = json.loads((folder / ".session.json").read_text())
+    assert (session["title"], session["message"], session["phrase"]) == (
+        "First cut", "Checking dialogue", "Make every cut count.")
+    assert main([*args, "--status", "Rendering"]) == 0
+    assert json.loads((folder / ".session.json").read_text())["phrase"] == "Make every cut count."
+    new = publish(source, folder, why="A test version for the Live replay.")
     assert list(live._session_files(folder).values()) == [new]
     assert main([*args, "--at", "1"]) == 0
-
-
-def test_live_only_lists_finished_local_files(request_player, tmp_path):
-    fetch = request_player
-    assert b"Play from start" in fetch("/")[2]
-    (tmp_path / "private.txt").write_bytes(MP4)
-    (tmp_path / "draft.part").write_bytes(MP4)
-    (tmp_path / ".temp.mp4").write_bytes(MP4)
-    draft = tmp_path / "draft.mp4"
-    draft.write_bytes(MP4[:-1])
-    assert json.loads(fetch("/versions")[2]) == []
-    draft.write_bytes(MP4)
-    (item,) = json.loads(fetch("/versions")[2])
-    assert item["name"] == "draft"
-    assert fetch(item["url"])[2] == MP4
-    assert fetch("/versions", Host="example.org")[0] == 403
-    assert fetch("/private.txt")[0] == 404
-    assert fetch("/media/../draft.mp4")[0] == 404
-    draft.write_bytes(MP4 + box(b"free", b"x"))
-    assert fetch(item["url"])[0] == 404
-    assert json.loads(fetch("/versions")[2])[0]["url"] != item["url"]
-
-
-@pytest.mark.parametrize(
-    "query,left,right",
-    [("0-3", 0, 4), ("8-", 8, len(MP4)), ("-5", len(MP4) - 5, len(MP4)), ("2-999", 2, len(MP4))],
-)
-def test_live_seeking(request_player, tmp_path, query, left, right):
-    (tmp_path / "clip.mp4").write_bytes(MP4)
-    url = json.loads(request_player("/versions")[2])[0]["url"]
-    status, headers, body = request_player(url, Range="bytes=" + query)
-    assert status == 206 and body == MP4[left:right]
-    assert headers["Content-Range"] == f"bytes {left}-{right - 1}/{len(MP4)}"
-    assert headers["Content-Length"] == str(right - left)
-    assert request_player(url, "HEAD")[2] == b""
-    assert request_player(url, Range="bytes=999-")[0] == 416
+    # The agent names a session while the player runs: no second window, no default task text.
+    monkeypatch.setattr("clipflow.live.window.main.run", lambda folder, base=None: pytest.fail("opened a window"))
+    assert main([*args, "--begin", "Second cut", "--phrase", "Let's make them rewind."]) == 0
+    session = json.loads((folder / ".session.json").read_text())
+    assert (session["title"], session["message"], session["phrase"]) == ("Second cut", "", "Let's make them rewind.")

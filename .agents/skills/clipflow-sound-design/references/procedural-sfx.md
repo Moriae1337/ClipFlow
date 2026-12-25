@@ -15,4 +15,4 @@ SFX track in the full mix. Its at marks the start. For a swell, measure the
 offset of the intended accent and subtract it from the target preview time.
 Check for a clipped lead-in or decay. Compare against the unchanged passage
 at matched loudness. Reuse the WAV for identical repeats. Keep its recipe
-separate from a track preset.
+separate from the mix.

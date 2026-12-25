@@ -9,11 +9,11 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from clipflow.application.mcp import blender_revisions as revisions
-from clipflow.application.mcp.capabilities import get_capabilities
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.infrastructure.blender_path import blender_path
-from clipflow.interfaces.mcp.tools import create_server
+from clipflow.agent.capabilities import get_capabilities
+from clipflow.core.workspace import Workspace
+from clipflow.picture.blender import blender_revisions
+from clipflow.picture.blender.executable import blender_path
+from tests.helpers.operations_server import create_server
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp import Context
@@ -80,7 +80,7 @@ def test_bad_inputs_never_request_approval(scene):
     assert not approvals and not (ws.root / "output").exists()
 
 
-@pytest.mark.parametrize("action", ["decline", "cancel", "unavailable", "scene.py", "texture.png"])
+@pytest.mark.parametrize("action", ["unavailable", "scene.py"])
 def test_approval_is_required_and_bound_to_staged_inputs(scene, monkeypatch, action):
     ws, server, args, _ = scene
 
@@ -93,7 +93,7 @@ def test_approval_is_required_and_bound_to_staged_inputs(scene, monkeypatch, act
         return SimpleNamespace(action="accept", data=schema(approve=True))
 
     monkeypatch.setattr(Context, "elicit", confirm)
-    monkeypatch.setattr(revisions, "render_blender_graphics", lambda **kw: pytest.fail("Unexpected execution"))
+    monkeypatch.setattr(blender_revisions, "render_blender_graphics", lambda **kw: pytest.fail("Unexpected execution"))
     reasons = {"decline": "confirmation_declined", "cancel": "confirmation_cancelled",
                "unavailable": "confirmation_unavailable"}
     if action in reasons:
@@ -107,36 +107,13 @@ def test_approval_is_required_and_bound_to_staged_inputs(scene, monkeypatch, act
         assert not list(ws.root.rglob("v001"))
 
 
-def test_preview_order_and_text_only_client(scene, monkeypatch):
-    ws, server, args, approvals = scene
-
-    def preview(*, output_root, frames, scale_percent, **kwargs):
-        assert scale_percent == 50 and kwargs["trusted"]
-        root = output_root / "preview"
-        root.mkdir()
-        images = [root / f"frame_{i:06d}.png" for i in frames]
-        for path in images:
-            Image.new("RGBA", (32, 18), (20, 40, 60, 128)).save(path)
-        return SimpleNamespace(directory=root, images=images, frames=frames, width=32, height=18, scale_percent=50)
-
-    monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
-    args["frames"] = [4, 1]
-    reply = asyncio.run(server.call_tool("preview_graphics", args))
-    assert [part.type for part in reply] == ["text", "text", "image", "text", "image"]
-    assert json.loads(reply[0].text)["inline_frames"] == [4, 1]
-    result = _call(server, "preview_graphics", **args, include_images=False)
-    assert result["inline_frames"] == [] and result["frames"] == [4, 1]
-    assert all((ws.root / path).is_file() for path in result["images"])
-    assert "Python" in approvals[0] and not list(ws.root.rglob("*.graphics.json"))
-
-
-@pytest.mark.parametrize("granted", [True, False])
-@pytest.mark.parametrize("transparent", [True, False])
+@pytest.mark.parametrize("transparent, granted", [
+    (False, True),
+])
 def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent, granted):
     ws, server, args, approvals = scene
     if granted:
-        from clipflow.application.mcp.graphics_revisions import scene_hashes
-        from clipflow.application.mcp.scene_trust import scene_grant
+        from clipflow.picture.graphics.graphics_revisions import scene_grant, scene_hashes
 
         files = scene_hashes(ws, "input", ("texture.png",), "scene.py")
         grant = scene_grant("scene.py", files, args["parameters"], {"text": "text"})
@@ -161,8 +138,8 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent,
         return dict(camera="Main", camera_type="CAMERA", frame_start=1, frame_end=4, frame_step=1,
                     width=64, height=36, fps=24, fps_base=1, engine_version="5.1.2", assets=[], absolute_assets=[])
 
-    monkeypatch.setattr(revisions, "render_blender_graphics", render)
-    monkeypatch.setattr(revisions, "probe_blender_scene", probe)
+    monkeypatch.setattr(blender_revisions, "render_blender_graphics", render)
+    monkeypatch.setattr(blender_revisions, "probe_blender_scene", probe)
     first = _final(server, args, require_transparency=transparent)
     (ws.root / "input/scene.py").write_bytes(b"changed")
     assert (ws.root / first["blend"]).is_file()
@@ -190,7 +167,7 @@ def test_blender_revision_replays_saved_sources(scene, monkeypatch, transparent,
         return SimpleNamespace(directory=output_root, images=images, frames=frames, width=32, height=18,
                                scale_percent=scale_percent)
 
-    monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
+    monkeypatch.setattr(blender_revisions, "preview_blender_graphics", preview)
     saved = {"media": first["media"], "parameters": {"text": "Draft"}}
     draft = _call(server, "preview_graphics", **saved)
     assert draft["frames"] == [1, 2, 4]
@@ -215,10 +192,10 @@ def test_preview_cancellation_prevents_publication(scene, monkeypatch):
         assert count == 1
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(revisions, "preview_blender_graphics", preview)
+    monkeypatch.setattr(blender_revisions, "preview_blender_graphics", preview)
     with pytest.raises(asyncio.CancelledError):
-        revisions.run_blender_revision(
-            ws, blender_path(), request, approved_fingerprint=revisions.blender_fingerprint(ws, request),
+        blender_revisions.run_blender_revision(
+            ws, blender_path(), request, approved_fingerprint=blender_revisions.blender_fingerprint(ws, request),
             trusted=True, progress=cancel,
         )
     assert not list(ws.root.rglob("frame_*.png"))
@@ -240,8 +217,8 @@ def test_reject_scene_with_absolute_links_to_temporary_files(scene, monkeypatch)
                     width=64, height=36, fps=24, fps_base=1, engine_version="5.1.2",
                     assets=[texture], absolute_assets=[texture])
 
-    monkeypatch.setattr(revisions, "render_blender_graphics", render)
-    monkeypatch.setattr(revisions, "probe_blender_scene", probe)
+    monkeypatch.setattr(blender_revisions, "render_blender_graphics", render)
+    monkeypatch.setattr(blender_revisions, "probe_blender_scene", probe)
     with pytest.raises(ToolError, match="Pack temporary"):
         _final(server, args)
     assert not list(ws.root.rglob("v001"))

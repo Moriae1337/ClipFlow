@@ -1,9 +1,16 @@
 import hashlib
 import io
 import json
-import sys
 
-from clipflow.application import weights_setup
+import pytest
+
+from clipflow.setup import weights as weights_setup
+
+
+@pytest.fixture(autouse=True)
+def own_settings_folder(monkeypatch, tmp_path):
+    """Downloads report their progress next to the settings file."""
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
 
 
 def _pin(monkeypatch, tmp_path, data: bytes):
@@ -37,18 +44,18 @@ def test_a_wrong_or_short_download_leaves_nothing_behind(monkeypatch, tmp_path):
         assert list((tmp_path / "sam").iterdir()) == []
 
 
-def test_the_demucs_check_reads_the_torch_cache_without_importing_torch(monkeypatch, tmp_path):
-    monkeypatch.setenv("TORCH_HOME", str(tmp_path))
-    monkeypatch.setitem(sys.modules, "torch", None)  # Any torch import now fails.
-    assert weights_setup.prepare_demucs(fetch=False)["status"] == "missing"
-    cached = tmp_path / "hub/checkpoints" / weights_setup.DEMUCS_FILE
-    cached.parent.mkdir(parents=True)
-    cached.write_bytes(b"w" * weights_setup.FILES["demucs"][4])
-    assert weights_setup.prepare_demucs(fetch=False)["status"] == "present"
+def test_the_demucs_check_wants_the_copy_the_separator_loads(monkeypatch, tmp_path):
+    from clipflow.setup import models as model_setup
+
+    monkeypatch.setattr(model_setup, "model_snapshot", lambda profile, local_only: tmp_path)
+    assert model_setup.prepare_model("demucs")["status"] == "missing"
+    for name in ("955717e8.safetensors", "htdemucs.yaml"):
+        (tmp_path / name).write_bytes(b"model")
+    assert model_setup.prepare_model("demucs")["status"] == "present"
 
 
 def test_the_child_process_entry_prints_one_json_report(monkeypatch, capsys):
-    from clipflow.application import model_setup
+    from clipflow.setup import models as model_setup
 
     monkeypatch.setattr(model_setup, "model_report", lambda profile, fetch: dict(profile=profile, status="present"))
     assert model_setup.main(["sam"]) == 0
@@ -56,9 +63,8 @@ def test_the_child_process_entry_prints_one_json_report(monkeypatch, capsys):
 
 
 def test_download_status_counts_bytes_and_marks_quiet_downloads_stopped(monkeypatch, tmp_path):
-    from clipflow.application import download_status
+    from clipflow.setup import downloads as download_status
 
-    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
     _pin(monkeypatch, tmp_path, b"weights" * 1000)
     seen = []
     monkeypatch.setattr(download_status, "progress", lambda done, total: seen.append((done, total)))
@@ -74,3 +80,20 @@ def test_download_status_counts_bytes_and_marks_quiet_downloads_stopped(monkeypa
         profile="sam", state="failed", done=30, total=120, reason="network", updated=0, started=0, pid=0)
     download_status._write(download_status._file("bandit"), dict(state="running", updated=1.0))
     assert download_status.read_all()["bandit"]["state"] == "stopped"
+
+
+def test_upscale_profiles_report_and_fetch_pinned_weights(monkeypatch, tmp_path):
+    from clipflow.picture.rendering.enhance import enhancement_models
+    from clipflow.setup import models as model_setup
+
+    monkeypatch.setenv("CLIPFLOW_ENHANCEMENT_DIR", str(tmp_path))
+    data = b"anime-weights"
+    monkeypatch.setitem(enhancement_models.WEIGHTS, "anime",
+                        ("https://example.invalid/anime.pth", len(data), hashlib.sha256(data).hexdigest()))
+    monkeypatch.setattr(enhancement_models, "urlopen", lambda url, timeout: io.BytesIO(data))
+    assert model_setup.prepare_model("upscale_anime")["status"] == "missing"
+    assert model_setup.prepare_model("upscale_anime", fetch=True)["status"] == "present"
+    assert (tmp_path / "anime.pth").read_bytes() == data
+    monkeypatch.setattr(enhancement_models, "urlopen", lambda url, timeout: io.BytesIO(b"tampered-data"))
+    (tmp_path / "anime.pth").unlink()
+    assert model_setup.prepare_model("upscale_anime", fetch=True)["error"] == "checksum_mismatch"

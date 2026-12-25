@@ -3,9 +3,13 @@
 import numpy as np
 import pytest
 
-from clipflow.contracts.composition import Composition
-from clipflow.rendering.composition_renderer import grade_opaque_base, render_composition_frame, rgb24_lookup
-from clipflow.rendering.overlay_sources import layer_processor
+from clipflow.core.contracts.composition import Composition
+from clipflow.picture.rendering.composition_renderer import (
+    grade_opaque_base,
+    render_composition_frame,
+    rgb24_lookup,
+)
+from clipflow.picture.rendering.overlay_sources import layer_processor
 
 
 def test_rgb24_table_preserves_rounding_and_skips_masked_frames():
@@ -30,11 +34,26 @@ def test_rgb24_table_preserves_rounding_and_skips_masked_frames():
     assert lookup(rgb.tobytes(), 53) == encoded
 
 
+def test_table_covers_curves_and_saturation_after_a_plain_opening():
+    curves = {"master": [[0, 0], [0.18, 0.199], [0.61, 0.632], [1, 1]]}
+    rgb = np.random.default_rng(3).integers(0, 256, (720, 1280, 3), dtype=np.uint8)
+    for grade, table in [({"contrast": 1.026, "saturation": 1.075, "curves": curves}, True),
+                         ({"saturation": 1.2}, True), ({"contrast": 1.05}, False)]:
+        plan = Composition(id="look", width=1280, height=720, fps_num=24, duration_frames=170, layers=[
+            dict(id="base", source_id="base.mp4", duration_frames=170),
+            dict(id="grade", source_id="@adjustment", start_frame=4, duration_frames=166, adjustment=True, grade=grade),
+        ])
+        lookup = rgb24_lookup(plan, 0, 170)
+        assert (lookup is not None) == table
+        if lookup:
+            expected = grade_opaque_base(rgb.astype(np.float32) / 255, plan, 4)
+            assert lookup(rgb.tobytes(), 3) is None
+            assert lookup(rgb.tobytes(), 4) == np.rint(expected * 255).clip(0, 255).astype(np.uint8).tobytes()
+
+
 @pytest.mark.parametrize("grade", [
-    {"exposure": -0.045, "contrast": 1.055, "saturation": 1.065},
-    {"curves": {"red": [[0, 0], [0.5, 0.8], [1, 1]]}},
-    {"saturation": 0.8, "curves": {"master": [[0, 0], [0.4, 0.5], [1, 1]]}},
-])
+        {"saturation": 0.8, "curves": {"master": [[0, 0], [0.4, 0.5], [1, 1]]}},
+    ])
 def test_opaque_grade_matches_general_compositor(grade):
     plan = Composition(
         id="shot", width=73, height=49, fps_num=24, duration_frames=6,

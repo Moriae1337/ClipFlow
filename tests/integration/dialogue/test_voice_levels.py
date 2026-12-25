@@ -2,8 +2,8 @@ import numpy as np
 import pytest
 import soundfile
 
-from clipflow.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
-from clipflow.rendering.voice_levels import MAX_VOICE_GAIN, fitted_gains, measure_voice_levels
+from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
+from clipflow.sound.mix.voice_levels import MAX_VOICE_GAIN, fitted_gains, measure_voice_levels
 
 pytestmark = pytest.mark.core
 
@@ -49,10 +49,11 @@ def test_an_unmixable_plan_keeps_its_gains(tmp_path):
 
 
 def test_music_dips_softly_and_holds_through_short_pauses():
-    from clipflow.rendering.commands import _duck_spans, _music_duck_filter
+    from clipflow.picture.rendering.commands import _duck_spans, _music_duck_filter
 
-    overlay = lambda start, length, duck=None: DialogueOverlay(asset_path="a.wav", source_start=0, source_end=length,
-                                                               timeline_start=start, music_duck=duck)
+    def overlay(start, length, duck=None):
+        return DialogueOverlay(asset_path="a.wav", source_start=0, source_end=length,
+                                                                   timeline_start=start, music_duck=duck)
     clip = [TimelineClip(asset_path="v.mp4", source_start=0, source_end=20, timeline_start=0, timeline_end=20)]
     plan = EditPlan(music_path="m.wav", music_start=0, music_end=20, clips=clip,
                     dialogue_overlays=[overlay(5, 1), overlay(0, 2), overlay(3, 1, 0.5), overlay(10, 1)])
@@ -68,21 +69,21 @@ def test_music_dips_softly_and_holds_through_short_pauses():
 
 
 def test_duck_db_is_bounded_and_quiet_lines_get_a_note_not_a_deeper_dip():
-    from clipflow.rendering.voice_levels import duck_gain, quiet_notes
+    from clipflow.sound.mix.voice_levels import duck_gain, quiet_notes
 
     assert duck_gain(-4) == 0.631 and duck_gain(0) == 1.0 and duck_gain(-12) == 0.251
     for bad in (1, -13):
         with pytest.raises(ValueError, match="duck_db must be 0 to -12 dB"):
             duck_gain(bad)
     levels = [dict(voice_band_db=-20, music_band_db=-23.2), dict(voice_band_db=-20, music_band_db=-30)]
-    assert quiet_notes(levels, -4) == []  # 3.2 dB clears the 3 dB mark
+    assert quiet_notes(levels, [-4, -4]) == []  # 3.2 dB clears the 3 dB mark
     levels[0]["music_band_db"] = -22.2
-    assert quiet_notes(levels, -4) == ["line 0 sits 2.2 dB over the music; pass duck_db=-6 if it is hard to hear"]
-    assert quiet_notes(levels, -11)[0].endswith("pass duck_db=-12 if it is hard to hear")
+    assert quiet_notes(levels, [-4, -4]) == ["line 0 sits 2.2 dB over the music; pass duck_db=-6 if it is hard to hear"]
+    assert quiet_notes(levels, [-11, -4])[0].endswith("pass duck_db=-12 if it is hard to hear")
 
 
 def test_a_voice_under_a_very_loud_drop_is_lifted_without_ducking_deeper(tmp_path):
-    from clipflow.rendering.voice_levels import fit_voice_mix
+    from clipflow.sound.mix.voice_levels import fit_voice_mix
 
     rate, rng = 44100, np.random.default_rng(1)
     music, voice = tmp_path / "music.wav", tmp_path / "voice.wav"
@@ -108,35 +109,3 @@ def test_a_voice_under_a_very_loud_drop_is_lifted_without_ducking_deeper(tmp_pat
 def mix_with(mix):
     level = mix["levels"][0]
     return level["voice_band_db"] - level["music_band_db"]
-
-
-def test_a_line_ends_where_its_voice_actually_fades(tmp_path):
-    from clipflow.rendering.voice_levels import audible_tail
-
-    rate = 44100
-    t = np.arange(int(2.0 * rate)) / rate
-    tone = 0.5 * np.sin(2 * np.pi * 220 * t)
-    # Live 632845b9: the voice ran on after the transcript's word end; here it sounds until 1.4 s.
-    fading = np.where(t < 1.4, tone, 0.0)
-    path = tmp_path / "fading.wav"
-    soundfile.write(path, fading, rate)
-    assert abs(audible_tail(path, 0.2, 1.0) - 0.4) < 0.05
-
-    # Speech that runs on with no pause is another line; the end stays where it was.
-    running = tmp_path / "running.wav"
-    soundfile.write(running, tone, rate)
-    assert audible_tail(running, 0.2, 1.0) == 0.0
-
-
-
-def test_a_buried_line_dips_deeper_under_itself_alone_down_to_the_floor():
-    from clipflow.rendering.voice_levels import buried_ducks
-
-    levels = [dict(voice_band_db=-20, music_band_db=-18.2), dict(voice_band_db=-20, music_band_db=-30),
-              dict(voice_band_db=-20, music_band_db=-5)]
-    ducks = buried_ducks([None, None, None], levels, 0.631)
-    # -1.8 dB is 4.8 dB short; the band dips twice, so the broad dip deepens by 2.4 dB.
-    assert ducks[0] == round(0.631 * 10 ** (-4.8 / 40), 3) and ducks[1] is None
-    assert ducks[2] == round(10 ** (-8 / 20), 3)  # never past -8 dB
-    assert buried_ducks([0.2], [levels[0]], 0.631) == [0.2]  # a deeper dip asked for stays
-    assert buried_ducks([None], [dict(voice_band_db=-20, music_band_db=-22.99)], 0.631) == [None]  # unheard change

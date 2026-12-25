@@ -7,7 +7,7 @@ description: Choose and audition ClipFlow VFX, transforms, transitions and two-s
 
 For a targeted request skip unrelated steps. Here `tool.action` means `tool(action="action", options={...})`.
 
-For style-specific work, follow the [style index](../clipflow-editing/references/edit-styles.md) to the relevant technique. Reuse guidance already loaded. Skip retiming for locked cuts.
+For a saved style or a reference to match, follow [styles](../clipflow-styles/SKILL.md). Reuse guidance already loaded. Skip retiming for locked cuts.
 
 **Library First.** Before drawing or coding an effect, search `compose_layers.catalog` by visual intent. Audition the closest match against the clean shot at the moment it will appear. If the idea is a layer, inspect that layer in the comparison. A camera test alone cannot tell you how a graphic reads. Revisit the search if a new idea emerges during rendering. Reuse, adapt or combine what works. Keep the shot clean or make a custom version when it serves the scene better. Briefly explain the visible reason or what was missing.
 

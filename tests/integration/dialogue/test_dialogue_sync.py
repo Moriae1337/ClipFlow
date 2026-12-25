@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.application.editing.dialogue_sync import DialogueBinding, align_dialogue
-from clipflow.application.mcp.workspace import Workspace
-from clipflow.contracts.plan import EditPlan
+from clipflow.core.contracts.plan import EditPlan
+from clipflow.core.workspace import Workspace
+from clipflow.editing.dialogue.sync import DialogueBinding, align_dialogue
 from tests.integration.rendering import test_mapped_renderer as fixture
 
 pytestmark = pytest.mark.core
@@ -28,7 +28,7 @@ def test_mcp_dialogue_sync(media):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.interfaces.mcp.tools import create_server
+    from tests.helpers.operations_server import create_server
 
     workspace, plan = setup_plan(media)
     binding = dict(clip=0, overlay=0, stem_origin=1.2, words=[[0, 0.5]])

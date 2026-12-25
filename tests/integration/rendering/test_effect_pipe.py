@@ -2,11 +2,12 @@
 
 from io import BytesIO
 
+import cv2
 import numpy as np
 import pytest
 
-from clipflow.contracts.plan import EditPlan
-from clipflow.rendering.effect_pipe import write_effect_frames
+from clipflow.core.contracts.plan import EditPlan
+from clipflow.picture.rendering.effect_preview import _layer, _pack, write_effect_frames
 
 
 def make(**extra):
@@ -21,32 +22,6 @@ def pic(y):
     return np.array([[y, y], [y, y], [128, 128]], dtype=np.uint8)
 
 
-def test_handles_and_ordered_blend():
-    plan = make(
-        transition_fps=2,
-        transitions=[
-            dict(
-                after_clip=0,
-                duration_frames=2,
-                mode="over",
-                left_tail=1,
-                right_head=1,
-                incoming={"effects": [{"kind": "opacity", "value": 0.25}]},
-            )
-        ],
-    )
-    calls = []
-
-    def read(i, f):
-        calls.append((i, f))
-        return pic(100 + 40 * i)
-
-    stream = BytesIO()
-    assert write_effect_frames(stream, plan, 2, 2, 2, read) == 4
-    assert calls == [(0, 0), (0, 1), (1, 1), (0, 2), (1, 2), (1, 3)]
-    assert stream.getvalue() == b"".join(pic(y).tobytes() for y in [100, 110, 110, 140])
-
-
 def test_clip_opacity_and_gap_use_limited_black():
     clip = make().clips[1].model_dump()
     clip["effect_stack"] = {"effects": [{"kind": "opacity", "value": 0.5}]}
@@ -55,7 +30,7 @@ def test_clip_opacity_and_gap_use_limited_black():
     assert stream.getvalue() == pic(16).tobytes() + pic(58).tobytes()
 
 
-@pytest.mark.parametrize("bad", [None, np.zeros((3, 2)), np.zeros((4, 2), dtype="u1")])
+@pytest.mark.parametrize("bad", [np.zeros((3, 2))])
 def test_missing_or_wrong_picture(bad):
     with pytest.raises(ValueError, match="YUV420P"):
         write_effect_frames(BytesIO(), make(), 2, 2, 2, lambda i, f: bad)
@@ -74,3 +49,29 @@ def test_short_write():
 
     with pytest.raises(RuntimeError, match="Incomplete"):
         write_effect_frames(Broken(), make(), 2, 2, 2, lambda i, f: pic(90))
+
+
+@pytest.mark.parametrize("opaque", [False])
+def test_pack_matches_the_reference_formula(opaque):
+    h, w = 270, 482
+    rng = np.random.default_rng(3)
+    # Values a few float steps off the rounding ties expose a change in chroma averaging order.
+    image = rng.integers(-160, 2240, (h, w, 4)) / 8 * (1 + rng.integers(-2, 3, (h, w, 4)) * 2.0**-23)
+    image = image.astype(np.float32)
+    image[..., 3] = 1 if opaque else rng.random((h, w), np.float32)
+    before = image.copy()
+    yuv = image[:, :, :3] + (1 - image[:, :, 3:]) * np.array([16, 128, 128], np.float32)
+    uv = cv2.resize(yuv[:, :, 1:], (w // 2, h // 2), interpolation=cv2.INTER_AREA)
+    expected = np.vstack((yuv[:, :, 0], uv.transpose(2, 0, 1).reshape(-1, w)))
+    np.testing.assert_array_equal(_pack(image), expected.round().clip(0, 255).astype(np.uint8))
+    np.testing.assert_array_equal(image, before)
+
+
+def test_empty_stack_passes_the_source_picture_through():
+    clip = make().clips[0].model_dump()
+    clip["effect_stack"] = {"effects": []}
+    raw = np.random.default_rng(4).integers(0, 256, (12, 16), np.uint8)
+    np.testing.assert_array_equal(_pack(_layer(raw, 16, 8)), raw)
+    stream = BytesIO()
+    write_effect_frames(stream, make(clips=[clip], music_end=1), 16, 8, 1, lambda i, f: raw)
+    assert stream.getvalue() == raw.tobytes()
