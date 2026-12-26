@@ -1,4 +1,6 @@
 import json
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -526,7 +528,6 @@ def test_seam_problems_name_repeated_footage_and_a_back_jump_is_a_note():
 
 
 def test_look_song_gives_chapters_that_meet_on_beats(monkeypatch, tmp_path):
-    from types import SimpleNamespace
 
     from clipflow.core.contracts.sound.music import MusicAnalysis
 
@@ -801,6 +802,22 @@ def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeyp
         assert jobs._condition.wait_for(lambda: not jobs._cuts, timeout=5)
 
 
+def _catalog(monkeypatch, snapshot, speech=None):
+    database = SimpleNamespace(get_source_analysis=lambda source_id, version: snapshot)
+    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: nullcontext(database))
+    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
+    for module in (cut_attempt, source_look, song_plan):
+        monkeypatch.setattr(module, "source_speech", lambda database, source_id: speech)
+
+
+def _cut_catalog(monkeypatch, snapshot, *, speech=None, transcript=None):
+    _catalog(monkeypatch, snapshot, speech)
+    for module in (cut_attempt, source_look):
+        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: transcript)
+    for module in (cut_report, source_look):
+        monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
+
+
 def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tmp_path):
 
     snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
@@ -816,28 +833,8 @@ def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tm
         assembly.write_text(json.dumps(dict(holds=kwargs.get("holds"))))
         return dict(plan=str(plan), assembly=str(assembly))
 
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return snapshot
-
     monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
-    for module in (cut_report, source_look):
-        monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
+    _cut_catalog(monkeypatch, snapshot)
     chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "he walks away"], source=[0.0, 60.0])
     middle = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "middle.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1])
@@ -861,23 +858,12 @@ def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tm
     (dict(retiming=[dict(clip=0, speed=0.25, interpolation="rife"), dict(clip=1, speed=0.5, interpolation="rife")]), [(10, 14)]),
 ])
 def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path, muted, timing):
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-
     snapshot = dict(shots=[shot("aaaaaaaa1", 0, 5), shot("bbbbbbbb2", 10, 14)])
-    database = SimpleNamespace(get_source_analysis=lambda *args: snapshot)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: nullcontext(database))
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda *args: [(1, 2)])
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda *args: SimpleNamespace(segments=[]))
+    _cut_catalog(monkeypatch, snapshot, speech=[(1, 2)], transcript=SimpleNamespace(segments=[]))
     for module in (cut_attempt, line_placement):
         monkeypatch.setattr(module, "line_spans", lambda analysis, lines: [
         dict(line=0, at_clip=lines[0]["at_clip"], text="Hello", source_start=1, source_end=2, duration=1)
     ])
-    for module in (cut_report, source_look):
-        monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
     for module in (cut_attempt, line_placement):
         monkeypatch.setattr(module, "clear_edges", lambda clip, *args: (clip, None))
     for module in (cut_attempt, source_look, song_plan):
@@ -929,28 +915,8 @@ def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, t
         plan.write_text(json.dumps(dict(clips=clips)))
         return dict(plan=str(plan))
 
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return snapshot
-
     monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: [(2.5, 6.0)])
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
-    for module in (cut_report, source_look):
-        monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
+    _cut_catalog(monkeypatch, snapshot, speech=[(2.5, 6.0)])
     chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "the knife"], source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
@@ -991,28 +957,11 @@ def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, t
 
 
 def _one_shot_catalog(monkeypatch):
-
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            item = shot("abcdef0123456789", 4.0, 6.05)
-            item["motion_profile"] = {"samples": [
-                {"time": 4.5, "score": 0.12567}, {"time": 5.0, "score": 0.8},
-            ]}
-            return dict(shots=[item])
-
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
+    item = shot("abcdef0123456789", 4.0, 6.05)
+    item["motion_profile"] = {"samples": [
+        {"time": 4.5, "score": 0.12567}, {"time": 5.0, "score": 0.8},
+    ]}
+    _catalog(monkeypatch, dict(shots=[item]))
     for module in (cut_attempt, source_look):
         monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
 
@@ -1087,7 +1036,6 @@ def test_song_hits_rank_beats_and_list_only_strong_off_beat_hits():
 
 
 def test_activity_window_preserves_bounds_and_previous_energy():
-    from types import SimpleNamespace
 
     samples = [SimpleNamespace(start=i, end=i+1, energy_db=-15+i, bass_db=3, onset_count=2)
                for i in range(3)]
@@ -1102,7 +1050,6 @@ def test_activity_window_preserves_bounds_and_previous_energy():
 
 
 def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch):
-    from types import SimpleNamespace
 
     audio = tmp_path / "track.wav"
     audio.write_bytes(b"fixture")
@@ -1177,28 +1124,8 @@ def test_try_cut_gives_each_use_of_a_repeated_shot_its_own_need(monkeypatch, tmp
         plan.write_text(json.dumps(dict(clips=clips)))
         return dict(plan=str(plan))
 
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return snapshot
-
     monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
-    for module in (cut_report, source_look):
-        monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
+    _cut_catalog(monkeypatch, snapshot)
     chapter = dict(brief="Rival", story="look, then strike", needs=["the look", "the strike"], source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
@@ -1210,24 +1137,7 @@ def test_try_cut_gives_each_use_of_a_repeated_shot_its_own_need(monkeypatch, tmp
 def test_look_source_names_skipped_runs_and_pages_through_them(monkeypatch, tmp_path):
 
     many = dict(shots=[shot(f"s{i:011d}", float(i), i + 1.0) for i in range(60)])
-
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return many
-
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
+    _catalog(monkeypatch, many)
     for module in (source_look, cut_notes):
         monkeypatch.setattr(module, "frame_sheets", lambda spans: [])
     for module in (cut_report, source_look):
@@ -1369,25 +1279,7 @@ def test_plan_measures_retimed_moments_in_playback_seconds():
 
 
 def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blind(monkeypatch):
-
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return _moment_snapshot()
-
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
+    _catalog(monkeypatch, _moment_snapshot())
     song = dict(chapters=[dict(music_start=0.0, duration=20.0)])
     frame = dict(music_start=0.0, duration=20.0, source=[0.0, 30.0])
     blind = song_plan.plan_song("v.mp4", [dict(frame, needs=["a face", "a knife", "a fall"])], catalog="c",
@@ -1431,28 +1323,8 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
         timing.write_text(json.dumps(dict(timing=dict(fps=30), safe_spans={"0": [[0, 4]]})))
         return dict(plan=str(plan), timing=str(timing))
 
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return snapshot
-
     monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
-    for module in (cut_report, source_look):
-        monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
+    _cut_catalog(monkeypatch, snapshot)
     moments = [dict(shot="aaaaaaaa", saw="close: Gin smiles", role="a smile"),
                dict(shot="bbbbbbbb", saw="wide: a roof", role="the roof", trim=[4.5, 6.5])]
     chapter = dict(brief="Gin", story="a smile", min_hold=0.2, needs=["a smile", "the roof"], moments=moments, source=[0.0, 60.0])
@@ -1684,15 +1556,13 @@ def test_story_notes_are_advisory_and_respect_intentional_jumps():
 
 
 def test_look_shot_shows_speech_and_the_lines_spoken_in_the_shot(monkeypatch, tmp_path):
-    import types
-
     _one_shot_catalog(monkeypatch)
     def seg(text, a, b):
-        return types.SimpleNamespace(text=text, start=a, end=b, words=[])
+        return SimpleNamespace(text=text, start=a, end=b, words=[])
     for module in (cut_attempt, source_look, song_plan):
         monkeypatch.setattr(module, "source_speech", lambda database, source_id: [(4.5, 5.5)])
     for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: types.SimpleNamespace(
+        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: SimpleNamespace(
         segments=[seg("Bye-bye now.", 4.6, 5.4), seg("Later.", 9.0, 10.0)]))
     monkeypatch.setattr("clipflow.source.scenes.cards.create_timed_frame_sheets", lambda path, times, **kw: [])
     monkeypatch.setattr("clipflow.source.scenes.cards.find_inner_cuts", lambda path, start, end: [])
@@ -1758,24 +1628,7 @@ def test_video_without_audio_has_a_finite_silent_interval(tmp_path):
 
 
 def test_plan_song_notes_moments_from_a_part_with_no_sound(monkeypatch):
-
-    class Catalog:
-        def __init__(self, path):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def get_source_analysis(self, source_id, version):
-            return _moment_snapshot()
-
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", Catalog)
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: None)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
+    _catalog(monkeypatch, _moment_snapshot())
     for module in (cut_attempt, source_look, song_plan):
         monkeypatch.setattr(module, "muted_spans", lambda video: [(30.0, 60.0)])
     def moment(sid, role):

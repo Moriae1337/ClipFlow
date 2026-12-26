@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from clipflow.core.onnx_runtime import OnnxModel, memory_budget
+from clipflow.picture.rendering.enhance.interpolation import FilmInterpolator
 
 
 def _run(model: OnnxModel, height: int, width: int, **inputs) -> np.ndarray:
@@ -27,7 +28,7 @@ class RifeOnnx:
         return image[:height, :width].copy()
 
 
-class FilmOnnx:
+class FilmOnnx(FilmInterpolator):
     """Predict midpoints with FILM v1, reaching other moments by halving."""
 
     overlap = 192
@@ -66,30 +67,6 @@ class FilmOnnx:
         y, x = down // 2, across // 2
         a, b = (cv2.copyMakeBorder(frame, y, down - y, x, across - x, cv2.BORDER_CONSTANT) for frame in (left, right))
         return self._image(a, b)[y : y + height, x : x + width].copy()
-
-    def interpolate(self, left, right, alpha: float):
-        """Round to eighths, requiring at most three midpoint predictions."""
-        return self.interpolate_pair(left, right, alpha, {})
-
-    def interpolate_pair(self, left, right, alpha: float, midpoints: dict):
-        """Reuse the three internal nodes of one source pair's subdivision tree."""
-        index = round(alpha * 8)
-        lo, hi = 0, 8
-        while lo < index < hi:
-            mid = (lo + hi) // 2
-            if mid in midpoints:
-                image = midpoints[mid]
-            else:
-                image = self.predict(left, right)
-                if mid % 2 == 0:
-                    midpoints[mid] = image
-            if index == mid:
-                return image
-            if index < mid:
-                right, hi = image, mid
-            else:
-                left, lo = image, mid
-        return left if index == lo else right
 
 
 class CompactOnnx:

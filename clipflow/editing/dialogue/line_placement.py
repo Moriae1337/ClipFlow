@@ -9,7 +9,11 @@ from clipflow.editing.cut.cut_notes import voice_overlap
 from clipflow.editing.dialogue.voice_selection import measure
 from clipflow.editing.review.source_look import inspection_state, manual_audio, transcript_snapshot
 from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_search import source_speech_fraction
+from clipflow.source.dialogue.transcript_search import (
+    source_speech_fraction,
+    speech_intervals,
+    unreliable_segments,
+)
 
 PathLike = Union[Path, str]
 
@@ -27,7 +31,6 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
         ValueError: The range is empty or a transcript selection cannot be resolved.
     """
     from clipflow.source.catalog.catalog_cache import fingerprint_source
-    from clipflow.source.dialogue.transcript_search import unreliable_segments
 
     if not end > start:
         raise ValueError("end must be after start")
@@ -259,13 +262,12 @@ SILENT_MOUTH_SECONDS = 0.5  # less talk than this is a breath or noise, not a se
 def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
                exempt: Sequence[Tuple[float, float]] = ()) -> Optional[Tuple[float, float]]:
     """Return the longest stretch of `[start, end)` with no speech, at least 0.5 s, or `None`."""
-    talk = sorted((max(a, start), min(b, end)) for a, b in speech if b > start and a < end
-                  and not any(x <= a and b <= y for x, y in exempt))
+    talk = speech_intervals(start, end, speech, exempt)
     best, at = None, start
     for a, b in [*talk, (end, end)]:
         if a - at >= SILENT_MOUTH_SECONDS and (best is None or a - at > best[1] - best[0]):
             best = (at, a)
-        at = max(at, b)
+        at = b
     return best
 
 

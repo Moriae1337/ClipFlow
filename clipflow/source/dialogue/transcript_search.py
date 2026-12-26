@@ -1,9 +1,36 @@
 """Measure speech coverage and flag unreliable segments of saved transcripts."""
 
 import re
-from typing import Sequence
+from typing import Iterator, Sequence
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
+
+
+def speech_intervals(
+    start: float,
+    end: float,
+    speech: Sequence[tuple[float, float]],
+    exempt: Sequence[tuple[float, float]] = (),
+) -> Iterator[tuple[float, float]]:
+    """Yield disjoint speech intervals in source seconds inside `[start, end)`, excluding played lines."""
+    merged: list[tuple[float, float]] = []
+    for a, b in sorted((max(start, a), min(end, b)) for a, b in speech if a < end and b > start):
+        if merged and a <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(merged[-1][1], b)
+        elif a < b:
+            merged.append((a, b))
+    played = sorted(exempt)
+    for a, b in merged:
+        for x, y in played:
+            if x >= b:
+                break
+            if y <= a or y <= x:
+                continue
+            if a < x:
+                yield a, x
+            a = y
+        if a < b:
+            yield a, b
 
 
 def source_speech_fraction(
@@ -21,18 +48,7 @@ def source_speech_fraction(
     Returns:
         A rounded fraction from 0 to 1.
     """
-    merged: list[list[float]] = []
-    for a, b in sorted(speech):
-        if merged and a <= merged[-1][1]:
-            merged[-1][1] = max(merged[-1][1], b)
-        else:
-            merged.append([a, b])
-    covered = 0.0
-    for a, b in merged:
-        lo, hi = max(start, a), min(end, b)
-        if hi > lo:
-            own = sum(max(0.0, min(hi, y) - max(lo, x)) for x, y in exempt)
-            covered += max(0.0, hi - lo - own)
+    covered = sum(b - a for a, b in speech_intervals(start, end, speech, exempt))
     return round(min(1.0, covered / (end - start)), 2) if end > start else 0.0
 
 

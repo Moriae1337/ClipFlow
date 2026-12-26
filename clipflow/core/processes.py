@@ -81,13 +81,12 @@ def _timed(launch, command, options: dict):
 
 def run(command, **options) -> subprocess.CompletedProcess:
     """Call `subprocess.run` with an isolated stdin; see the module docstring."""
-    # Look the function up at call time so tests that patch subprocess.run still intercept it.
-    return _timed(lambda *args, **kwargs: subprocess.run(*args, **kwargs), command, options)
+    return _timed(subprocess.run, command, options)
 
 
 def check_output(command, **options):
     """Call `subprocess.check_output` with an isolated stdin; see the module docstring."""
-    return _timed(lambda *args, **kwargs: subprocess.check_output(*args, **kwargs), command, options)
+    return _timed(subprocess.check_output, command, options)
 
 
 def popen(command, **options) -> subprocess.Popen:

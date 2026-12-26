@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import BaseModel
 
+from clipflow.core import processes
 from clipflow.core.contracts.effects.custom_vfx import VFXContext
 from clipflow.core.contracts.effects.effect_stack import PythonEffect
 from clipflow.core.files import direct, write_json_atomic
@@ -121,17 +122,17 @@ def prepare_python(ws, value, fps):
 
 
 _lock = threading.Lock()
-_workers = OrderedDict()
+_workers: OrderedDict[tuple[str, str, bytes], "_Worker"] = OrderedDict()
 
 
 class _Worker:
     def __init__(self):
-        self.folder = Path(tempfile.mkdtemp(prefix="clipflow-vfx-"))
+        self.temp = tempfile.TemporaryDirectory(prefix="clipflow-vfx-", ignore_cleanup_errors=True)
         env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR") if k in os.environ}
-        env.update(TEMP=str(self.folder), TMP=str(self.folder), OPENBLAS_NUM_THREADS="1")
-        self.process = subprocess.Popen(
+        env.update(TEMP=self.temp.name, TMP=self.temp.name, OPENBLAS_NUM_THREADS="1")
+        self.process = processes.popen(
             [sys.executable, "-I", "-B", "-m", "clipflow.picture.effects.python.runtime"],
-            cwd=self.folder.parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            cwd=Path(self.temp.name).parent, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
 
     def close(self):
@@ -139,11 +140,7 @@ class _Worker:
         self.process.wait()
         self.process.stdin.close()
         self.process.stdout.close()
-        try:
-            self.folder.rmdir()
-        except OSError:
-            # A locked temporary directory must not mask rejection or revocation.
-            pass
+        self.temp.cleanup()
 
     def exchange(self, header, image):
         process = self.process
