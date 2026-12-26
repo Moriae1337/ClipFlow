@@ -1,6 +1,6 @@
 """Check where spoken lines start, end and collide."""
 
-
+from clipflow.editing.dialogue.line_placement import quiet_part
 from clipflow.source.dialogue.transcript_search import source_speech_fraction
 
 
@@ -9,6 +9,9 @@ def test_quiet_full_and_partial_shots():
     assert source_speech_fraction(0.0, 5.0, speech) == 0.0
     assert source_speech_fraction(10.5, 13.5, speech) == 1.0
     assert source_speech_fraction(9.0, 11.0, speech) == 0.5
+    played = [(11, 13), (10, 12)]
+    assert source_speech_fraction(10, 14, speech, played) == 0.25
+    assert quiet_part(10, 14, speech, played) == (10, 13)
 
 
 def test_spoken_spans_skip_broken_segments_and_pauses_between_words():

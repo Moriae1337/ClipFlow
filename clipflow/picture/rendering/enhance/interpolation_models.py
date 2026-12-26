@@ -12,6 +12,8 @@ import numpy as np
 import torch
 from torch.nn import functional as F
 
+from clipflow.picture.rendering.enhance.interpolation import FilmInterpolator
+
 
 class Rife:
     """Run the 4.6 NCNN graph using PyTorch tensors and residual flow updates."""
@@ -108,7 +110,7 @@ class Rife:
         return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
 
 
-class Film:
+class Film(FilmInterpolator):
     """Evaluate the Google FILM v1 pyramid with the exported 82-tensor layout."""
 
     def __init__(self, path, device="cuda"):
@@ -205,27 +207,3 @@ class Film:
         if not torch.isfinite(image).all():
             raise ValueError("nonfinite FILM output")
         return (image.float() * 255.5).clamp(0, 255).byte().cpu().numpy()[:, :, ::-1].copy()
-
-    def interpolate(self, left, right, alpha: float):
-        """Round to eighths, requiring at most three midpoint predictions."""
-        return Film.interpolate_pair(self, left, right, alpha, {})
-
-    def interpolate_pair(self, left, right, alpha: float, midpoints: dict):
-        """Reuse the three internal nodes of one source pair's subdivision tree."""
-        index = round(alpha * 8)
-        lo, hi = 0, 8
-        while lo < index < hi:
-            mid = (lo + hi) // 2
-            if mid in midpoints:
-                image = midpoints[mid]
-            else:
-                image = self.predict(left, right)
-                if mid % 2 == 0:
-                    midpoints[mid] = image
-            if index == mid:
-                return image
-            if index < mid:
-                right, hi = image, mid
-            else:
-                left, lo = image, mid
-        return left if index == lo else right

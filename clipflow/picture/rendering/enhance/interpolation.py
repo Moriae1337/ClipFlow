@@ -1,6 +1,7 @@
 """Choose, own and run frame interpolation on a source PTS interval."""
 
 import os
+from abc import ABC, abstractmethod
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -125,6 +126,37 @@ class FrameInterpolator(Protocol):
     """Predict an intermediate BGR uint8 frame from matching source arrays."""
 
     def interpolate(self, left, right, alpha: float): ...
+
+
+class FilmInterpolator(ABC):
+    """Interpolate in eighths using at most three FILM midpoint predictions."""
+
+    @abstractmethod
+    def predict(self, left, right):
+        """Predict the midpoint between two source frames."""
+
+    def interpolate(self, left, right, alpha: float):
+        return self.interpolate_pair(left, right, alpha, {})
+
+    def interpolate_pair(self, left, right, alpha: float, midpoints: dict):
+        """Reuse the three internal nodes of one source pair's subdivision tree."""
+        index = round(alpha * 8)
+        lo, hi = 0, 8
+        while lo < index < hi:
+            mid = (lo + hi) // 2
+            if mid in midpoints:
+                image = midpoints[mid]
+            else:
+                image = self.predict(left, right)
+                if mid % 2 == 0:
+                    midpoints[mid] = image
+            if index == mid:
+                return image
+            if index < mid:
+                right, hi = image, mid
+            else:
+                left, lo = image, mid
+        return left if index == lo else right
 
 
 def weights_file(name: str) -> Path:
