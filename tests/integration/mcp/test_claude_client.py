@@ -1,7 +1,8 @@
-"""Claude Code gets the same guidance as Codex, and measurements where its model cannot hear."""
+"""Claude clients get timed evidence while other clients keep their original media."""
 
 import asyncio
 import json
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,8 +11,12 @@ import pytest
 import soundfile as sf
 
 from clipflow.agent.mcp.server import create_server
+from clipflow.core.contracts.sound.speech import SpeechAnalysis
 from clipflow.core.workspace import Workspace
 from clipflow.setup import settings
+from clipflow.source.catalog.catalog_cache import fingerprint_source
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.dialogue.transcript_store import save_transcript
 
 pytest.importorskip("mcp")
 from mcp.shared.memory import create_connected_server_and_client_session as connect
@@ -42,6 +47,88 @@ def test_only_a_client_that_hears_receives_sound(tmp_path):
     assert report["sound"] == "measured, not heard" and report["seconds"] == [1, 3]
     # Quiet intervals use the file clock, so the hit at 2.0 to 2.1 s is the gap between them.
     assert [round(edge, 2) for pair in report["quiet_intervals_s"] for edge in pair] == [1.0, 2.0, 2.1, 3.0]
+    assert [(r["change"], r["at_s"]) for r in report["sound_changes"]] == [("rise", 2), ("fall", 2.1)]
+
+
+@pytest.fixture
+def pulse(tmp_path):
+    """Pair a one-frame flash at 41/24 s with a 30 ms bass hit at 1.8 s."""
+    path = tmp_path / "input/pulse.mkv"
+    path.parent.mkdir()
+    pcm = np.zeros((5 * 48000, 2), np.float32)
+    pcm[86400:87840] = 0.5 * np.sin(2 * np.pi * 100 * np.arange(1440) / 48000)[:, None]
+    sf.write(tmp_path / "hit.wav", pcm, 48000)
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+        "color=black:s=160x90:r=24:d=5,drawbox=color=white:t=fill:enable='eq(n,41)'",
+        "-i", str(tmp_path / "hit.wav"), "-c:v", "libx264", "-c:a", "pcm_s16le", str(path),
+    ], check=True)
+    return path.relative_to(tmp_path).as_posix()
+
+
+def reports(parts, key):
+    rows = (json.loads(p.text) for p in parts if p.type == "text" and p.text.startswith("{"))
+    return [row for row in rows if key in row]
+
+
+def test_only_claude_brackets_the_flash_and_measures_the_delayed_hit(tmp_path, pulse, monkeypatch):
+    sync = ("review_edit", dict(action="sync", options=dict(video=pulse, start=0, end=5)))
+    claude, = replies(tmp_path, "Claude-Code", [sync])
+    frames, = reports(claude, "frame_indices")
+    assert len(frames["frame_indices"]) == 8
+    assert {40, 41, 42} <= set(frames["frame_indices"])
+    assert frames["visual"][frames["frame_indices"].index(41)]["mean_luma_255"] > 240
+    sound, = reports(claude, "sound")
+    assert sound["picture_change_s"] == pytest.approx(41 / 24, abs=0.001)
+    rise, fall = sound["sound_changes"]
+    assert rise["change"] == "rise" and rise["at_s"] == 1.8 and rise["bass_pct"] > 80
+    assert rise["from_picture_ms"] == pytest.approx(92, abs=1)
+    assert fall["change"] == "fall" and fall["at_s"] <= 1.84
+    assert not any(p.type == "audio" for p in claude)
+
+    def unexpected_scan(*args):
+        pytest.fail("Other clients must not pay for a picture scan")
+
+    monkeypatch.setattr("clipflow.agent.mcp.render_review.sync_context", unexpected_scan)
+    codex, = replies(tmp_path, "codex-mcp-client", [sync])
+    assert replies(tmp_path, "unknown", [sync]) == [codex]
+    assert reports(codex, "frame_indices")[0]["frame_indices"] == list(range(0, 120, 15))
+    assert any(p.type == "audio" for p in codex)
+    assert "hearing" not in reports(codex, "start_here")[0]["start_here"]
+
+
+def test_scoped_claude_sync_keeps_each_windows_clock_and_cached_words(tmp_path, pulse, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_SCOPED_INSPECTION", "1")
+    speech = SpeechAnalysis(file_path=pulse, duration=5, segments=[
+        dict(start=0.4, end=1, text="Before."), dict(start=1.1, end=1.5, text="Wait."),
+    ])
+    with SourceCatalog(Workspace(tmp_path).catalog()) as db:
+        save_transcript(db.connection, fingerprint_source(tmp_path / pulse), speech)
+    sync = ("inspect_media", dict(action="sync", path=pulse, options=dict(ranges=[[2, 3], [1, 2]])))
+    parts, = replies(tmp_path, "claude-code", [sync])
+    assert "picture change" in reports(parts, "advice")[0]["advice"]
+    quiet, hit = reports(parts, "sound")
+    assert quiet["seconds"] == [2, 3]
+    assert not {"transcript_segments", "sound_changes", "picture_change_s"}.intersection(quiet)
+    assert hit["transcript_segments"] == [dict(start=1.1, end=1.5, text="Wait.")]
+    assert hit["sound_changes"][0]["from_picture_ms"] == pytest.approx(92, abs=1)
+
+
+def test_claude_keeps_the_grid_on_small_budgets_or_failed_scans(tmp_path, pulse, monkeypatch):
+    scans = []
+
+    def unavailable(*args, **kwargs):
+        scans.append(args)
+        raise ValueError("No motion data")
+
+    monkeypatch.setattr("clipflow.sound.sfx.sound_cues.shot_cues", unavailable)
+    calls = [("review_edit", dict(action="sync", options=dict(video=pulse, start=0, end=5, frames=n)))
+             for n in (4, 8)]
+    small, normal = replies(tmp_path, "claude-code", calls)
+    assert len(scans) == 1
+    assert reports(small, "frame_indices")[0]["frame_indices"] == [0, 30, 60, 90]
+    assert reports(normal, "frame_indices")[0]["frame_indices"] == list(range(0, 120, 15))
+    assert "from_picture_ms" not in reports(normal, "sound")[0]["sound_changes"][0]
 
 
 def test_a_compaction_hook_repeats_the_start_and_hooks_never_use_it_up(tmp_path):

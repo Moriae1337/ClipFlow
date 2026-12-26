@@ -36,6 +36,7 @@ class Rail(JumpSlider):
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(40)
+        self.compact = False
         self.duration = 0.0
         self.levels: Sequence[float] = ()  # Loudness from 0 to 1, one per `soundtrack.STEP` seconds.
         self.cuts: list[float] = []
@@ -52,8 +53,24 @@ class Rail(JumpSlider):
         # One loud hit must not flatten the rest, so the loudest hundredth of the time is cut off.
         top = sorted(levels)[int(len(levels) * 0.99)] if len(levels) else 0
         self.levels, self.drawn = [min(1.0, float(level / top)) for level in levels] if top else (), ()
-        self.setToolTip("Sound: the taller, the louder. Small ticks are cuts." if self.levels else "")
+        self._update_tip()
         self.update()
+
+    def set_compact(self, compact: bool):
+        """Keep the slider's click and drag area taller than the full-screen track."""
+        self.compact = compact
+        self.setMinimumHeight(20 if compact else 40)
+        self.setStyleSheet("""
+            QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #56636A; }
+            QSlider::sub-page:horizontal { background: #68E09F; border-radius: 2px; }
+            QSlider::handle:horizontal { width: 10px; margin: -3px 0; border-radius: 5px; background: white; }
+        """ if compact else "")
+        self._update_tip()
+        self.update()
+
+    def _update_tip(self):
+        sound = self.levels and not self.compact
+        self.setToolTip("Sound: the taller, the louder. Small ticks are cuts." if sound else "")
 
     def show_muted(self, muted: bool):
         self.muted = muted
@@ -98,6 +115,9 @@ class Rail(JumpSlider):
         painter.drawPixmap(0, 0, self._wave(PLAYED))
 
     def paintEvent(self, event):
+        if self.compact:
+            super().paintEvent(event)
+            return
         if self.duration > 0:
             painter = QPainter(self)
             self._paint_sound(painter)

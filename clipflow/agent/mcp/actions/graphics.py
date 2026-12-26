@@ -10,6 +10,8 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, StrictBool, StrictInt
 
+from clipflow.core import graphics_trust
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,7 +64,7 @@ async def _confirm_render(
 
 
 async def _native_scene(ws, ctx, **options) -> dict:
-    """Confirm a specific native scene operation before opening any Blender file."""
+    """Check profile or per-operation consent before opening a Blender file."""
     import anyio
 
     from clipflow.picture.blender.executable import blender_path
@@ -79,14 +81,15 @@ async def _native_scene(ws, ctx, **options) -> dict:
         f"Input SHA-256 {fingerprint}. Blender runs ClipFlow's Python helper with automatic "
         "scripts disabled. Files can reference external resources. Open only trusted inputs."
     )
-    decision = await confirm_graphics(ctx, message)
+    trusted = await anyio.to_thread.run_sync(graphics_trust.allowed, ws.root)
+    decision = "approved" if trusted else await confirm_graphics(ctx, message)
     if decision != "approved":
         return {"status": "cancelled", "reason": decision}
     return await anyio.to_thread.run_sync(execute_scene, ws, executable, request, fingerprint)
 
 
 class _Renders:
-    """Confirmed scene renders that share one session's host grants and Blender cache."""
+    """Check profile consent per request alongside the session's template grants."""
 
     def __init__(self, jobs):
         from clipflow.picture.blender.blender_revisions import BlenderRenderCache
@@ -108,6 +111,7 @@ class _Renders:
         action = "final MOV"
         if "frames" in prepared:
             action = f"preview frames {prepared['frames']} at {prepared['scale_percent']}%"
+        trusted = trusted or await anyio.to_thread.run_sync(graphics_trust.allowed, self.jobs.workspace.root)
         decision = "approved" if trusted else await _confirm_render(
             ctx, prepared["scene"], prepared.get("revision", 1), action, fingerprint, blender=True,
         )
@@ -155,6 +159,7 @@ class _Renders:
             graphics_approval, self.jobs.workspace, prepared["scene"], prepared["assets"], prepared["parameters"],
             "index.html", self.grants,
         )
+        trusted = trusted or await anyio.to_thread.run_sync(graphics_trust.allowed, self.jobs.workspace.root)
         decision = "approved" if trusted else await _confirm_render(
             ctx, prepared["scene"], prepared["revision"], profile, fingerprint,
         )
@@ -221,7 +226,7 @@ def _register_scene_files(server, jobs, read, write):
     ) -> dict:
         """Inspect a trusted .blend, rendered media or plan/composition layer without saving or rendering.
 
-        Confirm opening in Blender. Search object and material names, filter by Blender type,
+        Search object and material names, filter by Blender type,
         and page 1–32 objects at a time. Includes camera, lights, diagnostics and suggested frames.
         Frame numbers refer to the native scene. Animation flags cover direct object and data animation.
         """
@@ -244,7 +249,7 @@ def _register_scene_files(server, jobs, read, write):
         composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
         changes: Optional[List[BlenderChange]] = None, imports: Optional[List[BlenderAsset]] = None,
     ) -> dict:
-        """Save a separate editable Blender draft after confirmation. The original and edit stay unchanged.
+        """Save a separate editable Blender draft. The original and edit stay unchanged.
 
         Supply a .blend, media or a composition/plan plus layer_id. Import workspace models,
         textures or environments, then edit exact object names. Supply frame for animated properties.
@@ -271,7 +276,7 @@ def _register_blender_sessions(server, jobs, live, write):
         "clipflow/examples": [{"blend": "graphics/orbit.blend"}],
     })
     async def open_blender_session(ctx: Context, blend: str) -> dict:
-        """Open one trusted workspace .blend for live edits and silent drafts after confirmation.
+        """Open one trusted workspace .blend for live edits and silent drafts.
 
         Use the returned session_id with blender_session_step. Close before switching files.
         """
@@ -285,10 +290,13 @@ def _register_blender_sessions(server, jobs, live, write):
             "to new copies, PNG frames and silent MP4 drafts until closed or idle for 10 minutes? "
             "Automatic scripts disabled. External dependencies are not covered by this digest."
         )
-        decision = await confirm_graphics(ctx, message)
+        trusted = await anyio.to_thread.run_sync(graphics_trust.allowed, ws.root)
+        decision = "approved" if trusted else await confirm_graphics(ctx, message)
         if decision != "approved":
             return {"status": "cancelled", "reason": decision}
-        return await anyio.to_thread.run_sync(live.open, request, digest, anyio.from_thread.check_cancelled)
+        return await anyio.to_thread.run_sync(
+            lambda: live.open(request, digest, anyio.from_thread.check_cancelled, require_trust=trusted)
+        )
 
     @server.tool(annotations=live_write, meta={
         "clipflow/category": "editing",
@@ -421,7 +429,7 @@ def _register_graphics_renders(server, jobs, write):
         For a full-frame opaque picture set require_transparency=false. Use straight alpha for overlays.
         use_cache reuses a matching verified Blender result in this session for deterministic inputs.
         Pass all editable top-level parameters. The dimensions, rate and frame count must
-        match the scene. Host-approved templates can render without a prompt. The edit stays unchanged.
+        match the scene. Profile or template trust permits unattended renders. The edit stays unchanged.
         """
         if not scene.strip() or not source_id.strip():
             raise ValueError("Supply a scene directory and source ID")

@@ -113,6 +113,7 @@ ADVICE = (
      "frames or sound could not be checked."),
 )
 _BY_ROUTE = {route: (number, text) for number, (routes, text) in enumerate(ADVICE) for route in routes}
+_UNHEARD = {number: hearing.ADVICE.get(routes[0], text) for number, (routes, text) in enumerate(ADVICE)}
 
 
 def _with_first(result, fields):
@@ -199,6 +200,8 @@ class Advice:
                 ("waiting", WAITING if hears else hearing.WAITING),
                 ("hearing", None if hears else hearing.HEARING), ("about_rules", rules.get("about_rules")),
                 ("user_rules", rules.get("user_rules"))) if value is not None}
+        if not hears:
+            route = route.replace("inspect_media.", "review_edit.").replace("inspect_catalog.lines", "inspect_scene.lines")
         routes = [route]
         if route == "review_edit.workflow":
             options = arguments.get("options")
@@ -207,7 +210,7 @@ class Advice:
             routes = [f"{route}.{op}"] * (op != "feedback") + [f"{route}.feedback"] * _has_comments(result)
         due = [_BY_ROUTE[item] for item in routes if item in _BY_ROUTE and _BY_ROUTE[item][0] not in given]
         if due:
-            fields["advice"] = " ".join(text for _, text in due)
+            fields["advice"] = " ".join(text if hears else _UNHEARD[number] for number, text in due)
         if not fields:
             return result
         reply = _with_first(result, fields)

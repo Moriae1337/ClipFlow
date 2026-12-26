@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         help="Available commands",
-        metavar="{live,blender}",
+        metavar="{live,blender,graphics-trust}",
         parser_class=cast(
             type[argparse.ArgumentParser], partial(argparse.ArgumentParser, allow_abbrev=False)
         ),
@@ -46,9 +46,13 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--qt", action="store_true", help=argparse.SUPPRESS)
 
     blender = subparsers.add_parser("blender", help="Review or run a trusted Blender scene.")
-    blender.add_argument("action", choices=["preview", "render", "live"])
+    blender.add_argument("action", choices=["preview", "render", "live"],
+                         help="With Graphics trust enabled, live batches run immediately.")
     blender.add_argument("--request", type=Path, required=True, help="Workspace JSON request.")
     blender.add_argument("--approve-sha256", help="Execute only the reviewed input digest.")
+
+    trust = subparsers.add_parser("graphics-trust", help="Manage Graphics trust for all projects.")
+    trust.add_argument("action", choices=["status", "allow", "revoke"], nargs="?", default="status")
 
     # Internal commands used by frozen desktop builds instead of `python -m` or `python -c`.
     download = subparsers.add_parser("download-model")
@@ -61,6 +65,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _graphics_trust(args: argparse.Namespace) -> int:
+    """Require interactive consent before enabling Graphics trust for all projects."""
+    from clipflow.core import graphics_trust
+
+    try:
+        if args.action == "allow" and not graphics_trust.allowed():
+            if not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty():
+                print("Enable Graphics trust in ClipFlow Live or an interactive terminal.", file=sys.stderr)
+                return 1
+            print(graphics_trust.WARNING)
+            if input("Type ALLOW ALL to trust graphics in all projects: ") != "ALLOW ALL":
+                print("Cancelled.")
+                return 1
+            graphics_trust.allow()
+        elif args.action == "revoke":
+            graphics_trust.revoke()
+        print("Graphics trust for all projects: " + ("allowed" if graphics_trust.allowed() else "off"))
+        return 0
+    except (EOFError, OSError, ValueError, RuntimeError) as error:
+        print(f"Cannot manage graphics trust: {error}", file=sys.stderr)
+        return 1
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     """Parse a command and dispatch to its owning command family.
 
@@ -68,13 +95,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         Command exit status, or zero after showing help without a command.
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-    settings.apply()
-    api_keys.apply()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help()
         return 0
+    if args.command == "graphics-trust":
+        return _graphics_trust(args)
+    settings.apply()
+    api_keys.apply()
     if args.command == "download-model":
         return import_module("clipflow.setup.models").main([args.profile])
     if args.command == "sfx-worker":

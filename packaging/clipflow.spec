@@ -22,6 +22,7 @@ BUNDLE_ONNX = os.environ.get("CLIPFLOW_BUNDLE_ONNX", "1") != "0"
 
 # Non-Python assets listed in pyproject.toml [tool.setuptools.package-data].
 ASSET_FILES = (
+    ("clipflow/setup/onnx_models.json", "clipflow/setup"),
     ("clipflow/sound/bandit_model/LICENSE", "clipflow/sound/bandit_model"),
     ("clipflow/picture/effects/visual_recipes.json", "clipflow/picture/effects"),
     ("clipflow/live/window/clipflow.svg", "clipflow/live/window"),
@@ -148,7 +149,7 @@ exe_live = EXE(  # type: ignore[name-defined]
     a_live.scripts,
     [],
     exclude_binaries=True,
-    name="ClipFlow",
+    name="ClipFlowLive" if sys.platform == "win32" else "ClipFlow",
     debug=False,
     strip=False,
     upx=False,

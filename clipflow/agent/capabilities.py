@@ -63,7 +63,7 @@ def _inspect(check):
         return {"error": type(exc).__name__}
 
 
-def _blender_status() -> dict:
+def _blender_status(all_projects_trusted: bool) -> dict:
     """Check local Blender configuration without invoking the renderer."""
     from clipflow.picture.blender.executable import blender_path
 
@@ -82,6 +82,7 @@ def _blender_status() -> dict:
         "operations": ["inspect_blender_scene", "edit_blender_scene", "preview_graphics", "render_graphics",
                        "rerender_graphics", "open_blender_session", "blender_session_step", "close_blender_session"],
         "live_session": {"idle_seconds": 600, "draft_sample_limit": 360,
+                         "requires_confirmation": not all_projects_trusted,
                          "draft_available": configured and all(shutil.which(cmd) for cmd in ("ffmpeg", "ffprobe"))},
         "scene_object_page_limit": 32,
         "saved_revision_preview": True,
@@ -89,7 +90,9 @@ def _blender_status() -> dict:
         "asset_kinds": ["model", "environment", "texture"],
         "entrypoint": "scene.py",
         "profiles": ["lossless"],
-        "requires_confirmation": True,
+        "all_projects_trusted": all_projects_trusted,
+        "requires_confirmation": not all_projects_trusted,
+        "native_scene_requires_confirmation": not all_projects_trusted,
         "sandboxed": False,
         "preview_frame_limit": 16,
         "first_frame": 1,
@@ -144,6 +147,7 @@ def health_report(ws, warning=None):
 
 def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     """Report module discovery and local weight files separately from runtime probes."""
+    from clipflow.core import graphics_trust
     from clipflow.core.workspace import SHARED_SFX, shared_sfx_root
     from clipflow.picture.rendering.enhance.interpolation import weights_file
     from clipflow.picture.segmentation.sam2_backend import MODELS
@@ -170,18 +174,21 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
         whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
     whisper["weights_checked"] = bool(whisper["weights"])
     hyperframes = _hyperframes_status()
+    all_projects_trusted = getattr(ws, "root", None) is not None and graphics_trust.allowed(ws.root)
     return {
         "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
         "inference_tested": False,
         "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
         "features": {
-            "blender": _blender_status(),
+            "blender": _blender_status(all_projects_trusted),
             "hyperframes": {
                 **hyperframes,
                 "operation": "rerender_graphics",
                 "operations": ["render_graphics", "rerender_graphics"],
                 "profiles": ["lossless", "prores"],
-                "requires_confirmation": True,
+                "all_projects_trusted": all_projects_trusted,
+                "requires_confirmation": not all_projects_trusted,
+                "sandboxed": False,
                 "supports_parameters": True,
                 "mcp_render_available": hyperframes["configured"],
             },

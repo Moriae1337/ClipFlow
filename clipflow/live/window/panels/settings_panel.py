@@ -11,8 +11,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
 )
 
+from clipflow.core import graphics_trust
 from clipflow.live.window.panels.model_downloads import ModelDownloads
 from clipflow.live.window.panels.settings_cards import SettingsCards, card_id, found_fix
 from clipflow.live.window.panels.settings_detail import SettingDetail
@@ -25,6 +27,7 @@ from clipflow.live.window.widgets import (
     Background,
     Panel,
     amount,
+    button,
     label,
     selectable,
 )
@@ -58,6 +61,9 @@ class SettingsPanel(Panel):
         self.header.addSpacing(16)
         self.header.addWidget(self.summary)
         self.header.addStretch(1)
+        trust = button("Graphics trust…")
+        trust.clicked.connect(self.graphics_trust)
+        self.header.addWidget(trust)
         self.list = selectable(QListWidget())
         self.list.currentItemChanged.connect(lambda *_: self.detail.show_item())
         body = QHBoxLayout()
@@ -76,6 +82,37 @@ class SettingsPanel(Panel):
         self.ahead.setSingleShot(True)
         self.ahead.timeout.connect(self.prepare)
         self.ahead.start(1000)
+
+    def graphics_trust(self):
+        """Let the user allow or revoke graphics operations across all projects."""
+        allowed = graphics_trust.allowed()
+        try:
+            dialog = QMessageBox(self)
+            dialog.setWindowTitle("Graphics trust")
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            dialog.setIcon(QMessageBox.Icon.Warning)
+            dialog.setText("Revoke graphics trust for all projects?" if allowed
+                           else "Trust graphics in all projects?")
+            dialog.setInformativeText(
+                "Future requests will use standard approval checks. Blender Live sessions opened with "
+                "Graphics trust will close on the next command. Running scripts will continue."
+                if allowed else graphics_trust.WARNING
+            )
+            action = "Revoke trust" if allowed else "Allow for all projects"
+            change = dialog.addButton(action, QMessageBox.ButtonRole.AcceptRole)
+            dialog.addButton(QMessageBox.StandardButton.Cancel)
+            dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+            dialog.exec()
+            if dialog.clickedButton() != change:
+                return
+            if allowed:
+                graphics_trust.revoke()
+                self.detail.message.setText("Graphics trust revoked for all projects.")
+            else:
+                graphics_trust.allow()
+                self.detail.message.setText("Graphics trust enabled for all projects.")
+        except (OSError, RuntimeError, ValueError) as error:
+            self.detail.message.setText(str(error))
 
     def _build_sections(self) -> QListWidget:
         """Make the list of sections on the left."""

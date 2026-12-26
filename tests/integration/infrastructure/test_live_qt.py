@@ -1340,11 +1340,16 @@ def test_full_screen_shows_only_the_picture_until_it_is_left(tmp_path, monkeypat
         assert _wait(lambda: window.meta is not None)
         app.processEvents()
         place, size = window.geometry(), window.view.size()
+        editing = (window.restart, window.counter, window.format, window.versions,
+                   window.compare, window.changes_button, window.mark)
+        assert all(widget.isVisible() for widget in editing)
+        normal_height = window.transport.height()
         _key(window, Qt.Key.Key_D)
         _key(window, Qt.Key.Key_F)
         app.processEvents()
         cover = full.cover
         assert cover.isFullScreen() and window.change_panel.isHidden() and window.transport.isHidden()
+        assert not full.message.isVisible()
         assert window.view.window() is cover and window.view.size() == cover.size()
         times = window.player.frame
         QTest.keyClick(cover, Qt.Key.Key_Right)
@@ -1356,19 +1361,43 @@ def test_full_screen_shows_only_the_picture_until_it_is_left(tmp_path, monkeypat
         full._look()
         assert QApplication.overrideCursor() is None and not window.transport.isHidden()
         assert window.transport.geometry().bottom() == cover.rect().bottom()
+        opacity = window.transport.graphicsEffect()
+        assert _wait(lambda: opacity.opacity() == 1)
+        assert window.transport.height() < normal_height
+        assert not any(widget.isVisible() for widget in editing)
+        assert all(widget.isVisible() for widget in (window.play, window.clock, window.volume, window.mute,
+                                                     window.speed, window.loop, window.full_button))
+        assert window.clock.text() == "00:00 / 00:02"
+        assert window.seek.compact and not window.seek.toolTip()
+        assert _wait(lambda: window.seek.maximum() >= 2000)
+        QTest.mouseClick(window.seek, Qt.MouseButton.LeftButton, pos=window.seek.rect().center())
+        assert _wait(lambda: abs(window.seek.value() - 1000) < 50)
         full._rest()
         assert not window.transport.isHidden()  # The pointer is on the controls.
         spot = QPoint(300, 100)
         full._rest()
-        assert window.transport.isHidden() and window.view.size() == cover.size()
+        full.bar_fade.setCurrentTime(full.bar_fade.duration() // 2)
+        halfway = opacity.opacity()
+        assert 0 < halfway < 1 and window.transport.isVisible()
+        full.show_bar()
+        assert opacity.opacity() == halfway
+        assert _wait(lambda: opacity.opacity() == 1)
+        full._rest()
+        assert _wait(window.transport.isHidden) and window.view.size() == cover.size()
+        full.show_bar()
 
         _key(window, Qt.Key.Key_Escape)
         app.processEvents()
         assert not full.active and QApplication.overrideCursor() is None
+        assert window.transport.graphicsEffect() is None
         assert window.view.window() is window and not window.transport.isHidden()
         assert (window.geometry(), window.view.size()) == (place, size)
+        assert all(widget.isVisible() for widget in editing)
+        assert not window.seek.compact and window.transport.height() == normal_height
+        assert window.clock.text() == window.player.frame_clock(window.player.frame)
 
-        _key(window, Qt.Key.Key_F)
+        _key(window, Qt.Key.Key_F11)
+        assert full.active and window.seek.compact
         _key(window, Qt.Key.Key_M)  # A note needs its box, so it ends full screen.
         assert not full.active and window.note_panel.writing and not window.transport.isHidden()
         window.full_button.click()
@@ -1403,11 +1432,52 @@ def test_playback_controls_give_their_room_to_an_open_panel(tmp_path):
         picture = window.stage.geometry()
         for name in ("projects", "library"):
             window.toggle_panel(name)
-            assert window.transport.isHidden() and not window.task.isHidden()
+            assert window.transport.isHidden() and not window.task.isVisible()
             assert window.panels[name].size() == window.stage.size() and window.stage.height() > picture.height()
         assert window.panels["library"].take.text() == f"Attach to note at F{window.player.frame}"
         _key(window.panels["library"], Qt.Key.Key_Escape)
         assert not window.transport.isHidden() and window.stage.geometry() == picture
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_qt_review_strips_take_turns_and_survive_panels(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    publish(_movie(tmp_path / "one.mp4", "red"), folder, why="Check the opening frame.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path)
+    window.show()
+    try:
+        assert _wait(lambda: window.meta is not None)
+        notes, replay, changes = window.note_panel, window.replay.panel, window.change_panel
+        window.notes.click()
+        assert notes.isVisible()
+        _key(window, Qt.Key.Key_R)
+        assert replay.isVisible() and not notes.isVisible()
+        assert _wait(lambda: window.replay.steps)
+        title = replay.title.text()
+        for name in ("projects", "settings", "library", "help"):
+            window.buttons[name].click()
+            assert window.panels[name].isVisible()
+            assert not any(widget.isVisible() for widget in (notes, replay, changes, window.task, window.transport))
+        _key(window.help, Qt.Key.Key_Escape)
+        assert replay.isVisible() and replay.title.text() == title
+        window.changes_button.click()
+        assert changes.isVisible() and not replay.isVisible()
+        window.buttons["projects"].click()
+        window.notes.click()
+        assert notes.isVisible() and not changes.isVisible() and window.panels["projects"].isHidden()
+        _key(window, Qt.Key.Key_Escape)
+        assert notes.isHidden()
+        _key(window, Qt.Key.Key_M)
+        notes.comment.setText("Keep this draft")
+        window.buttons["library"].click()
+        assert not notes.isVisible()
+        _key(window.panels["library"], Qt.Key.Key_Escape)
+        window.changes_button.click()
+        assert notes.isVisible() and changes.isHidden() and notes.comment.text() == "Keep this draft"
+        assert window.focusWidget() is notes.comment
     finally:
         window.close()
         app.processEvents()

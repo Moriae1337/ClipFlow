@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
+from clipflow.core import graphics_trust
 from clipflow.core.files import StagingDirectory
 from clipflow.core.workspace import Workspace
 from clipflow.picture.blender.blender_process import BlenderWorker, encode_draft, verify_samples
@@ -114,15 +115,19 @@ class LiveSession:
             raise ValueError("Unknown or expired Blender session")
 
     def _check(self):
+        if self.require_trust and not graphics_trust.allowed(self.ws.root):
+            raise PermissionError("Graphics trust is off. Reopen the Blender session with approval.")
         if not self.approved or scene_fingerprint(self.ws, self.request) != self.approved:
             raise PermissionError("Scene changed. Open a new session with fresh approval.")
 
-    def open(self, request: dict, approved: str, check=None) -> dict:
+    def open(self, request: dict, approved: str, check=None, *, require_trust: bool = False) -> dict:
+        """Open the reviewed file and recheck profile consent for sessions that rely on it."""
         with self.lock:
             if self.worker:
                 raise ValueError("Close the current Blender session first")
             self.request = dict(request)
             self.approved = approved
+            self.require_trust = require_trust
             self._check()
             self.worker = BlenderWorker(blender_path(), Path(request["blend"]))
             try:

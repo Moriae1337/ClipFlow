@@ -76,6 +76,8 @@ class VersionChanges:
 
     def toggle(self):
         if self.window.change_panel.isHidden():
+            if not self.window.close_strips(self.window.change_panel):
+                return
             self.window.change_panel.show()
             self.load_history()
         else:

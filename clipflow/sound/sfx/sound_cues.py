@@ -73,6 +73,29 @@ def _bands(x):
     return float(power[freq < 180].sum() / total), float(power[freq >= 3000].sum() / total)
 
 
+def review_changes(pcm: np.ndarray, start: float) -> list[dict]:
+    """Locate up to four strong level changes in stereo audio, in seconds from the file origin."""
+    hop = RATE // 50
+    frames = pcm[:len(pcm) // hop * hop].reshape(-1, hop, 2)
+    if len(frames) < 2:
+        return []
+    energy = np.sqrt(np.mean(frames**2, axis=(1, 2)))
+    steps = np.diff(energy)
+    # Keep the first and last differences eligible, without implying silence outside the excerpt.
+    threshold = max(0.0005, 0.12 * energy.max())
+    peaks = [i for direction in (steps, -steps)
+             for i in find_peaks(np.r_[0, direction, 0], distance=5, height=threshold)[0]]
+    strongest = sorted(peaks, key=lambda i: -abs(steps[i - 1]))[:4]
+    changes = []
+    for i in sorted(strongest):
+        rising = steps[i - 1] > 0
+        loud = frames[i:i + 3] if rising else frames[max(0, i - 3):i]
+        bass, _ = _bands(loud.reshape(-1, 2))
+        changes.append(dict(at_s=round(start + int(i) / 50, 5), change="rise" if rising else "fall",
+                            bass_pct=round(100 * bass)))
+    return changes
+
+
 def _music_thresholds(energy, rises):
     """Estimate the local noise floor and typical level on a two-second support."""
     from scipy.ndimage import percentile_filter
@@ -350,7 +373,7 @@ def _motion(samples, mouth, adaptive=False):
     )
 
 
-def shot_cues(ws, video, start, end, mouth=None, adaptive=False):
+def shot_cues(ws, video, start, end, mouth=None, adaptive=False, *, max_width=384):
     """Estimate scene translation and residual motion in an optional normalized mouth rectangle."""
     if not 0 <= start < end or end - start > 10:
         raise ValueError("Use a range of at most 10 seconds.")
@@ -365,7 +388,7 @@ def shot_cues(ws, video, start, end, mouth=None, adaptive=False):
         for item in decode_frames(name, start, end, clock):
             if start <= item.timestamp < end:
                 f = item.frame
-                w = min(f.width, 384)
+                w = min(f.width, max_width)
                 yield (
                     item.timestamp,
                     f.reformat(width=w, height=max(1, round(w * f.height / f.width)), format="gray")
