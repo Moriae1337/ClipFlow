@@ -83,8 +83,8 @@ def sweep_for_wipe(step: VisualRecipe) -> LightSweepEffect:
 def _follow(step: _Recipe) -> _Recipe:
     """Place one post sweep on the half-coverage line of a parallel wipe."""
     sweep = sweep_for_wipe(step)
-    wipe = step.wipe
-    effects = step.post.effects
+    wipe, post = step.wipe, step.post
+    assert isinstance(wipe, LinearWipe) and post is not None
     n = step.duration_frames
     keys = []
     for i in range(n):
@@ -94,7 +94,7 @@ def _follow(step: _Recipe) -> _Recipe:
         keys.append(ScalarKey(at=i / n, value=1 - center if wipe.reverse else center))
     keys.append(ScalarKey(at=1, value=keys[-1].value))
     linked = sweep.model_copy(update={"position": ScalarCurve(keys=tuple(keys))})
-    post = step.post.model_copy(update={"effects": tuple(linked if op is sweep else op for op in effects)})
+    post = post.model_copy(update={"effects": tuple(linked if op is sweep else op for op in post.effects)})
     return step.model_copy(update={"post": post})
 
 
@@ -106,7 +106,8 @@ def shorten_recipe(step: _Recipe, frames: int, *, follow_wipe: bool = False) -> 
         return step.model_copy(deep=True)
     if frames <= 2:
         if isinstance(step, TimedRecipe):
-            return TimedRecipe(duration_frames=frames, alignment=step.alignment)
+            # mypy does not narrow a constrained type variable by isinstance.
+            return TimedRecipe(duration_frames=frames, alignment=step.alignment)  # type: ignore[return-value]
         fitted = PlanTransition(
             after_clip=step.after_clip, duration_frames=frames, alignment=step.alignment,
             beat_time=step.beat_time, left_tail=step.left_tail, right_head=step.right_head,

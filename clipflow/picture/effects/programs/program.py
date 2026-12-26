@@ -1,7 +1,7 @@
 """Run effect stacks in their own frame windows and fit presets into them."""
 
 import re
-from typing import Literal, Union
+from typing import Any, Literal, Union
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
@@ -30,7 +30,7 @@ def render_windowed(
         count = ((window.end or frames) if window else frames) - start
         local = frame - start
         progress = local / count
-        weight = Opacity(value=window.mix).sample(progress) if window else 1.0
+        weight: Any = Opacity(value=window.mix).sample(progress) if window else 1.0
         if not weight:
             continue
         mask = None
@@ -44,7 +44,7 @@ def render_windowed(
     if not active:
         return layer
     samples = len(active[0][5])
-    total = None
+    total: Any = None
     for k in range(samples):
         image = layer
         for effect, single, progress, local, count, poses, weight, mask in active:
@@ -188,5 +188,5 @@ def append_preset(
                 w.start, w.end or duration, duration, frames, f"stack:{len(steps)}:{j}"
             )
             windows.append(w.model_copy(update={"start": start + left, "end": start + right}))
-        steps.append(WindowedStack(effects=step.effects, windows=windows, motion_blur=step.motion_blur))
-    return EffectProgram(frames=target.frames, rate=target.rate, steps=steps)
+        steps.append(WindowedStack(effects=step.effects, windows=tuple(windows), motion_blur=step.motion_blur))
+    return EffectProgram(frames=target.frames, rate=target.rate, steps=tuple(steps))

@@ -148,5 +148,5 @@ def _hook_hub_bars() -> None:
             _active.files[id(bar)] = (min(done, int(bar.total)), int(bar.total))
         return result
 
-    update._clipflow = True
+    update._clipflow = True  # type: ignore[attr-defined]  # Marks the bar as already hooked.
     hub_tqdm.update = update

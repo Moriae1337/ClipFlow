@@ -47,6 +47,8 @@ class MaskSample:
         dx, dy = x_px - self.x_px, y_px - self.y_px
         # Exact quarter turns keep every point on a hard edge on the same side.
         angle = self.angle_deg % 360
+        c: float
+        s: float
         if angle % 90 == 0:
             c, s = ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle // 90)]
         else:

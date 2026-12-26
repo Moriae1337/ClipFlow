@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QToolTip,
     QVBoxLayout,
 )
 
@@ -20,7 +19,7 @@ from clipflow.live.window.widgets import JumpSlider, icon, swatch
 
 GREEN, AMBER, BLUE, RED, DIM, TEXT = "#68E09F", "#FFC172", "#9FCBFA", "#FF9678", "#70787B", "#DCE1E3"
 CHANGE = "#5DCAA5"
-PLACED, PLAYED, AHEAD = "#C3A5F2", "#2F5C46", "#293033"  # Placed sounds; loudness before and after the handle.
+PLAYED, AHEAD = "#4FAF7D", "#56636A"  # Loudness before and after the handle.
 
 
 def version_label(index: Optional[int]) -> str:
@@ -32,25 +31,19 @@ STATUS_COLORS = dict(resolved=DIM, in_progress="#77B7FF", addressed=GREEN, needs
 
 
 class Rail(JumpSlider):
-    """The seek bar over the version's loudness, with cuts, placed sounds, note diamonds, In/Out and the agent."""
-
-    to_agent = Signal(float)  # Seconds, when the agent's triangle is clicked.
-    to_sound = Signal(float)  # Seconds, when the mark of a placed sound is clicked.
+    """The seek bar over the version's loudness, with cuts, note diamonds and In/Out."""
 
     def __init__(self):
         super().__init__()
         self.setMinimumHeight(40)
-        self.setMouseTracking(True)
         self.duration = 0.0
         self.levels: Sequence[float] = ()  # Loudness from 0 to 1, one per `soundtrack.STEP` seconds.
         self.cuts: list[float] = []
-        self.sounds: list[dict] = []  # Name, start and end in seconds, in order of start.
-        self.hovered: list[dict] = []
         self.drawn: tuple = ()
         self.waves: dict[str, QPixmap] = {}
+        self.muted = False
         self.notes: list[tuple[float, str]] = []  # (seconds, status)
         self.range: tuple[Optional[float], Optional[float]] = (None, None)
-        self.agent: Optional[float] = None
         # (start, end, broad) seconds, shown with D. Broad changes (grade, look, sound) often span the
         # whole video, so they get a faint line and do not hide the local ones.
         self.changes: list[tuple[float, float, bool]] = []
@@ -59,63 +52,15 @@ class Rail(JumpSlider):
         # One loud hit must not flatten the rest, so the loudest hundredth of the time is cut off.
         top = sorted(levels)[int(len(levels) * 0.99)] if len(levels) else 0
         self.levels, self.drawn = [min(1.0, float(level / top)) for level in levels] if top else (), ()
+        self.setToolTip("Sound: the taller, the louder. Small ticks are cuts." if self.levels else "")
         self.update()
 
-    def show_sounds(self, sounds: list[dict]):
-        self.sounds, self.hovered = sounds, []
+    def show_muted(self, muted: bool):
+        self.muted = muted
         self.update()
 
     def _x(self, seconds: float) -> float:
         return 3 + (self.width() - 6) * seconds / self.duration
-
-    def mousePressEvent(self, event):
-        # The triangle sits under the groove; a click on it lands exactly on the agent's frame.
-        point = event.position()
-        if (event.button() == Qt.MouseButton.LeftButton and self.agent is not None and self.duration > 0
-                and point.y() >= self.height() - 8 and abs(point.x() - self._x(self.agent)) <= 6):
-            self.to_agent.emit(self.agent)
-            event.accept()
-            return
-        if event.button() == Qt.MouseButton.LeftButton and (group := self._sounds_at(point)):
-            self.to_sound.emit(group[0]["start"])
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event):
-        super().mouseMoveEvent(event)
-        group = [] if self.isSliderDown() else self._sounds_at(event.position())
-        if group != self.hovered:
-            self.hovered = group
-            QToolTip.showText(event.globalPosition().toPoint(), "\n".join(self._describe(s) for s in group), self)
-            self.update()
-
-    def leaveEvent(self, event):
-        super().leaveEvent(event)
-        self.hovered = []
-        self.update()
-
-    @staticmethod
-    def _describe(sound: dict) -> str:
-        end = f"-{sound['end']:.1f}" if sound["end"] > sound["start"] else ""
-        return f"{sound['name']}  {sound['start']:.1f}{end} s"
-
-    def _groups(self) -> list[list[dict]]:
-        """Join sounds whose marks would touch."""
-        groups: list[list[dict]] = []
-        for sound in self.sounds if self.duration > 0 else ():
-            if sound["start"] >= self.duration:
-                continue
-            if groups and self._x(sound["start"]) - self._x(groups[-1][0]["start"]) < 9:
-                groups[-1].append(sound)
-            else:
-                groups.append([sound])
-        return groups
-
-    def _sounds_at(self, point: QPointF) -> list[dict]:
-        if point.y() > 9:
-            return []
-        return next((g for g in self._groups() if abs(point.x() - self._x(g[0]["start"])) <= 5), [])
 
     def _wave(self, color: str) -> QPixmap:
         """Draw the loudness and the cuts in one color; kept until something in the picture changes."""
@@ -128,7 +73,7 @@ class Rail(JumpSlider):
             picture.setDevicePixelRatio(self.devicePixelRatio())
             picture.fill(Qt.GlobalColor.transparent)
             painter = QPainter(picture)
-            middle, room = self.height() / 2, self.height() / 2 - 8
+            middle, room = self.height() / 2, self.height() / 2 - 6
             step = self.duration / max(1, self.width() - 6) / STEP
             for column in range(self.width() - 6):
                 first = int(column * step)
@@ -144,22 +89,13 @@ class Rail(JumpSlider):
         return self.waves[color]
 
     def _paint_sound(self, painter: QPainter):
-        """Show the loudness behind the groove, brighter where already played."""
+        """Show the loudness behind the groove, green where already played, all gray while muted."""
         played = int(self._x(self.value() / 1000))
         painter.drawPixmap(0, 0, self._wave(AHEAD))
+        if self.muted:
+            return
         painter.setClipRect(0, 0, played, self.height())
         painter.drawPixmap(0, 0, self._wave(PLAYED))
-
-    def _paint_marks(self, painter: QPainter):
-        for sound in self.hovered:
-            first = self._x(sound["start"])
-            last = self._x(min(sound["end"], self.duration))
-            painter.fillRect(int(first), 1, max(1, int(last - first)), 2, QColor(PLACED))
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(PLACED))
-        for group in self._groups():
-            x, wide = self._x(group[0]["start"]), 4 if len(group) == 1 else 6
-            painter.drawPolygon(QPolygonF([QPointF(x - wide, 1), QPointF(x + wide, 1), QPointF(x, 8)]))
 
     def paintEvent(self, event):
         if self.duration > 0:
@@ -171,7 +107,6 @@ class Rail(JumpSlider):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self._paint_marks(painter)
         middle = self.height() / 2
         faint = QColor(CHANGE)
         faint.setAlpha(80)
@@ -195,11 +130,6 @@ class Rail(JumpSlider):
             painter.setBrush(QColor(STATUS_COLORS.get(status, "#F0D06D")))
             painter.drawPolygon(QPolygonF([QPointF(x, middle - 9), QPointF(x + 4, middle - 5),
                                            QPointF(x, middle - 1), QPointF(x - 4, middle - 5)]))
-        if self.agent is not None:
-            x = self._x(self.agent)
-            painter.setBrush(QColor(AMBER))
-            painter.drawPolygon(QPolygonF([QPointF(x - 5, self.height()), QPointF(x + 5, self.height()),
-                                           QPointF(x, self.height() - 7)]))
         painter.end()
 
 
@@ -240,6 +170,7 @@ class NotePanel(QFrame):
         self.list.currentIndexChanged.connect(self._picked)
         self.compare_button = self._button("compare", TEXT, lambda: self._emit(self.compare))
         self.original_button = self._button("original", TEXT, lambda: self._emit(self.original))
+        self.original_button.setToolTip("Go to the version and frame the note was written on")
         self.decision = self._button("resolve", GREEN, lambda: self._emit(self.decide))
         self.finished = QPushButton()
         self.finished.setCheckable(True)
@@ -346,7 +277,7 @@ class NotePanel(QFrame):
     def attach(self, title: str, request: str):
         """Hang a Library item on the note being written; clicking its chip takes it off."""
         if request not in [text for _, text in self.attached]:
-            chip = self._button(f"+ {title[:40]}  \u00d7", GREEN, lambda: self._detach(chip))
+            chip: QPushButton = self._button(f"+ {title[:40]}  \u00d7", GREEN, lambda: self._detach(chip))
             chip.setToolTip("Click to remove")
             chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.attached.append((chip, request))
@@ -421,14 +352,18 @@ class NotePanel(QFrame):
             self.title.setText("All notes are resolved. M adds one." if self.every else "No notes yet. M adds one.")
             self.body.setText("")
             return
+        waiting = self.revisions.get(note["revision"]) == max(self.revisions.values(), default=None)
+        self.compare_button.setEnabled(not waiting)
+        self.compare_button.setToolTip("No newer version to compare with yet" if waiting else
+                                       "This version and the newest one side by side; press again to go back")
         self.decision.setText("reopen" if note["status"] == "resolved" else "resolve")
         current = current if current is not None else getattr(self, "current_revision", None)
         if note["revision"] == current:
             where = "original"
         elif note.get("suggestion"):
-            where = f"possible match F{note['suggestion']['frame']} - verify"
+            where = f"written on {version_label(self.revisions.get(note['revision']))}, here likely F{note['suggestion']['frame']}"
         else:
-            where = "original only - no unique match"
+            where = f"written on {version_label(self.revisions.get(note['revision']))}"
         self.title.setText(f"{note['status']}  /  {where}")
         body = note["text"] + (f"  [drawing on F{note['sketch']['frame']}]" if note.get("sketch") else "") + (f"\nagent > {note['reply']}" if note.get("reply") else "")
         self.body.setText(body)

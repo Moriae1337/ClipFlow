@@ -1,10 +1,12 @@
 """Prepare only the snapshots used by ClipFlow's existing Hub-backed models."""
 
 import os
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Literal, Optional
 
 from clipflow.core.contracts.sound.speech import DEFAULT_ASR_MODEL
+from clipflow.setup import exported
 from clipflow.source.catalog.encoder import MODEL, REVISION
 
 ModelProfile = Literal["whisper", "semantic", "clap", "rife", "film"]
@@ -23,6 +25,7 @@ _FILES = {
         "special_tokens_map.json",
         "vocab.txt",
     ),
+    "semantic_onnx": ("onnx/model.onnx", "tokenizer.json"),  # Enough without sentence_transformers.
     # The safetensors copy the vocal separator loads; it never downloads by itself.
     "demucs": ("955717e8.safetensors", "htdemucs.yaml"),
 }
@@ -51,6 +54,22 @@ def model_snapshot(profile: str, local_only: bool) -> Path:
 
 
 def prepare_model(profile: str, *, fetch: bool = False, workspace=None) -> dict:
+    """Check a model, or download its ONNX export unless PyTorch and its weights are already installed."""
+    present = exported.report(profile, workspace)
+    if present:
+        return present
+    if fetch and profile in exported.PROFILES and profile != "semantic":
+        pytorch = find_spec("torch") is not None
+        if pytorch:
+            present = _prepare_pytorch(profile, fetch=False, workspace=workspace)
+            if present["status"] == "present":
+                return present
+        if exported.published() or not pytorch:
+            return exported.fetch(profile, workspace)
+    return _prepare_pytorch(profile, fetch=fetch, workspace=workspace)
+
+
+def _prepare_pytorch(profile: str, *, fetch: bool, workspace=None) -> dict:
     """Check required files locally before allowing an explicit Hub request."""
     if profile == "clap":
         from clipflow.setup.clap import prepare_clap
@@ -85,10 +104,11 @@ def prepare_model(profile: str, *, fetch: bool = False, workspace=None) -> dict:
         except OSError:
             return dict(report, status="error", error="network")
         return dict(report, status="present", weight_bytes=WEIGHTS[key][1], cache_hit=False)
-    files = _FILES[profile]
+    source = "semantic_onnx" if profile == "semantic" and find_spec("sentence_transformers") is None else profile
+    files = _FILES[source]
     for local_only in (True, False) if fetch else (True,):
         try:
-            folder = model_snapshot(profile, local_only)
+            folder = model_snapshot(source, local_only)
         except FileNotFoundError:
             if not local_only:
                 raise
@@ -106,7 +126,7 @@ def prepare_model(profile: str, *, fetch: bool = False, workspace=None) -> dict:
     return {"profile": profile, "status": "missing", "missing_files": missing}
 
 
-def model_report(profile: ModelProfile, *, fetch: bool = False, workspace=None) -> dict:
+def model_report(profile: str, *, fetch: bool = False, workspace=None) -> dict:
     """Return the same sanitized result to CLI and MCP clients."""
     try:
         return prepare_model(profile, fetch=fetch, workspace=workspace)

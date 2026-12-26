@@ -65,7 +65,7 @@ def run_stdio(server) -> None:
 
 def main(argv=None) -> int:
     """Start a local MCP server with explicit workspace and optional dependencies."""
-    parser = argparse.ArgumentParser(description="Control ClipFlow from a connected Codex agent.")
+    parser = argparse.ArgumentParser(description="Control ClipFlow from a connected AI agent.")
     parser.add_argument("--workspace", type=Path, required=True, help="Root containing allowed source media and outputs.")
     parser.add_argument("--compact", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -98,6 +98,13 @@ def main(argv=None) -> int:
         # (2026-12-21, after the old pipeline that imported it at startup was removed).
         import scipy.signal  # noqa: F401
 
+        try:
+            from clipflow.setup.project_skills import install_skills
+
+            if placed := install_skills(workspace):
+                logging.info("Added or updated %d ClipFlow skill files. New agent sessions will read them.", len(placed))
+        except (OSError, ValueError):
+            logging.exception("Could not add the ClipFlow skills. Editing tools remain available.")
         try:
             server = create_server(jobs)
             try:

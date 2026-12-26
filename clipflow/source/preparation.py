@@ -8,7 +8,7 @@ from contextvars import ContextVar, copy_context
 from dataclasses import asdict
 from pathlib import Path
 from threading import Thread
-from typing import Any, Dict, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 from uuid import uuid4
 
 from clipflow.core.contracts.media import CandidateSegment
@@ -23,6 +23,8 @@ from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 from clipflow.source.scenes.shot_windows import analyze_source_any_rate, window_version
 
 logger = logging.getLogger(__name__)
+
+PathLike = Union[str, Path]
 
 
 def transcribe_document(video, *, cache_dir):
@@ -112,7 +114,7 @@ def validate_transcript(analysis: SpeechAnalysis) -> None:
             word_end = word.end
 
 
-def index_source(video_path: Path, catalog_path: Path, *, workers=8):
+def index_source(video_path: PathLike, catalog_path: PathLike, *, workers=8):
     """Persist one source, reusing any complete catalog analysis of the same content.
 
     New sources are cut by parallel constant-frame-rate windows; variable-frame-rate sources are
@@ -158,8 +160,7 @@ def index_source(video_path: Path, catalog_path: Path, *, workers=8):
     return {**snapshot, "indexing_origin": origin}
 
 
-PathLike = Union[str, Path]
-shots_ready = ContextVar("shots_ready", default=None)
+shots_ready: ContextVar[Optional[Callable[[int, float], None]]] = ContextVar("shots_ready", default=None)
 
 
 def known_shots(video: PathLike, catalog: PathLike) -> dict | None:

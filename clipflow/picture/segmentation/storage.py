@@ -40,7 +40,7 @@ class MaskRevision:
     masks: tuple[np.ndarray, ...]
 
     def __post_init__(self) -> None:
-        frozen = []
+        frozen: list[np.ndarray] = []
         for mask in self.masks:
             frozen.append(_snapshot(mask, frozen[0].shape if frozen else None))
         if not frozen:

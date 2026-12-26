@@ -42,7 +42,7 @@ def placement(source: list, options: Adaptation) -> EffectStack:
 
         x, y = .5, min((.74, .26), key=cost)
     transform = dict(scale=options.scale, offset_x=x - .5, offset_y=y - .5)
-    return EffectStack(effects=[dict(kind="motion_tile", mode="transparent", transform=transform)])
+    return EffectStack.model_validate(dict(effects=[dict(kind="motion_tile", mode="transparent", transform=transform)]))
 
 
 def host_grants() -> tuple:

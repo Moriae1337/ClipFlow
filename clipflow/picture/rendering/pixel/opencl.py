@@ -8,7 +8,7 @@ from ctypes import byref, c_char_p, c_int, c_size_t, c_uint, c_uint64, c_void_p
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock, RLock
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -60,7 +60,7 @@ class Device:
 
 
 def _describe(library, handle) -> Device:
-    values = {}
+    values: dict[str, Any] = {}
     for key, code in _NAMES.items():
         text = ctypes.create_string_buffer(256)
         library.clGetDeviceInfo(c_void_p(handle), c_uint(code), c_size_t(256), text, None)
@@ -108,7 +108,8 @@ class Pending:
     """A picture on its way back from the device."""
 
     def __init__(self, queue: "Queue", event: c_void_p, array: np.ndarray, keep) -> None:
-        self.queue, self.event, self.array, self.keep = queue, event, array, keep
+        self.queue, self.array, self.keep = queue, array, keep
+        self.event: Optional[c_void_p] = event  # None once the picture arrived.
 
     def wait(self) -> np.ndarray:
         if self.event is not None:

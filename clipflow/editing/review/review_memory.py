@@ -49,7 +49,7 @@ class Memory(Options):
     offset: int = Field(default=0, ge=0)
 
 
-ACTIONS = {"compare": Compare, "record": Record, "memory": Memory}
+ACTIONS: dict[str, type[Options]] = {"compare": Compare, "record": Record, "memory": Memory}
 
 
 def history_path(workspace) -> Path:

@@ -2,12 +2,13 @@
 
 from math import cos, radians, sin
 from tempfile import TemporaryFile
+from typing import Any
 
 import cv2
 import numpy as np
 
 from clipflow.core.contracts.effects.temporal import TemporalEffect
-from clipflow.picture.rendering.raster.blend import hex_color
+from clipflow.picture.rendering.raster.blend import LUMA, hex_color
 
 
 def pixel_motion_blur(current, previous, shutter: float, limit: float, cut_threshold: float, samples: int):
@@ -23,14 +24,15 @@ def pixel_motion_blur(current, previous, shutter: float, limit: float, cut_thres
         return current
 
     def luma(image):
-        values = image[..., :3] @ np.float32([0.2126, 0.7152, 0.0722])
+        values = image[..., :3] @ LUMA
         return np.rint(values.clip(0, 1) * 255).astype(np.uint8)
 
     a, b = luma(current), luma(previous)
     change = cv2.absdiff(a, b)
     if not change.any() or change.mean() >= 255 * cut_threshold:
         return current
-    flow = cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 4, 17, 4, 5, 1.1, 0)
+    blank: Any = None  # OpenCV accepts a missing first guess; its type hints do not.
+    flow = cv2.calcOpticalFlowFarneback(a, b, blank, 0.5, 4, 17, 4, 5, 1.1, 0)
     speed = cv2.magnitude(flow[..., 0], flow[..., 1])
     # Suppress numerical drift where the local neighborhood is unchanged.
     active = (speed > 0.25) & (cv2.dilate(change, np.ones((5, 5), np.uint8)) > 1)
@@ -157,7 +159,7 @@ def _process(image, step, frame, frames, read):
         h, w = image.shape[:2]
         if step.field == "luma":
             alpha = image[..., 3]
-            light = image[..., :3] @ np.float32([0.2126, 0.7152, 0.0722])
+            light = image[..., :3] @ LUMA
             field = np.divide(light, alpha, out=np.zeros_like(light), where=alpha > 0).clip(0, 1)
         else:
             angle = radians(step.value("angle_deg", progress) % 360)

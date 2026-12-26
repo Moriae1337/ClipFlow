@@ -200,7 +200,7 @@ class EffectGraph(BaseModel):
     @model_validator(mode="after")
     def validate_links(self) -> "EffectGraph":
         seen = {"input"}
-        used = set()
+        used: set[str] = set()
         for node in self.nodes:
             if node.id in seen:
                 raise ValueError(f"Duplicate or reserved graph ID: {node.id}")

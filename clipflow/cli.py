@@ -21,6 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         help="Available commands",
+        metavar="{live,blender}",
         parser_class=cast(
             type[argparse.ArgumentParser], partial(argparse.ArgumentParser, allow_abbrev=False)
         ),
@@ -49,6 +50,14 @@ def build_parser() -> argparse.ArgumentParser:
     blender.add_argument("--request", type=Path, required=True, help="Workspace JSON request.")
     blender.add_argument("--approve-sha256", help="Execute only the reviewed input digest.")
 
+    # Internal commands used by frozen desktop builds instead of `python -m` or `python -c`.
+    download = subparsers.add_parser("download-model")
+    download.add_argument("profile")
+    worker = subparsers.add_parser("sfx-worker")
+    worker.add_argument("workspace")
+    worker.add_argument("scope")
+    worker.add_argument("mode")
+
     return parser
 
 
@@ -65,6 +74,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     if not args.command:
         parser.print_help()
+        return 0
+    if args.command == "download-model":
+        return import_module("clipflow.setup.models").main([args.profile])
+    if args.command == "sfx-worker":
+        import_module("clipflow.sound.sfx.worker").main(args.workspace, args.scope, args.mode)
         return 0
     handlers = {
         "live": ("live", "handle_live"),

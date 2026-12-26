@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from contextlib import closing
 from math import isclose
-from typing import Iterator, Mapping, Optional
+from typing import Any, Generator, Mapping, Optional
 
 from clipflow.core import processes
 from clipflow.core.contracts.plan import EditPlan, TimelineClip
@@ -23,7 +23,7 @@ def select_mapped_frames(
     *,
     interpolation: str = "off",
     session: Optional[InterpolationSession] = None,
-) -> Iterator[DecodedFrame]:
+) -> Generator[DecodedFrame, None, None]:
     """Stream source frames selected by a forward time map."""
     targets = time_map.sample_frames(frame_count)
     if interpolation != "off" and session is None:
@@ -140,7 +140,8 @@ def render_mapped_preview(
         processes.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process,
     ):
         try:
-            with process.stdin as stream:
+            pipe: Any = process.stdin
+            with pipe as stream:
                 cursor = 0
                 for part in parts:
                     first = cursor

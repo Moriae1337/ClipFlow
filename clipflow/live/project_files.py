@@ -126,8 +126,8 @@ def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Opt
         if session != row["started"]:
             used |= set(_RUN.findall(files))
     names: dict[str, set[str]] = {name: set() for name in runs}
-    files = [path for run in runs.values() for path in run.glob("*.json")]
-    for path, text in zip(files, _texts(files)):
+    saved = [path for run in runs.values() for path in run.glob("*.json")]
+    for path, text in zip(saved, _texts(saved)):
         names[path.parent.name].update(_RUN.findall(text))
     left = [name for name in runs if name not in own or name in used]
     kept = set(left)

@@ -7,6 +7,7 @@ import re
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -140,7 +141,7 @@ def save_overlay_generator(
         )
         if canonical_source(_read(module)) != script:
             raise ValueError("Overlay module changed during rendering")
-        settings = dict(
+        settings: dict[str, Any] = dict(
             controls=params.model_dump(mode="json"),
             function=render.__name__,
             settings_class=type(params).__name__,
@@ -189,7 +190,7 @@ def audition_controls(ws: Workspace, path: str) -> dict:
                     or digest_json(manifest)[:24] != movie.parent.name
                     or manifest["files"][graphics_bundle.SIDECAR]["sha256"] != sha256(raw).hexdigest()):
                 return {}
-            params = source.parameters
+            params: Any = source.parameters
         else:
             labels = _Labels.model_validate_json(_read(movie.with_name("overlay.mov.json")))
             if source.engine != "python-overlay" or _revision(source, labels) != movie.parent.name:
@@ -197,7 +198,7 @@ def audition_controls(ws: Workspace, path: str) -> dict:
             params = source.parameters["controls"]
         if not isinstance(params, dict):
             return {}
-        controls = {}
+        controls: dict[str, Any] = {}
         for name, value in params.items():
             if len(controls) == 8:
                 break

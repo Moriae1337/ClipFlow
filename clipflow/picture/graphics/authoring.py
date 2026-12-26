@@ -94,6 +94,7 @@ def create_graphics_scene(
             text = _BLENDER.format(width=width, height=height, count=duration_frames,
                                    rate=round(fps), base=float(round(fps) / fps))
         else:
+            assert gsap is not None
             shutil.copyfile(gsap, draft / "gsap.min.js")
             text = _HTML.format(width=width, height=height, seconds=float(duration_frames / fps))
         (draft / _ENTRY[engine]).write_text(text, encoding="utf8")

@@ -1,7 +1,7 @@
 """Vector illustrations for the settings panel, one small scene per setting or feature (120x60 units)."""
 
 # Each shape is SVG path data with fill/stroke, or a text label positioned by its top-left corner.
-ART = {
+ART: dict[str, list[dict]] = {
     'CLIPFLOW_DATA_DIR': [
         {'d': 'M12,12 h32 l6,7 h58 v33 h-96 z', 'fill': '#22292C', 'stroke': '#68E09F'},
         {'d': 'M26,28 h18 v14 h-18 z M51,28 h18 v14 h-18 z M76,28 h18 v14 h-18 z', 'fill': '#3A4448'},

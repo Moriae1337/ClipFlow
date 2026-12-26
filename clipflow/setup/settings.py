@@ -5,7 +5,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Mapping, MutableMapping, Optional
+from typing import Any, Mapping, MutableMapping, Optional
 
 from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import KEY as PROJECT_DIR
@@ -162,7 +162,8 @@ def validate(key: str, value: str) -> str:
         return _choice(key, value)
     target = Path(value).expanduser()
     if not target.is_absolute():
-        raise ValueError("Use a full path such as C:\\ClipFlow.")
+        example = "C:\\ClipFlow" if os.name == "nt" else str(Path.home() / "ClipFlow")
+        raise ValueError(f"Use a full path such as {example}.")
     if kind == "file" and not target.is_file():
         raise ValueError("This file does not exist.")
     if kind == "dir" and target.exists() and not target.is_dir():
@@ -297,7 +298,7 @@ def move_agent_values() -> dict:
             kept[key] = f"This file already has {saved[key]}."
             continue
         moved.append((key, value))
-    if not moved:
+    if name is None or not moved:
         return dict(moved=[], kept=kept, backup="")
     result = _without_keys(text, name, {key for key, _ in moved})
     if result is None:
@@ -449,7 +450,7 @@ def describe(base: Optional[Path] = None) -> list[dict]:
     rows = []
     for key, group, label, kind, purpose, impact in FIELDS:
         state, where = _state(key, kind, env, base)
-        row = dict(key=key, group=group, label=label, kind=kind, purpose=purpose, impact=impact,
+        row: dict[str, Any] = dict(key=key, group=group, label=label, kind=kind, purpose=purpose, impact=impact,
                    value=saved.get(key, ""), state=state, where=where, status=_check(kind, saved.get(key, "")),
                    environment="" if key in _applied else os.environ.get(key, ""), agent=agent.get(key, ""))
         if row["agent"]:
@@ -496,6 +497,15 @@ def _installed(module: str) -> bool:
         return False
 
 
+def _modules(profile: Optional[str], modules: tuple) -> tuple:
+    """The Python modules a feature needs: ONNX Runtime, unless its model already runs on an installed PyTorch."""
+    from clipflow.setup.exported import PROFILES, exported
+
+    if profile not in PROFILES or not exported(profile) and all(_installed(module) for module in modules):
+        return modules
+    return ("onnxruntime",)
+
+
 def features(rows: list[dict]) -> list[dict]:
     """One entry per feature with a single state and the next step.
 
@@ -511,16 +521,16 @@ def features(rows: list[dict]) -> list[dict]:
     found = []
     for name, title, line, keys, modules, extra, profile in FEATURES:
         parts = [by_key[key] for key in keys]
-        missing = [module for module in modules if not _installed(module)]
+        missing = [module for module in _modules(profile, modules) if not _installed(module)]
         if missing:
             state = "install"
             note = (f"Needs {', '.join(missing)} in ClipFlow's Python: uv sync --extra {extra}" if extra
                     else f"Needs {', '.join(missing)} in ClipFlow's Python.")
-        elif all(part["health"] == "ready" for part in parts) and not _file_missing(profile):
+        elif all(part["health"] == "ready" for part in parts) and not _file_missing(profile, modules):
             state = "ready"
             note = next((part["note"] for part in parts if part.get("fix")), "")
         elif profile and not any(part.get("fix") for part in parts) and (
-                _file_missing(profile) or any(part["state"] == "missing" for part in parts)):
+                _file_missing(profile, modules) or any(part["state"] == "missing" for part in parts)):
             state = "download"
             note = f"Not downloaded yet. It goes to {parts[0]['where']}."
         elif any(part["health"] == "attention" for part in parts):
@@ -544,8 +554,14 @@ def _removal(profile: Optional[str]) -> Optional[dict]:
     return removal.plan(profile) if profile else None
 
 
-def _file_missing(profile: Optional[str]) -> bool:
+def _file_missing(profile: Optional[str], modules: tuple = ()) -> bool:
     """Whether a single-file model is absent although its folder exists, as when RIFE's folder holds only FILM."""
+    from clipflow.setup.exported import exported
+
+    if profile and exported(profile):
+        return False
+    if profile and not all(_installed(module) for module in modules):
+        return True  # PyTorch weights alone cannot run.
     if profile == "rife":
         from clipflow.picture.rendering.enhance.interpolation import weights_file
 
@@ -578,16 +594,19 @@ def _keyless_features() -> list[dict]:
                     purpose=purpose)
 
     def model(name, title, line, purpose, modules, extra, profile=None, auto=""):
-        missing = [module for module in modules if not _installed(module)]
+        missing = [module for module in _modules(profile, modules) if not _installed(module)]
         if missing:
             return entry(name, title, line, "install",
                          f"Needs {', '.join(missing)} in ClipFlow's Python: uv sync --extra {extra}", purpose,
                          missing=missing)
         if not profile:
             return entry(name, title, line, "ready", auto, purpose)
+        from clipflow.setup.exported import exported
         from clipflow.setup.models import model_report
 
-        present = model_report(profile).get("status") == "present"
+        # PyTorch weights alone cannot run.
+        usable = all(_installed(module) for module in modules) or bool(exported(profile))
+        present = usable and model_report(profile).get("status") == "present"
         return entry(name, title, line, "ready" if present else "download",
                      "" if present else "Not downloaded yet.", purpose, profile=profile)
 
@@ -621,3 +640,26 @@ def agent_status() -> dict:
     except (OSError, ValueError):
         connected = False
     return dict(connected=connected, config=str(config), values=sorted(agent_environment()))
+
+
+def claude_status(folder: Optional[Path] = None) -> dict:
+    """Whether Claude Code has ClipFlow's MCP server for this folder, a parent folder or every project."""
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
+    here = Path(folder or Path.cwd()).resolve()
+    places = [here, *here.parents]
+
+    def read(file):
+        try:
+            data = json.loads(file.read_text(encoding="utf8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    user = read(config)
+    projects = user.get("projects")
+    names = {os.path.normcase(place) for place in places}
+    entries = [user, *(value for key, value in (projects if isinstance(projects, dict) else {}).items()
+                       if isinstance(value, dict) and os.path.normcase(Path(key)) in names),
+               *(read(place / ".mcp.json") for place in places)]
+    servers = [entry["mcpServers"] for entry in entries if isinstance(entry.get("mcpServers"), dict)]
+    return dict(connected=any(_clipflow_server(found) is not None for found in servers))

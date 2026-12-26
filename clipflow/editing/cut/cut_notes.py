@@ -2,7 +2,7 @@
 
 import math
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.core.contracts.sound.speech import MOSTLY_SPEECH
 from clipflow.editing.cut.sequence_timing import cut_min_hold
@@ -98,7 +98,7 @@ def _moment_text(where: str, m: dict) -> List[str]:
 
 def _moment_compared(where: str, m: dict, looked: Optional[dict], resolve: Callable) -> List[str]:
     """Check the shots a moment was compared with."""
-    problems = []
+    problems: List[str] = []
     for o in m["over"]:
         other = resolve(o["shot"], where, problems)
         if other is not None and looked is not None and not was_looked(other, looked):
@@ -135,7 +135,9 @@ def moment_findings(k: int, chapter: dict, snapshot: dict, looked: Optional[dict
     from clipflow.editing.cut.sequence_timing import MAX_SHOTS
 
     minimum = cut_min_hold(chapter.get("min_hold"))
-    problems, todo, notes = [], [], []
+    problems: List[str] = []
+    todo: List[str] = []
+    notes: List[str] = []
     a, b = chapter["source"]
     moments, footage, used = chapter["moments"], 0.0, set()
     measure_playback = "min_hold" in chapter or any("speed" in moment for moment in moments)
@@ -268,7 +270,7 @@ LOUD_LEVEL = 7  # look_song energy level (0-9) of a loud passage
 
 
 def still_under_loud(clips: List[dict], motions: List[Optional[float]], energy: List[dict],
-                     voices: List[dict] = ()) -> List[str]:
+                     voices: Sequence[dict] = ()) -> List[str]:
     """Name clips that hold a still shot for long while the music is loud, as notes.
 
     Args:
@@ -349,8 +351,8 @@ def holds_problem(holds: Optional[List[Optional[float]]], duration: float,
     Holds of 27.1 s for 20 s were scaled by 0.74 and the short clips, already at the
     floor, left the whole cut to the long face shots (3.2 s became 1.4 s).
     """
-    given = [h for h in holds or [] if type(h) in (int, float)]
-    if not given:
+    given = [h for h in holds or [] if h is not None and type(h) in (int, float)]
+    if not holds or not given:
         return None
     wished = math.fsum(given) + cut_min_hold(min_hold) * (len(holds) - len(given))
     if wished > duration * (1 + HOLDS_SLACK):

@@ -88,7 +88,8 @@ def _register_mix(server, jobs, read, write):
         from clipflow.sound.sound_review import listen_audio as listen
 
         data = await anyio.to_thread.run_sync(listen, jobs.workspace, path, start, end)
-        return [AudioContent(type="audio", mimeType="audio/wav", data=base64.b64encode(data).decode("ascii"))]
+        return [AudioContent.model_validate(dict(type="audio", mimeType="audio/wav", data=base64.b64encode(data).decode("ascii"),
+                                                 _meta={"clipflow/start": start}))]
 
     @server.tool(annotations=read, meta={
         "clipflow/category": "audio", "clipflow/related": ["listen_audio", "mix_audio", "inspect_frames"],

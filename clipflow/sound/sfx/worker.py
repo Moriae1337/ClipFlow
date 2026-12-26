@@ -111,7 +111,7 @@ SETTLE = 2
 _RUN = ("import sys; root = sys.argv.pop(1); root in sys.path or sys.path.insert(0, root); "
         "from clipflow.sound.sfx.worker import main; main(*sys.argv[1:])")
 _ENDING = {"paused": "pausing", "stopped": "stopping"}
-_MONITORS = {}  # last monitor process started here, by workspace and scope
+_MONITORS: dict = {}  # last monitor process started here, by workspace and scope
 
 
 def _spawn(ws, scope, mode):
@@ -122,8 +122,11 @@ def _spawn(ws, scope, mode):
         flags["start_new_session"] = True
     log = ws.cache_path("clap", f"worker-{scope}")
     with log.open("ab") as stream:
-        return processes.popen(
-            [
+        if getattr(sys, "frozen", False):
+            cli = Path(sys.executable).with_name("clipflow.exe" if os.name == "nt" else "clipflow")
+            command = [str(cli if cli.is_file() else Path(sys.executable)), "sfx-worker", str(ws.root), scope, mode]
+        else:
+            command = [
                 sys.executable,
                 "-I",
                 "-c",
@@ -132,7 +135,9 @@ def _spawn(ws, scope, mode):
                 str(ws.root),
                 scope,
                 mode,
-            ],
+            ]
+        return processes.popen(
+            command,
             stdin=subprocess.DEVNULL,
             stdout=stream,
             stderr=stream,

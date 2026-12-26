@@ -10,7 +10,7 @@ from hashlib import sha256
 from itertools import islice
 from math import isclose, isfinite
 from pathlib import Path
-from typing import Union
+from typing import Any, Optional, Union
 
 from clipflow.core.contracts.effects.effect_stack import ApplyNode, EffectGraph
 from clipflow.core.contracts.effects.parameter_links import NoiseToken, ParameterLink
@@ -74,7 +74,7 @@ def _issues(step: Union[PlanTransition, TimedRecipe]):
             continue
         for index, effect in enumerate(stack.effects):
             where = dict(side=side, index=index)
-            nodes = [(None, effect)]
+            nodes: list[tuple[Optional[str], Any]] = [(None, effect)]
             if isinstance(effect, EffectGraph):
                 nodes = [(n.id, n.effect) for n in effect.nodes if isinstance(n, ApplyNode)]
             for node, op in nodes:
@@ -271,13 +271,14 @@ def expand_recipe(
         result["timing_warnings"] = warnings
     result.update(authored_frames=source.duration_frames, authored_fps=fps)
     if as_stack:
+        assert step.post is not None  # `standalone` recipes are post-only.
         result["stack"] = step.post.model_dump(mode="json", exclude_none=True)
         return result
-    step = PlanTransition(after_clip=after_clip, **dict(step))
-    result["transition"] = step.model_dump(
+    placed = PlanTransition.model_validate(dict(step, after_clip=after_clip))
+    result["transition"] = placed.model_dump(
         mode="json", exclude_none=True, exclude={"left_tail", "right_head"}
     )
-    window = step.window(
+    window = placed.window(
         left_start=0,
         left_end=frames,
         right_start=frames,

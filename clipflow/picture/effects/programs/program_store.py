@@ -4,7 +4,7 @@ import shutil
 from contextlib import ExitStack, closing
 from hashlib import sha256
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -94,7 +94,7 @@ def _load(ws: Workspace, path: str) -> tuple[ProgramSource, str]:
 
 
 def _ids(program: EffectProgram, frame: int | None = None) -> dict[str, tuple[int, int | None]]:
-    ids = {}
+    ids: dict[str, tuple[int, int | None]] = {}
     for i, step in enumerate(program.steps):
         if isinstance(step, TemporalEffect):
             if frame is None or step.active(frame, program.frames):
@@ -175,8 +175,7 @@ def save_preset(ws: Workspace, path: str, revision: str, name: str, include_maps
     if actual != revision:
         raise ValueError("Revision mismatch. Inspect the program before saving.")
     program, files = _preset_files(ws, plan.program) if include_maps else (plan.program, {})
-    version = "clipflow.preset/2" if files else "clipflow.preset/1"
-    preset = EffectPreset(name=name, program=program, version=version)
+    preset = EffectPreset(name=name, program=program, version="clipflow.preset/2" if files else "clipflow.preset/1")
     data = _payload(preset)
     from clipflow.picture.effects.checks import program_check
 
@@ -312,7 +311,7 @@ def _omit(program: EffectProgram, i: int, j: int | None) -> EffectProgram:
     if j is None:
         steps.pop(i)
     else:
-        step = steps[i]
+        step: Any = steps[i]
         effects = step.effects[:j] + step.effects[j + 1 :]
         changes = {"effects": effects}
         if isinstance(step, WindowedStack):
@@ -340,7 +339,7 @@ def review(ws: Workspace, path: str, frames: list[int], omit: list[str]) -> dict
         raise ValueError("Choose up to four distinct operation IDs from inspect_animation.")
     variants = {k: _omit(program, *ids[k]) for k in omit}
 
-    histories = {}
+    histories: dict = {}
 
     def compare(rgb, frame):
         with closing(MapReader()) as maps:

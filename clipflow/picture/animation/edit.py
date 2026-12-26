@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import Field, StrictFloat, StrictInt, model_validator
 
@@ -40,7 +40,7 @@ class Change(Record):
             raise ValueError("Only add and update take fields.")
         if (self.op in ("key", "unkey")) != (self.key is not None):
             raise ValueError("Specify key only with key or unkey operations.")
-        if self.op == "unkey" and (self.key.value is not None or self.key.ease):
+        if self.op == "unkey" and self.key is not None and (self.key.value is not None or self.key.ease):
             raise ValueError("Unkey takes only a parameter and frame.")
         if self.op == "move" and self.index is None:
             raise ValueError("Move needs a destination index.")
@@ -78,7 +78,7 @@ def edit_curve(old: float | ScalarCurve, key: KeyEdit, length: int, remove: bool
     if type(old) not in (int, float) and not isinstance(old, ScalarCurve):
         raise ValueError("Choose an animated scalar control.")
     at = key.frame / length
-    points = ([k.model_dump() for k in old.keys] if isinstance(old, ScalarCurve)
+    points: list[dict[str, Any]] = ([k.model_dump() for k in old.keys] if isinstance(old, ScalarCurve)
               else [{"at": 0, "value": old}, {"at": 1, "value": old}])
     i = next(j for j, p in enumerate(points) if p["at"] >= at)
     exists = points[i]["at"] == at

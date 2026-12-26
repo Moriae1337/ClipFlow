@@ -36,7 +36,7 @@ def _picture(path: Optional[str], size: QSize) -> Optional[QPixmap]:
     if not path:
         return None
     key = f"{path}@{size.width()}"
-    pixmap = QPixmapCache.find(key)
+    pixmap: Optional[QPixmap] = QPixmapCache.find(key)  # type: ignore[call-overload]  # Missing from the Qt hints.
     if pixmap is None or pixmap.isNull():
         pixmap = QPixmap(path).scaled(size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         QPixmapCache.insert(key, pixmap)

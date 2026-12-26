@@ -173,8 +173,8 @@ def session_files(folder: Path, session: Optional[str] = None) -> dict[str, Path
         saved = json.loads((folder / SESSIONS).read_text(encoding="utf8")) if (folder / SESSIONS).is_file() else []
         own = next((s["revisions"] for s in saved if session_id(s.get("started")) == session), ())
         return {key: path for key, path in revisions(folder).items() if key in own}
-    session = folder / ".session.json"
-    previous = set()
-    if session.is_file() and not session.is_symlink():
-        previous.update(json.loads(session.read_text(encoding="utf8"))["previous"])
+    current = folder / ".session.json"
+    previous: set[str] = set()
+    if current.is_file() and not current.is_symlink():
+        previous.update(json.loads(current.read_text(encoding="utf8"))["previous"])
     return {key: path for key, path in revisions(folder).items() if key not in previous}

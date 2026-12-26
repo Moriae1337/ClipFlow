@@ -265,7 +265,8 @@ def narrate(ws: Workspace, request: Narration) -> dict:
         phrases.append(dict(**asset, cached=hit, start=start, end=cursor / RATE, **phrase.model_dump()))
         events.append(dict(path=asset["path"], at=start, duration=asset["samples"] / RATE))
         cursor += round(phrase.pause * RATE)
-    plan = AudioTimeline(duration=cursor / RATE, tracks=[dict(name="Narration", role="voice", events=events)])
+    tracks: list = [dict(name="Narration", role="voice", events=events)]
+    plan = AudioTimeline(duration=cursor / RATE, tracks=tracks)
     snapshot = folder / "narration.json"
     result = dict(
         **settings,

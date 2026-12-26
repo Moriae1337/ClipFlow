@@ -2,11 +2,10 @@
 
 import json
 import math
-import os
 import subprocess
 from fractions import Fraction
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, Sequence
 
 from PIL import Image
 
@@ -41,14 +40,15 @@ def _alpha_range(path: Path, size: tuple[int, int], require_transparency: bool) 
     name = path.name
     try:
         with Image.open(path, formats=("PNG",)) as image:
-            if image.is_animated:
+            if getattr(image, "is_animated", False):
                 raise ValueError(f"Animated PNG: {name}")
             if image.size != size:
                 raise ValueError(f"Unexpected size in {name}: {image.size}")
             image.load()
             if require_transparency and image.mode != "RGBA":
                 raise ValueError(f"Missing RGBA channel: {name}")
-            return image.convert("RGBA").getchannel("A").getextrema()
+            extrema: Any = image.convert("RGBA").getchannel("A").getextrema()
+            return extrema
     except OSError as exc:
         raise ValueError(f"Unreadable frame: {name}") from exc
 
@@ -78,7 +78,7 @@ def validate_blender_frames(
         raise FileNotFoundError(frames)
 
     if preview_frames is not None:
-        indices = preview_frames
+        indices: Sequence[int] = preview_frames
     else:
         indices = range(1, duration_frames + 1)
 
@@ -173,7 +173,7 @@ def probe_blender_scene(
         timeout=60,
         check=True,
         creationflags=(
-            subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            processes.HIDDEN
         ),
     )
 

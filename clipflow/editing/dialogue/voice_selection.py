@@ -206,7 +206,8 @@ def export_moment_audio(source: Path, start: float, end: float, destination: Pat
 
 def prepare_assets(options, voices, directory: Path) -> dict:
     """Reuse identical excerpts within an attempt and preserve the selected source clock."""
-    original, isolated = {}, {}
+    original: dict = {}
+    isolated: dict = {}
     if len(options) != len(voices):
         raise ValueError("Every voice needs one source selection")
     for option, voice in zip(options, voices):

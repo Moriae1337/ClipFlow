@@ -6,6 +6,7 @@ from pathlib import Path
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.files import write_json_atomic
 from clipflow.editing.cut import agent_cut
+from clipflow.editing.cut.cut_report import list_voices
 from clipflow.editing.dialogue import line_placement, speech_review
 from clipflow.editing.dialogue.dialogue_timing import caption_words, spoken_spans
 from clipflow.editing.dialogue.speech_review import cut_artifact
@@ -58,11 +59,11 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     check.update(dialogue_diagnostics=diagnostics)
     problems = check.get("problems", [])
     result = dict(status="problems" if problems else "ok", plan=str(output), previous_plan=str(plan),
-                  problems=problems, voices=agent_cut.list_voices(voices), dialogue_diagnostics=diagnostics,
+                  problems=problems, voices=list_voices(voices), dialogue_diagnostics=diagnostics,
                   dialogue_intervals=speech_review.intervals(clips, voices), next="check_cut the new plan")
     if include_words:
         result.update(transcript_id=revision, word_time_basis="preview_seconds")
-        if voices:
+        if voices and analysis is not None:
             times = caption_words(analysis, anchored, voices, edit.music_start, edit.music_end)
             for row, words in zip(result["voices"], times):
                 row.update(words)

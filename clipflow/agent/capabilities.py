@@ -101,14 +101,21 @@ def _hyperframes_status() -> dict:
     from clipflow.core.paths import hyperframes_paths
 
     try:
-        hyperframes_paths()
+        node, cli = hyperframes_paths()
     except (ValueError, OSError) as error:
         return {
             "configured": False,
             "reason": type(error).__name__ if getattr(error, "filename", None) else str(error),
             "runtime_verified": False,
         }
-    return {"configured": True, "runtime_verified": False}
+    gsap = cli.parents[2] / "gsap/dist/gsap.min.js" if len(cli.parents) > 2 else None
+    return {
+        "configured": True,
+        "runtime_verified": False,
+        # Agents run catalog, add, check and snapshot themselves: none of them has a ClipFlow action.
+        "command": [str(node), str(cli)],
+        **({"gsap": str(gsap)} if gsap and gsap.is_file() else {}),
+    }
 
 
 def health_report(ws, warning=None):
@@ -140,13 +147,19 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     from clipflow.core.workspace import SHARED_SFX, shared_sfx_root
     from clipflow.picture.rendering.enhance.interpolation import weights_file
     from clipflow.picture.segmentation.sam2_backend import MODELS
+    from clipflow.setup.exported import exported
     from clipflow.sound.bandit import BanditEffectsSeparator
 
     def sam(filename):
         root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
         return _file(root / filename)
 
-    def feature(modules, **files):
+    def feature(modules, profile=None, **files):
+        found = exported(profile, ws) if profile else []
+        if found:  # An exported model runs without PyTorch.
+            modules, files = ("onnxruntime",), {path.name: lambda p=path: _file(p) for path in found}
+        elif profile and any(find_spec(name) is None for name in modules):
+            modules, files = ("onnxruntime",), {f"{profile} (ONNX)": lambda: "missing"}
         return {
             "missing_modules": [name for name in modules if find_spec(name) is None],
             "weights": {name: _inspect(check) for name, check in files.items()},
@@ -174,16 +187,19 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
             },
             "whisper": whisper,
             "demucs": {
-                **feature(("torch", "demucs")),
+                **feature(("torch", "demucs"), "demucs"),
                 "weights_checked": False,
             },
-            "bandit": feature(("torch",), bandit=lambda: _file(BanditEffectsSeparator().weights)),
-            "clap": feature(("torch", "transformers"), clap=lambda: _clap(ws)),
+            "bandit": feature(("torch",), "bandit", bandit=lambda: _file(BanditEffectsSeparator().weights)),
+            "clap": feature(("torch", "transformers"), "clap", clap=lambda: _clap(ws)),
             "interpolation": feature(
-                ("torch",), **{name: lambda n=name: _file(weights_file(n)) for name in ("rife", "film")}
+                ("torch",),
+                next((name for name in ("rife", "film") if exported(name)), None),
+                **{name: lambda n=name: _file(weights_file(n)) for name in ("rife", "film")},
             ),
             "segmentation": feature(
                 ("torch", "torchvision", "sam2"),
+                "sam",
                 **{name: lambda f=filename: sam(f) for name, (_, filename) in MODELS.items()},
             ),
         },

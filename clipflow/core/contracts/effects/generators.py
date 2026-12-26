@@ -1,7 +1,7 @@
 """Describe editable spatial fills without binding to a media backend."""
 
 from dataclasses import dataclass
-from typing import Annotated, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 from pydantic import Field
 
@@ -56,6 +56,8 @@ class GeneratorSample:
 
 
 class _Generator(Bounded):
+    if TYPE_CHECKING:
+        kind: str  # Every generator names its own; the schema shows that one only.
     palette: ClassVar[tuple[str, ...]]
 
     def sample(self, progress: float, *, width: int, height: int) -> GeneratorSample:

@@ -102,7 +102,7 @@ def check_pixel_code(options: dict) -> dict:
         return guide()
     program = parse_effect(request.code)
     effect = PixelEffect(code=request.code, params=request.params)
-    stack = EffectStack(effects=[effect])
+    stack = EffectStack(effects=(effect,))
     width, height = request.width, request.height
     raw = np.empty((height * 3 // 2, width), np.uint8)
     raw[:] = np.linspace(16, 235, width)

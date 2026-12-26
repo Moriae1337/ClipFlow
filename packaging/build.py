@@ -1,0 +1,186 @@
+"""Cross-platform build helper for ClipFlow desktop bundles and installers."""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Optional
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    import tomli as tomllib  # type: ignore[no-redef]
+
+PACKAGING_DIR = Path(__file__).resolve().parent
+ROOT = PACKAGING_DIR.parent
+SPEC_FILE = PACKAGING_DIR / "clipflow.spec"
+WORK_DIR = ROOT / "build" / "pyinstaller"
+STAGING_DIR = ROOT / "build" / "packaging"
+DIST_DIR = ROOT / "dist"
+
+
+def read_version() -> str:
+    """Return the package version declared in `pyproject.toml`."""
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    return str(data["project"]["version"])
+
+
+def _exe_suffix() -> str:
+    return ".exe" if sys.platform == "win32" else ""
+
+
+def stage_ffmpeg(ffmpeg_dir: Path) -> Path:
+    """Copy `ffmpeg` and `ffprobe` from `ffmpeg_dir` into the PyInstaller staging folder.
+
+    Raises:
+        FileNotFoundError: Either executable is missing inside `ffmpeg_dir`.
+    """
+    target = STAGING_DIR / "bin"
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True, exist_ok=True)
+    suffix = _exe_suffix()
+    for name in ("ffmpeg", "ffprobe"):
+        source = ffmpeg_dir / f"{name}{suffix}"
+        if not source.is_file():
+            raise FileNotFoundError(f"Expected {source}")
+        dest = target / source.name
+        shutil.copy2(source, dest)
+        if sys.platform != "win32":
+            dest.chmod(dest.stat().st_mode | 0o755)
+    return target
+
+
+def build_macos_icns(out_path: Optional[Path] = None) -> Path:
+    """Convert `clipflow.ico` into a macOS `.icns` file using `sips` and `iconutil`."""
+    if sys.platform != "darwin":
+        raise RuntimeError("macOS .icns generation requires macOS (sips and iconutil).")
+    output = out_path or STAGING_DIR / "clipflow.icns"
+    iconset = STAGING_DIR / "clipflow.iconset"
+    if iconset.exists():
+        shutil.rmtree(iconset)
+    iconset.mkdir(parents=True, exist_ok=True)
+    source_png = STAGING_DIR / "clipflow-1024.png"
+    ico = ROOT / "clipflow" / "live" / "window" / "clipflow.ico"
+    from PIL import Image
+
+    with Image.open(ico) as image:
+        image.convert("RGBA").resize((1024, 1024), Image.Resampling.LANCZOS).save(source_png)
+    for size in (16, 32, 128, 256, 512):
+        for scale in (1, 2):
+            pixels = size * scale
+            suffix = "@2x" if scale == 2 else ""
+            target = iconset / f"icon_{size}x{size}{suffix}.png"
+            subprocess.run(
+                ["sips", "-z", str(pixels), str(pixels), str(source_png), "--out", str(target)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(output)], check=True)
+    return output
+
+
+def build_app(*, ffmpeg_dir: Optional[Path], bundle_ml: bool, bundle_onnx: bool, clean: bool) -> Path:
+    """Run PyInstaller to produce `dist/ClipFlow` (and `dist/ClipFlow.app` on macOS)."""
+    if ffmpeg_dir is not None:
+        stage_ffmpeg(ffmpeg_dir)
+    if sys.platform == "darwin" and not (STAGING_DIR / "clipflow.icns").is_file():
+        build_macos_icns()
+
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--distpath",
+        str(DIST_DIR),
+        "--workpath",
+        str(WORK_DIR),
+    ]
+    if clean:
+        command.append("--clean")
+    command.append(str(SPEC_FILE))
+
+    env = dict(os.environ)
+    env["CLIPFLOW_BUNDLE_ML"] = "1" if bundle_ml else "0"
+    env["CLIPFLOW_BUNDLE_ONNX"] = "1" if bundle_onnx else "0"
+    subprocess.run(command, cwd=ROOT, env=env, check=True)
+    return DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow")
+
+
+def bundle_executables_dir(bundle: Path) -> Path:
+    """Return the directory holding `ClipFlow`, `clipflow` and `clipflow-mcp`."""
+    if sys.platform == "darwin" and bundle.suffix == ".app":
+        return bundle / "Contents" / "MacOS"
+    return bundle
+
+
+def verify_bundle(bundle: Path) -> None:
+    """Smoke-test the frozen CLI and MCP entry points outside the source checkout."""
+    exe_dir = bundle_executables_dir(bundle)
+    suffix = _exe_suffix()
+    cli = exe_dir / f"clipflow{suffix}"
+    mcp = exe_dir / f"clipflow-mcp{suffix}"
+    gui = exe_dir / f"ClipFlow{suffix}"
+    for binary in (gui, cli, mcp):
+        if not binary.is_file():
+            raise FileNotFoundError(f"Missing built executable: {binary}")
+
+    run_dir = STAGING_DIR / "verify-cwd"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    for command in ([str(cli), "--help"], [str(cli), "live", "--check"], [str(mcp), "--help"]):
+        subprocess.run(command, cwd=run_dir, check=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Build and verify ClipFlow product bundles.")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    subparsers.add_parser("version", help="Print the version from pyproject.toml.")
+    subparsers.add_parser("icon-macos", help="Generate clipflow.icns on macOS.")
+
+    app = subparsers.add_parser("app", help="Freeze ClipFlow with PyInstaller.")
+    app.add_argument("--ffmpeg-dir", type=Path, help="Folder containing ffmpeg and ffprobe to bundle.")
+    app.add_argument("--bundle-ml", action="store_true", help="Include PyTorch and heavy ML packages.")
+    app.add_argument("--no-onnx", action="store_true", help="Exclude onnxruntime even if installed.")
+    app.add_argument("--clean", action="store_true", help="Clear PyInstaller's cache before building.")
+
+    verify = subparsers.add_parser("verify", help="Run smoke checks on a built bundle.")
+    verify.add_argument(
+        "--bundle",
+        type=Path,
+        default=DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow"),
+        help="Path to dist/ClipFlow or dist/ClipFlow.app.",
+    )
+    return parser
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "version":
+        print(read_version())
+        return 0
+    if args.command == "icon-macos":
+        print(build_macos_icns())
+        return 0
+    if args.command == "app":
+        bundle = build_app(
+            ffmpeg_dir=args.ffmpeg_dir,
+            bundle_ml=args.bundle_ml,
+            bundle_onnx=not args.no_onnx,
+            clean=args.clean,
+        )
+        print(bundle)
+        return 0
+    if args.command == "verify":
+        verify_bundle(args.bundle)
+        print(f"Verified {args.bundle}")
+        return 0
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

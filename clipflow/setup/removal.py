@@ -27,15 +27,25 @@ _LEGACY_DEMUCS = "955717e8-8726e21a.th"  # Older ClipFlow versions downloaded th
 def _names(profile: str) -> list[str]:
     if profile == "clap":
         from clipflow.setup.clap import SHA256
+        from clipflow.sound.sfx.clap_onnx import FILES as exports
 
-        return list(SHA256)
+        return [*SHA256, *exports]
     if profile in ("sam", "bandit"):
         from clipflow.setup.weights import FILES
 
-        return [FILES[profile][2]]
+        name = FILES[profile][2]
+        if profile == "bandit":
+            return [name, str(Path(name).with_suffix(".onnx"))]
+        from clipflow.picture.segmentation.sam2_onnx import CONSTANTS, GRAPHS
+
+        return [name, *(f"onnx_tiny_{size}/{file}" for size in (512, 1024)
+                        for file in (*(f"{graph}.onnx" for graph in GRAPHS), CONSTANTS))]
     if profile.startswith("upscale_"):
-        return [f"{profile.removeprefix('upscale_')}.pth"]
-    return [dict(rife="rife46.bin", film="film.npz")[profile]]
+        from clipflow.picture.rendering.enhance.onnx_picture import files
+
+        key = profile.removeprefix("upscale_")
+        return [f"{key}.pth", *(path.name for path in files(key, Path()))]
+    return dict(rife=["rife46.bin", "rife46.onnx"], film=["film.npz", "film.onnx"])[profile]
 
 
 def _hub(profile: str):
@@ -59,9 +69,18 @@ def _legacy_demucs() -> Path:
     return Path(home).expanduser() / "hub/checkpoints" / _LEGACY_DEMUCS
 
 
+def _separate_demucs() -> list[Path]:
+    """The Demucs files outside the Hub cache."""
+    from clipflow.source.dialogue.demucs import onnx_file
+
+    return [path for path in (_legacy_demucs(), onnx_file()) if path.is_file() and not path.is_symlink()]
+
+
 def _files(profile: str, folder: Path) -> list[Path]:
     """The model's files in `folder` and in older per-checkout stores, which would otherwise be offered again."""
     name = MODELS[profile][1]
+    if name is None:
+        return []
     folders = [folder, Path.cwd() / ".clipflow-models" / name, settings.CHECKOUT_MODELS / name]
     return [path for place in dict.fromkeys(p.absolute() for p in folders)
             for path in (place / file for file in _names(profile)) if path.is_file() and not path.is_symlink()]
@@ -75,10 +94,9 @@ def plan(profile: str) -> Optional[dict]:
         in bytes, `shared` for caches other programs use, and `impact`.
     """
     key, name, impact = MODELS[profile]
-    if key is None:
+    if key is None or name is None:
         found = _hub(profile)
-        legacy = _legacy_demucs() if profile == "demucs" else None
-        extra = [legacy] if legacy and legacy.is_file() and not legacy.is_symlink() else []
+        extra = _separate_demucs() if profile == "demucs" else []
         if not found and not extra:
             return None
         folders = [str(found[2].parents[1])] if found else []
@@ -125,12 +143,12 @@ def remove(profile: str) -> dict:
     if chosen is None:
         raise ValueError("There is nothing to remove.")
     key, name, _ = MODELS[profile]
-    if chosen["kind"] == "forget":
+    if key is not None and chosen["kind"] == "forget":
         settings.save(key, "")
         return chosen
-    if key is None:
+    if key is None or name is None:
         found = _hub(profile)
-        extra = [_legacy_demucs()] if profile == "demucs" and _legacy_demucs().is_file() else []
+        extra = _separate_demucs() if profile == "demucs" else []
         _check_free([*(found[1] if found else ()), *extra])
         for path in extra:
             path.unlink()

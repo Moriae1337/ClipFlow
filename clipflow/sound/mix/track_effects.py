@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Optional, Union
+from typing import Any, Callable, Optional, Union
 
 import numpy as np
 from scipy import signal
@@ -40,6 +40,7 @@ from clipflow.core.contracts.sound.audio_effects import (
     TapeStop,
     Tremolo,
     Vibrato,
+    delay_seconds,
 )
 from clipflow.sound.mix.accents import RATE
 
@@ -109,7 +110,7 @@ def pitch_tempo(
         f"atrim=start_sample={start}:end_sample={start + target}"
     )
     with TemporaryDirectory() if commands else nullcontext() as directory:
-        if commands:
+        if directory is not None:
             Path(directory, "controls.txt").write_text("\n".join(commands), encoding="ascii")
         result = processes.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(RATE), "-ac", "2",
@@ -181,13 +182,13 @@ def _animated_filter(audio: np.ndarray, curve: ScalarCurve, highpass: bool) -> n
 def _animated_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     """Update one peaking band every millisecond on the full track clock."""
     frequency, gain, width = effect.frequency_hz, effect.gain_db, effect.q
-    octaves = _octave_curve(frequency) if isinstance(frequency, ScalarCurve) else None
+    fixed, octaves = (0.0, _octave_curve(frequency)) if isinstance(frequency, ScalarCurve) else (frequency, None)
     step = RATE // 1000
     output = np.empty_like(audio)
     state = np.zeros((2, audio.shape[1]), dtype=np.float64)
     for start in range(0, len(audio), step):
         t = start / len(audio)
-        hz = 2 ** octaves.value_at(t) if octaves is not None else frequency
+        hz = 2 ** octaves.value_at(t) if octaves is not None else fixed
         db = gain.value_at(t) if isinstance(gain, ScalarCurve) else gain
         q = width.value_at(t) if isinstance(width, ScalarCurve) else width
         amplitude = 10 ** (db / 40)
@@ -210,13 +211,13 @@ def _animated_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
 
 def parametric_eq(audio: np.ndarray, effect: ParametricEQ) -> np.ndarray:
     """Apply one peaking biquad independently to each channel."""
-    controls = (effect.frequency_hz, effect.gain_db, effect.q)
-    if any(isinstance(v, ScalarCurve) for v in controls):
+    frequency, gain, width = effect.frequency_hz, effect.gain_db, effect.q
+    if isinstance(frequency, ScalarCurve) or isinstance(gain, ScalarCurve) or isinstance(width, ScalarCurve):
         return _animated_eq(audio, effect)
-    omega = math.tau * effect.frequency_hz / RATE
-    alpha = math.sin(omega) / (2 * effect.q)
+    omega = math.tau * frequency / RATE
+    alpha = math.sin(omega) / (2 * width)
     # Split gain between numerator and denominator so opposite gains are reciprocal.
-    amplitude = 10 ** (effect.gain_db / 40)
+    amplitude = 10 ** (gain / 40)
     middle = -2 * math.cos(omega)
     b = [1 + alpha * amplitude, middle, 1 - alpha * amplitude]
     a = [1 + alpha / amplitude, middle, 1 - alpha / amplitude]
@@ -382,7 +383,7 @@ def reverse_reverb(audio: np.ndarray, effect: ReverseReverb) -> np.ndarray:
 
 def delay_offsets(effect: Delay) -> list[int]:
     """Round each audible repeat from the origin to avoid cumulative timing drift."""
-    seconds = effect.delay_ms / 1000 if effect.delay_ms is not None else 60 * effect.beats / effect.bpm
+    seconds = delay_seconds(effect.delay_ms, effect.bpm, effect.beats)
     count = effect.repeats if effect.feedback else 1
     return [round(i * seconds * RATE) for i in range(1, count + 1)]
 
@@ -403,7 +404,7 @@ def _control_samples(value: Union[float, ScalarCurve], start: int, end: int, siz
         return value
     step = RATE // 1000
     times = list(range(start, end, step)) + [end]
-    points = {i * factor: value.value_at(i / size) for i in times}
+    points: dict[float, float] = {i * factor: value.value_at(i / size) for i in times}
     for left, right in zip(value.keys, value.keys[1:]):
         if start <= right.at * size <= end:
             pos = right.at * size * factor
@@ -506,7 +507,10 @@ def vibrato(audio: np.ndarray, effect: Vibrato) -> np.ndarray:
 
 def tremolo(audio: np.ndarray, effect: Tremolo) -> np.ndarray:
     """Pulse both channels in phase with a peak anchored to timeline seconds."""
-    hz = effect.speed_hz or effect.bpm / (60 * effect.beats)
+    hz = effect.speed_hz
+    if not hz:
+        assert effect.bpm is not None and effect.beats is not None, "The model requires one of the two timings."
+        hz = effect.bpm / (60 * effect.beats)
     gain = 10 ** (effect.output_db / 20)
     output = np.empty_like(audio)
     for i in range(0, len(audio), RATE):
@@ -677,17 +681,18 @@ def stutter(audio: np.ndarray, effect: Stutter) -> np.ndarray:
 
 
 def _filter(audio: np.ndarray, effect: LowPass | HighPass) -> np.ndarray:
-    run = _animated_filter if isinstance(effect.cutoff_hz, ScalarCurve) else _fixed_filter
-    return run(audio, effect.cutoff_hz, effect.kind == "highpass")
+    if isinstance(effect.cutoff_hz, ScalarCurve):
+        return _animated_filter(audio, effect.cutoff_hz, effect.kind == "highpass")
+    return _fixed_filter(audio, effect.cutoff_hz, effect.kind == "highpass")
 
 
 # These mix the processed sound with the original themselves.
-_SELF_MIXED = {
+_SELF_MIXED: dict[type, Callable[..., np.ndarray]] = {
     Doppler: doppler, RingModulation: ring_modulation, Vibrato: vibrato, Tremolo: tremolo, Chorus: chorus,
     Phaser: modulate, Flanger: modulate, FrequencyShifter: modulate, Bitcrusher: bitcrusher, Drive: drive,
     ReverseDelay: reverse_delay, ReverseReverb: reverse_reverb,
 }
-_PROCESSORS = {
+_PROCESSORS: dict[type, Callable[..., np.ndarray]] = {
     StereoWidth: stereo_width, Stutter: stutter, TapeStop: tape_stop, Delay: delay, Reverb: reverb,
     Expander: expand, NoiseGate: expand, DeEsser: deess, ShelfEQ: shelf_eq, ParametricEQ: parametric_eq,
     LowPass: _filter, HighPass: _filter,
@@ -733,9 +738,10 @@ def apply_effects(audio: np.ndarray, effects: list[AudioEffect], *,
             processed = compress(audio, effect, control=control)
         else:
             processed = _PROCESSORS[type(effect)](audio, effect)
-        if effect.mix < 1:
+        mix: Any = effect.mix  # Effects with an animated mix blend themselves above.
+        if mix < 1:
             processed -= audio
-            processed *= effect.mix
+            processed *= mix
             processed += audio
         audio = processed
     return audio

@@ -62,6 +62,7 @@ def test_a_clap_folder_with_other_files_is_left_alone(tmp_path):
 
 
 def test_hub_models_go_from_the_shared_cache_without_their_neighbours(tmp_path, monkeypatch):
+    pytest.importorskip("huggingface_hub")
     cache = tmp_path / "hub"
     for name in ("models--a--used", "models--b--other"):
         _write(cache / name / "refs/main").write_text("1" * 40)

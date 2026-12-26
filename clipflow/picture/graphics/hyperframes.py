@@ -66,7 +66,7 @@ def _run_render(stage: str, command: list[str], cwd: Path, env: dict[str, str]) 
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=os.name != "nt",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            creationflags=processes.HIDDEN,
         ) as proc,
     ):
         try:

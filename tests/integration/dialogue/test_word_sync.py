@@ -3,7 +3,7 @@
 import pytest
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
-from clipflow.editing.cut import agent_cut
+from clipflow.editing.cut import cut_report
 from clipflow.editing.dialogue import line_placement
 from clipflow.editing.dialogue.dialogue_timing import caption_words
 
@@ -30,7 +30,7 @@ def test_word_lands_at_cue_across_a_cut_with_padding(speech):
     spans = line_placement.line_spans(speech, lines)
     picture, voices, problems = line_placement.place_lines(clips, spans, [None, None])
     assert not problems and picture == clips
-    voice, = agent_cut.list_voices(voices)
+    voice, = cut_report.list_voices(voices)
     assert voice["at_clip"] == 0 and voice["song_start"] == pytest.approx(11.537)
     assert voice["word_sync"]["predicted_song_time"] == 12.237
     evidence, = caption_words(speech, lines, voices, 10, 14)

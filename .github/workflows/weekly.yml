@@ -1,0 +1,59 @@
+name: Weekly
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  push:
+    branches: [main]
+    paths: [uv.lock, .github/workflows/weekly.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      # Accepted, because nothing here can reach them:
+      # - CVE-2026-137940: no fixed Pillow yet; needs ImageMath, which ClipFlow does not use.
+      # - PYSEC-2026-3447, GHSA-xmj3-9gf7-h52w: building or installing packages with setuptools, held back by Torch.
+      - name: Check the locked packages with every optional one
+        run: |
+          uv export --locked --all-extras --no-extra cuda --no-emit-project --quiet > "$RUNNER_TEMP/locked.txt"
+          uvx pip-audit==2.10.1 --disable-pip --require-hashes -r "$RUNNER_TEMP/locked.txt" \
+            --ignore-vuln CVE-2026-137940 --ignore-vuln PYSEC-2026-3447 --ignore-vuln GHSA-xmj3-9gf7-h52w
+
+  tests:
+    name: Tests on ${{ matrix.os }}, Python ${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: "3.10" } # The oldest supported version.
+          - { os: macos-latest, python: "3.12" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          python: ${{ matrix.python }}
+          media: "true"
+      - run: uv run --no-sync pytest -q -n auto --basetemp="$RUNNER_TEMP/t"
+        shell: bash

@@ -1,5 +1,7 @@
 """Apply revision-scoped parameter edits to a mixed timeline."""
 
+from typing import Any
+
 from clipflow.core.contracts.animation import Animation, Effect
 from clipflow.core.contracts.effects.effect_stack import OperationWindow, WindowedStack
 from clipflow.core.contracts.effects.lights import LIGHT_CONTROLS, LightEffect
@@ -31,6 +33,7 @@ def _edit_stack(stack, index: int, change: Change, frames: int) -> WindowedStack
                 args[name] = value
     else:
         key = change.key
+        assert key is not None  # Key operations carry one.
         name = key.parameter
         if name == "mix":
             target, old = gate, window.mix
@@ -49,7 +52,7 @@ def _edit_stack(stack, index: int, change: Change, frames: int) -> WindowedStack
     controls[index] = OperationWindow.model_validate(gate)
     effects = list(stack.effects)
     effects[index] = type(op).model_validate(fields)
-    return WindowedStack(effects=effects, motion_blur=stack.motion_blur, windows=tuple(controls.values()))
+    return WindowedStack(effects=tuple(effects), motion_blur=stack.motion_blur, windows=tuple(controls.values()))
 
 
 def _reorder(stack, labels, change, index):
@@ -116,7 +119,7 @@ def revise_program(program: EffectProgram, changes: list[Change], ids: dict) -> 
     """Resolve IDs against the input revision throughout a sequential batch."""
     if not changes:
         raise ValueError("At least one program change is required.")
-    steps = list(program.steps)
+    steps: list[Any] = list(program.steps)
     groups = {f"stack:{i}": i for i, item in enumerate(steps) if not isinstance(item, (Effect, TemporalEffect))}
     labels = {i: [f"stack:{i}:{j}" for j in range(len(steps[i].effects))] for i in groups.values()}
     for change in changes:
@@ -136,7 +139,7 @@ def revise_program(program: EffectProgram, changes: list[Change], ids: dict) -> 
             if change.op in ("remove", "move"):
                 raise ValueError("Use save_effect_program to restructure top-level steps.")
             animation = Animation(
-                video="program", frames=program.frames, rate=program.rate, effects=[steps[i]]
+                video="program", frames=program.frames, rate=program.rate, effects=(steps[i],)
             )
             steps[i] = revise(animation, [change]).effects[0]
             continue
@@ -147,4 +150,4 @@ def revise_program(program: EffectProgram, changes: list[Change], ids: dict) -> 
             steps[i] = _reorder(steps[i], labels[i], change, j)
         else:
             steps[i] = _edit_stack(steps[i], j, change, program.frames)
-    return EffectProgram(frames=program.frames, rate=program.rate, steps=steps)
+    return EffectProgram(frames=program.frames, rate=program.rate, steps=tuple(steps))

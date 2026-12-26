@@ -5,7 +5,7 @@ Both change one record in the edit's session, which holds from the next version 
 
 import re
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from clipflow.core.files import write_json_atomic
 from clipflow.live import feedback as live_feedback
@@ -116,7 +116,8 @@ def setting(size: Optional[Size], now: Optional[Size]) -> dict:
     """
     options = [("", "Same as the last version" if now else "Same as the footage")]
     options += [(text(other), f"{text(other)}  {name}") for group in offers(now or (1920, 1080)) for other, name in group]
-    used = text(size or now) if size or now else options[0][1]
+    shown = size or now
+    used = text(shown) if shown else options[0][1]
     if size and now and size != now:
         used = f"{text(now)} \u2192 {used}"
     return dict(_ROW, key="size", label="Video size", used=used, options=options, chosen=text(size) if size else "",
@@ -148,7 +149,7 @@ def choose(folder: Path, size: Size, now: Size, session: Optional[str] = None, i
 def record(folder: Path, size: Optional[Size] = None, rate: Optional[int] = None) -> None:
     """Keep what the user named to the agent, or picked before the first version. None leaves a field as it is."""
     if folder.is_dir():
-        picked = dict(fps=rate) if rate else {}
+        picked: dict[str, Any] = dict(fps=rate) if rate else {}
         if size:
             _withdraw(folder, current_session(folder))
             picked.update(size=list(size), size_note=None)

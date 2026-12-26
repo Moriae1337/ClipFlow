@@ -1,0 +1,67 @@
+name: Set up ClipFlow
+description: Install the locked packages and, for tests, FFmpeg and fonts
+
+inputs:
+  python:
+    description: Python version
+    default: "3.12"
+  media:
+    description: Also install FFmpeg and what the off-screen player needs
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        python-version: ${{ inputs.python }}
+        enable-cache: true
+
+    - name: Install the locked packages
+      shell: bash
+      run: uv sync --locked --extra dev
+
+    - name: Restore FFmpeg
+      if: inputs.media == 'true' && runner.os == 'Windows'
+      id: ffmpeg
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/ffmpeg
+        key: ffmpeg-8.1.2-windows
+
+    - name: Download FFmpeg
+      if: inputs.media == 'true' && runner.os == 'Windows' && steps.ffmpeg.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o ffmpeg.zip \
+          https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip
+        echo "db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec  ffmpeg.zip" | sha256sum -c -
+        unzip -q ffmpeg.zip
+        mv ffmpeg-8.1.2-essentials_build ffmpeg
+
+    - name: Use FFmpeg and the Windows fonts
+      if: inputs.media == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      # Both values are fixed here, so nobody outside can choose them.
+      run: | # zizmor: ignore[github-env]
+        "$env:RUNNER_TEMP\ffmpeg\bin" >> $env:GITHUB_PATH
+        "QT_QPA_FONTDIR=C:\Windows\Fonts" >> $env:GITHUB_ENV
+
+    - name: Install FFmpeg, fonts and Qt libraries
+      if: inputs.media == 'true' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends \
+          ffmpeg fonts-dejavu-core fonts-liberation libegl1 libgl1 libpulse0 libxkbcommon0
+
+    - name: Install FFmpeg on macOS
+      if: inputs.media == 'true' && runner.os == 'macOS'
+      shell: bash
+      run: brew install --quiet ffmpeg
+
+    - name: Check FFmpeg
+      if: inputs.media == 'true'
+      shell: bash
+      run: ffmpeg -hide_banner -version | head -1

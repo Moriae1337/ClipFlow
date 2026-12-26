@@ -4,7 +4,7 @@ import os
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
-from typing import Any, cast
+from typing import Any, Union, cast
 
 from clipflow.core.files import file_digest
 
@@ -85,7 +85,7 @@ def _fingerprint_key(path: Path, stat: os.stat_result) -> tuple:
     return (str(path.resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
-def fingerprint_source(path: Path) -> str:
+def fingerprint_source(path: Union[str, Path]) -> str:
     """Hash complete source bytes, rejecting detectable mutation during reading.
 
     A file whose `source_signature` fields are unchanged reuses its digest from earlier in this

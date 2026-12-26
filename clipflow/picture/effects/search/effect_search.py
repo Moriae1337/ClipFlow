@@ -148,7 +148,7 @@ def lexical(cards, query):
         ]
 
 
-_EMBEDDINGS = OrderedDict()
+_EMBEDDINGS: OrderedDict = OrderedDict()
 # Separate from _LOCK, so lexical search keeps working while the model loads.
 _ENCODE_LOCK = Lock()
 _WARM_LOCK = Lock()

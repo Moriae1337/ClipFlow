@@ -13,7 +13,7 @@ from uuid import uuid4
 import numpy as np
 
 from clipflow.core.contracts.composition import Composition
-from clipflow.core.contracts.effects.compositing import Despill, LayerMask, LayerMatte
+from clipflow.core.contracts.effects.compositing import BlendMode, Despill, LayerMask, LayerMatte
 from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.effects.layer_effects import Opacity
 from clipflow.core.contracts.layer import LayerGrade, VisualLayer
@@ -153,7 +153,7 @@ def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int],
             raise ValueError(f"Missing archive for mask {name}")
         tracks[name, version] = track
 
-    cache = {}
+    cache: dict[tuple, np.ndarray] = {}
     guard = Lock()
 
     def sample(ref, frame, index):
@@ -177,7 +177,7 @@ def _mask_reader(ws: Workspace, plan: Composition) -> Callable[[LayerMask, int],
         index = source_mask_index(layer, frame - layer.start_frame, cycle, plan.fps, grid.fps, tick)
         return sample(ref, frame, index)
 
-    read_mask.at_source = at_source
+    read_mask.at_source = at_source  # type: ignore[attr-defined]  # `mask_at` looks for it.
     return read_mask
 
 
@@ -214,10 +214,10 @@ def _save(
 
 
 def _base_plan(ws: Workspace, video: str | None, composition: str | None) -> Composition:
-    if (video is None) == (composition is None):
-        raise ValueError("Supply exactly one of video or composition")
-    if video is None:
+    if composition is not None and video is None:
         return _load(ws, composition)
+    if video is None or composition is not None:
+        raise ValueError("Supply exactly one of video or composition")
     base = ws.video(video, allow_generated=True)
     return base_composition(base, base.relative_to(ws.root).as_posix(), uuid4().hex)
 
@@ -236,7 +236,7 @@ def add_overlay(
     speed: float = 1.0,
     loop: bool = False,
     reverse: bool = False,
-    blend_mode: str = "normal",
+    blend_mode: BlendMode = "normal",
     opacity: float | ScalarCurve = 1.0,
     effects: EffectStack | None = None,
     mask: LayerMask | None = None,

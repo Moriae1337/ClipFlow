@@ -80,6 +80,6 @@ def synthesize_sfx(workspace: Workspace, recipe: SfxRecipe) -> dict:
     return dict(
         path=path, recipe=args, recipe_path=snapshot.relative_to(workspace.root).as_posix(),
         sha256=sha256(target.read_bytes()).hexdigest(), sample_rate=RATE, samples=len(pcm),
-        duration=duration, sample_peak_dbfs=20 * log10(abs(pcm).max() / 32768),
+        duration=duration, sample_peak_dbfs=20 * log10(np.abs(pcm).max() / 32768),
         event=dict(path=path, at=0, duration=duration),
     )

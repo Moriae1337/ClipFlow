@@ -8,7 +8,7 @@
 | `picture/` | Everything seen: rendering, effects, masks, titles, overlays, Blender |
 | `sound/` | Everything heard: mix, sound effects, voice-over, separation |
 | `live/` | The ClipFlow Live player |
-| `setup/` | Settings, API keys and model downloads |
+| `setup/` | Settings, API keys, model downloads and the skills copied into video projects |
 | `core/` | Shared base: data formats in `core/contracts/`, files and paths |
 
 Larger folders are divided by topic:
@@ -28,7 +28,7 @@ Larger folders are divided by topic:
 2. `agent/jobs.py` runs the commands of one edit and remembers what the agent looked at. `agent/media_tools.py`
    holds the separate ones for overlays, color, frames and sound accents.
 3. `source/preparation.py` finds the shots and the speech once per video.
-4. `editing/cut/song_plan.py` checks the chapters, `editing/cut/agent_cut.py` makes and checks the cut.
+4. `editing/cut/song_plan.py` checks the chapters, `editing/cut/agent_cut.py` makes and checks the cut (timing in `cut_attempt.py`, the answer in `cut_report.py`).
 5. `picture/rendering/renderer.py` renders the draft, `editing/project/project_render.py` the full project.
 6. `live/versions.py` publishes the finished version to the player.
 
@@ -46,14 +46,15 @@ Larger folders are divided by topic:
 | Saved edit styles | `editing/styles.py` |
 | Color | `picture/rendering/grade.py` |
 | Masks | `picture/segmentation/` |
+| Running exported ONNX models, choice of card | `core/onnx_runtime.py`; which are installed, `setup/exported.py` |
 | Volume, ducking, sound processing | `sound/mix/` |
 | Sound search and library | `sound/sfx/` |
 | Review rounds, comments and drawings the agent gets | `agent/edit_workflow.py`, `agent/workflow_live.py` |
 | What the agent is told: at the start and at each step | `agent/mcp/instructions.py`, `agent/mcp/advice.py` |
 | Size and frame rate of an edit | `agent/edit_defaults.py`; what the user picks in the player is in `live/edit_format.py`, moving a project to another rate in `editing/project/project_rate.py` |
 | Agent Memory: the user's rules for every edit | `setup/taste.py` |
-| The player window | `live/window/`, side panels in `live/window/panels/` |
-| Loudness and sound marks on the seek rail | `live/soundtrack.py`; drawn in `live/window/panels/notes.py` |
+| The player window | `live/window/main.py` lays it out and opens versions; `player.py`, `comments.py`, `changes.py`, `formats.py`, `files.py`, `fullscreen.py` and `keyboard.py` beside it do the rest, side panels are in `live/window/panels/` |
+| Loudness on the seek rail | `live/soundtrack.py`; drawn in `live/window/panels/notes.py` |
 | Projects: the list, deleting one | `live/projects.py`; which working files go with it is in `live/project_files.py` |
 
 `sdk.py` is for edit scripts, and `moved.py` keeps former module names working.

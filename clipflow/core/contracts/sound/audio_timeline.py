@@ -79,7 +79,8 @@ class AudioEvent(GainStage):
     @classmethod
     def valid_curve(cls, value: Union[float, ScalarCurve], info: ValidationInfo) -> Union[float, ScalarCurve]:
         limits = {"pitch_semitones": (-12, 12), "tempo": (0.5, 2), "pan": (-1, 1)}
-        return keep_within(info.field_name, value, *limits[info.field_name])
+        name = str(info.field_name)
+        return keep_within(name, value, *limits[name])
 
     @model_validator(mode="after")
     def valid_event(self):

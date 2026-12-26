@@ -253,7 +253,7 @@ def render_fast(
             if not visible or not opacity or (layer.grade is None and not layer.effects.effects):
                 continue
             tables = None if layer.grade is None else _tables(layer.grade.model_dump_json())
-            if not layer.effects.effects:
+            if tables is not None and not layer.effects.effects:
                 steps.append((code.grade, (*tables, opacity, coverage)))
                 continue
             # Effects read neighboring pixels, so everything below is finished first.

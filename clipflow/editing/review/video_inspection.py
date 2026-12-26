@@ -4,13 +4,14 @@ import math
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 
 
 def sample_review(stats: list[dict], times: list[float], *, adjacent: bool = False) -> dict:
     """Return review leads for chronological samples on the inspected file's clock."""
     if not stats or len(stats) != len(times) or any(a >= b for a, b in zip(times, times[1:])):
         return {}
-    leads = {}
+    leads: dict[str, Any] = {}
     changes = [row["change_from_previous_sample_255"] for row in stats[1:]]
     if adjacent and changes and max(changes) > 45:
         i = changes.index(max(changes))
@@ -41,7 +42,7 @@ def sample_review(stats: list[dict], times: list[float], *, adjacent: bool = Fal
 
 def clip_review(clip: dict, index: int, voiced: bool) -> dict:
     """Point from the clip under review to applicable, optional picture edits."""
-    result = {
+    result: dict[str, Any] = {
         "focus": "Can you follow the intended subject? For a distracting background, compare a grade "
                  "on add_adjustment with an inverted segment_mask on the rendered shot. "
                  "For a whole-shot mismatch use analyze_color first and skip tracking.",
@@ -69,7 +70,8 @@ def motion_review(plan, fps: int = 30, *, targets=None):
         return
     from clipflow.picture.rendering.enhance.interpolation import interpolation_report
 
-    rows, report = {}, {}
+    rows: dict[int, dict] = {}
+    report: dict[str, Any] = {}
     for i, event in (targets or {}).items():
         if plan.clips[i].time_map is not None:
             rows[i] = dict(target=event)
@@ -149,7 +151,7 @@ def inspect_frames(video: Path, timestamps: list[float]) -> dict:
         )
         return {"overview": len(times), "note": "Small frames to choose moments. They do not count as review.",
                 "sheets": sheets}
-    stats = []
+    stats: list[dict] = []
     sheets = create_timed_frame_sheets(
         str(video),
         times,

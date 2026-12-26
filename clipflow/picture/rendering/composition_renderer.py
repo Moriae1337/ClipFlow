@@ -250,7 +250,7 @@ class _FrameComposer:
 
     def _prepare_mattes(self, layer: VisualLayer):
         """Evaluate only requested dependencies, independently of the display order."""
-        pending = []
+        pending: list[VisualLayer] = []
         current = layer
         while current.track_matte and current.track_matte.layer_id not in self.cache:
             if not sample_strength(current.track_matte.strength, self._progress(current)):
@@ -350,7 +350,7 @@ class _FrameComposer:
                  matte: Optional[np.ndarray] = None, strength: float = 0.0) -> np.ndarray:
         spill = layer.despill
         amount = sample_strength(spill.strength, self._progress(layer)) if spill is not None else 0
-        if not amount:
+        if spill is None or not amount:
             return image
         protection = None
         ref = spill.protection_mask

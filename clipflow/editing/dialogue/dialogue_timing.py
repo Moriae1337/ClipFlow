@@ -62,7 +62,7 @@ def caption_words(analysis: SpeechAnalysis, lines: list[dict], voices: list[dict
     """
     unreliable = unreliable_segments(analysis)
     windows = [_voice_window(v, music_start) for v in voices]
-    result = []
+    result: list[dict] = []
     for i, voice in enumerate(voices):
         start, stop = windows[i]
         limit = min(stop, music_end - music_start)

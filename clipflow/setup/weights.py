@@ -5,7 +5,7 @@ import os
 import tarfile
 import zlib
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -89,8 +89,14 @@ def target(name: str) -> Path:
     return model_directory(os.environ.get(setting) or None, legacy) / filename
 
 
-def _stream(url: str, size: int, sha256: str, out: Path, opener: Optional[Callable] = None) -> Optional[str]:
-    """Write the file and return an error word, or None when size and hash match."""
+def stream(url: str, size: int, sha256: str, out: Path, opener: Optional[Callable] = None, *,
+           done: int = 0, total: Optional[int] = None) -> Optional[str]:
+    """Write the file and return an error word, or None when size and hash match.
+
+    Args:
+        done: Bytes of earlier files in the same download, for its progress.
+        total: Bytes of the whole download, `size` by default.
+    """
     digest, written = hashlib.sha256(), 0
     with (opener or urlopen)(Request(url, headers={"User-Agent": "ClipFlow model setup"}), timeout=60) as response, \
             out.open("wb") as stream:
@@ -100,7 +106,7 @@ def _stream(url: str, size: int, sha256: str, out: Path, opener: Optional[Callab
                 return "too_large"
             digest.update(chunk)
             stream.write(chunk)
-            download_status.progress(written, size)
+            download_status.progress(done + written, total or size)
     if written != size:
         return "incomplete"
     return None if digest.hexdigest() == sha256 else "checksum_mismatch"
@@ -151,7 +157,7 @@ def prepare_file(name: str, *, fetch: bool, opener: Optional[Callable] = None) -
     url, size, sha256 = FILES[name][3:]
     path = target(name)
     return _install(dict(profile=name, file=path.name), path, size, lambda file: True,
-                    lambda staged: _stream(url, size, sha256, staged, opener), fetch=fetch)
+                    lambda staged: stream(url, size, sha256, staged, opener), fetch=fetch)
 
 
 def _fetch_rife(staged: Path) -> Optional[str]:
@@ -177,7 +183,7 @@ def _fetch_rife(staged: Path) -> Optional[str]:
 
 def _convert_film(archive: Path, output: Path) -> None:
     """Read the numeric prefix only, ignoring TensorFlow object metadata."""
-    arrays = {}
+    arrays: dict[str, Any] = {}
     with tarfile.open(archive, "r:gz") as bundle:
         stream = bundle.extractfile("variables/variables.data-00000-of-00001")
         if stream is None:
@@ -192,7 +198,7 @@ def _convert_film(archive: Path, output: Path) -> None:
 
 def _fetch_film(staged: Path) -> Optional[str]:
     archive = staged.with_name("film.tar.gz")
-    error = _stream(FILM_URL, *FILM_ARCHIVE, archive)
+    error = stream(FILM_URL, *FILM_ARCHIVE, archive)
     if error is None:
         _convert_film(archive, staged)
     return error

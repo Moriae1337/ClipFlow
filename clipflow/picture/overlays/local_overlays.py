@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -138,7 +139,7 @@ def inspect_overlay(workspace: Workspace, path: str, frames: int) -> dict:
     suffix = Path(path).suffix.lower()
     source = workspace.visual_asset(path)
     ref = path if path.startswith(("shared:", "project:")) else source.relative_to(workspace.root).as_posix()
-    info = dict(path=ref, fps=None, duration_seconds=None,
+    info: dict[str, Any] = dict(path=ref, fps=None, duration_seconds=None,
                 has_audio=False, has_alpha=False, sampled_transparency=False)
     if suffix in STILL_SUFFIXES:
         image = still(source)

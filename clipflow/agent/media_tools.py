@@ -45,12 +45,12 @@ def inspect_overlay(workspace: Workspace, path: Optional[str] = None, frames: in
     from clipflow.picture.overlays.local_overlays import inspect_overlay
     from clipflow.picture.overlays.providers import registry, resolve
 
-    if (path is None) == (asset_id is None):
-        raise ValueError("Supply exactly one of path or asset_id")
-    if asset_id is not None:
+    if path is not None and asset_id is None:
+        return inspect_overlay(workspace, path, frames)
+    if path is None and asset_id is not None:
         provider, key = resolve(registry(workspace), asset_id)
         return provider.inspect(key, frames)
-    return inspect_overlay(workspace, path, frames)
+    raise ValueError("Supply exactly one of path or asset_id")
 
 
 def import_overlay(workspace: Workspace, asset_id: str) -> dict:

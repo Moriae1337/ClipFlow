@@ -89,7 +89,8 @@ def number(node: ast.expr) -> float:
     sign = 1
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         node, sign = node.operand, -1
-    if isinstance(node, ast.Constant) and type(node.value) in (int, float) and math.isfinite(node.value):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(
+            node.value, bool) and math.isfinite(node.value):
         return float(sign * node.value)
     raise PixelCodeError(node, "expected a plain number.")
 
@@ -255,12 +256,14 @@ def _steps(effect: ast.FunctionDef, passes, known) -> tuple[Step, ...]:
             raise PixelCodeError(node, f"{name} is not a pass. Define it, or use blur(picture, radius).")
         elif len(args) != len(passes[name].args.args) - 2:
             raise PixelCodeError(node, f"{name} takes {len(passes[name].args.args) - 2} pictures.")
+        names = []
         for arg in args:
             if not isinstance(arg, ast.Name) or arg.id not in images:
                 raise PixelCodeError(arg, "pass a picture made earlier in effect.")
-        if name == "blur" and args[0].id == source[0]:
+            names.append(arg.id)
+        if name == "blur" and names[0] == source[0]:
             raise PixelCodeError(node, "blur a picture returned by one of your passes, not src itself.")
-        steps.append(Step(output, name, tuple(arg.id for arg in args), amount))
+        steps.append(Step(output, name, tuple(names), amount))
         images.add(output)
     # The backend stores the source under one fixed name.
     return tuple(Step(s.output, s.function, tuple("src" if i == source[0] else i for i in s.images), s.amount) for s in steps)
@@ -306,13 +309,15 @@ def parse_effect(source: str, channels: int = 3) -> PixelProgram:
     if effect is None:
         raise ValueError("Add def effect(src): that returns a pass.")
     known = {*controls, *VALUES}
-    helpers, passes, cost = {}, {}, {}
+    helpers: dict[str, tuple[ast.FunctionDef, int]] = {}
+    passes: dict[str, ast.FunctionDef] = {}
+    cost: dict[str, int] = {}
     for name, function in functions.items():
         args = _arguments(function)
         if len(set(args)) != len(args) or any(arg in known or arg in FUNCTIONS or arg.startswith("_") for arg in args):
             raise PixelCodeError(function, "give arguments their own names.")
         images = set(args[2:]) if args[:2] == ["x", "y"] and isinstance(
-            function.body[-1], ast.Return) and _returns_picture(function, args[2:]) else set()
+            function.body[-1], ast.Return) and _returns_picture(function.body[-1], args[2:]) else set()
         work = _Body(function, known, images, helpers, channels).check()
         if images:
             passes[name], cost[name] = function, work
@@ -327,8 +332,8 @@ def parse_effect(source: str, channels: int = 3) -> PixelProgram:
     return PixelProgram(source, channels, controls, {k: v[0] for k, v in helpers.items()}, passes, steps)
 
 
-def _returns_picture(function: ast.FunctionDef, images) -> bool:
-    result = function.body[-1].value
+def _returns_picture(last: ast.Return, images) -> bool:
+    result = last.value
     return bool(images) and (isinstance(result, ast.Tuple) or isinstance(result, ast.Call)
                              and isinstance(result.func, ast.Name) and result.func.id in images)
 

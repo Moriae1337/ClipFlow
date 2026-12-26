@@ -50,7 +50,7 @@ def move_settled(move, staged, target):
 def publish_new(staged, target):
     """Give a finished file its final name in one step, never replacing an existing one.
 
-    The staged name may be gone afterwards. A sandboxed client was denied hard links, and
+    The staged name is gone afterwards. A sandboxed client was denied hard links, and
     renaming on Windows needs none while still refusing an existing target.
 
     Raises:
@@ -58,8 +58,21 @@ def publish_new(staged, target):
     """
     if os.name == "nt":
         move_settled(os.rename, staged, target)
-    else:
+        return
+    try:
         os.link(staged, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        # exFAT and some network drives have no hard links: claim the name, then move over the claim.
+        os.close(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        try:
+            os.replace(staged, target)
+        except OSError:
+            os.unlink(target)
+            raise
+    else:
+        os.unlink(staged)  # Several readers refuse a file that still has a second name.
 
 
 class StagingDirectory:

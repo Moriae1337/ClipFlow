@@ -3,7 +3,7 @@
 import json
 import os
 from pathlib import Path, PureWindowsPath
-from typing import Optional
+from typing import Any, Optional
 
 from clipflow.core.contracts.layer import GraphicsSource, VisualLayer
 from clipflow.core.files import file_digest, write_json_atomic
@@ -115,10 +115,11 @@ def inspect_graphics_source(
         if composition is not None:
             from clipflow.picture.overlays.composition_layers import load_composition_plan
 
-            document = load_composition_plan(ws, composition)
+            document: Any = load_composition_plan(ws, composition)
         else:
             from clipflow.editing.project.project_render import load_project_plan
 
+            assert plan is not None
             document = load_project_plan(ws, plan)
         media = _layer_media(document.layers, layer_id)
 

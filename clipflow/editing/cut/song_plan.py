@@ -123,7 +123,7 @@ def activity_window(data: dict, start: float, end: float) -> dict:
         Energy changes relative to the preceding interval, even outside the range.
     """
     rows = []
-    previous = None
+    previous: Optional[float] = None
     for a, b, energy, bass, count in data["samples"]:
         if a >= end:
             break
@@ -193,7 +193,7 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
         raise ValueError("give both start and end to zoom in, or neither for the whole song")
     summary = directory / "song.json"
     cached = json.loads(summary.read_text(encoding="utf-8")) if summary.is_file() else None
-    if start is not None:
+    if start is not None and end is not None:
         whole = cached if cached is not None else look_song(audio, directory)
         start, end = float(start), float(end)
         if not 0 <= start < end <= whole["duration"] + 0.05 or end - start > LOOK_SONG_ZOOM_SECONDS:
@@ -312,7 +312,10 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
         snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
-    planned, problems, todo, notes = [], [], [], []
+    planned: List[Dict[str, Any]] = []
+    problems: List[str] = []
+    todo: List[str] = []
+    notes: List[str] = []
     for k, c in enumerate(chapters):
         before = next((s for s in saved or [] if abs(s["music_start"] - float(c["music_start"])) <= 0.05), {})
         raw = c["moments"] if "moments" in c else before.get("moments", [])
@@ -336,9 +339,9 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     muted = muted_spans(video)
     for k, chapter in enumerate(planned):
         for j, m in enumerate(chapter["moments"]):
-            found = looked_shot(snapshot, m)
-            if found is not None:
-                a, b = m.get("trim") or (found["candidate"]["source_start"], found["candidate"]["source_end"])
+            shot = looked_shot(snapshot, m)
+            if shot is not None:
+                a, b = m.get("trim") or (shot["candidate"]["source_start"], shot["candidate"]["source_end"])
                 if muted_share(a, b, muted) >= MUTED_SHARE:
                     notes.append(f"chapter {k} moment {j}: shot {m['shot']} overlaps a part with "
                                  f"no sound ({muted_text(a, b, muted)}); {MUTED_NOTE}")

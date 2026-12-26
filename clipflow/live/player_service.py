@@ -2,14 +2,13 @@
 
 import json
 import shutil
-import subprocess
 import tempfile
 import threading
 import time
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from clipflow.core import processes
 from clipflow.core.files import write_json_atomic
@@ -120,7 +119,7 @@ def open_video(source: Path, folder: Path) -> Path:
                 "-map", "0:v:0", "-map", "0:a:0?", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "17", "-preset", "veryfast",
                 "-fps_mode", "passthrough", "-c:a", "aac", "-movflags", "+faststart", str(output),
-            ], capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            ], capture_output=True, creationflags=processes.HIDDEN)
             if result.returncode:
                 raise ValueError("FFmpeg could not prepare a local playback copy.")
             snapshot = publish(output, folder, why=OPENED)
@@ -300,7 +299,7 @@ class ReviewSession:
     def _project_details(self, request) -> dict:
         """Tell where one listed edit stands: its last version and the answered notes, newest first."""
         row = self.listed[request["path"], request.get("session")]
-        result = dict(video=None, version=None, why=None, notes=[])
+        result: dict[str, Any] = dict(video=None, version=None, why=None, notes=[])
         if row["latest"]:
             try:
                 stream = probe_stream(Path(row["latest"]))
@@ -399,7 +398,7 @@ class ReviewSession:
             self.clips[("sample",)] = library_previews.sample_source()
         frames, cut, fps = self.clips[("sample",)]
         item = self.library.find(category, key)
-        cache_key = (category, key, shot)
+        cache_key: tuple = (category, key, shot)
         if category == "overlays":
             info = Path(item["path"]).stat()
             cache_key += (item["path"], info.st_mtime_ns, info.st_size)
@@ -446,7 +445,7 @@ class ReviewSession:
 
     def _media(self, query: str, group: str, revision: Optional[str]) -> dict:
         """List the shots and songs the edit on screen works with."""
-        version = session_files(self.folder, self.viewed).get(revision) if self.folder.is_dir() else None
+        version = session_files(self.folder, self.viewed).get(revision or "") if self.folder.is_dir() else None
         rows = footage(self.base, self.folder, self.viewed, version)
         groups = list(dict.fromkeys(row["group"] for row in rows))
         words = query.casefold().split()
@@ -462,6 +461,7 @@ class ReviewSession:
         rows += [edit_format.setting(edit_format.chosen(self.folder, self.viewed), size),
                  edit_format.rate_setting(edit_format.chosen_rate(self.folder, self.viewed), rate)]
         return dict(settings=rows, features=settings.features(rows), agent=settings.agent_status(),
+                    claude=settings.claude_status(),
                     keys=api_keys.describe(), key_store=api_keys.store_name(), memory=taste.describe(),
                     file=str(settings_file()), requirements=requirements())
 

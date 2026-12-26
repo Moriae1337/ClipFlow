@@ -45,6 +45,7 @@ def save_animation(workspace: Workspace, plan: Animation) -> dict:
 def animate_cut(workspace: Workspace, video: str, edit_plan: str, placements: list[Placement], fps: int) -> dict:
     """Bind effects to the shots of a rendered cut and save the animation."""
     plan = bind_cut(workspace, video, edit_plan, placements, fps)
+    assert plan.cut is not None
     return {**save_animation(workspace, plan), "shots": [s.model_dump() for s in plan.cut.shots],
             "base": "Existing rendered cut. Verify the preview matches the edit content."}
 
@@ -118,7 +119,7 @@ def check_animation(workspace: Workspace, path: str) -> dict:
         for frame in range(e.start, e.end or plan.frames):
             try:
                 row = e.sample(frame, plan.frames)
-                if e.mask:
+                if e.mask and row is not None:
                     e.mask.sample(row["progress"], width=1, height=1)
             except ValueError as exc:
                 raise ValueError(f"{e.id} at frame {frame}: {exc}") from exc

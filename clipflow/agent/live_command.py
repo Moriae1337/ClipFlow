@@ -6,7 +6,7 @@ import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from clipflow.core import processes
 from clipflow.live import activity as live_activity
@@ -93,23 +93,30 @@ def open_for_edit(folder: Path, base: Path) -> bool:
     try:
         if (_opened is not None and _opened.poll() is None) or live_activity.watched(folder):
             return False
-        command = [sys.executable, "-I", "-c", _PLAYER, str(Path(__file__).resolve().parents[2]),
-                   "live", "--folder", str(folder)]
+        if getattr(sys, "frozen", False):
+            suffix = ".exe" if os.name == "nt" else ""
+            exe_dir = Path(sys.executable).resolve().parent
+            gui = exe_dir / f"ClipFlow{suffix}"
+            target = gui if gui.is_file() else exe_dir / f"clipflow{suffix}"
+            command = [str(target), "live", "--folder", str(folder)]
+        else:
+            command = [sys.executable, "-I", "-c", _PLAYER, str(Path(__file__).resolve().parents[2]),
+                       "live", "--folder", str(folder)]
         env = api_keys.outside(settings.outside())
         if sys.platform.startswith("linux"):
             env = _screen(env)
             if not env:
                 return False
-        options = dict(cwd=base, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        options: dict[str, Any] = dict(cwd=base, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.name != "nt":
             _opened = processes.popen(command, start_new_session=True, **options)
             return True
         try:
             # The window should outlive the agent, which may stop its servers as one job.
-            _opened = processes.popen(command, creationflags=subprocess.CREATE_NO_WINDOW
-                                      | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+            _opened = processes.popen(command, creationflags=processes.HIDDEN
+                                      | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), **options)
         except PermissionError:
-            _opened = processes.popen(command, creationflags=subprocess.CREATE_NO_WINDOW, **options)
+            _opened = processes.popen(command, creationflags=processes.HIDDEN, **options)
         return True
     except (OSError, ValueError):
         return False

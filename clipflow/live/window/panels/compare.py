@@ -8,7 +8,7 @@ its last frame, marked as ended.
 
 import bisect
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QObject, QThreadPool, QUrl
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
@@ -151,6 +151,7 @@ class Follower(QObject):
                 self.media.play()
 
     def stop(self):
+        self.item = None  # A frame still being decoded must not reach the closed picture.
         self.media.stop()
         self.media.setSource(QUrl())
 
@@ -173,6 +174,7 @@ class Comparison:
         screen.viewed.connect(lambda: self._link_view(screen))
         screen.clicked.connect(lambda: self.focus(self.order.index(screen)) if screen in self.order else None)
         screen.tag_clicked.connect(lambda: self._version_menu(screen))
+        screen.enlarged.connect(lambda: self.window.full.toggle())
 
     def _link_view(self, source: Screen):
         """Zoom and pan are shared, so the same detail is compared in every version."""
@@ -194,6 +196,18 @@ class Comparison:
         other = index - 1 if index > 0 else index + 1
         self._add_follower(self.window.items[other], before=other < index)
         self.window.show_message("Compare: click a picture or press 1-4 to hear it; W wipes; C closes.")
+
+    def shows(self, older: dict, newer: dict) -> bool:
+        """Whether exactly these two versions are on screen."""
+        return (len(self.followers) == 1 and self.followers[0].item == older
+                and bool(self.window.current) and self.window.current["id"] == newer["id"])
+
+    def beside(self, older: dict):
+        """Put an older version to the left of the one on screen."""
+        self._add_follower(older, before=True)
+        older_index, index = (self.window.version_index(row["id"]) for row in (older, self.window.current))
+        self.window.show_message(f"{version_label(older_index)} with the note, {version_label(index)} now. "
+                                 "W wipes, C closes.")
 
     def add(self):
         """Add the next version not on screen yet, up to four pictures."""
@@ -217,7 +231,7 @@ class Comparison:
         screen.hint = "loading..."
         self.wire(screen)
         follower = Follower(screen, self.window.session, self.window.run_job, bgr_image, f"compare-{id(screen)}",
-                            self.window.video_pool)
+                            self.window.player.video_pool)
         self.followers.append(follower)
         if before:
             self.order.insert(self.order.index(self.window.view), screen)
@@ -259,16 +273,16 @@ class Comparison:
         """Move every other picture to the main player's moment."""
         if not self.followers or not self.window.meta:
             return
-        playing = self.window.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState
-        times = self.window.frame_times()
+        playing = self.window.player.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        times = self.window.player.frame_times()
         if playing:
-            seconds = self.window.media.position() / 1000
+            seconds = self.window.player.media.position() / 1000
         else:
-            seconds = times[max(0, min(len(times) - 1, self.window.frame))]
+            seconds = times[max(0, min(len(times) - 1, self.window.player.frame))]
         # A shorter focused version stops at its end; the others keep the moment the user was at.
-        ended = not playing and self.window.frame >= len(times) - 1 and self.window.at > times[-1] + 1e-3
+        ended = not playing and self.window.player.frame >= len(times) - 1 and self.window.player.at > times[-1] + 1e-3
         if ended:
-            seconds = self.window.at
+            seconds = self.window.player.at
         note = f"ended at {times[-1]:.2f}s" if ended else ""
         if self.window.view.note != note:
             self.window.view.note = note
@@ -360,7 +374,7 @@ class Comparison:
         menu = QMenu(self.window)
         menu.setStyleSheet(MENU)
         follower = next((f for f in self.followers if f.view is screen), None)
-        current = self.window.current if screen is self.window.view else follower and follower.item
+        current: Any = self.window.current if screen is self.window.view else follower and follower.item
         for index, row in enumerate(self.window.items):
             action = menu.addAction(f"{version_label(index)}  -  {row['name']}")
             action.setCheckable(True)

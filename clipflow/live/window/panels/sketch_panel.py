@@ -1,6 +1,6 @@
 """Draw on the shown frame while writing a note, and show a saved note's drawing on its frame."""
 
-from typing import Optional
+from typing import Any, Optional
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QLinearGradient, QPainter, QPen, QPolygonF, QShortcut
@@ -30,7 +30,8 @@ class Palette(QWidget):
 
     def open_over(self, button: QWidget, color: str):
         """Show the popup above `button` with `color` marked."""
-        hue, self.strength, self.light, _ = QColor(color).getHsvF()
+        shade: Any = QColor(color).getHsvF()
+        hue, self.strength, self.light, _ = shade
         self.hue = hue if hue >= 0 else self.hue  # White, grey and black have no hue of their own.
         corner = button.mapToGlobal(QPoint(0, -self.height() - 4))
         screen = button.screen().availableGeometry()
@@ -38,6 +39,7 @@ class Palette(QWidget):
         self.show()
 
     def _take(self, at: QPointF):
+        assert self.part is not None  # Set by the press that started this drag.
         x = max(0.0, min(1.0, (at.x() - self.part.x()) / self.part.width()))
         if self.part is self.strip:
             self.hue = min(x, 0.999)
@@ -167,17 +169,17 @@ class SketchPad(QObject):
     def _shown(self) -> Optional[int]:
         """The exact frame on screen; None while playing or while another frame is being decoded."""
         window = self.window
-        return window.frame if self.view.still is not None and window.stepping is None else None
+        return window.player.frame if self.view.still is not None and window.player.stepping is None else None
 
     def _ready(self) -> bool:
         """Whether a stroke can start; otherwise stop on the frame that takes it."""
         shown = self._shown()
         if self.marks and shown != self.frame:
-            self.window.step(self.frame - self.window.frame)
+            self.window.player.step(self.frame - self.window.player.frame)
             self.window.show_message(f"This drawing is on F{self.frame}. Undo it to draw on another frame.")
             return False
         if shown is None:
-            self.window.step(0)
+            self.window.player.step(0)
             return False
         if len(self.marks) >= MAX_MARKS:
             self.window.show_message(f"A drawing holds up to {MAX_MARKS} strokes.")
@@ -225,6 +227,7 @@ class SketchPad(QObject):
         return False
 
     def _extend(self, point: list[float]):
+        assert self.stroke is not None
         points = self.stroke["points"]
         if self.stroke["tool"] == "arrow":
             self.stroke["points"] = [points[0], point]
@@ -237,7 +240,7 @@ class SketchPad(QObject):
         note = None if self.panel.isHidden() else self.panel.note()
         if not note or not note.get("sketch"):
             return None, []
-        start, frame = self.window.note_frame(note), note["sketch"]["frame"]
+        start, frame = self.window.comments.note_frame(note), note["sketch"]["frame"]
         # Another version matched only the note's own range, so a drawing outside it has no known place there.
         if start is None or (note["revision"] != self.window.current["id"]
                              and not note["frame"] <= frame <= note["end_frame"]):

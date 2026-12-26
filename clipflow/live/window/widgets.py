@@ -4,10 +4,10 @@ import os
 import sys
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, Signal
-from PySide6.QtGui import QIcon, QImage, QPainter, QPixmap
+from PySide6.QtCore import QByteArray, QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QApplication,
@@ -89,6 +89,8 @@ ICONS = {
            'stroke-width="1.7" stroke-linejoin="round"/>',
     "arrow": '<path d="M4.5,19.5 L19,5 M9.5,5 H19 V14.5" fill="none" stroke="{c}" stroke-width="1.8" '
              'stroke-linecap="round" stroke-linejoin="round"/>',
+    "fullscreen": '<path d="M4,9 V4 h5 M15,4 h5 v5 M20,15 v5 h-5 M9,20 H4 v-5" fill="none" stroke="{c}" '
+                  'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
     "undo": '<path d="M8.5,4.5 L4,9 l4.5,4.5 M4,9 h10 a5,5 0 0 1 0,10 h-5" fill="none" stroke="{c}" '
             'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
 }
@@ -198,7 +200,7 @@ def reveal(path: str) -> None:
     elif sys.platform == "darwin":
         processes.popen(["open", "-R", str(target)])
     else:
-        processes.popen(["xdg-open", str(target.parent if target.is_file() else target)])
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent if target.is_file() else target)))
 
 
 class _Signal(QObject):
@@ -258,7 +260,7 @@ class Background:
         self.latest: dict[str, int] = {}
         self.handlers: dict[int, tuple[str, Callable, Callable]] = {}
 
-    def call(self, channel: str, work: Callable[[], object], then: Callable[[object], None],
+    def call(self, channel: str, work: Callable[[], object], then: Callable[[Any], object],
              failed: Callable[[str], None]) -> None:
         self.seq += 1
         self.latest[channel] = self.seq
@@ -317,7 +319,15 @@ class Panel(QFrame):
         super().keyPressEvent(event)
 
 
-def _card_style(frame: QFrame, selected: bool) -> None:
+class _Card(QFrame):
+    """A list card that keeps its accent color for restyling."""
+
+    def __init__(self, accent: str):
+        super().__init__()
+        self.accent = accent
+
+
+def _card_style(frame: _Card, selected: bool) -> None:
     edge = f"border: 1px solid {GREEN}; border-left: 3px solid {frame.accent};" if selected else (
         f"border: 1px solid {CARD}; border-left: 3px solid {frame.accent};")
     frame.setStyleSheet(f"QFrame#card {{ background: {CARD}; {edge} }}")
@@ -328,7 +338,7 @@ def selectable(widget: QListWidget) -> QListWidget:
     def changed(current, previous):
         for item, on in ((previous, False), (current, True)):
             frame = widget.itemWidget(item) if item else None
-            if frame is not None and hasattr(frame, "accent"):
+            if isinstance(frame, _Card):
                 _card_style(frame, on)
     widget.currentItemChanged.connect(changed)
     return widget
@@ -336,9 +346,8 @@ def selectable(widget: QListWidget) -> QListWidget:
 
 def card(accent: str) -> tuple[QFrame, QHBoxLayout]:
     """Return a list card with an accent color and the row to fill."""
-    frame = QFrame()
+    frame = _Card(accent)
     frame.setObjectName("card")
-    frame.accent = accent
     _card_style(frame, False)
     row = QHBoxLayout(frame)
     row.setContentsMargins(8, 6, 10, 6)
@@ -360,6 +369,7 @@ class HelpPanel(Panel):
         self.header.addWidget(label("F1 or Esc closes", DIM, 11))
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         body = QWidget()
         columns = QHBoxLayout(body)
@@ -382,12 +392,12 @@ class HelpPanel(Panel):
                 row = QHBoxLayout()
                 chip = label(keys, TEXT, 12)
                 chip.setFixedWidth(128)
-                row.addWidget(chip)
-                row.addWidget(label(text, SOFT, 12), 1)
+                row.addWidget(chip, 0, Qt.AlignmentFlag.AlignTop)
+                row.addWidget(label(text, SOFT, 12, wrap=True), 1)
                 lines.addLayout(row)
-            side = heights.index(min(heights))  # Balance the columns by row count.
-            sides[side].addWidget(card)
-            heights[side] += len(rows) + 2
+            shortest = heights.index(min(heights))  # Balance the columns by row count.
+            sides[shortest].addWidget(card)
+            heights[shortest] += len(rows) + 2
         for side in sides:
             side.addStretch(1)
         scroll.setWidget(body)

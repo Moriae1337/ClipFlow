@@ -13,7 +13,7 @@ from clipflow.picture.rendering.raster.rows import by_rows
 def offset(channel: np.ndarray, x: float, y: float) -> np.ndarray:
     """Translate one or more channels by a pixel offset with reflected edges."""
     h, w = channel.shape[:2]
-    return cv2.warpAffine(channel, np.float32([[1, 0, x], [0, 1, y]]), (w, h), borderMode=cv2.BORDER_REFLECT_101)
+    return cv2.warpAffine(channel, np.array([[1, 0, x], [0, 1, y]], np.float32), (w, h), borderMode=cv2.BORDER_REFLECT_101)
 
 
 def directional_blur(image: np.ndarray, length: float, angle_deg: float) -> np.ndarray:
@@ -26,7 +26,7 @@ def directional_blur(image: np.ndarray, length: float, angle_deg: float) -> np.n
     across, down = np.cos(theta) * length * side, np.sin(theta) * length * side
     if min(abs(across), abs(down)) < 0.01 and max(abs(across), abs(down)) < 40:
         return _straight_blur(image, across if abs(across) > abs(down) else down, abs(across) > abs(down), samples)
-    shifts = [np.float32([np.cos(theta) * t * length * side, np.sin(theta) * t * length * side])
+    shifts = [np.array([np.cos(theta) * t * length * side, np.sin(theta) * t * length * side], np.float32)
               for t in np.linspace(-.5, .5, samples)]
     result = np.empty_like(image)
 

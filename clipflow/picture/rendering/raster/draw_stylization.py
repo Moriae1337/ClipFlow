@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 
 from clipflow.core.contracts.effects.stylization import StyleSample
-from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, hex_color, straight_rgb
+from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, encode_rgb, hex_color, straight_rgb
 from clipflow.picture.rendering.raster.blurs import soften
 
 
@@ -16,7 +16,7 @@ def _relief(rgb, alpha, sigma):
         weighted = cv2.GaussianBlur(rgb * alpha, (0, 0), sigma)
         coverage = cv2.GaussianBlur(alpha[..., 0], (0, 0), sigma)[..., None]
         rgb = np.divide(weighted, coverage, out=np.zeros_like(rgb), where=coverage > 0)
-    luma = rgb @ np.float32([0.2126, 0.7152, 0.0722])
+    luma = rgb @ LUMA
 
     def derivative(dx, dy):
         return cv2.Sobel(luma, cv2.CV_32F, dx, dy, scale=0.25, borderType=cv2.BORDER_REPLICATE)
@@ -34,7 +34,7 @@ def _pixel_sort(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.nda
     for start in range(0, len(src), 64):
         block = src[start : start + 64]
         rgb = straight_rgb(block, space)
-        luma = rgb @ np.float32([0.2126, 0.7152, 0.0722])
+        luma = rgb @ LUMA
         active = (block[..., 3] > 0) & (luma >= op.params["threshold"])
         # Inactive pixels need their own group, distinct from both adjacent runs.
         groups = 2 * np.cumsum(~active, axis=1) + active

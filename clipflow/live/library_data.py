@@ -8,7 +8,7 @@ from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
 from threading import RLock
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from clipflow.core import project_folder
 from clipflow.core.paths import data_root, library_root
@@ -130,7 +130,7 @@ def _visual_sections(base: Path) -> dict[str, list[dict]]:
     from clipflow.picture.trials import visual_audition as vfx
 
     definitions = unified_catalog()["effects"]
-    sections = {"effects": [], "transitions": []}
+    sections: dict[str, list] = {"effects": [], "transitions": []}
     for card in vfx.cards(Workspace(base)):
         custom = card.family == "custom"
         name = card.title if custom else card.key.split(":")[-1].replace("_", " ")
@@ -195,11 +195,13 @@ def _sounds(base: Path) -> list[dict]:
                                  meta=f"recipe  {layers} layers", path=str(recipe), scope=scope, group="Recipes"))
             except (OSError, ValueError, AttributeError, TypeError):
                 continue
-        for path, inside, name in _recordings(root) if root else ():
+        if root is None:
+            continue
+        for path, inside, name in _recordings(root):
             if path in seen:
                 continue
             seen.add(path)
-            row = dict(key=path, title=re.sub(r"__\d+$", "", os.path.splitext(name)[0]), meta=inside or root.name,
+            row: dict[str, Any] = dict(key=path, title=re.sub(r"__\d+$", "", os.path.splitext(name)[0]), meta=inside or root.name,
                        path=path, kind="sound", scope=scope, group="Recordings",
                        reference=f"{prefix}/{inside}/{name}" if inside else f"{prefix}/{name}")
             if inside.startswith("custom/") and inside.count("/") == 1:
@@ -292,7 +294,7 @@ class Library:
         if category == "overlays":
             version = self.visual_stamp(category)
             if refresh or version != getattr(self, "_media_version", None):
-                visited = set()
+                visited: set = set()
                 self._media_rows = _overlays(self.base, visited)
                 self._watched = visited
                 self._media_version = self.visual_stamp(category)
@@ -322,7 +324,7 @@ class Library:
         stamp = None
         with self.reading:  # Another thread must not renew the stamp between the rows and their stamp.
             if category == "visual":
-                listing = []
+                listing: list[dict] = []
                 for source, family in BROWSE[category].items():
                     try:
                         listing.extend(_browser_row(source, family, row) for row in self.listing(source))

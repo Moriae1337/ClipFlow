@@ -5,7 +5,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -198,7 +198,7 @@ def open_style(ws: Workspace, request: StyleName) -> dict:
         names = ", ".join(f.name for f in _folders().values()) or "none"
         raise ValueError(f"Style {request.name} not found. Saved styles: {names}")
     text = (folder / _STYLE).read_text(encoding="utf-8-sig")
-    result = dict(name=folder.name, instruction=text, path=str(folder))
+    result: dict[str, Any] = dict(name=folder.name, instruction=text, path=str(folder))
     for kind in _VIDEOS:
         if source := _video(folder, kind):
             result[kind] = _working_copy(ws, folder.name, source)
@@ -209,4 +209,4 @@ def open_style(ws: Workspace, request: StyleName) -> dict:
 
 
 # What each action of the tool expects and runs.
-STYLE_ACTIONS = {"styles": (AllStyles, list_styles), "style": (StyleName, open_style), "save_style": (SaveStyle, save_style)}
+STYLE_ACTIONS: dict[str, tuple[type[BaseModel], Callable]] = {"styles": (AllStyles, list_styles), "style": (StyleName, open_style), "save_style": (SaveStyle, save_style)}

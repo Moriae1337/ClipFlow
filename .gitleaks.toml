@@ -1,0 +1,55 @@
+# Secret scan for the files and the whole history: `gitleaks git .` and `gitleaks dir .`.
+title = "ClipFlow"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "private-user-path"
+description = "A path inside someone's home folder names a real person"
+regex = '''(?i)(?:[a-z]:[\\/]+users|/home|/Users)[\\/]+([a-z0-9._-]+)[\\/]'''
+secretGroup = 1
+[[rules.allowlists]]
+description = "Placeholder names used in examples and tests"
+regexes = ['''(?i)^(?:user|username|name|you|me|example|public|runner|test|someone|\.+)$''']
+
+# Keys of the services ClipFlow talks to, which the default rules can miss.
+[[rules]]
+id = "fish-audio-key"
+description = "Fish Audio API key"
+regex = '''(?i)fish[a-z0-9_ .-]{0,30}["']?\s*[:=]\s*["']?(?:bearer\s+)?([0-9a-f]{32})\b'''
+secretGroup = 1
+keywords = ["fish"]
+
+[[rules]]
+id = "elevenlabs-key"
+description = "ElevenLabs API key"
+regex = '''\bsk_[0-9a-f]{48}\b'''
+keywords = ["sk_"]
+
+[[rules]]
+id = "pixabay-key"
+description = "Pixabay API key"
+regex = '''\b[0-9]{6,10}-[0-9a-f]{25}\b'''
+
+# Checksums look like keys. Each entry names the exact files that hold them.
+[[allowlists]]
+description = "Published checksums and the pinned revision of the CLAP model"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^clipflow/(?:setup/clap|application/clap_setup)\.py$''']
+regexes = ['''^[0-9a-f]{40}$''', '''^[0-9a-f]{64}$''']
+
+[[allowlists]]
+description = "Recorded cache keys and content hashes, not credentials"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^tests/fixtures/application_refactor_contract\.json$''']
+regexes = ['''^[0-9a-f]{16,64}$''']
+
+[[allowlists]]
+description = "Plain words after 'tokens' in an experiment note"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^article/experiments/2026-12-14-transitions-wiggle\.md$''']
+regexes = ['''^shutter/ordinary$''']

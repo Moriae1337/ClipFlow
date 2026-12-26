@@ -6,7 +6,7 @@ import subprocess
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.core import processes
 from clipflow.source.dialogue.transcript_search import source_speech_fraction
@@ -24,7 +24,7 @@ def inspect_motion_window(path: str, start: float, end: float, *, include_repeat
     from clipflow.source.scenes.repeated_frames import inspect_repeated_frames
 
     previous = None
-    changes = []
+    changes: list[tuple[float, float]] = []
 
     def observe(timestamp, thumb):
         nonlocal previous
@@ -35,7 +35,7 @@ def inspect_motion_window(path: str, start: float, end: float, *, include_repeat
     report = inspect_repeated_frames(path, start, end - min(1e-6, (end - start) / 2), observe=observe,
                                      **({"observe_frame": observe_frame} if observe_frame else {}))
     distinct = report["frames_checked"] - report["candidate_repeats"]
-    peaks = []
+    peaks: list[dict] = []
     for i in sorted(range(len(changes)), key=lambda j: -changes[j][1]):
         t, value = changes[i]
         if value <= 0.5 or any(abs(t - peak["source_event"]) < 0.25 for peak in peaks):
@@ -74,7 +74,7 @@ def transcript_snapshot(database: Any, source_id: str) -> Tuple[Optional[str], O
     return transcript_id, analysis
 
 
-inspection_state = ContextVar("source_inspection", default=None)
+inspection_state: ContextVar[Optional[Callable]] = ContextVar("source_inspection", default=None)
 
 
 @contextmanager
@@ -82,7 +82,7 @@ def inspection_batch(*, shots: bool):
     """Share a single immutable source revision across sequential windows in one request."""
     from clipflow.source.catalog.catalog_cache import source_signature
 
-    signatures = {}
+    signatures: dict[str, tuple] = {}
 
     @functools.lru_cache(maxsize=1)
     def read(video, catalog):
@@ -356,7 +356,7 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
 
 LOOK_SHOT_FRAMES = (4, 16)
 LOOK_SHOT_SECONDS = 30.0  # a longer range belongs to look_source
-LOOK_SHOT_SIZES = {"strip": dict(column_width=208, columns=4, per_sheet=4, header_height=20),
+LOOK_SHOT_SIZES: dict[str, dict[str, Any]] = {"strip": dict(column_width=208, columns=4, per_sheet=4, header_height=20),
                    "small": dict(column_width=384, columns=4, per_sheet=16),
                    "large": dict(column_width=640, columns=2, per_sheet=4)}
 
@@ -373,7 +373,7 @@ def shared_sheet(strips: Sequence[bytes]) -> bytes:
     import cv2
     import numpy as np
 
-    rows = [cv2.imdecode(np.frombuffer(strip, np.uint8), cv2.IMREAD_COLOR) for strip in strips]
+    rows: list[Any] = [cv2.imdecode(np.frombuffer(strip, np.uint8), cv2.IMREAD_COLOR) for strip in strips]
     width = max(row.shape[1] for row in rows)
     rows = [cv2.copyMakeBorder(row, 0, 0, 0, width - row.shape[1], cv2.BORDER_CONSTANT) for row in rows]
     ok, encoded = cv2.imencode(".jpg", cv2.vconcat(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -404,7 +404,7 @@ def _measure_range(path: str, start: float, end: float, times: Sequence[float], 
 
     extra = {}
     scan = InnerCutScan() if motion else None
-    decoded = {}
+    decoded: dict[int, Any] = {}
     if motion:
         # One decode serves motion, repeats, inner cuts and the pictures shown.
         rate = source_rate(path)
@@ -491,6 +491,7 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
         sid, path = found["shot_id"], str(video)
         start, end = found["candidate"]["source_start"], found["candidate"]["source_end"]
     else:
+        assert start is not None and end is not None  # Checked together with `shot` above.
         sid, path = None, str(video)
         start, end = float(start), float(end)
         if not 0 <= start < end or end - start > LOOK_SHOT_SECONDS:
@@ -499,7 +500,7 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     extra, scan, decoded = _measure_range(path, start, end, times, inspect_motion, inspect_repeats)
     from clipflow.editing.review.video_inspection import sample_review
 
-    stats = []
+    stats: list[dict] = []
     sheets = create_timed_frame_sheets(path, times, crop=list(crop) if crop else None,
                                        sample_stats=stats, decoded=decoded, **LOOK_SHOT_SIZES[size])
     if not crop:

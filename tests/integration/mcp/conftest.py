@@ -7,6 +7,6 @@ from clipflow.agent.mcp.advice import Advice
 
 @pytest.fixture(autouse=True)
 def plain_replies(request, monkeypatch):
-    """Leave out the guidance everywhere but in the module that tests it."""
-    if request.module.__name__.rpartition(".")[2] != "test_advice":
-        monkeypatch.setattr(Advice, "attach", lambda self, connection, route, arguments, result, window=None: result)
+    """Leave out the guidance everywhere but in the modules that test it."""
+    if request.module.__name__.rpartition(".")[2] not in ("test_advice", "test_claude_client"):
+        monkeypatch.setattr(Advice, "attach", lambda self, connection, route, arguments, result, *_: result)

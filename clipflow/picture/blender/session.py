@@ -80,9 +80,9 @@ class LiveSession:
     def __init__(self, ws: Workspace):
         self.ws = ws
         self.lock = threading.RLock()
-        self.worker = None
-        self.timer = None
-        self.session_id = None
+        self.worker: Optional[BlenderWorker] = None
+        self.timer: Optional[threading.Timer] = None
+        self.session_id: Optional[str] = None
 
     def _arm(self):
         if self.timer:
@@ -143,6 +143,7 @@ class LiveSession:
             try:
                 self._check()
                 if step.action == "inspect":
+                    assert self.worker is not None
                     self.report = self.worker.call(step.model_dump(exclude_unset=True), check=check)
                     result = dict(status="inspected", inspection=self.report)
                 else:

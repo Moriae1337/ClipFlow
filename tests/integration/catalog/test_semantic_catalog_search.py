@@ -33,6 +33,7 @@ def test_concurrent_chapters_load_the_local_model_once(monkeypatch):
     monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=Model))
     monkeypatch.setattr(encoder, "_LOADED", {})
     monkeypatch.setattr(encoder, "version", lambda name: "0")
+    monkeypatch.setattr(encoder, "exported_files", lambda: None)
     threads = [threading.Thread(target=lambda: encoder.LocalTextEncoder().encode(["x"])) for _ in range(4)]
     for thread in threads:
         thread.start()

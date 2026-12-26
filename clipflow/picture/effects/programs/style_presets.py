@@ -95,9 +95,9 @@ def builtin_payload(name: str) -> bytes:
     """Return the same immutable recipe bytes for discovery and revision checks."""
     if name not in _RECIPES:
         raise ValueError("Unknown built-in effect preset.")
-    recipe = EffectPreset(
+    recipe = EffectPreset.model_validate(dict(
         name=name.split(":")[1], program=dict(frames=24, rate=dict(numerator=60), steps=_RECIPES[name]())
-    )
+    ))
     return recipe.model_dump_json(exclude_none=True).encode()
 
 

@@ -15,10 +15,11 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from fractions import Fraction
+from functools import partial
 from multiprocessing import get_context, parent_process
 from pathlib import Path
 from shutil import copy2
-from typing import Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import numpy as np
 
@@ -64,8 +65,8 @@ def _encoder(path: Path, shape, fps: str, crf: int, threads: int) -> list[str]:
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-threads", str(threads), str(path)]
 
 
-def _draw_part(draw, span: Span, ordered: bool, path: Path, fps: str, crf: int, threads: int,
-               known: Optional[dict], collect: Optional[Callable[[], list]]) -> dict:
+def _draw_part(draw, span: Span, ordered: bool, path: Path, fps: str, crf: int, known: Optional[dict],
+               collect: Optional[Callable[[], list]], threads: int) -> dict:
     """Draw and encode one part, or keep the known one when its sample frame still looks the same.
 
     Args:
@@ -82,7 +83,7 @@ def _draw_part(draw, span: Span, ordered: bool, path: Path, fps: str, crf: int, 
         return dict(known, kept=True)
     image = _frame(draw, first)
     shape, digest = image.shape, 0
-    process = processes.popen(_encoder(path, shape, fps, crf, threads), stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    process: Any = processes.popen(_encoder(path, shape, fps, crf, threads), stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         for number in range(first, last):
             if number > first:
@@ -162,18 +163,18 @@ def _shareable(draw) -> bool:
     return Path(getattr(home, "__file__", None) or "<stdin>").is_file()
 
 
-def _run_parts(draw, tasks: list[tuple], workers: int) -> tuple[list[dict], int]:
-    """Run `_draw_part` for every task, here or in other processes.
+def _run_parts(draw, tasks: list[Callable[..., dict]], workers: int) -> tuple[list[dict], int]:
+    """Run every task, a prepared `_draw_part`, here or in other processes.
 
     Returns:
         The rows in task order and how many processes drew them.
     """
     threads = max(1, (os.cpu_count() or 2) // workers // 2)
     if workers == 1 or not _shareable(draw):
-        return [_draw_part(draw, *task[:5], os.cpu_count() or 2, *task[5:]) for task in tasks], 1
+        return [task(threads=os.cpu_count() or 2) for task in tasks], 1
     rows: dict[int, dict] = {}
     with _limited_threads(threads), ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
-        jobs = {pool.submit(_draw_part, draw, *task[:5], threads, *task[5:]): i for i, task in enumerate(tasks)}
+        jobs = {pool.submit(task, threads=threads): i for i, task in enumerate(tasks)}
         try:
             for job in as_completed(jobs):
                 rows[jobs[job]] = job.result()
@@ -215,7 +216,7 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
     clock = time.monotonic()
     if type(frame_count) is not int or frame_count < 1:
         raise ValueError("Give a positive number of frames.")
-    video, together = Path(video).resolve(), [tuple(span) for span in together]
+    video, together = Path(video).resolve(), [(first, stop) for first, stop in together]
     rate = Fraction(str(fps)).limit_denominator(1_000_000)
     parts = split_parts(frame_count, cuts, together)
     if audio and not Path(audio).is_file():
@@ -229,13 +230,14 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
     folder, staging = _folder(video), video.parent / f".{video.stem}.parts-new"
     _clear(staging)
     staging.mkdir(parents=True)
-    tasks = []
+    tasks: list[Callable[..., dict]] = []
     for span in parts:
         row = None if any(a < span[1] and span[0] < b for a, b in touched) else known.get(span)
         if row is not None:
             copy2(source / _name(span), staging / _name(span))
-        tasks.append((span, any(a <= span[0] and span[1] <= b for a, b in together), staging / _name(span),
-                      str(rate), crf, row, collect))
+        tasks.append(partial(
+            _draw_part, draw, span, any(a <= span[0] and span[1] <= b for a, b in together), staging / _name(span),
+            str(rate), crf, row, collect))
     try:
         rows, used = _run_parts(draw, tasks, _worker_count(len(tasks), workers))
         if len({tuple(row["shape"]) for row in rows}) != 1:

@@ -124,7 +124,7 @@ def footage(base: Path, folder: Path, session: Optional[str], version: Optional[
             videos.append(_resolve(roots, name))
         elif suffix != ".wav":  # Those are the agent's own mixes and effects.
             songs.append(name)
-    rows = [dict(key=str(song), kind="music", path=str(song), group=MUSIC, title=song.stem, meta=song.name, used=False,
+    rows: list[dict] = [dict(key=str(song), kind="music", path=str(song), group=MUSIC, title=song.stem, meta=song.name, used=False,
                  source="footage") for song in dict.fromkeys(filter(None, (_resolve(roots, name) for name in songs)))]
     for video in dict.fromkeys(filter(None, videos)):
         spans = used.get(video, [])

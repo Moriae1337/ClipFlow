@@ -153,7 +153,7 @@ def corner_pin(image: np.ndarray, op: CornerPinSample) -> np.ndarray:
     source = ((-0.5, -0.5), (w - 0.5, -0.5), (w - 0.5, h - 0.5), (-0.5, h - 0.5))
     if op.corners == source:
         return image
-    matrix = cv2.getPerspectiveTransform(np.float32(source), np.float32(op.corners))
+    matrix = cv2.getPerspectiveTransform(np.array(source, np.float32), np.array(op.corners, np.float32))
     result = cv2.warpPerspective(
         image, matrix, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
     )

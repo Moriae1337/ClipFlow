@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from itertools import chain
 from math import floor, isfinite
-from typing import TYPE_CHECKING, BinaryIO, Iterable, Iterator
+from typing import TYPE_CHECKING, BinaryIO, Generator, Iterable
 
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock
 
@@ -25,7 +25,7 @@ def decode_frames(
     start: float,
     end: float,
     clock: SourceVideoClock,
-) -> Iterator[DecodedFrame]:
+) -> Generator[DecodedFrame, None, None]:
     """Decode a video-relative interval in presentation order.
 
     Include the last frame before start and first at or after end when available.
@@ -53,7 +53,7 @@ def decode_frames(
         offset = Fraction(str(start))
         margin = Fraction(1, 4)
         while True:
-            seek_from = max(0, offset - margin)
+            seek_from = max(Fraction(0), offset - margin)
             if start > 0:
                 seek_timestamp = floor((clock.start_timestamp + seek_from) / stream.time_base)
                 container.seek(seek_timestamp, stream=stream, backward=True)

@@ -131,7 +131,8 @@ def test_advanced_actions_and_schema_budget(server):
         assert len(tools) == 15
         # Annotations are approval hints for the client, not instructions for the agent.
         text = (t.model_dump_json(exclude_none=True, exclude={"annotations"}) for t in tools)
-        assert sum(map(len, text)) < 16350
+        # Every session pays for these texts. Raise the limit only for a tool the agent needs.
+        assert sum(map(len, text)) < 16600
         for group, routes in ACTIONS.items():
             names = await server.call_tool("project_context", {"guide_for": group})
             listed = json.loads(names[0].text)["actions"]

@@ -1,7 +1,7 @@
 """Light looks on SDR pixels: glows, leaks, rays, sweeps, flares and wraps."""
 
 from math import cos, exp, radians, sin
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import cv2
 import numpy as np
@@ -14,7 +14,7 @@ from clipflow.core.contracts.effects.lights import (
     SweepSample,
 )
 from clipflow.picture.rendering.grade import Bloom
-from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, hex_color, straight_rgb
+from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, encode_rgb, hex_color, straight_rgb
 from clipflow.picture.rendering.raster.blurs import offset, soften
 from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
 from clipflow.picture.rendering.raster.rows import by_rows
@@ -52,7 +52,7 @@ def _painter(image: np.ndarray, kind: str, p: dict[str, float], tint: Optional[s
         return lambda rows: image[rows] + (1 - image[rows]) * (glow[rows][..., None] * color) * p["intensity"]
     if kind in ("bloom", "halation"):
         tint = tint or ("#FF541F" if kind == "halation" else "#FFFFFF")
-        args = {**p, "tint": tint, "radius": 1}
+        args: dict[str, Any] = {**p, "tint": tint, "radius": 1}
         highlights = Bloom(**args).highlights
         emission = np.empty(image.shape, np.float32)
 
@@ -129,7 +129,7 @@ def light_leaks(layer: np.ndarray, op: LeakSample, space: BlendSpace) -> np.ndar
     x = (np.arange(w, dtype=np.float32) + 0.5 - w / 2) * nx
     y = (np.arange(h, dtype=np.float32) + 0.5 - h / 2) * ny
     distance = 0.5 + (x + y[:, None]) / span
-    reach = op.reach
+    reach: Any = op.reach
     if op.texture:
         field = noise_field(op.noise, w, h)
         reach = reach * (1 + op.texture * 1.8 * (field - 0.5))
@@ -158,7 +158,7 @@ def light_rays(layer: np.ndarray, op: RaySample, space: BlendSpace) -> np.ndarra
     h, w = layer.shape[:2]
     alpha = layer[..., 3]
     rgb = straight_rgb(layer, space)
-    luma = rgb @ np.float32([0.2126, 0.7152, 0.0722])
+    luma = rgb @ LUMA
     emission = np.clip((luma - op.threshold) / (1 - op.threshold), 0, 1) * alpha
     if not emission.any():
         return layer

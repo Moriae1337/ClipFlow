@@ -11,7 +11,7 @@ import sqlite3
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from clipflow.live.activity import revision_key
 from clipflow.live.versions import session_files
@@ -186,7 +186,7 @@ def _published_step(folder: Path, key: str, path: Path, why: Optional[str], repl
             seconds = [float(cue["seconds"])]
     except (OSError, ValueError, TypeError, KeyError):
         pass
-    item = dict(kind="published", stage="published", outcome="described" if why else None, text=text, run=None,
+    item: dict[str, Any] = dict(kind="published", stage="published", outcome="described" if why else None, text=text, run=None,
                 version=key, seconds=mentioned_seconds(why) if why else seconds, frames=[], published=True)
     if replies:
         item["notes"] = replies

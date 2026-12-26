@@ -78,7 +78,7 @@ def overlay_metadata(path: Path) -> dict:
     """Reject unhandled orientations and color transfers before a preview."""
     if path.suffix.lower() == ".png":
         with Image.open(path, formats=("PNG",)) as png:
-            if png.is_animated:
+            if getattr(png, "is_animated", False):
                 raise ValueError("Use a static PNG or video, not an animated PNG")
             return {"width": png.width, "height": png.height}
     stream = probe_stream(path)
@@ -173,7 +173,8 @@ def _ahead(items, size: int = 3):
 
     The iterator raises the generator's failure in the place where it happened.
     """
-    ready, stop = Queue(size), Event()
+    ready: Queue = Queue(size)
+    stop = Event()
 
     def put(entry):
         while not stop.is_set():
@@ -264,6 +265,7 @@ def sample_source_alpha(path: Path, layer: VisualLayer, plan: Composition) -> tu
             return (int(read(0)[..., 3].min()),)
 
     cycle = source_cycle(layer, plan, meta, still=False)
+    assert cycle is not None  # Only a still picture has no cycle.
     count = min(8, layer.duration_frames)
     indices = np.linspace(0, layer.duration_frames - 1, count, dtype=int).tolist()
     if layer.loop:
@@ -277,7 +279,7 @@ def sample_source_alpha(path: Path, layer: VisualLayer, plan: Composition) -> tu
         path, layer, plan, meta, width, height, 0, selected[-1] + 1, 0, len(selected),
         alpha_frames=selected,
     )
-    minima = {i: int(np.frombuffer(raw, np.uint8).min()) for i, raw in zip(selected, planes, strict=True)}
+    minima = {i: int(np.min(np.frombuffer(raw, np.uint8))) for i, raw in zip(selected, planes, strict=True)}
     return tuple(minima[i] for i in indices)
 
 

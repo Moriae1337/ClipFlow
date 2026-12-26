@@ -208,7 +208,7 @@ class MediaPreview(QWidget):
         first, last = self.span or (0, self.player.duration())
         self.marks[edge] = min(last, max(first, self.player.position()))
         start, end = self.marks
-        if None not in self.marks and start >= end:
+        if start is not None and end is not None and start >= end:
             # Marked the other way round; two marks at one point leave only the new one.
             self.marks = [end, start] if start > end else [start if edge == 0 else None, end if edge == 1 else None]
         self.last = self.player.position()
@@ -342,6 +342,7 @@ class MediaPreview(QWidget):
 
     def _paint_wave(self, ms: int):
         """Draw the waveform with its played part, the marked part and the playhead."""
+        assert self.wave is not None
         image = self.wave.copy()
         painter = QPainter(image)
         x = image.width() * ms / self.player.duration()

@@ -302,8 +302,8 @@ class ProjectsPanel(Panel):
         if self.told == (key, found, row["to_check"], row["kind"]):
             return
         self.told = (key, found, row["to_check"], row["kind"])
-        while self.story.count():
-            if widget := self.story.takeAt(0).widget():
+        while (item := self.story.takeAt(0)) is not None:
+            if widget := item.widget():
                 widget.hide()
                 widget.deleteLater()
         note = {"previews": "Opening turns its finished previews into versions.", "unreadable": row["place"]}
