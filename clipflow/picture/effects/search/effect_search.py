@@ -21,6 +21,7 @@ from clipflow.picture.effects.search.catalog import unified_catalog
 
 # Concepts describe the visual outcome independently of the JSON implementation.
 _CONCEPTS = {
+    "hotspot hotspots": "bloom glow halation",
     "blend two shots superimpose double exposure second image": "normal screen overlay soft_light lighten multiply darken difference add",
     "combine bright highlights remove black glow": "screen add lighten",
     "deep shadows dark texture remove white": "multiply darken",

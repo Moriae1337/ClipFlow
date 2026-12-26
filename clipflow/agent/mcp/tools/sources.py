@@ -134,8 +134,9 @@ async def _view(jobs, video, start, end, include_frames, shot, shots, wait_secon
     if selected:
         if any(not item.strip() for item in selected) or start is not None or end is not None or not include_frames:
             raise ValueError("Give a nonempty shot ID alone with frames enabled")
-    elif start is None and end is None and table and not include_frames:
+    elif start is None and end is None and not include_frames:
         # Agents first ask for the shot table of the whole source.
+        table = True
         start, end = 0, await anyio.to_thread.run_sync(jobs.source_seconds, video)
     elif start is None or end is None or not end > start:
         raise ValueError("Give start and end in source seconds. end must be after start")
@@ -150,7 +151,7 @@ async def _view(jobs, video, start, end, include_frames, shot, shots, wait_secon
     return await _look_at_range(jobs, video, start, end, include_frames, table, early)
 
 
-def register_sources(server, jobs, actions, local):
+def register_sources(server, jobs, actions, local, *, scoped=False):
     """Bind the tools that read footage, songs and this computer's capabilities."""
     @server.tool(structured_output=False, annotations=local)
     async def inspect_scene(
@@ -163,7 +164,7 @@ def register_sources(server, jobs, actions, local):
         """View source seconds start/end. First view prepares shots, then transcript. Retry with wait_seconds=90.
 
         List all candidates in shots (one sheet). One shot shows large.
-        table=true returns shot_columns and sheets. include_frames=false gives rows.
+        table=true returns shot_columns and sheets. include_frames=false alone gives all shot rows.
         Prepare takes options.music and optional overview=[start,end]. Omit wait_seconds to study the song meanwhile.
         Lines and streams take video plus options. Reel uses video and ordered ranges. No playback implied.
         """
@@ -174,8 +175,8 @@ def register_sources(server, jobs, actions, local):
         options = dict(options or {})
         lines = action == "lines"  # Display settings of a view are ignored there, since lines have no pictures.
         if (shot is not None or shots is not None or not lines and (
-                table or not include_frames or start is not None or end is not None
-                or wait_seconds and action != "prepare")):
+                start is not None or end is not None
+                or action != "prepare" and (table or not include_frames or wait_seconds))):
             raise ValueError("Give video and options alone for this action")
         if lines:
             return await _lines(jobs, actions, video, start, end, wait_seconds, options)
@@ -190,14 +191,13 @@ def register_sources(server, jobs, actions, local):
         guide_for: str | None = None, action: str | None = None,
         guides: Optional[Annotated[list[str], Field(min_length=1, max_length=16)]] = None,
     ) -> str:
-        """Report capabilities. Use guides=['@picture','@audio'] for plans and tracks, ['@effects'] for VFX.
-
-        Also accepts tool.action or tool.action.Definition (16 expanded). For full schemas use guide_for and
-        action. Use guide_for='services' for local credential status,
-        'health' for output and models or 'python' for the SDK interpreter.
+        """Capabilities or guides=['@picture','@audio'] for plans, ['@effects'] for VFX, ['@audition']
+        for motion, masks, VFX and sound trials. Also tool.action[.Definition] (16 expanded), e.g. plan_cut.timing.
+        Full schema: guide_for and action. Use guide_for='services' for credentials, 'health' for models,
+        'python' for the SDK interpreter.
         """
         # Match FastMCP's JSON conversion without pretty-printing nested schemas.
-        report = await context_report(jobs, actions, guide_for, action, guides)
+        report = await context_report(jobs, actions, guide_for, action, guides, scoped=scoped, server=server)
         return to_json(report, fallback=str).decode()
 
     @server.tool(annotations=local)
@@ -206,7 +206,9 @@ def register_sources(server, jobs, actions, local):
         action: Literal["structure", "cues"] = "structure", options: dict | None = None,
     ):
         """Song structure or timing in seconds. Use start/end up to 90 s or options.ranges (max 3 x 30s).
-        Cues take start/end and optional view."""
+        Structure with end alone starts at zero. Cues take start/end and optional view."""
+        if action == "structure" and end is not None and start is None:
+            start = 0
         if action == "cues":
             if start is None or end is None or (options and options.keys() & {"audio", "start", "end"}):
                 raise ValueError("Give audio, start and end once at the top level")

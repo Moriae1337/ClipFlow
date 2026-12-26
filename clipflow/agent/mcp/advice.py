@@ -10,15 +10,14 @@ from weakref import WeakKeyDictionary
 from clipflow.setup import taste
 
 STEPS = (
-    "1 Look at candidate shots and the song. "
-    "2 Decide what the viewer should remember, how it opens, the strongest moment and the ending. "
-    "On a new edit name it for the Live player with review_edit.workflow op=announce and title. "
-    "3 Cut on reviewed shots. Never show someone speaking without that voice: use the line or another shot. "
-    "4 Sound: one intelligible source line, ambience and effects on visible contacts. "
-    "5 Picture: grade every full edit. Try a motion change, a subject mask and one VFX against the clean shot and "
-    "keep the better. "
-    "6 On the first full draft call review_edit.workflow op=start and follow next. "
-    "7 Export, check frames and sound of that file, then read Live comments with op=feedback."
+    "1 Look at shots and song via inspect_scene.prepare with options={music,overview:[start,end]}, wait_seconds=5. "
+    "2 Choose the takeaway, opening, peak and ending. Name new edits for Live via review_edit.workflow op=announce and title. "
+    "3 Cut on reviewed shots. Keep the voice with visible speech or change shots. "
+    "4 Mix dialogue, ambience and effects. Suspect music bleed? Try prepare_audio.compare with stems. "
+    "5 Grade full edits. Judge changes in context against the original. "
+    "More via project_context guides=['@audition']. "
+    "6 On first draft call review_edit.workflow op=start baseline=<draft path>. Follow next to completion. "
+    "7 Export, check file frames and sound, read Live comments via op=feedback."
 )
 GRAPHICS = (
     "When the brief needs graphics, use HyperFrames for motion design, titles, logos, charts and other 2D graphics, also "
@@ -52,10 +51,9 @@ ADVICE = (
      "before review. Carry the chosen timing, dialogue and effects into the project. Omit width, height, fps and crf "
      "unless the brief sets them."),
     (("prepare_audio.compare", "prepare_audio.separate", "prepare_audio.align"),
-     "Take ambience from BandIt and choose the voice by ear between BandIt and Demucs. Check breaths, leakage, artifacts "
-     "and sync in context. Get location sound and contacts with separate (model=bandit, up to four ranges), prefer "
-     "stems.effects and trim relative to stem_origin. If a model fails, use model=auto for voice and check "
-     "environment_available."),
+     "Listen for unwanted music in pauses and tails. Weigh it against lost breaths, room tone, contacts and artifacts "
+     "in context. Keep the original if it works. BandIt supplies speech and effects, Demucs supplies vocals only. "
+     "Full comparisons add BandIt effects to both voices by default. Trim WAVs relative to stem_origin and check sync."),
     (("prepare_audio.voices", "prepare_audio.narrate"),
      "Voice-over only on the user's request. Preview one phrase first. Use a paid service only after the user approves "
      "it."),
@@ -67,8 +65,8 @@ ADVICE = (
      "Add the chosen dialogue with place and do not double ambience already in that take. After rendering, replay the "
      "passage with review_edit.listen and fix masking, mistiming and distracting tails."),
     (("explore_motion.inspect", "explore_motion.compare"),
-     "Pick an action without synced speech. Compare 1x, slowdown and explicit rife or film. Check mapped_decisions and "
-     "motion_review for distortion and lost holds, then apply the winning trims, holds or ramps."),
+     "Check mapped_decisions and motion_review for distortion, lost holds and speech sync. "
+     "Set interpolation explicitly when testing frame synthesis."),
     (("compose_layers.catalog", "compose_layers.audition"),
      "Omit types, category, scope and placement on the first search. Audition distinct candidates on the actual video "
      "with bypass, media layers as a blend with overlay.path. Fit timing and strength to the brief, check edges and "

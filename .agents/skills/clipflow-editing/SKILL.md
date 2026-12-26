@@ -1,20 +1,41 @@
 ---
 name: clipflow-editing
-description: Choose an edit style and shots, shape the story and review a complete ClipFlow edit, AMV or highlight reel. Use the relevant specialist for an isolated fix.
+description: Plan, assemble and review complete ClipFlow edits, AMVs, trailers and highlight reels. Use the relevant specialist for isolated changes.
 ---
 
-# Assemble and verify the edit
+# Editing
 
-For advice only, stop at the plan. For a targeted fix, open the latest approved version and change only the requested element.
+For advice, stop at the plan. Preserve approved decisions across revisions.
+For every full edit, use `clipflow-sound-design` from source exploration
+and `clipflow-picture` for visual finishing. Use `clipflow-styles` for
+references or saved styles and `clipflow-motion-design` for graphics.
 
-**Foundation.** Decide what changes, where to look and what to feel. Shape rhythm, framing and sound around the event. Let the reaction finish.
+## Explore
 
-To match a reference, make a style or apply a saved one, use [styles](../clipflow-styles/SKILL.md). When an effect competes with the subject, suggest a specific adjustment that preserves its purpose.
+Narrow long sources with `inspect_scene` and open promising shot IDs.
+Check dialogue, scene sound and alternate shots. For supplied music,
+inspect the track with `inspect_music` before planning.
 
-1. **Find the change.** Inspect a source range with `inspect_scene`, then open promising shot IDs. Pick a setup, turning point and consequence. Keep a continuous take if it already carries all three.
-2. **Choose the accent.** For supplied music, use `inspect_music`. Compare a cut on the accent with a gesture or reaction landing inside the shot. Check what gives away the outcome first.
-3. **Build a draft.** For music-driven edits use `plan_cut` with `trial_chapter`, pass its plan to `check_cut`, resolve problems and call `preview_edit`. Follow [handoff](references/handoff.md) for clocks and revisions. For other edits use the relevant direct operation.
-4. **Finish the draft.** Run [sound](../clipflow-sound-design/SKILL.md) and [motion and color](../clipflow-shot-emphasis/SKILL.md) on full edits. For titles or overlays use [graphics](../clipflow-motion-design/SKILL.md). Preserve the latest mix.
-5. **Verify delivery.** Use `review_edit` to check the opening, climax and ending. Revise the weakest passage. Use `export_edit` and check the actual file with sound. Report the editable source and any gaps.
+## First cut
 
-If stuck, open one relevant guide for [story](references/story-and-rhythm.md), [reaction](references/emotional-editing.md), [motif](references/associative-montage.md), [movement](references/continuity-and-attention.md), [rhythm](references/musical-montage.md) or [finishing](references/creative-finishing.md).
+Set the sequence, dialogue and major timing decisions before finishing.
+For music-driven edits:
+
+- Build each chapter with `plan_cut` and zero-based `trial_chapter`.
+  Pass earlier trial paths through `previous` in order.
+- Use `timing.cut_times` for fixed boundaries and `timing.events` to
+  align an action in source seconds with a target in song seconds.
+  Subtract the first included chapter's song start for preview time.
+- Resolve `check_cut` issues, then assemble with `preview_edit`.
+
+For other workflows use the appropriate direct operation.
+
+## Refine and deliver
+
+Review picture and sound with `review_edit`. Compare alternatives for
+the weakest passage. Keep a continuous take if it already works.
+Recheck speech and action sync after timing or composition changes.
+
+Preflight the cut with `export_edit` and the approved mix's `audio_lock`
+before rendering. Verify picture and audio on the exported file.
+Return the file and editable project. Report any unverified checks.

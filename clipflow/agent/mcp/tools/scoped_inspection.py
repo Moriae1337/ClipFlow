@@ -16,6 +16,11 @@ class Window(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
     end: float = Field(gt=0)
 
 
+class Measure(Window):
+    reference: str | None = None
+    marks: list[dict] | None = Field(default=None, max_length=64)
+
+
 class Windows(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
     ranges: list[list[float]] = Field(min_length=1, max_length=3)
 
@@ -73,11 +78,19 @@ def _path(path, options):
     return path, options
 
 
-def _window(options, limit):
-    window = Window.model_validate(options)
+def _window(options, limit, model=Window):
+    window = model.model_validate(options)
     if not 0 < window.end - window.start <= limit:
         raise ValueError(f"Choose an increasing window of at most {limit} seconds")
-    return window.model_dump()
+    return window.model_dump(exclude_none=True)
+
+
+def _split_window(start, end, limit):
+    """Fit one long request into the existing batch of at most three windows."""
+    if end - start > 3 * limit:
+        raise ValueError(f"Choose up to three windows of at most {limit} seconds each")
+    points = [start, *(start + n * limit for n in (1, 2) if start + n * limit < end), end]
+    return [list(pair) for pair in zip(points, points[1:])]
 
 
 def _options(action, path, options):
@@ -99,7 +112,10 @@ def _options(action, path, options):
         if any(len(pair) != 2 or not 0 <= pair[0] < pair[1] or pair[1] - pair[0] > 15 for pair in spans):
             raise ValueError("Use one to three [start, end] windows of up to 15 seconds")
         return dict(path=path, ranges=spans)
-    return dict(path=path, **_window(options, 15 if action == "listen" else 30))
+    span = _window(options, 45)
+    if span["end"] - span["start"] > 15:
+        return dict(path=path, ranges=_split_window(span["start"], span["end"], 15))
+    return dict(path=path, **span)
 
 
 def _catalog(jobs, action, path, options):
@@ -121,6 +137,12 @@ def _catalog(jobs, action, path, options):
     if type(include_lines) is not bool:
         raise ValueError("Use a boolean for include_lines")
     limit = 3600 if action == "shots" and not include_lines else 120
+    if not options and not include_lines:
+        duration = jobs.source_seconds(path)
+        if action == "lines" and duration > limit:
+            options = dict(ranges=_split_window(0, duration, limit))
+        else:
+            options = dict(start=0, end=duration)
     if "ranges" in options:
         pairs = Windows.model_validate(options).ranges
         if any(len(pair) != 2 for pair in pairs):
@@ -164,8 +186,9 @@ def register_inspection(server, jobs, review_edit):
         for one overview of small frames in time order. Other actions use start/end.
         Listen, sync and measure accept up to three ranges. Measure returns one report per range
         in order. Max seconds per window are
-        15 for listen (or start/duration), 5 for sync (optional frames count), 30 for measure.
-        Listen also plays shared:sfx/ recordings.
+        15 for listen (start/end up to 45 s splits automatically), 5 for sync (optional frames count), 30 for measure.
+        Empty measure options give full levels and the first 30 s. For one window give start,end and optional local reference and marks
+        (preview_start, preview_end in file seconds). Listen also plays shared:sfx/ recordings.
         """
         path, options = _path(path, options)
         path = _relative(jobs.workspace, path)
@@ -180,6 +203,12 @@ def register_inspection(server, jobs, review_edit):
             spans = Windows.model_validate(options).ranges
             reports = await anyio.to_thread.run_sync(inspect_audio_ranges, jobs.workspace, path, spans)
             return [TextContent(type="text", text=to_json(report).decode()) for report in reports]
+        if action == "measure":
+            options = _window(options or dict(start=0, end=30), 30, Measure)
+            if "reference" in options:
+                name = _relative(jobs.workspace, options["reference"])
+                options["reference"] = await anyio.to_thread.run_sync(_local, jobs.workspace, name)
+            return await review_edit(action=action, options=dict(path=path, **options))
         values = _options(action, path, options)
         if run is not None and action != "measure":
             values["run"] = run
@@ -190,7 +219,7 @@ def register_inspection(server, jobs, review_edit):
                               options: Optional[dict] = None):
         """Read prepared local media. Give path under input/ and options.start/end in source seconds.
 
-        Return shots (up to 3600 s), lines (120 s), or song without options.
+        Return shots (3600 s), lines (120 s), or song. Omit bounds for all shots or up to three line windows.
         For shots or lines, options.ranges accepts up to three [start, end] pairs in order.
         For shots, options.include_lines=true adds dialogue in the same request (120 s per range).
         May update local inspection logs. Check speech_known before relying on speech labels.

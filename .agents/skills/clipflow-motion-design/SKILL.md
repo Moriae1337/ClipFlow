@@ -3,15 +3,14 @@ name: clipflow-motion-design
 description: Create, inspect, revise or place motion design and graphics in ClipFlow, such as titles, logos, charts, explainers and overlays with HyperFrames, and 3D with Blender. Skip footage retiming and audio-only work.
 ---
 
-# Place graphics without hiding the action
+# What needs to move?
 
-Here `tool.action` means `tool(action="action", options={...})`.
+Watch the subject through the cut. If an optional label repeats readable information or covers a reaction, leave it out. Keep approved timing and sound.
 
-1. **Inspect.** Use `compose_layers.inspect` for the current layer. Check the moving subject, captions and empty space throughout the intended interval.
-2. **Choose the smallest change.** For placement or timing use `compose_layers.update` and preserve the source. For wording or artwork locate the [editable source](references/editability.md) via `design_graphics.inspect`. Keep approved timing and sound.
-   When an audition matches the motion, check its controls before rebuilding. If they fit the brief, copy the library scene with `compose_layers.overlay_source` and try `design_graphics.revise` on the returned media for HyperFrames or Blender. Check fit and timing on the shot.
-3. **Choose a renderer for new work.** Use [HyperFrames](references/hyperframes.md) for motion design, [text](references/typography.md), logos, charts and other 2D graphics, as an overlay or a full frame. Use [Blender](references/blender.md) for 3D: depth, occlusion, perspective and physics. Combine them when a 3D object needs flat text. Check `project_context` for dependencies. A picture drawn by your own Python script loses its editable text and layers, so keep that for an engine that is not configured or a cancelled render, and tell the user which one it was.
-4. **Render and place.** For trusted scenes use `design_graphics.render` with client confirmation. On cancellation do not retry: say that the scene needs approval. For preview only, stop before placement. Otherwise add or replace the asset via `compose_layers`.
-5. **Verify.** Preview the latest composition. Check [attention](references/direction.md), [timing](references/synchronization.md) and readability against the brightest frame. Use `export_edit.timeline` for layered delivery and [review](references/review.md) the exported sound and picture.
+- **Whole graphic.** Inspect the layer with `compose_layers.inspect`. For position or a shift of the entire animation, use `compose_layers.update`. Keep the source.
+- **Inside the graphic.** Inspect the source with `design_graphics.inspect`. For library artwork, copy it with `compose_layers.overlay_source` first. Revise bound controls with complete nested values. For hardcoded behavior, copy the scene and dependencies and edit the copy. When copy length changes, [keep the last word on cue](references/timing.md).
+- **New scene.** Check `project_context`. Use [HyperFrames](references/hyperframes.md) for titles, charts and 2D overlays or full frames, [Blender](references/blender.md) for depth and physics. For trails or particles, [check random seeks](references/procedural.md).
 
-For simulated motion see [procedural motion](references/procedural.md).
+**Preview only?** `design_graphics.preview` supports Blender. For HyperFrames use an existing approved preview or report the limitation. Stop before placement.
+
+For delivery, render trusted scenes with confirmation. Stop on cancellation. Inspect the candidate before placing it with `compose_layers`. Preserve masks, keyframes and blend. Check readability over the brightest moving background and edges over light and dark. Review picture and sound after `export_edit.timeline`. State what you couldn't see or hear.

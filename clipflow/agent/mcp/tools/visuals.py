@@ -43,22 +43,18 @@ def register_visuals(server, jobs, actions, reviews, render, local):
 
     @server.tool(structured_output=False, annotations=local)
     async def compose_layers(action: str, options: dict, task_scope: TaskScope | None = None):
-        """Search VFX, assets and overlays together via catalog (intent, optional types list: vfx, asset, overlay).
+        """Compare VFX via audition (video,start_frame,duration_frames,intent or candidates).
 
-        Use fast=true for keyword lookup, images=false to skip previews.
-        To index new visual assets and overlays, use index_assets (op=next), describe sheets and save until done.
-        Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Add overlays via add with path.
-        Audition with video, start_frame, duration_frames and candidates. The first matching catalog VFX
-        can also appear with a suggested layer.
-        Python edits can use EditSources.audition with the same arguments and intent. View sheets[0] as JPEG.
-        Use EditSources.overlay(path, start_frame, duration_frames, peak_frame=hit) in a with block to
-        blend a library file on BGR frames. Overlay timing aligns to the accent or the window center.
-        For examples call project_context(guide_for='compose_layers'). Preview and render the latest composition.
-        Use enhancement_models and compare_enhancement to test upscaling before export_edit(action='enhance').
-        Use effects_at with plan and seconds, then extract_recipe by layer_id or after_clip.
-        If nothing fits, write an effect via pixel_code.
-        Only when asked, keep a preset via publish_recipe or an edit style via save_style (reuse: styles, style).
-        Save rendered Blender or HyperFrames scenes via save_graphics. Use overlay_source to edit a copy.
+        Compare against bypass. After retiming, segment (video,start_frame,duration_frames,seed_frame,
+        box=[left,top,right,bottom] in pixels) isolates a subject. Check edges via sequence (mask_id).
+        Search VFX, assets and overlays via catalog (intent, optional types). fast=true uses keywords,
+        images=false skips previews. For index_assets op=next, describe sheets and save until done.
+        Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Use add with path for overlays.
+        Python: EditSources.audition returns JPEG sheets. Use EditSources.overlay in a with block on BGR frames.
+        Try pixel_code for custom effects, compare_enhancement before export_edit enhance.
+        Use effects_at (plan, seconds) then extract_recipe (layer_id or after_clip).
+        Only on request publish_recipe or save_style. Use save_graphics for Blender or HyperFrames,
+        overlay_source to edit a copy. Examples via project_context(guide_for='compose_layers').
         """
         if action in EFFECT_ACTIONS:
             request = EFFECT_ACTIONS[action].model_validate(options)

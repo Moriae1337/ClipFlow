@@ -16,8 +16,8 @@ def step_title(step: dict, number: int, total: int, version: Optional[int]) -> s
     """The header line: position in the replay, version, stage and what the step did."""
     where = version_label(version) if version is not None else "version not published"
     if step["kind"] == "published":
-        said = "why this version" if step.get("outcome") == "described" else "published, not described"
-        return f"Replay {number}/{total}  \u00b7  {where}  \u00b7  {said}"
+        title = f"Replay {number}/{total}  \u00b7  {where}"
+        return title if step.get("outcome") == "described" else f"{title}  \u00b7  published, not described"
     did = "made this version" if step["kind"] == "made" else f"checked ({step.get('outcome') or 'note'})"
     return f"Replay {number}/{total}  \u00b7  run {step['run']}  \u00b7  {where}  \u00b7  {step.get('stage') or ''}: {did}"
 

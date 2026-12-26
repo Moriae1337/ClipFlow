@@ -71,7 +71,7 @@ def create_server(jobs):
         result = await actions.call(group, action, options)
         return await reviews.attach(jobs, turn, task_scope, f"{group}.{action}", result)
 
-    register_sources(server, jobs, actions, local)
+    register_sources(server, jobs, actions, local, scoped=scoped)
     register_cut(server, jobs, local)
     register_sound(server, jobs, actions, render, local)
     register_visuals(server, jobs, actions, reviews, render, local)

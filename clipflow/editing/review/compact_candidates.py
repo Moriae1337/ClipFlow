@@ -23,11 +23,19 @@ class SourceComparison(BaseModel):
     environment: bool = True
     bed: str | None = None
     bed_start: float = Field(default=0, ge=0)
+    stems: list[Literal["speech", "demucs_vocals", "effects"]] | None = Field(
+        default=None, min_length=1, max_length=3
+    )
 
     @model_validator(mode="after")
     def check_window(self):
         if not 0 < self.end - self.start <= 10:
             raise ValueError("Choose up to ten seconds for comparison, or separate a longer excerpt.")
+        if self.stems:
+            if self.model_fields_set & {"model", "environment", "bed", "bed_start"}:
+                raise ValueError("For dry stems supply only path, start, end and stems.")
+            if len(set(self.stems)) != len(self.stems):
+                raise ValueError("Choose each stem once.")
         if self.environment and self.model == "demucs":
             raise ValueError("Environment requires BandIt. Use both or set environment=false.")
         if self.bed_start and not self.bed:
@@ -36,12 +44,21 @@ class SourceComparison(BaseModel):
 
 
 def compare_source(ws, request: SourceComparison) -> dict:
-    """Mix one voice per variant and level-match listening copies when measurable."""
+    """Audition dry stems at source gain or level-match full mixes when measurable."""
     import soundfile as sf
 
-    report = separate_audio(ws, request.path, request.start, request.end, request.model)
+    model = request.model
+    if request.stems:
+        model = "bandit"
+        if "demucs_vocals" in request.stems:
+            model = "demucs" if len(request.stems) == 1 else "both"
+    report = separate_audio(ws, request.path, request.start, request.end, model)
     stems = report["stems"]
     duration = report["samples"] / report["sample_rate"]
+    if request.stems:
+        previews = {key: stems[key] for key in ("original", *request.stems)}
+        return dict(stem_origin=report["stem_origin"], duration=duration, stems=previews,
+                    levels="source_gain", listening="not_verified")
 
     def track(label, role, path, offset=0):
         event = dict(path=path, offset=offset, at=0, duration=duration)

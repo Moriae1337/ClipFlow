@@ -535,10 +535,10 @@ def _check_pairing(candidates, combine, overlay):
 class _Audition:
     """Rows of matching frames: the untouched shot first, then one row per item."""
 
-    def __init__(self, ws, video, start_frame, frames, cut, overlay):
+    def __init__(self, ws, video, start_frame, frames, cut, overlay, cards):
         self.ws, self.video, self.start, self.frames, self.cut = ws, video, start_frame, frames, cut
         self.overlay = overlay
-        self.cards = {c.key: c for c in _registry(ws)[0]}
+        self.cards = {c.key: c for c in cards}
         self.items, self.drafts = [], {}
 
     def read(self):
@@ -732,13 +732,23 @@ def audition(
     context=None,
     adapt=None,
     grants=(),
+    intent=None,
 ):
     """Compare one to three treatments on matching frames, leaving the baseline untouched."""
+    if intent is not None:
+        # A quick shot comparison needs no custom registry, media scan or reference tiles.
+        query = canonical_recipe_id(intent.strip().casefold())
+        cards = [c for c in builtins() if "shot" in c.usage.placements]
+        ranked, _ = workspace_rank(ws, cards, query, fast=True)
+        candidates = [card.key for card in _unique(ranked, query)[:2]]
+        if not candidates:
+            raise ValueError("No built-in shot match. Try different keywords or explicit candidates")
     suggestion = suggested_layer(context, candidates, combine, cut_frame, images, movie, overlay)
     n = duration_frames
     if cut_frame is not None and not start_frame < cut_frame < start_frame + n:
         raise ValueError("cut_frame must lie strictly inside the preview.")
-    trial = _Audition(ws, video, start_frame, n, None if cut_frame is None else cut_frame - start_frame, overlay)
+    trial = _Audition(ws, video, start_frame, n, None if cut_frame is None else cut_frame - start_frame,
+                      overlay, cards if intent is not None else _registry(ws)[0])
     _check_pairing(candidates, combine, overlay)
     trial.read()
     selected = suggestion[0] if suggestion else 1
