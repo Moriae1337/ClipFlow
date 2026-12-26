@@ -228,6 +228,46 @@ def _group(category: str, row: dict) -> str:
     return row.get("group", "")
 
 
+def _scene_json(path: Path) -> dict:
+    """Read optional scene metadata without following links or loading large files."""
+    try:
+        if path.stat().st_size <= 65536 and path.resolve() == path.absolute():
+            data = json.loads(path.read_bytes())
+            if isinstance(data, dict):
+                return data
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _scene_title(folder: Path, render: Path | None, prefix: str) -> str:
+    """Label generic render files using the scene's own text and identifier."""
+    def label(value: object) -> str:
+        text = " ".join(value.split()) if isinstance(value, str) else ""
+        return "" if text.casefold() in {"title", "clip", "output", "scene"} else text
+
+    info = {}
+    if render:
+        name = label(render.stem) or label(_scene_json(render.with_suffix(render.suffix + ".json")).get("title"))
+        if name:
+            return name
+        info = _scene_json(render.with_suffix(render.suffix + ".graphics.json"))
+    params = info.get("parameters")
+    if not isinstance(params, dict):
+        params = _scene_json(folder / "params.json")
+    slug = re.sub(r"[-_]+", " ", label(info.get("id"))).strip()
+    style = slug.title() if slug.islower() else slug
+    headline = label(params.get("headline"))
+    if headline:
+        parts = [label(params.get("subject")), headline]
+    else:
+        parts = [label(params.get("title")) or label(params.get("text")), style]
+    title = " · ".join(dict.fromkeys(filter(None, parts)))
+    if not title:
+        return "Blender Scene" if prefix == "blender" else "HyperFrames Scene"
+    return title if len(title) <= 72 else title[:71].rstrip() + "…"
+
+
 def _scenes(base: Path, prefix: str) -> list[dict]:
     """One card per saved graphics run, showing its newest rendered version."""
     rows = []
@@ -238,11 +278,17 @@ def _scenes(base: Path, prefix: str) -> list[dict]:
                 continue
             latest = versions[-1]
             renders = sorted(p for p in latest.iterdir() if p.suffix.lower() in VIDEO)
-            title = renders[0].stem if renders else run.name
+            title = _scene_title(latest, renders[0] if renders else None, prefix)
             where = run.parent.parent.parent.name if root != base / "output/mcp" else "workspace"
             rows.append(dict(key=str(run), title=title, kind="scene", path=str(renders[0] if renders else latest),
                              meta=f"{len(versions)} version{'s' if len(versions) != 1 else ''}  {where}",
                              modified=latest.stat().st_mtime))
+    counts: dict[str, int] = {}
+    for row in sorted(rows, key=lambda r: (r["modified"], r["key"])):
+        title = row["title"]
+        counts[title] = counts.get(title, 0) + 1
+        if counts[title] > 1:
+            row["title"] = f"{title} ({counts[title]})"
     return sorted(rows, key=lambda r: r["modified"], reverse=True)
 
 
@@ -332,6 +378,11 @@ class Library:
                     except (OSError, ValueError, RuntimeError):
                         unavailable.append(source)
                 groups = [*dict.fromkeys(BROWSE[category].values()), MINE]
+                if not any(row["group"] == "Scenes" for row in listing):
+                    groups.remove("Scenes")
+                    if group == "Scenes":
+                        group = ""
+                        offset = 0
                 if not unavailable:
                     stamp = self._visual_version, self._media_version
             else:

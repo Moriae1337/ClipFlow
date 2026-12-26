@@ -9,6 +9,7 @@ newest waiting frame, so a slow moment drops frames instead of building a backlo
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -29,9 +30,19 @@ def _picture(frame: QVideoFrame, box: tuple[int, int]) -> QImage:
 
     kind = frame.pixelFormat()
     width, height = frame.width(), frame.height()
+    limit = os.getenv("CLIPFLOW_PREVIEW_QUALITY", "")
+    limited = limit in ("480", "720", "1080") and min(width, height) > 0
+    if limited:
+        scale = min(1.0, int(limit) / min(width, height))
+        box = min(box[0], round(width * scale)), min(box[1], round(height * scale))
     if (kind not in (_NV12, _I420) or width % 2 or height % 2
             or not frame.map(QVideoFrame.MapMode.ReadOnly)):
-        return frame.toImage()
+        image = frame.toImage()
+        if limited and (width > box[0] or height > box[1]):
+            from PySide6.QtCore import Qt
+
+            return image.scaled(*box, Qt.AspectRatioMode.KeepAspectRatio)
+        return image
     try:
         def plane(i, rows, columns):
             return np.ndarray((rows, columns), np.uint8, buffer=frame.bits(i), strides=(frame.bytesPerLine(i), 1))

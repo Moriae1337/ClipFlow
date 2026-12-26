@@ -71,6 +71,18 @@ def test_the_footage_with_most_screen_time_sets_the_format(tmp_path):
     assert edit_defaults.draft_format(ws, [saved]) == dict(width=1920, height=804, fps=24)
 
 
+def test_saved_format_keeps_portrait_and_respects_explicit_plan(tmp_path):
+    workspace = Workspace(tmp_path)
+    movie(tmp_path / "portrait.mp4", "360x640", 24)
+    settings.save("CLIPFLOW_RESOLUTION", "2160")
+    settings.save("CLIPFLOW_FPS", "60")
+    plan = {"edit": edit(("portrait.mp4", 1))}
+    filled, _ = edit_defaults.fill_project(workspace, plan)
+    assert (filled["width"], filled["height"], filled["fps"]) == (2160, 3840, 60)
+    given = dict(plan, width=720, height=1280, fps=30)
+    assert edit_defaults.fill_project(workspace, given)[0] == given
+
+
 def test_the_picked_size_holds_for_old_plans_until_another_is_named(tmp_path, live):
     ws = Workspace(tmp_path)
     old = ProjectPlan.model_validate({"edit": edit(("v1.mp4", 1)), "width": 1920, "height": 1080, "fps": 24})

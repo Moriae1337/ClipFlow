@@ -48,8 +48,10 @@ def record_operation(name, seconds, **metrics):
         return
 
 
-def _isolated(options: dict) -> dict:
-    """Give the child the null device as stdin unless the caller chose its input."""
+def _isolated(command, options: dict) -> dict:
+    """Isolate stdin and keep background media tools from opening a Windows console."""
+    if HIDDEN and program_name(command) in {"ffprobe", "ffmpeg"}:
+        options.setdefault("creationflags", HIDDEN)
     if "stdin" not in options and "input" not in options:
         options["stdin"] = subprocess.DEVNULL
     return options
@@ -69,7 +71,7 @@ def _timed(launch, command, options: dict):
     clock = time.monotonic()
     returncode = None
     try:
-        result = launch(command, **_isolated(options))
+        result = launch(command, **_isolated(command, options))
         returncode = getattr(result, "returncode", 0)
         return result
     except subprocess.CalledProcessError as error:
@@ -91,7 +93,7 @@ def check_output(command, **options):
 
 def popen(command, **options) -> subprocess.Popen:
     """Start `subprocess.Popen` with an isolated stdin; the caller owns the process lifetime."""
-    return subprocess.Popen(command, **_isolated(options))
+    return subprocess.Popen(command, **_isolated(command, options))
 
 
 def run_checked(command: list[str]) -> None:

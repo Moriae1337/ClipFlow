@@ -31,6 +31,45 @@ def test_personal_sounds_and_recipes(tmp_path, monkeypatch):
     assert recipe["scope"] == "personal" and "2 layers" in recipe["meta"]
 
 
+def test_scene_labels_use_latest_metadata_without_renaming_renders(tmp_path):
+    root = tmp_path / "output/demo/output/mcp"
+    for run in ("graphics-a", "graphics-b"):
+        folder = root / run / "v002"
+        folder.mkdir(parents=True)
+        (folder.parent / "v001").mkdir()
+        (folder / "title.mov").touch()
+        (folder / "title.mov.graphics.json").write_text(json.dumps({
+            "id": "rush_sigil", "parameters": {"title": "Moriae"},
+        }))
+    rows = Library(tmp_path).listing("hyperframes")
+    assert {r["title"] for r in rows} == {"Moriae · Rush Sigil", "Moriae · Rush Sigil (2)"}
+    assert {r["path"] for r in rows} == {str(p) for p in root.glob("*/v002/title.mov")}
+
+
+def test_scene_labels_handle_legacy_and_broken_metadata(tmp_path):
+    root = tmp_path / "output/mcp"
+    for run in ("orbit", "legacy", "broken"):
+        folder = root / f"blender-{run}" / "v001"
+        folder.mkdir(parents=True)
+        (folder / "title.mov").touch()
+        (folder / "title.mov.graphics.json").write_text("{")
+    (root / "blender-orbit/v001/title.mov.graphics.json").write_text('{"id":"vinnytsia-orbit"}')
+    (root / "blender-legacy/v001/params.json").write_text('{"subject":"YUTA","headline":"SPECIAL GRADE"}')
+    rows = Library(tmp_path).listing("blender")
+    assert {r["title"] for r in rows} == {"Vinnytsia Orbit", "YUTA · SPECIAL GRADE", "Blender Scene"}
+
+
+def test_scenes_filter_depends_on_the_catalog_not_the_search(tmp_path, monkeypatch):
+    library = Library(tmp_path)
+    library._visual_version = library._media_version = ()
+    rows = {"effects": [dict(key="blur", title="Blur", meta="")]}
+    monkeypatch.setattr(library, "listing", lambda source: rows.get(source, []))
+    page = library.page("visual", group="Scenes", offset=300)
+    assert "Scenes" not in page["groups"] and page["items"][0]["key"] == "blur"
+    rows["blender"] = [dict(key="intro", title="Intro", meta="")]
+    assert "Scenes" in library.page("visual", "blur")["groups"]
+
+
 def test_visual_filters_share_one_registry(tmp_path, monkeypatch, choose_project_folder):
     monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "personal"))
     monkeypatch.setattr(asset_paths, "asset_directory", lambda kind: None)

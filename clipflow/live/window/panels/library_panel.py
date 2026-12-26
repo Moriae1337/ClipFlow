@@ -279,6 +279,7 @@ class LibraryPanel(Panel):
             field.blockSignals(True)
         self.filter.setText(query)
         self.group.clear()
+        self.group.hide()
         for field in (self.filter, self.group):
             field.blockSignals(False)
         self.typing.stop()
@@ -369,8 +370,10 @@ class LibraryPanel(Panel):
         chosen = self.group.currentData()
         self.group.blockSignals(True)
         self.group.clear()
-        for name, value in [("All", ""), *((group, group) for group in result["groups"])]:
-            self.group.addItem(name, value)
+        if self.category != "media":
+            self.group.addItem("All", "")
+            for group in result["groups"]:
+                self.group.addItem(group, group)
         self.group.setCurrentIndex(max(0, self.group.findData(chosen)))
         self.group.setVisible(self.group.count() > 2)
         self.group.blockSignals(False)

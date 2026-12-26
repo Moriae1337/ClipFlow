@@ -2,12 +2,12 @@
 
 from typing import Optional
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSignalBlocker, QSize, Qt
 from PySide6.QtWidgets import QLabel, QListWidgetItem, QPushButton, QVBoxLayout
 
 from clipflow.core import graphics_trust
 from clipflow.live.window.panels.model_downloads import percent, size
-from clipflow.live.window.widgets import AMBER, CARD, DIM, GREEN, RED, TEXT, amount, card, label
+from clipflow.live.window.widgets import AMBER, CARD, DIM, GREEN, RED, TEXT, card, label
 
 HEALTH = dict(ready=(GREEN, "ready"), attention=(RED, "fix"), optional=(DIM, "optional"))
 # The state of a feature, its colour and the word or button its card shows.
@@ -46,41 +46,59 @@ class SettingsCards:
 
     def fill(self, chosen: Optional[str] = None):
         """List the cards of the open section and select `chosen`, or the card selected before."""
-        chosen = chosen or self.panel.selected_id()
+        with QSignalBlocker(self.panel.list):
+            self._populate(chosen or self.panel.selected_id())
+        self.panel.detail.show_item()
+
+    def _populate(self, chosen: Optional[str]):
         self.panel.list.clear()
         if not self.panel.result:
             return
         rows = self.panel.rows()
         from clipflow.setup.settings import SECTIONS as PLACES
 
-        def cards(group: str):
-            for feature in self.panel.result.get("features") or []:
-                if feature.get("group", "local") == group:
+        section = self.panel.section
+        features = self.panel.result.get("features") or []
+        if section == "models":
+            for feature in features:
+                if feature["group"] == "local":
                     self._feature_card(feature)
-
-        if self.panel.section == "models":
-            cards("local")
-        elif self.panel.section == "services":
-            cards("tool")
-            cards("online")
-            for row in self.panel.result.get("keys") or []:
-                self._key_card(row)
-        elif self.panel.section == "editing":
-            for key in ("size", "fps", *(key for key, _ in PLACES["editing"])):
-                self._row_card(rows[key])
-        elif self.panel.section == "general":
-            for key, hidden in PLACES["storage"]:
-                unset = key == "CLIPFLOW_DATA_DIR" and rows[key]["state"] == "builtin"
-                if not hidden or unset or rows[key]["health"] == "attention":
-                    self._row_card(rows[key])
+        elif section == "services":
+            self._group("Local tools")
+            for feature in features:
+                if feature["group"] == "tool":
+                    self._feature_card(feature)
+            self._group("Stock media")
+            for feature in features:
+                if feature["group"] == "online":
+                    self._feature_card(feature)
+            keys = self.panel.result.get("keys") or []
+            stock = {"PIXABAY_API_KEY", "FREESOUND_API_KEY"}
+            for row in keys:
+                if row["key"] in stock:
+                    self._key_card(row)
+            self._group("Voice generation")
+            for row in keys:
+                if row["key"] not in stock:
+                    self._key_card(row)
+        elif section == "agent":
             self._memory_card()
+        for key, _ in PLACES.get(section, ()):
+            self._row_card(rows[key])
+        if section == "general":
             self._graphics_trust_card()
+        elif section == "agent":
             self._agent_cards()
         ids = [card_id(self.panel.list.item(i)) for i in range(self.panel.list.count())]
         target = ids.index(chosen) if chosen and chosen in ids else next((i for i, key in enumerate(ids) if key), 0)
         if self.panel.list.count():
             self.panel.list.setCurrentRow(target)
-        self.panel.detail.show_item()
+
+    def _group(self, title):
+        item = QListWidgetItem(title)
+        item.setFlags(Qt.ItemFlag.NoItemFlags)
+        item.setSizeHint(QSize(0, 28))
+        self.panel.list.addItem(item)
 
     def _card(self, data: dict, title: str, line: str, color: str, word: str, action: Optional[str] = None):
         frame, layout = card(CARD)
@@ -122,8 +140,6 @@ class SettingsCards:
         rows = self.panel.rows()
         if feature["state"] == "ready" and found_fix([rows[key] for key in feature["keys"] if key in rows]):
             color, word, action = AMBER, "agent only", "Move here"
-        elif feature.get("removal") and feature["removal"]["size"]:
-            word = f"{amount(feature['removal']['size'])} \u00b7 ready"
         download = self.panel.downloads.running.get(feature.get("profile") or "")
         if download:
             color, word, action = AMBER, percent(download), None
@@ -140,7 +156,7 @@ class SettingsCards:
     def _system_card(self, key: str, title: str, line: str, health: str, word: Optional[str], note: str,
                      purpose: str, fix: Optional[dict] = None):
         color, default = HEALTH[health]
-        data = dict(key=key, label=title, kind="system", health=health, note=note, purpose=purpose, fix=fix)
+        data = dict(key=key, label=title, kind="system", health=health, note=note, purpose=purpose, fix=fix, status_text=word or default)
         self._card(data, title, line, color, word or default)
 
     def _memory_card(self):
@@ -167,16 +183,15 @@ class SettingsCards:
                               "Codex edits your video and reads your notes from here.",
                               fix=dict(label="Move here", move=True))
         elif agent.get("connected"):
-            self._system_card("system:codex", "Codex", "ready to edit", "ready", "connected",
+            self._system_card("system:codex", "Codex", "ClipFlow setup found", "ready", "configured",
                               "",
                               "Codex edits your video and reads your notes from here.")
         else:
-            self._system_card("system:codex", "Codex", "not connected", "optional", None,
+            self._system_card("system:codex", "Codex", "Setup required", "optional", "not configured",
                               "Add clipflow-mcp to Codex. The README has the command.",
                               "Codex edits your video and reads your notes from here.")
         claude = bool((self.panel.result.get("claude") or {}).get("connected"))
-        self._system_card("system:claude", "Claude Code", "ready to edit" if claude else "not connected",
-                          "ready" if claude else "optional", "connected" if claude else None,
+        self._system_card("system:claude", "Claude Code", "ClipFlow setup found" if claude else "Setup required",
+                          "ready" if claude else "optional", "configured" if claude else "not configured",
                           "" if claude else "Add clipflow-mcp to Claude Code. The README has the command.",
-                          "Claude Code edits your video and reads your notes from here. It measures sound but cannot "
-                          "hear it, so listen to the result yourself.")
+                          "Claude reads your notes. Check the sound yourself.")

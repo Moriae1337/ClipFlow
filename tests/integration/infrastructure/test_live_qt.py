@@ -283,16 +283,18 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
             return [settings_panel.list.item(i).data(Qt.ItemDataRole.UserRole)
                     for i in range(settings_panel.list.count())]
         assert _wait(lambda: settings_panel.selected_id() == "CLIPFLOW_DATA_DIR")
-        settings_panel.nav.setCurrentRow(2)
+        settings_panel.nav.setCurrentRow(3)
         assert settings_panel.list.count() == 11
         cards = [c for c in shown() if c and c["kind"] == "feature"]
+        assert "installed" in settings_panel.space.text() and "total" in settings_panel.space.text()
+        assert settings_panel.nav.count() == 5
         assert "capcut" not in {c["id"] for c in cards}
         from clipflow.live.window.art import ART
         assert not [f["id"] for f in settings_panel.result["features"] if (f["keys"] or [f["id"]])[0] not in ART]
         assert [c["label"] for c in cards][:2] == ["Whisper", "CLAP"]
         assert not {"titles", "scenes", "openverse"} & {c["id"] for c in cards}
-        settings_panel.nav.setCurrentRow(3)  # Services: Blender and HyperFrames, Openverse and the API keys.
-        assert settings_panel.list.count() == 3 + len(api_keys.KEYS)
+        settings_panel.nav.setCurrentRow(4)  # Services: Blender and HyperFrames, Openverse and the API keys.
+        assert settings_panel.list.count() == 6 + len(api_keys.KEYS)
         titles = next(i for i, c in enumerate(shown()) if c and c.get("id") == "titles")
         settings_panel.list.setCurrentRow(titles)
         assert not settings_panel.detail.part.isHidden() and settings_panel.detail.part.count() == 2  # Node.js and HyperFrames
@@ -302,7 +304,7 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
             QTest.qWait(10)
             widths.add(settings_panel.list.width())
         assert len(widths) == 1
-        settings_panel.nav.setCurrentRow(2)
+        settings_panel.nav.setCurrentRow(3)
         ready = next((i for i, c in enumerate(shown()) if c["state"] == "ready" and c["keys"]), None)
         if ready is not None:
             settings_panel.list.setCurrentRow(ready)
@@ -314,8 +316,8 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         settings_panel.detail.change.click()
         assert not settings_panel.detail.value.isHidden() and settings_panel.detail.change.isHidden()
         settings_panel.nav.setCurrentRow(1)  # Editing: each default is picked from a list and saved at once.
-        assert [c["key"] for c in shown() if c] == ["size", "fps", "CLIPFLOW_VIDEO_CRF", "CLIPFLOW_EDIT_CYCLES",
-                                                      "CLIPFLOW_OPEN_LIVE"]
+        assert [c["key"] for c in shown() if c] == [
+            "CLIPFLOW_RESOLUTION", "CLIPFLOW_FPS", "CLIPFLOW_VIDEO_CRF", "CLIPFLOW_PREVIEW_QUALITY", "CLIPFLOW_EXPORT_DIR"]
         settings_panel.list.setCurrentRow(2)
         assert not settings_panel.detail.choice.isHidden() and settings_panel.detail.value.isHidden()
         assert settings_panel.detail.choice.currentData() == "" and settings_panel.detail.state.text() == "Default"
@@ -329,15 +331,16 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         settings_panel.detail.choice.setEditText("19")
         QTest.keyClick(settings_panel.detail.choice.lineEdit(), Qt.Key.Key_Return)
         assert _wait(lambda: settings_panel.detail.choice.currentText() == "19"), settings_panel.detail.message.text()
-        settings_panel.list.setCurrentRow(settings_panel.list.count() - 1)
+        settings_panel.list.setCurrentRow(3)
         assert not settings_panel.detail.choice.isEditable() and settings_panel.detail.hint.isHidden()
-        settings_panel.nav.setCurrentRow(0)  # General: the folders and the agent.
+        settings_panel.nav.setCurrentRow(0)  # General: folders and startup.
 
-        def general():
+        def card_rows():
             return [settings_panel.list.item(i).data(Qt.ItemDataRole.UserRole) or {}
                     for i in range(settings_panel.list.count())]
-        assert "CLIPFLOW_CACHE_DIR" not in {row.get("key") for row in general()}
-        assert {"CLIPFLOW_DATA_DIR", "CLIPFLOW_PROJECT_DIR", "system:codex"} <= {row.get("key") for row in general()}
+        assert [row.get("key") for row in card_rows()] == [
+            "CLIPFLOW_DATA_DIR", "CLIPFLOW_PROJECT_DIR", "CLIPFLOW_OPEN_LIVE", "system:graphics_trust",
+        ]
         assert settings_panel.detail.choice.isHidden() and not settings_panel.detail.value.isHidden()
         assert settings_panel.selected_id() == "CLIPFLOW_DATA_DIR"
         assert not settings_panel.detail.art.pixmap().isNull() and settings_panel.detail.change.isHidden()
@@ -351,13 +354,18 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         real = api_keys._keyring
         api_keys._keyring = lambda: None  # No credential store: the separate owner-only file.
         try:
-            settings_panel.nav.setCurrentRow(3)
+            settings_panel.nav.setCurrentRow(4)
             settings_panel.list.setCurrentRow(next(i for i, c in enumerate(shown()) if c and c["kind"] == "api_key"))
             assert settings_panel.selected_id() == "PIXABAY_API_KEY" and not settings_panel.detail.secret.isHidden()
             settings_panel.detail.secret.setText("pixabay-test-7777")
             settings_panel.save_key()
             assert _wait(lambda: settings_panel.detail.message.text().startswith("Saved."))
             assert settings_panel.detail.secret.text() == "" and "\u20267777" in settings_panel.detail.state.text()
+            assert not settings_panel.detail.test.isHidden()
+            from clipflow.setup import connection
+            monkeypatch.setattr(connection, "check", lambda key: "Verified" if key == "PIXABAY_API_KEY" else "Unexpected")
+            settings_panel.detail.test.click()
+            assert _wait(lambda: settings_panel.detail.message.text() == "Pixabay - Verified")
             assert "pixabay-test" not in (tmp_path / "settings.json").read_text()
             settings_panel.save_key(remove=True)
             assert _wait(lambda: settings_panel.detail.message.text() == "Removed.")
@@ -367,18 +375,23 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert json.loads((tmp_path / "settings.json").read_text())["CLIPFLOW_DATA_DIR"] == str(tmp_path / "data")
 
         settings_panel.nav.setCurrentRow(0)
-        settings_panel.list.setCurrentRow([row.get("key") for row in general()].index("CLIPFLOW_PROJECT_DIR"))
+        settings_panel.list.setCurrentRow([row.get("key") for row in card_rows()].index("CLIPFLOW_PROJECT_DIR"))
         settings_panel.save(str(tmp_path / "missing"))
         assert _wait(lambda: "does not exist" in settings_panel.detail.message.text()) and not (tmp_path / "missing").exists()
         (tmp_path / "data").mkdir(exist_ok=True)
         settings_panel.save(str(tmp_path / "mine"))
         assert _wait(lambda: settings_panel.detail.message.text() == "Saved Project folder."), settings_panel.detail.message.text()
-        # The global folder is offered only while it is not set or missing.
-        assert "CLIPFLOW_DATA_DIR" not in {row.get("key") for row in general()}
+        assert "CLIPFLOW_DATA_DIR" in {row.get("key") for row in card_rows()}
         # Agent Memory lists the rules, opens their file and switches off without losing them.
         (tmp_path / "data/memory.md").write_text("- Grade <b>every</b> shot.\n")
         settings_panel.open()
-        settings_panel.list.setCurrentRow([row.get("key") for row in general()].index("CLIPFLOW_MEMORY"))
+        settings_panel.nav.setCurrentRow(0)
+        assert _wait(lambda: settings_panel.space.text().startswith("Storage used"))
+        settings_panel.list.setCurrentRow(3)
+        assert settings_panel.selected_id() == "system:graphics_trust"
+        settings_panel.nav.setCurrentRow(2)
+        assert {"system:codex", "system:claude", "CLIPFLOW_EDIT_CYCLES"} <= {row.get("key") for row in card_rows()}
+        settings_panel.list.setCurrentRow([row.get("key") for row in card_rows()].index("CLIPFLOW_MEMORY"))
         assert _wait(lambda: settings_panel.detail.purpose.text() == "\u2022 Grade <b>every</b> shot.")
         assert settings_panel.detail.state.text() == "On" and settings_panel.detail.value.isHidden()
         opened = []
@@ -440,7 +453,8 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         preview.toggle_play()
         assert _wait(lambda: preview.playing()) and _wait(lambda: not preview.playing())
         assert _wait(lambda: preview.player.position() < 300)
-        library.group.setCurrentText("Music")
+        assert library.group.isHidden()
+        library.filter.setText("song")
         assert _wait(lambda: preview.mode == "audio" and preview.player.source().fileName() == "song.wav")
         preview.toggle_play()
         assert _wait(lambda: preview.player.position() > 0 and "/" in preview.clock.text())
@@ -632,38 +646,27 @@ def test_qt_a_picked_size_waits_for_the_next_version(tmp_path):
         assert _wait(lambda: window.notes.text() == "notes 1")
         assert "Reframe every shot" in window.comments.rows[0]["text"]
 
-        # Settings shows and changes the same choice.
+        # New edit defaults are independent of this version.
         panel = window.panels["settings"]
         assert _wait(lambda: panel.result, 30)  # Read before the first look, so the cards are there at once.
         _key(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
         panel.nav.setCurrentRow(1)
-        assert panel.selected_id() == "size"
-        assert _wait(lambda: panel.detail.choice.currentData() == "1080\u00d71920" and panel.detail.state.text() == "Your choice")
-        panel.detail.choice.setEditText("1281x720")
-        panel.detail.choice_save.click()
-        assert _wait(lambda: "even" in panel.detail.message.text())
-        panel.detail.choice.setEditText("1280x720")
-        panel.detail.choice_save.click()
-        assert _wait(lambda: window.format.text() == "160\u00d790 \u2192 1280\u00d7720 24fps")
-        assert _wait(lambda: window.notes.text() == "notes 0" and panel.detail.message.text() == "Saved Video size.")
-        panel.detail.choice.setCurrentIndex(0)
-        panel.detail.choice.activated.emit(0)
-        assert _wait(lambda: window.format.text() == "160\u00d790 24fps") and panel.detail.state.text() == "Default"
+        assert panel.selected_id() == "CLIPFLOW_RESOLUTION"
+        assert panel.detail.choice.currentData() != "1080\u00d71920"
+        panel.list.setCurrentRow(1)
+        assert panel.selected_id() == "CLIPFLOW_FPS"
         window.toggle_panel("settings")
-
-        # The frame rate goes the same two ways.
+        assert "1080\u00d71920" in window.format.text()
+        window.formats.pick(size=(1280, 720))
+        assert _wait(lambda: window.format.text() == "160\u00d790 \u2192 1280\u00d7720 24fps")
+        assert _wait(lambda: window.notes.text() == "notes 0")
+        window.formats.pick(size=(160, 90))
+        assert _wait(lambda: window.format.text() == "160\u00d790 24fps")
         window.formats.pick(fps=60)
         assert _wait(lambda: window.format.text() == "160\u00d790 24 \u2192 60fps")
-        window.toggle_panel("settings")
-        assert _wait(lambda: panel.rows()["fps"]["chosen"] == "60")
-        panel.list.setCurrentRow(1)
-        panel.detail.choice.setEditText("23.976")
-        panel.detail.choice_save.click()
-        assert _wait(lambda: "whole number" in panel.detail.message.text())
-        panel.detail.choice.setCurrentIndex(0)
-        panel.detail.choice.activated.emit(0)
+        assert "60fps" in window.status.text()
+        window.formats.pick(fps=24)
         assert _wait(lambda: window.format.text() == "160\u00d790 24fps")
-        window.toggle_panel("settings")
 
         window.formats.pick(size=(160, 90))  # What the edit already is needs no new version.
         assert _wait(lambda: window.format.text() == "160\u00d790 24fps" and window.notes.text() == "notes 0")
@@ -1224,7 +1227,7 @@ def test_qt_settings_download_runs_detached_and_reports_through_status_files(tmp
         _key(window, Qt.Key.Key_Comma, Qt.KeyboardModifier.ControlModifier)
         panel = window.panels["settings"]
         assert _wait(lambda: panel.list.count() > 0)
-        panel.nav.setCurrentRow(2)  # Models
+        panel.nav.setCurrentRow(3)  # Models
         panel.downloads.start("upscale_anime")
         assert _wait(lambda: panel.detail.message.text() == "AnimeVideo v3 downloaded.", 60), panel.detail.message.text()
         assert download_status.read_all() == {}  # Shown once, then forgotten.
@@ -1606,6 +1609,26 @@ def test_full_screen_shows_only_the_picture_until_it_is_left(tmp_path, monkeypat
         window.toggle_panel("help")
         assert not full.active and window.help.window() is window and window.transport.isHidden()
         assert window.help.size() == window.stage.size()
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_idle_player_prepares_hidden_panels(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
+    window = LiveWindow(tmp_path / "output/live", tmp_path / "tmp", base=tmp_path)
+    try:
+        window.show()
+        with monkeypatch.context() as patch:
+            patch.setattr(window.player, "playing", lambda: True)
+            window._prepare_panel()
+            assert set(window.panels) == {"help"}
+        window.preload.setInterval(20)
+        assert _wait(lambda: not window.preload.isActive())
+        panels = window.panels
+        assert _wait(lambda: panels["settings"].result and panels["projects"].rows and panels["library"].drawn)
+        assert all(panel.isHidden() for panel in panels.values())
     finally:
         window.close()
         app.processEvents()
@@ -2003,6 +2026,9 @@ def test_projects_open_again_without_being_drawn_anew(tmp_path):
         return [line.text() for line in shown()[2]]
 
     assert "First cut" in words() and len(shown()[0]) == 3
+    assert panel.projects.verticalScrollMode() == panel.projects.ScrollMode.ScrollPerPixel
+    assert not panel.story_scroll.isHidden()
+    assert 0 < panel.story_scroll.maximumHeight() < 150
     before = shown()
     panel.hide()
     panel.open()
@@ -2026,5 +2052,12 @@ def test_projects_open_again_without_being_drawn_anew(tmp_path):
     panel.projects.setCurrentRow(1)
     background.answer()
     assert any(text in ("Louder", "Calmer") for text in words()) and len(panel.details) == 3
+    panel._read(panel.current(), dict(video=None, why=None, version=1, notes=[]))
+    app.processEvents()
+    assert panel.story_scroll.isHidden()
+    assert panel.open_button.y() - panel.name.geometry().bottom() < 20
+    panel._read(panel.current(), dict(video=None, why="Long description. " * 200, version=1, notes=[]))
+    assert _wait(lambda: panel.story_scroll.verticalScrollBar().maximum() > 0)
+    assert panel.delete_button.geometry().bottom() < panel.side.height()
     window.close()
     app.processEvents()
