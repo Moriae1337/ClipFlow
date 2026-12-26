@@ -124,7 +124,7 @@ def verify_bundle(bundle: Path) -> None:
     suffix = _exe_suffix()
     cli = exe_dir / f"clipflow{suffix}"
     mcp = exe_dir / f"clipflow-mcp{suffix}"
-    gui = exe_dir / f"ClipFlow{suffix}"
+    gui = exe_dir / ("ClipFlowLive.exe" if sys.platform == "win32" else "ClipFlow")
     for binary in (gui, cli, mcp):
         if not binary.is_file():
             raise FileNotFoundError(f"Missing built executable: {binary}")

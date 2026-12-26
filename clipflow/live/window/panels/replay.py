@@ -111,13 +111,15 @@ class Replay:
             self.panel.hide()
             self.window.setFocus()
             return
-        if self.window.session is None:
+        if self.window.session is None or not self.window.close_strips(self.panel):
             return
         folder, viewed = self.window.session.folder, self.window.session.viewed
         self.panel.show()
         self.window.run_job("replay", lambda: journal_steps(folder, viewed), self._loaded)
 
     def _loaded(self, found: list):
+        if self.panel.isHidden():
+            return
         self.steps = found
         here = self.window.current and live_activity.revision_key(self.window.current["path"])
         self.index = next((i for i, step in enumerate(found) if step["version"] == here), 0)

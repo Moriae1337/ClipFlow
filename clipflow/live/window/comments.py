@@ -62,6 +62,12 @@ class Comments:
         return None
 
     def toggle_notes(self):
+        for name, panel in self.window.panels.items():
+            if not panel.isHidden():
+                self.window.toggle_panel(name)
+                if not self.window.note_panel.isHidden():
+                    return
+                break
         if not self.window.note_panel.isHidden() and not self.window.note_panel.writing:
             self.close_notes()
         else:
@@ -72,6 +78,7 @@ class Comments:
             return
         self.window.latest.setChecked(False)
         self.window.note_panel.current_revision = self.window.current["id"]
+        self.window.close_strips(self.window.note_panel)
         self.window.note_panel.open_list()
 
     def write_note(self):
@@ -84,6 +91,7 @@ class Comments:
             first, last = self.window.player.range
         self.target = (self.window.current, first, last)
         self.window.versions.setEnabled(False)
+        self.window.close_strips(self.window.note_panel)
         self.window.note_panel.open_editor(f"{version_label(self.window.versions.currentIndex())}  F{first}-{last}")
 
     def moment(self) -> str:

@@ -12,7 +12,7 @@
 #define AppName "ClipFlow"
 #define AppPublisher "ClipFlow Authors"
 #define AppURL "https://github.com/ClipFlow"
-#define AppExeName "ClipFlow.exe"
+#define AppExeName "ClipFlowLive.exe"
 
 [Setup]
 AppId={{8D6B9E1C-4C2A-4D7E-9E55-2F7B6C1D4A90}

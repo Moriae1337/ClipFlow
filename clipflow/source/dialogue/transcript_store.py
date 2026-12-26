@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 from typing import Optional
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
@@ -65,3 +68,16 @@ def latest_transcript_id(connection, source_id: str) -> Optional[str]:
         (source_id,),
     ).fetchone()
     return row[0] if row else None
+
+
+def segment_preview(catalog: Path, source_id: str, start: float, end: float) -> list[dict]:
+    """Read up to three overlapping segments in source seconds without loading the full transcript."""
+    with closing(sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as connection:
+        revision = latest_transcript_id(connection, source_id)
+        rows = connection.execute(
+            """SELECT start, end, substr(text, 1, 161) FROM speech_segments
+               WHERE transcript_id=? AND end>? AND start<? ORDER BY segment_index LIMIT 3""",
+            (revision, start, end),
+        )
+        return [dict(start=round(a, 3), end=round(b, 3), text=text if len(text) <= 160 else text[:157] + "...")
+                for a, b, text in rows]

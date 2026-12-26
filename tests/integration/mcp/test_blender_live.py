@@ -12,7 +12,9 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
+from clipflow.agent.blender_command import handle_blender
 from clipflow.cli import main
+from clipflow.core import graphics_trust
 from clipflow.core.workspace import Workspace
 from clipflow.picture.blender import session as live
 from clipflow.picture.blender.scenes import prepare_scene, scene_fingerprint
@@ -63,7 +65,8 @@ def test_no_arbitrary_commands(options):
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+def setup(tmp_path, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path_factory.mktemp("profile") / "settings.json"))
     ws = Workspace(tmp_path)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLIPFLOW_BLENDER_EXE", sys.executable)
@@ -132,6 +135,19 @@ def test_mcp_approval_reuse_and_close(setup, monkeypatch):
         call("blender_session_step", session_id=sid, step={"action": "inspect"})
 
 
+def test_revoke_stops_trusted_session_before_next_command(setup, monkeypatch):
+    ws, workers = setup
+    call = client(ws, monkeypatch, ["cancel"])
+    graphics_trust.allow()
+    sid = call("open_blender_session", blend="source.blend")["session_id"]
+    call("blender_session_step", session_id=sid, step={"action": "inspect"})
+    graphics_trust.revoke()
+    with pytest.raises(ToolError, match="Graphics trust is off"):
+        call("blender_session_step", session_id=sid, step={"action": "inspect"})
+    assert workers[0].closed and workers[0].calls == ["open", "inspect"]
+    assert call("open_blender_session", blend="source.blend")["reason"] == "confirmation_cancelled"
+
+
 def test_drift_timeout_and_expiry(setup, monkeypatch):
     ws, workers = setup
     session = live.LiveSession(ws)
@@ -163,7 +179,22 @@ def test_drift_timeout_and_expiry(setup, monkeypatch):
     assert workers[-1].closed and session.session_id is None
 
 
-def test_cli_binds_operations(setup, capsys):
+def test_cli_live_respects_explicit_digest_under_profile_trust(setup):
+    ws, workers = setup
+    path = ws.root / "batch.json"
+    path.write_text(json.dumps(dict(blend="source.blend", steps=[dict(action="inspect")])))
+    args = SimpleNamespace(action="live", request=path, approve_sha256="0" * 64)
+    graphics_trust.allow()
+    assert handle_blender(args) == 2 and not workers
+    args.approve_sha256 = None
+    assert handle_blender(args) == 0
+    assert workers[0].calls == ["open", "inspect"] and workers[0].closed
+    graphics_trust.revoke()
+    assert handle_blender(args) == 2 and len(workers) == 1
+
+
+def test_cli_binds_operations(setup, capsys, monkeypatch):
+    monkeypatch.setattr("clipflow.cli.api_keys.apply", lambda: None)
     ws, workers = setup
     path = ws.root / "batch.json"
     request = dict(blend="source.blend", steps=[dict(action="inspect")])

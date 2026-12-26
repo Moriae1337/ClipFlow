@@ -143,10 +143,15 @@ class LiveWindow(QWidget):
         self.header.setLayout(top)
         root.addWidget(self.header)
         root.addWidget(self.stage, 1)
-        root.addWidget(self.note_panel)
-        root.addWidget(self.change_panel)
-        root.addWidget(self.replay.panel)
-        root.addWidget(self.task)
+        self.review = QWidget()
+        review = QVBoxLayout(self.review)
+        review.setContentsMargins(0, 0, 0, 0)
+        review.setSpacing(4)
+        review.addWidget(self.note_panel)
+        review.addWidget(self.change_panel)
+        review.addWidget(self.replay.panel)
+        review.addWidget(self.task)
+        root.addWidget(self.review)
         self.transport = QWidget()  # Hidden while a panel covers the picture these controls are for.
         self.transport.setObjectName("transport")
         self.transport.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)  # Opaque over a full-screen picture.
@@ -301,11 +306,18 @@ class LiveWindow(QWidget):
         self.volume.setFixedWidth(80)
         self.volume.valueChanged.connect(lambda v: self.player.audio.setVolume(v / 100))
         widget: QWidget
-        for widget in (self.play, self.restart, self.clock, self.counter, self.format):
+        for widget in (self.play, self.restart, self.clock):
             bottom.addWidget(widget)
-        bottom.addWidget(self.versions, 1)
-        bottom.addWidget(self.compare)
-        bottom.addWidget(self.changes_button)
+        self.clock.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.edit_controls = QWidget()
+        editing = QHBoxLayout(self.edit_controls)
+        editing.setContentsMargins(0, 0, 0, 0)
+        editing.addWidget(self.counter)
+        editing.addWidget(self.format)
+        editing.addWidget(self.versions, 1)
+        editing.addWidget(self.compare)
+        editing.addWidget(self.changes_button)
+        bottom.addWidget(self.edit_controls, 1)
         for widget in (self.mute, self.volume, self.speed, self.loop, self.mark, self.full_button):
             bottom.addWidget(widget)
         return bottom
@@ -487,6 +499,19 @@ class LiveWindow(QWidget):
 
     # Panels and window
 
+    def close_strips(self, keep: Optional[QWidget] = None) -> bool:
+        """Close other review strips unless that would discard a draft."""
+        if keep is not self.note_panel and self.note_panel.writing:
+            self.show_message("Save or cancel the note first.")
+            return False
+        if keep is not self.note_panel and not self.note_panel.isHidden():
+            self.comments.close_notes()
+        if keep is not self.change_panel and not self.change_panel.isHidden():
+            self.changes.toggle()
+        if keep is not self.replay.panel and not self.replay.panel.isHidden():
+            self.replay.toggle()
+        return True
+
     def toggle_panel(self, name: str):
         panel = self.panels[name]
         if not panel.isHidden():
@@ -507,11 +532,13 @@ class LiveWindow(QWidget):
         if self.full.active:
             return  # There they come and go with the pointer.
         if self.transport.isHidden() == shown:
+            self.review.setVisible(shown)
             self.transport.setVisible(shown)
             layout: Any = self.layout()
-            layout.setContentsMargins(0, 0, 0, 0 if shown else 10)  # Keeps the agent line off the edge.
             layout.activate()
             self.resizeEvent(None)
+            if shown and self.note_panel.writing:
+                self.note_panel.comment.setFocus()
 
     def mark_open(self):
         """Light the icon of the open panel; player keys pause while a panel has the keyboard."""

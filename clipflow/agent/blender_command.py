@@ -8,6 +8,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from clipflow.core import graphics_trust
 from clipflow.core.workspace import Workspace
 from clipflow.picture.blender.blender_revisions import (
     blender_fingerprint,
@@ -66,10 +67,10 @@ class LiveRequest(BaseModel):
     steps: list[LiveStep] = Field(min_length=1, max_length=32)
 
 
-def _live(ws, request, fingerprint):
+def _live(ws, request, fingerprint, require_trust):
     session = LiveSession(ws)
     try:
-        opened = session.open(request, fingerprint)
+        opened = session.open(request, fingerprint, require_trust=require_trust)
         results = [session.run(opened["session_id"], LiveStep.model_validate(step))
                    for step in request["steps"]]
         return dict(status="completed", results=results)
@@ -90,7 +91,8 @@ def handle_blender(args) -> int:
         else:
             request = _prepare(ws, args.action, data)
             fingerprint = blender_fingerprint(ws, request)
-        if args.approve_sha256 != fingerprint:
+        trusted_live = args.action == "live" and args.approve_sha256 is None and graphics_trust.allowed(ws.root)
+        if not trusted_live and args.approve_sha256 != fingerprint:
             print(json.dumps({
                 "status": "confirmation_required", "action": args.action,
                 "reason": "missing_approval" if args.approve_sha256 is None else "digest_mismatch",
@@ -99,7 +101,7 @@ def handle_blender(args) -> int:
             }, default=str))
             return 2
         if args.action == "live":
-            result = _live(ws, request, fingerprint)
+            result = _live(ws, request, fingerprint, trusted_live)
         else:
             result = run_blender_revision(
                 ws, blender_path(), request, approved_fingerprint=fingerprint, trusted=True,

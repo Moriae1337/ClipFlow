@@ -37,7 +37,7 @@ def register_visuals(server, jobs, actions, reviews, render, local):
         """Create editable graphics. Use catalog for VFX and transitions. Render trusted Blender or HyperFrames scenes.
 
         Preview samples Blender frames starting at 1. Inspect and revise existing graphics.
-        Rendered media must be placed separately. Client approval is required for scene execution.
+        Place rendered media separately. Graphics trust covers scripts, .blend and Blender Live. Templates cover scripts only.
         """
         return await actions.call("design_graphics", action, options)
 

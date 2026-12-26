@@ -96,7 +96,7 @@ def open_for_edit(folder: Path, base: Path) -> bool:
         if getattr(sys, "frozen", False):
             suffix = ".exe" if os.name == "nt" else ""
             exe_dir = Path(sys.executable).resolve().parent
-            gui = exe_dir / f"ClipFlow{suffix}"
+            gui = exe_dir / ("ClipFlowLive.exe" if os.name == "nt" else "ClipFlow")
             target = gui if gui.is_file() else exe_dir / f"clipflow{suffix}"
             command = [str(target), "live", "--folder", str(folder)]
         else:

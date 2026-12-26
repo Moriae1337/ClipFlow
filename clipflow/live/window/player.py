@@ -12,6 +12,13 @@ from clipflow.live.window.screen import bgr_image, picture_box
 from clipflow.live.window.widgets import AMBER, TEXT
 
 
+def _elapsed(seconds: float) -> str:
+    minutes, second = divmod(int(seconds), 60)
+    if minutes >= 60:
+        return f"{minutes // 60}:{minutes % 60:02d}:{second:02d}"
+    return f"{minutes:02d}:{second:02d}"
+
+
 class Player(QObject):
     """Play the window's current version and keep its frame, range and loop.
 
@@ -182,10 +189,19 @@ class Player(QObject):
             first += 1
         return f"{whole // 3600:02d}:{whole // 60 % 60:02d}:{whole % 60:02d}:{index - first:02d}"
 
+    def show_time(self):
+        """Refresh the playback time when the layout changes, even while paused."""
+        if self.window.full.active:
+            elapsed = self.window.seek.value() / 1000
+            duration = (self.window.meta or {}).get("duration") or 0
+            self.window.clock.setText(f"{_elapsed(elapsed)} / {_elapsed(duration)}")
+        else:
+            self.window.clock.setText(self.frame_clock(self.frame))
+
     def show_clock(self):
         if self.window.meta is None and self.window.current is not None:
             return  # Keep the last reading while the next version opens instead of flashing F0/0.
-        self.window.clock.setText(self.frame_clock(self.frame))
+        self.show_time()
         self.window.counter.setText(f"F{self.frame}/{(self.window.meta or {}).get('count', 0)}")
         if self.window.comparison.followers:
             self.window.view.counter = self.window.counter.text()

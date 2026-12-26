@@ -10,7 +10,7 @@ from typing import Literal
 from weakref import WeakKeyDictionary, WeakSet
 
 from clipflow.agent import edit_workflow
-from clipflow.agent.mcp.hearing import UNHEARD, hears
+from clipflow.agent.mcp.hearing import UNHEARD, hears, measure_sound, sync_context
 
 TaskScope = Literal["full_edit", "targeted"]
 _AMBIGUOUS = object()
@@ -223,6 +223,7 @@ class RenderReview:
         times = [start + i * (end - start) / request.frames for i in range(request.frames)]
         args = {"run": request.run}
         results = {}
+        context = {}
 
         async def collect(key, operation, *params):
             try:
@@ -232,6 +233,11 @@ class RenderReview:
 
         async def sample(action, options):
             evidence = []
+            if action == "frames" and not request.native and not hears(self.connection()):
+                options["timestamps"], hints = await anyio.to_thread.run_sync(
+                    sync_context, jobs.workspace, request.video, start, end, times
+                )
+                context.update(hints)
             parts = await self.sample(jobs, actions, action, options, pending=evidence)
             return parts, evidence
 
@@ -249,6 +255,8 @@ class RenderReview:
         sound, audio = results["listen"]
         if not any(p.type == "image" for p in pictures) or not any(p.type == "audio" for p in sound):
             raise ValueError("Both visual and sound evidence are required")
+        if context:
+            sound = await anyio.to_thread.run_sync(measure_sound, sound, context)
         parts = [TextContent(type="text", text=json.dumps(dict(
             file=request.video, seconds=[start, end], native=request.native,
             evidence="Same-window samples. Playback not verified.",

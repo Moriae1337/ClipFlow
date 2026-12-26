@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
+from clipflow.core import graphics_trust
 from clipflow.core.workspace import Workspace
 from clipflow.picture.blender import blender_revisions as blender_revisions
 from clipflow.picture.blender import scenes as blender_scenes
@@ -24,7 +25,8 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 
 @pytest.fixture
-def workspace(tmp_path, monkeypatch):
+def workspace(tmp_path, tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path_factory.mktemp("profile") / "settings.json"))
     monkeypatch.setenv("CLIPFLOW_BLENDER_EXE", sys.executable)
     (tmp_path / "manual.blend").write_bytes(b"original")
     (tmp_path / "box.obj").write_bytes(b"model")
@@ -45,8 +47,11 @@ def workspace(tmp_path, monkeypatch):
     return ws, call, confirmations
 
 
-def test_inspection_filter_and_editable_copy(workspace, monkeypatch):
+@pytest.mark.parametrize("trusted", [False, True])
+def test_inspection_filter_and_editable_copy(workspace, monkeypatch, trusted):
     ws, call, messages = workspace
+    if trusted:
+        graphics_trust.allow()
     requests = []
 
     def operate(exe, request):
@@ -79,7 +84,7 @@ def test_inspection_filter_and_editable_copy(workspace, monkeypatch):
     assert result["preview_args"]["frames"] == [1, 7, 10]
     assert (result["render_args"]["fps_num"], result["render_args"]["fps_den"]) == (30000, 1001)
     assert (ws.root / result["render_args"]["scene"] / "scene.py").is_file()
-    assert len(messages) == 2 and all("SHA-256" in msg for msg in messages)
+    assert len(messages) == (0 if trusted else 2) and all("SHA-256" in msg for msg in messages)
 
 
 @pytest.mark.parametrize(

@@ -85,6 +85,13 @@ def _fingerprint_key(path: Path, stat: os.stat_result) -> tuple:
     return (str(path.resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
+def cached_fingerprint(path: Path) -> str | None:
+    """Return a known source identity without hashing an entire file for a short review."""
+    key = _fingerprint_key(path, path.stat())
+    with _FINGERPRINTS_GUARD:
+        return _FINGERPRINTS.get(key)
+
+
 def fingerprint_source(path: Union[str, Path]) -> str:
     """Hash complete source bytes, rejecting detectable mutation during reading.
 

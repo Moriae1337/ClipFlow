@@ -2,9 +2,9 @@
 
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+from PySide6.QtCore import QAbstractAnimation, QEasingCurve, QEvent, QObject, QPropertyAnimation, Qt, QTimer
 from PySide6.QtGui import QCursor
-from PySide6.QtWidgets import QApplication, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QGraphicsOpacityEffect, QLabel, QVBoxLayout, QWidget
 
 IDLE_MS, POLL_MS = 2000, 100
 
@@ -69,6 +69,13 @@ class FullScreen(QObject):
         self.fade.setInterval(IDLE_MS)
         self.fade.setSingleShot(True)
         self.fade.timeout.connect(lambda: self.message.hide())
+        self.bar_fade = QPropertyAnimation(self)
+        self.bar_fade.setPropertyName(b"opacity")
+        self.bar_fade.setStartValue(0.0)
+        self.bar_fade.setEndValue(1.0)
+        self.bar_fade.setDuration(210)
+        self.bar_fade.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self.bar_fade.finished.connect(self._finish_fade)
 
     @property
     def active(self) -> bool:
@@ -82,12 +89,8 @@ class FullScreen(QObject):
 
     def enter(self):
         window = self.window
-        if window.note_panel.writing:  # Its box has no place in full screen, and closing it would lose the text.
-            window.show_message("Save or cancel the note first.")
+        if not window.close_strips():
             return
-        for strip, close in zip(self.strips, (window.comments.close_notes, window.changes.toggle, window.replay.toggle)):
-            if not strip.isHidden():
-                close()
         self.cover = Cover(self)
         self.message = QLabel(self.cover)  # The status line is out of sight, so its messages go over the picture.
         self.message.setTextFormat(Qt.TextFormat.PlainText)
@@ -102,6 +105,11 @@ class FullScreen(QObject):
         window.layout().removeWidget(window.transport)
         window.transport.setParent(self.cover)  # Lies over the picture, hidden until the pointer comes near.
         window.transport.hide()
+        opacity = QGraphicsOpacityEffect(window.transport)
+        opacity.setOpacity(0.0)
+        window.transport.setGraphicsEffect(opacity)
+        self.bar_fade.setTargetObject(opacity)
+        self._compact(True)
         window.stage.show()
         window.full_button.setToolTip("Leave full screen (F or Esc)")
         self._share_keys(True)
@@ -111,7 +119,6 @@ class FullScreen(QObject):
         self.last = QCursor.pos()
         self.poll.start()
         self.idle.start()
-        self.say("F or Esc leaves full screen")
 
     def leave(self):
         if self.cover is None:
@@ -121,6 +128,10 @@ class FullScreen(QObject):
             timer.stop()
         self._point(True)
         self._share_keys(False)
+        self.bar_fade.stop()
+        self.bar_fade.setTargetObject(None)
+        window.transport.setGraphicsEffect(None)
+        self._compact(False)
         window.full_button.setToolTip("Full screen (F)")
         window.layout().replaceWidget(self.place_holder, window.stage)
         self.place_holder.hide()
@@ -134,6 +145,15 @@ class FullScreen(QObject):
         window.setFocus()
         cover.hide()
         cover.deleteLater()
+
+    def _compact(self, compact: bool):
+        """Keep the same playback controls and seek position across both layouts."""
+        window = self.window
+        for widget in (window.restart, window.edit_controls, window.mark):
+            widget.setVisible(not compact)
+        window.seek.set_compact(compact)
+        window.player.show_time()
+        window.transport.layout().activate()
 
     def _share_keys(self, everywhere: bool):
         """Let the player's shortcuts work in the full-screen window too."""
@@ -159,9 +179,19 @@ class FullScreen(QObject):
 
     def show_bar(self):
         self.place()
-        self.window.transport.show()
-        self.window.transport.raise_()
+        bar = self.window.transport
+        if bar.isHidden():
+            bar.show()
+            bar.raise_()
+            self.bar_fade.setDirection(QAbstractAnimation.Direction.Forward)
+            self.bar_fade.start()
+        elif self.bar_fade.direction() == QAbstractAnimation.Direction.Backward:
+            self.bar_fade.setDirection(QAbstractAnimation.Direction.Forward)
         self.idle.start()
+
+    def _finish_fade(self):
+        if self.bar_fade.direction() == QAbstractAnimation.Direction.Backward:
+            self.window.transport.hide()
 
     def eventFilter(self, watched, event):
         if self.active and event.type() == QEvent.Type.Show:
@@ -189,7 +219,10 @@ class FullScreen(QObject):
         if used or not self.cover.isActiveWindow():
             self.idle.start()
             return
-        bar.hide()
+        if not bar.isHidden():
+            self.bar_fade.setDirection(QAbstractAnimation.Direction.Backward)
+            if self.bar_fade.state() == QAbstractAnimation.State.Stopped:
+                self.bar_fade.start()
         self._point(False)
 
     def _point(self, shown: bool):

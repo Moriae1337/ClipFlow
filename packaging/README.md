@@ -11,7 +11,7 @@ and librosa are stored only once):
 
 | Executable | Console | Purpose |
 | --- | --- | --- |
-| `ClipFlow` | No | Double-click launcher for the ClipFlow Live desktop player |
+| `ClipFlowLive.exe` on Windows, `ClipFlow` elsewhere | No | Double-click launcher for the ClipFlow Live desktop player |
 | `clipflow` | Yes | CLI entry point (`clipflow live --check`, `clipflow blender`, ...) |
 | `clipflow-mcp` | Yes | Stdio MCP server for AI agents (Codex, Claude, etc.) |
 
@@ -26,7 +26,8 @@ the build environment, `clipflow.spec` bundles it automatically unless
 
 - `clipflow.spec`: Unified PyInstaller 6 `--onedir` spec (also creates
   `ClipFlow.app` on macOS).
-- `launch_live.py`: Windowed entry point for the `ClipFlow` GUI executable.
+- `launch_live.py`: Windowed entry point. Windows needs a name distinct from
+  `clipflow.exe` even on case-insensitive filesystems.
 - `rthook_clipflow.py`: Runtime hook that prepends bundled `bin/` (FFmpeg and
   FFprobe) to `PATH` and sets `CLIPFLOW_FROZEN=1`.
 - `build.py`: Cross-platform helper to stage FFmpeg, generate `clipflow.icns`
@@ -63,6 +64,28 @@ Then build the platform installer:
   ```bash
   bash packaging/linux/build_linux.sh
   ```
+
+## Windows online setup
+
+The release workflow builds `ClipFlowSetup.exe` after the Inno Setup installer.
+The Rust console downloader uses the Windows system curl with HTTPS, shows
+progress, and checks the exact byte count and SHA-256 before launching Setup.
+It downloads the entire offline installer. Use the offline file directly for
+private releases, machines without system curl, or disconnected installs.
+
+To reproduce the build on Windows x64 with stable Rust and MSVC, first build
+the offline installer above. Run this from the repository root with the
+intended release tag, repository and app version.
+
+```powershell
+./packaging/windows/build-bootstrap.ps1 -Tag v0.0.1 -Repository Moriae1337/ClipFlow -Version 0.0.1
+```
+
+Publish both files from `dist/installers` on the same public GitHub release.
+Sign the offline installer before building the downloader, then sign the
+downloader. Replacing the installer requires rebuilding the downloader.
+The embedded digest checks the payload only. Verify the downloader's origin
+separately. A manual workflow run builds artifacts without publishing them.
 
 ## Known follow-ups before shipping v1 installers
 
