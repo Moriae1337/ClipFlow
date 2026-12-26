@@ -6,7 +6,7 @@ import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from clipflow.core import processes
 from clipflow.live import activity as live_activity
@@ -19,7 +19,7 @@ from clipflow.setup import api_keys, settings
 # Isolated mode ignores PYTHONPATH and the workspace's own modules, so name the running copy of ClipFlow.
 _PLAYER = ("import sys; root = sys.argv.pop(1); root in sys.path or sys.path.insert(0, root); "
            "from clipflow.cli import main; sys.exit(main(sys.argv[1:]))")
-_opened: Optional[subprocess.Popen] = None  # The last player started here; it registers only after a few seconds.
+_opened: dict[Path, subprocess.Popen] = {}  # A player can take a few seconds to register.
 _offered: set[Path] = set()  # Folders whose player was opened or already open; one the user closed stays closed.
 
 
@@ -86,13 +86,15 @@ def open_for_edit(folder: Path, base: Path) -> bool:
     Returns:
         Whether a player was started.
     """
-    global _opened
     if settings.current("CLIPFLOW_OPEN_LIVE") == "0" or find_spec("PySide6") is None:
         return False
-    _offered.add(folder)
     try:
-        if (_opened is not None and _opened.poll() is None) or live_activity.watched(folder):
+        if live_activity.watched(folder):
+            _offered.add(folder)
             return False
+        if folder in _opened and _opened[folder].poll() is None:
+            return False
+        _offered.discard(folder)
         if getattr(sys, "frozen", False):
             suffix = ".exe" if os.name == "nt" else ""
             exe_dir = Path(sys.executable).resolve().parent
@@ -109,14 +111,15 @@ def open_for_edit(folder: Path, base: Path) -> bool:
                 return False
         options: dict[str, Any] = dict(cwd=base, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.name != "nt":
-            _opened = processes.popen(command, start_new_session=True, **options)
-            return True
-        try:
-            # The window should outlive the agent, which may stop its servers as one job.
-            _opened = processes.popen(command, creationflags=processes.HIDDEN
-                                      | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), **options)
-        except PermissionError:
-            _opened = processes.popen(command, creationflags=processes.HIDDEN, **options)
+            _opened[folder] = processes.popen(command, start_new_session=True, **options)
+        else:
+            try:
+                # The window should outlive the agent, which may stop its servers as one job.
+                flags = processes.HIDDEN | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0)
+                _opened[folder] = processes.popen(command, creationflags=flags, **options)
+            except PermissionError:
+                _opened[folder] = processes.popen(command, creationflags=processes.HIDDEN, **options)
+        _offered.add(folder)
         return True
     except (OSError, ValueError):
         return False

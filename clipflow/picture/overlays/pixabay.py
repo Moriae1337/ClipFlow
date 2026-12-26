@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 from clipflow.core.files import StagingDirectory, digest_json, direct, file_digest, write_json_atomic
 from clipflow.core.project_folder import save_location
 from clipflow.core.workspace import Workspace
+from clipflow.picture.overlays.assets import pixabay_title
 from clipflow.picture.overlays.local_overlays import inspect_overlay
 
 _LOCK = Lock()
@@ -184,6 +185,7 @@ class PixabayOverlays:
         if (record["asset_id"] != f"pixabay:{key}" or record["quality"] != quality
                 or record["sha256"] != file_digest(video)):
             raise ValueError("Pixabay file or metadata changed. Existing files preserved.")
+        record.setdefault("display_title", pixabay_title(record))
         return {**record, "path": self._reference(video), "metadata_path": self._reference(metadata)}
 
     def _save(self, key: str, quality: str, item: dict, *, preview: bool) -> dict:
@@ -212,6 +214,7 @@ class PixabayOverlays:
                 _download(item["urls"][quality], variant, video)
                 record = {k: v for k, v in item.items() if k not in ("urls", "variants")}
                 record.update(variant=variant, quality=quality, sha256=file_digest(video))
+                record["display_title"] = pixabay_title(record)
                 write_json_atomic(bundle / "source.json", record)
                 video.rename(bundle / "clip.mp4")
                 bundle.rename(target)

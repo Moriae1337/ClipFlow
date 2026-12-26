@@ -4,6 +4,7 @@ import ast
 import inspect
 import json
 import re
+import shutil
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path
@@ -22,6 +23,7 @@ from clipflow.picture.effects.personal import Tag
 from clipflow.picture.effects.python.python_library import canonical_source
 from clipflow.picture.graphics import bundle as graphics_bundle
 from clipflow.picture.graphics.sources import inspect_graphics_source
+from clipflow.picture.overlays.assets import pixabay_title
 from clipflow.picture.overlays.generator import render_overlay_draft
 
 _CUSTOM = rf"(?:(?:shared:)?overlays|{REFERENCE})"
@@ -80,6 +82,59 @@ def _verify(movie: Path):
     if file_digest(direct(movie)) != source.output_sha256:
         raise ValueError("Overlay media checksum mismatch")
     return source, labels, script
+
+
+def _package(folder, movie):
+    """Validate a revision and return its title, identity and allowed files."""
+    if movie == "clip.mp4":
+        record = json.loads(_read(folder / "source.json"))
+        key, quality = folder.name.split("-")
+        if (not key.isdecimal() or quality not in {"tiny", "small", "medium", "large"}
+                or record["asset_id"] != f"pixabay:{key}" or record["quality"] != quality
+                or record["sha256"] != file_digest(direct(folder / movie))):
+            raise ValueError("Invalid Pixabay package")
+        return pixabay_title(record), digest_json(record), [movie, "source.json"]
+    _validate_slug(folder.parent.name)
+    if movie == "overlay.mov":
+        _, labels, _ = _verify(folder / movie)
+        return labels.title, folder.name, [movie, movie + ".json", movie + ".graphics.json", "generator.py"]
+    snapshot = graphics_bundle.inventory(folder)
+    if digest_json(snapshot)[:24] != folder.name:
+        raise ValueError("Invalid graphics revision")
+    labels = _Labels.model_validate_json(_read(folder / "title.mov.json"))
+    return labels.title, digest_json([snapshot, labels.model_dump(mode="json")]), snapshot
+
+
+def project_overlay(relative: Path, *, publish_revision=None) -> tuple[str, str]:
+    """Inspect or copy a project package without executing its generator."""
+    root, prefix = save_location("overlays")
+    if (not prefix.startswith("project:") or relative.is_absolute() or ".." in relative.parts
+            or not re.fullmatch(r"pixabay/\d+-[a-z]+/clip\.mp4|custom/[\w-]+/[a-f0-9]{24}/(overlay|title)\.mov",
+                                relative.as_posix())):
+        raise ValueError("Expected a project overlay package")
+    folder = direct(root / relative.parent)
+    target = direct(save_location("overlays", True)[0] / relative.parent)
+    if target.exists():
+        raise FileExistsError("Overlay revision already in Library")
+    title, identity, files = _package(folder, relative.name)
+    if publish_revision is not None:
+        if identity != publish_revision:
+            raise ValueError("Overlay changed since review")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with StagingDirectory(dir=target.parent, prefix=".overlay-stage-") as tmp:
+            stage = Path(tmp) / folder.parent.name / folder.name
+            stage.parent.mkdir()
+            if isinstance(files, dict):
+                graphics_bundle.copy_bundle(folder, stage, files)
+                files = ["title.mov.json"]
+            else:
+                stage.mkdir()
+            for name in files:
+                shutil.copyfile(direct(folder / name), stage / name)
+            if _package(stage, relative.name)[1] != identity:
+                raise ValueError("Overlay changed during publication")
+            stage.rename(target)
+    return title, identity
 
 
 def save_overlay_generator(

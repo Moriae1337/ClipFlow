@@ -276,6 +276,22 @@ def inspect_sfx_recipe(ws, recipe_id, personal=False):
     return dict(entry, source_issues=issues)
 
 
+def portable_recipe(ws, recipe_id, *, publish_version=None):
+    """Check or promote a local recipe whose recordings are already shared."""
+    entry = inspect_sfx_recipe(ws, recipe_id)
+    data = entry["recipe"]
+    if entry["source_issues"] or any(not key.startswith("shared:sfx/") for key in data["sources"]):
+        raise ValueError("Sound recipe requires intact shared sources")
+    target = _folder(ws, True) / (recipe_id + ".json")
+    if target.exists():
+        raise FileExistsError("Sound recipe already in Library")
+    if publish_version is not None:
+        if publish_version != entry["recipe_version"]:
+            raise ValueError("Sound recipe changed since review")
+        write_json_atomic(target, data, overwrite=False)
+    return data["name"], entry["recipe_version"]
+
+
 def apply_sfx_recipe(ws, path, expected_version, recipe_id, recipe_version, at, prefix="", personal=False):
     """Append verified sound layers to a separately published destination timeline."""
     check_portable(path)

@@ -112,7 +112,9 @@ def main(argv: Optional[list[str]] = None) -> int:
 
         return manage(args)
     settings.apply()
-    api_keys.apply()
+    # The player reads keys on demand in Settings. A slow credential store must not delay playback.
+    if args.command != "live":
+        api_keys.apply()
     if args.command == "download-model":
         return import_module("clipflow.setup.models").main([args.profile])
     if args.command == "sfx-worker":

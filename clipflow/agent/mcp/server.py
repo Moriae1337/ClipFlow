@@ -34,7 +34,7 @@ def create_server(jobs):
                 from clipflow.sound.sfx.sound_search import warm_up
 
                 warm_up(workspace)
-            return await observe(workspace, self.run_tool, name, arguments)
+            return await observe(workspace, self.run_tool, name, arguments, reviews=reviews)
 
         async def run_tool(self, name, arguments):
             try:

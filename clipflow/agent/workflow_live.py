@@ -7,7 +7,7 @@ from clipflow.live import descriptions as live_descriptions
 from clipflow.live import feedback as live_feedback
 from clipflow.live import sketch as live_sketch
 from clipflow.live.player_service import FrameIndex
-from clipflow.live.versions import publish, session_files
+from clipflow.live.versions import existing_snapshot, publish, session_files
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +24,10 @@ def publish_version(workspace, request):
     """Show a finished MP4 as a new version, or describe one that is already in the folder."""
     video = memory.rendered_video(workspace, request.video)
     folder = live_folder(workspace, request.live_project)
-    if video.parent == folder:
-        live_descriptions.describe(video, request.why)
+    existing = video if video.parent == folder else existing_snapshot(workspace, folder, video)
+    if existing:
+        video = existing
+        live_descriptions.describe(existing, request.why)
     else:
         video = publish(video, folder, why=request.why)
     return dict(video=video.relative_to(workspace.root).as_posix())

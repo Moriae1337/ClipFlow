@@ -26,11 +26,14 @@ class Compare(Options):
     timestamps: list[float] = Field(min_length=2, max_length=4)
 
 
+Choice = Literal["baseline", "candidate", "tie", "retry"]
+
+
 class Record(Options):
     """Record an editorial observation about returned frames. Give a specific next change for retry."""
 
     comparison: str = Field(pattern="^[0-9a-f]{64}$")
-    choice: Literal["baseline", "candidate", "tie", "retry"]
+    choice: Choice
     observation: str = Field(min_length=1, max_length=320)
     next_change: Optional[str] = Field(default=None, min_length=1, max_length=240)
 
@@ -135,24 +138,32 @@ def _compare(workspace, request):
     return dict(**_summary(row), previous=recall(workspace, prior, hashes) if prior else None,
                 sampled_times=samples[0]["sampled_times"], sheets=[s["sheets"][0] for s in samples],
                 evidence="Sheet 1 baseline, sheet 2 candidate. Sampled frames only. No playback or approval.",
-                next="Inspect both sheets and use review_edit.record." if not row["verdict"]
+                next="Inspect both sheets. In a workflow use op=advance with outcome=compared, stage, comparison, "
+                     "choice and observation. Otherwise use review_edit.record." if not row["verdict"]
                 else "Already recorded. Use review_edit.memory for the latest attempt.")
 
 
-def _record(workspace, request):
+def save_decision(db, request: Record):
+    """Save an immutable decision after the caller has checked both renders."""
     decision = request.model_dump(exclude={"comparison"}, exclude_none=True)
+    db.execute("UPDATE trials SET verdict=? WHERE id=? AND verdict IS NULL",
+               (json.dumps(decision), request.comparison))
+    saved = db.execute("SELECT verdict FROM trials WHERE id=?", (request.comparison,)).fetchone()
+    if json.loads(saved[0]) != decision:
+        raise ValueError("Comparison already has a different decision")
+    return decision
+
+
+def _record(workspace, request):
     with open_history(workspace) as db:
         row = db.execute("SELECT * FROM trials WHERE id=?", (request.comparison,)).fetchone()
         if row is None:
             raise ValueError("Unknown comparison in this workspace")
+        paths = json.loads(row["request"])
         for field, digest in (("baseline", row["baseline"]), ("candidate", row["candidate_hash"])):
-            if file_digest(rendered_video(workspace, json.loads(row["request"])[field])) != digest:
+            if file_digest(rendered_video(workspace, paths[field])) != digest:
                 raise ValueError("Render changed since sampling. Compare again.")
-        db.execute("UPDATE trials SET verdict=? WHERE id=? AND verdict IS NULL",
-                   (json.dumps(decision), request.comparison))
-        saved = db.execute("SELECT verdict FROM trials WHERE id=?", (request.comparison,)).fetchone()
-        if json.loads(saved[0]) != decision:
-            raise ValueError("Comparison already has a different decision")
+        decision = save_decision(db, request)
     return dict(comparison=request.comparison, decision=decision,
                 next="Render a distinct candidate and compare the same focus." if request.choice == "retry"
                 else "Keep the stronger edit and verify the full passage in context.")

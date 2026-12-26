@@ -234,9 +234,11 @@ def register_delivery(server, jobs, actions, reviews, render, local):
         Timeline uses options.plan and optional beats in song seconds. Check next_offset.
         Include options.run for manual or reconnected workflows. Do not claim unheard audio.
         Compare aligned renders with baseline, candidate, focus, intent and 2-4 timestamps.
-        Record comparison, choice (baseline/candidate/tie/retry), observation and next_change for retry.
+        Workflow op=advance takes stage, outcome=compared, comparison, choice (baseline/candidate/tie/retry),
+        observation and next_change for retry. Outside a workflow use record.
         Resume with memory (baseline, optional focus). These notes never approve a cut.
-        Start workflow on the first full draft with baseline=draft path, omit max_iterations by default.
+        Follow review_workflow.next. Use op=start with baseline for an unbound draft or custom limits.
+        Register each external MP4 via op=publish with video and why (what changed, when and why).
         Pass run=turn key if a hook gave one, otherwise omit run and reuse the returned key.
         Zero means review only. Optional critique accepts text or a list of notes, global or local.
         Use edit_map for zero-based planned cuts. Read more via workflow status with map_offset=next_offset.

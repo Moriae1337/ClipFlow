@@ -41,7 +41,7 @@ Add effects. Match their kind, strength and number to the edit.
 2. `compose_layers.audition`: compare two or three on the real frames.
 3. `compose_layers.adjust`: apply the best, with its peak where the action lands. For a one-frame effect set `duration_frames: 1`.
 
-In dynamic edits you can also use shakes and blur. Find them in the catalog.
+Use shakes and blur in dynamic edits. Find them in the catalog.
 
 ## 6. Layers and blending
 

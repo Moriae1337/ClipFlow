@@ -183,6 +183,8 @@ def test_full_project_render_supplies_map_without_a_second_tool(tmp_path):
             action="project",
             options=dict(plan=dict(edit=edit, width=320, height=180, fps=24), render=True),
         )
+        assert (tmp_path / result["live_version"]).read_bytes() == (tmp_path / result["output"]).read_bytes()
+        assert result["review_workflow"]["stage"] == "refine"
         info = result["review_workflow"]["edit_map"]
         assert info["cut_frames"] == [24, 60]
         assert info["plan"] == result["plan"]

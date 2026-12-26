@@ -358,6 +358,9 @@ def test_pixabay_media_preview_import_and_reuse(tmp_path, monkeypatch):
         imported = media_tools.import_provider_overlay(jobs.workspace, asset, "medium")
         assert requests == ["/video/tiny.mp4", "/video/medium.mp4"]
         assert imported["path"] == "shared:overlays/pixabay/125-medium/clip.mp4"
+        assert imported["display_title"] == "Glass"
+        metadata = jobs.workspace.visual_asset(imported["path"]).with_name("source.json")
+        assert json.loads(metadata.read_text(encoding="utf-8"))["display_title"] == "Glass"
         assert jobs.workspace.visual_asset(imported["path"]).read_bytes() == clips["medium"]
         connection.reset_mock()
         monkeypatch.delenv("PIXABAY_API_KEY")

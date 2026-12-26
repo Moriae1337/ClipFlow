@@ -578,9 +578,17 @@ class ReviewSession:
         return self._projects()
 
     def _project_files(self, request):
-        """Tell how much would go with a listed edit; see `clipflow.live.project_files.working_files`."""
-        found = working_files(Path(request["path"]), self._listed(request)["session"], self.base, list(self.listed.values()))
-        return dict(size=found["size"], whole=found["whole"]) if found else dict(size=0, whole=None)
+        """Preview the exact version paths and optionally check for additional folders."""
+        return self._deletion_plan(self._listed(request), request.get("files", False))
+
+    def _deletion_plan(self, row: dict, files: bool) -> dict:
+        folder = Path(row["live"])
+        _, videos, metadata = live_projects.deletion_files(folder, row["session"])
+        found = working_files(folder, row["session"], self.base, list(self.listed.values())) if files else None
+        return dict(videos=list(map(str, videos.values())), metadata=list(map(str, metadata)),
+                    size=sum(path.stat().st_size for path in [*videos.values(), *metadata]),
+                    folders=sorted(map(str, found["paths"])) if found else [],
+                    extra=found["size"] if found else 0, whole=found["whole"] if found else None)
 
     def _delete_project(self, request):
         """Delete a listed edit that is neither on screen nor in an agent's work, on request with its working files."""
@@ -590,12 +598,15 @@ class ReviewSession:
         if row["agent"] and time.time() - row["agent"] < live_projects.AGENT_ACTIVE:
             raise ValueError("The agent is working on this project.")
         folder = Path(row["live"])
-        found = working_files(folder, row["session"], self.base, list(self.listed.values())) if request.get("files") else None
-        if found and found["whole"]:
-            if not _trash(*found["paths"]):
+        plan = self._deletion_plan(row, request.get("files", False))
+        if request.get("expected", plan) != plan:
+            raise ValueError("Project files or folders changed. Review them again before deleting.")
+        folders = [Path(path) for path in plan["folders"]]
+        if plan["whole"]:
+            if not _trash(*folders):
                 raise OSError("Nothing was deleted. The system trash did not take the folder.")
         else:
-            live_projects.delete(folder, row["session"], _trash, found["paths"] if found else ())
+            live_projects.delete(folder, row["session"], _trash, folders, plan)
         return self._projects()
 
     def _has_versions(self) -> bool:

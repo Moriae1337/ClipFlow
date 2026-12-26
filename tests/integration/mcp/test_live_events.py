@@ -20,7 +20,7 @@ from clipflow.live import activity as live_windows
 def active(tmp_path, monkeypatch):
     folder = tmp_path / "output/live"
     folder.mkdir(parents=True)
-    monkeypatch.setattr(live_windows, "writer", lambda folder: nullcontext(True))
+    monkeypatch.setattr(live_windows, "writer", lambda folder, **kwargs: nullcontext(True))
     return folder
 
 
@@ -89,17 +89,26 @@ def test_inactive_or_broken_viewer_preserves_result(tmp_path, monkeypatch):
     for broken in (False, True):
         if broken:
 
-            def fail(folder):
+            def fail(folder, **kwargs):
                 raise OSError("Unavailable")
 
             monkeypatch.setattr(live_windows, "writer", fail)
         assert asyncio.run(observe(workspace, invoke, "preview_edit", {})) is result
-        # No player: nothing is published, and only the journal keeps the call, without its result.
+        # With no video or player, only the journal keeps the call, without its result.
         assert [path.name for path in folder.iterdir()] == [".journal.sqlite3"]
         assert b"do not serialize" not in (folder / ".journal.sqlite3").read_bytes()
 
 
-def make_movie(path):
+def test_missing_mp4_reports_publication_failure_without_losing_the_render_reply(tmp_path):
+    async def invoke(name, args):
+        return dict(state="done", preview="missing.mp4")
+
+    result = asyncio.run(observe(Workspace(tmp_path), invoke, "preview_edit", {}))
+    assert result["preview"] == "missing.mp4" and "live_error" in result
+    assert "live_version" not in result
+
+
+def make_movie(path, color=(60, 180, 230)):
     import av
     import numpy as np
 
@@ -108,9 +117,49 @@ def make_movie(path):
         track.width, track.height = 320, 180
         for i in range(96):
             image = np.zeros((180, 320, 3), np.uint8)
-            image[60:110, i * 2 : i * 2 + 50] = (60, 180, 230)
+            image[60:110, i * 2 : i * 2 + 50] = color
             stream.mux(track.encode(av.VideoFrame.from_ndarray(image, format="rgb24")))
         stream.mux(track.encode())
+
+
+@pytest.mark.parametrize("hooked", [True, False])
+def test_external_edit_from_publication_through_selection_and_review(tmp_path, hooked):
+    from mcp.server.fastmcp.exceptions import ToolError
+    from tests.integration.mcp.test_codex_workflow import call, client, frames, key
+
+    server = client(tmp_path)
+    run = key(server) if hooked else None
+    make_movie(tmp_path / "one.mp4")
+    make_movie(tmp_path / "two.mp4", (220, 110, 40))
+    first = call(server, op="publish", video="one.mp4", why="Track the moving block from 0 to 4s.")
+    review = first["review_workflow"]
+    assert review["baseline"] == "one.mp4" and review["stage"] == "refine"
+    assert not hooked or review["run"] == run
+    again = call(server, op="publish", video="one.mp4", why="Keep the block visible for all four seconds.")
+    assert again["video"] == first["video"]
+    frames(server, "one.mp4")
+    second = call(server, op="publish", video="two.mp4", why="Warm up the block at 0s for contrast.")
+    assert second["review_workflow"]["baseline"] == "one.mp4"
+    assert second["review_workflow"]["candidate"] == "two.mp4"
+    assert len(list((tmp_path / "output/live").glob("*.mp4"))) == 2
+    caption = call(server, op="publish", video=first["video"], why="The first version uses blue from 0s.")
+    assert "review_workflow" not in caption
+    trial = call(server, "compare", baseline="one.mp4", candidate="two.mp4",
+                 focus="color", intent="Check contrast", timestamps=[0.125, 0.25])
+    chosen = call(server, op="advance", stage="refine", outcome="compared", comparison=trial["comparison"],
+                  choice="candidate", observation="Orange stands out better against black.")
+    assert chosen["baseline"] == "two.mp4" and chosen["stage"] == "review"
+    assert chosen["history"][-1]["decision"]["choice"] == "candidate"
+    final = dict(op="advance", stage="review", outcome="verified", observation="Motion reads clearly.")
+    with pytest.raises(ToolError, match="frames"):
+        call(server, **final)
+    frames(server, "two.mp4")
+    done = call(server, **final)
+    assert done["status"] == "complete"
+    report = done["report"]
+    assert report["file"] == "two.mp4" and report["comparisons"] == 1
+    assert report["frames_sampled"] > 0 and report["audio_windows_sampled"] == 0
+    assert "No audio sample" in report["guidance"]
 
 
 def test_worker_completion_snapshots_and_seeks_only_matching_file(tmp_path, active):
@@ -290,7 +339,7 @@ def test_observer_does_not_add_tokens_or_change_failures(tmp_path, active, monke
         return result, str(exc.value)
 
     enabled = asyncio.run(call())
-    monkeypatch.setattr(live_windows, "writer", lambda folder: nullcontext(False))
+    monkeypatch.setattr(live_windows, "writer", lambda folder, **kwargs: nullcontext(False))
     assert asyncio.run(call()) == enabled
     assert len(events(active)) == 4
 
@@ -299,7 +348,7 @@ def test_the_first_video_of_an_unnamed_edit_opens_the_player_and_appears_there(t
     from clipflow.agent import live_command
 
     started, running = [], SimpleNamespace(poll=lambda: None)
-    monkeypatch.setattr(live_command, "_opened", None)
+    monkeypatch.setattr(live_command, "_opened", {})
     monkeypatch.setattr(live_command, "_offered", set())
     monkeypatch.setattr(live_command, "find_spec", lambda name: object())
     monkeypatch.setattr(live_command, "_screen", lambda env: env)
@@ -320,3 +369,39 @@ def test_the_first_video_of_an_unnamed_edit_opens_the_player_and_appears_there(t
     running.poll = lambda: 0  # The user closed the window.
     finish("preview_edit", {"state": "done", "preview": "cut.mp4"})
     assert len(started) == 1
+
+
+def test_failed_launch_retries_and_versions_survive_startup_and_close(tmp_path, monkeypatch):
+    from clipflow.agent import live_command
+    from tests.integration.mcp.test_codex_workflow import call, client, render, respond
+
+    attempts, running = [], SimpleNamespace(poll=lambda: None)
+
+    def launch(command, **options):
+        attempts.append(command)
+        if len(attempts) == 1:
+            raise OSError("Launch failed")
+        return running
+
+    monkeypatch.setattr(live_command, "_opened", {})
+    monkeypatch.setattr(live_command, "_offered", set())
+    monkeypatch.setattr(live_command, "find_spec", lambda name: object())
+    monkeypatch.setattr(live_command, "_screen", lambda env: env)
+    monkeypatch.setattr(live_command.processes, "popen", launch)
+    monkeypatch.delenv("CLIPFLOW_OPEN_LIVE")
+    server = client(tmp_path)
+    call(server, op="announce", title="Moving block")
+    assert len(attempts) == 1
+    folder = tmp_path / "output/live"
+    for i in range(3):
+        name = f"v{i}.mp4"
+        make_movie(tmp_path / name, (60, 100 + i * 40, 230))
+        if i == 2:
+            running.poll = lambda: 0
+        with monkeypatch.context() as patch:
+            respond(patch, video=name)
+            result = render(server)
+        assert result["review_workflow"]["stage"] == "refine"
+        assert (tmp_path / result["live_version"]).read_bytes() == (tmp_path / name).read_bytes()
+        assert len(attempts) == 2 and not live_windows.watched(folder)
+    assert len(list(folder.glob("*.mp4"))) == 3

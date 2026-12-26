@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from clipflow.core.files import StagingDirectory, direct, move_settled
 from clipflow.core.paths import library_root
 from clipflow.core.workspace import VIDEO_SUFFIXES, VISUAL_ROOTS, Workspace, shared_sfx_path
+from clipflow.editing import components
 from clipflow.picture.effects import personal
 from clipflow.picture.effects.custom_recipes import list_custom, publish_visual
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
@@ -20,7 +21,7 @@ from clipflow.picture.rendering.animation_video import probe_stream
 _NAME = r"[^\W_][\w -]{0,58}[^\W_]"
 _RESERVED = re.compile(r"con|prn|aux|nul|(?:com|lpt)\d", re.IGNORECASE)
 # File names contain spaces, so a reference ends at its closing backtick.
-_REFERENCE = re.compile(r"`((?:custom|python):[0-9a-f]{64}|(?:shared|project):[^`\n]+)`")
+_REFERENCE = re.compile(r"`((?:custom|python):[0-9a-f]{64}|(?:shared|project|motion|color|dsp):[^`\n]*)`")
 _STYLE = "style.md"
 # The original keeps its own container, the example is always rendered as MP4.
 _VIDEOS = {"reference": VIDEO_SUFFIXES, "preview": {".mp4"}}
@@ -41,7 +42,7 @@ class AllStyles(BaseModel):
 
 
 class SaveStyle(StyleName):
-    """Save style.md and its videos for use in any project. Put references in backticks: `custom:ID`, `shared:sfx/...`."""
+    """Save style.md and share referenced local effects. Use backticks for custom:, shared:, motion:, color: and dsp: IDs."""
 
     style: str = Field(description="Workspace path of the Markdown instruction.")
     reference: Optional[str] = Field(default=None, description="Workspace path of the original video the style was made "
@@ -92,6 +93,8 @@ def _shared(ws: Workspace, reference: str) -> bool:
     """Tell whether another project finds this reference in the shared library."""
     kind, _, key = reference.partition(":")
     try:
+        if kind in components.FOLDERS:
+            return components.available(ws, reference, True)
         if kind == "custom":
             return bool(personal.read("vfx", key))
         if kind == "python":
@@ -111,11 +114,15 @@ def _share_effects(ws: Workspace, name: str, missing: list[str]) -> list[str]:
     """Publish the project's own effects a style names, or nothing if any reference stays out of reach."""
     names = {row["id"]: row["name"] for row in list_custom(ws)["recipes"]}
     packages = _python_effects(ws, False)
-    if lost := [item for item in missing if item not in names and item not in packages]:
+    presets = {item for item in missing if item.partition(":")[0] in components.FOLDERS
+               and components.available(ws, item, False)}
+    if lost := [item for item in missing if item not in names and item not in packages and item not in presets]:
         raise ValueError("Other projects cannot find these references: " + ", ".join(lost)
                          + ". Use saved effects and shared: files, or describe the role in words.")
     for item in missing:
-        if item in names:
+        if item in presets:
+            components.publish(ws, item)
+        elif item in names:
             publish_visual(ws, dict(recipe_id=item, description=f"{names[item][:300]}, from the {name} style"))
         else:
             CustomVFXLibrary(ws.root).publish(packages[item], revision=item.partition(":")[2])
@@ -205,8 +212,18 @@ def open_style(ws: Workspace, request: StyleName) -> dict:
     if missing := _missing(ws, text):
         result["missing"] = missing
         result["note"] = "Rebuild missing effects from their description and tell the user."
+    for ref in dict.fromkeys(_REFERENCE.findall(text)):
+        if ref.partition(":")[0] in components.FOLDERS and ref not in missing:
+            item = components.open_component(ws, components.Component(ref=ref), shared=True)
+            result.setdefault("components", []).append(item)
     return result
 
 
 # What each action of the tool expects and runs.
-STYLE_ACTIONS: dict[str, tuple[type[BaseModel], Callable]] = {"styles": (AllStyles, list_styles), "style": (StyleName, open_style), "save_style": (SaveStyle, save_style)}
+STYLE_ACTIONS: dict[str, tuple[type[BaseModel], Callable]] = {
+    "styles": (AllStyles, list_styles), "style": (StyleName, open_style), "save_style": (SaveStyle, save_style),
+    "save_component": (components.SaveComponent, components.save_component),
+    "publish_component": (components.PublishComponent, components.publish_component),
+    "components": (components.ListComponents, components.list_components),
+    "component": (components.Component, components.open_component),
+}

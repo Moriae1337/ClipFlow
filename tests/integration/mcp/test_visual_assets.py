@@ -55,6 +55,29 @@ def movie(path):
     )
 
 
+@pytest.mark.parametrize(("tags", "expected"), [
+    ("abstract, light, streak, beam, glow, blue, cyan", "Blue Light Streak"),
+    ("star, sparkle, twinkle, pink, purple", "Pink Star Sparkle"),
+    ("glowing particle, spark, ember, orange", "Orange Glowing Particle"),
+    ("", "Pixabay 125"),
+])
+def test_legacy_pixabay_names(project, tags, expected):
+    root, data, jobs = project
+    folder = data / "overlays/pixabay/125-medium"
+    folder.mkdir(parents=True)
+    (folder / "clip.mp4").touch()
+    source = folder / "source.json"
+    original = json.dumps(dict(provider="pixabay", asset_id="pixabay:125", title=tags))
+    source.write_text(original)
+    row, = Library(root).page("overlays", "")["items"]
+    assert row["title"] == expected
+    assert row["reference"] == "shared:overlays/pixabay/125-medium/clip.mp4"
+    assert row.get("description", "") == tags
+    assert source.read_text() == original
+    (folder / "clip.mp4.json").write_text('{"title":"My Overlay"}')
+    assert Library(root).page("overlays", "")["items"][0]["title"] == "My Overlay"
+
+
 def test_same_ids_filters_and_refresh(project):
     root, data, jobs = project
     lib = Library(root)
@@ -148,6 +171,7 @@ def test_mixed_catalog_and_metadata(project, monkeypatch):
     assert files["asset"]["path"] == "shared:assets/Moon.png"
     assert re.fullmatch("project:[0-9a-f]{8}/overlays/clip.mp4", files["overlay"]["path"])
     assert files["overlay"]["license_verified"] is False
+    assert files["overlay"]["name"] == "Lunar Glow"
     assert files["asset"]["name"] == "Night"
     assert all("preview" not in row for row in files.values())
     ids = {row["id"] for row in files.values()}

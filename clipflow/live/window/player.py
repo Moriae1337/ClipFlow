@@ -67,7 +67,7 @@ class Player(QObject):
         """Follow the player's signals once the window has its picture and controls."""
         view = self.window.view
         self.feed = VideoFeed(self.sink, lambda: picture_box(view), self.video_pool)
-        self.feed.ready.connect(view.show_video)
+        self.feed.ready.connect(self._show_video)
         self.window.speed.changed.connect(self.media.setPlaybackRate)
         self.media.positionChanged.connect(self.update_position)
         self.media.durationChanged.connect(self._duration)
@@ -75,6 +75,11 @@ class Player(QObject):
         self.media.mediaStatusChanged.connect(self._status)
         self.media.errorOccurred.connect(self._failed)
         self.loops.timeout.connect(self._loop_tick)
+
+    def _show_video(self, image):
+        # The media backend can send frame zero before a paused seek reaches the requested frame.
+        if self.stepping is None and (self.jump_at is None or self.playing()):
+            self.window.view.show_video(image)
 
     def _release_decoder(self):
         """Return the stepping decoder's buffers after playback has resumed."""
