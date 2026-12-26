@@ -113,6 +113,9 @@ class Screen(QWidget):
             self.changed.emit()
 
     def show_still(self, image: Optional[QImage]):
+        # Releasing a paused frame must not reveal an older picture while the next one decodes.
+        if image is not None:
+            self.frame = image
         self.still = image
         self.update()
         self.changed.emit()

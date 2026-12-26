@@ -85,6 +85,25 @@ def _label(value, limit: int) -> str:
     return " ".join(value.split())[:limit] if isinstance(value, str) and value.isprintable() else ""
 
 
+def pixabay_title(record: dict) -> str:
+    """Build a short library name from the ordered Pixabay tags in `title`."""
+    colors = {"blue", "cyan", "gold", "green", "orange", "pink", "purple", "red", "silver", "yellow"}
+    generic = {"abstract", "animation", "background", "black", "loop", "overlay", "video", "wallpaper"}
+    tags = _label(record.get("title"), 400).lower().split(",")
+    words = []
+    color = ""
+    for tag in tags:
+        tag = tag.strip()
+        if tag in colors:
+            color = color or tag
+        elif tag not in generic and len(words) < 2 and re.fullmatch(r"[\w -]{1,28}", tag):
+            words.extend(tag.split())
+    if words:
+        return " ".join([color, *words[:3]]).strip().title()
+    match = re.fullmatch(r"pixabay:(\d+)", str(record.get("asset_id")))
+    return f"Pixabay {match[1]}" if match else "Pixabay Overlay"
+
+
 def _editable_engine(path: Path, visited: set[Path] | None) -> str | None:
     """Name the engine that can render this asset again from its saved source."""
     if (
@@ -117,6 +136,8 @@ def _metadata(path: Path, visited: set[Path] | None) -> dict:
     result: dict[str, Any] = {}
     if title := _label(info.get("title"), 100):
         result["title"] = title
+    elif provider:
+        result["title"] = _label(provider.get("display_title"), 100) or pixabay_title(provider)
     if description:
         result["description"] = description
     if any(tags):

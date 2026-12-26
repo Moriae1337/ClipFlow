@@ -295,7 +295,8 @@ def _register_audio_dsp(server, jobs, read, write):
         """Save a validated input-driven signal graph. Reuse its recipe_id with apply_audio_dsp."""
         from clipflow.sound.dsp_library import save_audio_dsp as save
 
-        return save(jobs.workspace, recipe)
+        saved = save(jobs.workspace, recipe)
+        return dict(saved, ref="dsp:" + saved["recipe_id"])
 
     @server.tool(
         annotations=read,

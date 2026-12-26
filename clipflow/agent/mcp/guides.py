@@ -310,6 +310,16 @@ _NOTES: dict = {
         "intent": "Keep the hand readable through contact", "timestamps": [2.9, 3.0, 3.1],
     }}),
     ("compose_layers", None): dict(vfx={
+        "components": {
+            "save": {"action": "save_component", "options": {"preset": {
+                "kind": "motion", "name": "Punch", "effects": [{"kind": "transform", "scale": 1.15}]}}},
+            "color": {"action": "save_component", "options": {"preset": {
+                "kind": "color", "name": "Soft contrast", "contrast": 0.92}}},
+            "reuse": "List via components, open via component (ref). Use clip_update for motion, grade with ref "
+                     "for color, mix_audio.process with recipe_id for DSP. For speed ramps pass duration, "
+                     "source_start and source_end in seconds to component.",
+            "style": "In style.md put exact motion:, color: and dsp: refs in backticks. Saving shares them.",
+        },
         "discover": {"action": "catalog", "options": {"intent": "follow fast motion"}},
         "compare": {"action": "audition", "options": {
             "video": "cut.mp4", "start_frame": 24, "duration_frames": 12,
@@ -349,5 +359,8 @@ def _complete_guide(result, group, action):
         result["options"] = extend(result["options"])
     if (group, action) == ("design_sound", "index"):
         result["description"] += " Empty options check status for the last search. With folders alone, start."
+    if (group, action) == ("compose_layers", "grade"):
+        result["options"]["properties"]["ref"] = dict(type="string", pattern="^color:[a-f0-9]{64}$",
+                                                       description="Load preset defaults before explicit settings.")
     result.update(_NOTES.get((group, action), {}))
     return result

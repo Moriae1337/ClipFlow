@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from clipflow.agent import edit_defaults
+from clipflow.agent import edit_defaults, library_offers
 from clipflow.agent.live_command import open_for_edit, open_for_render
 from clipflow.agent.workflow_live import attach_feedback, describe_versions, live_folder, publish_version
 from clipflow.core.files import digest_json, file_digest
@@ -24,7 +24,8 @@ GUIDES = {
         "Look for missed opportunities before revisiting earlier notes, regressions and strengths. "
         "Consider rearranging shots, timing, dialogue and ambience, SFX, motion, transitions, "
         "local grading, masks, VFX and graphics as relevant. Respect locks. "
-        "Choose your own changes across the cut. Report critique and compare a revision or justify keep."
+        "Use workflow op=advance, stage=refine and observation. Justify outcome=keep or compare a revision "
+        "and use outcome=compared with comparison and choice."
     ),
     "story": "Check setup, turning point, reaction and pacing against the brief.",
     "audio": "Listen for intelligible lines, space, sync, and accents that support the scene.",
@@ -34,7 +35,7 @@ GUIDES = {
     "vfx": "Compare a local treatment against the clean passage. Protect the focal point.",
     "typography": "Check legibility, timing, occlusion and the underlying action.",
     "review": "Use review_edit.frames on the current baseline. Check sound, joins, opening and ending. "
-              "Continuous playback is not required. Name what stays unconfirmed in critique.",
+              "Use op=advance, stage=review, outcome=verified and observation. Name unconfirmed playback in critique.",
 }
 MAX_CONTINUATIONS = 2
 MAX_RETRIES = 2
@@ -113,7 +114,7 @@ CritiqueNote = Union[str, Critique]
 
 
 class Advance(_Run):
-    """Report one pass. Attach a recorded comparison for a visual change."""
+    """Report one pass. Give a choice to record a comparison in the same call."""
 
     op: Literal["advance"]
     stage: Stage
@@ -129,12 +130,18 @@ class Advance(_Run):
     recheck_frame: Optional[int] = Field(default=None, ge=0)
     recheck_audio_s: Optional[float] = Field(default=None, ge=0)
     comparison: Optional[str] = Field(default=None, pattern="^[0-9a-f]{64}$")
+    choice: Optional[memory.Choice] = None
+    next_change: Optional[str] = Field(default=None, min_length=1, max_length=240)
     render: Optional[str] = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def valid_outcome(self):
         if (self.outcome == "compared") != bool(self.comparison):
-            raise ValueError("Only compared requires a recorded comparison")
+            raise ValueError("Only compared requires a comparison")
+        if self.choice and not self.comparison:
+            raise ValueError("Use choice with a comparison")
+        if (self.choice == "retry") != bool(self.next_change):
+            raise ValueError("Give next_change only for a retry and always include it then")
         if (self.outcome == "rendered") != bool(self.render):
             raise ValueError("Only rendered requires a new render")
         if self.outcome == "rendered" and self.stage not in ("story", "audio"):
@@ -207,6 +214,7 @@ class Publish(memory.Options):
     op: Literal["publish"]
     live_project: Optional[str] = Field(default=None, min_length=1)
     video: str = Field(min_length=1)
+    task_scope: Optional[Literal["full_edit", "targeted"]] = None
     why: str = Field(description="What changed, where in seconds and why. The player's replay shows it.")
 
 
@@ -219,7 +227,8 @@ class Remember(memory.Options):
     replace: Optional[str] = Field(default=None, min_length=1, description="Exact text of the saved rule to change.")
 
 
-REQUEST: TypeAdapter = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Feedback, Announce, Publish, Remember, Event],
+REQUEST: TypeAdapter = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Feedback, Announce, Publish,
+                                                library_offers.Library, Remember, Event],
                                 Field(discriminator="op")])
 
 
@@ -231,6 +240,8 @@ def workflow_schema() -> dict:
 
 
 def _configure(state, request):
+    state.pop("provisional", None)
+    state.pop("candidate", None)
     state["direction"] = request.model_dump(include={"intent", "preserve", "live_project"}, exclude_none=True)
     state["automatic"] = False
     state["exact"] = request.iterations is not None
@@ -270,14 +281,26 @@ def _review_guide(state):
 def _status(state, include_map=True):
     stage = state["remaining"][0] if state["remaining"] else None
     instruction = GUIDES[stage] if stage and state["status"] == "active" else None
-    if instruction and state.get("automatic") and not state["history"]:
-        instruction = ("Start workflow on this draft with iterations for an exact count or max_iterations "
-                       f"(default {edit_defaults.edit_cycles(DEFAULT_ITERATIONS)}, zero for review only).")
-    elif instruction and stage == "review":
+    if instruction and stage == "review":
         instruction += _review_guide(state)
+    elif instruction and stage == "refine" and state.get("candidate"):
+        instruction = ("Use review_edit.compare with baseline, candidate, focus, intent and 2-4 timestamps. "
+                       "Inspect both, then workflow op=advance with stage=refine, outcome=compared, "
+                       "comparison, choice and observation. Include next_change only for retry.")
     elif instruction and state.get("goal"):
         instruction += " Consider the iteration goal and relevant critique within the brief."
     context = {}
+    if state["status"] in ("complete", "paused"):
+        context["report"] = dict(
+            file=state["baseline"],
+            comparisons=sum("comparison" in step for step in state["history"]),
+            frames_sampled=len(state.get("sampled_frames", state.get("last_frame_indices", []))),
+            audio_windows_sampled=len(state.get("audio_windows", [])),
+            guidance="Report the chosen version, changes or reason to keep, checks and gaps. "
+                     "Samples do not prove playback." if state.get("audio_windows") else
+                     "Report the version, decisions and missing checks. No audio sample logged for this file.")
+    if state.get("candidate"):
+        context["candidate"] = state["candidate"]
     if state.get("direction"):
         context["direction"] = state["direction"]
     if include_map:
@@ -364,15 +387,23 @@ def _use_comparison(workspace, db, state, request, item) -> bool:
     Returns:
         Whether the same pass needs another attempt.
     """
-    row = db.execute("SELECT * FROM trials WHERE id=? AND baseline=? AND verdict IS NOT NULL",
+    row = db.execute("SELECT * FROM trials WHERE id=? AND baseline=?",
                      (request.comparison, state["digest"])).fetchone()
-    if row is None:
+    if row is None or not (request.choice or row["verdict"]):
         raise ValueError("Record a comparison against the current baseline first")
     if any(t.get("comparison") == request.comparison for t in state["history"]):
         raise ValueError("This comparison was already used in this run")
     trial = memory.recall(workspace, row, {})
     if not trial["candidate_current"]:
         raise ValueError("Candidate changed. Compare the current files again.")
+    if request.choice:
+        # The current baseline was checked by _check_advance. Verify any distinct copy too.
+        if (trial["baseline"] != state["baseline"]
+                and file_digest(memory.rendered_video(workspace, trial["baseline"])) != state["digest"]):
+            raise ValueError("Render changed since sampling. Compare again.")
+        trial["decision"] = memory.save_decision(db, memory.Record(
+            comparison=request.comparison, choice=request.choice,
+            observation=request.observation, next_change=request.next_change))
     choice = trial["decision"]["choice"]
     item.update(focus=trial["focus"], decision=trial["decision"])
     if choice == "candidate":
@@ -407,7 +438,7 @@ def _restore_checkpoint(workspace, state):
 def _advance(workspace, db, state, request):
     """Record one pass and move to the next pass, the next iteration or the end."""
     _check_advance(workspace, state, request)
-    item = request.model_dump(exclude={"run", "op"}, exclude_none=True)
+    item = request.model_dump(exclude={"run", "op", "choice", "next_change"}, exclude_none=True)
     _review_notes(state, item)
     item["iteration"] = state.get("iteration", 0)
     item["before"] = state["baseline"]
@@ -432,6 +463,9 @@ def _advance(workspace, db, state, request):
             state["status"] = "complete"
             if "critique" in item:
                 state["critique"] = item["critique"]
+    state.pop("provisional", None)
+    if request.outcome != "blocked":
+        state.pop("candidate", None)
     if state["digest"] not in state.get("maps", {}):
         edit_map.bind(state, workspace, memory.rendered_video(workspace, state["baseline"]), state["digest"])
     item["after"] = state["baseline"]
@@ -526,36 +560,48 @@ def frame_signature(path):
     return info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def register_render(workspace, run: str, video: str, report=None) -> dict:
-    """Queue review of a completed edit without replacing an explicit comparison baseline."""
+def register_render(workspace, run: str, video: str, report=None, live_project=None) -> dict:
+    """Start the user's passes and keep the sampled draft stable across revisions."""
     path = memory.rendered_video(workspace, video)
     baseline = path.relative_to(workspace.root).as_posix()
     digest = file_digest(path)
     with memory.open_history(workspace) as db:
         row = _load_run(db, run)
         if not row:
-            state = _new_state(run, baseline, digest, ["review"])
-            state["automatic"] = True
+            request = Start(op="start", baseline=baseline, live_project=live_project)
+            state = _new_state(run, baseline, digest, request.passes)
+            _configure(state, request)
+            state["provisional"] = True
         else:
             state = json.loads(row["state"])
             changed = (state["baseline"], state["digest"]) != (baseline, digest)
-            # A candidate is not an accepted revision of a manually managed comparison.
-            if changed and (state["status"] == "complete" or
+            # A picture export may still be waiting for its mix. Once sampled, keep it for A/B.
+            if (changed and state["status"] == "active" and state.get("provisional")
+                    and (not state["iteration"] or not state.get("last_frame_indices"))):
+                _clear_evidence(state)
+                state.update(baseline=baseline, digest=digest, checkpoint=[baseline, digest])
+            elif changed and (state["status"] == "complete" or
                             (state["status"] == "active" and state.get("automatic"))):
                 _clear_evidence(state)
                 state.pop("critique", None)
                 state.pop("goal", None)
                 state.update(status="active", automatic=True, exact=False, baseline=baseline,
                              digest=digest, remaining=["review"])
+            elif (state["status"] == "active" and state["remaining"][0] == "refine"
+                  and digest != state["digest"] and baseline != state["baseline"]):
+                state["candidate"] = baseline
         if state["status"] == "active":
             edit_map.bind(state, workspace, path, digest, report)
         _save_run(db, run, row, state)
         status = _status(state)
-        return {k: status[k] for k in ("run", "status", "baseline", "stage", "iteration", "max_iterations", "next", "edit_map")}
+        return {k: status[k] for k in ("run", "status", "baseline", "candidate", "stage", "iteration",
+                                       "max_iterations", "next", "edit_map") if k in status}
 
 
 def workflow(workspace, options: dict) -> dict:
     """Expose active project feedback alongside the current workflow."""
+    if options.get("op") == "library":
+        return library_offers.resolve(workspace, library_offers.Library.model_validate(options))
     if options.get("op") == "feedback":
         return attach_feedback(workspace, {}, Feedback.model_validate(options))
     if options.get("op") == "announce":
@@ -612,7 +658,7 @@ def _start(workspace, run, request, row) -> dict:
     baseline = path.relative_to(workspace.root).as_posix()
     if row:
         state = json.loads(row["state"])
-        if not (state.get("automatic") and state["status"] == "active" and
+        if not ((state.get("provisional") or state.get("automatic")) and state["status"] == "active" and
                 not state["history"] and state["baseline"] == baseline and
                 state["digest"] == file_digest(path)):
             raise ValueError("Run already started. Use status to resume work.")
@@ -648,7 +694,7 @@ def _workflow(workspace, options: dict) -> dict:
         run = request.run
         if request.event == "UserPromptSubmit":
             return {"hookSpecificOutput": {"hookEventName": request.event, "additionalContext": (
-                f"ClipFlow turn key {run}. Full renders queue review automatically. Follow the returned "
+                f"ClipFlow turn key {run}. Full renders start the workflow automatically. Follow the returned "
                 "review_workflow. For a targeted fix set task_scope=targeted on the first render. "
                 "On explicit continuation of a paused edit, "
                 "use op=resume with this run and previous_run=paused key. Ignore for advice."

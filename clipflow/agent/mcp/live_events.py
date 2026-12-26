@@ -1,4 +1,4 @@
-"""Observe compact MCP calls without changing tool arguments, results or instructions."""
+"""Observe MCP activity and report the Live version saved for a finished video."""
 
 import json
 import logging
@@ -9,13 +9,14 @@ import uuid
 import anyio
 
 from clipflow.agent.live_command import open_for_render
+from clipflow.agent.mcp.advice import publication
 from clipflow.agent.mcp.render_review import rendered_video
 from clipflow.agent.mcp.routes import ACTIONS
 from clipflow.core.files import write_json_atomic
 from clipflow.core.processes import record_operation
 from clipflow.live import activity as live_activity
 from clipflow.live import journal
-from clipflow.live.versions import session_files, staged_snapshot
+from clipflow.live.versions import existing_snapshot, staged_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -96,14 +97,6 @@ def _recent(path):
     return []
 
 
-def _existing(workspace, folder, video):
-    """Deduplicate snapshots across worker completion, concurrent exports and retries."""
-    match = live_activity.target(workspace, folder, video)
-    if match and any(live_activity.revision_key(file) == match[1] for file in session_files(folder).values()):
-        return match[1]
-    return None
-
-
 def _current(folder, started):
     session = folder / ".session.json"
     if not session.is_file() or session.is_symlink():
@@ -130,7 +123,8 @@ class Observation:
 
     def send(self, phase, result=None, background=False, error=""):
         """Show the call in an open player and keep it in the project's journal."""
-        version = self._show(phase, result, background)
+        receipt = {}
+        version = self._show(phase, result, background, receipt)
         try:
             if phase == "started":
                 folder = journal.project_folder(self.workspace.root, self.fields)
@@ -145,7 +139,9 @@ class Observation:
         except Exception as error:  # The journal is optional: editing goes on without it.
             logger.warning("The player's journal missed a call: %s", error)
 
-    def _show(self, phase, result, background):
+        return receipt
+
+    def _show(self, phase, result, background, receipt):
         """Isolate every viewer failure from MCP, including an unavailable workspace.
 
         Returns:
@@ -156,32 +152,39 @@ class Observation:
                 status = _phase(_payload(result), result) if phase == "done" else phase
                 record_operation(self.route, time.monotonic() - self.clock, call=self.call,
                                  status=status, background=background, **_response_sizes(result))
-            folder = self.workspace.root / "output/live"
-            if self._first(folder, phase, result):
-                # The new window registers only in a few seconds; hold its place so this video is not missed.
-                with live_activity.listener(folder):
-                    return self._record(folder, phase, result, background)
-            return self._record(folder, phase, result, background)
-        except Exception as error:  # Never modify exceptions or responses on the protocol.
+            folder = self.journal or self.workspace.root / "output/live"
+            publish = phase == "done" and self._full_video(result)
+            if publish:
+                receipt["snapshot"] = None
+                if folder.resolve() != folder or not _current(folder, self.started):
+                    return None
+                folder.mkdir(parents=True, exist_ok=True)
+            version = self._record(folder, phase, result, background, receipt)
+            if publish and version:
+                open_for_render(folder, self.workspace.root)
+            return version
+        except Exception as error:  # Never turn a viewer failure into a render failure.
             logger.warning("The player missed a call: %s", error)
             return None
 
-    def _first(self, folder, phase, result):
-        """Open the player for a finished video when the agent never named the edit."""
+    def _full_video(self, result):
+        """Keep full MP4s even while the viewer is starting, closed or disabled."""
         report = _payload(result)
-        if phase != "done" or _phase(report, result) != "done" or not rendered_video(self.route, report):
+        if _phase(report, result) != "done":
             return False
-        if folder.resolve() != folder or not open_for_render(folder, self.workspace.root):
+        if self.fields.get("preview") is not None or self.fields.get("transparent") or self.fields.get("dry_run"):
             return False
-        folder.mkdir(parents=True, exist_ok=True)
-        return True
+        video = rendered_video(self.route, report)
+        # _media validates the path. A missing file must also produce a publication error.
+        return isinstance(video, str) and video.lower().endswith(".mp4")
 
-    def _record(self, folder, phase, result, background):
-        """Append the call to the activity of an open player and publish its video there."""
+    def _record(self, folder, phase, result, background, receipt):
+        """Publish a finished edit or append activity for a watching player."""
         if not folder.is_dir() or folder.resolve() != folder:
             return None
         event = dict(call=self.call, route=self.route, started=self.started, background=background)
-        with live_activity.writer(folder) as enabled:
+        publish = "snapshot" in receipt
+        with live_activity.writer(folder, publish=publish) as enabled:
             if not enabled or not _current(folder, self.started):
                 return None
             video = None
@@ -189,7 +192,7 @@ class Observation:
                 report = _payload(result)
                 phase = _phase(report, result)
                 if phase == "done":
-                    video = self._media(folder, event, result, report)
+                    video = self._media(folder, event, result, report, receipt)
             if not video:
                 self._append(folder, phase, event)
                 return event.get("render") or event.get("marker")
@@ -197,14 +200,15 @@ class Observation:
         # A long copy must not starve concurrent MCP calls of the writer lock.
         try:
             with staged_snapshot(video, folder) as commit:
-                with live_activity.writer(folder) as enabled:
+                with live_activity.writer(folder, publish=publish) as enabled:
                     if enabled and _current(folder, self.started):
-                        event["render"] = _existing(
-                            self.workspace, folder, video
-                        ) or live_activity.revision_key(commit())
+                        snapshot = existing_snapshot(self.workspace, folder, video) or commit()
+                        if publish:
+                            receipt["snapshot"] = snapshot.relative_to(self.workspace.root).as_posix()
+                        event["render"] = live_activity.revision_key(snapshot)
                         self._append(folder, phase, event)
         except (OSError, ValueError):
-            with live_activity.writer(folder) as enabled:
+            with live_activity.writer(folder, publish=publish) as enabled:
                 if enabled and _current(folder, self.started):
                     event["preview_failed"] = True
                     self._append(folder, phase, event)
@@ -220,7 +224,7 @@ class Observation:
         event.update(phase=phase, updated=time.time(), ms=round((time.monotonic() - self.clock) * 1000))
         write_json_atomic(path, [*recent, event])
 
-    def _media(self, folder, event, result, report):
+    def _media(self, folder, event, result, report, receipt):
         video = rendered_video(self.route, report)
         if self.route in {"compose_layers.preview", "compose_layers.render", "export_edit.timeline"}:
             video = video or report.get("preview")
@@ -228,10 +232,12 @@ class Observation:
             try:
                 path = self.workspace.video(video, allow_generated=True)
                 if path.suffix.lower() == ".mp4":
-                    existing = _existing(self.workspace, folder, path)
+                    existing = existing_snapshot(self.workspace, folder, path)
                     if not existing:
                         return path
-                    event["render"] = existing
+                    if "snapshot" in receipt:
+                        receipt["snapshot"] = existing.relative_to(self.workspace.root).as_posix()
+                    event["render"] = live_activity.revision_key(existing)
             except (OSError, ValueError, TypeError, KeyError):
                 event["preview_failed"] = True
         elif not event["background"]:
@@ -271,7 +277,7 @@ def _phase(report, result):
     return "done"
 
 
-async def observe(workspace, invoke, name, arguments):
+async def observe(workspace, invoke, name, arguments, *, reviews=None):
     """Capture dispatch, including SDK validation failures and cancellation."""
     if workspace is None or not isinstance(arguments, dict):
         return await invoke(name, arguments)
@@ -287,5 +293,7 @@ async def observe(workspace, invoke, name, arguments):
         raise
     finally:
         live_activity.worker_completed.reset(token)
-    await anyio.to_thread.run_sync(event.send, "done", result)
-    return result
+    receipt = await anyio.to_thread.run_sync(event.send, "done", result)
+    if receipt.get("snapshot") and reviews and "review_workflow" not in _payload(result):
+        receipt.update(await anyio.to_thread.run_sync(reviews.targeted_offer, workspace, arguments.get("task_scope")))
+    return publication(result, **receipt) if receipt else result

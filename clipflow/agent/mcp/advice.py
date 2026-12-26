@@ -12,13 +12,13 @@ from clipflow.setup import taste
 
 STEPS = (
     "1 Look at shots and song via inspect_scene.prepare with options={music,overview:[start,end]}, wait_seconds=5. "
-    "2 Choose the takeaway, opening, peak and ending. Name new edits for Live via review_edit.workflow op=announce and title. "
+    "2 Plan the opening, peak and ending. Name new edits via review_edit.workflow op=announce and title. "
     "3 Cut on reviewed shots. Keep the voice with visible speech or change shots. "
     "4 Mix dialogue, ambience and effects. Suspect music bleed? Try prepare_audio.compare with stems. "
     "5 Grade full edits. Judge changes in context against the original. "
     "More via project_context guides=['@audition']. "
-    "6 On first draft call review_edit.workflow op=start baseline=<draft path>. Follow next to completion. "
-    "7 Export, check file frames and sound, read Live comments via op=feedback."
+    "6 Custom MP4? Use workflow op=publish with video and why. Follow review_workflow.next to completion. "
+    "7 Check final frames, sound and op=feedback. Report version, changes, checks and gaps."
 )
 GRAPHICS = (
     "When the brief needs graphics, use HyperFrames for motion design, titles, logos, charts and other 2D graphics, also "
@@ -137,6 +137,15 @@ def _with_first(result, fields):
     else:
         return result
     return (parts, *result[1:]) if isinstance(result, tuple) else parts
+
+
+def publication(result, snapshot, **extra):
+    """Report the saved version separately from the optional window and the review."""
+    fields = dict(live_version=snapshot) if snapshot else dict(
+        live_error="Version not saved. Check the active project, then use workflow op=publish "
+                   "with video and why or report the gap.")
+    fields.update(extra)
+    return dict(result, **fields) if isinstance(result, dict) else _with_first(result, fields)
 
 
 def _has_comments(result):

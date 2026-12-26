@@ -12,7 +12,8 @@ from uuid import uuid4
 import numpy as np
 
 from clipflow.core.contracts.sound.audio_effects import AudioDSP
-from clipflow.core.files import digest_json, write_json_atomic
+from clipflow.core.files import digest_json, direct, write_json_atomic
+from clipflow.core.paths import library_root
 from clipflow.core.workspace import Workspace
 
 MAX_SECONDS = 3
@@ -78,15 +79,22 @@ def process_pcm(pcm: bytes, channels: int, rate: int, recipe: AudioDSP) -> tuple
 _BUSY = Lock()
 
 
-def _path(ws: Workspace, recipe_id: str):
+def _path(ws: Workspace, recipe_id: str, personal: bool):
     if not re.fullmatch("[a-f0-9]{64}", recipe_id):
         raise ValueError("Expected a DSP recipe SHA-256 ID.")
+    if personal:
+        root = library_root()
+        if root is None:
+            raise ValueError("No shared Library configured.")
+        return direct(root / "audio-dsp" / f"{recipe_id}.json")
     return ws.direct(ws.root / ".clipflow-library" / "audio-dsp" / f"{recipe_id}.json")
 
 
-def inspect_audio_dsp(ws: Workspace, recipe_id: str) -> AudioDSP:
+def inspect_audio_dsp(ws: Workspace, recipe_id: str, *, personal: Optional[bool] = None) -> AudioDSP:
     """Revalidate stored bytes and pin the normalized graph to its ID."""
-    path = _path(ws, recipe_id)
+    path = _path(ws, recipe_id, bool(personal))
+    if personal is None and not path.exists() and library_root():
+        path = _path(ws, recipe_id, True)
     if not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError("Expected a regular DSP recipe file.")
     with path.open("rb") as stream:
@@ -99,16 +107,16 @@ def inspect_audio_dsp(ws: Workspace, recipe_id: str) -> AudioDSP:
     return recipe
 
 
-def save_audio_dsp(ws: Workspace, recipe: AudioDSP) -> dict:
+def save_audio_dsp(ws: Workspace, recipe: AudioDSP, *, personal: bool = False) -> dict:
     """Reuse an identical recipe without replacing any existing file."""
     data = recipe.model_dump()
     recipe_id = digest_json(data)
-    path = _path(ws, recipe_id)
+    path = _path(ws, recipe_id, personal)
     try:
         write_json_atomic(path, data, overwrite=False)
     except FileExistsError:
-        inspect_audio_dsp(ws, recipe_id)
-    return dict(recipe_id=recipe_id, path=path.relative_to(ws.root).as_posix())
+        inspect_audio_dsp(ws, recipe_id, personal=personal)
+    return dict(recipe_id=recipe_id, path=str(path) if personal else path.relative_to(ws.root).as_posix())
 
 
 def render_wav(raw: bytes, recipe: AudioDSP) -> tuple[bytes, dict]:

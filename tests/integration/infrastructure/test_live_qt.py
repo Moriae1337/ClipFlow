@@ -696,10 +696,24 @@ def test_qt_tab_walks_versions_round(tmp_path):
         set_value, show_clock = window.seek.setValue, window.player.show_clock
         window.seek.setValue = lambda value: (rail_values.append(value), set_value(value))[1]
         window.player.show_clock = lambda: (show_clock(), frames.append(window.counter.text()))[0]
+        pictures = []
+
+        def record_picture():
+            image = window.view.shown_image()
+            pictures.append(image.cacheKey() if image is not None else None)
+
+        window.view.changed.connect(record_picture)
         for expected in (0, 1, 2, 0):  # From V03, Tab wraps to V01 and keeps going.
+            previous = window.view.shown_image().cacheKey()
+            pictures.clear()
             window.event(tab)
+            record_picture()
+            assert pictures[-1] == previous
             assert _wait(lambda e=expected: window.current["path"] == paths[e] and window.meta is not None)
-            assert _wait(lambda: window.player.frame == 12)
+            assert _wait(lambda: window.player.frame == 12 and window.view.still is not None
+                         and window.view.still.cacheKey() != previous)
+            assert set(pictures) == {previous, window.view.still.cacheKey()}
+        window.view.changed.disconnect(record_picture)
         window.event(back)
         assert _wait(lambda: window.current["path"] == paths[2] and window.meta is not None)
         # Nothing jumped back to the start on the way: the handle stayed on the moment (0.5 s).
@@ -1832,15 +1846,21 @@ def test_a_project_is_deleted_only_after_a_confirming_click(tmp_path):
     rows = [dict(live=str(tmp_path), session=name, name=name, place=name, kind="live", versions=2, modified=1.0,
                  agent=None, waiting=0, to_check=0, current=name == "a", active=name == "a", latest=None,
                  size=3_000_000, thumb=None) for name in "ab"]
-    deleted = []
+    deleted, checks = [], []
+    whole = None
 
     class Session:
         def execute(self, request):
             if request["action"] == "delete_project":
+                assert not request["expected"]["folders"]
                 deleted.append((request["session"], request["files"]))
                 rows.pop()
             if request["action"] == "project_files":
-                return dict(size=2_000_000, whole=None)
+                checks.append(request["files"])
+                more = request["files"]
+                return dict(size=3_000_000, videos=["first.mp4", "second.mp4"], metadata=[".plan.json"],
+                            folders=[whole or "output/mcp/audio"] if more else [],
+                            extra=2_000_000 if more else 0, whole=whole if more else None)
             if request["action"] == "project_details":
                 return dict(video=None, why=None, version=1, notes=[])
             return dict(projects=[dict(row) for row in rows], requirements=[])
@@ -1857,19 +1877,46 @@ def test_a_project_is_deleted_only_after_a_confirming_click(tmp_path):
     assert not panel.delete_button.isEnabled() and "another project" in panel.delete_button.toolTip()
     panel.projects.setCurrentRow(1)
     panel.delete_button.click()
-    assert panel.confirm.text() == "Project only  ·  2 versions, 3 MB" and panel.confirm.isVisible()
-    assert panel.everything.isEnabled() and panel.everything.text() == "Project and working files  ·  5 MB"
-    assert "audio, trials and drafts" in panel.warning.text()
+    review = panel.review
+    assert review.isVisible() and checks == [False]
+    assert "3 MB" in review.summary.text() and "second.mp4" in review.paths.toPlainText()
+    assert "permanently deleted" in review.warning.text() and review.include.isHidden()
+    assert "2 versions" in review.summary.text() and not review.paths.isVisible()
+    compact = review.height(), review.toggle.y()
+    review.toggle.click()
+    app.processEvents()
+    assert review.height() > compact[0] and review.toggle.y() == compact[1]
+    assert review.paths.isVisible() and review.check.isVisible() and checks == [False]
+    review.check.click()
+    assert checks == [False, True] and not review.include.isChecked()
+    assert "output/mcp/audio" in review.paths.toPlainText() and "3 MB" in review.summary.text()
+    review.include.click()
+    assert "5 MB" in review.summary.text() and "included" in review.paths.toPlainText()
+    review.toggle.click()
+    app.processEvents()
+    assert (review.height(), review.toggle.y()) == compact
+    assert not review.include.isChecked() and "3 MB" in review.summary.text()
+    review.toggle.click()
+    review.keep.click()
+    whole = "output/example"
+    panel.ask_deletion()
+    assert not review.paths.isVisible()
+    review.toggle.click()
+    review.check.click()
+    assert not review.include.isChecked() and "output/example" in review.paths.toPlainText()
+    review.include.click()
+    assert "entire folder" in review.confirm.text() and "including source footage" in review.warning.text()
+    assert "2 MB" in review.summary.text()
+    review.keep.click()
     for key in (Qt.Key.Key_Return, Qt.Key.Key_Escape):
         panel.ask_deletion()
-        QTest.keyClick(panel, key)
-        assert panel.confirm.isHidden() and panel.delete_button.isVisible()
-    panel.ask_deletion()
-    panel.keep.click()
+        QTest.keyClick(review, key)
+        assert review.isHidden() and panel.delete_button.isVisible()
     assert not deleted
     panel.delete_button.click()
-    panel.confirm.click()
-    assert deleted == [("b", False)] and panel.projects.count() == 1 and panel.confirm.isHidden()
+    assert not review.include.isChecked()
+    review.confirm.click()
+    assert deleted == [("b", False)] and panel.projects.count() == 1 and review.isHidden()
     assert panel.status.text() == ""
     window.close()
     app.processEvents()

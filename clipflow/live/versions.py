@@ -102,6 +102,15 @@ def revisions(folder: Path) -> dict[str, Path]:
     return {row["id"]: path for path, row in sorted(rows.items(), key=lambda item: (item[1]["published"], item[0].name))}
 
 
+def existing_snapshot(workspace, folder: Path, video: Path) -> Optional[Path]:
+    """Find this exact render in the current session, ignoring archived copies."""
+    match = live_activity.target(workspace, folder, video)
+    if not match:
+        return None
+    return next((file for file in session_files(folder).values()
+                 if live_activity.revision_key(file) == match[1]), None)
+
+
 def publish(source: Path, folder: Path, *, why: str) -> Path:
     """Snapshot one finished render under a unique name in the watched directory.
 

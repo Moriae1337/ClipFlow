@@ -31,7 +31,7 @@ Music sets mood and movement. Find its changes and strong moments with `inspect_
 
 ## Sounds
 
-Keep the original if the action reads. For key cues, compare the literal sound with similar motion in another material. Try welding sparks for scattering particles, reversed cracking ice for their return.
+Add SFX to key moments. Compare the literal sound with similar motion in another material. Try welding sparks for scattering particles, reversed cracking ice for their return.
 
 Extract (`prepare_audio.separate`), find (`design_sound.search`) or create sounds (`design_sound.synthesize`). Check timing and overlap against the original in `design_sound.compare`. Layer only missing attack, body or tail. Match rate to motion. Use `anchor: "peak"` for contact peaks.
 

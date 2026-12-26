@@ -7,6 +7,7 @@ import anyio
 from clipflow.agent.mcp.guides import EFFECT_ACTIONS
 from clipflow.agent.mcp.render_review import TaskScope
 from clipflow.agent.mcp.replies import compact_report
+from clipflow.editing import components
 from clipflow.editing.project.project_effects import project_effects
 from clipflow.editing.styles import STYLE_ACTIONS
 
@@ -43,22 +44,30 @@ def register_visuals(server, jobs, actions, reviews, render, local):
 
     @server.tool(structured_output=False, annotations=local)
     async def compose_layers(action: str, options: dict, task_scope: TaskScope | None = None):
-        """Compare VFX via audition (video,start_frame,duration_frames,intent or candidates).
+        """Audition VFX against bypass (video,start_frame,duration_frames,intent or candidates).
 
-        Compare against bypass. After retiming, segment (video,start_frame,duration_frames,seed_frame,
+        After retiming, segment (video,start_frame,duration_frames,seed_frame,
         box=[left,top,right,bottom] in pixels) isolates a subject. Check edges via sequence (mask_id).
-        Search VFX, assets and overlays via catalog (intent, optional types). fast=true uses keywords,
+        Catalog VFX, assets and overlays (intent, optional types). fast=true uses keywords,
         images=false skips previews. For index_assets op=next, describe sheets and save until done.
-        Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Use add with path for overlays.
-        For approved saved effects use kind=python, id=python:<revision>, params={}.
+        Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Overlay via add (path).
+        Approved effects use kind=python, id=python:<revision>, params={}.
         Batch adjust accepts plan, layer_id, effects, target (all_cuts, cuts, clips, beats), indices
         for cuts or clips, beat_times in song seconds for beats, before_frames, after_frames, opacity, blend_mode.
         Python: EditSources.audition returns JPEG sheets. Use EditSources.overlay in a with block on BGR frames.
         Try pixel_code for custom effects, compare_enhancement before export_edit enhance.
         Use effects_at (plan, seconds) then extract_recipe (layer_id or after_clip).
-        Only on request publish_recipe or save_style. Use save_graphics for Blender or HyperFrames,
-        overlay_source to edit a copy. Examples via project_context(guide_for='compose_layers').
+        Before delivery save reusable motion/color locally via save_component, DSP via mix_audio.save_dsp.
+        Only on request publish_recipe, publish_component or save_style (shares dependencies).
+        Blender/HyperFrames via save_graphics, edit copies via overlay_source. Guide via project_context.
         """
+        if action == "grade" and "ref" in options:
+            request = components.Component(ref=options["ref"])
+            if not request.ref.startswith("color:"):
+                raise ValueError("Expected a color preset.")
+            preset = await anyio.to_thread.run_sync(components.open_component, jobs.workspace, request)
+            options = {**preset["grade"], **options}
+            del options["ref"]
         if action == "adjust" and "plan" in options:
             from clipflow.editing.project.batch_effects import BatchAdjustment, apply_batch
 

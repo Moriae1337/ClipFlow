@@ -86,19 +86,20 @@ def _close(handle):
 
 
 @contextmanager
-def writer(folder: Path):
-    """Serialize short activity updates across MCP processes for an open viewer."""
+def writer(folder: Path, *, publish: bool = False):
+    """Serialize short updates across processes, allowing publication without an open viewer."""
+    if not publish and not watched(folder):
+        yield False
+        return
     if os.name != "nt":
-        if not watched(folder):
-            yield False
-            return
         with _locked(_lock_file(folder, "writer"), wait=0.5) as acquired:
             yield acquired
         return
-    open_mutex = _function(
-        "kernel32", "OpenMutexW", wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR
+    # A writer must never register as an open window, even briefly.
+    create = _function(
+        "kernel32", "CreateMutexW", wintypes.HANDLE, ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR
     )
-    handle = open_mutex(0x00100001, False, _name(folder))  # SYNCHRONIZE | MUTEX_MODIFY_STATE
+    handle = create(None, False, _name(folder) + ".writer")
     if not handle:
         yield False
         return

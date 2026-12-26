@@ -30,6 +30,8 @@ For music-driven edits:
 
 For other workflows use the appropriate direct operation.
 
+Use VFX and SFX. Time accents to the music and action.
+
 ## Refine and deliver
 
 Review picture and sound with `review_edit`. Compare alternatives for

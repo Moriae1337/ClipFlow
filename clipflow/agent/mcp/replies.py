@@ -7,7 +7,7 @@ import re
 from pydantic_core import to_json
 
 _LEADING = ("error", "state", "output", "video", "preview", "plan", "path", "master", "audio_lock", "lufs",
-            "peak_dbtp", "warnings")
+            "peak_dbtp", "warnings", "review_workflow")
 
 
 def compact_report(report):

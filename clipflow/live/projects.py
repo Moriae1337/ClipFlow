@@ -178,18 +178,8 @@ def change(folder: Path, key: str, **values) -> None:
         for s in _read(folder / SESSIONS, [])])
 
 
-def delete(folder: Path, key: str, trash: Callable[[Path], bool], working: Sequence[Path] = ()) -> None:
-    """Delete one session: its versions go to the system trash, its notes and history are erased.
-
-    Versions that another session also lists stay. Source media and videos outside the folder are never touched.
-
-    Args:
-        trash: Moves a folder to the system trash and tells whether it did.
-        working: Folders of working files that go with the versions.
-
-    Raises:
-        OSError: When the versions cannot be moved; everything is then left as it was.
-    """
+def deletion_files(folder: Path, key: str) -> tuple[dict, dict[str, Path], list[Path]]:
+    """Collect the session, unshared versions and their metadata for preview or removal."""
     rows = sessions(folder)
     row = next((s for s in rows if s["id"] == key), None)
     if row is None:
@@ -197,7 +187,36 @@ def delete(folder: Path, key: str, trash: Callable[[Path], bool], working: Seque
     shared = {revision for other in rows if other is not row for revision in other["revisions"]}
     files = {revision: path for revision, path in revisions(folder).items()
              if revision in row["revisions"] and revision not in shared}
-    _trash(folder, row["title"], list(files.values()), trash, working)
+    videos = list(files.values())
+    keys = {revision_key(path) for path in videos}
+    short = {key[:16] for key in keys}
+    metadata = []
+    for path in folder.glob(".*-*.json"):
+        kind, *parts = path.stem.split("-")
+        if (kind == ".origin" and _read(path, None) in keys) or (kind == ".diff" and short & set(parts)) or keys & set(parts):
+            metadata.append(path)
+    return row, files, sorted(metadata)
+
+
+def delete(folder: Path, key: str, trash: Callable[[Path], bool], working: Sequence[Path] = (),
+           expected: Optional[dict] = None) -> None:
+    """Delete one session: its versions go to the system trash, its notes and history are erased.
+
+    Versions that another session also lists stay. Source media and videos outside the folder are never touched.
+
+    Args:
+        trash: Moves a folder to the system trash and tells whether it did.
+        working: Folders of working files that go with the versions.
+        expected: Previewed version and metadata paths, checked before moving anything.
+
+    Raises:
+        OSError: When the versions cannot be moved; everything is then left as it was.
+    """
+    row, files, metadata = deletion_files(folder, key)
+    if expected is not None and (expected["videos"] != list(map(str, files.values())) or
+                                 expected["metadata"] != list(map(str, metadata))):
+        raise ValueError("Project files changed. Review them again before deleting.")
+    _trash(folder, row["title"], list(files.values()), trash, [*working, *metadata])
     if row["active"]:
         write_json_atomic(folder / ".session.json",
                           dict(title="Live", previous=list(revisions(folder)), started=time.time()))
@@ -213,13 +232,7 @@ def _trash(folder: Path, title: str, videos: list[Path], trash: Callable[[Path],
     """Move versions and the files kept beside them to the trash as one folder, or put everything back."""
     if not videos and not working:
         return
-    keys = {revision_key(path) for path in videos}
-    short = {key[:16] for key in keys}
     own = [*videos, *working]
-    for path in folder.glob(".*-*.json"):
-        kind, *parts = path.stem.split("-")
-        if (kind == ".origin" and _read(path, None) in keys) or (kind == ".diff" and short & set(parts)) or keys & set(parts):
-            own.append(path)
     # One named folder is easy to find in the trash, and the player ignores it if it is put back.
     box = Path(tempfile.mkdtemp(prefix=file_name(title)[:-4][:40] + "-", dir=folder))
     moved = []

@@ -19,7 +19,7 @@ Fields: project_context(guides=["tool.action"]), with ["@picture","@audio"] for 
 
 Keep independent checks in one tool turn. In Codex set yield_time_ms=300000 on exec and wait: it returns as soon as the work finishes. Use 1000 only for a job over a minute while other useful work is ready. Do not poll job folders or logs.
 
-Use ClipFlow for supported work, so decisions stay editable. Before a custom script check project_context, import ClipFlow effects and limit the script to the gap.
+Use ClipFlow for supported work, so decisions stay editable. Before a custom script check project_context, import ClipFlow effects and limit the script to the gap. Register custom drafts and revisions via review_edit.workflow op=publish with video and why. Report any skipped registration or review.
 
 Preserve original files. Keep your scripts, stills and trials in output/work/<edit-name>/. ClipFlow manages output/live and output/mcp.
 """

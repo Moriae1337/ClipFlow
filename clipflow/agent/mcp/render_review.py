@@ -4,12 +4,14 @@ import base64
 import io
 import json
 import sqlite3
+import time
 import wave
 from dataclasses import dataclass
 from typing import Literal
+from uuid import uuid4
 from weakref import WeakKeyDictionary, WeakSet
 
-from clipflow.agent import edit_workflow
+from clipflow.agent import edit_workflow, library_offers
 from clipflow.agent.mcp.hearing import UNHEARD, hears, measure_sound, sync_context
 
 TaskScope = Literal["full_edit", "targeted"]
@@ -27,8 +29,15 @@ class _Turn:
 
 def rendered_video(route, report):
     """Only accept delivery fields produced by full render operations."""
+    if report.get("error") or report.get("partial") is True or report.get("status") in (
+        "failed", "cancelled", "partial", "error", "blocked", "rejected",
+    ):
+        return None
     if route == "preview_edit":
         return report.get("preview") if report.get("state") == "done" else None
+    if route == "export_edit.changes":
+        return next((item.get("output") for item in report.get("previews", [])
+                     if item.get("start") == 0 and item.get("end") == report.get("total")), None)
     if route == "export_edit.project":
         if report.get("start") != 0 or report.get("end") != report.get("total"):
             return None
@@ -77,6 +86,9 @@ class RenderReview:
         self.server = server
         self.connections = WeakKeyDictionary()
         self.hooked = WeakSet()
+        self.started = time.time_ns()
+        self.edit_start = WeakKeyDictionary()
+        self.pending = WeakKeyDictionary()  # Scope of an announced edit before its first full render.
 
     def connection(self):
         """Return the transport session of the current call."""
@@ -94,6 +106,20 @@ class RenderReview:
         for run in [run for run, turn in turns.items() if turn.manual]:
             del turns[run]
 
+    def targeted_offer(self, workspace, scope):
+        """Offer components after a successful targeted snapshot without review passes."""
+        turn = self.capture()
+        if turn is _AMBIGUOUS or (getattr(turn, "scope", None) or scope) != "targeted":
+            return {}
+        return self._offer(workspace)
+
+    def _offer(self, workspace):
+        connection = self.connection()
+        boundary = time.time_ns()
+        result = library_offers.attach(workspace, self.edit_start.get(connection, self.started))
+        self.edit_start[connection] = boundary
+        return result
+
     def workflow(self, workspace, options):
         """Fill in the key of the only turn on this connection, and bind a run started without a hook."""
         op, turn = options.get("op"), self.capture()
@@ -103,6 +129,23 @@ class RenderReview:
                 options = dict(options, run=turn.run)
         keyless = op == "start" and options.get("run") is None
         result = edit_workflow.workflow(workspace, options)
+        connection = self.connection()
+        if op == "announce" and options.get("title"):
+            self.edit_start[connection] = time.time_ns()
+            if connection not in self.hooked:
+                self._drop_manual()
+                self.pending[connection] = None
+        if op == "publish":
+            # Editing a snapshot's caption must not open a new pass on an older file.
+            source = (workspace.root / options["video"]).resolve()
+            if source != workspace.root / result["video"]:
+                result = self._register(workspace, turn, options.get("task_scope"), result,
+                                        options["video"], options.get("live_project"))
+        ready = op == "advance" and result.get("status") == "complete"
+        if op == "publish" and turn is not _AMBIGUOUS and "review_workflow" not in result:
+            ready = not isinstance(turn, _Turn) or not edit_workflow.is_active(workspace, turn.run)
+        if ready and turn is not _AMBIGUOUS:
+            result.update(self._offer(workspace))
         if keyless and turn is not _AMBIGUOUS:
             self._drop_manual()
             self._turns()[result["run"]] = _Turn(result["run"], "full_edit", manual=True)
@@ -118,6 +161,7 @@ class RenderReview:
         self._drop_manual()
         turns = self._turns()
         if event.event == "UserPromptSubmit":
+            self.edit_start[self.connection()] = time.time_ns()
             turns.setdefault(event.run, _Turn(event.run))
         elif result.get("decision") != "block":
             turns.pop(event.run, None)
@@ -279,8 +323,16 @@ class RenderReview:
         """Attach review status only after the host returns a completed video."""
         import anyio
 
-        if turn is None and (scope == "targeted" or route not in _DRAFT_ROUTES or self.connection() in self.hooked):
-            return result
+        connection = self.connection()
+        automatic = scope == "full_edit" or connection in self.pending
+        if turn is None:
+            if connection in self.hooked:
+                return result
+            if automatic:
+                scope = self.pending.get(connection) or scope
+                self.pending[connection] = scope
+            if scope == "targeted" or (route not in _DRAFT_ROUTES and not automatic):
+                return result
         report = result if isinstance(result, dict) else json.loads(result[0].text)
         if route == "preview_edit" and report.get("state") == "rendering":
             if isinstance(turn, _Turn) and turn.scope is None and scope:
@@ -289,25 +341,34 @@ class RenderReview:
         video = rendered_video(route, report)
         if not video:
             return result
-        if turn is None:
+        if turn is None and not automatic:
             return dict(report, review_workflow=dict(
                 status="available", baseline=video, next='For a full edit, review and improve the first draft '
                 'that has its intended sound: review_edit(action="workflow", options={"op":"start","baseline":'
                 "<this file>}) without run, then follow next. Skip it for a targeted fix."))
+        return await anyio.to_thread.run_sync(self._register, jobs.workspace, turn, scope, report, video)
+
+    def _register(self, workspace, turn, scope, report, video, live_project=None):
+        """Bind a full render or custom publication without guessing between turns."""
         if turn is _AMBIGUOUS:
             return dict(report, review_workflow=dict(
                 status="unbound", next="Multiple turns on this connection. Start review_edit.workflow "
                 "explicitly with your turn key and rendered file."))
+        if turn is None:
+            scope = self.pending.get(self.connection()) or scope
+            if self.connection() in self.hooked or scope == "targeted":
+                return report
+            turns = self._turns()
+            turn = next(iter(turns.values()), None) or _Turn(uuid4().hex, manual=True)
+            turns[turn.run] = turn
         if self._turns().get(turn.run) is not turn:
-            return result
+            return report
         if turn.scope is None:
             turn.scope = scope or "full_edit"
         if turn.scope == "targeted":
-            return result
+            return report
         try:
-            review = await anyio.to_thread.run_sync(
-                edit_workflow.register_render, jobs.workspace, turn.run, video, report
-            )
+            review = edit_workflow.register_render(workspace, turn.run, video, report, live_project)
         except (OSError, ValueError, sqlite3.Error) as exc:
             # A journal failure must not lose the path of a successful render.
             review = dict(run=turn.run, status="unbound", error=str(exc),

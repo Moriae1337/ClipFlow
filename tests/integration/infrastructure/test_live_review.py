@@ -266,6 +266,13 @@ def test_deleting_an_edit_takes_only_what_belongs_to_it(movie, tmp_path, monkeyp
     with pytest.raises(ValueError, match="another project"):
         ask("Second")
 
+    target = dict(path=str(folder), session=rows["First"]["session"])
+    preview = ui.execute(dict(action="project_files", **target))
+    assert preview["videos"] == list(map(str, old)) and preview["metadata"] and not preview["folders"]
+    with pytest.raises(ValueError, match="files or folders changed"):
+        ui.execute(dict(action="delete_project", expected=dict(preview, videos=[]), **target))
+    assert all(path.exists() for path in old)
+
     # A trash that refuses leaves every file, note and session in place.
     before = {path.name: path.read_bytes() for path in folder.iterdir()}
     monkeypatch.setattr(player_service, "_trash", lambda path: False)
@@ -327,7 +334,8 @@ def test_working_files_go_with_their_edit_unless_another_one_uses_them(movie, tm
     ui = ReviewSession(folder, tmp_path, base=tmp_path)
     rows = {row["name"]: row for row in ui.execute(dict(action="projects"))["projects"]}
     first = dict(path=str(folder), session=rows["First"]["session"])
-    assert ui.execute(dict(action="project_files", **first)) == dict(size=2, whole=None)
+    preview = ui.execute(dict(action="project_files", files=True, **first))
+    assert preview["extra"] == 2 and preview["folders"] == [str(runs / own)]
     monkeypatch.setattr(player_service, "_trash", lambda path: False)
     with pytest.raises(OSError, match="Nothing was deleted"):
         ui.execute(dict(action="delete_project", files=True, **first))
@@ -344,10 +352,14 @@ def test_working_files_go_with_their_edit_unless_another_one_uses_them(movie, tm
     publish(movie, lone / "output/live", why="The only version of the lone edit.")
     session = {row["name"]: row for row in ui.execute(dict(action="projects"))["projects"]}["Lone"]["session"]
     ask = dict(path=str(lone / "output/live"), session=session)
-    assert ui.execute(dict(action="project_files", **ask))["whole"] == "output/lone"
+    preview = ui.execute(dict(action="project_files", files=True, **ask))
+    assert preview["whole"] == "output/lone"
     (runs / own).mkdir()
     (runs / own / "cut.json").write_text(json.dumps(dict(video="output/lone/clip.mp4")), encoding="utf8")
-    assert ui.execute(dict(action="project_files", **ask)) == dict(size=0, whole=None)
+    assert not ui.execute(dict(action="project_files", files=True, **ask))["folders"]
+    with pytest.raises(ValueError, match="folders changed"):
+        ui.execute(dict(action="delete_project", files=True, expected=preview, **ask))
+    assert lone.exists()
     (runs / own / "cut.json").unlink()
     ui.execute(dict(action="delete_project", files=True, **ask))
     assert not lone.exists() and (bin_ / "lone/output/live").is_dir()
@@ -477,13 +489,14 @@ def test_agent_values_move_into_the_settings_file_and_out_of_the_codex_config(tm
 
 
 def test_cli_entry_applies_settings(tmp_path, monkeypatch):
-    from clipflow.setup import settings
+    from clipflow.setup import api_keys, settings
 
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
     settings.save("CLIPFLOW_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(settings, "_applied", set())
     monkeypatch.delenv("CLIPFLOW_CACHE_DIR")  # As in a fresh process: only the file has it.
+    monkeypatch.setattr(api_keys, "apply", lambda: pytest.fail("Live startup must not wait for service keys"))
     assert main(["live", "--check"]) in (0, 1)
     import os
 
@@ -785,7 +798,7 @@ def test_a_new_edit_opens_the_player_once(tmp_path, monkeypatch):
     from clipflow.live import activity
 
     ws, started, running = Workspace(tmp_path), [], SimpleNamespace(poll=lambda: None)
-    monkeypatch.setattr(live_command, "_opened", None)
+    monkeypatch.setattr(live_command, "_opened", {})
     monkeypatch.setattr(live_command, "_offered", set())
     monkeypatch.setattr(live_command, "_screen", lambda env: env)
     monkeypatch.setattr(live_command, "find_spec", lambda name: object())
