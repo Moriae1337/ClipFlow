@@ -61,6 +61,9 @@ FIELDS = (
      "How many times the agent improves its draft. More takes longer and uses more of your limits.", ""),
     ("CLIPFLOW_OPEN_LIVE", "Editing", "Open Live for a new edit", "choice",
      "Opens this player by itself when the agent names a new edit or finishes its first video.", ""),
+    ("CLIPFLOW_CUT_MARKERS", "Editing", "Cut markers", "choice",
+     "Small ticks below the timeline mark cuts. Choose All cuts to also detect likely cuts in videos "
+     "up to two minutes long when no cut list is available.", "Applies immediately in Live across all projects."),
 )
 KEYS = {f[0]: f for f in FIELDS}
 # Suggested values of each "choice" setting and their labels; "" keeps the built-in default.
@@ -69,6 +72,7 @@ CHOICES = {
     "CLIPFLOW_EDIT_CYCLES": (("", "2 times (default)"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
                              ("4", "4 times")),
     "CLIPFLOW_OPEN_LIVE": (("", "On (default)"), ("0", "Off")),
+    "CLIPFLOW_CUT_MARKERS": (("", "All cuts (default)"), ("exact", "Exact cuts only"), ("0", "Off")),
 }
 # Settings that also take a typed value, with the hint their field shows.
 TYPED = {
@@ -482,7 +486,7 @@ FEATURES = (
 # and the global folder also while it is not set.
 SECTIONS = dict(
     editing=(("CLIPFLOW_VIDEO_CRF", False), ("CLIPFLOW_EDIT_CYCLES", False),
-             ("CLIPFLOW_OPEN_LIVE", False)),
+             ("CLIPFLOW_OPEN_LIVE", False), ("CLIPFLOW_CUT_MARKERS", False)),
     storage=(("CLIPFLOW_DATA_DIR", True), (PROJECT_DIR, False), ("CLIPFLOW_LIBRARY_DIR", True), ("CLIPFLOW_CACHE_DIR", True),
              ("CLIPFLOW_MODELS_DIR", True)),
 )

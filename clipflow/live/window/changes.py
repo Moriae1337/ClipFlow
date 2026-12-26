@@ -2,6 +2,8 @@
 
 from typing import Optional
 
+from PySide6.QtCore import QTimer
+
 from clipflow.live import activity as live_activity
 from clipflow.live.feedback import answered
 from clipflow.live.reasons import reasons
@@ -19,6 +21,9 @@ class VersionChanges:
 
     def __init__(self, window):
         self.window = window
+        self.delay = QTimer(window)
+        self.delay.setSingleShot(True)
+        self.delay.timeout.connect(self._compare)
         self.rows: Optional[list] = None
         self.answered_in: dict[str, str] = {}
 
@@ -32,11 +37,24 @@ class VersionChanges:
         """Compare the shown version's saved plan with the previous version's, off the UI thread."""
         if self.window.current is None:
             return
-        paths = [item["path"] for item in self.window.items]
         index = next((i for i, item in enumerate(self.window.items) if item["id"] == self.window.current["id"]), -1)
         self.rows = None
         self.window.change_panel.comparing(index)
-        folder, viewed, path = self.window.session.folder, self.window.session.viewed, self.window.current["path"]
+        if index > 0 and self.window.change_panel.isHidden():
+            # Skip full video comparisons for versions the viewer just passes through.
+            self.delay.start(350)
+        else:
+            self._compare()
+
+    def _compare(self):
+        if self.window.current is None:
+            return
+        paths = [item["path"] for item in self.window.items]
+        path = self.window.current["path"]
+        if path not in paths:
+            return
+        index = paths.index(path)
+        folder, viewed = self.window.session.folder, self.window.session.viewed
 
         def work():
             said = reasons(folder, viewed).get(live_activity.revision_key(path), [])

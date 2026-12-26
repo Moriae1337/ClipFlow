@@ -199,6 +199,8 @@ class SettingDetail(QWidget):
             self._show_key(data)
         elif data["kind"] == "memory":
             self._show_memory(data)
+        elif data["kind"] == "graphics_trust":
+            self._show_graphics_trust(data)
         else:
             self._show_row(data)
 
@@ -243,6 +245,18 @@ class SettingDetail(QWidget):
         self.purpose.setText("\n".join(rules))
         if row["environment"]:
             self.source.setText(f"{row['key']} is set in the system, so that one is used.")
+
+    def _show_graphics_trust(self, row: dict):
+        self.art.hide()
+        self._no_editor()
+        self.name.setText(row["label"])
+        self.state.setStyleSheet(f"color: {GREEN if row['on'] else DIM};")
+        self.state.setText("On for all projects" if row["on"] else "Off")
+        self.note.setText("Allow the agent to run Blender and HyperFrames scripts, inspect .blend files, "
+                          "edit copies and use Blender Live without asking again in any project.")
+        self.action.setText("Revoke trust…" if row["on"] else "Allow for all projects…")
+        self.action.show()
+        self.purpose.setText("Scripts run with your permissions and can access files and the network.")
 
     def _show_feature(self, feature: dict):
         rows = self.panel.rows()
@@ -352,7 +366,7 @@ class SettingDetail(QWidget):
         self.art.hide()
         self.state.setStyleSheet(f"color: {GREEN if row['chosen'] else DIM};")
         self.state.setText("Your choice" if row["chosen"] else "Default")
-        self.note.setText(row["note"] or "For new edits. What you ask in the chat wins.")
+        self.note.setText(row["note"] or row.get("impact") or "For new edits. What you ask in the chat wins.")
         self.choice.clear()
         for value, title in row["options"]:
             self.choice.addItem(title, value)

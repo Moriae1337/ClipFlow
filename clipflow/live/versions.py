@@ -70,13 +70,12 @@ def staged_snapshot(source: Path, folder: Path):
                 save_plan(source, final)
             except OSError:
                 pass  # The change list is optional; the published video stays valid.
-            if source.name == "preview.mp4" and source.with_name("project.json").is_file():
-                from clipflow.live.feedback import save_navigation
+            from clipflow.live.feedback import save_navigation
 
-                try:
-                    save_navigation(source, final)
-                except OSError:
-                    pass  # Optional navigation must not invalidate a published video.
+            try:
+                save_navigation(source, final)
+            except OSError:
+                pass  # Optional navigation must not invalidate a published video.
             return final
 
         yield commit

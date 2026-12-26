@@ -40,6 +40,7 @@ class Rail(JumpSlider):
         self.duration = 0.0
         self.levels: Sequence[float] = ()  # Loudness from 0 to 1, one per `soundtrack.STEP` seconds.
         self.cuts: list[float] = []
+        self.estimated = False
         self.drawn: tuple = ()
         self.waves: dict[str, QPixmap] = {}
         self.muted = False
@@ -68,9 +69,19 @@ class Rail(JumpSlider):
         self._update_tip()
         self.update()
 
+    def show_cuts(self, cuts: list[float], estimated: bool):
+        self.cuts, self.estimated = cuts, estimated
+        self._update_tip()
+        self.update()
+
     def _update_tip(self):
-        sound = self.levels and not self.compact
-        self.setToolTip("Sound: the taller, the louder. Small ticks are cuts." if sound else "")
+        tips = []
+        if self.levels and not self.compact:
+            tips.append("Sound: the taller, the louder.")
+        if self.cuts:
+            tips.append("Short ticks mark estimated cuts." if self.estimated else "Ticks mark cuts.")
+            tips.append("Alt + Left / Right jumps between cuts.")
+        self.setToolTip(" ".join(tips))
 
     def show_muted(self, muted: bool):
         self.muted = muted
@@ -80,9 +91,9 @@ class Rail(JumpSlider):
         return 3 + (self.width() - 6) * seconds / self.duration
 
     def _wave(self, color: str) -> QPixmap:
-        """Draw the loudness and the cuts in one color; kept until something in the picture changes."""
+        """Cache the loudness until the waveform or the rail changes."""
         size = self.size() * self.devicePixelRatio()
-        key = (size.width(), size.height(), self.duration, tuple(self.cuts))
+        key = (size.width(), size.height(), self.duration)
         if key != self.drawn:
             self.drawn, self.waves = key, {}
         if color not in self.waves:
@@ -99,8 +110,6 @@ class Rail(JumpSlider):
                 level = float(max(self.levels[first:max(first + 1, int((column + 1) * step))]))
                 tall = round(level ** 1.5 * room)  # The curve keeps beats apart from the steady part of a song.
                 painter.fillRect(column + 3, int(middle) - tall, 1, 2 * tall, QColor(color))
-            for cut in self.cuts:
-                painter.fillRect(int(self._x(cut)), int(middle + room) + 2, 1, 4, QColor(DIM))
             painter.end()
             self.waves[color] = picture
         return self.waves[color]
@@ -115,10 +124,7 @@ class Rail(JumpSlider):
         painter.drawPixmap(0, 0, self._wave(PLAYED))
 
     def paintEvent(self, event):
-        if self.compact:
-            super().paintEvent(event)
-            return
-        if self.duration > 0:
+        if self.duration > 0 and not self.compact:
             painter = QPainter(self)
             self._paint_sound(painter)
             painter.end()
@@ -126,6 +132,13 @@ class Rail(JumpSlider):
         if self.duration <= 0:
             return
         painter = QPainter(self)
+        tick = QColor("#687479" if self.estimated else "#98A6AB")
+        height = 3 if self.estimated else 5
+        for cut in self.cuts:
+            painter.fillRect(round(self._x(cut)), self.height() - height - 1, 1, height, tick)
+        if self.compact:
+            painter.end()
+            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         middle = self.height() / 2
         faint = QColor(CHANGE)

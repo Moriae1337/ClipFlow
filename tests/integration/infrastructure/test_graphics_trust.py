@@ -75,13 +75,21 @@ def test_live_dialog_defaults_to_cancel_and_can_revoke(monkeypatch):
     pytest.importorskip("PySide6.QtWidgets")
     from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
+    from clipflow.live.window.panels.settings_cards import card_id
     from clipflow.live.window.panels.settings_panel import SettingsPanel
     from clipflow.live.window.widgets import Background
+    from clipflow.setup import settings
 
     app = QApplication.instance() or QApplication([])
     window = QWidget()
     panel = SettingsPanel(window, SimpleNamespace(), Background())
     panel.ahead.stop()
+    panel.loaded(dict(settings=settings.describe(), memory=dict(file=None, error="", rules=[], limit=10)))
+    assert panel.section == "general"
+    ids = [card_id(panel.list.item(i)) for i in range(panel.list.count())]
+    panel.list.setCurrentRow(ids.index("system:graphics_trust"))
+    assert panel.detail.name.text() == "Graphics trust" and panel.detail.state.text() == "Off"
+    assert panel.detail.value.isHidden() and not panel.detail.action.isHidden()
     choices = iter([None, "Allow for all projects", "Revoke trust"])
 
     def choose(dialog):
@@ -97,7 +105,14 @@ def test_live_dialog_defaults_to_cancel_and_can_revoke(monkeypatch):
 
     monkeypatch.setattr(QMessageBox, "exec", choose)
     for enabled in (False, True, False):
-        panel.graphics_trust()
+        panel.detail.action.click()
         assert graphics_trust.allowed() is enabled
+        assert panel.selected_id() == "system:graphics_trust"
+        assert panel.item()["on"] is enabled
+        assert panel.detail.state.text() == ("On for all projects" if enabled else "Off")
+        assert panel.detail.action.text() == ("Revoke trust…" if enabled else "Allow for all projects…")
+    panel.list.setCurrentRow(ids.index("CLIPFLOW_MEMORY"))
+    assert panel.detail.action.isHidden()
+    panel.stop()
     window.close()
     app.processEvents()

@@ -5,6 +5,7 @@ from typing import Optional
 from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import QLabel, QListWidgetItem, QPushButton, QVBoxLayout
 
+from clipflow.core import graphics_trust
 from clipflow.live.window.panels.model_downloads import percent, size
 from clipflow.live.window.widgets import AMBER, CARD, DIM, GREEN, RED, TEXT, amount, card, label
 
@@ -73,6 +74,7 @@ class SettingsCards:
                 if not hidden or unset or rows[key]["health"] == "attention":
                     self._row_card(rows[key])
             self._memory_card()
+            self._graphics_trust_card()
             self._agent_cards()
         ids = [card_id(self.panel.list.item(i)) for i in range(self.panel.list.count())]
         target = ids.index(chosen) if chosen and chosen in ids else next((i for i, key in enumerate(ids) if key), 0)
@@ -150,6 +152,11 @@ class SettingsCards:
         color = RED if memory["error"] else DIM if not on else AMBER if memory["warning"] else GREEN
         self._card(dict(row, kind="memory", on=on, memory=memory), row["label"], line, color, "off",
                    "Open" if memory["file"] else None)
+
+    def _graphics_trust_card(self):
+        on = graphics_trust.allowed()
+        row = dict(key="system:graphics_trust", kind="graphics_trust", label="Graphics trust", on=on)
+        self._card(row, row["label"], "Blender and HyperFrames", GREEN if on else DIM, "on" if on else "off")
 
     def _agent_cards(self):
         agent = self.panel.result.get("agent") or {}

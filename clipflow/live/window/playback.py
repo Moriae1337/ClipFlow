@@ -2,80 +2,90 @@
 
 `QVideoFrame.toImage` converts every full-size frame on the UI thread, and painting then scales it
 again. With several pictures playing that took about half of the UI thread and froze it for up to
-two frames. Here the UI thread only copies the frame's YUV planes; colour conversion and downscaling
+two frames. Here the UI thread retains a frame reference; mapping, colour conversion and downscaling
 to the picture's size run on a worker. Each feed converts one frame at a time and keeps only the
 newest waiting frame, so a slow moment drops frames instead of building a backlog.
 """
 
-from pathlib import Path
-from typing import Callable, Optional
+from __future__ import annotations
 
-import numpy as np
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable, Optional
+
 from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QIcon, QImage
 from PySide6.QtMultimedia import QVideoFrame, QVideoFrameFormat
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _NV12 = QVideoFrameFormat.PixelFormat.Format_NV12
 _I420 = QVideoFrameFormat.PixelFormat.Format_YUV420P
 
 
-def _planes(frame: QVideoFrame) -> Optional[tuple[np.ndarray, int]]:
-    """Copy an NV12 or I420 frame into one stacked array, with the OpenCV conversion code, or None."""
-    import cv2
+def _picture(frame: QVideoFrame, box: tuple[int, int]) -> QImage:
+    """Read the mapped planes directly while the worker owns a frame reference."""
+    import numpy as np
 
     kind = frame.pixelFormat()
-    if kind not in (_NV12, _I420) or not frame.map(QVideoFrame.MapMode.ReadOnly):
-        return None
+    width, height = frame.width(), frame.height()
+    if (kind not in (_NV12, _I420) or width % 2 or height % 2
+            or not frame.map(QVideoFrame.MapMode.ReadOnly)):
+        return frame.toImage()
     try:
-        width, height = frame.width(), frame.height()
-        rows = [np.frombuffer(frame.bits(0), np.uint8).reshape(-1, frame.bytesPerLine(0))[:height, :width]]
+        def plane(i, rows, columns):
+            return np.ndarray((rows, columns), np.uint8, buffer=frame.bits(i), strides=(frame.bytesPerLine(i), 1))
+
+        luma = plane(0, height, width)
         if kind == _NV12:
-            rows.append(np.frombuffer(frame.bits(1), np.uint8).reshape(-1, frame.bytesPerLine(1))[:height // 2, :width])
-            code = cv2.COLOR_YUV2BGR_NV12
+            chroma = [plane(1, height // 2, width).reshape(height // 2, width // 2, 2)]
         else:
-            # I420 stores two quarter-size planes; stacked, each half-width row pair forms one full row.
-            for plane in (1, 2):
-                chroma = np.frombuffer(frame.bits(plane), np.uint8).reshape(-1, frame.bytesPerLine(plane))
-                rows.append(chroma[:height // 2, :width // 2].reshape(height // 4, width))
-            code = cv2.COLOR_YUV2BGR_I420
-        return np.vstack(rows), code  # vstack copies, so the frame can be unmapped.
+            chroma = [plane(i, height // 2, width // 2) for i in (1, 2)]
+        return convert(luma, chroma, box)
     finally:
         frame.unmap()
 
 
-def convert(stacked: np.ndarray, code: int, box: tuple[int, int]) -> QImage:
-    """Shrink stacked YUV planes to fit `box` (pixels) and convert them to BGR; never enlarges.
-
-    Shrinking first leaves far fewer pixels to convert, which matters at 60 pictures a second.
-    """
+def convert(luma: np.ndarray, chroma: list[np.ndarray], box: tuple[int, int]) -> QImage:
+    """Shrink NV12 or I420 planes to fit the screen before converting to opaque BGRA."""
     import cv2
+    import numpy as np
 
-    height, width = stacked.shape[0] * 2 // 3, stacked.shape[1]
-    scale = min(box[0] / width, box[1] / height, 1.0)
+    height, width = luma.shape
+    scale = min(box[0] / width, box[1] / height)
     if scale < 0.95:
-        # Color planes have half the size, so both sides stay even.
-        half = (max(1, round(width * scale / 2)), max(1, round(height * scale / 2)))
-        luma, chroma = stacked[:height], stacked[height:]
-        if code == cv2.COLOR_YUV2BGR_NV12:
-            planes = [chroma.reshape(height // 2, width // 2, 2)]
-        else:
-            planes = list(chroma.reshape(2, height // 2, width // 2))
-        small = [cv2.resize(plane, half, interpolation=cv2.INTER_AREA) for plane in planes]
+        half = max(1, round(width * scale / 2)), max(1, round(height * scale / 2))
+
+        def shrink(plane, size):
+            # Near 4:1, filter pairs before interpolating the remaining fraction.
+            if 1 / 4 <= scale <= 1 / 3 and plane.shape[0] % 2 == plane.shape[1] % 2 == 0:
+                plane = cv2.resize(plane, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+                return cv2.resize(plane, size, interpolation=cv2.INTER_LINEAR)
+            return cv2.resize(plane, size, interpolation=cv2.INTER_AREA)
+
+        chroma = [shrink(plane, half) for plane in chroma]
         width, height = half[0] * 2, half[1] * 2
-        luma = cv2.resize(luma, (width, height), interpolation=cv2.INTER_AREA)
-        stacked = np.vstack([luma, np.concatenate([plane.reshape(-1) for plane in small]).reshape(-1, width)])
-    picture = cv2.cvtColor(stacked, code)
-    return QImage(picture.data, width, height, 3 * width, QImage.Format.Format_BGR888).copy()
+        luma = shrink(luma, (width, height))
+    image = QImage(width, height, QImage.Format.Format_RGB32)
+    picture = np.ndarray((height, width, 4), np.uint8, buffer=image.bits(), strides=(image.bytesPerLine(), 4, 1))
+    if len(chroma) == 1:
+        cv2.cvtColorTwoPlane(luma, chroma[0], cv2.COLOR_YUV2BGRA_NV12, dst=picture)
+    else:
+        stacked = np.empty((height * 3 // 2, width), np.uint8)
+        stacked[:height] = luma
+        stacked[height:].reshape(2, height // 2, width // 2)[:] = chroma
+        cv2.cvtColor(stacked, cv2.COLOR_YUV2BGRA_I420, dst=picture)
+    return image
 
 
 class _Convert(QRunnable):
-    def __init__(self, feed: "VideoFeed", stacked: np.ndarray, code: int, box: tuple[int, int]):
+    def __init__(self, feed: "VideoFeed", frame: QVideoFrame, box: tuple[int, int]):
         super().__init__()
-        self.feed, self.stacked, self.code, self.box = feed, stacked, code, box
+        self.feed, self.frame, self.box = feed, frame, box
 
     def run(self):
         try:
-            image = convert(self.stacked, self.code, self.box)
+            image = _picture(self.frame, self.box)
         except Exception:
             image = QImage()
         self.feed._converted.emit(image)
@@ -95,35 +105,33 @@ class VideoFeed(QObject):
         super().__init__()
         self.box, self.pool = box, pool
         self.busy = False
-        self.waiting: Optional[tuple[np.ndarray, int]] = None
+        self.waiting: Optional[QVideoFrame] = None
+        self.discard = False
         self._converted.connect(self._done)
         sink.videoFrameChanged.connect(self._frame)
 
     def _frame(self, frame: QVideoFrame):
-        planes = _planes(QVideoFrame(frame))
-        if planes is None:
-            self.ready.emit(frame.toImage())  # Other pixel formats: Qt's own conversion.
+        if not frame.isValid():
             return
         if self.busy:
-            self.waiting = planes  # Only the newest frame is worth converting next.
+            self.waiting = QVideoFrame(frame)
             return
-        self._start(planes)
-
-    def _start(self, planes: tuple[np.ndarray, int]):
         self.busy = True
-        self.pool.start(_Convert(self, planes[0], planes[1], self.box()))
+        self.pool.start(_Convert(self, QVideoFrame(frame), self.box()))
 
     def _done(self, image: QImage):
         self.busy = False
-        if not image.isNull():
+        discard, self.discard = self.discard, False
+        if not discard and not image.isNull():
             self.ready.emit(image)
         if self.waiting is not None:
-            planes, self.waiting = self.waiting, None
-            self._start(planes)
+            frame, self.waiting = self.waiting, None
+            self._frame(frame)
 
     def drop(self):
         """Forget a waiting frame, for example after a seek."""
         self.waiting = None
+        self.discard = self.busy
 
 
 def quiet_ffmpeg() -> None:

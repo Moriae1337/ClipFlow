@@ -174,6 +174,7 @@ class ProjectsPanel(Panel):
         self.name.show()
         if not self.rows:
             self.status.setText("Reading projects...")
+        self.ahead.stop()
         super().open()
         self.background.call("projects", lambda: self._read_list(dict(action="projects")), self.loaded,
                              self.status.setText)

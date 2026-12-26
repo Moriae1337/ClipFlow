@@ -27,7 +27,6 @@ from clipflow.live.window.widgets import (
     Background,
     Panel,
     amount,
-    button,
     label,
     selectable,
 )
@@ -61,9 +60,6 @@ class SettingsPanel(Panel):
         self.header.addSpacing(16)
         self.header.addWidget(self.summary)
         self.header.addStretch(1)
-        trust = button("Graphics trust…")
-        trust.clicked.connect(self.graphics_trust)
-        self.header.addWidget(trust)
         self.list = selectable(QListWidget())
         self.list.currentItemChanged.connect(lambda *_: self.detail.show_item())
         body = QHBoxLayout()
@@ -76,6 +72,7 @@ class SettingsPanel(Panel):
         self.nav.setCurrentRow(0)
         self.notify = lambda text: None  # The window shows download news while this panel is closed.
         self.formatted = lambda result: None  # The window shows a new size or rate under the picture.
+        self.cut_markers = lambda mode: None
         # The first look at models and keys loads their libraries, so do it before the panel is opened.
         self.early = Background()  # Its own thread: other panels do not wait for it.
         self.ahead = QTimer(self)
@@ -107,10 +104,10 @@ class SettingsPanel(Panel):
                 return
             if allowed:
                 graphics_trust.revoke()
-                self.detail.message.setText("Graphics trust revoked for all projects.")
             else:
                 graphics_trust.allow()
-                self.detail.message.setText("Graphics trust enabled for all projects.")
+            self.detail.message.clear()
+            self.cards.fill()
         except (OSError, RuntimeError, ValueError) as error:
             self.detail.message.setText(str(error))
 
@@ -155,6 +152,7 @@ class SettingsPanel(Panel):
         self.early.close()
 
     def open(self):
+        self.ahead.stop()
         super().open()
         self.detail.message.setText("Reading settings...")
         if not self.result:  # Opened before `prepare` finished; the empty editor would show meanwhile.
@@ -272,6 +270,9 @@ class SettingsPanel(Panel):
         if data["kind"] == "memory":
             self.open_memory()
             return
+        if data["kind"] == "graphics_trust":
+            self.graphics_trust()
+            return
         if data["kind"] == "feature" and data.get("profile"):
             self.downloads.start(data["profile"])
             return
@@ -343,6 +344,8 @@ class SettingsPanel(Panel):
         self.loaded(dict(result, saved=None))
         if result.get("format"):
             self.formatted(result["format"])
+        if saved == "CLIPFLOW_CUT_MARKERS":
+            self.cut_markers(self.rows()[saved]["chosen"])
         if saved:
             self.detail.message.setText(f"Saved {self.setting_label(saved)}.")
         if chosen:

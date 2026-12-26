@@ -65,6 +65,7 @@ class Follower(QObject):
             return
         self.item, self.shown, self.length_ms, self.pending, self.loading = item, None, None, None, False
         self.times = None
+        self.feed.drop()
         self.media.setSource(QUrl.fromLocalFile(str(item["path"])))
 
     def follow(self, seconds: float, playing: bool, speed: float = 1.0):

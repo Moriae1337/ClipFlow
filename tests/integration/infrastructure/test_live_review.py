@@ -48,6 +48,43 @@ def test_keyframe_decode_and_project_reopen(movie, tmp_path, monkeypatch):
         assert (cv2.imread(str(tmp_path / "image.png")) == expected[i]).all()
 
 
+def test_interrupted_seek_can_continue_or_go_back(movie):
+    import av
+
+    with av.open(str(movie)) as container:
+        expected = [f.to_ndarray(format="bgr24") for f in container.decode(video=0)]
+    clock = FrameIndex(movie)
+    try:
+        assert clock.pixels(20, cancelled=lambda: True) is None
+        assert (clock.pixels(21) == expected[21]).all()
+        assert clock.pixels(28, cancelled=lambda: True) is None
+        assert (clock.pixels(3) == expected[3]).all()
+    finally:
+        clock.close()
+
+
+def test_exact_steps_prefetch_and_release_keep_the_viewed_frame(movie):
+    import av
+
+    with av.open(str(movie)) as container:
+        expected = [f.to_ndarray(format="bgr24") for f in container.decode(video=0)]
+    clock = FrameIndex(movie)
+    clock.CACHE_BYTES = expected[0].nbytes * 5
+    for index in (20, 21, 19, 4, 47, 5):
+        picture = clock.pixels(index)
+        assert (picture == expected[index]).all()
+        clock.prefetch(index)
+        assert clock._bytes <= clock.CACHE_BYTES
+        if index == 20:
+            assert 21 in clock._cache
+    clock.release()
+    assert clock._decoder is None
+    assert list(clock._cache) == [5]
+    assert clock.pixels(5) is picture
+    assert (clock.pixels(6) == expected[6]).all()
+    clock.close()
+
+
 def test_feedback_roundtrip_survives_new_run_and_rejects_stale_reply(movie, tmp_path):
     folder = tmp_path / "output/live"
     snapshot = open_video(movie, folder)
@@ -110,16 +147,17 @@ def test_nested_live_project_and_non_mp4_input(movie, tmp_path):
         workflow(ws, dict(op="feedback", live_project=".."))
 
 
-def test_recut_suggestion_requires_one_matching_continuous_range(movie, tmp_path):
+@pytest.mark.parametrize("name", ["preview.mp4", "final-cut.mp4"])
+def test_recut_suggestion_requires_one_matching_continuous_range(movie, tmp_path, name):
     root = tmp_path / "project"
     root.mkdir()
-    video = root / "preview.mp4"
+    video = root / name
     video.write_bytes(movie.read_bytes())
     clip = dict(source_start=2, source_end=3, timeline_start=0, timeline_end=1, speed=1)
     clips = [dict(clip, asset_path="a.mp4"), dict(clip, asset_path="b.mp4", timeline_start=1, timeline_end=2)]
     project = dict(fps=24, edit=dict(music_path="bed.wav", music_end=2, clips=clips))
     (root / "project.json").write_text(json.dumps(project))
-    (root / "report.json").write_text(json.dumps(dict(output="preview.mp4", start=0, end=48, total=48)))
+    (root / "report.json").write_text(json.dumps(dict(output=name, start=0, end=48, total=48)))
     folder = tmp_path / "output/live"
     info = feedback.read_navigation(publish(video, folder, why="A test version for the Live replay."))
     assert info["cuts"] == [24]

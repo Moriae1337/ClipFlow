@@ -107,6 +107,26 @@ def _folder(video: Path) -> Path:
     return video.parent / f".{video.stem}.parts"
 
 
+def script_cuts(video: Path) -> Optional[dict]:
+    """Read declared shot starts for this render, excluding worker and cache boundaries."""
+    path = _folder(video) / "parts.json"
+    try:
+        if path.parent.is_symlink() or path.is_symlink() or path.stat().st_size > 16_777_216:
+            return None
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        info = video.stat()
+        if saved["video"] != [info.st_size, info.st_mtime_ns]:
+            return None
+        frames, cuts = saved["frames"], saved["cuts"]
+        rate = Fraction(saved["settings"]["fps"])
+        if (type(frames) is int and frames > 0 and rate > 0 and isinstance(cuts, list) and cuts
+                and all(type(c) is int and 0 < c < frames for c in cuts) and cuts == sorted(set(cuts))):
+            return dict(frames=frames, fps=float(rate), cuts=cuts)
+    except (OSError, ValueError, LookupError, TypeError, ArithmeticError):
+        pass
+    return None
+
+
 def _name(span: Span) -> str:
     return f"{span[0]:07}-{span[1]:07}.mp4"
 
@@ -218,6 +238,7 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         raise ValueError("Give a positive number of frames.")
     video, together = Path(video).resolve(), [(first, stop) for first, stop in together]
     rate = Fraction(str(fps)).limit_denominator(1_000_000)
+    cuts = sorted({int(c) for c in cuts if 0 < c < frame_count})
     parts = split_parts(frame_count, cuts, together)
     if audio and not Path(audio).is_file():
         raise ValueError(f"No sound file at {audio}.")
@@ -247,7 +268,9 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
             raise RuntimeError("The drawn parts do not fit together; render again without changed.")
         finished = _add_sound(silent, audio, video.suffix, frame_count / rate)
         silent.unlink(missing_ok=True)
+        info = finished.stat()
         write_json_atomic(staging / "parts.json", dict(
+            video=[info.st_size, info.st_mtime_ns], frames=frame_count, cuts=cuts,
             settings=settings, parts=[{k: v for k, v in row.items() if k != "kept"} for row in rows]))
         _clear(folder)  # Old parts must never stay beside a new video.
         move_settled(os.replace, finished, video)
