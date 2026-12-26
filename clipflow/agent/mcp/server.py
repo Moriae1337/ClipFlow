@@ -27,16 +27,13 @@ def create_server(jobs):
 
     workspace = getattr(jobs, "workspace", None)
 
-    def prepare_sound_search():
-        """Three of four recorded sessions searched for sounds, so load the model at their first call."""
-        if workspace is not None and workspace.detached_sfx:
-            from clipflow.sound.sfx.sound_search import warm_up
-
-            warm_up(workspace)
-
     class LiveServer(FastMCP):
         async def call_tool(self, name, arguments):
-            prepare_sound_search()
+            # Sound operations choose their own folders. Browsing and status must stay read-only.
+            if name != "design_sound" and workspace is not None and workspace.detached_sfx:
+                from clipflow.sound.sfx.sound_search import warm_up
+
+                warm_up(workspace)
             return await observe(workspace, self.run_tool, name, arguments)
 
         async def run_tool(self, name, arguments):

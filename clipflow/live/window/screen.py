@@ -314,7 +314,8 @@ class SpeedButton(QPushButton):
 
     def __init__(self):
         super().__init__()
-        self.setToolTip("Viewing speed (< >). The video file does not change.")
+        self.setToolTip("Shift + comma (,) to slow down\nShift + period (.) to speed up\n"
+                        "The video file does not change.")
         self.setFixedWidth(54)
         self.clicked.connect(self.open_menu)
         self.choose(1.0)

@@ -72,7 +72,7 @@ CHOICES = {
     "CLIPFLOW_EDIT_CYCLES": (("", "2 times (default)"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
                              ("4", "4 times")),
     "CLIPFLOW_OPEN_LIVE": (("", "On (default)"), ("0", "Off")),
-    "CLIPFLOW_CUT_MARKERS": (("", "All cuts (default)"), ("exact", "Exact cuts only"), ("0", "Off")),
+    "CLIPFLOW_CUT_MARKERS": (("", "Off (default)"), ("all", "All cuts"), ("exact", "Exact cuts only"), ("0", "Off")),
 }
 # Settings that also take a typed value, with the hint their field shows.
 TYPED = {
@@ -486,7 +486,7 @@ FEATURES = (
 # and the global folder also while it is not set.
 SECTIONS = dict(
     editing=(("CLIPFLOW_VIDEO_CRF", False), ("CLIPFLOW_EDIT_CYCLES", False),
-             ("CLIPFLOW_OPEN_LIVE", False), ("CLIPFLOW_CUT_MARKERS", False)),
+             ("CLIPFLOW_OPEN_LIVE", False),),
     storage=(("CLIPFLOW_DATA_DIR", True), (PROJECT_DIR, False), ("CLIPFLOW_LIBRARY_DIR", True), ("CLIPFLOW_CACHE_DIR", True),
              ("CLIPFLOW_MODELS_DIR", True)),
 )

@@ -226,6 +226,16 @@ def _separate_options(schema):
     return _with_properties(schema, model=dict(model, enum=[*model["enum"], "auto", "adaptive"]))
 
 
+def _adjust_options(schema):
+    from clipflow.editing.project.batch_effects import BatchAdjustment
+
+    batch = BatchAdjustment.model_json_schema()
+    definitions = {**schema.get("$defs", {}), **batch.pop("$defs")}
+    normal = {key: value for key, value in schema.items() if key != "$defs"}
+    return {"$defs": definitions, "type": "object", "required": ["layer_id"], "oneOf": [normal, batch],
+            "properties": {**normal["properties"], **batch["properties"]}}
+
+
 def _project_options(schema):
     definitions = schema["$defs"]
     clip = {name: spec for name, spec in definitions["TimelineClip"]["properties"].items()
@@ -271,6 +281,7 @@ def _listen_options(schema):
 
 # Fields a tool adds on top of the operation behind it.
 _EXTENDED_OPTIONS = {
+    ("compose_layers", "adjust"): _adjust_options,
     ("prepare_audio", "separate"): _separate_options,
     ("export_edit", "project"): _project_options,
     ("review_edit", "frames"): _review_run,
@@ -310,6 +321,11 @@ _NOTES: dict = {
                 "effects": {"effects": [{"kind": "camera_shake", "amplitude": 0.012, "decay": 3.0}]},
             },
         },
+        "batch": {"action": "adjust", "options": {
+            "plan": "project.json", "layer_id": "flash", "target": "all_cuts",
+            "before_frames": 2, "after_frames": 3, "blend_mode": "screen", "opacity": 0.6,
+            "effects": {"effects": [{"kind": "python", "id": "python:<revision>", "params": {}}]},
+        }},
         "alternatives": [
             {"kind": "directional_blur", "angle_deg": 0, "length": 0.01},
             {"kind": "bloom", "params": {"threshold": 0.6, "intensity": 0.35}, "mix": 0.5},

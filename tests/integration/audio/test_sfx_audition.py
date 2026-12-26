@@ -1,5 +1,7 @@
 """Compare short SFX takes in context with synthetic nonmusical noise fixtures."""
 
+import json
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -38,6 +40,30 @@ def test_muted_take_is_still_available(context):
     a, b = compare(context, [dict(layer(), muted=True)])["takes"]
     assert "no_audible_change" in b["flags"]
     assert a["audio_lock"]["master_sha256"] == b["audio_lock"]["master_sha256"]
+
+
+def test_match_uses_late_source_window_and_keeps_cue(context):
+    pcm = np.zeros(14 * 48000)
+    pcm[12 * 48000:12 * 48000 + 480] = 0.2
+    pcm[13 * 48000:13 * 48000 + 480] = 0.8
+    sf.write(context.root / "sfxs/chain.wav", pcm, 48000)
+    match = dict(path="sfxs/chain.wav", best_window=dict(start=10.5, end=12.5), title="Chain")
+    result = compare(context, variants=None, paths=[match, "sfxs/click.wav"])
+    fitted = result["takes"][2]
+    plan = json.loads((context.root / fitted["plan"]).read_text())
+    event = plan["tracks"][1]["events"][0]
+    assert 10.5 < event["offset"] < 12
+    assert event["offset"] + event["duration"] == pytest.approx(12.5)
+    assert event["at"] + 12.005 - event["offset"] == pytest.approx(result["local_at"])
+    assert abs(fitted["peak_offset_ms"]) <= 5
+    assert result["takes"][-1]["name"] == "Layered"
+
+
+@pytest.mark.parametrize("start,end", [(1, 1), (0, 11), (0, 1e-8)])
+def test_invalid_match_window(context, start, end):
+    match = dict(path="sfxs/click.wav", best_window=dict(start=start, end=end))
+    with pytest.raises(ValueError, match="window|Window"):
+        compare(context, variants=None, paths=[match])
 
 
 def test_overload_preserves_diagnostics(context):

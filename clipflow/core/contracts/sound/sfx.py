@@ -71,6 +71,21 @@ class SfxRecipe(BaseModel):
         return self
 
 
+class SfxWindow(BaseModel):
+    """A matched interval in source seconds."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+class SfxMatch(BaseModel):
+    """Use only the path and matched window from a sound search result."""
+
+    path: str = Field(min_length=1)
+    best_window: SfxWindow
+
+
 class SpeechRange(BaseModel):
     """A protected interval in base file seconds."""
 

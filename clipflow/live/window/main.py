@@ -87,7 +87,6 @@ class _Panels(dict):
             panel = SettingsPanel(w.stage, w.session, w.background)
             panel.notify = w.show_message
             panel.formatted = w.formats.picked
-            panel.cut_markers = w.set_cut_markers
         elif name == "library":
             from clipflow.live.window.panels.library_panel import LibraryPanel
 
@@ -124,8 +123,8 @@ class LiveWindow(QWidget):
         self.items: list[dict] = []
         self.current: Optional[dict] = None
         self.meta: Optional[dict] = None
-        self.cut_mode = settings.chosen("CLIPFLOW_CUT_MARKERS", settings.current("CLIPFLOW_CUT_MARKERS"))
-        self._visible_cut_mode = "" if self.cut_mode == "0" else self.cut_mode
+        self.cut_mode = settings.chosen("CLIPFLOW_CUT_MARKERS", settings.current("CLIPFLOW_CUT_MARKERS")) or "0"
+        self._visible_cut_mode = "all" if self.cut_mode == "0" else self.cut_mode
         self.seq = 0
         self.player = Player(self)
         self.comments = Comments(self)
@@ -336,7 +335,7 @@ class LiveWindow(QWidget):
         self.cuts_button.setCheckable(True)
         self.cuts_button.setChecked(self.cut_mode != "0")
         self.cuts_button.setAccessibleName("Show cut markers")
-        self.cuts_button.setToolTip("Show or hide cut markers on the timeline")
+        self.cuts_button.setToolTip("K: show or hide cut markers. Shift+K: all or exact cuts only.")
         self.cuts_button.setStyleSheet(
             f"QPushButton {{ {UNLIT} }} QPushButton:checked {{ color: {GREEN}; border-bottom: 2px solid {GREEN}; }}"
         )
@@ -542,31 +541,37 @@ class LiveWindow(QWidget):
     def _toggle_cuts(self, checked: bool):
         mode = self._visible_cut_mode if checked else "0"
         self.set_cut_markers(mode)
+
+    def switch_cut_mode(self):
+        """Switch between all cuts and exact cuts only."""
+        self.set_cut_markers("all" if self._visible_cut_mode == "exact" else "exact")
+
+    def set_cut_markers(self, mode: str):
+        """Apply and save the cut marker display mode."""
+        self.cut_mode = mode
+        self.cuts_button.setChecked(mode != "0")
+        if mode != "0":
+            self._visible_cut_mode = mode
+        if self.meta and self.meta.get("estimated") and mode != "all":
+            self.meta.update(cuts=[], estimated=False)
+        self.draw_rail()
+        self._detect_cuts()
+        label = {"all": "all", "exact": "exact only", "0": "off"}[mode]
+        self.show_message(f"Cut markers: {label}")
         if not settings.outside().get("CLIPFLOW_CUT_MARKERS"):
             try:
                 settings.save("CLIPFLOW_CUT_MARKERS", mode)
             except (OSError, ValueError) as error:
                 self.show_message(f"Could not save cut marker preference. {error}")
 
-    def set_cut_markers(self, mode: str):
-        """Apply the saved display choice to the open version."""
-        self.cut_mode = mode
-        self.cuts_button.setChecked(mode != "0")
-        if mode != "0":
-            self._visible_cut_mode = mode
-        if self.meta and self.meta.get("estimated") and mode:
-            self.meta.update(cuts=[], estimated=False)
-        self.draw_rail()
-        self._detect_cuts()
-
     def _detect_cuts(self):
         result = self.meta
-        if self.cut_mode or not self.current or not result or result["cuts_known"]:
+        if self.cut_mode != "all" or not self.current or not result or result["cuts_known"]:
             return
         revision, path = self.current["id"], self.current["path"]
 
         def cancelled():
-            return self.meta is not result or bool(self.cut_mode)
+            return self.meta is not result or self.cut_mode != "all"
 
         def detect():
             if cancelled():

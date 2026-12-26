@@ -75,7 +75,10 @@ def _audio_warnings(p, total):
 
 
 def _prepare(ws, p, total):
+    from clipflow.picture.effects.python.runtime import prepare_python
+
     edit = p.edit.model_copy(deep=True)
+    prepare_python(ws, edit, p.fps)
     for clip in edit.clips:
         clip.asset_path = str(ws.video(clip.asset_path))
     if p.audio:

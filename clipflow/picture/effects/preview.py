@@ -126,10 +126,14 @@ def rgb(frame):
     return (frame[..., :3].clip(0, 1) * 255).round().astype("uint8")
 
 
-def compare(config, body, frames, source=None, cut=None):
+def compare(config, body, frames, source=None, cut=None, *, workspace=None, fps=None):
     """Render a whole local clock. Flat cuts hold missing handles only for the preview."""
+    from clipflow.picture.effects.python.runtime import prepare_python
+
     if "transition" in body:
         step = PlanTransition.model_validate(body["transition"])
+        if workspace is not None:
+            prepare_python(workspace, step, fps)
         anchor = frames if source is None else cut
         if anchor is None:
             raise ValueError("Pass cut_frame for a transition.")
@@ -163,6 +167,8 @@ def compare(config, body, frames, source=None, cut=None):
     program = EffectProgram.model_validate(
         body.get("program", dict(frames=frames, steps=body.get("effects", [config])))
     )
+    if workspace is not None:
+        prepare_python(workspace, program, fps)
     history = FrameHistory(program)
     try:
         for i in range(frames):

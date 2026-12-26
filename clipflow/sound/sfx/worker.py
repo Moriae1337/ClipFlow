@@ -242,6 +242,11 @@ def control(ws, scope, folders, action, status):
         report, row, state, held, alive = _worker_report(ws, db, scope, status)
         desired = row[0] if row else None
         writer = report["writer_active"]
+        # A search can arrive before the warm-up monitor takes its lock.
+        if action in ("search", "status") and state == "queued" and report["state"] == "interrupted":
+            monitor = _MONITORS.get((ws.root, scope))
+            if monitor is not None and monitor.poll() is None:
+                return dict(report, state="queued")
         if action == "status":
             return report
         if action in ("pause", "stop"):

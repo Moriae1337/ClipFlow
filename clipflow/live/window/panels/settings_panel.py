@@ -72,7 +72,6 @@ class SettingsPanel(Panel):
         self.nav.setCurrentRow(0)
         self.notify = lambda text: None  # The window shows download news while this panel is closed.
         self.formatted = lambda result: None  # The window shows a new size or rate under the picture.
-        self.cut_markers = lambda mode: None
         # The first look at models and keys loads their libraries, so do it before the panel is opened.
         self.early = Background()  # Its own thread: other panels do not wait for it.
         self.ahead = QTimer(self)
@@ -344,8 +343,6 @@ class SettingsPanel(Panel):
         self.loaded(dict(result, saved=None))
         if result.get("format"):
             self.formatted(result["format"])
-        if saved == "CLIPFLOW_CUT_MARKERS":
-            self.cut_markers(self.rows()[saved]["chosen"])
         if saved:
             self.detail.message.setText(f"Saved {self.setting_label(saved)}.")
         if chosen:

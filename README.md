@@ -111,8 +111,10 @@ for MCP to receive live events and automatic preview publications.
 | --- | --- |
 | M | Pause and enter a required comment. Enter saves and Esc cancels. Draw on the picture with the mouse to point at a place, or pick the arrow to show a direction; the dot opens a palette with every colour. Ctrl+Z takes back the last stroke or typing, and clicking the lit tool again lets you move a zoomed picture. |
 | [ and ] | Set inclusive In and Out frames. M now comments on the range. Esc clears it. |
+| K | Show or hide cut markers (hidden by default). |
+| Shift + K | Switch between all cuts (including estimates) and exact cuts only. |
 | L | Toggle loop playback over the marked range. |
-| < / > | Slower or faster viewing: 0.25x, 0.5x, 1x, 1.5x or 2x, also from the button next to the volume. Compared versions keep the same speed. The video file does not change, and Live opens at 1x again. |
+| Shift + comma (,) / Shift + period (.) | Slow down or speed up playback. Close Help first. The button next to the volume also offers 0.25x, 0.5x, 1x, 1.5x and 2x. Compared versions keep the same speed. The video file does not change, and Live opens at 1x again. |
 | N | Show notes, view replies, resolve or reopen. `original` goes to the version and frame of the note; `compare` puts that version beside the newest one at the same moment. |
 | Up / Down | Previous or next note on the current cut, including suggested matches. |
 | Tab / Shift+Tab | Next / previous version, round, at the same elapsed time. |

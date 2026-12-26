@@ -1,9 +1,18 @@
 """Sample ordered layer operations without depending on a rendering engine."""
 
 from dataclasses import dataclass
-from typing import Annotated, Literal, Optional, Tuple, Union
+from typing import Annotated, Callable, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 
 from clipflow.core.contracts.effects.blur import (
     AberrationSample,
@@ -106,7 +115,24 @@ class OpacityEffect(Opacity):
     kind: Literal["opacity"] = "opacity"
 
 
+class PythonEffect(BaseModel):
+    """Reference a saved single-frame effect by immutable library revision."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+    kind: Literal["python"]
+    id: str = Field(pattern=r"^python:[0-9a-f]{64}$")
+    params: dict[str, JsonValue] = Field(default_factory=dict)
+    _render: Callable | None = PrivateAttr(default=None)
+
+
+@dataclass(frozen=True)
+class PythonSample:
+    effect: PythonEffect
+    frame_count: int
+
+
 PlainEffect = Union[
+    PythonEffect,
     TransformEffect, MotionTileEffect, CameraShakeEffect, MaskEffect, BlurEffect,
     DirectionalBlurEffect, ZoomBlurEffect, SpinBlurEffect, SharpenEffect, CameraLensBlurEffect,
     CompoundBlurEffect, BoxBlurEffect, DisplacementEffect, TurbulentDisplaceEffect,
@@ -233,7 +259,7 @@ LayerSample = Union[
     SpinBlurSample, SharpenSample, CameraLensBlurSample, CompoundBlurSample, BoxBlurSample,
     DisplacementSample, TwirlSample, BulgeSample, RippleSample, OpticsSample,
     CornerPinSample, BezierWarpSample, PolarSample, MeshSample, MirrorSample, AberrationSample,
-    PixelSample, StyleSample, GeneratorSample, FlareSample, LeakSample, RaySample, SweepSample, LightSample, NoiseSample, float,
+    PythonSample, PixelSample, StyleSample, GeneratorSample, FlareSample, LeakSample, RaySample, SweepSample, LightSample, NoiseSample, float,
 ]
 
 
@@ -244,9 +270,14 @@ def _sample_clock(effect, progress: float, transform_progress: Optional[float]) 
 
 
 def sample_leaf(
-    effect: PlainEffect, progress: float, width: int, height: int, transform_progress: Optional[float]
+    effect: PlainEffect, progress: float, width: int, height: int, transform_progress: Optional[float],
+    frame_count: int | None = None,
 ) -> LayerSample:
     """Use the same shutter clock for transforms in branches and sequential stacks."""
+    if isinstance(effect, PythonEffect):
+        if not frame_count:
+            raise ValueError("Python effects require a frame count.")
+        return PythonSample(effect, frame_count)
     if isinstance(effect, OpacityEffect):
         return effect.sample(progress)
     progress = _sample_clock(effect, progress, transform_progress)
@@ -277,7 +308,7 @@ class EffectStack(BaseModel):
         return tuple(
             GraphSample(effect, progress, transform_progress, frame_count)
             if isinstance(effect, EffectGraph)
-            else sample_leaf(effect, progress, width, height, transform_progress)
+            else sample_leaf(effect, progress, width, height, transform_progress, frame_count)
             for effect in self.effects
         )
 

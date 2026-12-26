@@ -50,6 +50,26 @@ def test_only_a_client_that_hears_receives_sound(tmp_path):
     assert [(r["change"], r["at_s"]) for r in report["sound_changes"]] == [("rise", 2), ("fall", 2.1)]
 
 
+@pytest.mark.parametrize("client", ["codex-mcp-client", "claude-code"])
+def test_compare_uses_search_window_for_both_clients(tmp_path, client):
+    (tmp_path / "sfxs").mkdir()
+    sf.write(tmp_path / "base.wav", np.zeros(48000), 48000)
+    pcm = np.zeros(12 * 48000)
+    pcm[11 * 48000:11 * 48000 + 480] = 0.25
+    pcm[11 * 48000 + 240] = 0.5
+    sf.write(tmp_path / "sfxs/snap.wav", pcm, 48000)
+    hit = dict(path="sfxs/snap.wav", best_window=dict(start=10.5, end=11.5), score=0.7)
+    options = dict(base="base.wav", start=0, end=1, at=0.5, paths=[hit])
+    parts, = replies(tmp_path, client, [("design_sound", dict(action="compare", options=options))])
+    fitted = json.loads(parts[0].text)["takes"][2]
+    assert abs(fitted["peak_offset_ms"]) <= 5
+    if client == "claude-code":
+        assert all(part.type == "text" for part in parts)
+        assert json.loads(parts[-1].text)["peak_s"] == pytest.approx(0.5, abs=0.005)
+    else:
+        assert sum(part.type == "audio" for part in parts) == 3
+
+
 @pytest.fixture
 def pulse(tmp_path):
     """Pair a one-frame flash at 41/24 s with a 30 ms bass hit at 1.8 s."""

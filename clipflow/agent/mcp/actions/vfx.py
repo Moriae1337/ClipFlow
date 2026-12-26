@@ -151,7 +151,7 @@ def register_vfx(registry, jobs):
         against library samples and preview_max_error against earlier drafts (8-bit RGB).
         Reuse the original draft JSON or request include_draft_settings=true. Nothing is saved.
 
-        For Python use the candidate object from clipflow.sdk.prepare_python_trial on the same frames.
+        For approved Python effects pass the catalog ID or its effect object with params.
         A matching effect from the latest catalog can include a layer and combined trial automatically.
         Set combine=false to compare only the requested candidates.
         With combine=true use candidates=[VFX, "blend:screen"] or another blend mode and overlay.path

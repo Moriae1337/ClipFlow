@@ -64,7 +64,8 @@ def unified_catalog(animation=None) -> dict:
     schema = EffectStack.model_json_schema()
     mapping = schema["properties"]["effects"]["items"]["discriminator"]["mapping"]
     entries = {}
-    for kind in sorted(set(animation) | set(mapping)):
+    # Python effects have one card per saved revision and no anonymous default.
+    for kind in sorted((set(animation) | set(mapping)) - {"python"}):
         row = {}
         if kind in animation:
             row["animation"] = animation[kind]

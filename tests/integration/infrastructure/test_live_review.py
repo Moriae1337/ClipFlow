@@ -702,8 +702,8 @@ def test_features_give_one_state_and_one_next_step(tmp_path, monkeypatch):
                                                                              "CLIPFLOW_NODE_EXE"]
     # Every setting a feature or section shows exists.
     shown = {k for f in settings.FEATURES for k in f[3]} | {k for keys in settings.SECTIONS.values() for k, _ in keys}
-    # One is set only in the file, the other has its own card.
-    assert shown == set(settings.KEYS) - {"CLIPFLOW_SAM_CACHE", "CLIPFLOW_MEMORY"}
+    # The file, memory card and player shortcuts handle these separately.
+    assert shown == set(settings.KEYS) - {"CLIPFLOW_SAM_CACHE", "CLIPFLOW_MEMORY", "CLIPFLOW_CUT_MARKERS"}
 
 
 def test_a_saved_model_folder_counts_in_the_running_player_without_a_restart(tmp_path, monkeypatch):

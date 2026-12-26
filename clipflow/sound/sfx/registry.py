@@ -35,6 +35,11 @@ def default_folders() -> list[str]:
     return folders
 
 
+def default_libraries(ws):
+    """Keep independent indexes for the selected project folder and the shared library."""
+    return [LocalSFX(ws, [folder]) for folder in default_folders()]
+
+
 class LocalSFX:
     """Match all query words against portable sound paths."""
 

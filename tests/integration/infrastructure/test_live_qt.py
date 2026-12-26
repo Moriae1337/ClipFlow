@@ -315,7 +315,7 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert not settings_panel.detail.value.isHidden() and settings_panel.detail.change.isHidden()
         settings_panel.nav.setCurrentRow(1)  # Editing: each default is picked from a list and saved at once.
         assert [c["key"] for c in shown() if c] == ["size", "fps", "CLIPFLOW_VIDEO_CRF", "CLIPFLOW_EDIT_CYCLES",
-                                                      "CLIPFLOW_OPEN_LIVE", "CLIPFLOW_CUT_MARKERS"]
+                                                      "CLIPFLOW_OPEN_LIVE"]
         settings_panel.list.setCurrentRow(2)
         assert not settings_panel.detail.choice.isHidden() and settings_panel.detail.value.isHidden()
         assert settings_panel.detail.choice.currentData() == "" and settings_panel.detail.state.text() == "Default"
@@ -331,14 +331,6 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert _wait(lambda: settings_panel.detail.choice.currentText() == "19"), settings_panel.detail.message.text()
         settings_panel.list.setCurrentRow(settings_panel.list.count() - 1)
         assert not settings_panel.detail.choice.isEditable() and settings_panel.detail.hint.isHidden()
-        for mode in ("0", "exact", ""):
-            choice = settings_panel.detail.choice
-            choice.setCurrentIndex(choice.findData(mode))
-            choice.activated.emit(choice.currentIndex())
-            assert _wait(lambda expected=mode: window.cut_mode == expected)
-            assert window.cuts_button.isChecked() == (mode != "0")
-            saved = json.loads((tmp_path / "settings.json").read_text())
-            assert saved.get("CLIPFLOW_CUT_MARKERS", "") == mode
         settings_panel.nav.setCurrentRow(0)  # General: the folders and the agent.
 
         def general():
@@ -983,6 +975,7 @@ def test_qt_letter_keys_are_shortcuts_that_qt_matches_on_any_layout(tmp_path):
         # Player keys pause while a panel owns the keyboard; Ctrl+, and help keep working.
         window.toggle_panel("settings")
         enabled = {shortcut.key().toString(): shortcut.isEnabled() for shortcut, _ in window.keyboard.shortcuts}
+        assert not enabled["K"] and not enabled["Shift+K"]
         assert enabled["Ctrl+,"] and enabled["H"] and not enabled["C"] and not enabled["["]
         window.toggle_panel("settings")
         assert all(shortcut.isEnabled() for shortcut, _ in window.keyboard.shortcuts)
@@ -1414,7 +1407,6 @@ def test_silent_preview_shows_optional_cut_ticks_in_both_views(tmp_path, monkeyp
 
     monkeypatch.delenv("CLIPFLOW_CUT_MARKERS", raising=False)
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
-    (tmp_path / "settings.json").write_text('{"CLIPFLOW_CUT_MARKERS": "0"}')
     scans = []
     detect = FrameIndex.detect_cuts
 
@@ -1436,22 +1428,25 @@ def test_silent_preview_shows_optional_cut_ticks_in_both_views(tmp_path, monkeyp
         assert window.cut_mode == "0" and not scans and not rail.cuts
         assert window.cuts_button.isVisible() and not window.cuts_button.isChecked()
         QTest.mouseClick(window.cuts_button, Qt.MouseButton.LeftButton)
-        assert window.cuts_button.isChecked() and "CLIPFLOW_CUT_MARKERS" not in settings.load()
+        assert window.cuts_button.isChecked() and settings.load()["CLIPFLOW_CUT_MARKERS"] == "all"
         assert _wait(lambda: rail.cuts == [1.0])
         assert rail.estimated and "estimated" in rail.toolTip()
         window.player.jump_cut(1)
         assert _wait(lambda: window.player.frame == 24)
-        window.set_cut_markers("exact")
+        _key(window, Qt.Key.Key_K, Qt.KeyboardModifier.ShiftModifier)
+        assert settings.load()["CLIPFLOW_CUT_MARKERS"] == "exact"
         assert not window.hearing.handlers and not rail.cuts and "estimated" not in rail.toolTip()
         window.meta.update(cuts=[24], cuts_known=True)
         window.draw_rail()
         assert rail.cuts == [1.0] and not rail.estimated
-        QTest.mouseClick(window.cuts_button, Qt.MouseButton.LeftButton)
+        _key(window, Qt.Key.Key_K)
         assert not rail.cuts and window.meta["cuts"] == [24]
         assert not window.cuts_button.isChecked() and settings.load()["CLIPFLOW_CUT_MARKERS"] == "0"
         QTest.mouseClick(window.cuts_button, Qt.MouseButton.LeftButton)
         assert window.cut_mode == "exact" and settings.load()["CLIPFLOW_CUT_MARKERS"] == "exact"
         assert rail.cuts == [1.0] and window.cuts_button.isChecked()
+        _key(window, Qt.Key.Key_K, Qt.KeyboardModifier.ShiftModifier)
+        assert window.cut_mode == "all" and settings.load()["CLIPFLOW_CUT_MARKERS"] == "all"
         assert len(scans) == 1
         rail.show_muted(True)
         for compact in (False, True):

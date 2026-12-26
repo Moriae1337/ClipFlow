@@ -262,7 +262,10 @@ def inspect(ws: Workspace, path: str, frames: list[int]) -> dict:
 
 def check(ws: Workspace, path: str) -> dict:
     """Check a saved program and its paths without decoding video."""
+    from clipflow.picture.effects.python.runtime import prepare_python
+
     plan, revision = _load(ws, path)
+    prepare_python(ws, plan.program, plan.program.rate.fps)
     return {
         "revision": revision,
         "output_policy": _POLICY,
@@ -292,7 +295,10 @@ def render(ws: Workspace, path: str, profile: str) -> dict:
     from clipflow.picture.rendering.raster.draw_temporal import FrameHistory
 
     plan, revision = _load(ws, path)
+    from clipflow.picture.effects.python.runtime import prepare_python
+
     bound = _bind(ws, plan, portable=False)
+    prepare_python(ws, bound.program, bound.program.rate.fps)
     run = ws.create_run("effects_" + uuid4().hex)
     destination = run / (profile + PROFILES[profile][0])
     with closing(MapReader()) as maps, closing(FrameHistory(bound.program)) as history:
