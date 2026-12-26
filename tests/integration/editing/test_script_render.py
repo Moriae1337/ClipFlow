@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 
 from clipflow.editing.project.script_render import render_script, split_parts
+from clipflow.live import feedback
+from clipflow.live.versions import publish
 
 SCRIPT = '''
 import sys, json, os
@@ -65,6 +67,9 @@ def test_a_new_version_redraws_only_the_changed_range(tmp_path):
     # One process draws a range whose frames need earlier ones, in order.
     assert any([n for n in log if 55 <= n < 65] == list(range(55, 65)) for log in drawn)
     assert np.abs(_greens(tmp_path / "film.mp4") - np.arange(144)).max() <= 3
+    # The shot changes inside an ordered range. No worker boundary is an edit here.
+    snapshot = publish(tmp_path / "film.mp4", tmp_path / "live", why="Check the cut inside the ordered shot.")
+    assert feedback.read_navigation(snapshot) == dict(cuts=[60], frames=144, fps=30, segments=[])
 
     report, cues, _ = _render(tmp_path, add=60, start=110, end=115, workers=2, changed=[[110, 115]])
     assert report["redrawn"] < 60 and cues == ["flash"]
@@ -75,6 +80,8 @@ def test_a_new_version_redraws_only_the_changed_range(tmp_path):
     report, _, _ = _render(tmp_path, add=30, start=0, end=144, workers=2, changed=[[0, 1]])
     assert report["redrawn"] == 144
     assert np.abs(_greens(tmp_path / "film.mp4") - np.arange(144) - 30).max() <= 3
+    (tmp_path / "film.mp4").write_bytes(b"replaced")
+    assert not feedback.navigation(tmp_path / "film.mp4")["cuts"]
 
 
 def test_split_parts_starts_at_cuts_and_keeps_ordered_ranges_whole():

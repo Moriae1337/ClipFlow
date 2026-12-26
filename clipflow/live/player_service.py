@@ -8,7 +8,7 @@ import time
 from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from clipflow.core import processes
 from clipflow.core.files import write_json_atomic
@@ -24,7 +24,6 @@ from clipflow.live.library_data import Meaning
 from clipflow.live.library_previews import thumbnail
 from clipflow.live.project_files import working_files
 from clipflow.live.versions import current_session, publish, revisions, session_files
-from clipflow.picture.rendering.animation_video import probe_stream
 from clipflow.setup import api_keys, removal, settings, taste
 
 OPENED = "The video opened in the player as the starting version."
@@ -136,6 +135,11 @@ class FrameIndex:
         import av
 
         self.path = path
+        self._lock = threading.Lock()
+        self._cache = OrderedDict()
+        self._bytes = 0
+        self._decoder = None
+        self._detected: Optional[list[int]] = None
         with av.open(str(path)) as movie:
             stream = movie.streams.video[0]
             origin = stream.start_time or 0
@@ -151,65 +155,133 @@ class FrameIndex:
         fixed = all(abs(t - i / self.fps) < 0.00001 for i, t in enumerate(self.times))
         return dict(count=len(self.times), fps=self.fps, times=None if fixed else self.times, duration=self.duration)
 
-    CACHE_BYTES = 256 * 1024 * 1024
+    def detect_cuts(self, cancelled: Callable[[], bool]) -> list[int]:
+        """Estimate shot starts for short previews without an edit plan, off the playback thread."""
+        if self._detected is not None:
+            return self._detected
+        if cancelled() or self.duration > 120:
+            return []
+        import av
+
+        from clipflow.source.scenes.cards import InnerCutScan
+
+        scan = InnerCutScan()
+        scaler = av.video.reformatter.VideoReformatter()
+        indices = {}
+        with av.open(str(self.path), options={"protocol_whitelist": "file"}) as movie:
+            stream = movie.streams.video[0]
+            stream.thread_type, stream.thread_count = "FRAME", 2
+            origin = stream.start_time or 0
+            index = 0
+            for frame in movie.decode(stream):
+                if cancelled():
+                    return []
+                if frame.pts is None or frame.pts < origin:
+                    continue
+                if index >= len(self.pts) or frame.pts != self.pts[index]:
+                    return []
+                small = scaler.reformat(frame, width=64, height=36, format="bgr24", interpolation="FAST_BILINEAR")
+                scan.add(self.times[index], small.to_ndarray())
+                indices[round(self.times[index], 2)] = index  # InnerCutScan reports hundredths of a second.
+                index += 1
+        self._detected = [indices[t] for t in scan.cuts(0, self.duration, edge=0)]
+        return self._detected
+
+    CACHE_BYTES = 96 * 1024 * 1024
     FORWARD_FRAMES = 48  # Decoding on beats seeking when the target is this close ahead.
 
-    def pixels(self, index):
+    def pixels(self, index, cancelled=None):
         """Decode one BGR frame by presentation timestamp, including reordered B-frames.
 
         Stepping forward continues the open decoder; frames passed on the way are kept in a
-        bounded cache, so stepping back is instant.
+        bounded cache. Return `None` if `cancelled()` interrupts decoding between frames.
         """
-        from collections import OrderedDict
+        import av
 
-        if not hasattr(self, "_lock"):
-            self._lock, self._cache, self._decoder = threading.Lock(), OrderedDict(), None
-            self._position = {pts: i for i, pts in enumerate(self.pts)}
         with self._lock:
-            if index in self._cache:
-                self._cache.move_to_end(index)
-                return self._cache[index]
-            if self._decoder and self._decoder[2] < index <= self._decoder[2] + self.FORWARD_FRAMES:
-                try:
-                    return self._decode_to(index)
-                except ValueError:
-                    pass  # A broken continuation falls back to a fresh seek.
-            self._seek(index)
-            return self._decode_to(index)
+            if index not in self._cache:
+                if self._decoder and self._decoder[2] < index <= self._decoder[2] + self.FORWARD_FRAMES:
+                    try:
+                        if not self._decode_to(index, cancelled):
+                            return None
+                    except ValueError:
+                        pass  # A broken continuation falls back to a fresh seek.
+                if index not in self._cache:
+                    self._seek(index)
+                    if not self._decode_to(index, cancelled):
+                        return None
+            frame, _ = self._cache[index]
+            self._cache.move_to_end(index)
+            if not isinstance(frame, av.VideoFrame):
+                return frame
+            pixels = frame.to_ndarray(format="bgr24")
+            rotation = getattr(frame, "rotation", 0) % 360
+            if rotation:
+                import numpy as np
+
+                pixels = np.rot90(pixels, int(rotation // 90))
+            self._remember(index, pixels, pixels.nbytes)
+            return pixels
+
+    def prefetch(self, index):
+        """Prepare one forward step only when the decoder is already in position."""
+        with self._lock:
+            if (not self._decoder or self._decoder[2] != index or index + 1 >= len(self.pts)
+                    or index + 1 in self._cache or self.size[0] * self.size[1] * 6 > self.CACHE_BYTES):
+                return
+            try:
+                self._decode_to(index + 1)
+                if index in self._cache:
+                    self._cache.move_to_end(index)
+            except Exception:
+                self.close()  # A real request can retry with a fresh decoder.
+
+    def release(self):
+        """Keep only the last viewed picture when switching to another version."""
+        with self._lock:
+            self.close()
+            while len(self._cache) > 1:
+                self._bytes -= self._cache.popitem(last=False)[1][1]
+
+    def _remember(self, index, frame, size):
+        self._bytes -= self._cache.pop(index, (None, 0))[1]
+        self._cache[index] = frame, size
+        self._bytes += size
+        while self._bytes > self.CACHE_BYTES and len(self._cache) > 1:
+            self._bytes -= self._cache.popitem(last=False)[1][1]
 
     def _seek(self, index):
         import av
 
-        self.close()
-        movie = av.open(str(self.path))
+        if self._decoder:
+            movie = self._decoder[0]
+        else:
+            movie = av.open(str(self.path))
+            stream = movie.streams.video[0]
+            stream.thread_type = "AUTO"
+            stream.thread_count = 8
         stream = movie.streams.video[0]
-        stream.thread_type = "AUTO"
         movie.seek(self.pts[index], stream=stream, backward=True)
         self._decoder = [movie, movie.decode(stream), -1]
 
-    def _decode_to(self, index):
+    def _decode_to(self, index, cancelled=None) -> bool:
+        from bisect import bisect_left
+
         target = self.pts[index]
-        movie, frames, _ = self._decoder
-        for frame in frames:
+        for frame in self._decoder[1]:
             if frame.pts is None:
                 continue
-            at = self._position.get(frame.pts)
-            if at is None or frame.pts > target:
+            at = bisect_left(self.pts, frame.pts, 0, index + 1)
+            if at > index or self.pts[at] != frame.pts:
                 break
             self._decoder[2] = at
-            size = frame.width * frame.height * 3
-            if frame.pts == target or index - at <= self.CACHE_BYTES // size:
-                pixels = frame.to_ndarray(format="bgr24")
-                rotation = getattr(frame, "rotation", 0) % 360
-                if rotation:
-                    import numpy as np
-
-                    pixels = np.rot90(pixels, int(rotation // 90))
-                self._cache[at] = pixels
-                while len(self._cache) * size > self.CACHE_BYTES:
-                    self._cache.popitem(last=False)
-                if frame.pts == target:
-                    return pixels
+            if cancelled is not None and cancelled():
+                return False
+            # Keep nearby frames in their native format until the viewer actually asks for one.
+            if frame.pts == target or (index - at < 12 and at not in self._cache):
+                self._remember(at, frame, sum(plane.buffer_size for plane in frame.planes))
+            if frame.pts == target:
+                return True
         self.close()
         raise ValueError("Frame could not be decoded.")
 
@@ -302,6 +374,8 @@ class ReviewSession:
         result: dict[str, Any] = dict(video=None, version=None, why=None, notes=[])
         if row["latest"]:
             try:
+                from clipflow.picture.rendering.animation_video import probe_stream
+
                 stream = probe_stream(Path(row["latest"]))
                 top, bottom = map(int, stream["avg_frame_rate"].split("/"))
                 result["video"] = dict(width=stream["width"], height=stream["height"], fps=top / bottom,
@@ -592,7 +666,8 @@ class ReviewSession:
             raise ValueError("Unknown review command.")
         result = dict(notes=live_feedback.notes(self.folder, info=info, session=self.viewed))
         if action == "load":
-            result.update(clock.metadata(), cuts=info.get("cuts", []), size=clock.size, wanted=self._wanted())
+            result.update(clock.metadata(), cuts=info.get("cuts", []), cuts_known=bool(info),
+                          size=clock.size, wanted=self._wanted())
         return result
 
     # What the window can ask for. Everything else concerns the version on screen; see `_review`.

@@ -525,7 +525,7 @@ Freesound also works once its key is added in Settings, Services.
 ### Combining titles and external effects
 
 For agent-created [Blender](docs/blender.md) and HyperFrames scenes, ClipFlow asks
-before running scripts by default. **Live → Settings → Graphics trust… → Allow
+before running scripts by default. **Live → Settings → General → Graphics trust → Allow
 for all projects** allows MCP previews and renders, inspecting and editing copies
 of `.blend` files, and Blender Live sessions (including CLI batches) across this profile.
 Scripts can access files and the network with your permissions. See

@@ -38,11 +38,8 @@ from clipflow.live.window.fullscreen import FullScreen
 from clipflow.live.window.keyboard import Keyboard
 from clipflow.live.window.panels.changes_panel import BROAD, ChangePanel
 from clipflow.live.window.panels.compare import Comparison
-from clipflow.live.window.panels.library_panel import LibraryPanel
 from clipflow.live.window.panels.notes import NotePanel, Rail, version_label
-from clipflow.live.window.panels.projects_panel import ProjectsPanel
 from clipflow.live.window.panels.replay import Replay
-from clipflow.live.window.panels.settings_panel import SettingsPanel
 from clipflow.live.window.panels.sketch_panel import SketchPad
 from clipflow.live.window.playback import app_icon, quiet_ffmpeg
 from clipflow.live.window.player import Player
@@ -66,8 +63,46 @@ from clipflow.live.window.widgets import (
     HelpPanel,
     icon,
 )
+from clipflow.setup import settings
 
 UNLIT = "border-bottom: 2px solid transparent;"  # As tall as the lit icon, so the top bar never moves.
+
+
+class _Panels(dict):
+    """Construct overlays on demand so unused panels never scan files or open media."""
+
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+
+    def __missing__(self, name):
+        w = self.window
+        if name == "projects":
+            from clipflow.live.window.panels.projects_panel import ProjectsPanel
+
+            panel = ProjectsPanel(w.stage, w.session, w.background, w.show_project)
+        elif name == "settings":
+            from clipflow.live.window.panels.settings_panel import SettingsPanel
+
+            panel = SettingsPanel(w.stage, w.session, w.background)
+            panel.notify = w.show_message
+            panel.formatted = w.formats.picked
+            panel.cut_markers = w.set_cut_markers
+        elif name == "library":
+            from clipflow.live.window.panels.library_panel import LibraryPanel
+
+            panel = LibraryPanel(w.stage, w.session, w.background)
+            panel.revision = lambda: w.current and w.current["id"]
+            panel.moment = w.comments.moment
+            panel.attach.connect(w.comments.attach_item)
+        elif name == "help":
+            panel = HelpPanel(w.stage, KEYS, HELP_NOTE)
+        else:
+            raise KeyError(name)
+        panel.closed.connect(w.setFocus)
+        panel.closed.connect(w.mark_open)
+        self[name] = panel
+        return panel
 
 
 class LiveWindow(QWidget):
@@ -89,6 +124,8 @@ class LiveWindow(QWidget):
         self.items: list[dict] = []
         self.current: Optional[dict] = None
         self.meta: Optional[dict] = None
+        self.cut_mode = settings.chosen("CLIPFLOW_CUT_MARKERS", settings.current("CLIPFLOW_CUT_MARKERS"))
+        self._visible_cut_mode = "" if self.cut_mode == "0" else self.cut_mode
         self.seq = 0
         self.player = Player(self)
         self.comments = Comments(self)
@@ -100,6 +137,9 @@ class LiveWindow(QWidget):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(1)  # One decoder at a time; newer requests make older ones skip.
+        # Comparing two videos can take seconds and must never queue ahead of a seek.
+        self._comparisons = QThreadPool()
+        self._comparisons.setMaxThreadCount(1)
         self.done = Done()
         self.done.finished.connect(self._finished)
         self.pending: dict[int, tuple[str, Callable[[object], None]]] = {}
@@ -123,9 +163,13 @@ class LiveWindow(QWidget):
     def _start_watching(self, poll_ms: int):
         """Follow new files in the live folder."""
         self.watcher = QFileSystemWatcher(self)
-        self.watcher.directoryChanged.connect(lambda _: self.refresh())
+        self._scans = Background()  # Settings and directory scans can both wait on external resources.
+        self._scanning = False
+        self._rescan = False
+        self._revision_epoch = 0
+        self.watcher.directoryChanged.connect(lambda _: self._poll())
         self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
+        self.timer.timeout.connect(self._poll)
         self.timer.start(poll_ms)  # Watchers miss some network and rename events; polling is the fallback.
 
     # Layout
@@ -215,24 +259,23 @@ class LiveWindow(QWidget):
         self.grid.addWidget(self.view, 0, 0)
         self.comparison = Comparison(self)
         self.background = Background()
-        self.hearing = Background()  # Reads the sound for the rail, so frames and notes do not wait for it.
-        self.panels = dict(
-            projects=ProjectsPanel(self.stage, self.session, self.background, self.show_project),
-            settings=SettingsPanel(self.stage, self.session, self.background),
-            library=LibraryPanel(self.stage, self.session, self.background),
-            help=HelpPanel(self.stage, KEYS, HELP_NOTE),
-        )
+        self.hearing = Background()  # Rail analysis must not delay frames or notes.
+        self.panels = _Panels(self)
         self.help = self.panels["help"]
         self.buttons["save"].clicked.connect(lambda: self.files.save())
-        self.panels["settings"].notify = self.show_message
-        self.panels["settings"].formatted = self.formats.picked
-        self.panels["library"].revision = lambda: self.current and self.current["id"]
-        self.panels["library"].moment = self.comments.moment
-        self.panels["library"].attach.connect(self.comments.attach_item)
-        for name, panel in self.panels.items():
+        for name in ("projects", "settings", "library", "help"):
             self.buttons[name].clicked.connect(lambda _=False, key=name: self.toggle_panel(key))
-            panel.closed.connect(self.setFocus)
-            panel.closed.connect(self.mark_open)
+            if name != "help":
+                self.buttons[name].installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        # A pause over a button gives its panel a head start without scanning every project at launch.
+        if event.type() == QEvent.Type.ToolTip and not self.player.playing():
+            for name in ("projects", "settings", "library"):
+                if watched is self.buttons[name] and name not in self.panels:
+                    self.panels[name].ahead.start(0)
+                    break
+        return super().eventFilter(watched, event)
 
     def _build_strips(self):
         """Make the strips under the picture: agent line, notes, changes, replay and the seek rail."""
@@ -289,6 +332,15 @@ class LiveWindow(QWidget):
         self.loop = QPushButton("loop")
         self.loop.setToolTip("Loop the [ ] range (L)")
         self.loop.clicked.connect(self.player.toggle_loop)
+        self.cuts_button = QPushButton("cuts")
+        self.cuts_button.setCheckable(True)
+        self.cuts_button.setChecked(self.cut_mode != "0")
+        self.cuts_button.setAccessibleName("Show cut markers")
+        self.cuts_button.setToolTip("Show or hide cut markers on the timeline")
+        self.cuts_button.setStyleSheet(
+            f"QPushButton {{ {UNLIT} }} QPushButton:checked {{ color: {GREEN}; border-bottom: 2px solid {GREEN}; }}"
+        )
+        self.cuts_button.clicked.connect(self._toggle_cuts)
         self.mark = QPushButton("note")
         self.mark.setStyleSheet(f"color: {BLUE};")
         self.mark.setToolTip("Comment on this frame or range (M)")
@@ -318,7 +370,7 @@ class LiveWindow(QWidget):
         editing.addWidget(self.compare)
         editing.addWidget(self.changes_button)
         bottom.addWidget(self.edit_controls, 1)
-        for widget in (self.mute, self.volume, self.speed, self.loop, self.mark, self.full_button):
+        for widget in (self.mute, self.volume, self.speed, self.loop, self.cuts_button, self.mark, self.full_button):
             bottom.addWidget(widget)
         return bottom
 
@@ -334,9 +386,11 @@ class LiveWindow(QWidget):
     def run_job(self, channel: str, work: Callable[[], object], then: Callable[[object], None]) -> None:
         """Queue work; within a channel only the newest request runs and answers."""
         self.seq += 1
+        self.pending.pop(self.channels.get(channel, -1), None)
         self.channels[channel] = seq = self.seq
         self.pending[seq] = (channel, then)
-        self.pool.start(Job(seq, lambda: self.channels[channel], work, self.done))
+        pool = self._comparisons if channel == "changes" else self.pool
+        pool.start(Job(seq, lambda: self.channels.get(channel, -1), work, self.done))
 
     def _finished(self, seq: int, result: object):
         channel, then = self.pending.pop(seq, (None, None))
@@ -351,15 +405,49 @@ class LiveWindow(QWidget):
 
     # Versions
 
-    def refresh(self):
-        """Reread revisions and the session line. Cheap enough to poll."""
+    def _watch_folder(self):
         folder = self.session.folder
-        if folder.is_dir() and str(folder) not in self.watcher.directories():
+        if str(folder) not in self.watcher.directories() and folder.is_dir():
             self.watcher.addPath(str(folder))
+
+    @staticmethod
+    def _read_versions(folder: Path, viewed: Optional[str]) -> dict[str, Path]:
         try:
-            files = session_files(folder, self.session.viewed) if folder.is_dir() else {}
+            return session_files(folder, viewed) if folder.is_dir() else {}
         except (OSError, ValueError):
-            files = {}
+            return {}
+
+    def _poll(self):
+        """Coalesce watcher bursts while a directory scan runs off the UI thread."""
+        if self._scanning:
+            self._rescan = True
+            return
+        self._watch_folder()
+        folder, viewed = self.session.folder, self.session.viewed
+        epoch = self._revision_epoch
+        self._scanning = True
+
+        def finish(files):
+            self._scanning = False
+            if (epoch, folder, viewed) == (self._revision_epoch, self.session.folder, self.session.viewed):
+                if isinstance(files, str):
+                    self.show_message(files)
+                else:
+                    self._apply_versions(files)
+            if self._rescan:
+                self._rescan = False
+                self._poll()
+
+        read = self._read_versions
+        self._scans.call("versions", lambda: read(folder, viewed), finish, finish)
+
+    def refresh(self):
+        """Apply an explicit refresh immediately and discard earlier poll results."""
+        self._revision_epoch += 1
+        self._watch_folder()
+        self._apply_versions(self._read_versions(self.session.folder, self.session.viewed))
+
+    def _apply_versions(self, files: dict[str, Path]):
         ids = list(files)
         if ids != [item["id"] for item in self.items]:
             self.items = [dict(id=key, path=path, name=path.stem.rsplit("-tmp", 1)[0]) for key, path in files.items()]
@@ -380,7 +468,9 @@ class LiveWindow(QWidget):
         times = self.player.frame_times()
         rail = self.seek
         rail.duration = (self.meta or {}).get("duration") or 0.0
-        rail.cuts = [times[f] for f in (self.meta or {}).get("cuts") or [] if f < len(times)]
+        meta = self.meta or {}
+        cuts = [] if self.cut_mode == "0" else meta.get("cuts") or []
+        rail.show_cuts([times[f] for f in cuts if 0 < f < len(times)], meta.get("estimated", False))
         rail.notes = [(times[f], note["status"]) for note in self.note_panel.notes
                       if (f := self.comments.note_frame(note)) is not None and 0 <= f < len(times)]
         rail.range = tuple(times[f] if f is not None and f < len(times) else None for f in self.player.range)
@@ -389,6 +479,8 @@ class LiveWindow(QWidget):
         rail.update()
 
     def _clear(self):
+        self.changes.delay.stop()
+        self.pending.pop(self.channels.pop("changes", -1), None)
         self.current = self.meta = None
         self.player.close()
         self.view.frame = None
@@ -414,6 +506,8 @@ class LiveWindow(QWidget):
             if at is not None:
                 self.player.go_to_time(at)
             return
+        self.changes.delay.stop()
+        self.pending.pop(self.channels.pop("changes", -1), None)
         self.player.leave_version(at)
         if self.note_panel.writing:
             self.comments.close_notes()
@@ -440,9 +534,52 @@ class LiveWindow(QWidget):
         self.changes.load()
         path = self.current["path"]
         self.hearing.call("loudness", lambda: loudness(path), self.seek.show_levels, self.show_message)
+        self._detect_cuts()
         self.comments.stamp = self.comments.store_stamp()
         self.player.show_opened()
         self.full.say(self.versions.currentText())
+
+    def _toggle_cuts(self, checked: bool):
+        mode = self._visible_cut_mode if checked else "0"
+        self.set_cut_markers(mode)
+        if not settings.outside().get("CLIPFLOW_CUT_MARKERS"):
+            try:
+                settings.save("CLIPFLOW_CUT_MARKERS", mode)
+            except (OSError, ValueError) as error:
+                self.show_message(f"Could not save cut marker preference. {error}")
+
+    def set_cut_markers(self, mode: str):
+        """Apply the saved display choice to the open version."""
+        self.cut_mode = mode
+        self.cuts_button.setChecked(mode != "0")
+        if mode != "0":
+            self._visible_cut_mode = mode
+        if self.meta and self.meta.get("estimated") and mode:
+            self.meta.update(cuts=[], estimated=False)
+        self.draw_rail()
+        self._detect_cuts()
+
+    def _detect_cuts(self):
+        result = self.meta
+        if self.cut_mode or not self.current or not result or result["cuts_known"]:
+            return
+        revision, path = self.current["id"], self.current["path"]
+
+        def cancelled():
+            return self.meta is not result or bool(self.cut_mode)
+
+        def detect():
+            if cancelled():
+                return []
+            clock, _ = self.session.load(revision, path)
+            return clock.detect_cuts(cancelled)
+
+        def show(cuts):
+            if cuts and not cancelled():
+                result.update(cuts=cuts, estimated=True)
+                self.draw_rail()
+
+        self.hearing.call("cuts", detect, show, lambda _: None)
 
     def version_keys(self) -> dict[str, int]:
         return {live_activity.revision_key(item["path"]): index for index, item in enumerate(self.items)}
@@ -617,18 +754,28 @@ class LiveWindow(QWidget):
             super().keyPressEvent(event)
 
     def closeEvent(self, event):
+        self.meta = None
         for follower in self.comparison.followers:
             follower.stop()
         self.full.leave()  # Gives the pointer back.
         self.timer.stop()
+        self.watcher.blockSignals(True)
+        self._revision_epoch += 1
+        self._rescan = False
+        self._scans.close()
         self.player.stop()
-        self.panels["settings"].stop()
-        self.panels["projects"].stop()
+        for name in ("settings", "projects"):
+            if name in self.panels:
+                self.panels[name].stop()
+        self.changes.delay.stop()
+        self._comparisons.clear()
+        self._comparisons.waitForDone(2000)
         self.pool.clear()
         self.pool.waitForDone(2000)
         self.background.close()
         self.hearing.close()
-        self.panels["library"].stop()
+        if "library" in self.panels:
+            self.panels["library"].stop()
         self.viewing.close()
         super().closeEvent(event)
 
@@ -637,10 +784,12 @@ def run(folder: Path, base: Optional[Path] = None) -> int:
     """Open the Qt player on `folder` and block until the window closes."""
     import tempfile
 
-    import cv2
+    def prepare_video():
+        import cv2
 
-    # Converting 60 pictures a second on every core took three cores away from renders running beside the player.
-    cv2.setNumThreads(2)
+        # Leave cores for renders running beside the player.
+        cv2.setNumThreads(2)
+
     folder = folder.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     quiet_ffmpeg()
@@ -654,6 +803,7 @@ def run(folder: Path, base: Optional[Path] = None) -> int:
     QApplication.setWindowIcon(app_icon())
     with tempfile.TemporaryDirectory(prefix="clipflow-live-") as tmp:
         window = LiveWindow(folder, Path(tmp), base=base)
+        window.hearing.call("opencv", prepare_video, lambda _: None, print)
         window.show()
         print(f"ClipFlow  |  Watching {folder}", flush=True)
         return app.exec()

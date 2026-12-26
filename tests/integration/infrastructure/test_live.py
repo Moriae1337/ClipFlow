@@ -20,6 +20,27 @@ def box(kind, payload):
 MP4 = box(b"ftyp", b"isom") + box(b"moov", b"header") + box(b"mdat", b"frame data")
 
 
+@pytest.mark.parametrize("rate,extra", [(22050, 17), (44100, 0), (48000, 509)])
+def test_streaming_loudness_preserves_the_sample_grid(tmp_path, monkeypatch, rate, extra):
+    import numpy as np
+
+    from clipflow.live import soundtrack
+
+    data = np.random.default_rng(12).standard_normal((2, 3 * rate + extra), dtype=np.float32)
+
+    def blocks(path):
+        for start in range(0, data.shape[1], 1024):
+            yield data[:, start:start + 1024], rate
+
+    monkeypatch.setattr(soundtrack, "decoded", blocks)
+    sound = tmp_path / "rail.wav"
+    sound.touch()
+    power = np.square(data).mean(axis=0)
+    edges = np.arange(0, power.size, soundtrack.STEP * rate).astype(int)
+    levels = np.sqrt(np.add.reduceat(power, edges) / np.diff(np.append(edges, power.size)))
+    np.testing.assert_allclose(soundtrack.loudness(sound), levels / levels.max(), rtol=1e-6)
+
+
 def test_live_revisions_are_snapshots(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "draft.mp4"

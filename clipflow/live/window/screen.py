@@ -15,6 +15,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QHBoxLayout,
     QLabel,
@@ -53,7 +54,16 @@ class UpwardComboBox(QComboBox):
     """A combo box whose list always opens above it; the player's bar sits at the window bottom."""
 
     def showPopup(self):
-        super().showPopup()
+        # Qt checks this application-wide effect when it starts opening the list.
+        effect = Qt.UIEffect.UI_AnimateCombo
+        animated = QApplication.isEffectEnabled(effect)
+        if animated:
+            QApplication.setEffectEnabled(effect, False)
+        try:
+            super().showPopup()
+        finally:
+            if animated:
+                QApplication.setEffectEnabled(effect, True)
         popup = self.view().window()
         top = self.mapToGlobal(QPoint(0, 0)).y() - popup.height()
         screen = self.screen().availableGeometry()
@@ -279,7 +289,9 @@ def picture_box(screen: "Screen") -> tuple[int, int]:
 
 def bgr_image(pixels) -> QImage:
     height, width = pixels.shape[:2]
-    return QImage(pixels.tobytes(), width, height, 3 * width, QImage.Format.Format_BGR888).copy()
+    if not pixels.flags.c_contiguous:
+        pixels = pixels.copy()
+    return QImage(pixels.data, width, height, 3 * width, QImage.Format.Format_BGR888).copy()
 
 
 def make_label(text: str = "", color: str = TEXT) -> QLabel:

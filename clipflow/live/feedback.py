@@ -8,23 +8,25 @@ from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.files import write_json_atomic
 from clipflow.live.activity import revision_key
 from clipflow.live.sketch import check
 from clipflow.live.versions import session_files
-from clipflow.picture.rendering.frame_timeline import timeline_video_parts
 
 DB = ".feedback.sqlite3"
 AGENT_STATES = ("in_progress", "addressed", "needs_review")
 
 
 def navigation(video: Path) -> dict:
-    """Read a matching full ClipFlow project, never guess source positions for retimes or transitions."""
+    """Read declared cuts and map source positions only for linear project shots."""
+    from clipflow.editing.project.script_render import script_cuts
+
+    if declared := script_cuts(video):
+        return dict(declared, segments=[])
     report = video.with_name("report.json")
     plan = video.with_name("project.json")
     empty: dict[str, list] = {"cuts": [], "segments": []}
-    if video.name != "preview.mp4" or not report.is_file() or not plan.is_file():
+    if not report.is_file() or not plan.is_file():
         return empty
     try:
         if any(p.is_symlink() or p.stat().st_size > 16_777_216 for p in (report, plan)):
@@ -34,6 +36,9 @@ def navigation(video: Path) -> dict:
             return empty
         data = json.loads(plan.read_text(encoding="utf8"))
         fps = data["fps"]
+        from clipflow.core.contracts.plan import EditPlan
+        from clipflow.picture.rendering.frame_timeline import timeline_video_parts
+
         edit = EditPlan.model_validate(data["edit"])
         parts, total = timeline_video_parts(edit, fps)
         if total != meta["total"]:

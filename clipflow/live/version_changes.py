@@ -7,14 +7,17 @@ plan both videos are compared as small grey thumbnails: that shows where the pic
 or why, and ignores sound.
 """
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
-from typing import Any, Optional
-
-import numpy as np
+from typing import TYPE_CHECKING, Any, Optional
 
 from clipflow.core.files import write_json_atomic
 from clipflow.live.activity import revision_key
+
+if TYPE_CHECKING:
+    import numpy as np
 
 SIZE = (64, 36)  # Thumbnail width and height: small enough to ignore compression noise and scaling.
 RATE = 12.0  # Samples per second.
@@ -32,6 +35,7 @@ def thumbnails(video: Path) -> tuple[np.ndarray, np.ndarray]:
     """
     import av
     import cv2
+    import numpy as np
 
     times, pictures = [], []
     next_time = 0.0
@@ -52,6 +56,8 @@ def thumbnails(video: Path) -> tuple[np.ndarray, np.ndarray]:
 
 def differing(old: tuple[np.ndarray, np.ndarray], new: tuple[np.ndarray, np.ndarray]) -> list[dict]:
     """Spans of `new` (output seconds) whose picture differs from `old` at the same moment."""
+    import numpy as np
+
     old_times, old_pictures = old
     new_times, new_pictures = new
     if not len(new_times):

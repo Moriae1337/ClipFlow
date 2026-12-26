@@ -4,11 +4,9 @@ import json
 import os
 import re
 import time
-from concurrent.futures import ProcessPoolExecutor
-from multiprocessing import get_context
 from pathlib import Path
 from threading import RLock
-from typing import Any, Optional, Sequence
+from typing import Any, Sequence
 
 from clipflow.core import project_folder
 from clipflow.core.paths import data_root, library_root
@@ -44,10 +42,13 @@ class Meaning:
 
     def __init__(self, base: Path):
         self.base = base
-        self.pool: Optional[ProcessPoolExecutor] = None
+        self.pool = None
 
     def search(self, category: str, query: str) -> list[str]:
         if self.pool is None:
+            from concurrent.futures import ProcessPoolExecutor
+            from multiprocessing import get_context
+
             self.pool = ProcessPoolExecutor(1, mp_context=get_context("spawn"), initializer=_on_cpu)
         try:
             return self.pool.submit(rank, self.base, category, query).result(timeout=120)

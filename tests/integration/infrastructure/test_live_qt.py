@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -43,6 +44,113 @@ def _wait(condition, seconds=10.0):
 
 def _key(window, key, mods=Qt.KeyboardModifier.NoModifier):
     window.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, key, mods))
+
+
+def test_comparing_versions_does_not_block_or_retain_replaced_steps(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = LiveWindow(tmp_path, tmp_path / "tmp", base=tmp_path)
+    unblock = threading.Event()
+    answers = []
+    try:
+        window.run_job("changes", lambda: unblock.wait(10), lambda _: None)
+        window.run_job("frame", lambda: unblock.wait(10), answers.append)
+        for number in range(20):
+            window.run_job("frame", lambda n=number: n, answers.append)
+        assert len([key for key, _ in window.pending.values() if key == "frame"]) == 1
+        window.run_job("frame", lambda: 42, answers.append)
+        unblock.set()
+        assert _wait(lambda: answers == [42])
+        unblock.clear()
+        started = threading.Event()
+
+        def compare():
+            started.set()
+            unblock.wait(10)
+
+        window.run_job("changes", compare, lambda _: None)
+        assert _wait(started.is_set)
+        window.run_job("frame", lambda: 43, answers.append)
+        assert _wait(lambda: answers == [42, 43], 2)
+    finally:
+        unblock.set()
+        window.close()
+        app.processEvents()
+
+
+def test_live_clock_reuses_fixed_times_and_preserves_variable_times(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    window = LiveWindow(tmp_path, tmp_path / "tmp", base=tmp_path)
+    try:
+        player = window.player
+        window.meta = dict(count=36000, fps=60)
+        times = player.frame_times()
+        assert player.frame_times() is times
+        assert player.frame_at(599.99) == 35999
+        window.meta = dict(count=36000, fps=30)
+        assert player.frame_times()[30] == 1
+        window.meta = dict(count=3, fps=30)
+        assert len(player.frame_times()) == 3
+        window.meta["times"] = [0, 0.02, 0.15]
+        assert player.frame_at(0.1) == 1
+        assert player.frame_times() is window.meta["times"]
+    finally:
+        window.close()
+        app.processEvents()
+
+
+def test_live_poll_coalesces_and_discards_stale_results(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    window = LiveWindow(tmp_path, tmp_path / "tmp", base=tmp_path)
+    window.timer.stop()
+    window.watcher.blockSignals(True)
+    scans, applied = [], []
+    gate = threading.Event()
+
+    def scan(folder, viewed):
+        scans.append(threading.get_ident())
+        assert gate.wait(5)
+        return {}
+
+    monkeypatch.setattr(window, "_read_versions", scan)
+    monkeypatch.setattr(window, "_apply_versions", applied.append)
+    try:
+        for _ in range(10):
+            window._poll()
+        assert _wait(lambda: len(scans) == 1)
+        assert scans[0] != threading.get_ident()
+        window.session.viewed = "another-session"
+        gate.set()
+        assert _wait(lambda: not window._scanning)
+        assert len(scans) == 2 and applied == [{}]
+    finally:
+        gate.set()
+        window.close()
+        app.processEvents()
+
+
+def test_resuming_releases_the_stepping_decoder(tmp_path):
+    app = QApplication.instance() or QApplication([])
+    folder = tmp_path / "output/live"
+    publish(_movie(tmp_path / "a.mp4", "red"), folder, why="Check decoder lifetime.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path)
+    window.show()
+    player = window.player
+    try:
+        assert _wait(lambda: window.meta is not None)
+        player.audio.setMuted(True)
+        player.step(3)
+        assert _wait(lambda: window.view.still is not None)
+        clock = player._active_clock
+        assert clock._decoder is not None
+        player._retire.setInterval(50)
+        player.toggle_play()
+        assert _wait(lambda: player._active_clock is None)
+        assert clock._decoder is None
+        player.step(1)
+        assert _wait(lambda: window.view.still is not None and player.stepping is None)
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_qt_player_follows_versions_and_steps_exact_frames(tmp_path):
@@ -154,6 +262,7 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
     try:
         assert _wait(lambda: window.meta is not None)
         assert all(not button.icon().isNull() for button in window.buttons.values())
+        assert set(window.panels) == {"help"}
 
         _key(window, Qt.Key.Key_P, Qt.KeyboardModifier.ControlModifier)
         projects = window.panels["projects"]
@@ -206,7 +315,7 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert not settings_panel.detail.value.isHidden() and settings_panel.detail.change.isHidden()
         settings_panel.nav.setCurrentRow(1)  # Editing: each default is picked from a list and saved at once.
         assert [c["key"] for c in shown() if c] == ["size", "fps", "CLIPFLOW_VIDEO_CRF", "CLIPFLOW_EDIT_CYCLES",
-                                                      "CLIPFLOW_OPEN_LIVE"]
+                                                      "CLIPFLOW_OPEN_LIVE", "CLIPFLOW_CUT_MARKERS"]
         settings_panel.list.setCurrentRow(2)
         assert not settings_panel.detail.choice.isHidden() and settings_panel.detail.value.isHidden()
         assert settings_panel.detail.choice.currentData() == "" and settings_panel.detail.state.text() == "Default"
@@ -220,8 +329,16 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         settings_panel.detail.choice.setEditText("19")
         QTest.keyClick(settings_panel.detail.choice.lineEdit(), Qt.Key.Key_Return)
         assert _wait(lambda: settings_panel.detail.choice.currentText() == "19"), settings_panel.detail.message.text()
-        settings_panel.list.setCurrentRow(settings_panel.list.count() - 1)  # Rounds are picked, never typed.
+        settings_panel.list.setCurrentRow(settings_panel.list.count() - 1)
         assert not settings_panel.detail.choice.isEditable() and settings_panel.detail.hint.isHidden()
+        for mode in ("0", "exact", ""):
+            choice = settings_panel.detail.choice
+            choice.setCurrentIndex(choice.findData(mode))
+            choice.activated.emit(choice.currentIndex())
+            assert _wait(lambda expected=mode: window.cut_mode == expected)
+            assert window.cuts_button.isChecked() == (mode != "0")
+            saved = json.loads((tmp_path / "settings.json").read_text())
+            assert saved.get("CLIPFLOW_CUT_MARKERS", "") == mode
         settings_panel.nav.setCurrentRow(0)  # General: the folders and the agent.
 
         def general():
@@ -1291,6 +1408,72 @@ def test_viewing_an_older_edit_shows_where_the_agent_works(tmp_path, monkeypatch
         app.processEvents()
 
 
+def test_silent_preview_shows_optional_cut_ticks_in_both_views(tmp_path, monkeypatch):
+    from clipflow.live.player_service import FrameIndex
+    from clipflow.setup import settings
+
+    monkeypatch.delenv("CLIPFLOW_CUT_MARKERS", raising=False)
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
+    (tmp_path / "settings.json").write_text('{"CLIPFLOW_CUT_MARKERS": "0"}')
+    scans = []
+    detect = FrameIndex.detect_cuts
+
+    def record(clock, cancelled):
+        scans.append(clock.path)
+        return detect(clock, cancelled)
+
+    monkeypatch.setattr(FrameIndex, "detect_cuts", record)
+    app = QApplication.instance() or QApplication([])
+    folder, movie = tmp_path / "output/live", tmp_path / "silent.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "color=black:s=160x90:r=24:d=2,negate=enable='gte(t,1)'", "-c:v", "libx264", str(movie)], check=True)
+    publish(movie, folder, why="Cut from black to white after one second.")
+    window = LiveWindow(folder, tmp_path / "tmp", base=tmp_path)
+    window.show()
+    rail = window.seek
+    try:
+        assert _wait(lambda: window.meta and not window.hearing.handlers)
+        assert window.cut_mode == "0" and not scans and not rail.cuts
+        assert window.cuts_button.isVisible() and not window.cuts_button.isChecked()
+        QTest.mouseClick(window.cuts_button, Qt.MouseButton.LeftButton)
+        assert window.cuts_button.isChecked() and "CLIPFLOW_CUT_MARKERS" not in settings.load()
+        assert _wait(lambda: rail.cuts == [1.0])
+        assert rail.estimated and "estimated" in rail.toolTip()
+        window.player.jump_cut(1)
+        assert _wait(lambda: window.player.frame == 24)
+        window.set_cut_markers("exact")
+        assert not window.hearing.handlers and not rail.cuts and "estimated" not in rail.toolTip()
+        window.meta.update(cuts=[24], cuts_known=True)
+        window.draw_rail()
+        assert rail.cuts == [1.0] and not rail.estimated
+        QTest.mouseClick(window.cuts_button, Qt.MouseButton.LeftButton)
+        assert not rail.cuts and window.meta["cuts"] == [24]
+        assert not window.cuts_button.isChecked() and settings.load()["CLIPFLOW_CUT_MARKERS"] == "0"
+        QTest.mouseClick(window.cuts_button, Qt.MouseButton.LeftButton)
+        assert window.cut_mode == "exact" and settings.load()["CLIPFLOW_CUT_MARKERS"] == "exact"
+        assert rail.cuts == [1.0] and window.cuts_button.isChecked()
+        assert len(scans) == 1
+        rail.show_muted(True)
+        for compact in (False, True):
+            rail.set_compact(compact)
+            rail.resize(506, 20 if compact else 40)
+            rail.show_cuts([], False)
+            plain = rail.grab().toImage()
+            for estimated in (True, False):
+                rail.show_cuts([1.0], estimated)
+                shot = rail.grab().toImage()
+                scale = shot.devicePixelRatio()
+                x, y = int((rail._x(1.0) + 0.5) * scale), int((rail.height() - 3) * scale)
+                assert shot.pixelColor(x, y) != plain.pixelColor(x, y)
+                assert shot.pixelColor(x + 2, y) == plain.pixelColor(x + 2, y)
+                top = int((rail.height() - 5) * scale)
+                assert (shot.pixelColor(x, top) == plain.pixelColor(x, top)) == estimated
+    finally:
+        window.close()
+        app.processEvents()
+        settings.save("CLIPFLOW_CUT_MARKERS", "")
+
+
 def test_the_rail_shows_loudness_and_turns_gray_while_muted(tmp_path):
     app = QApplication.instance() or QApplication([])
     folder, movie = tmp_path / "output/live", tmp_path / "one.mp4"
@@ -1366,7 +1549,7 @@ def test_full_screen_shows_only_the_picture_until_it_is_left(tmp_path, monkeypat
         assert window.transport.height() < normal_height
         assert not any(widget.isVisible() for widget in editing)
         assert all(widget.isVisible() for widget in (window.play, window.clock, window.volume, window.mute,
-                                                     window.speed, window.loop, window.full_button))
+                                                     window.speed, window.loop, window.cuts_button, window.full_button))
         assert window.clock.text() == "00:00 / 00:02"
         assert window.seek.compact and not window.seek.toolTip()
         assert _wait(lambda: window.seek.maximum() >= 2000)
@@ -1553,7 +1736,8 @@ def test_qt_note_keeps_what_the_user_drew_on_its_frame(tmp_path):
 
 
 @pytest.mark.parametrize("layout", ["i420", "nv12"])
-def test_a_playback_picture_is_shrunk_with_its_colors(layout):
+@pytest.mark.parametrize("width,height", [(330, 186), (172, 96), (160, 90)])
+def test_a_playback_picture_is_shrunk_with_its_colors(layout, width, height):
     import cv2
     import numpy as np
 
@@ -1561,17 +1745,18 @@ def test_a_playback_picture_is_shrunk_with_its_colors(layout):
 
     picture = np.zeros((360, 640, 3), np.uint8)
     picture[:, :320], picture[:, 320:] = (40, 60, 200), (190, 120, 30)
-    planes, code = cv2.cvtColor(picture, cv2.COLOR_BGR2YUV_I420), cv2.COLOR_YUV2BGR_I420
+    planes = cv2.cvtColor(picture, cv2.COLOR_BGR2YUV_I420)
+    chroma = list(planes[360:].reshape(2, 180, 320))
     if layout == "nv12":
-        chroma = planes[360:].reshape(2, 180, 320)
-        planes, code = np.vstack([planes[:360], np.dstack(list(chroma)).reshape(180, 640)]), cv2.COLOR_YUV2BGR_NV12
+        chroma = [np.dstack(chroma)]
 
-    image = convert(planes, code, (330, 1000))
-    assert (image.width(), image.height()) == (330, 186)
-    for x, expected in ((60, (200, 60, 40)), (270, (30, 120, 190))):
-        color = image.pixelColor(x, 90)
+    image = convert(planes[:360], chroma, (width, 1000))
+    assert (image.width(), image.height()) == (width, height)
+    for x, expected in ((width // 4, (200, 60, 40)), (3 * width // 4, (30, 120, 190))):
+        color = image.pixelColor(x, height // 2)
+        assert color.alpha() == 255
         assert np.abs(np.subtract((color.red(), color.green(), color.blue()), expected)).max() <= 4
-    assert convert(planes, code, (2000, 2000)).width() == 640
+    assert convert(planes[:360], chroma, (2000, 2000)).width() == 640
 
 
 def test_unfolding_agent_actions_keeps_the_clicked_line_in_place():

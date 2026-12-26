@@ -36,6 +36,12 @@ class Player(QObject):
     def __init__(self, window):
         super().__init__(window)
         self.window = window
+        self._fixed_clock: tuple[float, list[float]] = (1.0, [])
+        self._active_clock = None
+        self._retire = QTimer(self)
+        self._retire.setSingleShot(True)
+        self._retire.setInterval(1500)
+        self._retire.timeout.connect(self._release_decoder)
         self.frame = 0
         self.at = 0.0
         self.settling: Optional[int] = None
@@ -70,7 +76,18 @@ class Player(QObject):
         self.media.errorOccurred.connect(self._failed)
         self.loops.timeout.connect(self._loop_tick)
 
+    def _release_decoder(self):
+        """Return the stepping decoder's buffers after playback has resumed."""
+        def release():
+            if self._active_clock is not None:
+                self._active_clock.release()
+                self._active_clock = None
+
+        # Serialize with exact seeks and prefetch on the same worker.
+        self.window.run_job("retire", release, lambda _: None)
+
     def stop(self):
+        self._retire.stop()
         self.loops.stop()
         self.media.stop()
         self.video_pool.clear()
@@ -102,6 +119,7 @@ class Player(QObject):
         # A seek or play() sent before the file has opened can be dropped, and playback then starts near 0;
         # _status repeats both once the media reports it is loaded.
         self.opening, self.loading = (ms, playing), False
+        self.feed.drop()
         self.media.setSource(QUrl.fromLocalFile(str(path)))
         self.media.setPosition(ms)
         if not playing:
@@ -136,7 +154,11 @@ class Player(QObject):
         if meta.get("times"):
             return meta["times"]
         fps, count = meta.get("fps") or 1, meta.get("count") or 0
-        return [i / fps for i in range(count)]
+        rate, times = self._fixed_clock
+        if rate != fps or len(times) != count:
+            times = [i / fps for i in range(count)]
+            self._fixed_clock = fps, times
+        return times
 
     def frame_at(self, seconds: float) -> int:
         times = self.frame_times()
@@ -220,6 +242,7 @@ class Player(QObject):
         self.settle(None)
         self.stepping = None
         self.window.view.show_still(None)
+        self.feed.drop()
         self.media.setPosition(ms)
 
     def go_to_time(self, seconds: float):
@@ -251,6 +274,8 @@ class Player(QObject):
         if not times or self.window.current is None:
             return
         index = max(0, min(len(times) - 1, index))
+        self._retire.stop()
+        forward = index == self.frame + 1
         self.frame = self.stepping = index
         self.settle(int(times[index] * 1000))  # The rail goes straight to the stepped frame.
         if not self.window.seek.isSliderDown():
@@ -260,14 +285,24 @@ class Player(QObject):
 
         def decode():
             clock, _ = self.window.session.load(item["id"], item["path"])
-            return bgr_image(clock.pixels(index))
+            if self._active_clock is not clock:
+                if self._active_clock is not None:
+                    self._active_clock.release()
+                self._active_clock = clock
+            pixels = clock.pixels(index, cancelled=lambda: self.stepping != index or self.window.current is not item)
+            return None if pixels is None else (bgr_image(pixels), clock)
 
-        def shown(image):
+        def shown(result):
+            if result is None:
+                return
+            image, clock = result
             # Play, a scrub or a newer step clears `stepping`; a late frame must not pull playback back.
             if self.window.current is item and self.stepping == index:
                 self.stepping = None
                 self.window.view.show_still(image)
                 self.media.setPosition(int(times[index] * 1000))
+                if forward:
+                    self.window.run_job("ahead", lambda: clock.prefetch(index), lambda _: None)
 
         self.window.run_job("frame", decode, shown)
 
@@ -352,6 +387,8 @@ class Player(QObject):
                 self._restart_loop()
 
     def _state(self, state):
+        if state == QMediaPlayer.PlaybackState.PlayingState:
+            self._retire.start()
         self.window.play.setText("pause" if state == QMediaPlayer.PlaybackState.PlayingState else "play")
         if state != QMediaPlayer.PlaybackState.StoppedState:
             self.window.comparison.sync()

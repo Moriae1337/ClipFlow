@@ -248,6 +248,7 @@ class LibraryPanel(Panel):
 
     def open(self):
         """Show what the panel showed last time and read everything again behind it."""
+        self.ahead.stop()
         super().open()
         self.wanted = self.item and self.item["key"]
         self.fresh.clear()
