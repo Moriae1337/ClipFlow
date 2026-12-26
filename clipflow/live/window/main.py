@@ -210,7 +210,6 @@ class LiveWindow(QWidget):
         """Make the status line and the buttons that open panels."""
         top = QHBoxLayout()
         top.setContentsMargins(12, 4, 12, 4)
-        top.addWidget(make_label("> clipflow", GREEN))
         self.status = make_label("", DIM)
         top.addWidget(self.status, 1)
         self.latest = QCheckBox("latest")

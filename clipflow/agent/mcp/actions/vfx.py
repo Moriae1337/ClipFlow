@@ -131,7 +131,8 @@ def register_vfx(registry, jobs):
         start_frame: Annotated[StrictInt, Field(ge=0)],
         duration_frames: Annotated[StrictInt, Field(ge=3, le=60)],
         candidates: Annotated[list[str | dict], Field(
-            min_length=1, max_length=3, description='Library IDs or stacks such as {"effects":[{"kind":"zoom_blur"}]}.')],
+            min_length=1, max_length=3,
+            description='Library IDs or stacks such as {"effects":[{"kind":"zoom_blur"}]}.')] | None = None,
         cut_frame: StrictInt | None = None,
         images: bool = True,
         movie: bool = False,
@@ -139,9 +140,12 @@ def register_vfx(registry, jobs):
         include_draft_settings: bool = False,
         combine: bool | None = None,
         adapt: Adaptation | None = None,
+        intent: Annotated[str, Field(min_length=1, max_length=300)] | None = None,
     ):
         """Compare VFX IDs, unsaved recipes or inline stacks {"effects":[...]} on a constant-rate video.
 
+        Describe the desired look in intent for up to two built-in shot effects against bypass,
+        or give explicit candidates for full control, cuts, overlays and adaptations.
         A candidate can be a raw transition object with duration_frames or {"recipe": {...}, "frames": 12}.
         Compare 1-3 candidates. Set cut_frame for joins. Drafts automatically return duplicate_check
         against library samples and preview_max_error against earlier drafts (8-bit RGB).
@@ -163,9 +167,19 @@ def register_vfx(registry, jobs):
         """
         from clipflow.picture.trials.visual_audition import audition
 
+        if (intent is None) == (candidates is None):
+            raise ValueError("Give either intent or candidates")
+        if intent is not None:
+            if not intent.strip():
+                raise ValueError("Describe the shot effect in intent")
+            if cut_frame is not None or overlay is not None or adapt is not None or combine:
+                raise ValueError("Use explicit candidates for cuts, overlays, adaptations or combinations")
+            combine = False
+
         # Two of two agents gave one bare effect here first. It can only mean a stack of one.
-        candidates = [dict(effects=[item]) if isinstance(item, dict) and "kind" in item
-                      and not item.keys() & {"effects", "recipe", "duration_frames"} else item for item in candidates]
+        if candidates is not None:
+            candidates = [dict(effects=[item]) if isinstance(item, dict) and "kind" in item
+                          and not item.keys() & {"effects", "recipe", "duration_frames"} else item for item in candidates]
         key = session_key()
         context = None
         if combine is None and cut_frame is None and (images or movie):
@@ -189,6 +203,7 @@ def register_vfx(registry, jobs):
             context,
             adapt,
             grants,
+            intent,
         )
         caption = "bypass first, then candidates on identical columns"
         if result.get("automatic_layer", {}).get("status") == "compared":

@@ -1,4 +1,0 @@
-interface:
-  display_name: "ClipFlow Editing"
-  short_description: "Plan and review a video edit with ClipFlow"
-  default_prompt: "Use $clipflow-editing to build an editable cut from my footage and review the result."

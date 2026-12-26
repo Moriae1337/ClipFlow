@@ -22,12 +22,16 @@ async def _listening_copies(actions, report):
     from mcp.types import TextContent
 
     parts = [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
-    for row in report["takes"]:
-        parts.append(TextContent(type="text", text=row["name"]))
+    if "takes" in report:
+        previews = [(row["name"], row["preview"]) for row in report["takes"]]
+    else:
+        previews = list(report["stems"].items())
+    for name, path in previews:
+        parts.append(TextContent(type="text", text=name))
         start = 0
         # One listening copy holds at most 5 s, so a longer take arrives in ordered parts.
         while start < report["duration"] - 1e-3:
-            args = dict(path=row["preview"], start=start, end=min(start + 5, report["duration"]))
+            args = dict(path=path, start=start, end=min(start + 5, report["duration"]))
             parts.extend(await actions.call("review_edit", "listen", args))
             start += 5
     return parts
@@ -83,15 +87,12 @@ def register_sound(server, jobs, actions, render, local):
         options: dict,
         action: Literal["compare", "separate", "align", "revise", "voices", "narrate"] = "compare",
     ):
-        """Compare original, BandIt and Demucs for up to 10 s. Options: path, start, end in source seconds.
-
-        Optional environment (default true), model (both/bandit/demucs/auto/adaptive), bed and bed_start for context.
-        Adaptive also tries Demucs on possible voice gaps. Audition selected_stem before use.
-        Separate model=auto tries BandIt then Demucs for voice. Check environment_available.
-        Use a bed without the source. Listen before choosing. Separate returns stems only and
-        takes up to four ranges=[[start,end]] in one call instead of start and end.
-        Revise replaces a trial's dialogue with explicit lines and requires a new check_cut.
-        Voice-over: voices, narrate.
+        """Compare path,start,end (source seconds, up to 10 s). Hear original + dry stems=["effects"]
+        or ["speech","demucs_vocals"]. Omit stems for matched mixes with optional model (both/bandit/demucs/
+        auto/adaptive), environment (default true), bed without source and bed_start.
+        Separate returns paths, accepts up to four ranges=[[start,end]]. Auto tries BandIt then Demucs for voice,
+        adaptive also on possible gaps. Listen to selected_stem and check environment_available.
+        Revise dialogue with explicit lines then check_cut again. Voice-over: voices, narrate.
         """
         if action == "separate":
             return await _separate(jobs, actions, options)
@@ -126,7 +127,7 @@ def register_sound(server, jobs, actions, render, local):
         Use source(path) to copy an editable sound. See docs/custom-sfx.md for clipflow.sdk.render_sfx_draft.
         Publish a draft path with check_only for duplicates or personal=true on request.
         Index status uses the last search folders by default. Use action=start inside options to start.
-        Also supports browse, synthesize, save, recipes and apply. See project_context for fields.
+        Also browse, synthesize (impact duration up to 1 s), save, recipes and apply.
         """
         nonlocal last_sound_folders
         if action == "index":

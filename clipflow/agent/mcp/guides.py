@@ -14,6 +14,8 @@ from clipflow.picture.effects.personal import Publication
 from clipflow.setup import api_keys
 
 GUIDE_SETS = {
+    "@audition": ("compose_layers.audition", "compose_layers.segment", "compose_layers.sequence",
+                  "explore_motion.compare", "design_sound.compare"),
     "@effects": tuple(f"compose_layers.adjust.{name}" for name in (
         "LayerGrade", "EffectStack", "TransformEffect", "ScalarCurve", "LightEffect",
         "OpacityEffect", "CameraShakeEffect", "ZoomBlurEffect", "ScalarKey",
@@ -77,8 +79,24 @@ def field_guide(report, definition=None):
     }
 
 
-async def context_report(jobs, actions, guide_for, action, guides):
+async def context_report(jobs, actions, guide_for, action, guides, *, scoped=False, server=None):
     """Return field guides for several actions, or one action's full schema."""
+    async def describe(group, operation):
+        if group == "inspect_scene" and operation == "view" and server is not None:
+            tool = next(tool for tool in await server.list_tools() if tool.name == group)
+            schema = tool.inputSchema
+            fields = {k: v for k, v in schema["properties"].items() if k not in ("action", "options")}
+            return dict(group=group, action=operation, options={**schema, "properties": fields},
+                        note="Pass these directly beside action. Use start/end or shots.")
+        if scoped and group == "inspect_media":
+            from clipflow.agent.mcp.tools.scoped_inspection import Frames, Measure, Window
+
+            model = {"frames": Frames, "measure": Measure, "listen": Window}.get(operation)
+            if model:
+                return dict(group=group, action=operation, options=model.model_json_schema(),
+                            note="Single window. Pass path beside action. Use file seconds.")
+        return await describe_context(jobs, actions, group, operation)
+
     if guides is not None:
         if guide_for is not None or action is not None:
             raise ValueError("Use guides alone")
@@ -86,20 +104,27 @@ async def context_report(jobs, actions, guide_for, action, guides):
         result = {}
         reports = {}
         for name in guides:
-            parts = name.split(".")
+            parts = ("plan_cut.timing" if name in ("plan_cut", "plan_cut.plan") else name).split(".")
             key = tuple(parts[:2])
             try:
                 if len(parts) not in (2, 3) or not all(parts):
                     raise ValueError("Expected tool.action or tool.action.Definition")
                 if key not in reports:
-                    reports[key] = await describe_context(jobs, actions, *key)
-                result[name] = field_guide(reports[key], parts[2] if len(parts) == 3 else None)
+                    reports[key] = await describe(*key)
+                definition = parts[2] if len(parts) == 3 else None
+                aliases = {"Bloom": "LightEffect", "Transform": "TransformEffect", "Opacity": "OpacityEffect"}
+                resolved = aliases.get(definition, definition) if key == ("export_edit", "project") else definition
+                result[name] = field_guide(reports[key], resolved)
+                if resolved != definition:
+                    result[name]["definition"] = resolved
+                if key[0] == "inspect_media" or key == ("inspect_scene", "view"):
+                    result[name]["note"] = reports[key]["note"]
             except ValueError as error:
                 if len(guides) == 1:
                     raise
                 result[name] = {"error": str(error)}
         return {"guides": result, "note": "Field index only. Use guide_for and action for full constraints."}
-    return await describe_context(jobs, actions, guide_for, action)
+    return await describe(guide_for, action)
 
 
 EFFECT_ACTIONS = {"effects_at": EffectsAt, "extract_recipe": ExtractRecipe}

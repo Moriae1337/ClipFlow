@@ -116,3 +116,28 @@ def test_comment_advice_waits_for_a_comment():
     assert "Leave resolution to the user" in sent("status", feedback={"items": [{"id": 1}]})["advice"]
     assert "advice" not in sent("feedback", feedback={"items": [{"id": 1}]})
     assert sent("start", stage="refine")["advice"].startswith("Follow next.")
+
+
+def test_sound_work_does_not_trigger_picture_instructions():
+    from mcp.types import TextContent
+
+    given, connection = advice.Advice(), type("Connection", (), {})()
+    parts = [TextContent(type="text", text="{}")]
+    result = given.attach(connection, "design_sound.search", {}, parts)
+    hint = json.loads(result[0].text)["advice"]
+    assert "design_sound.compare" in hint
+    assert "compose_layers" not in hint and "explore_motion" not in hint
+
+
+def test_export_guidance_is_independent_of_tempo_and_sound_repetition():
+    from mcp.types import TextContent
+
+    def guidance(speed, repeats):
+        track = dict(role="sfx", events=[dict(path="clock.wav")] * repeats)
+        plan = dict(edit=dict(clips=[dict(speed=speed)]), audio=dict(tracks=[track]))
+        parts = [TextContent(type="text", text="{}")]
+        connection = type("Connection", (), {})()
+        result = advice.Advice().attach(connection, "export_edit.project", dict(options=dict(plan=plan)), parts)
+        return json.loads(result[0].text)["advice"]
+
+    assert guidance(1, 1) == guidance(0.5, 1) == guidance(1, 6)

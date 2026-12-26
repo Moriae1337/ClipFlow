@@ -52,7 +52,10 @@ def prepare(jobs, video, request: Prepare):
         if request.overview and "shots" in source and source["state"] in ("preparing", "done"):
             report["overview"] = jobs.look_source(video, *request.overview, include_frames=False)
         if source["state"] == "preparing":
-            report["next"] = "Study the song now. Then read the shot table with wait_seconds=90."
+            report["next"] = (
+                "Study the song and overview now. For speech use inspect_scene.lines with wait_seconds=90."
+                if "overview" in report else "Study the song now. Then read the shot table with wait_seconds=90."
+            )
         return report
 
 

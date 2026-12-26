@@ -220,7 +220,7 @@ def separate_audio(
         layers, selection = _try_models(workspace, x, rate, adaptive=model == "adaptive")
     else:
         for name in (("bandit", "demucs") if model == "both" else (model,)):
-            layers.update(_infer(workspace, name, x))
+            layers.update(_infer(workspace, name, x, reuse_take=True))
     layers["original"] = x
     folder = workspace.create_run("stems-" + uuid4().hex)
     stems = {}
