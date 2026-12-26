@@ -5,6 +5,7 @@ import math
 import re
 from itertools import groupby
 from pathlib import Path
+from time import monotonic, sleep
 
 import numpy as np
 from scipy.signal import find_peaks
@@ -12,7 +13,7 @@ from scipy.signal import find_peaks
 from clipflow.picture.rendering.frame_decoder import decode_frames
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock
 from clipflow.sound.mix.accents import RATE, decode_excerpt
-from clipflow.sound.sfx.registry import LocalSFX, default_folders
+from clipflow.sound.sfx.registry import LocalSFX, default_libraries
 
 
 def surrounding_error(residual, area):
@@ -239,20 +240,11 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
                             window_seconds=window_seconds, vocals=vocals, picture=picture)
 
 
-def _local_library(ws, folders):
-    return LocalSFX(ws, folders)
-
-
-def _default_libraries(ws):
-    """Index the project folder and the shared library apart, so choosing a folder never rescans the library."""
-    return [_local_library(ws, [folder]) for folder in default_folders()]
-
-
 def index_sfx(ws, folders, action):
     """Manage background indexing for explicitly selected or configured folders."""
     from clipflow.sound.sfx.sound_search import ClapBackend, service
 
-    libraries = _default_libraries(ws) if folders is None else [_local_library(ws, folders)]
+    libraries = default_libraries(ws) if folders is None else [LocalSFX(ws, folders)]
     backend = ClapBackend(ws)
     return _joined(libraries, [service(ws).control(local, backend, action) for local in libraries])
 
@@ -271,7 +263,28 @@ def resume_sfx(ws):
     """Recheck provider configuration and bindings before restarting an interrupted job."""
     from clipflow.sound.sfx.sound_search import ClapBackend, service
 
-    service(ws).resume(lambda folders: (_local_library(ws, folders), ClapBackend(ws)))
+    service(ws).resume(lambda folders: (LocalSFX(ws, folders), ClapBackend(ws)))
+
+
+def _wait_for_first_batch(ws, libraries, reports):
+    """Share one short wait across empty indexes, polling only until any publishes files."""
+    from clipflow.sound.sfx.sound_search import ClapBackend, service
+
+    active = ("queued", "scanning", "indexing")
+    pending = [i for i, r in enumerate(reports) if r["state"] in active]
+    if not pending:
+        return []
+    backend = ClapBackend(ws)
+    deadline = monotonic() + 3
+    while pending and (remaining := deadline - monotonic()) > 0:
+        sleep(min(0.25, remaining))
+        for i in pending:
+            reports[i].update(service(ws).control(libraries[i], backend, "status"))
+        ready = [i for i in pending if reports[i]["indexed"]]
+        if ready:
+            return ready
+        pending = [i for i in pending if reports[i]["state"] in active]
+    return []
 
 
 def rank_sfx(ws, query, folders, limit=5, refresh=False, tags=None):
@@ -279,7 +292,7 @@ def rank_sfx(ws, query, folders, limit=5, refresh=False, tags=None):
     from clipflow.sound.sfx.metadata import normalize
     from clipflow.sound.sfx.sound_search import search_index
 
-    libraries = _default_libraries(ws) if folders is None else [_local_library(ws, folders)]
+    libraries = default_libraries(ws) if folders is None else [LocalSFX(ws, folders)]
     if not re.search(r"[^\W_]", query) or not 1 <= limit <= 10:
         raise ValueError("Use a query and a limit of 1–10.")
     if tags:
@@ -287,6 +300,9 @@ def rank_sfx(ws, query, folders, limit=5, refresh=False, tags=None):
             raise ValueError("Use non-empty tag names.")
     # Later indexes start even when the project folder already fills the answer.
     reports = [search_index(local, query, limit, refresh, *([tags] if tags else [])) for local in libraries]
+    if ws.detached_sfx and not any(r["matched"] for r in reports):
+        for i in _wait_for_first_batch(ws, libraries, reports):
+            reports[i] = search_index(libraries[i], query, limit, False, tags)
     if len(reports) == 1:
         return reports[0]
     # The user's own sounds lead, and at least half of the answer stays for the shared library.
@@ -300,7 +316,7 @@ def ready_sounds(ws, query):
     """Return references of the ten closest indexed sounds per library, the project folder's first. Never starts indexing."""
     from clipflow.sound.sfx.sound_search import ready_paths
 
-    return [path for local in _default_libraries(ws) for path in ready_paths(local, query, 10)]
+    return [path for local in default_libraries(ws) for path in ready_paths(local, query, 10)]
 
 
 def _motion(samples, mouth, adaptive=False):

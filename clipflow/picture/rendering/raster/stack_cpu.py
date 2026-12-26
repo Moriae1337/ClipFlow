@@ -24,6 +24,7 @@ from clipflow.core.contracts.effects.effect_stack import (
     EffectStack,
     GraphSample,
     LayerSample,
+    PythonSample,
     sample_leaf,
 )
 from clipflow.core.contracts.effects.fractal_noise import NoiseSample
@@ -210,7 +211,7 @@ def _graph(image, op: GraphSample, *, frame, scope, maps, yuv, matrix, rgb_luma)
     height, width = image.shape[:2]
     for node in nodes:
         if isinstance(node, ApplyNode):
-            leaf = sample_leaf(node.effect, op.progress, width, height, op.transform_progress)
+            leaf = sample_leaf(node.effect, op.progress, width, height, op.transform_progress, op.frame_count)
             result = apply_sample(
                 cache[node.source], leaf, frame=frame, scope=scope, maps=maps,
                 yuv=yuv, matrix=matrix, rgb_luma=rgb_luma, progress=op.progress,
@@ -309,6 +310,18 @@ def apply_sample(
         return process_light(image, op.kind, op.params, op.tint) if preview else light_layer(image, op, space)
     if isinstance(op, NoiseSample):
         return texture(image, op, yuv=yuv)
+    if isinstance(op, PythonSample):
+        from clipflow.picture.rendering.raster.blend import encode_rgb, straight_rgb
+
+        alpha = image[..., 3:].clip(0, 1)
+        rgba = np.concatenate((straight_rgb(image, space) * alpha, alpha), axis=2)
+        if op.effect._render is None:
+            raise ValueError("Prepare saved Python effects with a workspace before rendering.")
+        result = op.effect._render(op, frame, rgba)
+        if not yuv:
+            return result
+        alpha = result[..., 3:]
+        return np.concatenate((encode_rgb(straight_rgb(result, "rgb"), space) * alpha, alpha), axis=2)
     if isinstance(op, PixelSample):
         from clipflow.picture.rendering.pixel.engine import apply_pixel_code
 

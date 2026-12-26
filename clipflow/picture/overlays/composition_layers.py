@@ -21,6 +21,7 @@ from clipflow.core.contracts.mask import MaskRegistry
 from clipflow.core.contracts.scalar_curve import ScalarCurve
 from clipflow.core.files import digest_json, write_json_atomic
 from clipflow.core.workspace import Workspace
+from clipflow.picture.effects.python.runtime import prepare_python
 from clipflow.picture.overlays.assets import materialize
 from clipflow.picture.rendering.overlay_sources import (
     base_composition,
@@ -201,6 +202,7 @@ def _save(
     replacement: tuple[Composition, str, bool] | None = None,
 ) -> dict:
     updated = Composition.model_validate({**plan.model_dump(), "layers": layers})
+    prepare_python(ws, updated.layers, updated.fps)
     _mask_reader(ws, updated)
     if replacement is not None:
         previous, layer_id, allow_alpha_loss = replacement
@@ -440,6 +442,7 @@ def preview_composition(
 
 def resolve_files(ws: Workspace, plan: Composition) -> dict[str, Path]:
     """Validate the base clock and resolve all physical inputs before rendering."""
+    prepare_python(ws, plan.layers, plan.fps)
     paths = {"base": ws.video(plan.layers[0].source_id, allow_generated=True)}
     actual = base_composition(paths["base"], plan.layers[0].source_id, plan.id)
     if actual != plan.model_copy(update={"layers": plan.layers[:1]}):
@@ -497,6 +500,7 @@ def prepare_project_layers(ws: Workspace, scene: Composition):
         _check_source(path, layer, scene)
         paths[layer.id] = path
     pinned = _pin_masks(ws, scene)
+    prepare_python(ws, pinned.layers, pinned.fps)
     return pinned, paths, _mask_reader(ws, pinned)
 
 

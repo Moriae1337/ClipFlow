@@ -27,7 +27,9 @@ Music sets mood and movement. Find its changes and strong moments with `inspect_
 
 ## Sounds
 
-Add a sound to give an action weight, connect shots across a transition or make a moment memorable. Take it from the scene with `prepare_audio.separate`, find it in the library with `design_sound.search`, or create it: with the Sound plugin if you have it, or a simple noise or whoosh with `design_sound.synthesize`. Compare options with `design_sound.compare`. Set `anchor: "peak"` to land the sound exactly on a frame.
+Keep the original if the action reads. For key cues, compare the literal sound with similar motion in another material. Try welding sparks for scattering particles, reversed cracking ice for their return.
+
+Extract (`prepare_audio.separate`), find (`design_sound.search`) or create sounds (`design_sound.synthesize` or the Sound plugin). Listen against the original in `design_sound.compare`. Layer only missing attack, body or tail. Match rate to motion. Use `anchor: "peak"` for contact peaks.
 
 ## Processing
 

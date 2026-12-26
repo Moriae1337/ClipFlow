@@ -21,7 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         help="Available commands",
-        metavar="{live,blender,graphics-trust}",
+        metavar="{live,blender,graphics-trust,vfx-trust}",
         parser_class=cast(
             type[argparse.ArgumentParser], partial(argparse.ArgumentParser, allow_abbrev=False)
         ),
@@ -50,6 +50,11 @@ def build_parser() -> argparse.ArgumentParser:
                          help="With Graphics trust enabled, live batches run immediately.")
     blender.add_argument("--request", type=Path, required=True, help="Workspace JSON request.")
     blender.add_argument("--approve-sha256", help="Execute only the reviewed input digest.")
+
+    vfx = subparsers.add_parser("vfx-trust", help="Manage a Python effect revision for one workspace.")
+    vfx.add_argument("action", choices=("allow", "status", "revoke"))
+    vfx.add_argument("id")
+    vfx.add_argument("--workspace", type=Path, default=Path.cwd())
 
     trust = subparsers.add_parser("graphics-trust", help="Manage Graphics trust for all projects.")
     trust.add_argument("action", choices=["status", "allow", "revoke"], nargs="?", default="status")
@@ -102,6 +107,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if args.command == "graphics-trust":
         return _graphics_trust(args)
+    if args.command == "vfx-trust":
+        from clipflow.picture.effects.python.runtime import manage
+
+        return manage(args)
     settings.apply()
     api_keys.apply()
     if args.command == "download-model":

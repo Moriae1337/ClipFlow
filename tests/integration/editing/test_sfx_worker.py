@@ -44,6 +44,19 @@ def test_restart_pause_stop(workspace, monkeypatch):
     assert len(starts) == 3
 
 
+def test_search_reuses_monitor_before_its_first_heartbeat(workspace, monkeypatch):
+    from types import SimpleNamespace
+
+    starts = []
+    monitor = SimpleNamespace(poll=lambda: None)
+    monkeypatch.setattr(sfx_worker, "_MONITORS", {})
+    monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: starts.append(args) or monitor)
+    for action in ("search", "status", "search"):
+        report = sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
+        assert report["state"] == "queued"
+    assert len(starts) == 1
+
+
 def test_legacy_writer_is_not_replaced(workspace, monkeypatch):
     monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: pytest.fail("duplicate worker"))
     with open_index(workspace) as db, db:

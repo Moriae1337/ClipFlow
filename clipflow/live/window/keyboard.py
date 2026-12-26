@@ -91,6 +91,8 @@ class Keyboard:
             once = {Qt.Key.Key_C: window.comparison.add if shift else window.comparison.toggle,
                     Qt.Key.Key_W: window.comparison.toggle_wipe,
                     Qt.Key.Key_F: window.full.toggle, Qt.Key.Key_F11: window.full.toggle}
+            if not alt:
+                once[Qt.Key.Key_K] = window.switch_cut_mode if shift else window.cuts_button.click
         once[Qt.Key.Key_D] = window.changes.toggle
         replaying = not window.replay.panel.isHidden() and not (ctrl or alt or shift)
         if replaying and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):

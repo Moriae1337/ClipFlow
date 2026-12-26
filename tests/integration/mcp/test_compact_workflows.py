@@ -29,6 +29,21 @@ def server(tmp_path):
     return create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
 
 
+def test_context_prepares_sound_search_but_status_does_not(tmp_path, monkeypatch):
+    from clipflow.sound.sfx import sound_cues, sound_search
+
+    ws = Workspace(tmp_path)
+    ws.detached_sfx = True
+    server = create_server(SimpleNamespace(workspace=ws))
+    prepare = Mock()
+    monkeypatch.setattr(sound_search, "warm_up", prepare)
+    monkeypatch.setattr(sound_cues, "index_sfx", Mock(return_value={"state": "idle"}))
+    call(server, "design_sound", action="index", options={})
+    prepare.assert_not_called()
+    call(server, "project_context", guide_for="design_sound")
+    prepare.assert_called_once_with(ws)
+
+
 def test_sound_status_remembers_only_successful_search_folders(server, monkeypatch, tmp_path):
     from clipflow.sound.sfx import sound_cues
 

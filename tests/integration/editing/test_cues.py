@@ -122,6 +122,53 @@ def test_adaptive_registration_flags_motion_and_abstains():
     assert rows[5]["acceleration_px_s2"] is rows[6]["acceleration_px_s2"] is None
 
 
+@pytest.mark.parametrize("first_batch", [0, 0.5, None])
+def test_detached_search_waits_only_for_first_available_library(tmp_path, monkeypatch, first_batch):
+    from clipflow.sound.sfx import registry, sound_cues, sound_search
+
+    ws = Workspace(tmp_path)
+    ws.detached_sfx = True
+    waits, searches = [], []
+
+    def status(local):
+        found = local.folders == ["shared:sfx"] and first_batch is not None and sum(waits) >= first_batch
+        return dict(state="indexing", partial=True, indexed=int(found))
+
+    def control(local, backend, action):
+        assert action == "status"
+        return status(local)
+
+    def search(local, query, limit, refresh, tags):
+        searches.append((local.folders[0], refresh))
+        assert (query, limit, tags) == ("crackle", 4, ["ice"])
+        progress = status(local)
+        hits = [{"path": "shared:sfx/ice.wav"}] if progress["indexed"] else []
+        return dict(progress, results=hits, matched=len(hits), skipped=[])
+
+    monkeypatch.setattr(registry, "default_folders", lambda: ["mine", "shared:sfx"])
+    monkeypatch.setattr(sound_search, "ClapBackend", lambda ws: object())
+    monkeypatch.setattr(sound_search.service(ws), "control", control)
+    monkeypatch.setattr(sound_search, "search_index", search)
+    monkeypatch.setattr(sound_cues, "monotonic", lambda: sum(waits))
+    monkeypatch.setattr(sound_cues, "sleep", waits.append)
+    result = rank_sfx(ws, "crackle", None, 4, refresh=True, tags=["ice"])
+    assert sum(waits) == (3 if first_batch is None else first_batch)
+    assert result["partial"] and result["matched"] == int(first_batch is not None)
+    assert searches == [("mine", True), ("shared:sfx", True)] + ([("shared:sfx", False)] if first_batch else [])
+
+
+@pytest.mark.parametrize("state", ["ready", "paused", "stopped", "failed"])
+def test_partial_does_not_imply_indexing(tmp_path, monkeypatch, state):
+    from clipflow.sound.sfx import sound_cues, sound_search
+
+    ws = Workspace(tmp_path)
+    ws.detached_sfx = True
+    report = dict(state=state, partial=True, matched=0, results=[])
+    monkeypatch.setattr(sound_search, "search_index", lambda *args: report)
+    monkeypatch.setattr(sound_cues, "sleep", lambda seconds: pytest.fail("No active index"))
+    assert rank_sfx(ws, "crackle", ["mine"]) == report
+
+
 def test_own_sounds_lead_but_the_shared_library_keeps_half_of_the_answer(tmp_path, monkeypatch, choose_project_folder):
     from clipflow.core.workspace import Workspace
     from clipflow.sound.sfx import sound_cues, sound_search

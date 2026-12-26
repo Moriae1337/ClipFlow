@@ -17,6 +17,7 @@ from clipflow.sound.mix.accents import RATE
 from clipflow.sound.sfx.background import BackgroundIndex
 from clipflow.sound.sfx.clap_onnx import FILES, ClapOnnx
 from clipflow.sound.sfx.clap_windows import SHORT, analyse
+from clipflow.sound.sfx.registry import default_libraries
 
 logger = logging.getLogger(__name__)
 _LOCK = Lock()
@@ -210,11 +211,21 @@ def service(ws):
         return ws.sfx_index
 
 
-def warm_up(ws):
-    """Load the text model in the background once per process, so the first search does not wait for it.
+def _prepare_indexes(ws, backend):
+    """Use search semantics so preparation respects paused, stopped and failed jobs."""
+    try:
+        libraries = default_libraries(ws)
+    except ValueError:
+        return
+    for local in libraries:
+        try:
+            service(ws).control(local, backend, "search")
+        except Exception:
+            logger.info("Could not prepare a sound library.", exc_info=True)
 
-    Does nothing without CLAP or when little memory is free. A search that starts meanwhile waits for the same load.
-    """
+
+def warm_up(ws):
+    """Prepare default indexes and the text model once in the background when memory allows."""
     global _warmed
     with _SERVICES:
         if _warmed:
@@ -227,7 +238,10 @@ def warm_up(ws):
             if free is not None and free < _WARM_MEMORY:
                 logger.info("Sound search loads at the first search: %.1f GB of memory is free.", free / 1024**3)
             elif model_directory(ws).is_dir():
-                ClapBackend(ws).text("impact")
+                backend = ClapBackend(ws)
+                if ws.detached_sfx:
+                    _prepare_indexes(ws, backend)
+                backend.text("impact")
                 logger.info("Sound search is ready.")
         except Exception:
             logger.info("Sound search was not prepared in advance.", exc_info=True)

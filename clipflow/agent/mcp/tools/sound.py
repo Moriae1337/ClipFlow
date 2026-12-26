@@ -121,13 +121,12 @@ def register_sound(server, jobs, actions, render, local):
 
     @server.tool(structured_output=False, annotations=local)
     async def design_sound(options: dict, action: str = "search", task_scope: TaskScope | None = None):
-        """Search local SFX with English query, folders and limit (1 to 10). Check partial results before deciding.
+        """Search SFX by English query, limit 1–10. Default folders include project and shared:sfx.
 
-        Compare uses base, start, end, at and either paths (1–2 sounds, auto-fit and layer) or variants.
-        Use source(path) to copy an editable sound. See docs/custom-sfx.md for clipflow.sdk.render_sfx_draft.
-        Publish a draft path with check_only for duplicates or personal=true on request.
-        Index status uses the last search folders by default. Use action=start inside options to start.
-        Also browse, synthesize (impact duration up to 1 s), save, recipes and apply.
+        Compare needs base, start, end, at and variants or paths (1–2 hits with path and best_window,
+        bare paths use the first 10 s). Index shows status for the last folders.
+        Copy with source(path). See docs/custom-sfx.md. Publish drafts with check_only for duplicates
+        or personal=true on request. Also browse, synthesize (impact up to 1 s), save, recipes and apply.
         """
         nonlocal last_sound_folders
         if action == "index":
@@ -144,7 +143,7 @@ def register_sound(server, jobs, actions, render, local):
             last_sound_folders = options.get("folders")
         if action == "compare":
             report = result if isinstance(result, dict) else json.loads(result[0].text)
-            report["note"] = "Listen to each attached take. Use review_edit action listen to replay a preview."
+            report["note"] = "Compare each take with Original. Use review_edit action listen to replay a preview."
             return await _listening_copies(actions, report)
         return result
 

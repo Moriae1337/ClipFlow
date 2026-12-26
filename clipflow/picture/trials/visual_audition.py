@@ -206,7 +206,8 @@ def _describe_card(ws, card, row):
             revision=card.revision,
             preview="stored_demo",
             sdk_transition_roles=["outgoing", "incoming", "post"],
-            needs="clipflow.sdk.prepare_python_trial",
+            effect=dict(kind="python", id=card.key, params={}),
+            needs=f"clipflow vfx-trust allow {card.key}",
         )
     else:
         item["kind"] = "recipe" if card.revision else "primitive"
@@ -239,7 +240,11 @@ def _card_tile(ws, card, row, position, *, shot):
             raise _NoPreview from error
     if card.family == "custom":
         count = min(12, card.frames)
-        return tile(card.key[:20], *_expand(ws, card, count, shot=shot), count)
+        try:
+            return tile(card.key[:20], *_expand(ws, card, count, shot=shot), count)
+        except ValueError as error:
+            # Catalog browsing never starts a worker, including for nested saved references.
+            raise _NoPreview from error
     return _reference(card, shot)
 
 
@@ -253,7 +258,7 @@ def _catalog_hint(items, media, trials, loading):
         hint += (" Audition fits editable titles to the shot. Pass adapt.parameters with matching controls "
                  "for a trusted render, or use overlay_source to copy the code.")
     if any(item["route"] == "python" for item in items):
-        hint += " For Python, pass the candidate returned by clipflow.sdk.prepare_python_trial with trusted code. Demo tiles show two stored samples."
+        hint += " For approved Python revisions pass the ID or effect object. Demo tiles show two stored samples."
     if trials:
         hint = ("Try a layer_trials entry in audition with video, start_frame and duration_frames. "
                 "Compare bypass, VFX, layer and both before choosing. " + hint)
@@ -577,7 +582,7 @@ class _Audition:
         if "transition" in body:
             count, config, body = self._fit_at_cut(item, count, config, body, expand)
         output = self.rows[0].copy()
-        for local, _, result in compare(config, body, count, self.source, self.cut):
+        for local, _, result in compare(config, body, count, self.source, self.cut, workspace=self.ws, fps=self.rate):
             output[local] = rgb(result)
             if treated is not None:
                 treated[local] = result.copy()
@@ -602,8 +607,6 @@ class _Audition:
         if key not in self.cards:
             raise ValueError(f"Unknown VFX ID {key}. Browse catalog first.")
         card = self.cards[key]
-        if card.route == "python":
-            raise ValueError("Use clipflow.sdk.prepare_python_trial with a trusted render function for this window.")
         return card
 
     def _treatment(self, key):
@@ -619,6 +622,8 @@ class _Audition:
                 raise ValueError("Supply at least one effect.")
             return None, self.frames, lambda count: (stack.model_dump(mode="json", exclude_unset=True), {})
         card = self.cards[key]
+        if card.route == "python":
+            return None, self.frames, lambda count: (dict(effects=[dict(kind="python", id=key)]), {})
         return (None, min(self.frames, card.frames or self.frames),
                 lambda count: _expand(self.ws, card, count, shot=shot))
 

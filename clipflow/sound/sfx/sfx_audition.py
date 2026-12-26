@@ -7,7 +7,7 @@ import soundfile as sf
 from scipy.signal import butter, sosfilt
 
 from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
-from clipflow.core.contracts.sound.sfx import SfxVariant, SpeechRange
+from clipflow.core.contracts.sound.sfx import SfxMatch, SfxVariant, SpeechRange
 from clipflow.core.files import write_json_atomic
 from clipflow.sound.mix.accents import RATE
 from clipflow.sound.mix.mix_measure import decode_window
@@ -60,7 +60,7 @@ def _risks(original, mix, report, first, anchor, speech):
     return dict(flags=flags, peak_offset_ms=1000 * delta, speech_checks=checks)
 
 
-def _adapt(ws, paths, pcm, anchor, speech_at_cue):
+def _adapt(ws, excerpts, pcm, anchor, speech_at_cue):
     """Fit up to two sounds to the cue and retain the dry take for comparison."""
     from clipflow.sound.mix.accents import decode_excerpt
 
@@ -68,17 +68,17 @@ def _adapt(ws, paths, pcm, anchor, speech_at_cue):
     rms = 10 * np.log10(float(np.mean(bed ** 2)) + 1e-10)
     target = float(np.clip(rms + 5, -26, -10)) - (6 if speech_at_cue else 0)
     options, layers = [], []
-    for i, path in enumerate(paths, 1):
-        samples = decode_excerpt(ws.sound_effect(path), 0, 10)
+    for i, (path, (start, duration)) in enumerate(excerpts.items(), 1):
+        samples = decode_excerpt(ws.sound_effect(path), start, duration)
         if np.max(np.abs(samples)) <= 1e-7:
             raise ValueError("Cannot align silence.")
         energy = np.cumsum(np.r_[0, np.sum(samples ** 2, axis=1)], dtype=np.float64)
         width = min(RATE // 100, len(samples))
         peak = int(np.argmax(energy[width:] - energy[:-width])) + width // 2
         left, right = max(0, peak - anchor), min(len(samples), peak + len(pcm) - anchor)
-        event = dict(path=path, offset=left / RATE, duration=(right - left) / RATE,
-                     at=(left - peak) / RATE, fade_in=.002 if left else 0,
-                     fade_out=.012 if right < len(samples) else 0)
+        event = dict(path=path, offset=start + left / RATE, duration=(right - left) / RATE,
+                     at=(left - peak) / RATE, fade_in=.002 if start or left else 0,
+                     fade_out=.012 if start or duration < 10 or right < len(samples) else 0)
         name = f"Sound {i}"
         track = dict(name=name, role="sfx", events=[event])
         if i == 1:
@@ -100,13 +100,27 @@ def _window(start, end, at):
     return first, stop, anchor
 
 
+def _excerpts(ws, paths):
+    """Use search windows when supplied and the first ten seconds for plain paths."""
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 2:
+        raise ValueError("Choose one or two distinct SFX paths.")
+    excerpts = {}
+    for item in paths:
+        if isinstance(item, str):
+            excerpts[ws.portable(item)] = (0, 10)
+        else:
+            match = SfxMatch.model_validate(item)
+            first, stop = sample_bounds(match.best_window.start, match.best_window.end, 10)
+            excerpts[ws.portable(match.path)] = (first / RATE, (stop - first) / RATE)
+    if len(excerpts) != len(paths):
+        raise ValueError("Choose one or two distinct SFX paths.")
+    return excerpts
+
+
 def _choices(variants, speech, paths, first, stop):
     """Validate the alternatives and the speech intervals of the window."""
     if paths is not None and variants is not None:
         raise ValueError("Choose paths for adaptive comparison or explicit variants.")
-    if paths is not None and (not isinstance(paths, list) or not 1 <= len(paths) <= 2
-                              or not all(isinstance(path, str) for path in paths) or len(set(paths)) != len(paths)):
-        raise ValueError("Choose one or two distinct SFX paths.")
     if paths is None and (not variants or not 1 <= len(variants) <= 8):
         raise ValueError("Supply one to eight alternatives.")
     options = [SfxVariant.model_validate(v) for v in variants or []]
@@ -188,17 +202,17 @@ def audition_sfx(ws, base, start, end, at, variants=None, speech=None, paths=Non
     """Render matched listening copies while keeping each unadjusted plan and WAV."""
     base = ws.portable(base)
     check_portable(base)
-    if isinstance(paths, list):
-        paths = [ws.portable(path) if isinstance(path, str) else path for path in paths]
     first, stop, anchor = _window(start, end, at)
     options, spans = _choices(variants, speech, paths, first, stop)
+    excerpts = _excerpts(ws, paths) if paths is not None else {}
     source = audio_media(ws, base)
-    records = _sound_records(ws, base, source, paths or {e.path for v in options for t in v.tracks for e in t.events})
+    sounds = excerpts or {e.path for v in options for t in v.tracks for e in t.events}
+    records = _sound_records(ws, base, source, sounds)
     pcm, info = decode_window(source, first, stop)
     if len(pcm) != stop - first or info["truncated"]:
         raise ValueError("Incomplete base window.")
-    if paths is not None:
-        variants, adaptation = _adapt(ws, paths, pcm, anchor, any(s.start <= at < s.end for s in spans))
+    if excerpts:
+        variants, adaptation = _adapt(ws, excerpts, pcm, anchor, any(s.start <= at < s.end for s in spans))
         options = [SfxVariant.model_validate(v) for v in variants]
     folder = ws.create_run("audition-" + uuid4().hex)
     rows = _render_takes(ws, folder, pcm, options, records, first, anchor, spans)

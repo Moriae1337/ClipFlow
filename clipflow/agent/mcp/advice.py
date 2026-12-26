@@ -59,9 +59,8 @@ ADVICE = (
      "Voice-over only on the user's request. Preview one phrase first. Use a paid service only after the user approves "
      "it."),
     (("design_sound.search", "design_sound.browse"),
-     "Search in English by material and action. Omit folders to cover the project, then shared:sfx. If partial, check "
-     "index and retry. Compare the original, two distinct candidates and a layered version with design_sound.compare. "
-     "Match distance and decay. Keep the source on a tie."),
+     "Search by material and action in English. For repetitive hits, vary the source but match attack or decay. "
+     "Pass path and best_window together in design_sound.compare paths. Keep the original on a tie."),
     (("mix_audio.from_cut", "mix_audio.place", "mix_audio.render"),
      "Add the chosen dialogue with place and do not double ambience already in that take. After rendering, replay the "
      "passage with review_edit.listen and fix masking, mistiming and distracting tails."),

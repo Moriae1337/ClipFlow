@@ -31,7 +31,9 @@ Music sets mood and movement. Find its changes and strong moments with `inspect_
 
 ## Sounds
 
-Add a sound to give an action weight, connect shots across a transition or make a moment memorable. Take it from the scene with `prepare_audio.separate`, find it in the library with `design_sound.search`, or create a simple noise or whoosh with `design_sound.synthesize`. Compare options with `design_sound.compare`. Set `anchor: "peak"` to land the sound exactly on a frame.
+Keep the original if the action reads. For key cues, compare the literal sound with similar motion in another material. Try welding sparks for scattering particles, reversed cracking ice for their return.
+
+Extract (`prepare_audio.separate`), find (`design_sound.search`) or create sounds (`design_sound.synthesize`). Check timing and overlap against the original in `design_sound.compare`. Layer only missing attack, body or tail. Match rate to motion. Use `anchor: "peak"` for contact peaks.
 
 ## Processing
 
@@ -39,7 +41,9 @@ Change a sound to convey space, distance, memory, tension or a break. Choose the
 
 ## Together
 
-Everything may play at once. If something important gets lost, change the level, the timing or the sound itself. `duck_db` lowers the music under another sound.
+Check overlapping effects together against the voice or music meant to lead. Compare RMS and peaks over the same short passage with and without the effects. Keep voice and music levels fixed. Muting a track cancels its `duck_db` effect on music, so preserve ducking by turning its gain all the way down in the comparison copy.
+
+In `design_sound.compare`, mark speech ranges and treat `speech_overlap` as a warning. If the effects risk burying a word or the beat, lower, shorten or remove a competing layer and recheck. Keep a deliberate impact that briefly takes the lead.
 
 ## Mix
 
