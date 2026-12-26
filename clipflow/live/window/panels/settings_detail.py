@@ -63,7 +63,7 @@ class SettingDetail(QWidget):
         self.art.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.art.setStyleSheet(f"background: {CARD};")
         heading = QVBoxLayout()
-        self.name = label("", TEXT, 15)
+        self.name = label("", TEXT, 15, wrap=True)
         self.state = label("", GREEN, wrap=True)
         heading.addWidget(self.name)
         heading.addWidget(self.state)
@@ -84,6 +84,9 @@ class SettingDetail(QWidget):
         self.toggle = button("")
         self.toggle.clicked.connect(self.panel.toggle_memory)
         action_row.addWidget(self.toggle)
+        self.test = button("Test connection")
+        self.test.clicked.connect(self.panel.test_connection)
+        action_row.addWidget(self.test)
         action_row.addStretch(1)
         detail.addLayout(action_row)
         self.purpose = label("", SOFT, wrap=True)
@@ -181,6 +184,8 @@ class SettingDetail(QWidget):
         self.part.hide()
         self.change.hide()
         self.toggle.hide()
+        self.test.setVisible(bool(data and (data.get("id") == "openverse" or
+                                            data["kind"] == "api_key" and (data["environment"] or data["where"]))))
         for widget in self.removal_widgets:
             widget.hide()
         if not data:
@@ -213,7 +218,7 @@ class SettingDetail(QWidget):
         self.name.setText(row["label"])
         self.state.setStyleSheet(f"color: {GREEN if saved else DIM};")
         self.state.setText(key_line(row).capitalize())
-        self.purpose.setText(row["purpose"])
+        self.purpose.setText(row["purpose"] + ("" if saved else " Paste your API key below and save it."))
         store = self.panel.result.get("key_store") or ""
         if row["environment"]:
             self.note.setText(f"{row['key']} is set in the system, so that one is used.")
@@ -252,8 +257,7 @@ class SettingDetail(QWidget):
         self.name.setText(row["label"])
         self.state.setStyleSheet(f"color: {GREEN if row['on'] else DIM};")
         self.state.setText("On for all projects" if row["on"] else "Off")
-        self.note.setText("Allow the agent to run Blender and HyperFrames scripts, inspect .blend files, "
-                          "edit copies and use Blender Live without asking again in any project.")
+        self.note.setText("Let the agent run Blender and HyperFrames scripts without asking in any project.")
         self.action.setText("Revoke trust…" if row["on"] else "Allow for all projects…")
         self.action.show()
         self.purpose.setText("Scripts run with your permissions and can access files and the network.")
@@ -272,7 +276,10 @@ class SettingDetail(QWidget):
         self.action.setVisible(bool(action) and feature["state"] in ("download", "attention") and
                                bool(feature.get("profile") or found_fix(parts)))
         self.action.setText("Download" if feature.get("profile") else (found_fix(parts) or {}).get("label", ""))
-        self.purpose.setText(" ".join(dict.fromkeys(part["purpose"] for part in parts)) or feature.get("purpose", ""))
+        purpose = " ".join(dict.fromkeys(part["purpose"] for part in parts)) or feature.get("purpose", "")
+        if feature["state"] == "download":
+            self.note.setText("Click Download to use this model on your computer.")
+        self.purpose.setText(purpose)
         self.part.blockSignals(True)
         for part in parts:
             self.part.addItem(part["label"], part["key"])
@@ -344,7 +351,7 @@ class SettingDetail(QWidget):
             self.art.setPixmap(illustration(row["key"], 128))
         self.name.setText(row["label"])
         self.state.setStyleSheet(f"color: {color};")
-        self.state.setText({"ready": "Ready", "attention": "Needs attention", "optional": "Optional, off"}[
+        self.state.setText(row.get("status_text") or {"ready": "Ready", "attention": "Needs attention", "optional": "Optional, off"}[
             row["health"]])
         self.note.setText(row.get("note") or "")
         fix = row.get("fix")
@@ -366,7 +373,7 @@ class SettingDetail(QWidget):
         self.art.hide()
         self.state.setStyleSheet(f"color: {GREEN if row['chosen'] else DIM};")
         self.state.setText("Your choice" if row["chosen"] else "Default")
-        self.note.setText(row["note"] or row.get("impact") or "For new edits. What you ask in the chat wins.")
+        self.note.setText(row["note"] or "")
         self.choice.clear()
         for value, title in row["options"]:
             self.choice.addItem(title, value)

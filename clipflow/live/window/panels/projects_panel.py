@@ -88,6 +88,7 @@ class ProjectsPanel(Panel):
         self.header.addWidget(self.filter, 1)
         body = QHBoxLayout()
         self.projects = selectable(QListWidget())
+        self.projects.setVerticalScrollMode(QListWidget.ScrollMode.ScrollPerPixel)
         self.projects.currentRowChanged.connect(lambda _: self.filling or self.show_details())
         self.projects.itemDoubleClicked.connect(lambda _: self.activate())
         self.side = QWidget()
@@ -119,6 +120,8 @@ class ProjectsPanel(Panel):
         scroll.setWidget(story)
         scroll.viewport().setAutoFillBackground(False)
         story.setAutoFillBackground(False)  # setWidget turns it on; the panel's own color shows through.
+        self.story_scroll = scroll
+        scroll.hide()
         side.addWidget(scroll, 1)
         self.open_button = button("Open", GREEN)
         self.open_button.clicked.connect(lambda: self.activate())
@@ -131,6 +134,7 @@ class ProjectsPanel(Panel):
         for widget in (self.rename_button, self.files_button, self.delete_button):
             more.addWidget(widget)
         side.addLayout(more)
+        side.addStretch()
         self.review = _DeletionReview(self)
         body.addWidget(self.projects, 1)
         body.addSpacing(16)
@@ -148,7 +152,7 @@ class ProjectsPanel(Panel):
         """Read the projects once in the background; opening the panel then shows them at once."""
         if not self.rows:
             self.early.call("projects", lambda: self._read_list(dict(action="projects")),
-                            lambda result: self.rows or self.loaded(result), lambda _: None)
+                            lambda result: self.rows or self.loaded(result), self.status.setText)
 
     def stop(self):
         """Stop reading before the window closes."""
@@ -171,8 +175,9 @@ class ProjectsPanel(Panel):
             self.status.setText("Reading projects...")
         self.ahead.stop()
         super().open()
-        self.background.call("projects", lambda: self._read_list(dict(action="projects")), self.loaded,
-                             self.status.setText)
+        if "projects" not in self.early.handlers:
+            self.background.call("projects", lambda: self._read_list(dict(action="projects")), self.loaded,
+                                 self.status.setText)
         self.filter.setFocus()
 
     def loaded(self, result):
@@ -304,8 +309,10 @@ class ProjectsPanel(Panel):
         note = {"previews": "Opening turns its finished previews into versions.", "unreadable": row["place"]}
         self.facts.setText("\n".join(filter(None, [video_facts(found and found["video"]), note.get(row["kind"])])))
         self.facts.setVisible(bool(self.facts.text()))
-        if found is None:
+        if not found or not (found["why"] or found["notes"]):
+            self.story_scroll.hide()
             return
+        self.story_scroll.show()
         if found["why"]:
             self._line(f"LAST VERSION  {version_label(found['version'])}", GREEN, 11)
             self._line(found["why"], TEXT, 12)
@@ -320,12 +327,15 @@ class ProjectsPanel(Panel):
                 self._line(f"agent > {one['reply']}", SOFT, 12)
             self.story.addSpacing(6)
         self.story.addStretch(1)
+        height = self.story.totalHeightForWidth(self.side.width())
+        self.story_scroll.setMaximumHeight(height + 2 * self.story_scroll.frameWidth())
 
     def _line(self, text: str, color: str, size: int):
         line = label("", color, size, wrap=True)
         line.setTextFormat(Qt.TextFormat.PlainText)
         line.setText(text)
         self.story.addWidget(line)
+        line.show()  # Include newly added labels in the height before the next layout pass.
 
     def _read(self, row: dict, result: dict):
         self.details[self.identity(row)] = result

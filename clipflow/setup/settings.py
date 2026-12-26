@@ -14,19 +14,19 @@ from clipflow.core.project_folder import settings_file
 # key, group, label, kind, purpose (why it exists), impact (what stops working without it)
 FIELDS = (
     ("CLIPFLOW_DATA_DIR", "Storage", "Global folder", "dir",
-     "Everything your projects share: sounds, overlays, models and cache.",
+     "Choose a folder for shared media, models and cache.",
      "Not set. Each workspace keeps its own analysis and cache."),
     (PROJECT_DIR, "Storage", "Project folder", "dir",
-     "Your own sounds, overlays and images for this edit. The agent checks here first and saves new files here.",
+     "The agent looks here first for this project's media and saves new files here.",
      "Not set. Only the global folder is used."),
     ("CLIPFLOW_LIBRARY_DIR", "Storage", "Media library", "dir",
      "Remembers analyzed videos, so nothing gets analyzed twice.",
      "All workspaces share one catalog."),
-    ("CLIPFLOW_CACHE_DIR", "Storage", "Cache", "dir",
-     "Makes repeat work faster. Safe to delete.",
+    ("CLIPFLOW_CACHE_DIR", "Storage", "Cache folder", "dir",
+     "Choose where ClipFlow stores temporary data to speed up repeat edits.",
      "Each workspace keeps its own cache."),
     ("CLIPFLOW_MODELS_DIR", "Models", "Models folder", "dir",
-     "Where downloaded AI models live.",
+     "Choose where to save new model downloads.",
      "Each workspace looks for its own models."),
     ("CLIPFLOW_CLAP_DIR", "Models", "Sound search (CLAP)", "dir",
      "Finds sounds by description, like 'heavy punch' or 'sword clash'.",
@@ -41,7 +41,7 @@ FIELDS = (
      "Adds in-between frames, so slow motion stays smooth.",
      "Slow motion will look choppy."),
     ("CLIPFLOW_BLENDER_EXE", "Tools", "Blender", "file",
-     "3D titles, camera moves and physics. Asks you before running a scene.",
+     "Create 3D titles, camera moves and physics simulations.",
      "No 3D scenes."),
     ("CLIPFLOW_NODE_EXE", "Tools", "Node.js", "file",
      "Runs on Node.js.",
@@ -53,14 +53,22 @@ FIELDS = (
      "Reuses finished masks, so re-renders are faster.",
      ""),
     ("CLIPFLOW_MEMORY", "Options", "Agent Memory", "flag",
-     "Short rules the agent follows in every edit. What you ask in the chat wins.",
+     "Open the file to edit rules for every project. Chat instructions take priority.",
      ""),
+    ("CLIPFLOW_RESOLUTION", "Editing", "Default resolution", "choice",
+     "New edits keep the original shape. Auto uses up to 1080p.", ""),
+    ("CLIPFLOW_FPS", "Editing", "Default frame rate", "choice",
+     "Choose frames per second for new edits. Auto follows the footage up to 60 fps.", ""),
+    ("CLIPFLOW_PREVIEW_QUALITY", "Editing", "Preview quality", "choice",
+     "Lower the playback resolution for smoother viewing. Exports stay full quality.", ""),
+    ("CLIPFLOW_EXPORT_DIR", "Editing", "Export folder", "dir",
+     "Choose where Ctrl+S starts when you save a video.", "Live uses your Videos folder."),
     ("CLIPFLOW_VIDEO_CRF", "Editing", "Export quality", "choice",
-     "Lower looks better but makes a bigger file. 14 to 23 suits most videos.", ""),
-    ("CLIPFLOW_EDIT_CYCLES", "Editing", "Improvement rounds", "choice",
-     "How many times the agent improves its draft. More takes longer and uses more of your limits.", ""),
-    ("CLIPFLOW_OPEN_LIVE", "Editing", "Open Live for a new edit", "choice",
-     "Opens this player by itself when the agent names a new edit or finishes its first video.", ""),
+     "Choose High for most videos. Lower numbers give more detail and larger files.", ""),
+    ("CLIPFLOW_EDIT_CYCLES", "Agent", "Improvement rounds", "choice",
+     "Choose how many times the agent revises a draft. More rounds take longer.", ""),
+    ("CLIPFLOW_OPEN_LIVE", "General", "Open Live for a new edit", "choice",
+     "Open Live automatically when the agent starts a new edit.", ""),
     ("CLIPFLOW_CUT_MARKERS", "Editing", "Cut markers", "choice",
      "Small ticks below the timeline mark cuts. Choose All cuts to also detect likely cuts in videos "
      "up to two minutes long when no cut list is available.", "Applies immediately in Live across all projects."),
@@ -68,10 +76,13 @@ FIELDS = (
 KEYS = {f[0]: f for f in FIELDS}
 # Suggested values of each "choice" setting and their labels; "" keeps the built-in default.
 CHOICES = {
-    "CLIPFLOW_VIDEO_CRF": (("", "17, high (default)"), ("14", "14, highest, larger file"), ("21", "21, good, smaller file")),
-    "CLIPFLOW_EDIT_CYCLES": (("", "2 times (default)"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
+    "CLIPFLOW_RESOLUTION": (("", "Auto"), ("720", "720p"), ("1080", "1080p"), ("1440", "1440p"), ("2160", "4K")),
+    "CLIPFLOW_FPS": (("", "Auto"), ("24", "24 fps"), ("30", "30 fps"), ("60", "60 fps")),
+    "CLIPFLOW_PREVIEW_QUALITY": (("", "Auto"), ("1080", "Up to 1080p"), ("720", "Up to 720p"), ("480", "Up to 480p")),
+    "CLIPFLOW_VIDEO_CRF": (("", "17, high"), ("14", "14, highest, larger file"), ("21", "21, good, smaller file")),
+    "CLIPFLOW_EDIT_CYCLES": (("", "2 times"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
                              ("4", "4 times")),
-    "CLIPFLOW_OPEN_LIVE": (("", "On (default)"), ("0", "Off")),
+    "CLIPFLOW_OPEN_LIVE": (("", "On"), ("0", "Off")),
     "CLIPFLOW_CUT_MARKERS": (("", "Off (default)"), ("all", "All cuts"), ("exact", "Exact cuts only"), ("0", "Off")),
 }
 # Settings that also take a typed value, with the hint their field shows.
@@ -172,7 +183,7 @@ def validate(key: str, value: str) -> str:
         raise ValueError("This file does not exist.")
     if kind == "dir" and target.exists() and not target.is_dir():
         raise ValueError("This is a file, not a folder.")
-    if key == PROJECT_DIR and not target.is_dir():
+    if key in (PROJECT_DIR, "CLIPFLOW_EXPORT_DIR") and not target.is_dir():
         raise ValueError("This folder does not exist. Create it first.")
     return str(target)
 
@@ -369,7 +380,7 @@ def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str
         return "missing", "invalid path"
     if where is None:
         return ("builtin", "") if key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_LIBRARY_DIR", "CLIPFLOW_CACHE_DIR",
-                                          "CLIPFLOW_MODELS_DIR", PROJECT_DIR) else ("off", "")
+                                          "CLIPFLOW_MODELS_DIR", "CLIPFLOW_EXPORT_DIR", PROJECT_DIR) else ("off", "")
     if kind == "file":
         found = where.is_file()
     else:
@@ -482,13 +493,12 @@ FEATURES = (
      (), None, None),
     ("scenes", "Blender", "3D scenes, depth and physics", ("CLIPFLOW_BLENDER_EXE",), (), None, None),
 )
-# Where each plain setting is shown; features hold the rest. True marks one shown only when it is broken,
-# and the global folder also while it is not set.
+# Plain settings shown in each section of Live.
 SECTIONS = dict(
-    editing=(("CLIPFLOW_VIDEO_CRF", False), ("CLIPFLOW_EDIT_CYCLES", False),
-             ("CLIPFLOW_OPEN_LIVE", False),),
-    storage=(("CLIPFLOW_DATA_DIR", True), (PROJECT_DIR, False), ("CLIPFLOW_LIBRARY_DIR", True), ("CLIPFLOW_CACHE_DIR", True),
-             ("CLIPFLOW_MODELS_DIR", True)),
+    general=(("CLIPFLOW_DATA_DIR", False), (PROJECT_DIR, False), ("CLIPFLOW_OPEN_LIVE", False)),
+    editing=(("CLIPFLOW_RESOLUTION", False), ("CLIPFLOW_FPS", False), ("CLIPFLOW_VIDEO_CRF", False),
+             ("CLIPFLOW_PREVIEW_QUALITY", False), ("CLIPFLOW_EXPORT_DIR", False)),
+    agent=(("CLIPFLOW_EDIT_CYCLES", False),),
 )
 
 

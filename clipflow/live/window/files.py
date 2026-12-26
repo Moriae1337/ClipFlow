@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from clipflow.live.versions import file_name, save_copy
 from clipflow.live.window.panels.notes import version_label
+from clipflow.setup import settings
 
 
 class VideoFiles:
@@ -63,7 +64,9 @@ class VideoFiles:
 
     def ask_target(self, name: str) -> str:
         """Ask where to save a video; an empty answer means the user cancelled."""
-        folder = self.save_folder or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
+        preferred = settings.current("CLIPFLOW_EXPORT_DIR")
+        folder = preferred if preferred and Path(preferred).is_dir() else self.save_folder
+        folder = folder or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MoviesLocation)
         dialog = QFileDialog(self.window, "Save video", folder, "MP4 video (*.mp4)")
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setDefaultSuffix("mp4")  # Set here, so the overwrite question sees the final name.

@@ -65,12 +65,12 @@ class FormatPicker:
                                     self.window.show_message)
 
     def picked(self, result: dict):
-        """Show a format picked under the picture or in Settings."""
+        """Show a format picked for the next version."""
         self.wanted = result["wanted"]
         if self.window.meta:
             self.show()
         size, rate = self.wanted["size"], self.wanted["fps"]
-        words = " ".join([edit_format.text(size)] * bool(size) + [f"{rate}fps"] * bool(rate))
+        words = " ".join(part for part in (edit_format.text(size) if size else "", f"{rate}fps" if rate else "") if part)
         if not words:
             text = "The edit keeps its format."
         elif result["reframe"]:

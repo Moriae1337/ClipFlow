@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from clipflow.core import graphics_trust
+from clipflow.live.window.panels import storage
 from clipflow.live.window.panels.model_downloads import ModelDownloads
 from clipflow.live.window.panels.settings_cards import SettingsCards, card_id, found_fix
 from clipflow.live.window.panels.settings_detail import SettingDetail
@@ -30,8 +31,10 @@ from clipflow.live.window.widgets import (
     label,
     selectable,
 )
+from clipflow.setup import connection
 
-SECTIONS = (("general", "General"), ("editing", "Editing"), ("models", "Models"), ("services", "Services"))
+SECTIONS = tuple((name.lower(), name) for name in
+                 ("General", "Editing", "Agent", "Models", "Services"))
 
 
 def open_text(path: str) -> bool:
@@ -42,11 +45,7 @@ def open_text(path: str) -> bool:
 
 
 class SettingsPanel(Panel):
-    """General, editing, model and service settings in their own sections; each feature has one state and one next step.
-
-    A working program keeps its path behind "Change location"; a model shows one only when it is missing.
-    Settings that rarely change stay in the settings file and appear here only when they are broken.
-    """
+    """Browse settings and review changes in a detail pane."""
 
     def __init__(self, parent, session, background: Background):
         super().__init__("Settings", parent)
@@ -60,8 +59,10 @@ class SettingsPanel(Panel):
         self.header.addSpacing(16)
         self.header.addWidget(self.summary)
         self.header.addStretch(1)
+        self.space = label("", SOFT)
+        self.header.addWidget(self.space)
         self.list = selectable(QListWidget())
-        self.list.currentItemChanged.connect(lambda *_: self.detail.show_item())
+        self.list.currentItemChanged.connect(self._selection_changed)
         body = QHBoxLayout()
         body.addWidget(self._build_sections())
         body.addSpacing(10)
@@ -78,6 +79,11 @@ class SettingsPanel(Panel):
         self.ahead.setSingleShot(True)
         self.ahead.timeout.connect(self.prepare)
         self.ahead.start(1000)
+
+    def _selection_changed(self, current, previous):
+        if previous and current and card_id(current) != card_id(previous):
+            self.detail.message.clear()
+        self.detail.show_item()
 
     def graphics_trust(self):
         """Let the user allow or revoke graphics operations across all projects."""
@@ -136,13 +142,9 @@ class SettingsPanel(Panel):
 
     def prepare(self):
         """Read the settings once in the background; opening the panel then shows them at once."""
-        def ready(result):
-            if not self.result:
-                self.result = result
-                self.cards.fill()
-
         if not self.result:
-            self.early.call("settings", lambda: self.session.execute(dict(action="settings")), ready, lambda _: None)
+            self.early.call("settings", lambda: self.session.execute(dict(action="settings")),
+                            self.loaded, self.show_failure)
 
     def stop(self):
         """Stop reading before the window closes. Downloads keep going."""
@@ -153,11 +155,11 @@ class SettingsPanel(Panel):
     def open(self):
         self.ahead.stop()
         super().open()
-        self.detail.message.setText("Reading settings...")
         if not self.result:  # Opened before `prepare` finished; the empty editor would show meanwhile.
             self.detail.hide()
             self.summary.setText("reading...")
-        self.ask(dict(action="settings"), self.loaded, self.show_failure)
+        if "settings" not in self.early.handlers:
+            self.ask(dict(action="settings"), self.loaded, self.show_failure)
         self.list.setFocus()
 
     def show_failure(self, error: str):
@@ -183,6 +185,7 @@ class SettingsPanel(Panel):
         broken = sum(feature["health"] == "attention" for feature in result.get("features") or [])
         self.summary.setText(f"{broken} to fix" if broken else "")
         self.cards.fill(chosen)
+        self.refresh_space()
 
     def rows(self) -> dict[str, dict]:
         return {row["key"]: row for row in self.result.get("settings") or []}
@@ -201,7 +204,41 @@ class SettingsPanel(Panel):
 
     def show_section(self, key: str):
         self.section = key
+        self.detail.message.clear()
+        self.space.clear()
         self.cards.fill()
+        self.refresh_space()
+
+    def refresh_space(self):
+        if not self.result:
+            return
+        if self.section == "models":
+            self.space.setText(storage.model_summary(self.result["features"]))
+        elif self.section == "general":
+            base = self.session.base
+
+            def ready(text):
+                if self.section == "general":
+                    self.space.setText(text)
+
+            self.early.call("space", lambda: storage.summary(base), ready, lambda _: ready("Storage unavailable"))
+
+    def test_connection(self):
+        key = self.selected_id()
+        name = self.item()["label"]
+        if key != "openverse" and self.detail.secret.text():
+            self.detail.message.setText("Save the new key before testing.")
+            return
+
+        def report(message):
+            if self.selected_id() == key:
+                self.detail.message.setText(f"{name} - {message}")
+            self.detail.test.setEnabled(True)
+
+        self.detail.test.setEnabled(False)
+        self.detail.message.setText(f"Checking {name}...")
+        self.early.call("connection", lambda: connection.check(key), report,
+                        lambda _: report("Could not verify access."))
 
     # The selected card
 

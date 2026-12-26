@@ -69,7 +69,7 @@ UNLIT = "border-bottom: 2px solid transparent;"  # As tall as the lit icon, so t
 
 
 class _Panels(dict):
-    """Construct overlays on demand so unused panels never scan files or open media."""
+    """Create each overlay once, on first use or while playback is idle."""
 
     def __init__(self, window):
         super().__init__()
@@ -167,6 +167,9 @@ class LiveWindow(QWidget):
         self._rescan = False
         self._revision_epoch = 0
         self.watcher.directoryChanged.connect(lambda _: self._poll())
+        self.preload = QTimer(self)
+        self.preload.timeout.connect(self._prepare_panel)
+        self.preload.start(650)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(poll_ms)  # Watchers miss some network and rename events; polling is the fallback.
@@ -267,9 +270,18 @@ class LiveWindow(QWidget):
             if name != "help":
                 self.buttons[name].installEventFilter(self)
 
+    def _prepare_panel(self):
+        """Start one panel at a time after the player is ready and paused."""
+        if not self.isVisible() or self.player.playing() or (self.current and not self.meta):
+            return
+        for name in ("settings", "projects", "library"):
+            if name not in self.panels:
+                self.panels[name].ahead.start(0)
+                return
+        self.preload.stop()
+
     def eventFilter(self, watched, event):
-        # A pause over a button gives its panel a head start without scanning every project at launch.
-        if event.type() == QEvent.Type.ToolTip and not self.player.playing():
+        if event.type() == QEvent.Type.Enter and not self.player.playing():
             for name in ("projects", "settings", "library"):
                 if watched is self.buttons[name] and name not in self.panels:
                     self.panels[name].ahead.start(0)
@@ -354,6 +366,7 @@ class LiveWindow(QWidget):
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
         self.volume.setValue(50)
+        self.player.audio.setVolume(self.volume.value() / 100)
         self.volume.setFixedWidth(80)
         self.volume.valueChanged.connect(lambda v: self.player.audio.setVolume(v / 100))
         widget: QWidget
@@ -763,6 +776,7 @@ class LiveWindow(QWidget):
         for follower in self.comparison.followers:
             follower.stop()
         self.full.leave()  # Gives the pointer back.
+        self.preload.stop()
         self.timer.stop()
         self.watcher.blockSignals(True)
         self._revision_epoch += 1

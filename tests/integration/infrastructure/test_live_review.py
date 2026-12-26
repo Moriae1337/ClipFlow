@@ -716,7 +716,10 @@ def test_features_give_one_state_and_one_next_step(tmp_path, monkeypatch):
     # Every setting a feature or section shows exists.
     shown = {k for f in settings.FEATURES for k in f[3]} | {k for keys in settings.SECTIONS.values() for k, _ in keys}
     # The file, memory card and player shortcuts handle these separately.
-    assert shown == set(settings.KEYS) - {"CLIPFLOW_SAM_CACHE", "CLIPFLOW_MEMORY", "CLIPFLOW_CUT_MARKERS"}
+    assert shown == set(settings.KEYS) - {
+        "CLIPFLOW_SAM_CACHE", "CLIPFLOW_MEMORY", "CLIPFLOW_CUT_MARKERS",
+        "CLIPFLOW_LIBRARY_DIR", "CLIPFLOW_CACHE_DIR", "CLIPFLOW_MODELS_DIR",
+    }
 
 
 def test_a_saved_model_folder_counts_in_the_running_player_without_a_restart(tmp_path, monkeypatch):
@@ -851,6 +854,27 @@ def test_agent_publishes_and_describes_versions_through_the_workflow_tool(movie,
     assert len(session_files(tmp_path / "output/live")) == 1
     with pytest.raises(ValueError, match="Describe this version"):
         workflow(ws, dict(op="publish", video="one.mp4", why="better"))
+
+
+def test_first_project_selection_probes_video_without_a_console(movie, tmp_path, monkeypatch):
+    from clipflow.core import processes
+
+    folder = tmp_path / "output/live"
+    publish(movie, folder, why="The first cut of the whole clip.")
+    ui = ReviewSession(folder, tmp_path / "cache", base=tmp_path)
+    row, = ui.execute(dict(action="projects"))["projects"]
+    run = subprocess.run
+    flags = []
+
+    def observe(command, **options):
+        if processes.program_name(command) == "ffprobe":
+            flags.append(options.get("creationflags", 0))
+        return run(command, **options)
+
+    monkeypatch.setattr(subprocess, "run", observe)
+    details = ui.execute(dict(action="project_details", path=row["live"], session=row["session"]))
+    assert details["video"]["width"] == 160
+    assert flags == [getattr(subprocess, "CREATE_NO_WINDOW", 0)]
 
 
 def test_project_details_tell_the_last_change_and_the_newest_answered_notes(movie, tmp_path):

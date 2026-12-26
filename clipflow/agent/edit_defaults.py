@@ -37,7 +37,7 @@ def summary() -> dict[str, int]:
 
 
 def footage_format(workspace: Workspace, clips: list[dict]) -> dict[str, int]:
-    """Take the size and rate that fill most of the timeline, at most Full HD and 60 fps.
+    """Use the dominant footage format and the saved defaults for new edits.
 
     Args:
         clips: Timeline clips as plan JSON.
@@ -67,7 +67,11 @@ def footage_format(workspace: Workspace, clips: list[dict]) -> dict[str, int]:
     if not shares:
         return {}
     largest: tuple = max(shares, key=shares.__getitem__)
-    return dict(zip(("width", "height", "fps"), largest))
+    width, height, fps = largest
+    if resolution := _chosen("CLIPFLOW_RESOLUTION"):
+        side = int(resolution)
+        width, height = edit_format.fit((width, height), (round(side * 16 / 9), side))
+    return dict(width=width, height=height, fps=int(_chosen("CLIPFLOW_FPS") or fps))
 
 
 def draft_format(workspace: Workspace, plans: list[Path]) -> dict[str, int]:
@@ -117,7 +121,7 @@ def _fill(workspace: Workspace, plan: Union[dict, ProjectPlan]) -> tuple:
             found["fps"] = edit.transition_fps
         used = {name: value for name, value in found.items() if name not in given}
     if used:
-        text = "Taken from the footage because the plan omits them. Set a field in the plan to override it."
+        text = "Using the saved defaults or footage for omitted fields. Set a field in the plan to override it."
         if "fps" in used:
             text += f" Frame numbers in the plan count at {used['fps']} fps."
         notes["footage_format"] = dict(used, note=text)
