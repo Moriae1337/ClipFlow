@@ -188,7 +188,7 @@ def render_recipe_frame(
             )
 
     def layers(inputs) -> Iterable[np.ndarray]:
-        background = None
+        background: Optional[np.ndarray] = None
         for side, image in enumerate(inputs):
             if side == 1 and matte is not None:
                 image = _masked(image, matte, strength)
@@ -197,7 +197,7 @@ def render_recipe_frame(
             if recipe.light_wrap is not None:
                 if side == 0:
                     background = image
-                else:
+                elif background is not None:
                     radius, gain = recipe.light_wrap.sample(progress)
                     image = light_wrap(background, image, radius, gain, space)
             yield image
@@ -210,8 +210,9 @@ def render_recipe_frame(
         outgoing, incoming = inputs
         image = render_surface(outgoing, incoming, recipe.surface, frame, frame_count, yuv=yuv)
     else:
-        if split:
-            inputs = surface_layers(*inputs, recipe.surface, frame, frame_count, yuv=yuv)
+        if recipe.surface is not None:
+            outgoing, incoming = inputs
+            inputs = surface_layers(outgoing, incoming, recipe.surface, frame, frame_count, yuv=yuv)
         image = composite_frame(
             layers(inputs),
             blend_mode=recipe.blend_mode,

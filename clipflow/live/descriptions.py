@@ -87,7 +87,7 @@ def undescribed(root: Path, since: float) -> list[Path]:
     from clipflow.live.reasons import steps
     from clipflow.live.versions import session_files
 
-    found = []
+    found: list = []
     for folder in _live_folders(root):
         try:
             fresh = [path for path in session_files(folder).values()

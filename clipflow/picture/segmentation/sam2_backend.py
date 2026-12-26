@@ -1,13 +1,16 @@
 """Load local SAM 2.1 predictors and segment individual frames."""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial
+from importlib.util import find_spec
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
 from clipflow.core.hardware import MODEL_BUILD
+from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory
 
 
@@ -15,7 +18,14 @@ class SamVideoTracker:
     """Reuse the video predictor while keeping each shot's memory separate."""
 
     def __init__(self, model: str = "balanced"):
-        self.predictor = build_video_predictor(model)
+        folder = active_onnx_folder(model)
+        self.exported = folder is not None
+        if folder is not None:
+            from clipflow.picture.segmentation.sam2_onnx import SamOnnx, VideoTracker
+
+            self.predictor: Any = VideoTracker(SamOnnx(folder))
+        else:
+            self.predictor = build_video_predictor(model)
 
     def track(
         self, video_path: str, initial_mask: np.ndarray, *, start_frame: int = 0
@@ -46,28 +56,41 @@ class SamVideoTracker:
             raise ValueError("Expected a nonnegative integer start_frame.")
 
         seed = initial_mask > 0
+        if self.exported:
+            frames = sorted(path for path in Path(video_path).iterdir() if path.suffix.lower() in (".jpg", ".jpeg"))
+            passes = partial(self.predictor.propagate, frames, seed)
+            yield from self._merge(passes, len(frames), start_frame, include_prefix)
+            return
         state = self.predictor.init_state(video_path=video_path, offload_video_to_cpu=True)
         try:
             if seed.shape != (state["video_height"], state["video_width"]):
                 raise ValueError("Initial mask must match the shot resolution.")
             count = state["num_frames"]
-            if count < 1:
-                raise ValueError("Expected at least one frame.")
-            if start_frame >= count:
-                raise ValueError("start_frame outside shot.")
-            self.predictor.add_new_mask(inference_state=state, frame_idx=start_frame, obj_id=1, mask=seed)
-            if include_prefix and start_frame:
-                backward = list(self._propagate(state, seed, range(start_frame, -1, -1)))
-                # Both passes include the seed. Only the last-frame case needs it from this pass.
-                while len(backward) > 1:
-                    yield backward.pop()
-                if start_frame == count - 1:
-                    yield backward.pop()
-                    return
-                backward.clear()
-            yield from self._propagate(state, seed, range(start_frame, count))
+            if start_frame < count:
+                self.predictor.add_new_mask(inference_state=state, frame_idx=start_frame, obj_id=1, mask=seed)
+            yield from self._merge(partial(self._propagate, state, seed), count, start_frame, include_prefix)
         finally:
             self.predictor.reset_state(state)
+
+    @staticmethod
+    def _merge(
+        passes: Callable[[range], Iterator[tuple[int, np.ndarray]]], count: int, start_frame: int, include_prefix: bool
+    ) -> Iterator[tuple[int, np.ndarray]]:
+        """Join the backward and forward passes in playback order."""
+        if count < 1:
+            raise ValueError("Expected at least one frame.")
+        if start_frame >= count:
+            raise ValueError("start_frame outside shot.")
+        if include_prefix and start_frame:
+            backward = list(passes(range(start_frame, -1, -1)))
+            # Both passes include the seed. Only the last-frame case needs it from this pass.
+            while len(backward) > 1:
+                yield backward.pop()
+            if start_frame == count - 1:
+                yield backward.pop()
+                return
+            backward.clear()
+        yield from passes(range(start_frame, count))
 
     def _propagate(self, state: dict, seed: np.ndarray, order: range) -> Iterator[tuple[int, np.ndarray]]:
         """Validate one inclusive SAM pass before merging the two directions."""
@@ -112,6 +135,25 @@ def _preset(model: str) -> tuple[str, int]:
     if model in MODELS:
         return model, 1024
     raise ValueError(f"Unknown SAM model: {model}")
+
+
+def onnx_folder(model: str) -> Optional[Path]:
+    """The folder of an exported model such as `onnx_tiny_1024`, or `None` when it is absent or incomplete."""
+    from clipflow.picture.segmentation.sam2_onnx import complete
+
+    name, resolution = _preset(model)
+    root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
+    folder = root / f"onnx_{name}_{resolution}"
+    return folder if complete(folder) else None
+
+
+def active_onnx_folder(model: str) -> Optional[Path]:
+    """The exported model to run, or `None` when PyTorch runs instead."""
+    folder = onnx_folder(model)
+    if folder is None:
+        return None
+    weights = folder.parent / MODELS[_preset(model)[0]][1]
+    return None if find_spec("sam2") and prefer_pytorch(weights) else folder
 
 
 def resolve_model(model: str) -> tuple[str, Path, str, list[str]]:
@@ -179,8 +221,18 @@ class SamSegmenter:
     """Generate foreground masks using local SAM 2.1 weights."""
 
     def __init__(self, model: str = "balanced"):
-        config, weights, self.device, overrides = resolve_model(model)
+        self._box: Optional[np.ndarray] = None
+        self._size: Optional[tuple[int, int]] = None
+        self._ranked = False
         self.model_name, self.resolution = _preset(model)
+        folder = active_onnx_folder(model)
+        if folder is not None:
+            from clipflow.picture.segmentation.sam2_onnx import ImagePredictor, SamOnnx
+
+            self.device = "onnx"
+            self.predictor: Any = ImagePredictor(SamOnnx(folder))
+            return
+        config, weights, self.device, overrides = resolve_model(model)
         try:
             from sam2.build_sam import build_sam2
             from sam2.sam2_image_predictor import SAM2ImagePredictor
@@ -195,9 +247,6 @@ class SamSegmenter:
         if self.resolution == 512:
             # SAM 2.1 hardcodes the three feature grids for 1024-pixel inputs.
             self.predictor._bb_feat_sizes = [(128, 128), (64, 64), (32, 32)]
-        self._box: Optional[np.ndarray] = None
-        self._size: Optional[tuple[int, int]] = None
-        self._ranked = False
 
     def reset(self) -> None:
         """Release image embeddings and prompt state without unloading model weights."""

@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.core.contracts.sound.speech import MOSTLY_SPEECH
 from clipflow.editing.cut.cut_notes import voice_overlap
@@ -48,7 +48,7 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
         if b > start and a < end and segment.text.strip():
             lines.append(dict(line=index, start=round(a, 2), end=round(b, 2), text=segment.text.strip(),
                               reliable=index not in broken))
-    result = dict(range=[start, end], lines=lines)
+    result: Dict[str, Any] = dict(range=[start, end], lines=lines)
     if selections is not None:
         result.update(transcript_id=revision, selections=measure(analysis, selections, LINE_TAIL_SECONDS, NEXT_WORD_GAP))
     if inspect_audio:
@@ -117,7 +117,7 @@ def in_sync(clip: dict, voice: dict) -> bool:
 
 
 def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
-                 voices: List[dict] = ()) -> List[str]:
+                 voices: Sequence[dict] = ()) -> List[str]:
     """Name what is wrong with a timed cut, in words the agent can act on.
 
     Args:
@@ -126,7 +126,7 @@ def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
     return cut_findings(clips, speech, voices)[0]
 
 
-def _voice_order(clips: List[dict], voices: List[dict]) -> List[str]:
+def _voice_order(clips: List[dict], voices: Sequence[dict]) -> List[str]:
     """Find lines that run past the edit or into the next line."""
     end = max((c.get("timeline_end", 0.0) for c in clips), default=0.0)
     ordered = sorted(voices, key=lambda v: v["at"])
@@ -153,8 +153,8 @@ def _silent_mouth(i: int, share: float, quiet: Optional[Tuple[float, float]],
             + "; verify visible speech in motion with check_cut"), offer
 
 
-def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices: List[dict],
-                  spoken: List[Tuple[int, float, float]]) -> Tuple[Optional[str], Optional[dict]]:
+def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices: Sequence[dict],
+                  spoken: Sequence[Tuple[int, float, float]]) -> Tuple[Optional[str], Optional[dict]]:
     """Return the first mismatch between a clip's mouth and the voices over it, with a line to offer."""
     if clip.get("speed", 1.0) != 1.0:
         locked = next((v for v in voices if requires_normal_speed(clip, v)), None)
@@ -195,7 +195,7 @@ def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices:
 
 
 def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
-                 voices: List[dict] = (), spoken: List[Tuple[int, float, float]] = ()) -> Tuple[List[str], List[dict]]:
+                 voices: Sequence[dict] = (), spoken: Sequence[Tuple[int, float, float]] = ()) -> Tuple[List[str], List[dict]]:
     """Return problems and candidate source lines in clip order.
 
     Args:
@@ -257,7 +257,7 @@ SILENT_MOUTH_SECONDS = 0.5  # less talk than this is a breath or noise, not a se
 
 
 def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
-               exempt: List[Tuple[float, float]] = ()) -> Optional[Tuple[float, float]]:
+               exempt: Sequence[Tuple[float, float]] = ()) -> Optional[Tuple[float, float]]:
     """Return the longest stretch of `[start, end)` with no speech, at least 0.5 s, or `None`."""
     talk = sorted((max(a, start), min(b, end)) for a, b in speech if b > start and a < end
                   and not any(x <= a and b <= y for x, y in exempt))

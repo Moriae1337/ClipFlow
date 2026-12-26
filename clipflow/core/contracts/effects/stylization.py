@@ -1,7 +1,7 @@
 """Sample editable edge, relief, raster and cartoon operations."""
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
@@ -62,6 +62,9 @@ class StyleSample:
 
 
 class _Style(Bounded):
+    if TYPE_CHECKING:
+        kind: str  # Every style names its own; the schema shows that one only.
+
     def sample(self, progress: float, *, width: int, height: int) -> StyleSample:
         """Resolve scalar curves on the local operation clock."""
         check_canvas(width, height)

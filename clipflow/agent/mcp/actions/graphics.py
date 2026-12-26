@@ -133,7 +133,7 @@ class _Renders:
             )
         )
 
-    async def revision(self, ctx, prepared: dict, profile: str, use_cache: bool) -> dict:
+    async def revision(self, ctx, prepared: dict, profile: Literal["lossless", "prores"], use_cache: bool) -> dict:
         """Confirm and publish one new or revised graphics scene."""
         import anyio
 
@@ -366,7 +366,7 @@ def _register_graphics_renders(server, jobs, write):
             )
         )
         result = await renders.blender(ctx, prepared, use_cache)
-        parts = []
+        parts: list[TextContent | ImageContent] = []
         if result["status"] == "preview":
             result["inline_frames"] = []
             if include_images:

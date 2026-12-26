@@ -6,7 +6,7 @@ import tempfile
 from collections import OrderedDict
 from contextlib import closing
 from math import isfinite
-from typing import BinaryIO, Callable, Iterator, Mapping, Optional
+from typing import Any, BinaryIO, Callable, Generator, Iterator, Mapping, Optional
 
 import cv2
 import numpy as np
@@ -33,7 +33,7 @@ def _pack(image: np.ndarray) -> np.ndarray:
     h, w = image.shape[:2]
     alpha = cv2.extractChannel(image, 3)
     # Working per plane avoids several full-frame temporaries; opaque pictures need no backing.
-    residual = None if alpha.min() == 1 and alpha.max() == 1 else 1 - alpha
+    residual = None if np.min(alpha) == 1 and np.max(alpha) == 1 else 1 - alpha
     planes = [cv2.extractChannel(image, i) for i in range(3)]
     if residual is not None:
         for plane, black in zip(planes, (16, 128, 128)):
@@ -98,7 +98,7 @@ class _EffectPictures:
     def _transition(self, step, window) -> Iterator[np.ndarray]:
         """Yield every frame of one transition, reading its matte alongside."""
         if step.track_matte is None:
-            mattes = (None for _ in range(step.duration_frames))
+            mattes: Generator[Optional[np.ndarray], None, None] = (None for _ in range(step.duration_frames))
         else:
             mattes = matte_frames(step.track_matte, step.duration_frames, self.width, self.height)
         with closing(mattes):
@@ -236,7 +236,7 @@ def _pictures(
     tail: int,
     width: int,
     height: int,
-) -> Iterator[np.ndarray]:
+) -> Generator[np.ndarray, None, None]:
     """Keep the mapped selector and its diagnostics local to each active shot."""
     curve = clip.time_map
     session = None
@@ -267,7 +267,7 @@ def _pictures(
 
 def _ranges(plan: EditPlan, fps: int):
     """Validate consumed handles before launching the encoder."""
-    bounds = {}
+    bounds: dict[int, list[int]] = {}
     for step, w in zip(plan.transitions, plan.transition_windows()):
         bounds.setdefault(step.after_clip, [0, 0])[1] = w.required_tail - w.held_tail
         bounds.setdefault(step.after_clip + 1, [0, 0])[0] = w.required_head - w.held_head
@@ -292,7 +292,7 @@ def render_effect_preview(
 ) -> subprocess.CompletedProcess:
     """Stream the edit with at most two live clip readers and one encoder."""
     ranges = list(_ranges(plan, fps))
-    readers = OrderedDict()
+    readers: OrderedDict[int, tuple] = OrderedDict()
 
     def read(index: int, position: int) -> np.ndarray:
         if index not in readers:
@@ -319,7 +319,8 @@ def render_effect_preview(
         processes.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process,
     ):
         try:
-            with process.stdin as stream:
+            pipe: Any = process.stdin
+            with pipe as stream:
                 write_effect_frames(stream, plan, width, height, fps, read)
             code = process.wait()
         except BaseException as exc:

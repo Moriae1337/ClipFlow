@@ -373,7 +373,7 @@ class Drive(BaseModel):
     @classmethod
     def valid_curve(cls, value: Union[float, ScalarCurve], info: ValidationInfo) -> Union[float, ScalarCurve]:
         if isinstance(value, ScalarCurve):
-            low, high = {"drive_db": (0, 48), "output_db": (-60, 12), "mix": (0, 1)}[info.field_name]
+            low, high = {"drive_db": (0, 48), "output_db": (-60, 12), "mix": (0, 1)}[str(info.field_name)]
             for key in value.keys:
                 for point in (key, key.incoming, key.outgoing):
                     if point is not None and not low <= point.value <= high:
@@ -446,6 +446,14 @@ class Stutter(BaseModel):
         return self
 
 
+def delay_seconds(delay_ms: Optional[float], bpm: Optional[float], beats: Optional[float]) -> float:
+    """Return the interval of an effect timed by `delay_ms` or, without it, by `beats` at `bpm`."""
+    if delay_ms is not None:
+        return delay_ms / 1000
+    assert bpm is not None and beats is not None, "The models require one of the two timings."
+    return 60 * beats / bpm
+
+
 class ReverseDelay(BaseModel):
     """Add reversed copies of a track fragment before its timeline anchor in seconds."""
 
@@ -465,7 +473,7 @@ class ReverseDelay(BaseModel):
 
     @property
     def interval_s(self) -> float:
-        return self.delay_ms / 1000 if self.delay_ms is not None else 60 * self.beats / self.bpm
+        return delay_seconds(self.delay_ms, self.bpm, self.beats)
 
     @property
     def count(self) -> int:

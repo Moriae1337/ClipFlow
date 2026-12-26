@@ -73,8 +73,8 @@ class CornerPinEffect(BaseModel):
     def sample(self, progress: float, *, width: int, height: int) -> CornerPinSample:
         """Convert normalized edges into pixel-center coordinates at this frame."""
         check_canvas(width, height)
-        pts = self._quad(progress)
-        return CornerPinSample(tuple((x * width - 0.5, y * height - 0.5) for x, y in pts))
+        a, b, c, d = ((x * width - 0.5, y * height - 0.5) for x, y in self._quad(progress))
+        return CornerPinSample((a, b, c, d))
 
 
 Handles = Tuple[PinPoint, PinPoint]
@@ -357,7 +357,7 @@ class DisplacementEffect(Bounded):
     def validate_source(self) -> "DisplacementEffect":
         if (self.asset_path is None) == (self.noise is None):
             raise ValueError("Choose exactly one displacement source: asset_path or noise.")
-        if self.start_frame and (self.noise is not None or self.asset_path.lower().endswith(".png")):
+        if self.start_frame and (self.asset_path is None or self.asset_path.lower().endswith(".png")):
             raise ValueError("Only video displacement maps support a nonzero start_frame.")
         return self
 

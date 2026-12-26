@@ -18,7 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from clipflow.core import processes
 from clipflow.core.files import StagingDirectory
-from clipflow.picture.rendering.enhance.enhancement_models import MODELS, verified_weights
+from clipflow.core.onnx_runtime import prefer_pytorch
+from clipflow.picture.rendering.enhance.enhancement_models import MODELS, model_folder, verified_weights
 
 
 class Enhancement(BaseModel):
@@ -35,12 +36,18 @@ class Enhancement(BaseModel):
 def _processor(opt):
     if opt.model == "lanczos" or opt.strength == 0:
         return None, "cpu"
+    from clipflow.picture.rendering.enhance.onnx_picture import upscaler
+
+    folder = model_folder()
+    exported = None if prefer_pytorch(folder / f"{opt.model}.pth") else upscaler(opt.model, folder)
+    if exported is not None:
+        return exported, "onnx"
     try:
         import torch
 
         from clipflow.picture.rendering.enhance.sr_network import network
     except ImportError as exc:
-        raise RuntimeError("Neural scaling requires PyTorch 2.6 or newer. Lanczos works without it.") from exc
+        raise RuntimeError("Download this model in the Live player's Settings, or install PyTorch 2.6 or newer. Lanczos needs neither.") from exc
     if tuple(int(n) for n in torch.__version__.split(".")[:2]) < (2, 6):
         raise RuntimeError("Upgrade PyTorch to 2.6 or newer before loading model weights.")
     device = opt.device
@@ -57,6 +64,8 @@ def _scale(batch, opt, process):
     result = [cv.resize(frame, (w * s, h * s), interpolation=cv.INTER_LANCZOS4) for frame in batch]
     if process is None:
         return result
+    if hasattr(process, "tile"):
+        return _scale_equal_tiles(batch, result, opt, process)
     # Discard context around each tile so convolution padding stays outside the join.
     tile, pad = (160, 32) if opt.model == "realbasicvsr" else (320, 24)
     for y in range(0, h, tile):
@@ -71,6 +80,27 @@ def _scale(batch, opt, process):
                 if s != 4:
                     crop = cv.resize(crop, (width * s, height * s), interpolation=cv.INTER_AREA)
                 roi = dst[y * s : (y + height) * s, x * s : (x + width) * s]
+                cv.addWeighted(roi, 1 - opt.strength, crop, opt.strength, 0, dst=roi)
+    return result
+
+
+def _scale_equal_tiles(batch, result, opt, process):
+    """Blend tiles of one size into `result`: a new input size would make an ONNX model compile again."""
+    from clipflow.picture.rendering.enhance.onnx_picture import spans
+
+    h, w = batch[0].shape[:2]
+    s, side = opt.scale, process.tile
+    for top, y, bottom in spans(h, side, process.margin):
+        for left, x, right in spans(w, side, process.margin):
+            block = np.stack([a[top : top + side, left : left + side] for a in batch])
+            down, across = side - block.shape[1], side - block.shape[2]
+            if down or across:
+                block = np.pad(block, ((0, 0), (0, down), (0, across), (0, 0)), mode="edge")
+            for dst, src in zip(result, process(block)):
+                crop = src[4 * (y - top) : 4 * (bottom - top), 4 * (x - left) : 4 * (right - left)]
+                if s != 4:
+                    crop = cv.resize(crop, ((right - x) * s, (bottom - y) * s), interpolation=cv.INTER_AREA)
+                roi = dst[y * s : bottom * s, x * s : right * s]
                 cv.addWeighted(roi, 1 - opt.strength, crop, opt.strength, 0, dst=roi)
     return result
 

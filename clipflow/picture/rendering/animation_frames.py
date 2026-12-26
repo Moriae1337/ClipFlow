@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import cv2
 import numpy as np
 
@@ -20,7 +22,8 @@ from clipflow.picture.rendering.raster.stack_cpu import apply_sample, mask_cover
 
 def _process(image: np.ndarray, effect: Effect, p: dict, frame: int) -> np.ndarray:
     h, w = image.shape[:2]
-    kind = effect.kind
+    kind: Any = effect.kind
+    sample: Any
     if kind in LIGHT_CONTROLS:
         sample = LightSample(kind, p, 1.0, effect.tint)
     elif kind == "transform":

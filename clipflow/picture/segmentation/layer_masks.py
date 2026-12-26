@@ -22,7 +22,7 @@ def select_frames(samples, count: int, *, comparison=None) -> list[int]:
     """Return ordered relative indices. Scores flag change, not necessarily a defect."""
     if type(count) is not int or not 1 <= count <= 8:
         raise ValueError("Choose 1 to 8 frames.")
-    recent = deque(maxlen=3)
+    recent: deque = deque(maxlen=3)
     scores = []
     pairs = zip(samples, comparison) if comparison is not None else ((m, None) for m in samples)
     for mask, prior in pairs:
@@ -132,8 +132,12 @@ _predictors = _Predictors()
 
 
 def _model_key(model):
-    from clipflow.picture.segmentation.sam2_backend import resolve_model
+    from clipflow.picture.segmentation.sam2_backend import active_onnx_folder, resolve_model
 
+    exported = active_onnx_folder(model)
+    if exported is not None:
+        files = (path.stat() for path in sorted(exported.iterdir()))
+        return (model, exported.resolve(), *((stat.st_ino, stat.st_size, stat.st_mtime_ns) for stat in files))
     config, weights, device, overrides = resolve_model(model)
     stat = weights.stat()
     return (

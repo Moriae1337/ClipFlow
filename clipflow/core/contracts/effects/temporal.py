@@ -1,6 +1,6 @@
 """Define causal operations on the output-frame clock."""
 
-from typing import Literal, Optional
+from typing import Literal, Optional, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
@@ -77,7 +77,8 @@ class TemporalEffect(BaseModel):
         return self.enabled and self.start <= frame < (self.end or frames)
 
     def count(self, name: str) -> int:
-        return int(self.params.get(name, TEMPORAL_CONTROLS[self.kind][name].default))
+        value = self.params.get(name, TEMPORAL_CONTROLS[self.kind][name].default)
+        return int(cast(float, value))  # `validate` allows only constant integers here.
 
     def value(self, name: str, progress: float) -> float:
         if name == "mix":

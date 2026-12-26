@@ -1,9 +1,8 @@
 """Cut layers with mattes and remove screen color from their edges."""
 
-from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
-from typing import Optional
+from typing import Any, Generator, Optional
 
 import cv2
 import numpy as np
@@ -26,7 +25,7 @@ def _coverage(frame, matte: TrackMatte, width: int, height: int) -> np.ndarray:
     return 1 - signal if matte.mode.endswith("_inverted") else signal
 
 
-def decode_map_frames(asset_path: str, start_frame: int) -> Iterator:
+def decode_map_frames(asset_path: str, start_frame: int) -> Generator[Any, None, None]:
     """Open a local map container and yield decoded pictures from its frame offset."""
     import av
 
@@ -53,17 +52,18 @@ def decode_map_frames(asset_path: str, start_frame: int) -> Iterator:
         yield from frames
 
 
-def matte_frames(matte: TrackMatte, count: int, width: int, height: int) -> Iterator[np.ndarray]:
+def matte_frames(matte: TrackMatte, count: int, width: int, height: int) -> Generator[np.ndarray, None, None]:
     """Hold a PNG or consume one decoded video picture per transition frame."""
     if matte.noise is not None:
         for i in range(count):
             sample = matte.noise.sample(i / count, width=width, height=height)
-            signal = noise_field(sample, width, height)
-            yield 1 - signal if matte.mode.endswith("_inverted") else signal
+            field = noise_field(sample, width, height)
+            yield 1 - field if matte.mode.endswith("_inverted") else field
         return
+    assert matte.asset_path is not None  # A matte has either noise or a file.
     with closing(decode_map_frames(matte.asset_path, matte.start_frame)) as frames:
         still = matte.asset_path.lower().endswith(".png")
-        signal = None
+        signal: Optional[np.ndarray] = None
         for _ in range(count):
             if signal is None or not still:
                 frame = next(frames, None)

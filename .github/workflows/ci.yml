@@ -1,0 +1,145 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secrets:
+    name: Secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS: "8.30.1"
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # A deleted key still sits in the history.
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/gitleaks_${GITLEAKS}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan the files
+        run: '"$RUNNER_TEMP/gitleaks" dir . --redact --verbose'
+      - name: Scan the whole history
+        run: '"$RUNNER_TEMP/gitleaks" git . --redact --verbose'
+      - name: Refuse private files
+        run: |
+          found=$(git ls-files | grep -iE '(^|/)\.env($|\.)|\.(pem|key|pfx|p12)$' | grep -vE '\.env\.example$' || true)
+          if [ -n "$found" ]; then
+            echo "::error::These files must not be in the repository: $found"
+            exit 1
+          fi
+
+  workflows:
+    name: Workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT: "1.7.12"
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Check the syntax
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/actionlint.tar.gz" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT}/actionlint_${ACTIONLINT}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
+      - name: Check the security
+        run: uvx zizmor==1.33.1 --offline --min-severity medium .github
+
+  lint:
+    name: Lint and types
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: uv run --no-sync ruff check --output-format=github .
+      - name: Check types for Windows, Linux and macOS
+        run: |
+          for system in win32 linux darwin; do
+            uv run --no-sync mypy clipflow --platform "$system"
+          done
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Check that the locked packages exist for every supported system
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          extras="--extra dialogue --extra semantic --extra clap --extra enhancement --extra interpolation"
+          while read -r system build; do
+            echo "$system $build"
+            # shellcheck disable=SC2086 # The list of extras is several arguments.
+            uv sync --locked --dry-run --quiet --python-platform "$system" $extras $build < /dev/null
+          done <<'SYSTEMS'
+          x86_64-pc-windows-msvc --extra cpu
+          x86_64-pc-windows-msvc --extra cuda
+          x86_64-manylinux_2_35 --extra cpu
+          x86_64-manylinux_2_35 --extra cuda
+          aarch64-apple-darwin --extra cpu
+          aarch64-apple-darwin
+          SYSTEMS
+      - run: uv build
+      - name: Install the libraries OpenCV needs
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgl1 libglib2.0-0
+      - name: Run the installed package outside the checkout
+        run: |
+          uv venv "$RUNNER_TEMP/clean"
+          uv pip install --python "$RUNNER_TEMP/clean" dist/*.whl
+          cd "$RUNNER_TEMP"
+          clean/bin/clipflow --help
+          clean/bin/python -c "import clipflow.sdk, clipflow.agent.mcp_server"
+
+  tests:
+    name: Tests on ${{ matrix.os }}
+    needs: [secrets, lint] # The cheap checks go first.
+    strategy:
+      fail-fast: false # Show at once what breaks on each system.
+      matrix:
+        os: [windows-latest, ubuntu-latest] # macOS runs weekly: its minutes cost ten times more.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          media: "true"
+      # A short folder: one test runs FFmpeg close to the Windows command length limit.
+      - run: uv run --no-sync pytest -q -n auto --durations=15 --basetemp="$RUNNER_TEMP/t"
+        shell: bash

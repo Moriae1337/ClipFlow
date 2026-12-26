@@ -58,7 +58,7 @@ def differing(old: tuple[np.ndarray, np.ndarray], new: tuple[np.ndarray, np.ndar
         return []
     step = float(np.median(np.diff(new_times))) if len(new_times) > 1 else 1 / RATE
     end_old = float(old_times[-1]) + step if len(old_times) else 0.0
-    marks = []  # (time, share of changed pixels or None past the old version's end)
+    marks: list[tuple[float, Optional[float]]] = []  # (time, share of changed pixels or None past the old version's end)
     for at, picture in zip(new_times, new_pictures):
         if at > end_old or not len(old_times):
             marks.append((at, None))

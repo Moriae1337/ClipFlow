@@ -78,12 +78,12 @@ def waveform(sound: Path, folder: Path, width: int = 448, height: int = 120) -> 
     samples = np.concatenate(chunks) if chunks else np.zeros(1)
     if samples.size < width:  # A short hit still fills the picture instead of leaving gaps.
         samples = np.interp(np.linspace(0, samples.size - 1, width), np.arange(samples.size), samples)
-    peak = float(samples.max()) or 1.0
+    peak = float(np.max(samples)) or 1.0
     columns = np.array_split(samples / peak, width)
     image = np.full((height, width, 3), (26, 23, 21), np.uint8)
     middle = height // 2
     for x, column in enumerate(columns):
-        level = int((column.max() if column.size else 0) * (middle - 6))
+        level = int((np.max(column) if column.size else 0) * (middle - 6))
         cv2.line(image, (x, middle - level), (x, middle + level), (159, 224, 104), 1)
     return _write_png(image, target)
 
@@ -121,7 +121,7 @@ def preview(library: Library, category: str, key: str, folder: Path) -> dict:
             folder.mkdir(parents=True, exist_ok=True)
             _write_png(cv2.cvtColor(vfx.preview(Workspace(library.base), key), cv2.COLOR_RGB2BGR), target)
         image, result["motion"] = target, True
-    elif item["kind"] == "recipe":
+    elif item["kind"] == "recipe" and path is not None:
         data = json.loads(path.read_text(encoding="utf8"))
         result["layers"] = [Path(k.split(":", 1)[-1]).name for k in data.get("sources", {})][:12]
         try:
@@ -129,7 +129,7 @@ def preview(library: Library, category: str, key: str, folder: Path) -> dict:
             image, result["play"], result["media"] = waveform(media, folder), "audio", str(media)
         except (OSError, ValueError, KeyError) as error:
             result["problem"] = str(error)[:240]
-    elif not present:
+    elif path is None or not present:
         result["missing"] = path is not None
     elif item["kind"] == "sound":
         image, result["play"], result["media"] = waveform(path, folder), "audio", str(path)

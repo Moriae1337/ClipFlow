@@ -103,7 +103,7 @@ class GradientWipe(_Reveal):
 class VenetianGrid(VenetianBlinds):
     """Open rectangular cells on two perpendicular axes."""
 
-    kind: Literal["venetian_grid"] = "venetian_grid"
+    kind: Literal["venetian_grid"] = "venetian_grid"  # type: ignore[assignment]  # Its own name, the same settings.
 
 
 WIPE_TYPES = (

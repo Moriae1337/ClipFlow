@@ -58,13 +58,16 @@ def footage_format(workspace: Workspace, clips: list[dict]) -> dict[str, int]:
         except Exception:  # An unreadable file is reported by the render itself.
             return None
 
-    longest = sorted(seconds, key=seconds.get, reverse=True)[:_PROBED]
+    longest = sorted(seconds, key=seconds.__getitem__, reverse=True)[:_PROBED]
     shares: dict[tuple, float] = {}
     with ThreadPoolExecutor(4) as pool:
         for path, found in zip(longest, pool.map(read, longest)):
             if found:
                 shares[found] = shares.get(found, 0) + seconds[path]
-    return dict(zip(("width", "height", "fps"), max(shares, key=shares.get))) if shares else {}
+    if not shares:
+        return {}
+    largest: tuple = max(shares, key=shares.__getitem__)
+    return dict(zip(("width", "height", "fps"), largest))
 
 
 def draft_format(workspace: Workspace, plans: list[Path]) -> dict[str, int]:
@@ -99,11 +102,11 @@ def fill_project(workspace: Workspace, plan) -> tuple:
 
 
 def _fill(workspace: Workspace, plan: Union[dict, ProjectPlan]) -> tuple:
-    inline = isinstance(plan, dict)
-    given = set(plan if inline else plan.model_fields_set)
+    given = set(plan if isinstance(plan, dict) else plan.model_fields_set)
     if {"width", "height"} & given:  # Half a frame size from the footage would change the shape.
         given |= {"width", "height"}
-    used, notes = {}, {}
+    used: dict = {}
+    notes: dict = {}
     if {"width", "fps"} - given:
         try:
             edit = ProjectPlan.model_validate(plan).edit
@@ -123,7 +126,7 @@ def _fill(workspace: Workspace, plan: Union[dict, ProjectPlan]) -> tuple:
         notes["user_defaults"] = dict(crf=int(crf), note="Taken from the user's Settings because the plan omits it.")
     if not used:
         return plan, {}
-    return (dict(plan, **used) if inline else plan.model_copy(update=used)), notes
+    return (dict(plan, **used) if isinstance(plan, dict) else plan.model_copy(update=used)), notes
 
 
 def _apply_pick(workspace: Workspace, plan, notes: dict) -> tuple:
@@ -146,7 +149,8 @@ def _read(workspace: Workspace, plan) -> Optional[ProjectPlan]:
 
 def _convert(workspace: Workspace, plan, project: ProjectPlan, size, rate: Optional[int], notes: dict) -> tuple:
     """Move a project to the user's size and rate where nothing has to be rebuilt; otherwise say what does."""
-    made, texts, choice, old = project, [], {}, (project.width, project.height)
+    made, texts, old = project, [], (project.width, project.height)
+    choice: dict[str, int] = {}
     if size and size != old:
         choice.update(width=size[0], height=size[1])
         now = edit_format.text(old)

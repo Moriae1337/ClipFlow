@@ -17,10 +17,10 @@ MCP creates new runs in `output/mcp/`. Paths that resolve outside the
 workspace are rejected for media inputs. Existing workspaces can stay in place.
 
 For example, with an existing workspace and the project environment installed,
-run this command from the checkout on Windows.
+run this command from the checkout. It is the same on Windows, macOS and Linux.
 
-~~~powershell
-.\.venv\Scripts\clipflow-mcp.exe --workspace D:\ClipFlowData\Projects\Demo
+~~~bash
+uv run --no-sync clipflow-mcp --workspace path/to/Demo
 ~~~
 
 ClipFlow exposes [15 editing workflows](docs/compact-mcp.md) by default.
@@ -31,10 +31,11 @@ voice and SFX comparisons, motion, graphics, review and export.
 
 From your workspace, run `clipflow live` to open the local player: a Qt
 window for Windows, macOS and Linux that plays sound.
-From this checkout run `.\.venv\Scripts\clipflow.exe live`. Press Space to
+From this checkout run `uv run --no-sync clipflow live`. Press Space to
 toggle playback, Home to restart, End to pause at the last frame and Left
-or Right to step one frame. Hold Shift for ten frames, Ctrl for a second
+or Right to step one frame. Hold Shift for 5% of the clip, Ctrl for a second
 or Alt for the previous or next known project cut.
+F or a double-click on the picture fills the screen with it.
 Press F1, H or the `?` button for every key. Ctrl+T keeps the window on top
 while you edit. Close the window to stop.
 
@@ -44,7 +45,7 @@ edit. Turn this off in Settings, Editing, or set `CLIPFLOW_OPEN_LIVE` to `0`.
 
 ### Library and comparisons
 
-Shift+Left/Right moves 5% of the clip; F1 lists the keys. Library (Ctrl+L) has three tabs:
+Library (Ctrl+L) has three tabs:
 
 - Media: the songs and every shot of the videos this edit works with, from all its versions and from videos the
   agent opened. A green square marks shots in the version on screen. Search by spoken line, time or file name.
@@ -57,9 +58,7 @@ models. They run on the processor in a separate process that ends when Library c
 "Attach to note at F120" hangs the item on a note at the frame you stopped at, so the agent gets it with your other notes. The
 Library button beside the comment adds more; click an attached name to remove it. To attach only a part of a shot,
 song or sound, set its start and end with [ and ] or the buttons beside the position bar.
-The seek bar shows how loud the version is, with small ticks at the known cuts. Violet marks above it are the sounds
-and lines ClipFlow mixed in: point at one for its name and time, click it to jump there. Music has no mark. A version
-whose sound was not mixed in ClipFlow shows only the loudness.
+The seek bar shows how loud the version is, gray while muted, with small ticks at the known cuts.
 In changes (D), click a search to see what the agent found and what the next version used.
 
 The player can also compare versions on one screen. C opens the previous
@@ -114,7 +113,7 @@ for MCP to receive live events and automatic preview publications.
 | [ and ] | Set inclusive In and Out frames. M now comments on the range. Esc clears it. |
 | L | Toggle loop playback over the marked range. |
 | < / > | Slower or faster viewing: 0.25x, 0.5x, 1x, 1.5x or 2x, also from the button next to the volume. Compared versions keep the same speed. The video file does not change, and Live opens at 1x again. |
-| N | Show notes, view replies, jump to the original, compare, resolve or reopen. |
+| N | Show notes, view replies, resolve or reopen. `original` goes to the version and frame of the note; `compare` puts that version beside the newest one at the same moment. |
 | Up / Down | Previous or next note on the current cut, including suggested matches. |
 | Tab / Shift+Tab | Next / previous version, round, at the same elapsed time. |
 | C / Shift+C / W | Compare versions side by side, add a version, or wipe between two. |
@@ -123,6 +122,7 @@ for MCP to receive live events and automatic preview publications.
 | Ctrl+P | Projects: find, open, rename or delete any edit. |
 | Ctrl+, | Settings: Models to download, Services (Blender, HyperFrames, online sources and API keys) and General folders, Agent Memory and the agent. |
 | Ctrl+L | Library: this edit's shots and song, effects, transitions, overlays, saved scenes and sounds. |
+| F or F11, double-click | Full screen: only the picture. A zoomed picture is fitted first. Move the pointer to the bottom for the controls. F or Esc leaves, and so does opening a note or a panel. |
 | Ctrl+T | Keep the player on top of other windows; press again to release. |
 
 Frame numbers start at zero. Paused stepping uses decoded video timestamps,
@@ -202,7 +202,7 @@ through [review workflow](docs/codex-edit-workflow.md#live-comments).
 Offline notes do not launch a model. The original revision remains attached
 when a later edit moves or removes a shot. Source matches are suggestions.
 
-To send notes to Codex or another MCP agent:
+To send notes to Codex, Claude Code or another MCP agent:
 
 1. Connect the agent to `clipflow-mcp --workspace <project> --compact`.
 2. Write notes in the player (M), then ask the agent to check Live comments.
@@ -214,9 +214,7 @@ To send notes to Codex or another MCP agent:
    `in_progress`. In the Qt player, D lists the answered note at the top of the
    new version's changes. You resolve or reopen it in the note list (N).
 
-The green line shows playback. The amber marker shows the last agent event
-on this revision. Click the triangle to jump to it. The marker never
-moves the picture: `latest` opens each new version, and R replays what changed.
+The green line shows playback. The agent's work never moves the picture: `latest` opens each new version, and R replays what changed.
 
 Use `clipflow live --begin "First cut" --phrase "Let's make them rewind."` to start
 a fresh session that hides previous renders, with a title and a short encouraging
@@ -248,14 +246,14 @@ same snapshot. Copies take local disk space and remain after closing Live.
 The player watches the folder for changes. Closing the last window stops
 automatic publication.
 
-The agent marker follows timecoded operations on a published MP4 or its
+The agent's record is not drawn in the player. It follows timecoded operations on a published MP4 or its
 unchanged original. Examples include the last sampled frame, comparison baseline, audio range
-start, color sample and segmentation seed with box center. Comparison markers
+start, color sample and segmentation seed with box center. Comparison records
 can include the supplied focus and intent. Actions without a matching video
 clock update the status only. For scripts outside MCP, optional manual cues
 still work on the latest revision.
 
-```powershell
+```bash
 clipflow live --at 3.25 --point 0.48 0.52 --note "Check the hand silhouette against the light."
 ```
 
@@ -278,10 +276,14 @@ between renders. There is no remote access or per-frame streaming.
 
 By default CLAP reads `.clipflow-models/clap/` in that workspace.
 Set `CLIPFLOW_DATA_DIR` to an absolute path before starting MCP to share
-installed weights. For example, in PowerShell:
+installed weights. For example, in PowerShell and in a macOS or Linux shell:
 
 ~~~powershell
 $env:CLIPFLOW_DATA_DIR = 'C:\ClipFlow'
+~~~
+
+~~~bash
+export CLIPFLOW_DATA_DIR="$HOME/ClipFlow"
 ~~~
 
 BandIt uses `models/bandit/` under that root, RIFE and FILM use
@@ -309,9 +311,11 @@ comparing two tests, and wins over Settings.
 
 ### Project instructions
 
-For Codex editing sessions, copy [the editor instructions](templates/editor/AGENTS.md)
-to `AGENTS.md` in the media project before starting Codex there. Merge with existing
-project rules if present. Point ClipFlow MCP at the same directory with
+On its first start in a media project ClipFlow adds its skills to `.agents/skills` and
+`.claude/skills`, and [the editor instructions](templates/editor/AGENTS.md) as `AGENTS.md`
+if the project has none. Start a new agent session afterwards so it reads them. Later
+starts update these files but keep any you changed or deleted. `CLIPFLOW_SKILLS=0` turns
+this off. It needs ClipFlow to run from its source folder. Point ClipFlow MCP at the same directory with
 `clipflow-mcp --workspace PATH`. Each server serves one project; start another
 process for another project. Use the same `CLIPFLOW_DATA_DIR` to share installed
 models. Media and outputs remain project-local.
@@ -357,8 +361,17 @@ Catalog and job-specific caches remain with their owners.
 
 Install with Python 3.10+ and `uv sync --locked`. This one install
 includes the MCP server, the Live player (PySide6) and PyAV for frame
-decoding. Keep FFmpeg and FFprobe on PATH. Neural interpolation and
-semantic search still require separate extras and model weights.
+decoding. Keep FFmpeg and FFprobe on PATH. Local models run
+with ONNX Runtime; download them in the Live player's Settings.
+
+| System | Needs | FFmpeg | Differences |
+|---|---|---|---|
+| Windows 10 or 11, x64 | | [gyan.dev build](https://www.gyan.dev/ffmpeg/builds/) with `bin` on PATH | |
+| Linux, x64 | glibc 2.34 or newer, such as Ubuntu 22.04 | `sudo apt install ffmpeg` | No system voice for narration |
+| macOS 14 or newer, Apple silicon | | `brew install ffmpeg` | No system voice and no CUDA |
+
+An Intel Mac installs ClipFlow without the extras that need PyTorch, which has no build for it.
+Narration through ElevenLabs, Gemini, Fish Audio or your own WAV files works on every system.
 
 Choose audio extras in the same sync command. For example, in a fresh
 environment use `uv sync --locked --extra whisper` to add
@@ -372,24 +385,41 @@ want to keep when syncing an existing environment.
 | `dialogue` | Recognition and separation | Both extras above |
 | `bandit` | Source effects isolation | Bundled BandIt code and PyTorch |
 | `clap` | Audio similarity for sound effects | Transformers and PyTorch |
+| `pytorch` | All of the above except `whisper`, [not needed for local models](docs/onnx.md) | PyTorch |
 
 These extras select packages. Model weights are separate. For text
 embedding search keep using `semantic`.
 
-With the current lock on Windows x64 (Python 3.12), features that need
-PyTorch default to CPU. To select a build explicitly, choose one command
-and include any other extras you want to keep in the environment.
+To select a PyTorch build explicitly, choose one command
+and include any other extras you want to keep in the environment. Without
+one, Windows and macOS get a processor build and Linux gets a CUDA one.
 
-```powershell
+```bash
 uv sync --locked --extra bandit --extra cpu
 uv sync --locked --extra bandit --extra cuda
 ```
 
-The Windows `cpu` and `cuda` extras install PyTorch even on their own.
-Use `cuda` for the CUDA 12.8 build. Omit both for MCP or Whisper alone.
+The `cpu` and `cuda` extras install PyTorch even on their own.
+Use `cuda` for the CUDA 12.8 build on Windows or Linux; on a Mac use `cpu`. Omit both for MCP or Whisper alone.
 These options select PyTorch wheels through uv, do not set Whisper's
 device and are mutually exclusive, so `uv sync --all-extras` fails.
 Plain pip does not apply uv's index rules.
+
+### Claude Code
+
+Run this once in the folder you edit in, with your own paths:
+
+```bash
+claude mcp add clipflow --env CLIPFLOW_SCOPED_INSPECTION=1 -- C:/Projects/ClipFlow/.venv/Scripts/clipflow-mcp.exe --workspace C:/Projects/ClipFlow --compact
+```
+
+Start Claude Code there again and check `/mcp`. Claude Code reads `AGENTS.md` when the folder has no
+`CLAUDE.md`. Its skills in `.claude/skills` point to the shared ones in `.agents/skills`, except the sound skill, which has its own text for Claude, so for
+another media folder copy both.
+
+Claude cannot hear. ClipFlow gives it levels and quiet intervals instead of sound, and the review says
+`measured, not heard`. Listen to the result yourself. Two optional hooks repeat the steps after a long
+conversation is shortened and continue an unfinished review: see [hooks for Claude Code](docs/codex-edit-workflow.md#claude-code).
 
 ### Shorter context in Codex
 
@@ -425,8 +455,9 @@ Configure your MCP client to launch the following stdio command
 with the project environment active. Use an absolute path to the executable
 if the client runs outside that environment.
 
-~~~powershell
-.\.venv\Scripts\clipflow-mcp.exe --workspace C:\Projects\ClipFlow
+~~~text
+Windows:       C:\Projects\ClipFlow\.venv\Scripts\clipflow-mcp.exe --workspace C:\Projects\ClipFlow
+macOS, Linux:  /path/to/ClipFlow/.venv/bin/clipflow-mcp --workspace /path/to/ClipFlow
 ~~~
 
 Keep media and outputs inside the workspace. ClipFlow sends model requests to
@@ -531,9 +562,9 @@ The supported Python floor is 3.10.
 
 For everyday changes, run the core checks. Use the complete suite before release.
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q --capture=sys -m core
-.\.venv\Scripts\python.exe -m pytest -q --capture=sys
+```bash
+uv run --no-sync python -m pytest -q --capture=sys -m core
+uv run --no-sync python -m pytest -q --capture=sys
 ```
 
 Every test has one primary level. Use `-m unit` for focused logic and math,
@@ -548,11 +579,11 @@ scope, not dependency isolation. Pytest imports modules before marker selection.
 [Test levels](tests/conftest.py) come from the directory. Use a directory
 argument to collect only that part of the suite. For example:
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest tests/unit
-.\.venv\Scripts\python.exe -m pytest tests/contracts
-.\.venv\Scripts\python.exe -m pytest tests/integration/dialogue
-.\.venv\Scripts\python.exe -m pytest tests/e2e
+```bash
+uv run --no-sync python -m pytest tests/unit
+uv run --no-sync python -m pytest tests/contracts
+uv run --no-sync python -m pytest tests/integration/dialogue
+uv run --no-sync python -m pytest tests/e2e
 ```
 
 Put unit and integration modules under a feature subdirectory. Keep data in
@@ -564,9 +595,25 @@ filters after collection, so use paths for the narrowest local run.
 
 To omit the dedicated FFmpeg renderer module, run
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -q --capture=sys --ignore=tests/e2e/test_ffmpeg_renderer.py --basetemp=.pytest_cache/offline-suite
+```bash
+uv run --no-sync python -m pytest -q --capture=sys --ignore=tests/e2e/test_ffmpeg_renderer.py --basetemp=.pytest_cache/offline-suite
 ```
+
+### Automatic checks
+
+Every push to `main` and every pull request runs [the CI workflow](.github/workflows/ci.yml): a search for
+secrets in the files and the whole history, lint, types for Windows, Linux and macOS, a check of the
+workflows, a package build, and the complete suite on Windows and Linux. [The weekly one](.github/workflows/weekly.yml)
+looks for known vulnerabilities in `uv.lock` and runs the suite on Python 3.10 and on macOS.
+
+To run the fast checks before each commit, install the hook once:
+
+```bash
+uvx pre-commit install
+```
+
+If the secret search stops a commit, remove the key and replace it at its service. Add an exception to
+[.gitleaks.toml](.gitleaks.toml) only for a value that is not a secret, naming its exact file.
 
 Code is grouped into eight folders. [The map](clipflow/README.md) says what each one holds, how an
 edit runs through them and where to change what. From low to high layers: `core`, `source`, `picture`,

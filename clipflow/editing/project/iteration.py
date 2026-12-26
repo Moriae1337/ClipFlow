@@ -35,14 +35,14 @@ def prepare(jobs, video, request: Prepare):
     """Overlap one background source job with song analysis, reusing existing jobs."""
     from concurrent.futures import ThreadPoolExecutor
     from contextvars import copy_context
+    from functools import partial
 
     jobs.workspace.video(video)
     jobs.workspace.audio(request.music)
     with ThreadPoolExecutor(max_workers=1) as worker:
-        options = {"wait_seconds": request.wait_seconds}
-        if request.overview:
-            options["until_shots"] = True
-        pending = worker.submit(copy_context().run, jobs.prepare_source, video, **options)
+        options = {"until_shots": True} if request.overview else {}
+        source_job = partial(jobs.prepare_source, video, wait_seconds=request.wait_seconds, **options)
+        pending = worker.submit(copy_context().run, source_job)
         music = jobs.look_song(request.music)
         source = pending.result()
         report = dict(source=source, music=music)
@@ -105,6 +105,7 @@ def native_excerpt(ws, request: Sync):
 
     import av
 
+    assert request.start is not None and request.end is not None  # `native` excludes ranges.
     source = ws.video(request.video, allow_generated=True)
     with TemporaryDirectory() as folder:
         path = Path(folder) / "window.mp4"
@@ -234,7 +235,7 @@ def changed_ranges(ws, request: Changes):
         for old, new in zip_longest(original.adjustments, revised.adjustments):
             if old != new:
                 affected.extend((item.start, item.end or total) for item in (old, new) if item is not None)
-    ranges = []
+    ranges: list[list[int]] = []
     for first, stop in sorted(affected):
         left, right = max(0, first - request.handles), min(total, stop + request.handles)
         if ranges and ranges[-1][1] >= left:

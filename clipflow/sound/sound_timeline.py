@@ -6,7 +6,7 @@ from math import log10
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
@@ -103,8 +103,8 @@ def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = 
     return report
 
 
-_SEPARATORS = WeakKeyDictionary()
-_LAST_TAKES = WeakKeyDictionary()
+_SEPARATORS: WeakKeyDictionary[Workspace, dict] = WeakKeyDictionary()
+_LAST_TAKES: WeakKeyDictionary[Workspace, Any] = WeakKeyDictionary()
 _INFERENCE = Lock()
 _VOICE_STEMS = {"bandit": "speech", "demucs": "demucs_vocals"}
 
@@ -164,7 +164,9 @@ def _try_models(workspace: Workspace, x, rate: int, *, adaptive: bool) -> tuple[
     """
     import numpy as np
 
-    layers, selection, errors = {}, {}, {}
+    layers: dict[str, Any] = {}
+    selection: dict[str, Any] = {}
+    errors: dict[str, str] = {}
     for name in ("bandit", "demucs"):
         try:
             candidate = _infer(workspace, name, x.copy(), reuse_take=adaptive)
@@ -215,7 +217,8 @@ def separate_audio(
     x = read_audio(str(source), rate, start, end - start)
     if not len(x):
         raise ValueError("No audio in the requested interval.")
-    layers, selection = {}, {}
+    layers: dict[str, Any] = {}
+    selection: dict[str, Any] = {}
     if model in ("auto", "adaptive"):
         layers, selection = _try_models(workspace, x, rate, adaptive=model == "adaptive")
     else:
@@ -286,7 +289,7 @@ def build_edit_audio(edit: EditPlan, scene: dict) -> tuple[AudioTimeline, list[s
         "Approximate mix. Legacy voice processing, ducking and limiting differ.",
         "Use the preview alone for a flattened mix. Do not add it to these tracks.",
     ]
-    tracks = [dict(name="Music", role="music", events=[
+    tracks: list = [dict(name="Music", role="music", events=[
         dict(path=edit.music_path, offset=edit.music_start, at=0, duration=duration)
     ])]
     voices = []

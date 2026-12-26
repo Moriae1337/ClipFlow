@@ -1,7 +1,7 @@
 """Prepare comparable audio and motion candidates without selecting a winner."""
 
 import math
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -165,7 +165,7 @@ def compare_motion(ws, request: MotionComparison) -> dict:
     for name, speed, method in variants:
         duration = length / speed
         end = request.music_start + duration
-        clip = dict(asset_path=request.video, source_start=request.start, source_end=request.end,
+        clip: Any = dict(asset_path=request.video, source_start=request.start, source_end=request.end,
                     timeline_start=request.music_start, timeline_end=end, interpolation=method,
                     time_map=dict(keyframes=[dict(at=0, source=request.start), dict(at=duration, source=request.end)]))
         plan = EditPlan(music_path=request.audio, music_start=request.music_start, music_end=end, clips=[clip])

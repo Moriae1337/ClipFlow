@@ -13,6 +13,9 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, Iterator
 
+# Keeps a child's console window off the screen on Windows; other systems open none.
+HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
 _profile_lock = Lock()
 
 

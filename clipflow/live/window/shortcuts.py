@@ -23,6 +23,7 @@ SHORTCUTS = (
     (Qt.Key.Key_C, _SHIFT, False, False), (Qt.Key.Key_W, _PLAIN, False, False),
     (Qt.Key.Key_M, _PLAIN, False, False), (Qt.Key.Key_N, _PLAIN, False, False),
     (Qt.Key.Key_D, _PLAIN, False, False), (Qt.Key.Key_R, _PLAIN, False, False),
+    (Qt.Key.Key_F, _PLAIN, False, False),
     (Qt.Key.Key_L, _PLAIN, False, False), (Qt.Key.Key_BracketLeft, _PLAIN, False, False),
     (Qt.Key.Key_BracketRight, _PLAIN, False, False), (Qt.Key.Key_Plus, _PLAIN, True, False),
     (Qt.Key.Key_Equal, _PLAIN, True, False), (Qt.Key.Key_Minus, _PLAIN, True, False),
@@ -42,13 +43,13 @@ KEYS = (
         ("Alt + <-  ->", "previous / next cut"),
         ("<  >", "slower / faster: 0.25x to 2x"),
         ("Wheel  + -", "zoom at the cursor; drag to look around"),
-        ("0  double-click", "fit the picture to the window"),
+        ("0", "fit the picture to the window"),
     )),
     ("NOTES", BLUE, (
         ("M", "comment on this frame or the [ ] range; draw on the picture"),
         ("[  ]", "set In / Out, also for a sound or shot in the library"),
         ("L", "loop the range"),
-        ("Esc", "clear the range"),
+        ("Esc", "leave full screen, close a strip or clear the range"),
         ("N", "list notes: compare, open original, resolve"),
         ("Up  Down", "previous / next note"),
     )),
@@ -68,6 +69,7 @@ KEYS = (
         ("D", "changes in each version, and the agent's actions"),
     )),
     ("WINDOWS", "#C9A0FF", (
+        ("F  F11", "full screen, also by a double-click; F or Esc leaves"),
         ("Ctrl + P", "projects: all your edits"),
         ("Up  Down  Enter", "in projects: choose / open; Esc closes"),
         ("Ctrl + ,", "settings: folders, models, tools"),
@@ -76,7 +78,6 @@ KEYS = (
         ("F1  ?", "this help"),
     )),
     ("AGENT", AMBER, (
-        ("click ▲", "go to the agent's position"),
         ("R", "replay the agent's decisions across versions"),
         ("←  →", "while replaying: previous / next decision"),
     )),
@@ -92,6 +93,8 @@ def _typed(vk: int, scan: int, shift: bool, hkl: int) -> str:
     """The text Windows layout `hkl` types for a key, without touching the keyboard's dead-key state."""
     import ctypes
 
+    if sys.platform != "win32":
+        return ""
     user = ctypes.windll.user32
     user.ToUnicodeEx.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int,
                                  ctypes.c_uint, ctypes.c_void_p]
@@ -104,7 +107,7 @@ def _typed(vk: int, scan: int, shift: bool, hkl: int) -> str:
 
 def _latin_layout() -> Optional[int]:
     """The first installed Windows keyboard layout whose A key types "a", or None."""
-    if "hkl" not in _latin_layouts:
+    if sys.platform == "win32" and "hkl" not in _latin_layouts:
         import ctypes
 
         user = ctypes.windll.user32
@@ -112,7 +115,7 @@ def _latin_layout() -> Optional[int]:
         layouts = (ctypes.c_void_p * count)()
         user.GetKeyboardLayoutList(count, layouts)
         _latin_layouts["hkl"] = next((hkl for hkl in layouts if _typed(0x41, 0x1E, False, hkl) == "a"), None)
-    return _latin_layouts["hkl"]
+    return _latin_layouts.get("hkl")
 
 
 def latin_key(event) -> Optional[int]:
@@ -132,4 +135,4 @@ def latin_key(event) -> Optional[int]:
     if not (" " < char < "\x7f"):
         return None
     sequence = QKeySequence(char)
-    return sequence[0].key() if sequence.count() else None
+    return sequence[0].key() if sequence.count() else None  # type: ignore[index]  # Missing from the Qt hints.

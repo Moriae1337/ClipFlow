@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -27,7 +27,7 @@ def measure(image: np.ndarray) -> dict:
 def compare(image: np.ndarray, plan: Animation, frame: int, omit: list[str]) -> dict:
     """Measure one frame before and after the effects, and without each effect in `omit`."""
     full = apply_animation(image, plan, frame)
-    result = {"frame": frame, "source": measure(image), "processed": measure(full),
+    result: dict[str, Any] = {"frame": frame, "source": measure(image), "processed": measure(full),
               "mean_abs_change": float(np.mean(abs(image - full))),
               "active": [row["id"] for row in plan.sample(frame)], "ablations": []}
     for name in omit:
@@ -109,7 +109,7 @@ def review_sequence(
             if i + 1 < len(selected):
                 begin = selected[i + 1]
     with TemporaryFile() as log:
-        process = processes.popen(
+        process: Any = processes.popen(
             decode_command(source, plan, ranges=ranges), stdout=subprocess.PIPE, stderr=log
         )
         try:

@@ -2,7 +2,10 @@
 
 import os
 
+import anyio
+
 from clipflow.agent.mcp.advice import Advice, context_window
+from clipflow.agent.mcp.hearing import hears, measure_sound
 from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
 from clipflow.agent.mcp.render_review import RenderReview
 from clipflow.agent.mcp.replies import plain_error
@@ -43,7 +46,16 @@ def create_server(jobs):
                 if not str(error).startswith("Error executing tool"):
                     raise
                 raise plain_error(name, error) from error
-            return advice.attach(reviews.connection(), route_for(name, arguments), arguments, result, context_window(self))
+            connection, options = reviews.connection(), arguments.get("options")
+            if name == "review_edit" and isinstance(options, dict) and options.get("op") == "event":
+                # A client reads only its own fields from a hook reply, so guidance placed here would be lost.
+                if options.get("event") == "SessionStart":
+                    advice.compacted(connection)
+                return result
+            heard = hears(connection)
+            if not heard:
+                result = await anyio.to_thread.run_sync(measure_sound, result)
+            return advice.attach(connection, route_for(name, arguments), arguments, result, context_window(self), heard)
 
     # These tools read media and only add new files under the workspace.
     local = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)

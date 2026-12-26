@@ -39,7 +39,7 @@ _TASKS = {
     "doppler": "Moving stereo flyby",
 }
 
-_SETTINGS = {
+_SETTINGS: dict[str, dict] = {
     "lowpass": dict(cutoff_hz=1300), "highpass": dict(cutoff_hz=100),
     "parametric_eq": dict(frequency_hz=1500, gain_db=-4),
     "low_shelf": dict(frequency_hz=400, gain_db=4), "high_shelf": dict(frequency_hz=3200, gain_db=-3),

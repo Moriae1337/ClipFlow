@@ -228,17 +228,15 @@ def _register_layers(server, jobs, read, write):
         from clipflow.editing.project.project_render import replace_project_source
         from clipflow.picture.overlays.composition_layers import replace_composition_source
 
-        if (composition is None) == (plan is None):
-            raise ValueError("Supply exactly one of composition and plan")
-
-        if plan is not None:
+        if plan is not None and composition is None:
             return await anyio.to_thread.run_sync(
                 replace_project_source, jobs.workspace, plan, layer_id, source, allow_alpha_loss
             )
-
-        return await anyio.to_thread.run_sync(
-            replace_composition_source, jobs.workspace, composition, layer_id, source, allow_alpha_loss
-        )
+        if composition is not None and plan is None:
+            return await anyio.to_thread.run_sync(
+                replace_composition_source, jobs.workspace, composition, layer_id, source, allow_alpha_loss
+            )
+        raise ValueError("Supply exactly one of composition and plan")
 
     @server.tool(annotations=write)
     async def update_layer(

@@ -89,7 +89,7 @@ def session_key():
     value = os.getenv("CLIPFLOW_SEARCH_SESSION")
     if not value and bound:
         return bound
-    value = value or os.getenv("CODEX_THREAD_ID")
+    value = value or os.getenv("CODEX_THREAD_ID") or os.getenv("CLAUDE_CODE_SESSION_ID")
     return digest_json([value])[:16] if value else None
 
 

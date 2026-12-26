@@ -5,7 +5,7 @@ import math
 import re
 from fractions import Fraction
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 from PIL import Image
@@ -58,7 +58,7 @@ def measure_luma(y: np.ndarray, *, bit_depth: int, color_range: Optional[str]) -
              "max": int(y.max()), "mean": float(y.mean())}
     scale = 1 << (bit_depth - 8)
     bounds = {"tv": (16 * scale, 235 * scale), "pc": (0, 2 ** bit_depth - 1)}
-    result = {"bit_depth": bit_depth, "color_range": color_range, "codes": codes,
+    result: dict[str, Any] = {"bit_depth": bit_depth, "color_range": color_range, "codes": codes,
               "nominal_pct": None, "below_pct": None, "above_pct": None}
     if color_range in bounds:
         low, high = bounds[color_range]
@@ -116,10 +116,10 @@ def measure_palette(rgb: np.ndarray, *, bit_depth: int, colors: int = 5) -> list
     groups = Image.fromarray(rgb.astype(np.uint8, copy=False)).quantize(
         colors=colors, method=Image.Quantize.MAXCOVERAGE, kmeans=1, dither=Image.Dither.NONE,
     )
-    counts = groups.convert("RGB").getcolors(maxcolors=colors)
+    counts: Any = groups.convert("RGB").getcolors(maxcolors=colors) or []  # Never more than `colors` after quantizing.
     size = rgb.shape[0] * rgb.shape[1]
     return [
-        {"hex": "#%02X%02X%02X" % color, "share_pct": 100 * count / size}
+        {"hex": "#" + bytes(color).hex().upper(), "share_pct": 100 * count / size}
         for count, color in sorted(counts, key=lambda item: (-item[0], item[1]))
     ]
 
@@ -167,7 +167,7 @@ def _measure(raw: bytes, w: int, h: int, depth: int, meta: dict, colors: int, rg
     samples = np.frombuffer(raw, dtype=dtype)
     y = samples[:size].reshape(h, w)
     u, v = samples[size:].reshape(2, ch, cw)
-    result = {
+    result: dict[str, Any] = {
         "luma": measure_luma(y, bit_depth=depth, color_range=meta["color_range"]),
         "chroma": measure_chroma(u, v, bit_depth=depth),
         "rgb": None, "palette": None,

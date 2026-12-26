@@ -1,0 +1,106 @@
+{
+  "repository": "",
+  "revision": "",
+  "files": {
+    "bandit/model_bandit_plus_dnr_sdr_11.47.onnx": {
+      "bytes": 138547381,
+      "sha256": "097e328c9fd3e84d4f69012204daf12c89a8b04b0e3ea3348b50e1b48c3dbcf2"
+    },
+    "clap/clap_audio.onnx": {
+      "bytes": 116843639,
+      "sha256": "16374181ffed1e980a555b7c60bc72c6bd0da8013ab9c5aedd50673ec45b3c29"
+    },
+    "clap/clap_text.onnx": {
+      "bytes": 501566371,
+      "sha256": "34562ee212069ce6a71f8fc97f99fdd0da028a9e90a9a77e2e8794ab1152551a"
+    },
+    "clap/config.json": {
+      "bytes": 5390,
+      "sha256": "9efb9557bc804f2ca6e394486af2e45dfed0b18554909735a99c6220b84e4288"
+    },
+    "clap/tokenizer.json": {
+      "bytes": 2108746,
+      "sha256": "77ef92283d67f0d97e1454909a964afcbfa2019f0fb9f18f8e88d5c25c3ba729"
+    },
+    "dialogue/htdemucs.onnx": {
+      "bytes": 173940066,
+      "sha256": "59b0ebc0c033cc2943a7038d847443e3b354d0b1f8054b0dc25e61da543cbd9c"
+    },
+    "enhancement/anime.onnx": {
+      "bytes": 1254081,
+      "sha256": "797007953cd5ab94c1d79cbe5a0c23b77a0365a4e58116cc60c614e5341337a4"
+    },
+    "enhancement/general.onnx": {
+      "bytes": 2446068,
+      "sha256": "0ade33897036f9012b01bee7717f436777adfbc273390eb50bfcb1ed4cd26e17"
+    },
+    "enhancement/realbasicvsr-backward.onnx": {
+      "bytes": 3054515,
+      "sha256": "668181eea989cc25781e4102cb72e5066057f116bdc76d0e981cf70b648b7893"
+    },
+    "enhancement/realbasicvsr-clean.onnx": {
+      "bytes": 2978802,
+      "sha256": "2f046382894f82694e820acad4cf219da41d2cf1a352a25b209cc0c61b8ec843"
+    },
+    "enhancement/realbasicvsr-enlarge.onnx": {
+      "bytes": 687727,
+      "sha256": "030c5b2bbd706c793adeab6d8b72d4dee61acb56e86d5894ae55f5d74c93da50"
+    },
+    "enhancement/realbasicvsr-flow.onnx": {
+      "bytes": 5809973,
+      "sha256": "8031f1bf228054f1d162035a97769b9de1ae82ededaf28fe3f093c1dfcc5ea78"
+    },
+    "enhancement/realbasicvsr-forward.onnx": {
+      "bytes": 3054515,
+      "sha256": "840405faf10a7bc1ec5dda4cdf69612bfc2ce5487d23be87651b5abd3d2f24f3"
+    },
+    "interpolation/film.onnx": {
+      "bytes": 69076616,
+      "sha256": "9568e0787f454e93f1ffd90bc7382a387e99c7b965c3fb5b3239663f36e0191b"
+    },
+    "interpolation/rife46.onnx": {
+      "bytes": 10654481,
+      "sha256": "81867672a4ec0dff9706e00059eb8c4139592fc1ed29846fa560a81a13512f9a"
+    },
+    "segmentation/onnx_tiny_1024/constants.npz": {
+      "bytes": 5317578,
+      "sha256": "edf54fe6316224114380c8610c976df9b2bb01c62fa4ada0d309080dfbec1fe8"
+    },
+    "segmentation/onnx_tiny_1024/image_encoder.onnx": {
+      "bytes": 67292812,
+      "sha256": "e24c0a3744822ff854e4a88ef921fb6b9d2cbb0a4e871b037bf97800a444d1fd"
+    },
+    "segmentation/onnx_tiny_1024/mask_decoder.onnx": {
+      "bytes": 21946724,
+      "sha256": "a4946453493bb1e97f0c82497415b1acd3fa68de3164d2a216618ae847b61f81"
+    },
+    "segmentation/onnx_tiny_1024/memory_attention.onnx": {
+      "bytes": 16239709,
+      "sha256": "e17b0b1aa185a83f004267e375b89b17dd5ea7f7f6d6bb3fcf1cb20d34479a35"
+    },
+    "segmentation/onnx_tiny_1024/memory_encoder.onnx": {
+      "bytes": 6609929,
+      "sha256": "45eb32712e783bc977391817bc7b16add8880961c33ab3c227033c5a1a425a52"
+    },
+    "segmentation/onnx_tiny_512/constants.npz": {
+      "bytes": 1385418,
+      "sha256": "f97d612840e55cade05303729bf7c15e100329b31806090f58ee666f52a76260"
+    },
+    "segmentation/onnx_tiny_512/image_encoder.onnx": {
+      "bytes": 57855628,
+      "sha256": "dc065f4256387a1fb4e8fe7e756422ece71f10c09a8fa641111de86af97d476c"
+    },
+    "segmentation/onnx_tiny_512/mask_decoder.onnx": {
+      "bytes": 18800992,
+      "sha256": "7871b42879014f3742aaa3ef391b1b9c37d6bcc821c00ab840ecd26758ce3b30"
+    },
+    "segmentation/onnx_tiny_512/memory_attention.onnx": {
+      "bytes": 13093981,
+      "sha256": "dfdbff98918666131735dde3202a3ef7ba99a73188db52ef8d85af874c43e875"
+    },
+    "segmentation/onnx_tiny_512/memory_encoder.onnx": {
+      "bytes": 5823497,
+      "sha256": "51007a4f859a109ae6a3322be00bb7d75d9c7996846a42610a6229b8d3e107ad"
+    }
+  }
+}

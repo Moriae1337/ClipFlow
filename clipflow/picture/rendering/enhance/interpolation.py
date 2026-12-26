@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal, Optional, Protocol
 
 from clipflow.core.contracts.time_map import FrameSelection
+from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory
 from clipflow.picture.rendering.frame_decoder import DecodedFrame
 
@@ -34,6 +35,7 @@ def decide_interpolation(
         scene_cut: A cut separates the two selected source frames.
         repeated: The pair is a confirmed repeat, excluding review candidates.
     """
+    action: Literal["original", "interpolate", "repeat", "cut", "native"]
     if frame.left == frame.right:
         action = "original"
     elif scene_cut:
@@ -130,8 +132,21 @@ def weights_file(name: str) -> Path:
     return root / {"rife": "rife46.bin", "film": "film.npz"}[name]
 
 
+def onnx_file(name: str) -> Path:
+    return weights_file(name).with_name({"rife": "rife46.onnx", "film": "film.onnx"}[name])
+
+
+def installed(name: str) -> bool:
+    """Whether `rife` or `film` can run from a PyTorch or an ONNX file."""
+    return onnx_file(name).is_file() or weights_file(name).is_file()
+
+
 def _load(name: str) -> FrameInterpolator:
     """Load separately installed local models without downloading assets."""
+    if onnx_file(name).is_file() and not prefer_pytorch(weights_file(name)):
+        from clipflow.picture.rendering.enhance.onnx_picture import FilmOnnx, RifeOnnx
+
+        return (FilmOnnx if name == "film" else RifeOnnx)(onnx_file(name))
     path = weights_file(name)
     if not path.is_file():
         raise FileNotFoundError(f"Missing {name} weights at {path}. Configure CLIPFLOW_VFI_DIR.")
@@ -177,8 +192,8 @@ class InterpolationSession:
         self.clip = None
         self.pair = None
         self.midpoints = {}
-        self.rife_available = weights_file("rife").is_file()
-        self.unavailable = None if self.rife_available or weights_file("film").is_file() else "missing_weights"
+        self.rife_available = installed("rife")
+        self.unavailable = None if self.rife_available or installed("film") else "missing_weights"
 
     def begin_clip(self, index: int, first: int) -> None:
         """Reset local diagnostics on the exact output frame grid."""
@@ -187,7 +202,7 @@ class InterpolationSession:
         if self.review is not None:
             self.clip = self.review.setdefault(index, {})
             self.clip.update(first=first, frames=0, duplicates=0, decisions=Counter(), issues=Counter(), samples=[])
-            self.previous = None
+            self.previous: Optional[float] = None
 
     def observe(self, result: DecodedFrame) -> DecodedFrame:
         """Count reused source timestamps separately from visually repeated pairs."""

@@ -26,6 +26,11 @@ dependencies = [
     "PySide6-Essentials>=6.8",
     "PySide6-Addons>=6.8",  # QtMultimedia: playback with sound.
     "keyring>=24",  # API keys in the system's credential store.
+    # Runs every local model without PyTorch; DirectML works on any Windows graphics card.
+    "onnxruntime-directml>=1.24,<2; sys_platform == 'win32'",
+    "onnxruntime>=1.24,<2; sys_platform != 'win32'",
+    "tokenizers>=0.19",
+    "huggingface-hub>=0.23",
 ]
 
 [project.optional-dependencies]
@@ -44,8 +49,9 @@ dev = [
     "pre-commit>=3.7.0",
 ]
 semantic = [
-    "transformers>=4.41,<5",
-    "sentence-transformers>=3.4,<4",
+    "transformers>=5.25,<6; python_version >= '3.11'",
+    "transformers>=4.41,<6; python_version < '3.11'",  # Newer ones need Python 3.11.
+    "sentence-transformers>=5.6,<7",
 ]
 whisper = [
     "ctranslate2>=4,<5",
@@ -58,17 +64,18 @@ dialogue = ["clipflow[whisper,demucs]"]
 bandit = ["torch>=2.5"]
 clap = [
     "torch>=2.5",
-    "transformers>=4.41,<5",
+    "transformers>=5.25,<6; python_version >= '3.11'",
+    "transformers>=4.41,<6; python_version < '3.11'",  # Newer ones need Python 3.11.
 ]
-cpu = [
-    "torch==2.11.0; sys_platform == 'win32' and python_version >= '3.10'",
-]
-cuda = [
-    "torch==2.11.0; sys_platform == 'win32' and python_version >= '3.10'",
-]
+cpu = ["torch==2.11.0"]
+cuda = ["torch==2.11.0; sys_platform != 'darwin'"]  # A Mac has no CUDA.
+# Everything that can use PyTorch instead of ONNX Runtime; add `cpu` or `cuda` to choose its build.
+pytorch = ["clipflow[interpolation,enhancement,demucs,bandit,clap,semantic]"]
 
 [tool.uv]
-constraint-dependencies = ["torch==2.11.0; sys_platform == 'win32' and python_version >= '3.10'"]
+constraint-dependencies = ["torch==2.11.0"]
+# Both packages install the same `onnxruntime` folder, so Windows gets only the DirectML one.
+override-dependencies = ["onnxruntime; sys_platform != 'win32'"]
 conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
 
 [[tool.uv.index]]
@@ -83,8 +90,8 @@ explicit = true
 
 [tool.uv.sources]
 torch = [
-    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform == 'win32' and python_version >= '3.10'" },
-    { index = "pytorch-cu128", extra = "cuda", marker = "sys_platform == 'win32' and python_version >= '3.10'" },
+    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu128", extra = "cuda", marker = "sys_platform != 'darwin'" },
 ]
 
 [project.scripts]
@@ -95,7 +102,7 @@ clipflow-mcp = "clipflow.agent.mcp_server:main"
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["sound/bandit_model/LICENSE", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
+clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
 [tool.ruff]
 target-version = "py310"
@@ -134,6 +141,11 @@ warn_unused_configs = true
 warn_redundant_casts = true
 show_error_codes = true
 ignore_missing_imports = true
+
+# Released model code, kept as published so that its weights load.
+[[tool.mypy.overrides]]
+module = "clipflow.sound.bandit_model.*"
+ignore_errors = true
 
 [[tool.mypy.overrides]]
 module = [

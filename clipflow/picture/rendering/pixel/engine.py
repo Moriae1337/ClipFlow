@@ -22,7 +22,7 @@ from clipflow.core.contracts.effects.lights import RaySample
 from clipflow.picture.rendering.pixel.builtin_effects import AVERAGE, Call, is_identity, translate_sample
 from clipflow.picture.rendering.pixel.opencl import Buffer, OpenCLError, Queue, choose
 from clipflow.picture.rendering.pixel.translate import NUMBA, OPENCL, kernel
-from clipflow.picture.rendering.raster.blend import encode_rgb, straight_rgb
+from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, straight_rgb
 from clipflow.picture.rendering.raster.rows import by_rows
 
 logger = logging.getLogger(__name__)
@@ -217,7 +217,8 @@ class GraphicsCard:
     def __init__(self, device) -> None:
         self.queue, self.name = Queue(device), device.name
         self.lock = self.queue.lock
-        self._kernels, self._tables = {}, {}
+        self._kernels: dict = {}
+        self._tables: dict = {}
         self._sent: list[np.ndarray] = []
 
     def _kernel(self, key, source: Callable[[], str]):
@@ -325,12 +326,12 @@ class Processor:
 
     def __init__(self) -> None:
         self.lock = Lock()  # Guards compilation. Frames of separate shots may otherwise run together.
-        self._kernels = {}
+        self._kernels: dict = {}
 
     def _kernel(self, key, source: Callable[[], str]):
         with self.lock:
             if key not in self._kernels:
-                scope = {}
+                scope: dict[str, Any] = {}
                 exec(compile(source(), "<clipflow effect>", "exec"), scope)  # Generated from checked code only.
                 self._kernels[key] = scope["run"]
             return self._kernels[key]
@@ -407,7 +408,7 @@ _ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.
 
 def _radius(node: ast.expr, values: dict[str, float]) -> float:
     """Evaluate a blur radius from controls and plain arithmetic."""
-    if isinstance(node, ast.Constant):
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
         return float(node.value)
     if isinstance(node, ast.Name):
         return values[node.id]
@@ -415,7 +416,7 @@ def _radius(node: ast.expr, values: dict[str, float]) -> float:
         return float(_ARITHMETIC[type(node.op)](_radius(node.left, values), _radius(node.right, values)))
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         return -_radius(node.operand, values)
-    if isinstance(node, ast.Call) and node.func.id in ("min", "max"):
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("min", "max"):
         return {"min": min, "max": max}[node.func.id](*(_radius(arg, values) for arg in node.args))
     raise ValueError("Use controls, numbers, arithmetic, min and max for a blur radius.")
 
@@ -464,7 +465,7 @@ def _open(mode: str, card: str):
 # On a processor OpenCV averages many shifted copies of a picture faster than one long loop per pixel. Adjustment
 # layers still use the loop, because their pixels would need converting to RGB and back for OpenCV.
 OPENCV_FASTER = (DirectionalBlurSample, ZoomBlurSample, RaySample)
-_failed = set()
+_failed: set[str] = set()
 
 
 def backend():
@@ -600,7 +601,7 @@ def render_picture(
                               as_layer=as_layer, segment=segment)
 
 
-def apply_pixel_code(layer: np.ndarray, op, space: str, *, time: float, frame: int) -> np.ndarray:
+def apply_pixel_code(layer: np.ndarray, op, space: BlendSpace, *, time: float, frame: int) -> np.ndarray:
     """Apply an agent-written effect to one premultiplied float layer in ordinary memory."""
     engine = backend() or _open("cpu", "")
     if engine is None:
@@ -660,8 +661,11 @@ def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, fra
         picture, layer = original, None  # `layer` holds float pixels between unsupported effects.
         for op, call in calls:
             if call is None:
-                if layer is None:
-                    layer = unpack_i420(source, width, height) if picture.kind == "i420" else engine.layer(picture)()
+                if layer is None and picture.kind == "i420":
+                    assert source is not None
+                    layer = unpack_i420(source, width, height)
+                elif layer is None:
+                    layer = engine.layer(picture)()
                 layer = fallback(layer, op)
                 continue
             if layer is not None:

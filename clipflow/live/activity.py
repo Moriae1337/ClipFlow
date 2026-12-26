@@ -7,6 +7,7 @@ import math
 import os
 import re
 import stat
+import sys
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -63,7 +64,7 @@ def _locked(path: Path, shared: bool = False, wait: float = 0.0):
 @contextmanager
 def listener(folder: Path):
     """Keep an OS-owned registration alive only while the viewer is open."""
-    if os.name != "nt":
+    if sys.platform != "win32":
         # Several players may show one folder. The wait outlasts another process asking whether one is open.
         with _locked(_lock_file(folder, "open"), shared=True, wait=1):
             yield

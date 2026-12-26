@@ -3,6 +3,7 @@
 from difflib import get_close_matches
 
 import anyio
+from pydantic import BaseModel
 
 from clipflow.agent import edit_defaults, edit_workflow
 from clipflow.agent.mcp.routes import ACTIONS
@@ -127,7 +128,7 @@ async def context_report(jobs, actions, guide_for, action, guides, *, scoped=Fal
     return await describe(guide_for, action)
 
 
-EFFECT_ACTIONS = {"effects_at": EffectsAt, "extract_recipe": ExtractRecipe}
+EFFECT_ACTIONS: dict[str, type[BaseModel]] = {"effects_at": EffectsAt, "extract_recipe": ExtractRecipe}
 
 
 def _own_models(group):

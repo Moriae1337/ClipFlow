@@ -8,6 +8,7 @@ from urllib.request import urlopen
 
 from clipflow.core.files import StagingDirectory
 from clipflow.core.paths import model_directory
+from clipflow.picture.rendering.enhance.onnx_picture import files
 
 _RELEASE = "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
 WEIGHTS = {
@@ -47,22 +48,26 @@ MODELS = {
 }
 
 
+def model_folder():
+    """Return the folder of the enlarging models' weights and exports."""
+    return model_directory(os.getenv("CLIPFLOW_ENHANCEMENT_DIR"), Path(".clipflow-models/enhancement"))
+
+
 def _path(key):
-    return model_directory(os.getenv("CLIPFLOW_ENHANCEMENT_DIR"), Path(".clipflow-models/enhancement")) / (
-        key + ".pth"
-    )
+    return model_folder() / (key + ".pth")
 
 
 def list_enhancement_models():
     """Describe choices and local file presence without loading Torch or downloading."""
+    exported = {k: k != "lanczos" and all(path.is_file() for path in files(k, model_folder())) for k in MODELS}
     return [
         dict(
             id=k,
             name=n,
             description=s,
             bytes=WEIGHTS[k][1] if k in WEIGHTS else 0,
-            installed=k == "lanczos" or (_path(k).is_file() and _path(k).stat().st_size == WEIGHTS[k][1]),
-            runtime=k == "lanczos" or find_spec("torch") is not None,
+            installed=k == "lanczos" or exported[k] or (_path(k).is_file() and _path(k).stat().st_size == WEIGHTS[k][1]),
+            runtime=k == "lanczos" or find_spec("onnxruntime" if exported[k] else "torch") is not None,
         )
         for k, (n, s) in MODELS.items()
     ]

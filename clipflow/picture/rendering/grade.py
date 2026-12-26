@@ -4,7 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Literal, Mapping, Optional, Sequence, Union
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -249,7 +249,7 @@ def _cube(
 
 
 def map_rgb(
-    rgb: np.ndarray, gradient: Optional[list[str]], mix: float, curves: Optional[Curves] = None,
+    rgb: np.ndarray, gradient: Optional[Sequence[str]], mix: float, curves: Optional[Mapping[str, Sequence]] = None,
     primary: PrimaryGrade = NEUTRAL, selective: Selections = None, luma_mask: Optional[LumaMask] = None,
     color_mask: Optional[ColorMask] = None,
 ) -> np.ndarray:

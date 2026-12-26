@@ -1,4 +1,4 @@
-"""Coordinate bounded Codex edit passes with the workspace visual review journal."""
+"""Coordinate bounded edit passes with the workspace visual review journal."""
 
 import json
 import re
@@ -57,7 +57,8 @@ class Start(_Run):
     """Start once on an existing draft. Review always follows the requested passes."""
 
     op: Literal["start"]
-    run: Optional[str] = Field(default=None, pattern="^[0-9a-f]{32}$",
+    run: Optional[str] = Field(  # type: ignore[assignment]  # Only the first call may omit the key.
+        default=None, pattern="^[0-9a-f]{32}$",
         description="The turn key from a hook. Omit it without a hook to receive a new key.")
     baseline: str = Field(min_length=1)
     live_project: Optional[str] = Field(default=None, min_length=1,
@@ -71,7 +72,7 @@ class Start(_Run):
     )
     iterations: Optional[int] = Field(default=None, ge=1,
         description="Exact number of whole-edit cycles requested instead of max_iterations. No forced changes.")
-    passes: list[Stage] = Field(default_factory=lambda: ["refine", "review"], min_length=1, max_length=8)
+    passes: list[Stage] = Field(default_factory=lambda: list[Stage](["refine", "review"]), min_length=1, max_length=8)
 
     @model_validator(mode="after")
     def ordered(self):
@@ -150,10 +151,11 @@ class Advance(_Run):
 
 
 class Event(memory.Options):
-    """Codex lifecycle adapter. Never pass prompt or transcript contents."""
+    """Client lifecycle adapter. Never pass prompt or transcript contents."""
 
     op: Literal["event"]
-    event: Literal["UserPromptSubmit", "Stop", "Interrupt"]
+    # SessionStart reports a compacted conversation from clients that send no window with their calls.
+    event: Literal["UserPromptSubmit", "Stop", "Interrupt", "SessionStart"]
     session_id: str = Field(min_length=1, max_length=256)
     turn_id: str = Field(min_length=1, max_length=256)
     stop_hook_active: Optional[bool] = None
@@ -217,7 +219,7 @@ class Remember(memory.Options):
     replace: Optional[str] = Field(default=None, min_length=1, description="Exact text of the saved rule to change.")
 
 
-REQUEST = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Feedback, Announce, Publish, Remember, Event],
+REQUEST: TypeAdapter = TypeAdapter(Annotated[Union[Start, Control, Resume, Advance, Feedback, Announce, Publish, Remember, Event],
                                 Field(discriminator="op")])
 
 
@@ -440,7 +442,7 @@ def _resume(workspace, db, request, row):
     previous = request.previous_run or request.run
     if previous != request.run:
         if row or previous[:16] != request.run[:16]:
-            raise ValueError("Use an unused turn key from the same Codex session")
+            raise ValueError("Use an unused turn key from the same client session")
         row = db.execute("SELECT state FROM edit_runs WHERE run=?", (previous,)).fetchone()
     if not row:
         raise ValueError("Unknown workflow run")
@@ -557,20 +559,20 @@ def workflow(workspace, options: dict) -> dict:
     if options.get("op") == "feedback":
         return attach_feedback(workspace, {}, Feedback.model_validate(options))
     if options.get("op") == "announce":
-        request = Announce.model_validate(options)
-        folder = live_folder(workspace, request.live_project)
-        live_projects.announce(folder, request.title, request.phrase)
-        if request.title is not None:
+        news = Announce.model_validate(options)
+        folder = live_folder(workspace, news.live_project)
+        live_projects.announce(folder, news.title, news.phrase)
+        if news.title is not None:
             open_for_edit(folder, workspace.root)
-        return request.model_dump(include={"title", "phrase"}, exclude_none=True)
+        return news.model_dump(include={"title", "phrase"}, exclude_none=True)
     if options.get("op") == "publish":
-        request = Publish.model_validate(options)
-        shown = publish_version(workspace, request)
-        open_for_render(live_folder(workspace, request.live_project), workspace.root)
+        version = Publish.model_validate(options)
+        shown = publish_version(workspace, version)
+        open_for_render(live_folder(workspace, version.live_project), workspace.root)
         return shown
     if options.get("op") == "remember":
-        request = Remember.model_validate(options)
-        return taste.remember(request.rule, request.replace)
+        rule = Remember.model_validate(options)
+        return taste.remember(rule.rule, rule.replace)
     result = _workflow(workspace, options)
     if options.get("op") == "event":
         return describe_versions(workspace, Event.model_validate(options), result)
@@ -635,7 +637,7 @@ def _progress(workspace, state, request) -> dict:
 
 
 def _workflow(workspace, options: dict) -> dict:
-    """Persist one workflow per Codex session and turn, or per key issued here for a client without hooks."""
+    """Persist one workflow per client session and turn, or per key issued here for a client without hooks."""
     if options.get("op") in ("start", "status", "pause", "resume", "advance"):
         if options.get("run") is None and options["op"] == "status":
             return dict(status="not_started", next=START_HINT)
@@ -651,7 +653,7 @@ def _workflow(workspace, options: dict) -> dict:
                 "On explicit continuation of a paused edit, "
                 "use op=resume with this run and previous_run=paused key. Ignore for advice."
             )}}
-        if not memory.history_path(workspace).is_file():
+        if request.event == "SessionStart" or not memory.history_path(workspace).is_file():
             return {}
     else:
         run = request.run or uuid4().hex

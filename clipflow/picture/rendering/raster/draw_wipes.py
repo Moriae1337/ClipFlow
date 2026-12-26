@@ -14,7 +14,7 @@ from clipflow.core.contracts.effects.wipes import (
     VenetianGrid,
     Wipe,
 )
-from clipflow.picture.rendering.raster.blend import BlendSpace, straight_rgb
+from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, straight_rgb
 from clipflow.picture.rendering.raster.draw_fractal_noise import hash_plane, noise_field
 
 
@@ -68,7 +68,7 @@ def reveal(
         return layer
     h, w = layer.shape[:2]
     if isinstance(op, GradientWipe) and op.source == "incoming":
-        order = straight_rgb(layer, space) @ np.float32([0.2126, 0.7152, 0.0722])
+        order = straight_rgb(layer, space) @ LUMA
     else:
         order = _field(op, t, w, h)
     if op.reverse:

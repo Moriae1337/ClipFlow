@@ -1,4 +1,4 @@
-"""Bind completed video renders to the originating MCP connection and Codex turn."""
+"""Bind completed video renders to the originating MCP connection and client turn."""
 
 import base64
 import io
@@ -10,6 +10,7 @@ from typing import Literal
 from weakref import WeakKeyDictionary, WeakSet
 
 from clipflow.agent import edit_workflow
+from clipflow.agent.mcp.hearing import UNHEARD, hears
 
 TaskScope = Literal["full_edit", "targeted"]
 _AMBIGUOUS = object()
@@ -105,10 +106,14 @@ class RenderReview:
         if keyless and turn is not _AMBIGUOUS:
             self._drop_manual()
             self._turns()[result["run"]] = _Turn(result["run"], "full_edit", manual=True)
+        if result.get("audio_windows") and not hears(self.connection()):
+            result = dict(result, audio_evidence=UNHEARD)
         return result
 
     def event(self, options, result):
         event = edit_workflow.Event.model_validate(options)
+        if event.event == "SessionStart":
+            return
         self.hooked.add(self.connection())
         self._drop_manual()
         turns = self._turns()

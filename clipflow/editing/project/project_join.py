@@ -6,7 +6,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import List, Sequence
 
-from clipflow.core.contracts.plan import EditPlan
+from clipflow.core.contracts.plan import EditPlan, PlanTransition
 from clipflow.core.files import StagingDirectory
 
 # Same tolerance as TimelineClip source/timeline duration checks.
@@ -56,7 +56,7 @@ def join_edit_plans(plans: Sequence[EditPlan]) -> EditPlan:
     rates = {plan.transition_fps for plan in ordered if plan.transition_fps is not None}
     if len(rates) > 1:
         raise ValueError("Joined chapters must use the same transition_fps.")
-    transitions = []
+    transitions: list[PlanTransition] = []
     offset = 0
     for chapter in ordered:
         transitions.extend(
@@ -97,7 +97,7 @@ def input_args(path: Path) -> list[str]:
     return [*listed, "-i", str(path)]
 
 
-def copy_pieces(pieces: list[Path], output: Path, fps: int) -> bool:
+def copy_pieces(pieces: list[Path], output: Path, fps: int | Fraction) -> bool:
     """Join finished pictures without encoding them again.
 
     Every piece starts with a keyframe. Timestamps are renumbered from the project frame grid.

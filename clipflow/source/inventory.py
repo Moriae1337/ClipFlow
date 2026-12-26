@@ -29,7 +29,7 @@ def probe_audio_streams(path: Path) -> list[dict]:
         "stream_disposition=default,original,dub,comment,"
         "hearing_impaired,visual_impaired,descriptions",
     )
-    result = []
+    result: list[dict] = []
     for stream in json.loads(raw)["streams"]:
         if stream["codec_type"] != "audio":
             continue

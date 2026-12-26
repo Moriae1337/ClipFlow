@@ -13,7 +13,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -64,9 +64,11 @@ class Screen(QWidget):
     """Paint playback frames, or a decoded still while stepping, letterboxed on black.
 
     The wheel zooms toward the cursor, a drag pans a zoomed picture and a double-click fits it again.
+    With nothing to fit, a double-click asks for full screen.
     """
 
     zoomed = Signal(float)
+    enlarged = Signal()  # Double-clicked while the whole picture is visible.
     viewed = Signal()  # Zoom or pan changed, so linked pictures can match it.
     clicked = Signal()  # A press and release without a drag.
     tag_clicked = Signal()
@@ -87,7 +89,6 @@ class Screen(QWidget):
         self.tag_rect = QRectF()
         self.pressed: Optional[QPointF] = None
         self.hint = "waiting for first render..."
-        self.point: Optional[tuple[float, float]] = None  # The agent's relative image point, on its frame.
         self.sketch = None  # The SketchPad that paints a note's drawing over the main picture.
         self.zoom = 1.0  # 1 fits the window.
         self.center = QPointF(0.5, 0.5)  # Relative image point shown at the middle of the screen.
@@ -116,9 +117,8 @@ class Screen(QWidget):
             self._labels(painter)
             return
         target = self.target(image)
-        w, h = target.width(), target.height()
         # Past 3x the source pixels show as sharp squares, which is what a close look wants.
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, w / image.width() < 3)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, target.width() / image.width() < 3)
         other = self.other.shown_image() if self.other is not None else None
         divider = self.width() * self.split
         if other is not None:
@@ -136,13 +136,6 @@ class Screen(QWidget):
             painter.drawEllipse(QPointF(divider, self.height() / 2), 6, 6)
         if self.sketch is not None:
             self.sketch.paint(painter, target)
-        if self.point:
-            x, y = target.x() + self.point[0] * w, target.y() + self.point[1] * h
-            shape = [(0, 0), (1, 21), (7, 15), (12, 24), (16, 22), (11, 13), (20, 13)]
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setPen(QPen(QColor("#111111"), 1.5))
-            painter.setBrush(QColor(AMBER))
-            painter.drawPolygon(QPolygonF([QPointF(x + dx, y + dy) for dx, dy in shape]))
         self._labels(painter)
 
     def _labels(self, painter: QPainter):
@@ -263,7 +256,11 @@ class Screen(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        self.reset_zoom()
+        near_split = self.other is not None and abs(event.position().x() - self.width() * self.split) < 10
+        if self.zoom != 1:
+            self.reset_zoom()
+        elif not near_split and not (self.tag and self.tag_rect.contains(event.position())):
+            self.enlarged.emit()
 
     def reset_zoom(self):
         if self.zoom != 1:

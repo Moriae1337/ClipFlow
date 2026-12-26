@@ -8,6 +8,7 @@ from clipflow.core.contracts.effects.compositing import BlendMode
 from clipflow.picture.rendering.raster.rows import ROWS, by_rows
 
 BlendSpace = Literal["rgb", "bt601", "bt709"]
+LUMA = np.array([0.2126, 0.7152, 0.0722], np.float32)  # BT.709 weights of red, green and blue.
 
 
 def _blend(base: np.ndarray, top: np.ndarray, mode: BlendMode) -> np.ndarray:

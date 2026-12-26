@@ -1,0 +1,57 @@
+import pytest
+
+from clipflow.core.workspace import Workspace
+from clipflow.setup.project_skills import SOURCE, install_skills
+
+SKILL = ".agents/skills/clipflow-editing/SKILL.md"
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLIPFLOW_SKILLS", raising=False)
+    root = tmp_path / "app"
+    for name in (SKILL, ".claude/skills/clipflow-editing/SKILL.md", ".agents/skills/private/SKILL.md",
+                 "templates/editor/AGENTS.md"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("first", encoding="utf8")
+    return root
+
+
+@pytest.fixture
+def ws(tmp_path):
+    (tmp_path / "video").mkdir()
+    return Workspace(tmp_path / "video")
+
+
+def test_new_project_gets_the_skills_once(ws, source):
+    assert set(install_skills(ws, source)) == {SKILL, ".claude/skills/clipflow-editing/SKILL.md", "AGENTS.md"}
+    assert install_skills(ws, source) == []
+
+
+def test_update_keeps_what_the_user_changed_or_deleted(ws, source):
+    install_skills(ws, source)
+    (ws.root / "AGENTS.md").write_text("mine", encoding="utf8")
+    (ws.root / ".claude/skills/clipflow-editing/SKILL.md").unlink()
+    for file in source.rglob("*.md"):
+        file.write_text("second", encoding="utf8")
+    assert install_skills(ws, source) == [SKILL]
+    assert (ws.root / SKILL).read_text(encoding="utf8") == "second"
+    assert (ws.root / "AGENTS.md").read_text(encoding="utf8") == "mine"
+
+
+def test_existing_instructions_stay(ws, source):
+    (ws.root / "AGENTS.md").write_text("mine", encoding="utf8")
+    install_skills(ws, source)
+    assert (ws.root / "AGENTS.md").read_text(encoding="utf8") == "mine"
+
+
+def test_switch_and_own_checkout_write_nothing(ws, source, monkeypatch):
+    assert install_skills(Workspace(source), source) == []
+    monkeypatch.setenv("CLIPFLOW_SKILLS", "0")
+    assert install_skills(ws, source) == []
+
+
+def test_every_named_skill_is_shipped():
+    text = (SOURCE / "templates/editor/AGENTS.md").read_text(encoding="utf8")
+    names = {path.parent.name for path in (SOURCE / ".agents/skills").glob("clipflow-*/SKILL.md")}
+    assert names and all(f"`{name}`" in text for name in names)

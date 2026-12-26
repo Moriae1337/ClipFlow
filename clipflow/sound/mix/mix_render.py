@@ -3,6 +3,7 @@
 from collections import Counter
 from math import ceil
 from pathlib import Path
+from typing import Optional
 
 import numpy as np
 from scipy import signal
@@ -126,10 +127,10 @@ def mix_timeline(plan: AudioTimeline, read, *, timing=None, diagnostics=None):
     music = np.zeros((size, 2), dtype=np.float32)
     result = np.zeros_like(music)
     duck = np.ones(size, dtype=np.float32)
-    reports = []
+    reports: list[dict] = []
     order = plan.render_order()
     uses = Counter(name for track in order if not track.muted for name in track.sidechains())
-    controls = {}
+    controls: dict[str, Optional[np.ndarray]] = {}
     for track in order:
         if track.muted:
             if uses[track.name]:
@@ -228,7 +229,7 @@ def _mix_warnings(plan, events, samples):
 
 def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path, *, timing=None):
     """Write a sample-limited 24-bit master and measure the resulting waveform."""
-    diagnostics = {}
+    diagnostics: dict = {}
     pcm, events = mix_timeline(plan, lambda path, start, length: decode_excerpt(sources[path], start, length),
                                timing=timing, diagnostics=diagnostics)
     ceiling = 10 ** (plan.ceiling_db / 20)

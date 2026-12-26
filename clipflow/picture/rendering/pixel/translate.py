@@ -4,6 +4,7 @@ Both targets use float32 and the same sampling helpers, so an effect looks the s
 """
 
 import ast
+from typing import Any
 
 from clipflow.core.contracts.effects.pixel_code import PixelProgram, number
 
@@ -227,6 +228,19 @@ def px{index}(p, w, h, W, H, x, y):
 '''
 
 
+# `parse_effect` already rejected any other kind of node in these places.
+def _id(node) -> str:
+    return node.id
+
+
+def _items(node) -> list[ast.expr]:
+    return node.elts
+
+
+def _returned(function) -> ast.expr:
+    return function.body[-1].value
+
+
 class _Emitter:
     """Write expressions and statements for one target. `c` selects OpenCL C."""
 
@@ -307,7 +321,7 @@ class _Emitter:
         return f"at{index}({place}, {self.value(node.args[0])}, {self.value(node.args[1])})"
 
     def is_sample(self, node) -> bool:
-        return isinstance(node, ast.Call) and node.func.id in self.images
+        return isinstance(node, ast.Call) and _id(node.func) in self.images
 
     def block(self, statements, pad: str) -> list[str]:
         lines = []
@@ -316,7 +330,7 @@ class _Emitter:
             if isinstance(node, ast.Expr):
                 continue
             if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
-                names = [self.name(n.id) for n in node.targets[0].elts]
+                names = [self.name(_id(n)) for n in node.targets[0].elts]
                 self.count += 1
                 if self.is_sample(node.value):
                     if self.c:
@@ -325,17 +339,17 @@ class _Emitter:
                     else:
                         lines.append(f"{pad}{', '.join([*names, *['_unused'] * (4 - len(names))])} = {self.sample(node.value)}")
                 else:
-                    values = [self.value(v) for v in node.value.elts]
+                    values = [self.value(v) for v in _items(node.value)]
                     if self.c:
                         lines += [f"{pad}float t{self.count}_{i} = {v};" for i, v in enumerate(values)]
                         lines += [f"{pad}{n} = t{self.count}_{i};" for i, n in enumerate(names)]
                     else:
                         lines.append(f"{pad}{', '.join(names)} = {', '.join(values)}")
             elif isinstance(node, ast.Assign):
-                lines.append(f"{pad}{self.name(node.targets[0].id)} = {self.value(node.value)}{end}")
+                lines.append(f"{pad}{self.name(_id(node.targets[0]))} = {self.value(node.value)}{end}")
             elif isinstance(node, ast.AugAssign):
                 joined = ast.BinOp(node.target, node.op, node.value)
-                lines.append(f"{pad}{self.name(node.target.id)} = {self.value(joined)}{end}")
+                lines.append(f"{pad}{self.name(_id(node.target))} = {self.value(joined)}{end}")
             elif isinstance(node, ast.If):
                 lines.append(f"{pad}if {self.test(node.test)}" + (" {" if self.c else ":"))
                 lines += self.block(node.body, pad + "    ") or [pad + "    " + ("" if self.c else "pass")]
@@ -346,8 +360,9 @@ class _Emitter:
                     lines.append(pad + "}")
             elif isinstance(node, ast.For):
                 self.count += 1
-                index, times = f"n{self.count}", int(number(node.iter.args[0]))
-                name = self.name(node.target.id)
+                loop: Any = node.iter  # Checked to be range(number).
+                index, times = f"n{self.count}", int(number(loop.args[0]))
+                name = self.name(_id(node.target))
                 lines.append(f"{pad}for (int {index} = 0; {index} < {times}; {index}++) {{" if self.c
                              else f"{pad}for {index} in range({times}):")
                 lines.append(f"{pad}    {name} = " + (f"(float){index};" if self.c else f"F({index})"))
@@ -370,7 +385,7 @@ def _helper(program: PixelProgram, name: str, c: bool) -> str:
     context = [emit.name(n) for n in (*program.controls, "width", "height", "time", "frame", "pi")]
     args = [*map(emit.name, emit.args), *context]
     lines = [*emit.start(), *emit.block(function.body[:-1], "    ")]
-    result = emit.value(function.body[-1].value)
+    result = emit.value(_returned(function))
     if c:
         return "\n".join([f"static float u_{name}({', '.join('float ' + a for a in args)}) {{", *lines, f"    return {result};", "}"])
     return "\n".join(["@njit(**SMALL)", f"def u_{name}({', '.join(args)}):", *lines, f"    return F({result})"])
@@ -391,14 +406,15 @@ def kernel(program: PixelProgram, name: str, kinds: tuple[str, ...], *, border: 
     parts = [OPENCL if c else NUMBA, *(samplers(kind, border, program.channels, i) for i, kind in enumerate(kinds))]
     parts += [_helper(program, helper, c) for helper in program.helpers]
     uniforms = ["time", "frame", "mix", *program.controls]
-    result = function.body[-1].value
+    result = _returned(function)
     pad = "    " if c else "            "
     body = [line if c else "        " + line for line in emit.start()]
     body += emit.block(function.body[:-1], pad)
     if emit.is_sample(result):
         body.append(f"{pad}float4 q = {emit.sample(result)};" if c else f"{pad}q0, q1, q2, q3 = {emit.sample(result)}")
     else:
-        values = [emit.value(v) for v in result.elts] + ["1.0f" if c else "F(1)"] * (4 - len(result.elts))
+        values = [emit.value(v) for v in _items(result)]
+        values += ["1.0f" if c else "F(1)"] * (4 - len(values))
         body.append(f"{pad}float4 q = (float4)({', '.join(values)});" if c else f"{pad}q0, q1, q2, q3 = {', '.join(values)}")
     if encode and c:
         body += ["    float4 s = px0(i0, w0, h0, W, H, X, Y);",
@@ -415,8 +431,8 @@ def kernel(program: PixelProgram, name: str, kinds: tuple[str, ...], *, border: 
                 "    float v_x = (float)X, v_y = (float)Y, v_width = (float)W, v_height = (float)H, v_pi = 3.14159265f;",
                 *[f"    float v_{n} = u[{i}];" for i, n in enumerate(uniforms)]]
         return "\n".join([*parts, *head, *body, "    out[Y * W + X] = q;", "}"])
-    inputs = ", ".join(f"i{i}, w{i}, h{i}" for i in range(len(kinds)))
-    head = ["@njit(**OPTIONS)", f"def run(top, end, out, W, H, u, {inputs}):",
+    pictures = ", ".join(f"i{i}, w{i}, h{i}" for i in range(len(kinds)))
+    head = ["@njit(**OPTIONS)", f"def run(top, end, out, W, H, u, {pictures}):",
             "    v_width, v_height, v_pi = F(W), F(H), F(pi)", *[f"    v_{n} = u[{i}]" for i, n in enumerate(uniforms)],
             "    for Y in range(top, end):", "        for X in range(W):", f"{pad}v_x, v_y = F(X), F(Y)"]
     tail = [f"{pad}o = 4 * (Y * W + X)", *[f"{pad}out[o + {i}] = q{i}" for i in range(4)]]

@@ -22,7 +22,7 @@ CONFIG = Path(__file__).resolve().parents[3] / ".codex" / "hooks.json"
 
 
 @pytest.fixture(autouse=True)
-def _sampled_frames():
+def _sampled_frames(monkeypatch):
     """Answer frame requests without decoding: the drafts here are not real videos."""
     def sample(workspace, video, timestamps):
         return {"sheets": [b"sample"], "frame_indices": [round(t * 24) for t in timestamps]}
@@ -31,6 +31,8 @@ def _sampled_frames():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(media_tools, "inspect_frames", sample)
         yield
+        # Undo a test's own replacement first, or it would put this one back for every later test.
+        monkeypatch.undo()
 
 
 def client(path):
@@ -448,7 +450,7 @@ def test_new_turn_explicitly_resumes_the_same_edit_once(draft, tmp_path):
     server = client(tmp_path)
     next_run = key(server, turn="next")
     assert event(server, turn="next") == {}
-    with pytest.raises(ToolError, match="same Codex session"):
+    with pytest.raises(ToolError, match="same client session"):
         call(server, op="resume", run=key(server, session="different"), previous_run=run)
     state = call(server, op="resume", run=next_run, previous_run=run)
     assert state["remaining"] == ["transitions", "review"]

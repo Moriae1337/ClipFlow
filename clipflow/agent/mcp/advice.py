@@ -5,8 +5,9 @@ context window and stays short, because agents often print only the first severa
 """
 
 import json
-from weakref import WeakKeyDictionary
+from weakref import WeakKeyDictionary, WeakSet
 
+from clipflow.agent.mcp import hearing
 from clipflow.setup import taste
 
 STEPS = (
@@ -69,16 +70,15 @@ ADVICE = (
      "Set interpolation explicitly when testing frame synthesis."),
     (("compose_layers.catalog", "compose_layers.audition"),
      "Omit types, category, scope and placement on the first search. Audition distinct candidates on the actual video "
-     "with bypass, media layers as a blend with overlay.path. Fit timing and strength to the brief, check edges and "
-     "faces, avoid strobing and keep the clean shot where it is stronger. Try a transition only at a change of energy, "
-     "with cut_frame, against the straight cut."),
+     "with bypass, media layers as a blend with overlay.path. Fit timing and strength to the brief, check "
+     "edges. Compare transitions on the cut with cut_frame."),
     (("compose_layers.segment",),
-     "Track one focal subject within one shot, after retiming. Reuse a matching mask from compose_layers.masks. Preview "
+     "Track any object within one shot, after retiming. Reuse a matching mask from compose_layers.masks. Preview "
      "the masked grade on one frame and stop if it does not improve the shot. Otherwise check edges and occlusions with sequence and "
      "mask, correct drift and compare a version-pinned adjustment with the original."),
     (("compose_layers.color", "compose_layers.grade", "compose_layers.adjust"),
-     "Grade every full edit. Measure representative shots with color, preview with grade, apply with adjust. Protect "
-     "intentional lighting and faces and check both sides of cuts."),
+     "Grade every full edit. Measure representative shots with color, preview with grade, apply with adjust. Check "
+     "both sides of cuts."),
     (("compose_layers.recipe",),
      "Fit the recipe with after_clip and frames, check the actual handles and preview the EditPlan via "
      "explore_motion.render."),
@@ -168,8 +168,14 @@ class Advice:
 
     def __init__(self):
         self.given = WeakKeyDictionary()
+        self.repeating = WeakSet()
 
-    def attach(self, connection, route, arguments, result, window=None):
+    def compacted(self, connection):
+        """Give everything again after a client's hook reported a compaction."""
+        self.given.pop(connection, None)
+        self.repeating.add(connection)
+
+    def attach(self, connection, route, arguments, result, window=None, hears=True):
         """Add the start of the session and the step's advice to a successful reply.
 
         Args:
@@ -177,6 +183,7 @@ class Advice:
             route: Public `tool.action` name, or a tool name without actions.
             arguments: Arguments of the call.
             window: Context window that receives each text once. A compacted conversation is a new window.
+            hears: Whether sound reaches the model. Other clients learn how to check sound instead.
         """
         given = self.given.setdefault(connection, {}).setdefault(window, set())
         fields = {}
@@ -185,9 +192,12 @@ class Advice:
         if plain or "start" not in given:
             # Agents may print only the start of a reply, and a long list of rules must not push the steps out of it.
             rules = taste.report()
-            compacted = window is not None and window.rpartition(":")[2] not in ("", "0")
+            compacted = connection in self.repeating or (
+                window is not None and window.rpartition(":")[2] not in ("", "0"))
             fields["start_here"] = {key: value for key, value in (
-                ("repeated", REPEATED if compacted else None), ("steps", STEPS), ("graphics", GRAPHICS), ("waiting", WAITING), ("about_rules", rules.get("about_rules")),
+                ("repeated", REPEATED if compacted else None), ("steps", STEPS), ("graphics", GRAPHICS),
+                ("waiting", WAITING if hears else hearing.WAITING),
+                ("hearing", None if hears else hearing.HEARING), ("about_rules", rules.get("about_rules")),
                 ("user_rules", rules.get("user_rules"))) if value is not None}
         routes = [route]
         if route == "review_edit.workflow":
@@ -202,5 +212,7 @@ class Advice:
             return result
         reply = _with_first(result, fields)
         if reply is not result:
+            if "start_here" in fields:
+                self.repeating.discard(connection)
             given.update({"start"} if "start_here" in fields else (), (number for number, _ in due))
         return reply

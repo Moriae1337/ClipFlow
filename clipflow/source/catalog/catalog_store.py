@@ -9,7 +9,7 @@ import sqlite3
 from collections.abc import Container, Iterable
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from clipflow.core.contracts.media import WINDOW_ANALYSIS_ALGORITHM, CandidateSegment
 from clipflow.core.files import canonical_json_dumps, digest_json
@@ -137,7 +137,7 @@ _ADOPTED = {
 }
 
 
-def adopt_earlier(source_id: str, catalog: Path) -> bool:
+def adopt_earlier(source_id: str, catalog: Union[str, Path]) -> bool:
     """Reuse an analysis made when each workspace kept its own catalog under `workspaces`.
 
     Speech results are copied too, so Whisper does not run again. Earlier folders stay unchanged.
@@ -165,7 +165,7 @@ def adopt_earlier(source_id: str, catalog: Path) -> bool:
 class SourceCatalog:
     """Keep durable analyses in a versioned SQLite file outside cache eviction."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Union[str, Path]):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = connect_sqlite(path)

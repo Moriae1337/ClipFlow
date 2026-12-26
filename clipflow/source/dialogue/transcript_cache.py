@@ -150,13 +150,13 @@ class SpeechCache(DiskCacheStore):
             return analysis
 
         logger.info("Speech analysis cache miss: %s; running Whisper", source.name)
-        analysis = transcribe()
-        if analysis is None:
+        fresh = transcribe()
+        if fresh is None:
             return None
-        analysis.file_path = str(source)
+        fresh.file_path = str(source)
         try:
             # The last entry follows the content, so it outlives a move of the file.
-            self._write_atomic(entries[-1], analysis.model_dump_json().encode("utf-8"))
+            self._write_atomic(entries[-1], fresh.model_dump_json().encode("utf-8"))
         except OSError as error:
             logger.warning("Could not save speech analysis cache: %s", error)
-        return analysis
+        return fresh

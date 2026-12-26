@@ -1,16 +1,45 @@
 ---
 name: clipflow-motion-design
-description: Create, inspect, revise or place motion design and graphics in ClipFlow, such as titles, logos, charts, explainers and overlays with HyperFrames, and 3D with Blender. Skip footage retiming and audio-only work.
+description: Motion design in ClipFlow - titles, captions, logos, charts, backgrounds and other 2D animation with HyperFrames, 3D with Blender, and placing or changing them in a video. Use whenever an edit needs graphics.
 ---
 
-# What needs to move?
+# Motion design
 
-Watch the subject through the cut. If an optional label repeats readable information or covers a reaction, leave it out. Keep approved timing and sound.
+Decide what the graphic says, where it stands in the frame, when it appears and when it leaves.
 
-- **Whole graphic.** Inspect the layer with `compose_layers.inspect`. For position or a shift of the entire animation, use `compose_layers.update`. Keep the source.
-- **Inside the graphic.** Inspect the source with `design_graphics.inspect`. For library artwork, copy it with `compose_layers.overlay_source` first. Revise bound controls with complete nested values. For hardcoded behavior, copy the scene and dependencies and edit the copy. When copy length changes, [keep the last word on cue](references/timing.md).
-- **New scene.** Check `project_context`. Use [HyperFrames](references/hyperframes.md) for titles, charts and 2D overlays or full frames, [Blender](references/blender.md) for depth and physics. For trails or particles, [check random seeks](references/procedural.md).
+## 1. HyperFrames
 
-**Preview only?** `design_graphics.preview` supports Blender. For HyperFrames use an existing approved preview or report the limitation. Stop before placement.
+Make titles, captions, logos, charts, interfaces, backgrounds and other 2D animation in HyperFrames, over the video or full frame. Run its commands with the `command` from `project_context` under `features.hyperframes`.
 
-For delivery, render trusted scenes with confirmation. Stop on cancellation. Inspect the candidate before placing it with `compose_layers`. Preserve masks, keyframes and blend. Check readability over the brightest moving background and edges over light and dark. Review picture and sound after `export_edit.timeline`. State what you couldn't see or hear.
+1. **Find a ready one:** search saved graphics in `compose_layers.catalog` and ready blocks with `hyperframes catalog`. Add a block with `hyperframes add`.
+2. **Or make your own:** start from `clipflow.sdk.create_graphics_scene`, passing `gsap` from the same place, and write the animation in HTML, CSS and GSAP. Turn text, colors and timing into parameters.
+3. **Check:** `hyperframes check` finds errors, `hyperframes snapshot` shows frames.
+4. **Render:** `design_graphics.render`. For a full frame set `require_transparency=false`.
+
+## 2. Blender
+
+Make 3D objects and text, depth, camera flights, real light, materials and physics in Blender.
+
+1. **Build the scene:** start from `clipflow.sdk.create_graphics_scene` and write objects, materials, light, camera and movement in `scene.py`. Keep models and textures in the scene folder.
+2. **Look:** `design_graphics.preview` shows chosen frames. To see movement, open the scene with `design_graphics.open` and make a video draft with `design_graphics.step`.
+3. **Change:** `design_graphics.edit` changes objects, text, light and camera in a finished `.blend`.
+4. **Render:** `design_graphics.render`. Use Cycles without denoising, which is slow here. If you see noise, raise the samples.
+
+## 3. In the video
+
+Place the graphic with `compose_layers.add`, behind an object with a mask or with a `blend_mode`. Change its parameters with `design_graphics.revise`. Keep a good one for later edits with `compose_layers.save_graphics`.
+
+## 4. Check
+
+Look at its entrance, middle and exit in the video with `review_edit.frames`.
+
+## Pitfalls
+
+- A render asks for confirmation. If it is cancelled, tell the user.
+- The size, frame rate and length of the scene must match the call.
+- `design_graphics.open` needs a `.blend`. Let `scene.py` save `scene.blend` to the output folder in preview mode too.
+- A frame must depend only on time. Give randomness a fixed seed.
+
+## Beyond this guide
+
+This guide is a starting point, not a limit. Invent your own styles, movements and techniques.

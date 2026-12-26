@@ -149,7 +149,7 @@ class Replay:
             self.go(version, seconds[0] if seconds else None)
 
     def go(self, version: int, seconds: Optional[float]):
-        self.window.media.pause()
+        self.window.player.media.pause()
         # Checking "latest" would open the newest version itself, before the step's time is known.
         self.window.latest.blockSignals(True)
         self.window.latest.setChecked(version == len(self.window.items) - 1)

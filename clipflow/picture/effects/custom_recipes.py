@@ -113,7 +113,7 @@ def save_custom(
         step = PlanTransition.model_validate({"after_clip": 0, **transition})
         body = detached_body(step)
     else:
-        operations = {"post": stack} if stack is not None else visual
+        operations = {"post": stack} if stack is not None else visual or {}
         if "duration_frames" in operations:
             raise ValueError("Pass duration through frames only.")
         timed = TimedRecipe.model_validate(dict(operations, duration_frames=frames))

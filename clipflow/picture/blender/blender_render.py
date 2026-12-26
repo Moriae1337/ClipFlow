@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Callable, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 from uuid import uuid4
 
 from clipflow.core import processes
@@ -195,9 +195,9 @@ def _execute(command, work: Path, folder: Path, timeout: float, progress) -> tup
     """Run one render and return its exit status with the end of its log."""
     with TemporaryFile() as log:
         try:
-            options = dict(
+            options: dict[str, Any] = dict(
                 cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                timeout=timeout, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                timeout=timeout, creationflags=processes.HIDDEN,
             )
             if progress is None:
                 result = processes.run(command, **options)

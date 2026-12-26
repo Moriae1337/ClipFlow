@@ -27,11 +27,11 @@ def main(folder: Path) -> int:
     window = LiveWindow(folder / "output/live", folder / "tmp", base=folder, poll_ms=100)
     window.show()
     seen = []
-    act = window.handle_key
-    window.handle_key = lambda key, mods, repeat=False: (seen.append(int(key)), act(key, mods, repeat))[1]
-    for (shortcut, _), (key, mods, _, _) in zip(window.shortcuts, SHORTCUTS):
+    act = window.keyboard.handle_key
+    window.keyboard.handle_key = lambda key, mods, repeat=False: (seen.append(int(key)), act(key, mods, repeat))[1]
+    for (shortcut, _), (key, mods, _, _) in zip(window.keyboard.shortcuts, SHORTCUTS):
         shortcut.activated.disconnect()
-        shortcut.activated.connect(lambda k=key, m=mods: window.handle_key(k, m))
+        shortcut.activated.connect(lambda k=key, m=mods: window.keyboard.handle_key(k, m))
     count = user.GetKeyboardLayoutList(0, None)
     layouts = (ctypes.c_void_p * count)()
     user.GetKeyboardLayoutList(count, layouts)

@@ -2,7 +2,7 @@
 
 from collections import Counter
 from math import ceil, cos, radians, sin
-from typing import Callable, Literal, Optional
+from typing import Any, Callable, Literal, Optional
 
 import cv2
 import numpy as np
@@ -51,7 +51,7 @@ from clipflow.core.contracts.effects.warps import (
     TwirlSample,
 )
 from clipflow.core.contracts.mask import MaskSample
-from clipflow.picture.rendering.raster.blend import merge_layer
+from clipflow.picture.rendering.raster.blend import LUMA, merge_layer
 from clipflow.picture.rendering.raster.blurs import (
     box_blur,
     camera_lens_blur,
@@ -152,7 +152,7 @@ def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, rgb_luma: bool)
     else:
         alpha = layer[..., 3]
         if rgb_luma:
-            luma = layer[..., :3] @ np.float32([0.2126, 0.7152, 0.0722])
+            luma = layer[..., :3] @ LUMA
             levels = np.divide(luma, alpha, out=np.zeros_like(alpha), where=alpha > 0)
             np.clip(levels, 0, 1, out=levels)
         else:
@@ -192,7 +192,7 @@ def _warp(layer: np.ndarray, op: TransformSample, border: int = cv2.BORDER_REFLE
         # Legacy Animation passes a single-precision pivot through OpenCV.
         pivot = (op.anchor_x_px - 0.5, op.anchor_y_px - 0.5)
         matrix = cv2.getRotationMatrix2D(pivot, -op.rotation_deg, op.scale)
-        matrix[:, 2] += (op.offset_x_px, op.offset_y_px)
+        matrix[:, 2] += np.array((op.offset_x_px, op.offset_y_px))
     else:
         angle = radians(op.rotation_deg)
         c, s = op.scale * cos(angle), op.scale * sin(angle)
@@ -356,7 +356,7 @@ def render_stack(
     ):
         raise ValueError("Invalid effect frame or shutter segment.")
     poses = stack.motion_blur.sample_frames(frame - segment_start, frame_count=end - segment_start)
-    total = None
+    total: Any = None
     for pose in poses:
         image = layer
         for op in stack.sample(

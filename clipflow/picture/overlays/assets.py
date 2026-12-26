@@ -8,6 +8,7 @@ import re
 import shutil
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any
 
 from clipflow.core import project_folder
 from clipflow.core.files import file_digest, publish_new
@@ -30,6 +31,7 @@ def roots(ws: Workspace, folders: list[str] | None = None):
         *([chosen[0]] if chosen else []), *("shared:" + k for k in VISUAL_ROOTS)]
     for name in names:
         if name.startswith(project_folder.PREFIX):
+            folder: Path | None
             root, folder = project_folder.resolve(name)
             if folder.is_dir():
                 yield folder, "project", name.partition("/")[0]
@@ -112,7 +114,7 @@ def _metadata(path: Path, visited: set[Path] | None) -> dict:
     description = " ".join(filter(None, [
         _label(info.get("description"), 400), _label(provider.get("title"), 400)
     ]))
-    result = {}
+    result: dict[str, Any] = {}
     if title := _label(info.get("title"), 100):
         result["title"] = title
     if description:

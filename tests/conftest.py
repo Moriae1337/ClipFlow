@@ -14,6 +14,7 @@ def pytest_configure(config):
     os.environ["CLIPFLOW_SETTINGS"] = str(Path(__file__).parent / ".no-user-settings.json")
     # Naming an edit opens the Live player; tests must not put windows on the screen.
     os.environ["CLIPFLOW_OPEN_LIVE"] = "0"
+    os.environ["CLIPFLOW_SKILLS"] = "0"
     # A data folder set for the whole system would receive every test's catalog, cache and saved effects.
     for key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_LIBRARY_DIR", "CLIPFLOW_CACHE_DIR"):
         os.environ.pop(key, None)

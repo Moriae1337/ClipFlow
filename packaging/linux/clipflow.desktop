@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ClipFlow
+Comment=Video editing tools and live preview player for AI agents
+Exec=/opt/clipflow/ClipFlow %f
+Icon=clipflow
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;video/x-msvideo;

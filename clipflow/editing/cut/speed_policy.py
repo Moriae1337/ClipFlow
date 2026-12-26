@@ -143,7 +143,7 @@ def expand_retiming(retiming: list[dict], count: int) -> Tuple[List[float], List
             # A constant slope still needs a time map to reach the interpolator.
             row = dict(row, entry=1.0, exit=1.0)
         if "entry" in row or "exit" in row:
-            change = IndexedRamp.model_validate(row)
+            change: IndexedRamp | ClipSpeed = IndexedRamp.model_validate(row)
             curves.append(change.model_dump())
         else:
             change = ClipSpeed.model_validate(row)

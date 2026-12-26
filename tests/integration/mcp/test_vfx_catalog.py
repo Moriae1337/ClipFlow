@@ -27,6 +27,7 @@ def isolated_visual_library(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.delenv("CLIPFLOW_SEARCH_SESSION", raising=False)
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
 
 
 @pytest.fixture(autouse=True)

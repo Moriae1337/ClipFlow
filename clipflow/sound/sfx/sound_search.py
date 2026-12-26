@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import sys
 from functools import lru_cache
 from threading import Lock, Thread, Timer, current_thread
 
@@ -10,9 +11,11 @@ import numpy as np
 
 from clipflow.core.files import digest_json, direct, source_signature, write_json_atomic
 from clipflow.core.hardware import MODEL_BUILD, available_memory
+from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory as resolve_model_directory
 from clipflow.sound.mix.accents import RATE
 from clipflow.sound.sfx.background import BackgroundIndex
+from clipflow.sound.sfx.clap_onnx import FILES, ClapOnnx
 from clipflow.sound.sfx.clap_windows import SHORT, analyse
 
 logger = logging.getLogger(__name__)
@@ -25,12 +28,12 @@ _WARM_MEMORY = 3 * 1024**3  # The libraries and model take about 1.2 GB.
 
 def _release_idle_model():
     """Drop text-search weights after the last query in a burst."""
-    import torch
-
     with _LOCK:
         if _expiry is current_thread():
             _model.cache_clear()
-            if torch.cuda.is_available():
+            _exported.cache_clear()
+            torch = sys.modules.get("torch")
+            if torch is not None and torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
 
@@ -58,6 +61,9 @@ def _model_key(folder):
         raise ValueError("CLAP entries must stay inside the model directory.")
     files = [p for p in entries if p.suffix in {".json", ".bin", ".safetensors", ".txt"}]
     if not any(p.suffix in {".bin", ".safetensors"} for p in files):
+        # Beside PyTorch weights an export gives the same vectors, so it keeps their key and cached embeddings.
+        files += [p for p in entries if p.suffix == ".onnx"]
+    if not any(p.suffix in {".bin", ".safetensors", ".onnx"} for p in files):
         raise ValueError("Missing weights in the configured CLAP directory.")
     return digest_json([source_signature(p.resolve(), p.name) for p in files])
 
@@ -74,6 +80,14 @@ def _model(folder, revision):
             raise ValueError("Expected a 48 kHz CLAP processor.")
         model = ClapModel.from_pretrained(str(folder), local_files_only=True, weights_only=True)
     return processor, model.eval().to("cuda" if torch.cuda.is_available() else "cpu")
+
+
+@lru_cache(maxsize=1)
+def _exported(folder, revision):
+    """Return the ONNX model of this folder, or `None` when a file is missing or PyTorch is faster."""
+    if not all((folder / name).is_file() for name in FILES) or prefer_pytorch(folder / "pytorch_model.bin"):
+        return None
+    return ClapOnnx(folder)
 
 
 def _unit(x):
@@ -129,10 +143,18 @@ class ClapBackend:
     def _encode(self, *, audio=None, query=None):
         # The lock also covers the imports: loading Transformers from two threads at once fails.
         with _LOCK:
+            exported = _exported(self.folder, self.revision)
+            if exported is not None:
+                if query is not None and self.ws.detached_sfx:
+                    _schedule_release()
+                output = exported.audio(audio) if query is None else exported.text(query)
+                if output.shape[-1] != self.dim:
+                    raise RuntimeError("CLAP output dimension differs from the model configuration.")
+                return np.stack([_unit(x) for x in output])
             try:
                 import torch
             except ImportError as exc:
-                raise RuntimeError("Install the ClipFlow clap extra to use rank_sfx.") from exc
+                raise RuntimeError("Download CLAP in the Live player's Settings, or install the clap extra.") from exc
             with torch.inference_mode():
                 try:
                     processor, model = _model(self.folder, self.revision)
@@ -155,6 +177,7 @@ class ClapBackend:
                 else:
                     inputs = processor(audio=audio, sampling_rate=RATE, return_tensors="pt").to(model.device)
                     output = model.get_audio_features(**inputs)
+                output = getattr(output, "pooler_output", output)  # Transformers 5 wraps the vectors.
                 if output.shape[-1] != self.dim:
                     raise RuntimeError("CLAP output dimension differs from the model configuration.")
                 return np.stack([_unit(x) for x in output.cpu().numpy()])

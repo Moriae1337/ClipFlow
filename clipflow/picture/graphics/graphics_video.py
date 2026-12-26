@@ -3,6 +3,7 @@
 import os
 import signal
 import subprocess
+import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -14,7 +15,7 @@ def stop_render(proc: subprocess.Popen) -> None:
     if proc.poll() is not None:
         return
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             taskkill = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
             processes.run(
                 [str(taskkill), "/PID", str(proc.pid), "/T", "/F"],
@@ -22,7 +23,7 @@ def stop_render(proc: subprocess.Popen) -> None:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                creationflags=processes.HIDDEN,
             )
         else:
             os.killpg(proc.pid, signal.SIGKILL)

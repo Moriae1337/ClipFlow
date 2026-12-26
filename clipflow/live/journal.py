@@ -152,7 +152,7 @@ def describe(route: str, options: dict) -> tuple[str, str]:
                                  else "Called an unknown action")
     note = ""
     if route == "review_edit.workflow":
-        text = _WORKFLOW.get(options.get("op"), text)
+        text = _WORKFLOW.get(options.get("op", ""), text)
         note = options.get("observation") or options.get("intent") or options.get("rule") or options.get("replace") or ""
         if options.get("op") == "feedback":
             text, note = ("Replied to your note", options["reply"]) if options.get("reply") else ("Checked for your notes", "")
@@ -322,7 +322,7 @@ def finish(folder: Path, call: str, phase: str, ms: int, error: str = "", versio
 
 def stamp(folder: Path) -> tuple:
     """Change whenever `entries` may return something else."""
-    found = []
+    found: list[Optional[int]] = []
     for name in (DB, ".activity.json", ".session.json", "."):  # The folder itself changes with a new description.
         try:
             found.append((folder / name).stat().st_mtime_ns)

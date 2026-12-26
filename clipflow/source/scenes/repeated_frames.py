@@ -58,7 +58,7 @@ def peak_block_change(first: np.ndarray, second: np.ndarray) -> float:
 
     diff = cv2.absdiff(first, second)
     # Slide the window so small changes across block boundaries stay together.
-    return float(cv2.boxFilter(diff, cv2.CV_32F, (5, 5), borderType=cv2.BORDER_CONSTANT).max())
+    return float(np.max(cv2.boxFilter(diff, cv2.CV_32F, (5, 5), borderType=cv2.BORDER_CONSTANT)))
 
 
 def looks_repeated(anchor: np.ndarray, frame: np.ndarray) -> bool:

@@ -48,7 +48,7 @@ def key_mask(
     Luma uses encoded Rec.709 coefficients. Chroma keeps pixels away from the
     key in Cb/Cr. Color selects nearby RGB pixels. Only alpha reads opacity.
     """
-    recipe = KeyRecipe(kind=kind, color=color, low=low, high=high, invert=invert)
+    recipe = KeyRecipe.model_validate(dict(kind=kind, color=color, low=low, high=high, invert=invert))
     if (
         not isinstance(frame, np.ndarray)
         or frame.dtype != np.uint8

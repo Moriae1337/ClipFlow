@@ -7,6 +7,7 @@ import cv2
 import numpy as np
 
 from clipflow.core.contracts.effects.warps import DisplacementSample, WaveSample
+from clipflow.picture.rendering.raster.blend import LUMA
 from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
 from clipflow.picture.rendering.raster.matte import decode_map_frames
 
@@ -19,6 +20,7 @@ class MapReader:
         self._used = set()
 
     def read(self, scope: int, op: DisplacementSample, frame: int) -> np.ndarray:
+        assert op.asset_path is not None  # Noise displacement reads no map.
         key = (scope, op.asset_path, op.start_frame)
         self._used.add(key)
         position = 0 if Path(op.asset_path).suffix.lower() == ".png" else frame
@@ -50,7 +52,7 @@ class MapReader:
 
 def _signal(rgba: np.ndarray, channel: str, width: int, height: int) -> np.ndarray:
     if channel == "luma":
-        value = cv2.transform(rgba, np.float32([[0.2126, 0.7152, 0.0722, 0]]))
+        value = cv2.transform(rgba, np.array([[*LUMA, 0]], np.float32))
     else:
         value = rgba[..., {"red": 0, "green": 1, "blue": 2}[channel]]
     centered = value - 128

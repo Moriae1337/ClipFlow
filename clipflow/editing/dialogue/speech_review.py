@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
-from typing import Optional
+from typing import Optional, TypeGuard
 
 from clipflow.core.files import source_signature
 
@@ -52,7 +52,7 @@ def revision(plan: Path, clips: list) -> str:
     return digest.hexdigest()
 
 
-def is_number(value) -> bool:
+def is_number(value) -> TypeGuard[float]:
     """Tell whether a value is a finite int or float, not a bool."""
     return type(value) is int or (type(value) is float and math.isfinite(value))
 

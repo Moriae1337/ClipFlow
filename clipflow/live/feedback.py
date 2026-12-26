@@ -23,7 +23,7 @@ def navigation(video: Path) -> dict:
     """Read a matching full ClipFlow project, never guess source positions for retimes or transitions."""
     report = video.with_name("report.json")
     plan = video.with_name("project.json")
-    empty = {"cuts": [], "segments": []}
+    empty: dict[str, list] = {"cuts": [], "segments": []}
     if video.name != "preview.mp4" or not report.is_file() or not plan.is_file():
         return empty
     try:

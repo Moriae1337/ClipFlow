@@ -7,14 +7,13 @@ import time
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+from typing import Any
 
 from PIL import Image
 
 from clipflow.core import processes
 from clipflow.picture.blender.executable import blender_command
 from clipflow.picture.graphics.graphics_video import stop_render
-
-_HIDDEN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
 class BlenderWorker:
@@ -29,7 +28,7 @@ class BlenderWorker:
             self.process = processes.popen(
                 [*blender_command(executable), str(blend), "--python", str(runtime), "--", str(self.folder)],
                 stdin=subprocess.PIPE, stdout=self.log, stderr=subprocess.STDOUT,
-                creationflags=_HIDDEN, start_new_session=os.name != "nt",
+                creationflags=processes.HIDDEN, start_new_session=os.name != "nt",
             )
         except BaseException:
             self.log.close()
@@ -41,8 +40,9 @@ class BlenderWorker:
         reply = self.folder / "reply.json"
         reply.unlink(missing_ok=True)
         (self.folder / "command.json").write_text(json.dumps(request, allow_nan=False), encoding="utf-8")
-        self.process.stdin.write(b"run\n")
-        self.process.stdin.flush()
+        commands: Any = self.process.stdin
+        commands.write(b"run\n")
+        commands.flush()
         deadline = time.monotonic() + timeout
         while not reply.exists():
             if check:
@@ -75,7 +75,7 @@ class BlenderWorker:
 def verify_samples(folder: Path, frames: list[int], width: int, height: int) -> dict:
     """Report transparent, black and repeated samples by original Blender frame."""
     previous = None
-    review = {"transparent": [], "black": [], "same_as_previous": []}
+    review: dict[str, list[int]] = {"transparent": [], "black": [], "same_as_previous": []}
     for index, frame in enumerate(frames):
         path = folder / f"{index:06d}.png"
         if path.resolve() != path or not path.is_file():
@@ -103,14 +103,14 @@ def encode_draft(folder: Path, count: int, rate: Fraction) -> Path:
          "-i", str(folder / "%06d.png"), "-frames:v", str(count), "-an",
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
          "-movflags", "+faststart", str(target)],
-        capture_output=True, creationflags=_HIDDEN, timeout=120,
+        capture_output=True, creationflags=processes.HIDDEN, timeout=120,
     )
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace")[-1200:])
     probe = processes.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
          "-show_entries", "stream=nb_read_frames,avg_frame_rate", "-of", "json", str(target)],
-        capture_output=True, check=True, creationflags=_HIDDEN, timeout=60,
+        capture_output=True, check=True, creationflags=processes.HIDDEN, timeout=60,
     )
     stream = json.loads(probe.stdout)["streams"][0]
     if int(stream["nb_read_frames"]) != count or Fraction(stream["avg_frame_rate"]) != rate:

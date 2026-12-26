@@ -134,10 +134,10 @@ def apply_audio_dsp(
     ws: Workspace, audio: str, recipe: Optional[AudioDSP], recipe_id: Optional[str], measure_only: bool
 ) -> dict:
     """Measure the exact quantized render and optionally publish a new WAV."""
-    if (recipe is None) == (recipe_id is None):
-        raise ValueError("Supply exactly one of recipe or recipe_id.")
-    if recipe is None:
+    if recipe is None and recipe_id is not None:
         recipe = inspect_audio_dsp(ws, recipe_id)
+    elif recipe is None or recipe_id is not None:
+        raise ValueError("Supply exactly one of recipe or recipe_id.")
     path = ws.audio(audio)
     if path.suffix.lower() != ".wav":
         raise ValueError("Expected WAV input.")

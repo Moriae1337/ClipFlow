@@ -81,9 +81,10 @@ class Bounded(BaseModel):
     @field_validator("*")
     @classmethod
     def check_limits(cls, value: Any, info: ValidationInfo) -> Any:
-        if value is not None and info.field_name in cls.limits:
+        name = str(info.field_name)
+        if value is not None and name in cls.limits:
             for number in key_values(value):
-                within(info.field_name, number, *cls.limits[info.field_name])
+                within(name, number, *cls.limits[name])
         return value
 
     def at(self, name: str, progress: float) -> float:

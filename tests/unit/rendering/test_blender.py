@@ -368,3 +368,21 @@ def test_only_a_card_failure_renders_again_on_the_processor(run, blender_scene, 
         work = render_blender(**blender_scene, trusted=True)
         assert list(blender_scene["output_root"].iterdir()) == [work]
     assert used == devices
+
+
+@pytest.mark.parametrize("system, place", [
+    ("darwin", "Applications/Blender.app/Contents/MacOS/Blender"),
+    ("linux", ".local/share/Steam/steamapps/common/Blender/blender"),
+])
+def test_installed_blender_is_found_on_every_system(tmp_path, monkeypatch, system, place):
+    from clipflow.picture.blender import executable
+
+    monkeypatch.delenv("CLIPFLOW_BLENDER_EXE", raising=False)
+    monkeypatch.setattr(executable.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(executable.sys, "platform", system)
+    monkeypatch.setattr(executable.shutil, "which", lambda name: None)
+    program = tmp_path / place
+    program.parent.mkdir(parents=True)
+    program.touch()
+    program.chmod(0o755)
+    assert executable.blender_path() == program.resolve()

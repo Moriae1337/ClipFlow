@@ -22,7 +22,7 @@ REENCODED_CRF = 17
 # Written into the stream itself, because a raw frame pipe carries no color tags.
 BT709_TAGS = ("-bsf:v", "h264_metadata=video_full_range_flag=0:colour_primaries=1:transfer_characteristics=1:"
               "matrix_coefficients=1")
-_refused = set()
+_refused: set = set()
 
 
 @lru_cache(maxsize=1)
@@ -143,21 +143,22 @@ def _mapped_inputs(edit_plan: EditPlan, parts: list[VideoPart]) -> tuple[list[st
         if clip.time_map is None:
             labels[index] = f"[{ordinary}:v]"
             ordinary += 1
-    mapped = [p for p in parts if p.input_index is not None and p.input_index not in labels]
+    mapped = [(p.input_index, p.frame_count) for p in parts
+              if p.input_index is not None and p.input_index not in labels]
     filters = []
     if len(mapped) > 1:
         outputs = "".join(f"[pipe{i}]" for i in range(len(mapped)))
         filters.append(f"[0:v]split={len(mapped)}{outputs};")
     offset = 0
-    for i, part in enumerate(mapped):
+    for i, (index, count) in enumerate(mapped):
         source = f"[pipe{i}]" if len(mapped) > 1 else "[0:v]"
         label = f"[mapped{i}]"
         filters.append(
-            f"{source}trim=start_frame={offset}:end_frame={offset + part.frame_count},"
+            f"{source}trim=start_frame={offset}:end_frame={offset + count},"
             f"setpts=PTS-STARTPTS{label};"
         )
-        labels[part.input_index] = label
-        offset += part.frame_count
+        labels[index] = label
+        offset += count
     return filters, labels
 
 

@@ -50,7 +50,7 @@ def cut_reference(workspace: Workspace, path: str, fps: int) -> tuple[CutReferen
 
 def place(cut: CutReference, placements: list[Placement]) -> tuple[Effect, ...]:
     """Keep normalized curves intact while translating each local effect window."""
-    result = []
+    result: list[Effect] = []
     for item in placements:
         if not item.clips:
             result.extend(item.effects)

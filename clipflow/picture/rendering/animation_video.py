@@ -8,7 +8,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import numpy as np
 
@@ -189,9 +189,9 @@ def render_frames(
         encode = [*base, "-f", "rawvideo", "-pix_fmt", pixel, "-s", f"{width}x{height}",
                   "-framerate", str(fps), "-i", "pipe:0", *streams,
                   "-t", f"{duration:.12f}", *_codec(profile), str(temp)]
-        reader = processes.popen(decode, stdout=subprocess.PIPE, stderr=log)
+        reader: Any = processes.popen(decode, stdout=subprocess.PIPE, stderr=log)
         try:
-            writer = processes.popen(encode, stdin=subprocess.PIPE, stderr=log)
+            writer: Any = processes.popen(encode, stdin=subprocess.PIPE, stderr=log)
             try:
                 size = width * height * 3 * dtype.itemsize
 

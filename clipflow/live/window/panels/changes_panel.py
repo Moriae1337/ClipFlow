@@ -215,7 +215,7 @@ class ChangePanel(QFrame):
         for entry in entries if unfolded else ():
             version = self.versions.get(entry["version"])
             text = action_row(entry, version_label(version) if version is not None else "")
-            action = ("open", version, entry["seconds"]) if version is not None else ()
+            action: tuple = ("open", version, entry["seconds"]) if version is not None else ()
             if entry["found"]:
                 text += f"  \u00b7  {len(entry['found'])} found"
                 action = ("results", entry["at"])
@@ -235,7 +235,8 @@ class ChangePanel(QFrame):
         position, heading_row = bar.value(), None
         at_end = position >= bar.maximum() - 2
         groups: dict[Optional[str], list[dict]] = {}
-        published, waiting = {}, []
+        published: dict[str, dict] = {}
+        waiting: list[dict] = []
         for entry in self.entries:
             if entry["kind"] == "version" and entry["version"] in self.versions:
                 published[entry["version"]] = entry
@@ -245,11 +246,11 @@ class ChangePanel(QFrame):
         self.list.clear()
         self.rows = []
         for key, index in self.versions.items():
-            entry = published.get(key)
+            made = published.get(key)
             heading = version_label(index)
-            if entry:
-                heading += f"  \u00b7  {time.strftime('%d.%m %H:%M', time.localtime(entry['at']))}"
-                heading += f"  \u00b7  {entry['note']}" if entry["note"] else ""
+            if made:
+                heading += f"  \u00b7  {time.strftime('%d.%m %H:%M', time.localtime(made['at']))}"
+                heading += f"  \u00b7  {made['note']}" if made["note"] else ""
             shown = index == self.version
             heading_row = self.list.count() if shown else heading_row
             self._row(heading, GREEN if shown else TEXT, ("open", index, None), bold=shown)

@@ -648,7 +648,12 @@ def test_features_give_one_state_and_one_next_step(tmp_path, monkeypatch):
     by["CLIPFLOW_BLENDER_EXE"].update(state="ready", health="ready")
     found = {f["id"]: f for f in settings.features(rows)}
     assert found["sound_search"]["state"] == "download" and found["sound_search"]["profile"] == "clap"
-    assert found["masks"]["state"] == "install" and found["masks"]["missing"] == ["sam2"]
+    # Without SAM's own package the exported model is downloaded; only a missing ONNX Runtime needs an installation.
+    assert found["masks"]["state"] == "download" and found["masks"]["profile"] == "sam"
+    monkeypatch.setattr(settings, "_installed", lambda module: module not in ("sam2", "onnxruntime"))
+    bare = {f["id"]: f for f in settings.features(rows)}["masks"]
+    assert bare["state"] == "install" and bare["missing"] == ["onnxruntime"]
+    monkeypatch.setattr(settings, "_installed", lambda module: module != "sam2")
     # A missing BandIt file is downloaded; one with a found copy elsewhere is fixed by pointing at it.
     assert found["dialogue"]["state"] == "download" and found["dialogue"]["profile"] == "bandit"
     by["CLIPFLOW_BANDIT_DIR"]["fix"] = dict(label="Use the copy in D:/old", value="D:/old")
@@ -672,6 +677,7 @@ def test_a_saved_model_folder_counts_in_the_running_player_without_a_restart(tmp
     for key in settings.KEYS:
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "_applied", set())
+    monkeypatch.setattr(settings, "_installed", lambda module: True)  # Only the model folder matters here.
     settings.save("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))  # Its default bandit folder stays empty.
     kept = tmp_path / "old-models/bandit"
     kept.mkdir(parents=True)

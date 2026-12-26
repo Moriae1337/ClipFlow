@@ -71,7 +71,8 @@ def _cut_locks(times, count: int, start: float, duration: float):
     """Convert ordered song-clock cuts to right-end locks without moving free neighbors."""
     if not isinstance(times, list) or len(times) != count - 1:
         raise ValueError(f"cut_times needs {count - 1} entries for {count} shots")
-    locks, previous = [], start
+    locks: list[Optional[tuple[None, float]]] = []
+    previous = start
     for i, value in enumerate(times):
         if value is None:
             locks.append(None)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+from typing import Any
 
 from clipflow.core.contracts.animation import Effect
 
@@ -19,7 +20,7 @@ def _pulse(base: float, peak: float) -> dict:
 
 
 # Templates stay in ordinary parameter units. No adapter-specific filter text.
-PRESETS = {
+PRESETS: dict[str, list[dict[str, Any]]] = {
     "cold_noir": [
         {"id": "grade", "kind": "grade", "params": {"exposure": -.25, "contrast": 1.12, "saturation": .62}},
         {"id": "ink", "kind": "look", "gradient": ["#050B18", "#406174", "#D9F5FF"],

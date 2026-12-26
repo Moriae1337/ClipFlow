@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 from threading import Condition, Lock, Thread
-from typing import Optional
+from typing import Any, Optional
 from uuid import uuid4
 
 from clipflow.agent import edit_defaults
@@ -38,7 +38,8 @@ def _cut_revision(workspace: Workspace, plans: list[Path]) -> str:
     """Fingerprint ordered plans and the sidecars used to validate and render them."""
     from clipflow.editing.dialogue.speech_review import cut_artifact
 
-    files, media = [], set()
+    files: list = []
+    media: set[str] = set()
     for plan in plans:
         data = plan.read_bytes()
         files.append((str(plan), hashlib.sha256(data).hexdigest()))
@@ -353,14 +354,15 @@ class EditJobs:
 
         catalog = self.workspace.catalog(catalog_path)
         song = self.workspace.audio(audio)
-        earlier = [self._cut_file("previous", p) for p in previous or []]
+        earlier: list[Path | str] = [self._cut_file("previous", p) for p in previous or []]
         music = self._song_dir(song) / "music.json"
         directory = self.workspace.create_run("cut-" + uuid4().hex)
         source = self.workspace.video(video)
         # Only given options are passed and logged.
-        timing = {name: value for name, value in dict(
+        timing: dict[str, Any] = {name: value for name, value in dict(
             cut_times=list(cut_times) if cut_times is not None else None, retiming=retiming, ramps=ramps,
             speeds=list(speeds) if speeds is not None else None).items() if value is not None}
+        words: dict[str, Any] = {"include_words": True} if include_words else {}
         result = try_cut(source, list(shots) if shots else None, song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,
                          music=music if music.is_file() else None, lines=list(lines) if lines is not None else None,
@@ -368,7 +370,7 @@ class EditJobs:
                          trims=list(trims) if trims else None, holds=list(holds) if holds else None,
                          chapter=self._planned_chapter(song, source, float(music_start), float(duration)),
                          looked=self._looked(source), own_lines=own_lines, auto_shift=auto_shift, events=events,
-                         **({"include_words": True} if include_words else {}), **timing)
+                         **words, **timing)
         self._journal("try_cut", run=directory.name, planned=bool(result.get("brief")), music_start=music_start,
                       duration=duration, shots=len(shots) if shots else "moments", needs=list(needs or []),
                       trims=list(trims or []), **timing,
@@ -406,7 +408,7 @@ class EditJobs:
         """Resolve original chapter paths in their render order."""
         if (plan is None) == (not plans):
             raise ValueError("Give either plan (one cut) or plans (chapters in song order), as for apply_cut")
-        return [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
+        return [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans or []]
 
     def _finished_cut(self, found: list[Path]) -> dict:
         """Require a published render matching the current chapter revisions."""
@@ -472,7 +474,7 @@ class EditJobs:
         duck_gain(duck_db)
         if (plan is None) == (not plans):
             raise ValueError("Give either plan (one cut) or plans (chapters in song order)")
-        found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans]
+        found = [self._cut_file("plan", plan)] if plan is not None else [self._cut_file("plans", p) for p in plans or []]
         if len(found) != len(set(found)):
             raise ValueError("plans repeat a chapter")
         catalog = self.workspace.catalog(catalog_path)
@@ -600,7 +602,7 @@ class EditJobs:
             identity = self._render_identity(result)
             if identity is None:
                 raise ValueError("Missing render output")
-            receipt = dict(request=request, result=result, output_identity=identity)
+            receipt: dict[str, Any] = dict(request=request, result=result, output_identity=identity)
             receipt["scene_digest"] = self._scene_digest(result)
             write_json_atomic(self._cut_result_file(plans), receipt, ensure_ascii=False)
         except Exception as error:
