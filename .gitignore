@@ -22,8 +22,7 @@ output/
 /article/
 /examples/
 /extensions/
-/scripts/generate_mcp_docs.py
-/scripts/benchmark_*.py
+/scripts/
 /packaging/size-audit.md
 /.codex-attachments/
 *.bundle
