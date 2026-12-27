@@ -6,8 +6,4 @@ import os
 # as fast here. With several processes open Windows then refuses memory. The value is read when NumPy loads.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
-from clipflow.moved import install as _install_moved_modules
-
 __version__ = "0.0.1"
-
-_install_moved_modules()

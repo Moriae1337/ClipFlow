@@ -1,6 +1,7 @@
 """Parse CLI arguments and dispatch to the selected command family."""
 
 import argparse
+import json
 import logging
 import sys
 from functools import partial
@@ -21,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         help="Available commands",
-        metavar="{live,blender,graphics-trust,vfx-trust}",
+        metavar="{live,doctor,blender,graphics-trust,vfx-trust}",
         parser_class=cast(
             type[argparse.ArgumentParser], partial(argparse.ArgumentParser, allow_abbrev=False)
         ),
@@ -44,6 +45,12 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--check", action="store_true", help="Check what the player needs and exit.")
     # Accepted for old scripts and agent habits; the Qt player is the only one now.
     live.add_argument("--qt", action="store_true", help=argparse.SUPPRESS)
+
+    doctor = subparsers.add_parser("doctor", help="Check the local MCP server and workspace.")
+    doctor.add_argument("--workspace", type=Path, default=Path.cwd())
+    doctor.add_argument("--video", help="Workspace video with audio and at least one second of media")
+    doctor.add_argument("--full", action="store_true", help="Probe local weights, GPU and output access")
+    doctor.add_argument("--require-model", action="append", default=[], help="Require a local profile, repeatable")
 
     blender = subparsers.add_parser("blender", help="Review or run a trusted Blender scene.")
     blender.add_argument("action", choices=["preview", "render", "live"],
@@ -68,6 +75,47 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("mode")
 
     return parser
+
+
+async def _diagnose(args: argparse.Namespace) -> dict:
+    """Verify discovery, invocation and optional paired media transport through stdio."""
+    from clipflow.sdk import editing_session
+
+    required = args.require_model
+    async with editing_session(args.workspace) as session:
+        tools = sorted(tool.name for tool in (await session.list_tools()).tools)
+        context = await session.call_tool("project_context", {"guide_for": "health"} if args.full or required else {})
+        if context.isError:
+            raise RuntimeError("project_context failed in the local stdio client")
+        info = json.loads(context.content[0].text)
+        result = dict(tools=tools, context=info, client="local stdio", host_approval="untested")
+        if args.video:
+            response = await session.call_tool("review_edit", {
+                "action": "sync", "options": {"video": args.video, "start": 0, "end": 1, "frames": 2}
+            })
+            media = {p.type for p in response.content if getattr(p, "data", None)}
+            result["media"] = not response.isError and {"image", "audio"} <= media
+        result["missing_models"] = [name for name in required
+                                    if info.get("models", {}).get(name, {}).get("status") != "present"]
+        result["ok"] = ({"project_context", "inspect_scene", "review_edit", "export_edit"} <= set(tools)
+                        and not result["missing_models"] and result.get("media", True)
+                        and all(info["executables"].values()) and info.get("writable", True)
+                        and not info.get("warning"))
+        return result
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    """Report local MCP failures as JSON for callers and support logs."""
+    import asyncio
+
+    try:
+        result = asyncio.run(_diagnose(args))
+    except Exception as exc:
+        while getattr(exc, "exceptions", None):
+            exc = exc.exceptions[0]
+        result = dict(ok=False, error=type(exc).__name__, detail=str(exc)[:300])
+    print(json.dumps(result, indent=2))
+    return 0 if result["ok"] else 1
 
 
 def _graphics_trust(args: argparse.Namespace) -> int:
@@ -105,6 +153,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.command:
         parser.print_help()
         return 0
+    if args.command == "doctor":
+        return _doctor(args)
     if args.command == "graphics-trust":
         return _graphics_trust(args)
     if args.command == "vfx-trust":

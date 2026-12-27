@@ -67,7 +67,6 @@ hiddenimports = [
     "clipflow.live.window.main",
     "clipflow.setup.models",
     "clipflow.sound.sfx.worker",
-    "clipflow.doctor",
     "clipflow.sdk",
     # Loaded explicitly at startup to avoid Windows BLAS worker-thread deadlocks.
     "scipy.signal",

@@ -24,7 +24,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 SOURCE = """
 from pydantic import Field
-from clipflow.contracts.custom_vfx import VFXParams
+from clipflow.core.contracts.effects.custom_vfx import VFXParams
 
 class Params(VFXParams):
     threshold: float = Field(default=0.43, ge=0, le=1)

@@ -269,8 +269,7 @@ def _serve():
     try:
         _limit_memory()
         tree = ast.parse(base64.b64decode(source.readline(), validate=False))
-        modules = {"cv2", "numpy", "math", "typing", "pydantic", "clipflow.contracts.custom_vfx",
-                   "clipflow.core.contracts.effects.custom_vfx"}
+        modules = {"cv2", "numpy", "math", "typing", "pydantic", VFXParams.__module__}
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and node.id in {"__import__", "exec", "eval", "compile", "breakpoint"}:
                 raise PermissionError("Dynamic execution is unavailable.")
@@ -280,7 +279,6 @@ def _serve():
                 raise PermissionError("Unsupported import.")
             if isinstance(node, ast.Import) and any(alias.name not in modules for alias in node.names):
                 raise PermissionError("Unsupported import.")
-        sys.modules["clipflow.contracts.custom_vfx"] = sys.modules[VFXParams.__module__]
         sys.addaudithook(restrict)
         namespace = {"__name__": "saved_effect"}
         exec(compile(tree, "effect.py", "exec"), namespace)

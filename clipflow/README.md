@@ -59,7 +59,7 @@ Larger folders are divided by topic:
 | Loudness on the seek rail | `live/soundtrack.py`; drawn in `live/window/panels/notes.py` |
 | Projects: the list, deleting one | `live/projects.py` includes the working files that belong to each edit |
 
-`sdk.py` is for edit scripts, and `moved.py` keeps former module names working.
+Use [sdk.py](sdk.py) for edit scripts and `clipflow doctor` in [cli.py](cli.py) for local MCP diagnostics.
 
 ## Effect settings and drawing
 

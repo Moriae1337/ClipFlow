@@ -2,8 +2,6 @@
 
 import ast
 import importlib
-import subprocess
-import sys
 
 import pytest
 
@@ -14,7 +12,7 @@ LAYERS = (
     "core.contracts", "core", "source.catalog", "source.music", "source.scenes", "source.dialogue",
     "picture.rendering", "picture.segmentation", "picture.animation", "source", "picture.graphics",
     "sound", "picture.blender", "picture.effects", "picture.overlays", "picture.trials", "editing", "setup", "live",
-    "agent", "sdk", "doctor", "cli",
+    "agent", "sdk", "cli",
 )
 # Folders that only group packages; importing anything inside them also imports these.
 GROUPS = {"clipflow", "clipflow.core", "clipflow.source", "clipflow.picture"}
@@ -160,7 +158,7 @@ UPWARD_IMPORTS = {
 
 def test_packages_import_only_lower_layers(modules):
     owners = {module.split(".")[1] for module in modules if "." in module}
-    assert owners - {name.split(".")[0] for name in LAYERS} == {"moved"}
+    assert owners <= {name.split(".")[0] for name in LAYERS}
     rank = {name: index for index, name in enumerate(LAYERS)}
     upward = set()
     for module, info in modules.items():
@@ -172,29 +170,6 @@ def test_packages_import_only_lower_layers(modules):
     assert upward == UPWARD_IMPORTS
 
 
-def test_former_module_names_reach_current_modules_and_library_code_does_not_use_them(modules):
-    from clipflow.moved import MOVED, current_name
-
-    assert importlib.util.find_spec("clipflow.overlays.no_such_module") is None
-    for old, new in MOVED.items():
-        assert importlib.util.find_spec(new) is not None, new
-        assert not (PROJECT_ROOT.joinpath(*old.split(".")).with_suffix(".py")).exists(), old
-    from clipflow.contracts import custom_vfx as former
-    from clipflow.core.contracts.effects import custom_vfx
-    from clipflow.picture.rendering.raster import blurs
-    from clipflow.rendering.directional import directional_blur
-    assert former is custom_vfx  # A second copy would break type checks between saved and current code.
-    assert directional_blur is blurs.directional_blur and blurs.__spec__.name == blurs.__name__
-    used = {ref for name, info in modules.items() if name != "clipflow.moved" for ref in info.imports}
-    assert {name for name in used if name and current_name(name)} == set()
-
-
-def test_programs_start_by_their_former_names():
-    name = "clipflow.interfaces.scene_grant"
-    result = subprocess.run([sys.executable, "-m", name, "--help"], capture_output=True, text=True, timeout=120)
-    assert result.returncode == 0 and "usage:" in result.stdout, result.stderr
-
-
 def test_no_module_grows_past_the_line_limit(modules):
     assert {name: info.lines for name, info in modules.items() if info.lines > MAX_MODULE_LINES} == {}
 
@@ -204,7 +179,7 @@ def test_no_module_grows_past_the_line_limit(modules):
 ENTRY_POINTS = {
     "clipflow.cli", "clipflow.agent.mcp_server", "clipflow.live.window.main", "clipflow.sdk",
     "clipflow.setup.models", "clipflow.agent.scene_grant", "clipflow.agent.live_command",
-    "clipflow.agent.blender_command", "clipflow.doctor",
+    "clipflow.agent.blender_command",
     "clipflow.picture.blender.scene_runtime", "clipflow.picture.blender.live_runtime", "clipflow.picture.blender.device_runtime",
     "clipflow.sound.sfx.worker",
 }

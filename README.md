@@ -72,6 +72,9 @@ Open that workspace in your client and ask for a first cut. To review the same p
 
 **Notes stay local until your agent checks them.** Ask it to read Live comments and publish a revision. Press **N** to see replies, **C** to compare cuts, **W** to wipe between them and **Shift+C** to add more versions.
 
+To check the local MCP server, run `clipflow doctor --workspace /absolute/path/to/your/edit`.
+Add `--full` to check local models, GPU availability and output access. Use `--require-model sam` to require a model or `--video clip.mp4` to check image and audio delivery. The command prints JSON and exits with status 1 if a check fails.
+
 ## Working with local media
 
 - Preview a short passage before exporting. Transitions can link adjacent shots, so changing one shot can require rendering its neighbors again.
@@ -80,7 +83,7 @@ Open that workspace in your client and ask for a first cut. To review the same p
 
 ## Development
 
-Read the [package map](clipflow/README.md). Import directly from the defining module. Former names in `clipflow.moved` support saved effects and installed launchers.
+Read the [package map](clipflow/README.md). Import directly from the defining module. Update imports in saved scripts when modules move.
 
 ```sh
 uv run --no-sync ruff check .
