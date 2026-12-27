@@ -125,6 +125,7 @@ def make_movie(path, color=(60, 180, 230)):
 @pytest.mark.parametrize("hooked", [True, False])
 def test_external_edit_from_publication_through_selection_and_review(tmp_path, hooked):
     from mcp.server.fastmcp.exceptions import ToolError
+
     from tests.integration.mcp.test_codex_workflow import call, client, frames, key
 
     server = client(tmp_path)

@@ -4,9 +4,8 @@ import os
 
 import anyio
 
-from clipflow.agent.mcp.advice import Advice, context_window
+from clipflow.agent.mcp.advice import Advice, context_window, server_instructions
 from clipflow.agent.mcp.hearing import hears, measure_sound
-from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
 from clipflow.agent.mcp.render_review import RenderReview
 from clipflow.agent.mcp.replies import plain_error
 from clipflow.agent.mcp.routes import RoutedActions
@@ -57,18 +56,7 @@ def create_server(jobs):
     local = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
     actions = RoutedActions(jobs)
     scoped = os.environ.get("CLIPFLOW_SCOPED_INSPECTION") == "1"
-    instructions = SERVER_INSTRUCTIONS
-    if scoped:
-        # At the end of the instructions this note was ignored in a whole edit. Put it after the opening paragraph.
-        opening, rest = instructions.split("\n\n", 1)
-        instructions = opening + (
-            "\n\nWherever a step says review_edit.frames, listen, sync or measure, call "
-            "inspect_media(action, path, options) instead. It returns the same evidence for the same review "
-            "run and avoids a separate permission review. For native=true use review_edit.sync. "
-            "Read prepared shots, lines and song summaries with inspect_catalog. "
-            "Use inspect_scene or inspect_music for initial preparation.\n\n"
-        ) + rest
-    server = LiveServer("ClipFlow", lifespan=actions.lifespan, instructions=instructions)
+    server = LiveServer("ClipFlow", lifespan=actions.lifespan, instructions=server_instructions(scoped))
 
     actions.get_context = server.get_context
     reviews = RenderReview(server)

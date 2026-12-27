@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from clipflow.agent import media_tools
-from clipflow.picture.overlays.providers import search_online
+from clipflow.picture.overlays.pixabay import search_online
 from tests.helpers.paths import PROJECT_ROOT
 
 pytest.importorskip("mcp", reason="Protocol checks require the optional MCP extra")

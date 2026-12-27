@@ -1,6 +1,6 @@
 """Expose the compact server's operation handlers as plain MCP tools for direct tests."""
 
-from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
+from clipflow.agent.mcp.advice import SERVER_INSTRUCTIONS
 from clipflow.agent.mcp.routes import register_operations
 
 
