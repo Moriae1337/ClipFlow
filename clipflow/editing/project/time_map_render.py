@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from clipflow.core.contracts.effects.effect_stack import EffectStack
-from clipflow.core.contracts.effects.surfaces import Slide
+from clipflow.core.contracts.effects.transition_effects import Slide
 from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.retiming import preview_frame

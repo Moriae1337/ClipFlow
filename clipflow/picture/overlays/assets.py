@@ -90,7 +90,7 @@ def pixabay_title(record: dict) -> str:
     colors = {"blue", "cyan", "gold", "green", "orange", "pink", "purple", "red", "silver", "yellow"}
     generic = {"abstract", "animation", "background", "black", "loop", "overlay", "video", "wallpaper"}
     tags = _label(record.get("title"), 400).lower().split(",")
-    words = []
+    words: list[str] = []
     color = ""
     for tag in tags:
         tag = tag.strip()

@@ -4,8 +4,7 @@ from typing import Literal, Optional, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
-from clipflow.core.contracts.effects.effect_sampling import Animated, resolve
-from clipflow.core.contracts.effects.lights import Control, check, strength
+from clipflow.core.contracts.effects.effect_sampling import Animated, Control, check, resolve, strength
 from clipflow.core.contracts.scalar_curve import ScalarCurve, key_values
 
 _DELAY = Control(2, 1, 24, "frames")

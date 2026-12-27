@@ -5,7 +5,7 @@ import pytest
 
 from clipflow.core.contracts.animation import Animation
 from clipflow.picture.effects.programs.program import EffectProgram, render_program
-from clipflow.picture.rendering.animation_frames import apply_animation
+from clipflow.picture.rendering.animation_video import apply_animation
 
 
 def test_mixed_program_order_alpha_and_gate():

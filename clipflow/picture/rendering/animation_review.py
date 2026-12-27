@@ -11,8 +11,7 @@ import numpy as np
 
 from clipflow.core import processes
 from clipflow.core.contracts.animation import Animation
-from clipflow.picture.rendering.animation_frames import apply_animation
-from clipflow.picture.rendering.animation_video import decode_command, preview_stream
+from clipflow.picture.rendering.animation_video import apply_animation, decode_command, preview_stream
 
 
 def measure(image: np.ndarray) -> dict:

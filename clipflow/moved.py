@@ -29,16 +29,13 @@ _CURRENT = {
     "picture.rendering.raster.blend": "blend layer_merge",
     "picture.rendering.raster.blurs": "box chromatic_aberration directional lens sharpen spin zoom",
     "picture.rendering.raster.displace": "displace",
-    "picture.rendering.raster.draw_fractal_noise": "fractal_noise",
-    "picture.rendering.raster.draw_generators": "generators",
+    "picture.rendering.raster.draw_generators": "fractal_noise generators",
     "picture.rendering.raster.draw_lights": "lens_flare light_effects light_layer light_leaks light_rays light_sweep light_wrap",
     "picture.rendering.raster.draw_stylization": "stylization",
-    "picture.rendering.raster.draw_surfaces": "surfaces",
     "picture.rendering.raster.draw_temporal": "pixel_motion temporal",
-    "picture.rendering.raster.draw_warps": "bulge corner_pin mirror optics polar_coordinates ripple twirl",
-    "picture.rendering.raster.draw_wipes": "wipes",
+    "picture.rendering.raster.draw_transitions": "surfaces wipes",
+    "picture.rendering.raster.draw_warps": "bezier_warp bulge corner_pin mesh_warp mirror optics polar_coordinates ripple smooth_mesh twirl",
     "picture.rendering.raster.matte": "despill matte",
-    "picture.rendering.raster.meshes": "bezier_warp mesh_warp smooth_mesh",
     "picture.rendering.raster.stack_cpu": "stack_cpu",
     "sound.dsp_library": "audio_dsp",
     "sound.mix.accents": "sfx",
@@ -77,8 +74,7 @@ _RENAMED = {
     "picture.rendering.raster.warps": "draw_warps",
     "picture.rendering.raster.wipes": "draw_wipes",
 }
-# (Former folder, current folder): modules that moved in the regrouping of 2026-12-24, as "former>current"
-# when the module was renamed or joined another one.
+# Folder moves use "former>current" when the file name changed too.
 _MOVES = {
     ("core", "core"): "cuda>hardware json_io>files memory>hardware staging>files",
     ("core.contracts", "core.contracts"): "review_policy>project",
@@ -105,6 +101,7 @@ _MOVES = {
     ("sound.adapters", "sound"): "bandit bandit_model",
     ("sound.mix", "sound.mix"): "diagnostics>mix_measure",
     ("sound.mix", "sound.sfx"): "noise_synthesis>sfx_synthesis",
+    ("sound.sfx", "sound.sfx.indexing"): "background clap_onnx>clap_audio clap_windows>clap_audio index_store retrieval",
     ("source", "source.scenes"): "source_versions>scene_settings",
     ("source.catalog", "source.catalog"): "catalog_search>catalog_store",
     ("source.dialogue", "source"): "transcript_validation>preparation",
@@ -121,7 +118,11 @@ _MERGED = {
     "editing.project.project_render": "schedule",
     "editing.project.project_revision": "project_rate",
     "live.projects": "project_files",
+    "agent.mcp.advice": "instructions",
+    "core.contracts.effects.compositing": "layer_effects",
     "core.contracts.effects.effect_stack": "effect_window",
+    "core.contracts.effects.generators": "fractal_noise",
+    "core.contracts.effects.transition_effects": "wipes surfaces",
     "core.contracts.layer": "graphics_source",
     "core.contracts.sound.music": "source.music.music_models",
     "core.contracts.sound.speech": "source.dialogue.dialogue_models",
@@ -131,15 +132,21 @@ _MERGED = {
     "editing.cut.shot_timing": "event_alignment",
     "editing.dialogue.voice_selection": "voice_assets",
     "editing.project.iteration": "final_copy",
+    "editing.project.project_effects": "batch_effects",
     "live.version_changes": "diff",
     "live.window.widgets": "style",
     "picture.blender.blender_revisions": "blender_cache",
     "picture.effects.programs.program": "preset",
     "picture.graphics.graphics_revisions": "scene_trust",
+    "picture.overlays.pixabay": "providers",
     "picture.rendering.alpha_overlays": "layer_compatibility",
+    "picture.rendering.animation_video": "animation_frames",
     "picture.rendering.commands": "encoders",
     "picture.rendering.effect_preview": "effect_pipe",
     "picture.rendering.mapped_renderer": "frame_selector",
+    "picture.rendering.raster.draw_generators": "draw_fractal_noise",
+    "picture.rendering.raster.draw_transitions": "draw_wipes draw_surfaces",
+    "picture.rendering.raster.draw_warps": "meshes",
     "picture.segmentation.layer_masks": "mask_review",
     "picture.trials.context": "layer_choice",
     "setup.weights": "film rife",
@@ -186,7 +193,7 @@ _PACKAGES = {
     "interfaces": "agent",
     "observability": "core.observability",
 }
-MOVED = {f"clipflow.rendering.{old}": f"clipflow.{_JOINED.get(new, new)}" for new, names in _CURRENT.items() for old in names.split()}
+MOVED = {f"clipflow.rendering.{old}": f"clipflow.{new}" for new, names in _CURRENT.items() for old in names.split()}
 MOVED |= {f"clipflow.contracts.{old}": f"clipflow.core.contracts.{new}"
           for new, names in _CONTRACTS.items() for old in names.split()}
 
@@ -212,7 +219,8 @@ class _MovedModules:
 
     def find_spec(self, name, path=None, target=None):
         current = current_name(name)
-        return ModuleSpec(name, self, origin=find_spec(current).origin) if current else None
+        spec = find_spec(current) if current else None
+        return ModuleSpec(name, self, origin=spec.origin) if spec else None
 
     def create_module(self, spec):
         module = import_module(current_name(spec.name))

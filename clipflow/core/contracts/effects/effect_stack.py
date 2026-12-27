@@ -34,21 +34,21 @@ from clipflow.core.contracts.effects.blur import (
     ZoomBlurEffect,
     ZoomBlurSample,
 )
-from clipflow.core.contracts.effects.compositing import BlendMode, Strength
+from clipflow.core.contracts.effects.compositing import BlendMode, MotionBlur, Opacity, Strength
 from clipflow.core.contracts.effects.effect_sampling import (
     Animated,
     check_canvas,
     check_progress,
 )
-from clipflow.core.contracts.effects.fractal_noise import FractalNoise, NoiseSample
 from clipflow.core.contracts.effects.generators import (
     CheckerboardEffect,
     FourColorGradientEffect,
+    FractalNoise,
     GeneratorSample,
     GradientRampEffect,
     GridEffect,
+    NoiseSample,
 )
-from clipflow.core.contracts.effects.layer_effects import MotionBlur, Opacity
 from clipflow.core.contracts.effects.lights import (
     FlareSample,
     LeakSample,

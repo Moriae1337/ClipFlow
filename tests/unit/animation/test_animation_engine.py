@@ -3,7 +3,7 @@ import pytest
 
 from clipflow.core.contracts.animation import Animation, Effect, catalog
 from clipflow.picture.animation.edit import Change, revise, revision
-from clipflow.picture.rendering.animation_frames import apply_animation
+from clipflow.picture.rendering.animation_video import apply_animation
 
 
 def chart():

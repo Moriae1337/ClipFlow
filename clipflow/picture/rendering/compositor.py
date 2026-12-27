@@ -11,8 +11,7 @@ from clipflow.picture.rendering.pixel.engine import render_picture
 from clipflow.picture.rendering.raster.blend import BlendSpace, apply_matte, merge_layer
 from clipflow.picture.rendering.raster.displace import MapReader
 from clipflow.picture.rendering.raster.draw_lights import light_wrap
-from clipflow.picture.rendering.raster.draw_surfaces import render_surface, surface_layers
-from clipflow.picture.rendering.raster.draw_wipes import reveal
+from clipflow.picture.rendering.raster.draw_transitions import render_surface, reveal, surface_layers
 from clipflow.picture.rendering.raster.stack_cpu import apply_sample, render_stack
 
 

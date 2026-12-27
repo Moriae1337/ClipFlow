@@ -7,8 +7,8 @@ import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from clipflow.core.contracts.animation import Effect, Rate
+from clipflow.core.contracts.effects.compositing import Opacity
 from clipflow.core.contracts.effects.effect_stack import EffectStack, OperationWindow, WindowedStack
-from clipflow.core.contracts.effects.layer_effects import Opacity
 from clipflow.core.contracts.effects.temporal import TemporalEffect
 from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.picture.animation.animation_recipes import fit_interval, transfer
@@ -95,7 +95,7 @@ def render_program(layer, program: EffectProgram, frame: int, *, maps=None, hist
     """
     import numpy as np
 
-    from clipflow.picture.rendering.animation_frames import apply_timed_effect
+    from clipflow.picture.rendering.animation_video import apply_timed_effect
     from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
     if type(frame) is not int or not 0 <= frame < program.frames:

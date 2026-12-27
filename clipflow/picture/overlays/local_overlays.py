@@ -11,15 +11,13 @@ from PIL import Image, ImageChops, ImageDraw
 
 from clipflow.core.files import digest_json, write_json_atomic
 from clipflow.core.workspace import STILL_SUFFIXES, Workspace
-from clipflow.picture.overlays.assets import SUFFIXES, entries, matches_labels, materialize, still
+from clipflow.picture.overlays.assets import entries, matches_labels, materialize, still
 
 
 class LocalOverlays:
     """Search visual assets inside the workspace."""
 
-    suffixes = SUFFIXES
-
-    def __init__(self, workspace: Workspace, folders: list[str] | None):
+    def __init__(self, workspace: Workspace, folders: list[str] | None = None):
         self.workspace = workspace
         self.folders = folders
 
@@ -38,6 +36,11 @@ class LocalOverlays:
         if key.startswith(("shared:", "project:")):
             self.workspace.visual_asset(key)
             return key
+        provider, _, key = key.partition(":")
+        if provider != "local" or not key:
+            raise ValueError("Unknown overlay provider or invalid asset ID")
+        if key.startswith(("shared:", "project:")):
+            raise ValueError("Use the original shared asset ID")
         path = Path(key)
         if path.anchor or ".." in path.parts or ":" in key:
             raise ValueError("Expected a workspace-relative local overlay ID")

@@ -8,9 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from clipflow.core.contracts.effects.compositing import BlendMode, Strength
 from clipflow.core.contracts.effects.effect_sampling import Animated, Bounded, resolve
 from clipflow.core.contracts.effects.effect_stack import EffectStack
-from clipflow.core.contracts.effects.fractal_noise import FractalNoise
-from clipflow.core.contracts.effects.surfaces import Surface
-from clipflow.core.contracts.effects.wipes import GradientWipe, Wipe
+from clipflow.core.contracts.effects.generators import FractalNoise
+from clipflow.core.contracts.effects.transition_effects import GradientWipe, Surface, Wipe
 from clipflow.core.contracts.scalar_curve import key_values
 
 Placement = Literal["shot", "transition", "overlay"]

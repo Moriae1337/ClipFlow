@@ -12,7 +12,7 @@ from clipflow.core.contracts.effects.effect_sampling import (
     nonnegative_keys,
     resolve,
 )
-from clipflow.core.contracts.effects.fractal_noise import FractalNoise, NoiseSample
+from clipflow.core.contracts.effects.generators import FractalNoise, NoiseSample
 from clipflow.core.contracts.mask import Mask, MaskSample
 
 

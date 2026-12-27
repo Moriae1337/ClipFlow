@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from clipflow.core.contracts.effects.layer_effects import MotionBlur
+from clipflow.core.contracts.effects.compositing import MotionBlur
 from clipflow.core.contracts.effects.transform import CameraShakeEffect, MotionTileEffect, TransformEffect
 from clipflow.core.contracts.time_map import TimeMap
 from clipflow.core.files import digest_json, direct, write_json_atomic
@@ -79,7 +79,7 @@ class Color(Named):
 
 
 Preset = Annotated[Motion | Color, Field(discriminator="kind")]
-_ADAPTER = TypeAdapter(Preset)
+_ADAPTER: TypeAdapter[Preset] = TypeAdapter(Preset)
 
 
 class SaveComponent(Options):

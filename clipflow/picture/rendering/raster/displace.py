@@ -8,7 +8,7 @@ import numpy as np
 
 from clipflow.core.contracts.effects.warps import DisplacementSample, WaveSample
 from clipflow.picture.rendering.raster.blend import LUMA
-from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
+from clipflow.picture.rendering.raster.draw_generators import noise_field
 from clipflow.picture.rendering.raster.fields import cached_field
 from clipflow.picture.rendering.raster.matte import decode_map_frames
 

@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from clipflow.agent import edit_defaults, edit_workflow
 from clipflow.agent.mcp.routes import ACTIONS
 from clipflow.agent.mcp.tools.sources import TrialTiming
-from clipflow.editing.project.project_effects import EffectsAt, ExtractRecipe
+from clipflow.editing.project.project_effects import BatchAdjustment, EffectsAt, ExtractRecipe
 from clipflow.editing.review import review_memory
 from clipflow.editing.styles import STYLE_ACTIONS
 from clipflow.picture.effects.personal import Publication
@@ -251,8 +251,6 @@ def _separate_options(schema):
 
 
 def _adjust_options(schema):
-    from clipflow.editing.project.batch_effects import BatchAdjustment
-
     batch = BatchAdjustment.model_json_schema()
     definitions = {**schema.get("$defs", {}), **batch.pop("$defs")}
     normal = {key: value for key, value in schema.items() if key != "$defs"}

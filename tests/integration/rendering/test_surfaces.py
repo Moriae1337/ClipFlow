@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from clipflow.core.contracts.effects.surfaces import SURFACE_TYPES
 from clipflow.core.contracts.effects.transition import Transition
-from clipflow.core.contracts.effects.wipes import WIPE_TYPES
+from clipflow.core.contracts.effects.transition_effects import SURFACE_TYPES, WIPE_TYPES
 from clipflow.picture.rendering.compositor import render_transition_frame
 
 

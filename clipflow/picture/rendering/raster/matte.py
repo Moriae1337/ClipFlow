@@ -9,7 +9,7 @@ import numpy as np
 
 from clipflow.core.contracts.effects.compositing import Despill
 from clipflow.core.contracts.effects.visual_recipe import TrackMatte
-from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
+from clipflow.picture.rendering.raster.draw_generators import noise_field
 
 
 def _coverage(frame, matte: TrackMatte, width: int, height: int) -> np.ndarray:

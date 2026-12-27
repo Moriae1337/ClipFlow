@@ -8,7 +8,7 @@ import av
 import numpy as np
 
 from clipflow.core.contracts.composition import Composition
-from clipflow.core.contracts.effects.layer_effects import Opacity
+from clipflow.core.contracts.effects.compositing import Opacity
 from clipflow.core.contracts.layer import VisualLayer
 from clipflow.picture.rendering.overlay_sources import layer_processor
 

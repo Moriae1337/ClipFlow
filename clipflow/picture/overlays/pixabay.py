@@ -107,6 +107,21 @@ def _download(url: str, variant: dict, destination: Path) -> None:
             raise ValueError("Pixabay video does not match selected dimensions")
 
 
+def search_online(workspace: Workspace, provider: str, query: str, page: int, limit: int) -> dict:
+    """Keep network access outside the local search route."""
+    if provider != "pixabay":
+        raise ValueError("Expected online overlay provider pixabay")
+    return PixabayOverlays(workspace).search(query, page, limit)
+
+
+def online_asset(workspace: Workspace, asset_id: str):
+    """Bind only explicitly qualified online video IDs."""
+    provider, _, key = asset_id.partition(":")
+    if provider != "pixabay" or not key:
+        raise ValueError("Expected pixabay:<video ID>")
+    return PixabayOverlays(workspace), key
+
+
 class PixabayOverlays:
     """Cache normalized search responses for 24 hours in the active workspace."""
 
