@@ -12,6 +12,25 @@ from clipflow.live import activity as live_activity
 from clipflow.live.versions import publish, revisions
 
 
+@pytest.mark.parametrize(
+    "platform,launcher", [("darwin", "ClipFlowLive"), ("linux", "ClipFlow"), ("win32", "ClipFlowLive.exe")]
+)
+def test_packaged_agent_starts_the_desktop_launcher(tmp_path, monkeypatch, platform, launcher):
+    folder = tmp_path / "output/live"
+    (tmp_path / launcher).touch()
+    started = []
+    runtime = SimpleNamespace(frozen=True, platform=platform, executable=str(tmp_path / "agent"))
+    monkeypatch.setattr(live, "sys", runtime)
+    monkeypatch.setattr(live, "_opened", {})
+    monkeypatch.setattr(live, "_offered", set())
+    monkeypatch.setattr(live, "find_spec", lambda name: object())
+    monkeypatch.setattr(live, "_screen", lambda env: {"DISPLAY": ":0"})
+    monkeypatch.setattr(live.processes, "popen", lambda command, **options: started.append(command))
+    monkeypatch.setenv("CLIPFLOW_OPEN_LIVE", "1")
+    assert live.open_for_edit(folder, tmp_path)
+    assert started == [[str(tmp_path.resolve() / launcher), "live", "--folder", str(folder)]]
+
+
 def box(kind, payload):
     return (8 + len(payload)).to_bytes(4, "big") + kind + payload
 

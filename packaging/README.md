@@ -5,13 +5,13 @@ into standalone desktop installers without requiring end users to install Python
 
 ## What gets built
 
-Each platform produces one shared directory containing three executables backed
-by the same `_internal/` Python runtime (so PySide6, OpenCV, NumPy, SciPy, PyAV
-and librosa are stored only once):
+Build on the target OS. Three executables share the Python runtime and one
+module archive. They live together in `dist/ClipFlow` on Windows and Linux,
+or in `dist/ClipFlow.app/Contents/MacOS` on macOS.
 
 | Executable | Console | Purpose |
 | --- | --- | --- |
-| `ClipFlowLive.exe` on Windows, `ClipFlow` elsewhere | No | Double-click launcher for the ClipFlow Live desktop player |
+| `ClipFlowLive.exe` on Windows, `ClipFlowLive` on macOS, `ClipFlow` on Linux | No | ClipFlow Live desktop player |
 | `clipflow` | Yes | CLI entry point (`clipflow live --check`, `clipflow blender`, ...) |
 | `clipflow-mcp` | Yes | Stdio MCP server for AI agents (Codex, Claude, etc.) |
 
@@ -26,12 +26,12 @@ the build environment, `clipflow.spec` bundles it automatically unless
 
 - `clipflow.spec`: Unified PyInstaller 6 `--onedir` spec (also creates
   `ClipFlow.app` on macOS).
-- `shared_archive.py`: Directs the three Windows launchers to one
-  `_internal/clipflow.pyz` before PyInstaller installs its importer. Keep the
+- `shared_archive.py`: Directs the three launchers to one
+  `clipflow.pyz` before PyInstaller installs its importer. Keep the
   launchers and archive together. Run `build.py verify` after upgrading
   PyInstaller because this step uses its bootloader internals.
-- `launch_live.py`: Windowed entry point. Windows needs a name distinct from
-  `clipflow.exe` even on case-insensitive filesystems.
+- `launch_live.py`: Windowed entry point. Windows and macOS use a distinct
+  name to avoid collisions with the CLI on case-insensitive filesystems.
 - `rthook_clipflow.py`: Runtime hook that prepends bundled `bin/` (FFmpeg and
   FFprobe) to `PATH` and sets `CLIPFLOW_FROZEN=1`.
 - `build.py`: Cross-platform helper to stage FFmpeg, generate `clipflow.icns`
@@ -40,7 +40,7 @@ the build environment, `clipflow.spec` bundles it automatically unless
   optional desktop shortcut and user `PATH` registration for AI agents).
 - `macos/build_dmg.sh`: Signs `ClipFlow.app` (ad-hoc by default, Developer ID +
   notarization when env vars are set) and packs a drag-to-Applications `.dmg`.
-- `linux/build_linux.sh`: Builds a portable `.tar.gz` and a Debian/Ubuntu `.deb`
+- `linux/build_linux.sh`: Builds a portable `.tar.xz` and a Debian/Ubuntu `.deb`
   package with `clipflow.desktop` and the scalable SVG icon.
 
 ## Building locally
@@ -54,6 +54,10 @@ uv run --no-sync --with pyinstaller python packaging/build.py app --ffmpeg-dir /
 uv run --no-sync python packaging/build.py verify
 ```
 
+The Windows workflow bundles FFmpeg and FFprobe. The Linux and macOS jobs
+omit `--ffmpeg-dir` and expect both tools on the user's PATH. Use a clean
+build when changing compression settings or switching environments.
+
 Then build the platform installer:
 
 - **Windows** (requires Inno Setup 6):
@@ -64,32 +68,51 @@ Then build the platform installer:
   ```bash
   bash packaging/macos/build_dmg.sh
   ```
-- **Linux** (`tar`, optional `dpkg-deb` for `.deb`):
+- **Linux** (`tar`, `xz`, optional `dpkg-deb` for `.deb`):
   ```bash
   bash packaging/linux/build_linux.sh
   ```
 
-## Windows online setup
+## Package sizes
 
 Run `uv run --no-sync python packaging/build.py size` after packaging to see
-the unpacked Windows size, each installer size, and the largest components
-and files in decimal MB. Windows release builds include this report in the job
+the unpacked size, each installer size, and the largest components
+and files in decimal MB. Release builds include this report in the job
 summary. The `_internal` entry counts only files directly inside that directory.
 Model downloads and user data outside the bundle are excluded.
 
-On supported Windows volumes, Setup uses `compact.exe` with XPRESS8K for
-newly installed DLL, PYD and EXE files of at least 256 KiB under `_internal`.
+On Windows, Inno Setup compresses the Python modules together. On supported
+volumes, Setup uses `compact.exe` with LZX for the installed Python archive
+and XPRESS8K for newly installed DLL, PYD and EXE files of at least 256 KiB
+under `_internal`. The other platforms keep Python's per-module compression.
 Allow space for the full unpacked size during installation. Setup can finish
 without compression, and copying the folder can expand the files again.
 Run `python packaging/build.py size --bundle "C:\path\to\ClipFlow"` on the
 installed folder to compare logical size with stored file data. The latter
 excludes filesystem metadata and includes any extra files in that folder.
 
-The release workflow builds `ClipFlowSetup.exe` after the Inno Setup installer.
-The Rust console downloader uses the Windows system curl with HTTPS, shows
-progress, and checks the exact byte count and SHA-256 before launching Setup.
-It downloads the entire offline installer. Use the offline file directly for
+## Online setup
+
+The release workflow builds a native downloader from `bootstrap/` after each
+package. It uses system curl over HTTPS, shows progress, and checks the exact
+byte count and SHA-256 before opening the package. It downloads the entire
+package. Use the offline file directly for
 private releases, machines without system curl, or disconnected installs.
+
+| Target | Downloader | Action after verification |
+| --- | --- | --- |
+| Windows x64 | `ClipFlowSetup.exe` | Run Inno Setup |
+| macOS arm64 | `ClipFlowSetup-macos-arm64` | Mount the read-only DMG. Drag ClipFlow to Applications. |
+| Linux x64 | `ClipFlowSetup-linux-x86_64` | Extract with GNU tar and xz to a new `./ClipFlow` directory. Run `./ClipFlow/ClipFlow`. |
+
+For a downloaded macOS or Linux binary, give the file execute permission
+with `chmod +x` and run it from Terminal. Linux users can also install the
+separate Debian package. To build the downloader on either OS, first build
+the matching package, then run the following with stable Rust installed.
+
+```bash
+bash packaging/build-bootstrap.sh v0.0.1 Moriae1337/ClipFlow 0.0.1
+```
 
 To reproduce the build on Windows x64 with stable Rust and MSVC, first build
 the offline installer above. Run this from the repository root with the
@@ -99,7 +122,7 @@ intended release tag, repository and app version.
 ./packaging/windows/build-bootstrap.ps1 -Tag v0.0.1 -Repository Moriae1337/ClipFlow -Version 0.0.1
 ```
 
-Publish both files from `dist/installers` on the same public GitHub release.
+Publish matching files from `dist/installers` on the same public GitHub release.
 Sign the offline installer before building the downloader, then sign the
 downloader. Replacing the installer requires rebuilding the downloader.
 The embedded digest checks the payload only. Verify the downloader's origin

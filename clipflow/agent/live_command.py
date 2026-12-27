@@ -96,9 +96,10 @@ def open_for_edit(folder: Path, base: Path) -> bool:
             return False
         _offered.discard(folder)
         if getattr(sys, "frozen", False):
-            suffix = ".exe" if os.name == "nt" else ""
+            suffix = ".exe" if sys.platform == "win32" else ""
             exe_dir = Path(sys.executable).resolve().parent
-            gui = exe_dir / ("ClipFlowLive.exe" if os.name == "nt" else "ClipFlow")
+            gui_name = "ClipFlowLive" if sys.platform in ("win32", "darwin") else "ClipFlow"
+            gui = exe_dir / f"{gui_name}{suffix}"
             target = gui if gui.is_file() else exe_dir / f"clipflow{suffix}"
             command = [str(target), "live", "--folder", str(folder)]
         else:

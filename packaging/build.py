@@ -106,6 +106,10 @@ def build_app(*, ffmpeg_dir: Optional[Path], bundle_ml: bool, bundle_onnx: bool,
     command.append(str(SPEC_FILE))
 
     env = dict(os.environ)
+    env["CLIPFLOW_STAGE_FFMPEG"] = "1" if ffmpeg_dir is not None else "0"
+    if sys.platform == "win32":
+        # Let Inno compress across module boundaries and Windows compact the installed archive.
+        env["PYINSTALLER_ZLIB_COMPRESSION_LEVEL"] = "0"
     env["CLIPFLOW_BUNDLE_ML"] = "1" if bundle_ml else "0"
     env["CLIPFLOW_BUNDLE_ONNX"] = "1" if bundle_onnx else "0"
     subprocess.run(command, cwd=ROOT, env=env, check=True)
@@ -113,7 +117,7 @@ def build_app(*, ffmpeg_dir: Optional[Path], bundle_ml: bool, bundle_onnx: bool,
 
 
 def bundle_executables_dir(bundle: Path) -> Path:
-    """Return the directory holding `ClipFlow`, `clipflow` and `clipflow-mcp`."""
+    """Return the directory holding the Live, CLI and MCP launchers."""
     if sys.platform == "darwin" and bundle.suffix == ".app":
         return bundle / "Contents" / "MacOS"
     return bundle
@@ -125,18 +129,19 @@ def verify_bundle(bundle: Path) -> None:
     suffix = _exe_suffix()
     cli = exe_dir / f"clipflow{suffix}"
     mcp = exe_dir / f"clipflow-mcp{suffix}"
-    gui = exe_dir / ("ClipFlowLive.exe" if sys.platform == "win32" else "ClipFlow")
+    gui = exe_dir / ("ClipFlowLive" if sys.platform in ("win32", "darwin") else "ClipFlow")
+    gui = gui.with_suffix(suffix)
     for binary in (gui, cli, mcp):
         if not binary.is_file():
             raise FileNotFoundError(f"Missing built executable: {binary}")
 
     run_dir = STAGING_DIR / "verify-cwd"
     run_dir.mkdir(parents=True, exist_ok=True)
-    if sys.platform == "win32":
-        archive = exe_dir / "_internal" / "clipflow.pyz"
-        if not archive.is_file():
-            raise FileNotFoundError(f"Missing shared Python archive: {archive}")
-        subprocess.run([str(gui), "--check"], cwd=run_dir, check=True, timeout=60)
+    internal = exe_dir.parent / "Frameworks" if exe_dir.name == "MacOS" else exe_dir / "_internal"
+    archive = internal / "clipflow.pyz"
+    if not archive.is_file():
+        raise FileNotFoundError(f"Missing shared Python archive: {archive}")
+    subprocess.run([str(gui), "--check"], cwd=run_dir, check=True, timeout=60)
     for command in ([str(cli), "--help"], [str(cli), "live", "--check"], [str(mcp), "--help"]):
         subprocess.run(command, cwd=run_dir, check=True)
 
@@ -170,7 +175,9 @@ def report_size(bundle: Path) -> None:
         size = path.stat().st_size
         files[relative] = size
         parts = relative.parts
-        if parts[0] == "_internal" and len(parts) > 2:
+        if parts[:2] in (("Contents", "Frameworks"), ("Contents", "Resources")):
+            group = parts[2]
+        elif parts[0] == "_internal" and len(parts) > 2:
             group = parts[1]
         else:
             group = parts[0]
@@ -201,7 +208,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("version", help="Print the version from pyproject.toml.")
     size = subparsers.add_parser("size", help="Measure an unpacked bundle and its installers.")
-    size.add_argument("--bundle", type=Path, default=DIST_DIR / "ClipFlow")
+    size.add_argument(
+        "--bundle", type=Path, default=DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow")
+    )
     subparsers.add_parser("icon-macos", help="Generate clipflow.icns on macOS.")
 
     app = subparsers.add_parser("app", help="Freeze ClipFlow with PyInstaller.")

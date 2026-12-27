@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Package dist/ClipFlow into a portable .tar.gz and a Debian .deb package.
+# Package dist/ClipFlow into a portable .tar.xz and a Debian .deb package.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -15,9 +15,10 @@ fi
 
 mkdir -p "$OUT_DIR"
 
-# 1. Portable tarball (works on every modern glibc Linux distribution).
-TAR_NAME="ClipFlow-${VERSION}-linux-${ARCH}.tar.gz"
-tar -C "$(dirname "$SOURCE_DIR")" -czf "$OUT_DIR/$TAR_NAME" "$(basename "$SOURCE_DIR")"
+TAR_NAME="ClipFlow-${VERSION}-linux-${ARCH}.tar.xz"
+tar -C "$(dirname "$SOURCE_DIR")" -cf - "$(basename "$SOURCE_DIR")" |
+  xz -T2 -7 > "$OUT_DIR/$TAR_NAME"
+xz -t "$OUT_DIR/$TAR_NAME"
 echo "Created $OUT_DIR/$TAR_NAME"
 
 # 2. Debian / Ubuntu .deb package.
@@ -57,7 +58,8 @@ Description: Video editing tools and live preview player for AI agents
 EOF
 
   DEB_NAME="clipflow_${VERSION}_${DEB_ARCH}.deb"
-  dpkg-deb --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/$DEB_NAME"
+  dpkg-deb -Zxz -z7 --build --root-owner-group "$DEB_ROOT" "$OUT_DIR/$DEB_NAME"
+  dpkg-deb --info "$OUT_DIR/$DEB_NAME"
   rm -rf "$DEB_ROOT"
   echo "Created $OUT_DIR/$DEB_NAME"
 fi

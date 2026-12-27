@@ -34,7 +34,7 @@ binaries = []
 
 # Optional pre-staged FFmpeg/FFprobe binaries placed by packaging/build.py.
 staged_bin = ROOT / "build" / "packaging" / "bin"
-if staged_bin.is_dir():
+if os.environ.get("CLIPFLOW_STAGE_FFMPEG") == "1" and staged_bin.is_dir():
     for tool in staged_bin.iterdir():
         if tool.is_file():
             binaries.append((str(tool), "bin"))
@@ -135,21 +135,18 @@ def _scripts(entry_point):
 
 
 shared = PYZ(analysis.pure)
-if sys.platform == "win32":
-    # Each bootloader needs a PYZ entry, but all three can read one external archive.
-    pyz_live = pyz_cli = pyz_mcp = PYZ([])
-    bootstrap = pyz_live.dependencies
-    index = next(i for i, entry in enumerate(bootstrap) if entry[0] == "pyiboot01_bootstrap")
-    bootstrap.insert(index, ("shared_archive", str(SPEC_DIR / "shared_archive.py"), "PYSOURCE"))
-else:
-    pyz_live = pyz_cli = pyz_mcp = shared
+# Each bootloader needs a PYZ entry, but all three can read one external archive.
+launcher = PYZ([])
+bootstrap = launcher.dependencies
+index = next(i for i, entry in enumerate(bootstrap) if entry[0] == "pyiboot01_bootstrap")
+bootstrap.insert(index, ("shared_archive", str(SPEC_DIR / "shared_archive.py"), "PYSOURCE"))
 
 exe_live = EXE(  # type: ignore[name-defined]
-    pyz_live,
+    launcher,
     _scripts(entry_points[0]),
     [],
     exclude_binaries=True,
-    name="ClipFlowLive" if sys.platform == "win32" else "ClipFlow",
+    name="ClipFlowLive" if sys.platform in ("win32", "darwin") else "ClipFlow",
     debug=False,
     strip=False,
     upx=False,
@@ -157,7 +154,7 @@ exe_live = EXE(  # type: ignore[name-defined]
     icon=app_icon,
 )
 exe_cli = EXE(  # type: ignore[name-defined]
-    pyz_cli,
+    launcher,
     _scripts(entry_points[1]),
     [],
     exclude_binaries=True,
@@ -169,7 +166,7 @@ exe_cli = EXE(  # type: ignore[name-defined]
     icon=app_icon,
 )
 exe_mcp = EXE(  # type: ignore[name-defined]
-    pyz_mcp,
+    launcher,
     _scripts(entry_points[2]),
     [],
     exclude_binaries=True,
@@ -221,8 +218,7 @@ if sys.platform == "win32":
         and Path(name).as_posix().lower() not in unused
     ]
 all_datas = list(analysis.datas)
-if sys.platform == "win32":
-    all_datas.append(("clipflow.pyz", shared.name, "DATA"))
+all_datas.append(("clipflow.pyz", shared.name, "DATA"))
 
 # project_skills uses pyproject.toml to locate resources without wheel metadata.
 resources = ["pyproject.toml"]

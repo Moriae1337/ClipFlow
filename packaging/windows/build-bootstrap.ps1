@@ -8,7 +8,7 @@ $ErrorActionPreference = 'Stop'
 $output = Join-Path $PSScriptRoot '../../dist/installers'
 $installer = Get-Item -LiteralPath (Join-Path $output "ClipFlow-$Version-windows-x64-setup.exe")
 if (!$installer.Length) { throw 'Empty Windows installer.' }
-Push-Location "$PSScriptRoot/bootstrap"
+Push-Location "$PSScriptRoot/../bootstrap"
 try {
     $env:CLIPFLOW_SETUP_URL = "https://github.com/$Repository/releases/download/$Tag/$($installer.Name)"
     $env:CLIPFLOW_SETUP_SHA256 = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash

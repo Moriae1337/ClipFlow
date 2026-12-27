@@ -28,12 +28,14 @@ else
   codesign --force --deep --sign - "$APP_BUNDLE"
 fi
 
+codesign --verify --deep --strict "$APP_BUNDLE"
 cp -R "$APP_BUNDLE" "$STAGE_DIR/ClipFlow.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 rm -f "$OUT_DIR/$DMG_NAME"
 hdiutil create -volname "ClipFlow" -srcfolder "$STAGE_DIR" \
-  -ov -format UDZO "$OUT_DIR/$DMG_NAME"
+  -ov -format ULMO "$OUT_DIR/$DMG_NAME"
+hdiutil verify "$OUT_DIR/$DMG_NAME"
 
 if [[ -n "${APPLE_NOTARY_KEYCHAIN_PROFILE:-}" ]]; then
   xcrun notarytool submit "$OUT_DIR/$DMG_NAME" \
