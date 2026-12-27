@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from clipflow.agent.mcp import advice
-from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
 from clipflow.agent.mcp.live_events import route_for
 from clipflow.agent.mcp.routes import ACTIONS
 from clipflow.agent.mcp.server import create_server
@@ -93,7 +92,7 @@ def test_a_compacted_conversation_receives_everything_again(server):
 
 def test_texts_stay_short_and_name_real_calls():
     # Codex shows 250 characters of the instructions, and agents print the first several hundred of a reply.
-    assert len(SERVER_INSTRUCTIONS.split("\n", 1)[0]) <= 250 and len(SERVER_INSTRUCTIONS) <= 2000
+    assert len(advice.SERVER_INSTRUCTIONS.split("\n", 1)[0]) <= 250 and len(advice.SERVER_INSTRUCTIONS) <= 2000
     assert len(advice.STEPS) <= 700 and all(len(text) <= 420 for _, text in advice.ADVICE)
     routes = [route for names, _ in advice.ADVICE for route in names]
     assert len(set(routes)) == len(routes)

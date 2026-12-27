@@ -101,7 +101,7 @@ def test_segment_generates_distinct_mask_ids(server, monkeypatch):
 
 
 def test_server_instructions_cover_delivery_and_public_tools(server):
-    from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
+    from clipflow.agent.mcp.advice import SERVER_INSTRUCTIONS
 
     assert server.instructions == SERVER_INSTRUCTIONS
     opening = server.instructions.split("\n", 1)[0]
