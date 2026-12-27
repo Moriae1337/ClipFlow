@@ -4,7 +4,6 @@
 import pytest
 
 from clipflow.core.contracts.sound.music import BeatPoint, MusicAnalysis
-from tests.helpers.catalog_fixtures import library as library
 
 
 def music():

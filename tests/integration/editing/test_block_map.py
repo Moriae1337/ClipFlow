@@ -7,8 +7,7 @@ import numpy as np
 import pytest
 
 from clipflow.core.contracts.media import CandidateSegment
-from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
+from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
 
 
 @pytest.fixture
@@ -21,7 +20,7 @@ def indexed(tmp_path):
     candidates = [CandidateSegment(asset_id="s", file_path=str(source), source_start=i * 5,
                                    source_end=i * 5 + 5) for i in range(14)]
     with SourceCatalog(database) as catalog:
-        catalog.import_source(source, candidates, analysis_version=SOURCE_ANALYSIS_VERSION)
+        catalog.import_source(source, candidates, analysis_version=LEGACY_ANALYSIS_VERSION)
     return source, database
 
 

@@ -810,7 +810,7 @@ def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeyp
 
 
 def _catalog(monkeypatch, snapshot, speech=None):
-    database = SimpleNamespace(get_source_analysis=lambda source_id, version: snapshot)
+    database = SimpleNamespace(get_analysis=lambda source_id: snapshot)
     monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: nullcontext(database))
     monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
     for module in (cut_attempt, source_look, song_plan):

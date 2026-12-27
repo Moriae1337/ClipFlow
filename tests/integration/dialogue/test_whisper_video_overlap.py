@@ -65,6 +65,6 @@ def test_source_transcription_returns_the_document_of_its_own_video(tmp_path, mo
                               segments=[SpeechSegment(text="Hello.", start=1, end=2)])
     monkeypatch.setattr("clipflow.source.dialogue.whisper.SourceDialogueTranscriber", lambda cache: SimpleNamespace(
         transcribe=lambda path: analysis, close=lambda: None))
-    assert transcribe_document(tmp_path / "v.mp4", cache_dir=tmp_path) == analysis.model_dump()
+    assert transcribe_document(tmp_path / "v.mp4", cache_dir=tmp_path) == analysis
     with pytest.raises(ValueError, match="different source"):
         transcribe_document(tmp_path / "other.mp4", cache_dir=tmp_path)

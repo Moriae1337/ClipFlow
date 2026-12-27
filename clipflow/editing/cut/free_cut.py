@@ -235,10 +235,9 @@ def free_edit(
     from clipflow.editing.cut.shot_timing import pin_music_window, time_sequence
     from clipflow.source.catalog.catalog_cache import fingerprint_source
     from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     with SourceCatalog(Path(catalog)) as database:
-        snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+        snapshot = database.get_analysis(fingerprint_source(video))
         if snapshot is None:
             raise ValueError(f"Index {Path(video).name} first")
         picked = resolve_shot_ids(snapshot, shots, allow_repeats=True)

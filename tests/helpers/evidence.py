@@ -1,20 +1,9 @@
-"""Reference helpers that only tests need: catalog evidence images and frame bracketing."""
+"""Reference frame bracketing for timing tests."""
 
-import hashlib
 from bisect import bisect_left
-from pathlib import Path
 from typing import Sequence
 
 from clipflow.core.contracts.time_map import FrameSelection, _finite, reaches_frame
-
-
-def save_evidence_image(root, data):
-    """Write a sampled JPEG into catalog assets and return its content identity."""
-    digest = hashlib.sha256(data).hexdigest()
-    path = Path(root).resolve() / "assets" / f"{digest}.jpg"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-    return {"sha256": digest, "image": f"assets/{digest}.jpg"}
 
 
 def select_frame(timestamps: Sequence[float], target_time: float) -> FrameSelection:

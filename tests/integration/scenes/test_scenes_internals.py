@@ -68,3 +68,15 @@ def test_exact_trim_rounding_and_scene_anchors():
     selected = candidate(10.000000001, 14.000000001, 12.4)
     assert card_times(selected, 30, middle_only=True) == (359 / 30,)
     assert card_times(candidate(1, 1.08, 10), 25, middle_only=False) == pytest.approx((1.02, 1.04, 1.06))
+
+
+def test_failed_inspector_open_preserves_value_error_when_release_fails(monkeypatch):
+    from unittest.mock import Mock
+
+    capture = Mock()
+    capture.isOpened.return_value = False
+    capture.release.side_effect = RuntimeError("cleanup failed")
+    monkeypatch.setattr(inspector.cv2, "VideoCapture", lambda path: capture)
+    with pytest.raises(ValueError, match="Cannot inspect"):
+        inspector.SelectedSceneInspector([candidate()]).capture("fake")
+    capture.release.assert_called_once_with()

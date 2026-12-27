@@ -99,11 +99,11 @@ def test_early_shot_table_does_not_wait_for_speech(tmp_path, monkeypatch):
     (tmp_path / "clip.mp4").touch()
     release = Event()
     jobs = EditJobs(Workspace(tmp_path))
-    monkeypatch.setattr(preparation, "ensure_shots", lambda *_: {"shots": [{}]})
+    monkeypatch.setattr(preparation, "_prepare_shots", lambda *_: (1, None))
 
     def transcript(*args):
         assert release.wait(10)
-        return {"segments": []}, "test"
+        return 0
 
     monkeypatch.setattr(preparation, "ensure_transcript", transcript)
     monkeypatch.setattr(jobs, "look_source", lambda *args, **kwargs: dict(shots=[dict(id=7)], sheets=[]))

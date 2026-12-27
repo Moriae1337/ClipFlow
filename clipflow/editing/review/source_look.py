@@ -89,12 +89,11 @@ def inspection_batch(*, shots: bool):
         from clipflow.editing.dialogue.dialogue_timing import spoken_spans
         from clipflow.source.catalog.catalog_cache import fingerprint_source
         from clipflow.source.catalog.catalog_store import SourceCatalog
-        from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
         signatures.setdefault(video, source_signature(video))
         source_id = fingerprint_source(video)
         with SourceCatalog(Path(catalog)) as database:
-            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION) if shots else None
+            snapshot = database.get_analysis(source_id) if shots else None
             if shots and snapshot is None:
                 raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
             revision, analysis = transcript_snapshot(database, source_id)
@@ -292,7 +291,6 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
     """
     from clipflow.source.catalog.catalog_cache import fingerprint_source
     from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     if not end > start:
         raise ValueError("end must be after start")
@@ -302,7 +300,7 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
     else:
         source_id = fingerprint_source(video)
         with SourceCatalog(Path(catalog)) as database:
-            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+            snapshot = database.get_analysis(source_id)
             if snapshot is None:
                 raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
             speech = source_speech(database, source_id)
@@ -461,7 +459,6 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     from clipflow.source.catalog.catalog_cache import fingerprint_source
     from clipflow.source.catalog.catalog_store import SourceCatalog
     from clipflow.source.scenes.cards import create_timed_frame_sheets, find_inner_cuts
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     if (shot is None) == (start is None or end is None):
         raise ValueError("give either shot or start and end")
@@ -472,7 +469,7 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
     else:
         with SourceCatalog(Path(catalog)) as database:
             source_id = fingerprint_source(video)
-            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+            snapshot = database.get_analysis(source_id)
             speech, analysis = source_speech(database, source_id), load_transcript(database, source_id)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")

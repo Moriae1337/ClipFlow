@@ -9,8 +9,8 @@ import numpy as np
 
 from clipflow.core.contracts.media import CandidateSegment
 
-SOURCE_ANALYSIS_VERSION = "source-v1-content-verified-farneback-160x120-step4"
-
+# Each cut has three square panels. The compact overview uses one wide frame.
+# Both sizes also distinguish entries in the decoded card cache.
 
 CUT_CARD_SIZE = (768, 256)
 FRAME_CARD_SIZE = (384, 216)

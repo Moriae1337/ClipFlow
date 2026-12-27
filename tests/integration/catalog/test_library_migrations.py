@@ -75,3 +75,21 @@ def test_migration_rejects_active_transactions_before_configuring_connection(ver
         assert connection.execute("PRAGMA foreign_keys").fetchone() == (0,)
         assert connection.execute("SELECT * FROM sources").fetchall() == [("pending", "keep.mp4")]
         connection.rollback()
+
+
+def test_populated_v1_migrates_without_losing_source_evidence(tmp_path):
+    from clipflow.core.migrations import MIGRATIONS
+    from clipflow.source.catalog.catalog_store import SourceCatalog
+
+    path = tmp_path / "old.sqlite3"
+    with closing(sqlite3.connect(path)) as connection:
+        prepare_version(connection, 1)
+        connection.execute("INSERT INTO sources VALUES ('source', 'video.mp4')")
+        connection.execute("INSERT INTO analyses VALUES ('analysis', 'source', 'v1')")
+        connection.execute("INSERT INTO shots VALUES ('shot', 'analysis', 0, 2, '{}', '{\"saved\":true}')")
+        connection.commit()
+    with SourceCatalog(path) as catalog:
+        assert catalog.connection.execute("PRAGMA user_version").fetchone()[0] == max(MIGRATIONS)
+        assert catalog.connection.execute("SELECT shot_id,motion_json FROM shots").fetchone() == (
+            "shot", '{"saved":true}')
+        assert catalog.connection.execute("SELECT count(*) FROM shot_descriptions").fetchone()[0] == 0

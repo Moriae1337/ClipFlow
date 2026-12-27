@@ -239,11 +239,10 @@ def picked_sheets(video: PathLike, shots: List[str], catalog: PathLike) -> List[
     from clipflow.editing.cut.free_cut import resolve_shot_ids
     from clipflow.source.catalog.catalog_cache import fingerprint_source
     from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     try:
         with SourceCatalog(Path(catalog)) as database:
-            snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+            snapshot = database.get_analysis(fingerprint_source(video))
         picked = resolve_shot_ids(snapshot, shots) if snapshot else []
     except (ValueError, OSError):
         return []
