@@ -67,9 +67,10 @@ REPEATED = "Your context was compacted, so this is shown again. Continue the edi
 # Each entry names the calls that begin a step and what to know then.
 ADVICE = (
     (("inspect_scene.view", "inspect_scene.prepare", "inspect_scene.reel"),
-     "Compare up to 16 candidates in one shots list, beyond the first obvious ones, and check approach, action and "
-     "reaction. Open one shot alone only if a choice stays unclear. For a long passage ask for one overview of up to 96 "
-     "frames. If the language or audio stream is ambiguous, check streams."),
+     "Compare up to 16 candidates in one shots list across approach, action and reaction. "
+     "Prefer a reaction shot when a visible speaker's words would be inaudible or unclear. "
+     "Open single shots only if unsure. For long passages request one overview of up to 96 frames. "
+     "Check streams if the language or audio track is unclear."),
     (("inspect_scene.lines",),
      "Word timings only locate a line. Look at the speaker and listen across both word edges: a transcript cannot prove "
      "visible speech or lip sync."),
@@ -95,7 +96,8 @@ ADVICE = (
      "Voice-over only on the user's request. Preview one phrase first. Use a paid service only after the user approves "
      "it."),
     (("design_sound.search", "design_sound.browse"),
-     "Search by material and action in English. For repetitive hits, vary the source but match attack or decay. "
+     "Search by material and action in English. Vary transition sounds to match the motion. "
+     "For repeated hits, vary the source but match attack or decay. "
      "Pass path and best_window together in design_sound.compare paths. Keep the original on a tie."),
     (("mix_audio.from_cut", "mix_audio.place", "mix_audio.render"),
      "Add the chosen dialogue with place and do not double ambience already in that take. After rendering, replay the "

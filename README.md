@@ -4,17 +4,19 @@
 <h1 align="center">ClipFlow</h1>
 <p align="center"><strong>Edit local video with an AI agent. Give feedback right on the frame.</strong></p>
 <p align="center">
-  <a href="docs/assets/clipflow-in-action.mp4">Watch the demo · 1:24</a> &nbsp; · &nbsp;
+  <a href="docs/assets/clipflow-in-action.mp4">Watch the demo · 1:25</a> &nbsp; · &nbsp;
   <a href="#quick-start">Quick start</a> &nbsp; · &nbsp;
   <a href="#connect-an-agent">Connect an agent</a> &nbsp; · &nbsp;
   <a href="docs/README.md">Documentation</a>
 </p>
 
-[![Watch ClipFlow in action. The Live player shows launch footage, shot thumbnails and a preview of ignition.](docs/assets/clipflow-live.png)](docs/assets/clipflow-in-action.mp4)
+[![Watch From brief to liftoff. The 3D rocket from the film floats against a star field.](docs/assets/clipflow-flight.jpg)](docs/assets/clipflow-in-action.mp4)
 
 **[▶ Watch the launch trailer come together](https://github.com/Moriae1337/ClipFlow/raw/refs/heads/main/docs/assets/clipflow-in-action.mp4)** · English audio · [Captions](docs/assets/clipflow-in-action.vtt) · [Footage courtesy of NASA](https://science.nasa.gov/svs/artemis-ii-launch-live/)
 
-Give your agent a folder of footage and a brief. It can find a spoken line, cut shots to music, isolate a sound, add titles and publish a first pass. Open **ClipFlow Live** to draw on a frame, attach a sound to a note or compare up to four revisions in sync. You can also review a video without an agent.
+Give your agent a folder of footage and a brief. It can find a spoken line, cut shots to music, isolate a sound and build a 3D sequence. Then it can check its own work against the previous cut and fix a mistake without rendering every shot again.
+
+Open **ClipFlow Live** to draw on a frame, attach a sound to a note or compare up to four revisions in sync. You can also review a video without an agent.
 
 ## Try an edit
 
@@ -22,21 +24,23 @@ Give your agent a folder of footage and a brief. It can find a spoken line, cut 
 
 | In the demo | What you can do |
 | --- | --- |
-| **00:04** · Find a shot | Browse the shots and songs used across versions. Search by filename, time or transcribed dialogue. |
-| **00:10** · Get the timing right | Step one frame at a time, loop a selection and hear how a cut lands against the music. |
-| **00:16** · Try a look | Preview [effects](docs/vfx-discovery.md) on a loop. Toggle the effect on a paused frame before committing to a render. |
-| **00:23** · Build your library | Bring your own sounds and overlays. Select part of a waveform and attach just that range to a note. [Set up shared and project folders](docs/guide.md#shared-asset-directories). |
-| **00:29** · Separate a mix | Hear BandIt pull engine noise out of a music mix. [Compare dialogue and effects](docs/dialogue-controls.md) before replacing the original. |
-| **00:35** · Shape the picture | Slow the launch to half speed with RIFE, then compare the sky before and after grading. [Explore local models](docs/onnx.md). |
-| **00:42** · Direct the next pass | Draw an arrow, drag a wipe across two versions, then zoom into the same detail on four cuts. |
-| **00:57** · Revisit a decision | Reopen a project, replay changes or return to the version where a note was written. |
-| **01:04** · Set up the next edit | Pick shared asset folders, reuse local models and choose the export size in Live. |
-| **01:11** · Finish the cut | Watch the animated title and the final sequence. Build [motion graphics in HyperFrames](docs/hyperframes.md) or [3D scenes in Blender](docs/blender.md). |
+| **00:04** · Find the moment | Start with a brief, browse shots and search by filename, time or transcribed dialogue. Loop a selection and step through it one frame at a time. |
+| **00:16** · Hear the difference | Listen to a music and engine mix, then to the effects track [BandIt](docs/dialogue-controls.md) pulled from it. |
+| **00:22** · Review audio two ways | A model with audio input can listen through a compatible client. A model without it can still check levels and locate pauses. Watch the playhead cross a 310 ms gap. |
+| **00:30** · Shape motion and color | See [RIFE](docs/onnx.md) create 41 frames for a half-speed shot, then compare the original sky with the grade. |
+| **00:38** · Direct a revision | Draw on a frame. See how the agent fixes an early cut under a title, then zoom into four versions in sync. |
+| **00:54** · Build a personal library | Attach just the useful part of a sound to a note. Preview [effects](docs/vfx-discovery.md) and [add assets you can reuse](docs/guide.md#shared-asset-directories). |
+| **01:02** · See what changed | Follow the render log to see which two sections needed work and which eight came straight from the cache. |
+| **01:07** · Build the finale | Assemble a rocket in [Blender](docs/blender.md), animate type in [HyperFrames](docs/hyperframes.md) and see how long a repeat request took. |
+| **01:17** · Watch the result | See the finished launch sequence cut to the score. |
 
 <details>
 <summary>How we made the demo</summary>
 
-We recorded ClipFlow Live in a sample project with four versions of the same launch. ClipFlow cut and mixed the walkthrough. HyperFrames animated the labels and titles. We generated the narration, score and engine sound for the demo. At 00:29, you hear music mixed with the engine effect, followed by the effect BandIt separated from that mix.
+We recorded ClipFlow Live in a sample project with four versions of the same launch. ClipFlow cut and mixed the film. We built the 3D rocket in Blender and animated the graphics in HyperFrames. The two English voices, score and engine effect were created for this demo.
+
+- **Sound.** At 00:16, BandIt separates a mix we made from the music and engine effect. At 00:22, the waveform shows the isolated eight-second voice clip. Its peak was −6.2 dBFS. ClipFlow found a quiet interval from 4.40 to 4.71 seconds at a −42 dBFS threshold. Measurements help with timing and levels. They can’t tell you whether the voice sounds natural.
+- **Agent review.** The comparison at 00:43 uses frames from two real exports of the previous 84-second cut. At 01:14.74 in the first export, the camera had already changed while the title was fading. The agent extended the shot and compared the same instant again.
 
 We cropped, retimed and graded excerpts of [NASA’s Artemis II launch footage](https://science.nasa.gov/svs/artemis-ii-launch-live/). Mark Malanoski of Global Science and Technology, Inc. edited the source compilation. NASA does not endorse ClipFlow.
 
@@ -50,6 +54,8 @@ We cropped, retimed and graded excerpts of [NASA’s Artemis II launch footage](
 - “Use the pacing and grain from my last trailer.” Save a [reusable style](.agents/skills/clipflow-styles/SKILL.md) with a reference clip and links to your effects and sounds. Apply it to new footage with your agent.
 
 ## Quick start
+
+![The media library in ClipFlow Live with a preview of ignition](docs/assets/clipflow-live.png)
 
 Install [uv](https://docs.astral.sh/uv/) and put FFmpeg and FFprobe on your PATH. The base install includes the desktop player and the MCP server. See the [platform guide](docs/guide.md#editing-through-mcp) for Windows, macOS and Linux requirements, Python 3.10+ and optional packages.
 
@@ -93,7 +99,14 @@ Open that workspace in your client and ask for a first cut. To review the same p
 
 ## Keep the next pass fast
 
-For the final revision of this demo, we changed the library search and the shot behind the title. ClipFlow reused **8 of 10 video blocks** from the previous render.
+Two measurements from making this demo show where ClipFlow can save time.
+
+| What we asked for | What happened on this machine |
+| --- | --- |
+| Revise the library search and the shot behind the title in the earlier 84-second edit | ClipFlow rendered two sections and **reused 8 of 10**. |
+| Request the same 240-frame, 1280 × 720 Blender scene twice | The first request took **255.6 seconds**. The second returned the cached render in **2.5 seconds**. |
+
+These are elapsed times for two calls with identical settings, including tool overhead. Changing the scene requires a fresh render.
 
 - **Change one shot.** With [render reuse](docs/compact-efficiency.md#render-reuse-and-precision) enabled, unchanged independent sections can come from the workspace cache. A transition that links shots can make them render together.
 - **Test a short passage.** Compare timing, dialogue or a visual treatment before exporting the whole edit. [Inspect several shots at once](docs/compact-efficiency.md#inspect-several-shots).
