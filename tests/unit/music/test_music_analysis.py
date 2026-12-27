@@ -89,12 +89,12 @@ def test_one_beat_holds_put_every_cut_on_a_beat():
 
     song = music()
     beats = {b.time for b in song.beats}
-    start, duration = 50.0, 0.58 * 25
+    duration = 0.58 * 25
     spans = [[(0.0, 3.0)]] * 25
-    timing = time_ordered_sequence(song, spans, duration=duration, fixed_start=start, min_hold=CUT_MIN_HOLD_SECONDS)
+    timing = time_ordered_sequence(song, spans, duration=duration, min_hold=CUT_MIN_HOLD_SECONDS)
     assert all(round(t, 6) in beats for t in timing["boundaries"][1:-1])
     with pytest.raises(ValueError):
-        time_ordered_sequence(song, spans, duration=duration, fixed_start=start, min_hold=0.8)
+        time_ordered_sequence(song, spans, duration=duration, min_hold=0.8)
 
 
 @pytest.mark.parametrize("silent,frames,beats,reason", [

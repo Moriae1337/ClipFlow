@@ -99,14 +99,13 @@ def test_audition_reads_one_bare_effect_as_a_stack(tmp_path, monkeypatch, candid
 
 
 def test_shown_frames_match_when_the_motion_scan_already_read_them(tmp_path):
-    from clipflow.source.scenes.cards import create_timed_frame_sheets, source_rate
+    from clipflow.editing.review.source_look import _measure_range
+    from clipflow.source.scenes.cards import create_timed_frame_sheets
 
     path = str(write_video(tmp_path / "v.mp4"))
-    capture = cv2.VideoCapture(path)
-    frames = {i: capture.read()[1] for i in range(48)}
-    capture.release()
     times, plain, reused = [0.0, 0.5, 1.25, 1.9], [], []
-    assert source_rate(path) == 24
+    _, _, frames = _measure_range(path, 0, 2, times, motion=True, repeats=True)
+    assert set(frames) == {0, 12, 30, 46}
     expected = create_timed_frame_sheets(path, times, sample_stats=plain)
     del frames[30]  # A frame the scan missed is still decoded.
     assert create_timed_frame_sheets(path, times, sample_stats=reused, decoded=frames) == expected

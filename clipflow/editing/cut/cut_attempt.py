@@ -23,6 +23,7 @@ from clipflow.editing.cut.cut_notes import (
 )
 from clipflow.editing.cut.cut_report import describe_cut, save_cut
 from clipflow.editing.cut.song_plan import off_plan
+from clipflow.editing.dialogue.dialogue_timing import spoken_spans
 from clipflow.editing.dialogue.line_placement import (
     clear_edges,
     cut_findings,
@@ -34,12 +35,10 @@ from clipflow.editing.dialogue.line_placement import (
 from clipflow.editing.review.source_look import (
     MUTED_NOTE,
     MUTED_SHARE,
-    load_transcript,
     manual_audio,
     muted_share,
     muted_spans,
     muted_text,
-    source_speech,
     transcript_snapshot,
 )
 from clipflow.source.dialogue.transcript_search import source_speech_fraction
@@ -89,22 +88,18 @@ def _read_evidence(cut: "CutAttempt") -> _Evidence:
     source_id = fingerprint_source(cut.video)
     with SourceCatalog(Path(cut.catalog)) as database:
         pinned = [row["transcript_id"] for row in lines or [] if isinstance(row, dict) and "transcript_id" in row]
-        if cut.word_snapshot is None and not pinned:
-            speech = source_speech(database, source_id)
-            transcript = load_transcript(database, source_id)
-        else:
-            from clipflow.editing.dialogue.dialogue_timing import spoken_spans
-
-            shared = cut.word_snapshot if cut.word_snapshot is not None else {}
-            if not shared:
-                revision, transcript = transcript_snapshot(database, source_id)
-                shared.update(source=source_id, revision=revision, transcript=transcript)
+        shared = cut.word_snapshot
+        if shared:
             if shared["source"] != source_id:
                 raise ValueError("Source changed during dialogue selection")
-            if any(not revision or revision != shared["revision"] for revision in pinned):
-                raise ValueError("transcript_id changed; refresh find_lines before selecting dialogue")
-            transcript = shared["transcript"]
-            speech = spoken_spans(transcript.model_dump(mode="json")) if transcript is not None else None
+            revision, transcript = shared["revision"], shared["transcript"]
+        else:
+            revision, transcript = transcript_snapshot(database, source_id)
+            if shared is not None:
+                shared.update(source=source_id, revision=revision, transcript=transcript)
+        if any(not value or value != revision for value in pinned):
+            raise ValueError("transcript_id changed; refresh find_lines before selecting dialogue")
+        speech = spoken_spans(transcript)
         snapshot = database.get_analysis(source_id)
     if lines and transcript is None:
         transcript = manual_audio(cut.video, lines)
@@ -250,17 +245,11 @@ class CutAttempt:
         """Lay the shots on the beats and find which picked shot every resulting clip belongs to."""
         from clipflow.editing.cut.free_cut import free_edit
 
-        optional = {}
-        if self.cut_times is not None:
-            optional["cut_times"] = self.cut_times
-        if "min_hold" in self.chapter:
-            optional["min_hold"] = self.chapter["min_hold"]
-        if self.speeds is not None or self.curves:
-            optional["speeds"] = self.rates
         try:
             self.laid = free_edit(
                 self.video, self.shots, self.audio, self.output, music_start=self.music_start, duration=self.duration,
-                catalog=self.catalog, music=self.music, trims=self.trims, holds=self.holds, **optional)
+                catalog=self.catalog, music=self.music, trims=self.trims, holds=self.holds, cut_times=self.cut_times,
+                min_hold=self.chapter.get("min_hold"), speeds=self.rates if self.speeds is not None or self.curves else None)
         except ValueError as error:
             raise self._untimed(error) from error
         with _refusing():

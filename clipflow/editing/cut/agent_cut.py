@@ -11,8 +11,8 @@ from clipflow.editing.cut.cut_notes import voice_overlap
 from clipflow.editing.dialogue import speech_review
 from clipflow.editing.dialogue.speech_review import cut_artifact
 from clipflow.editing.review.source_look import (
-    load_transcript,
     shot_frame_times,
+    transcript_snapshot,
 )
 
 PathLike = Union[Path, str]
@@ -422,7 +422,7 @@ def voiced_plan(plan: Path, catalog: PathLike) -> Tuple[Any, List[dict], List[st
         video = edit.clips[0].asset_path
         source_id = fingerprint_source(video)
         with SourceCatalog(Path(catalog)) as database:
-            analysis = load_transcript(database, source_id)
+            _, analysis = transcript_snapshot(database, source_id)
         options = [DialogueOption(
             cue_id=f"agent_{source_id[:16]}_{v['source_start']:.9f}_{v['source_end']:.9f}_{v.get('audio', 'isolated')}",
             source_id=source_id,

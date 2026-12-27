@@ -23,29 +23,8 @@ from clipflow.source.scenes.shot_bounds import (
 )
 
 
-def source_rate(file_path: str) -> float:
-    """Return the frame rate that numbers this file's frames in `create_timed_frame_sheets`."""
-    capture = cv2.VideoCapture(file_path)
-    try:
-        return capture_rate(capture)
-    finally:
-        capture.release()
-
-
 def _read_frame(capture: cv2.VideoCapture, timestamp: float, fps: float) -> np.ndarray:
-    """Seek to a source frame and decode it.
-
-    Args:
-        capture: Open OpenCV video capture object.
-        timestamp: Video-relative seconds.
-        fps: Video frame rate.
-
-    Returns:
-        Decoded BGR image frame.
-
-    Raises:
-        ValueError: If the frame cannot be decoded.
-    """
+    """Decode a frame at the nearest nominal source timestamp or raise ValueError."""
     capture.set(cv2.CAP_PROP_POS_FRAMES, round(timestamp * fps))
     ok, frame = capture.read()
     if not ok or frame is None:

@@ -135,7 +135,7 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
 @pytest.mark.parametrize("module,source", [
     ("clipflow.source.scenes.example", "from ..music.models import CutGrid"),
     ("clipflow.source.scenes.example", "from clipflow.source.scenes import compute_visual_focus_features"),
-    ("clipflow.agent.example", "from clipflow.source.dialogue.whisper import SourceDialogueTranscriber"),
+    ("clipflow.agent.example", "from clipflow.source.dialogue.whisper import FasterWhisperEngine"),
     ("clipflow.core.contracts.example", "from .media import CandidateSegment"),
     ("clipflow.agent.example", "from clipflow.source.dialogue.story.timing import DialoguePlacementPolicy"),
 ])

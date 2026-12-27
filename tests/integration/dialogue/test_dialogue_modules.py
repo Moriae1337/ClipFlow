@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.core.contracts.sound.speech import DialogueOption, SpeechAnalysis, SpeechSegment
+from clipflow.core.contracts.sound.speech import DialogueOption
 
 
 @pytest.mark.parametrize("cuda_available,expected_device", [(True, "cuda")])
@@ -44,32 +44,3 @@ def test_demucs_adapter_preserves_context_offsets_and_skips_failed_phrase(
     assert commands[0][7:9] == ["-t", "1.400"]
     assert commands[1][3:5] == ["-ss", "1.200"]
     assert saved == [("voice tensor", str(tmp_path / "good_voice.wav"), 44100)]
-
-
-def test_transcription_adapter_uses_warm_cache_without_audio_extraction(tmp_path, monkeypatch):
-    from clipflow.source.dialogue.transcript_store import SpeechCache
-    from clipflow.source.dialogue.whisper import SourceDialogueTranscriber
-
-    source = tmp_path / "source.mp4"
-    source.write_bytes(b"source identity")
-    cache = SpeechCache(tmp_path / "cache")
-    transcriber = SourceDialogueTranscriber(cache=cache, language="uk")
-    analysis = SpeechAnalysis(file_path=str(source), duration=3, segments=[SpeechSegment(text="Hi.", start=1, end=2)])
-    cache.speech_for(source, transcriber.engine.transcription_settings("uk", word_timestamps=True), lambda: analysis)
-    monkeypatch.setattr(transcriber, "_transcribe", lambda path: pytest.fail("warm cache must avoid inference"))
-    assert transcriber.transcribe(str(source)).model_dump() == analysis.model_dump()
-
-
-def test_transcription_unreadable_audio_is_skipped_but_recognition_errors_propagate(tmp_path):
-    from clipflow.source.dialogue.whisper import SourceDialogueTranscriber
-
-    def unreadable(command):
-        raise RuntimeError("no audio stream")
-
-    class Engine:
-        def extract_speech_timestamps(self, path, language, word_timestamps):
-            raise RuntimeError("recognition failure")
-
-    assert SourceDialogueTranscriber(runner=unreadable, engine=Engine()).transcribe("source.mp4") is None
-    with pytest.raises(RuntimeError, match="recognition failure"):
-        SourceDialogueTranscriber(runner=lambda command: None, engine=Engine()).transcribe("source.mp4")

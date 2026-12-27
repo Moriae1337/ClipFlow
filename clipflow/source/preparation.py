@@ -4,6 +4,7 @@ import logging
 import math
 import time
 import wave
+from contextlib import closing
 from contextvars import ContextVar, copy_context
 from dataclasses import asdict
 from pathlib import Path
@@ -31,17 +32,14 @@ def transcribe_document(video, *, cache_dir) -> SpeechAnalysis:
     Raises:
         ValueError: The source has no readable dialogue audio.
     """
-    from clipflow.source.dialogue.whisper import SourceDialogueTranscriber
+    from clipflow.source.dialogue.whisper import FasterWhisperEngine
 
-    transcriber = SourceDialogueTranscriber(cache=SpeechCache(Path(cache_dir)))
-    try:
-        analysis = transcriber.transcribe(str(Path(video).resolve()))
-    finally:
-        transcriber.close()
+    source = Path(video).resolve()
+    cache = SpeechCache(Path(cache_dir))
+    with closing(FasterWhisperEngine()) as engine:
+        analysis = cache.speech_for(source, engine.transcription_settings(), lambda: engine.transcribe_video(source))
     if analysis is None:
         raise ValueError("Source has no readable dialogue audio")
-    if Path(analysis.file_path).resolve() != Path(video).resolve():
-        raise ValueError("Transcript belongs to a different source")
     return analysis
 
 

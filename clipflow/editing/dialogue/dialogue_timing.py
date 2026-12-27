@@ -8,22 +8,13 @@ from clipflow.core.contracts.sound.speech import SpeechAnalysis
 from clipflow.source.dialogue.transcript_search import unreliable_segments
 
 
-def spoken_spans(transcript: dict) -> list[tuple[float, float]]:
-    """Return source spans of words in reliable segments; a segment without words counts whole.
-
-    Two broken segments spanned 31 s of silence, so half of a 2-minute
-    source looked like talking and every plan was rejected.
-    """
-    hidden = set(unreliable_segments(SpeechAnalysis.model_validate(transcript)))
-    spans: list[tuple[float, float]] = []
-    for index, segment in enumerate(transcript["segments"]):
-        if index in hidden:
-            continue
-        words = segment.get("words") or []
-        spans.extend((w["start"], w["end"]) for w in words) if words else spans.append(
-            (segment["start"], segment["end"])
-        )
-    return spans
+def spoken_spans(transcript: SpeechAnalysis | None) -> list[tuple[float, float]] | None:
+    """Return reliable source word spans, using the segment bounds only when words are missing."""
+    if transcript is None:
+        return None
+    hidden = unreliable_segments(transcript)
+    return [(item.start, item.end) for index, segment in enumerate(transcript.segments)
+            if index not in hidden for item in segment.words or (segment,)]
 
 
 def quiet_spans(spans: list, speech, min_hold: float) -> list:

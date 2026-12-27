@@ -99,7 +99,7 @@ def test_try_cut_needs_a_planned_chapter_and_a_need_per_shot(tmp_path):
         "the plan still has problems; fix them with plan_song until its status is ok, then cut"]
 
 
-def test_source_speech_uses_word_times_not_stretched_segments(monkeypatch):
+def test_source_speech_uses_word_times_not_stretched_segments():
     from clipflow.core.contracts.sound.speech import SpeechAnalysis
 
     def word(w, s, e):
@@ -108,13 +108,7 @@ def test_source_speech_uses_word_times_not_stretched_segments(monkeypatch):
     analysis = SpeechAnalysis.model_validate(dict(file_path="s.mp4", duration=100, segments=[
         dict(text="a b", start=10.0, end=44.0, words=[word("a", 10.0, 10.5), word("b", 43.5, 44.0)]),
         dict(text="c", start=50.0, end=51.0, words=[word("c", 50.0, 51.0)])]))
-    monkeypatch.setattr("clipflow.source.dialogue.transcript_store.latest_transcript_id", lambda c, s: "t")
-    monkeypatch.setattr("clipflow.source.dialogue.transcript_store.get_transcript", lambda c, t: analysis)
-
-    class Database:
-        connection = None
-
-    speech = source_look.source_speech(Database(), "source")
+    speech = source_look.spoken_spans(analysis)
     assert line_placement.cut_problems([clip(20, 30)], speech) == []
     assert line_placement.cut_findings([clip(50, 51.2)], speech)[0][0].startswith("clip 0 talks in the source (83%)")
 
@@ -237,8 +231,7 @@ def apply_fixture(monkeypatch, tmp_path, effects):
     monkeypatch.setattr("clipflow.sound.mix.voice_levels.fit_voice_mix", lambda edit, duck_db=None: None)
     monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda path: "f" * 64)
     monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: contextlib.nullcontext(None))
-    for module in (agent_cut, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
+    monkeypatch.setattr(agent_cut, "transcript_snapshot", lambda *_: (None, None))
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: None)
     monkeypatch.setattr("clipflow.sound.source_effects.add_source_effects", effects)
     reviewed(plan)
@@ -595,8 +588,7 @@ def test_timing_raises_infeasible_with_a_diagnosis():
                                               best_start=0.0, best_end=10.0))
     # 0.7 s and 9.5 s of footage fill 10 s in total, but no beat is 0.7 s after the start.
     with pytest.raises(TimingInfeasible) as caught:
-        time_ordered_sequence(music, [[(0.0, 0.75)], [(20.0, 29.6)]], duration=10, min_hold=0.5,
-                              fixed_start=0.0)
+        time_ordered_sequence(music, [[(0.0, 0.75)], [(20.0, 29.6)]], duration=10, min_hold=0.5)
     assert str(caught.value).startswith("No music-event assignment fits")
     assert caught.value.diagnosis.startswith("clip 0 (0.72 s) is shorter than the gap")
 
@@ -814,13 +806,14 @@ def _catalog(monkeypatch, snapshot, speech=None):
     monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: nullcontext(database))
     monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
     for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: speech)
+        monkeypatch.setattr(module, "spoken_spans", lambda analysis: speech)
+        monkeypatch.setattr(module, "transcript_snapshot", lambda *_: (None, None))
 
 
 def _cut_catalog(monkeypatch, snapshot, *, speech=None, transcript=None):
     _catalog(monkeypatch, snapshot, speech)
     for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: transcript)
+        monkeypatch.setattr(module, "transcript_snapshot", lambda *_: (None, transcript))
     for module in (cut_report, source_look):
         monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
 
@@ -969,8 +962,6 @@ def _one_shot_catalog(monkeypatch):
         {"time": 4.5, "score": 0.12567}, {"time": 5.0, "score": 0.8},
     ]}
     _catalog(monkeypatch, dict(shots=[item]))
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: None)
 
 
 def test_look_shot_times_a_shot_and_passes_size_and_crop(monkeypatch, tmp_path):
@@ -1566,14 +1557,17 @@ def test_look_shot_shows_speech_and_the_lines_spoken_in_the_shot(monkeypatch, tm
     _one_shot_catalog(monkeypatch)
     def seg(text, a, b):
         return SimpleNamespace(text=text, start=a, end=b, words=[])
-    for module in (cut_attempt, source_look, song_plan):
-        monkeypatch.setattr(module, "source_speech", lambda database, source_id: [(4.5, 5.5)])
-    for module in (cut_attempt, source_look):
-        monkeypatch.setattr(module, "load_transcript", lambda database, source_id: SimpleNamespace(
-        segments=[seg("Bye-bye now.", 4.6, 5.4), seg("Later.", 9.0, 10.0)]))
+    analysis = SimpleNamespace(segments=[seg("Bye-bye now.", 4.6, 5.4), seg("Later.", 9.0, 10.0)])
+    monkeypatch.setattr(source_look, "spoken_spans", lambda transcript: [(4.5, 5.5)])
+    reads = []
+    def transcript(database, source_id):
+        reads.append(source_id)
+        return "revision", analysis
+    monkeypatch.setattr(source_look, "transcript_snapshot", transcript)
     monkeypatch.setattr("clipflow.source.scenes.cards.create_timed_frame_sheets", lambda path, times, **kw: [])
     monkeypatch.setattr("clipflow.source.scenes.cards.find_inner_cuts", lambda path, start, end: [])
     result = source_look.look_shot("v.mp4", catalog=tmp_path / "c.sqlite3", shot="abcdef01")
+    assert reads == ["src"]
     assert result["speech"] == 0.49 and result["lines"] == [dict(line=0, text="Bye-bye now.")]
 
 

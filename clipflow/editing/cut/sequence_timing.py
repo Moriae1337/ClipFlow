@@ -29,16 +29,6 @@ def repeat_problem(shots: list[dict], trims: Sequence[Optional[Sequence[float]]]
     return None
 
 
-def music_cut_points(music, start, end, extra=()):
-    """Return sorted music-clock cut points: `start`, beats and onsets strictly inside, `end`.
-
-    Args:
-        extra: Additional candidate times, such as locked cuts.
-    """
-    times = {e.time for e in [*music.beats, *music.onsets] if music.best_start <= e.time <= music.best_end}
-    return [start, *sorted({t for t in times | set(extra) if start < t < end}), end]
-
-
 class TimingInfeasible(ValueError):
     """No cut assignment fits; `diagnosis` says why in words an editor can act on."""
 
@@ -66,19 +56,16 @@ def infeasible_diagnosis(points, capacities, min_hold) -> str:
                     "use a longer shot there")
     if end in reach:
         return "the shots fit only with chapter or lock limits; try another order"
-    if max(reach) < end:
-        message = (f"the shots fill {points[max(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s on the "
-                   f"music's cuts; add about {points[end] - points[max(reach)]:.1f} s of footage")
-        # Live 2026-12-10: "add footage" alone grew a cut from 5 to 22 slivers of ~0.65 s; widening the
-        # shortest clips adds time without adding cuts.
-        short = sorted((c, k) for k, c in enumerate(capacities) if c < SHORT_CLIP_SECONDS)[:5]
-        if short:
-            message += ("; widen the trims of the shortest clips first (" +
-                        ", ".join(f"clip {k}: {c:.2f} s" for c, k in sorted(short, key=lambda s: s[1])) +
-                        "), since a new short shot fills little between the music's cuts")
-        return message
-    return (f"the shots need at least {points[min(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s "
-            "on the music's cuts; remove a shot")
+    message = (f"the shots fill {points[max(reach)] - points[0]:.1f} of {points[end] - points[0]:.1f} s on the "
+               f"music's cuts; add about {points[end] - points[max(reach)]:.1f} s of footage")
+    # Live 2026-12-10: "add footage" alone grew a cut from 5 to 22 slivers of ~0.65 s; widening the
+    # shortest clips adds time without adding cuts.
+    short = sorted((c, k) for k, c in enumerate(capacities) if c < SHORT_CLIP_SECONDS)[:5]
+    if short:
+        message += ("; widen the trims of the shortest clips first (" +
+                    ", ".join(f"clip {k}: {c:.2f} s" for c, k in sorted(short, key=lambda s: s[1])) +
+                    "), since a new short shot fills little between the music's cuts")
+    return message
 
 
 # A clip shorter than this fills little between the music's cuts; widening it beats adding another one.
@@ -126,24 +113,18 @@ def _positive(value) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def _valid_lock(lock) -> bool:
-    if lock is None:
-        return True
-    if not isinstance(lock, (tuple, list)) or len(lock) != 2 or all(t is None for t in lock):
-        return False
-    if any(t is not None and (type(t) not in (int, float) or not math.isfinite(t)) for t in lock):
-        return False
-    return None in lock or lock[0] < lock[1]
-
-
-def _check_shot_options(count, locked_spans, holds, speeds):
-    """Require one valid lock, hold and speed per shot wherever they are given."""
-    if locked_spans is not None and (len(locked_spans) != count or not all(map(_valid_lock, locked_spans))):
-        raise ValueError("Locked spans must have one entry per shot and at least one finite endpoint per lock")
-    if holds is not None and (len(holds) != count or not all(map(_positive, holds))):
-        raise ValueError("Desired holds must give one positive time per shot")
-    if speeds is not None and (len(speeds) != count or not all(map(_positive, speeds))):
-        raise ValueError("Playback speeds must give one finite positive multiplier per shot")
+def _check_cut_times(times, count: int, start: float, duration: float) -> None:
+    """Check one optional song time per gap, in strictly increasing order."""
+    if not isinstance(times, list) or len(times) != count - 1:
+        raise ValueError(f"cut_times needs {count - 1} entries for {count} shots")
+    previous = start
+    for i, value in enumerate(times):
+        if value is None:
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) or not previous < value < start + duration:
+            raise ValueError(f"cut_times[{i}] must be a finite song second "
+                             f"strictly between {previous} and {start + duration}")
+        previous = value
 
 
 def _longest_spans(safe_spans, speeds, min_hold, fps):
@@ -190,19 +171,6 @@ def _accents(music) -> Dict[float, float]:
     return accents
 
 
-def _every_cut_locked(locked_spans) -> bool:
-    """Tell whether locks fix every internal cut, which leaves nothing for the music to decide."""
-    return any(locked_spans or ()) and all(
-        (left is not None and left[1] is not None) or (right is not None and right[0] is not None)
-        for left, right in zip(locked_spans, locked_spans[1:]))
-
-
-def _keeps_lock(lock, left, right) -> bool:
-    """Tell whether a shot from `left` to `right` keeps its locked cuts, even off-beat ones."""
-    return lock is None or all(
-        wanted is None or abs(at - wanted) <= LOCK_TOLERANCE_SECONDS for at, wanted in zip((left, right), lock))
-
-
 def _cheapest_cuts(points, capacities, ideals, locks, closings, accents, min_hold):
     """Assign every shot a pair of cut points, shot by shot, keeping the cheapest path to each point.
 
@@ -216,9 +184,11 @@ def _cheapest_cuts(points, capacities, ideals, locks, closings, accents, min_hol
     for slot, (capacity, ideal, lock) in enumerate(zip(capacities, ideals, locks)):
         following: Dict[int, Tuple[float, List[float]]] = {}
         for right in range(1, len(points)):
+            if lock is not None and abs(points[right] - lock) > LOCK_TOLERANCE_SECONDS:
+                continue
             for left, (cost, path) in states.items():
                 hold = points[right] - points[left]
-                if not min_hold - 1e-8 <= hold <= capacity + 1e-8 or not _keeps_lock(lock, points[left], points[right]):
+                if not min_hold - 1e-8 <= hold <= capacity + 1e-8:
                     continue
                 value = cost + ((hold - ideal) / ideal) ** 2 - 0.25 * accents.get(points[right], 0)
                 if slot in closings:
@@ -245,10 +215,9 @@ def time_ordered_sequence(
     duration,
     min_hold=DEFAULT_MIN_HOLD_SECONDS,
     fps=DEFAULT_PLANNING_FPS,
-    fixed_start=None,
     chapter_indices=None,
     chapter_durations=None,
-    locked_spans=None,
+    cut_times=None,
     holds=None,
     speeds=None,
 ):
@@ -257,9 +226,7 @@ def time_ordered_sequence(
     Args:
         safe_spans: Per-position contiguous ranges in original source seconds.
         chapter_durations: Optional soft chapter budgets summing to the target seconds.
-        locked_spans: Per-shot pairs of original song seconds. Use None for an unlocked shot or for one free
-            endpoint. A fixed window with every internal cut specified needs no beat grid. Each shot still
-            needs its full hold and one frame of source margin.
+        cut_times: One original song second or None per gap. Fully specified cuts need no beat grid.
         holds: Optional per-shot desired hold in seconds, each slot's ideal instead of an even share; soft:
             floors, capacities and beats still decide.
         speeds: Resolved playback multipliers in shot order.
@@ -273,45 +240,38 @@ def time_ordered_sequence(
     if not safe_spans or type(fps) is not int or fps <= 0 or not (_positive(duration) and _positive(min_hold)):
         raise ValueError("Timing needs finite positive duration, hold and frame rate")
     count = len(safe_spans)
-    _check_shot_options(count, locked_spans, holds, speeds)
+    start = music.best_start
+    end = start + duration
+    if cut_times is not None:
+        _check_cut_times(cut_times, count, start, duration)
+    if holds is not None and (len(holds) != count or not all(map(_positive, holds))):
+        raise ValueError("Desired holds must give one positive time per shot")
+    if speeds is not None and (len(speeds) != count or not all(map(_positive, speeds))):
+        raise ValueError("Playback speeds must give one finite positive multiplier per shot")
     speeds = speeds if speeds is not None else [1.0] * count
     spans, capacities = _longest_spans(safe_spans, speeds, min_hold, fps)
     if sum(capacities) + 1e-8 < duration or duration + 1e-8 < math.fsum([min_hold] * count):
         raise ValueError("Sequence capacity cannot fit the requested duration")
     chapters = _read_chapters(chapter_indices, chapter_durations, count, duration)
-    if fixed_start is not None and (
-        type(fixed_start) not in (int, float)
-        or not math.isfinite(fixed_start)
-        or fixed_start < music.best_start
-        or fixed_start + duration > music.best_end + 1e-8
-    ):
+    if not math.isfinite(start) or end > music.best_end + 1e-8:
         raise ValueError("Fixed comparison window must stay within the music analysis")
 
     accents = _accents(music)
-    fully_locked = fixed_start is not None and _every_cut_locked(locked_spans)
+    fully_locked = bool(cut_times) and None not in cut_times
     if not accents and not fully_locked:
         raise ValueError("No measured music events available for timing")
     if len(accents) > MAX_TIMING_EVENTS and not fully_locked:
         raise ValueError("Timing preview needs a bounded music window")
 
     ideals = holds or (chapters.ideal_holds() if chapters else [duration / count] * count)
-    locks = locked_spans or [None] * count
-    closings = chapters.closings() if chapters else {}
-    lock_times = [t for lock in locks if lock for t in lock if t is not None]
-    best, points = None, None
-    for start in [fixed_start] if fixed_start is not None else sorted({music.best_start, *accents}):
-        end = start + duration
-        if end > music.best_end + 1e-8:
-            continue
-        points = ([start, *sorted({t for t in lock_times if start < t < end}), end] if fully_locked
-                  else music_cut_points(music, start, end, lock_times))
-        found = _cheapest_cuts(points, capacities, ideals, locks, closings, accents, min_hold)
-        if found is not None and (best is None or found < best):
-            best = found
+    locks = [*cut_times, None] if cut_times else [None] * count
+    candidates = {t for t in locks if t is not None}
+    if not fully_locked:
+        candidates.update(accents)
+    points = [start, *sorted(t for t in candidates if start < t < end), end]
+    best = _cheapest_cuts(points, capacities, ideals, locks, chapters.closings() if chapters else {}, accents, min_hold)
     if best is None:
         message = "No music-event assignment fits every source capacity; revise sequence or duration"
-        if points is None:
-            raise ValueError(message)
         raise TimingInfeasible(message, infeasible_diagnosis(points, capacities, min_hold))
 
     score, boundaries = best

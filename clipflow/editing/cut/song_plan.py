@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from clipflow.core.files import write_json_atomic
 from clipflow.editing.cut.cut_notes import looked_shot, moment_findings, normalize_moment, story_notes
 from clipflow.editing.cut.sequence_timing import cut_min_hold
+from clipflow.editing.dialogue.dialogue_timing import spoken_spans
 from clipflow.editing.review.source_look import (
     MUTED_NOTE,
     MUTED_SHARE,
@@ -15,7 +16,7 @@ from clipflow.editing.review.source_look import (
     muted_spans,
     muted_text,
     shots_in_range,
-    source_speech,
+    transcript_snapshot,
 )
 
 CHAPTER_SECONDS = (15.0, 30.0)
@@ -334,7 +335,8 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     last = song["chapters"][-1]
     problems += plan_problems(planned, last["music_start"] + last["duration"], snapshot, why)
     with SourceCatalog(Path(catalog)) as database:
-        speech = source_speech(database, fingerprint_source(video))
+        _, analysis = transcript_snapshot(database, fingerprint_source(video))
+        speech = spoken_spans(analysis)
     muted = muted_spans(video)
     for k, chapter in enumerate(planned):
         for j, m in enumerate(chapter["moments"]):

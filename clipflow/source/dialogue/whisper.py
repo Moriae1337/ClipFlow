@@ -5,7 +5,7 @@ import os
 import tempfile
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
-from typing import Any, Callable, Optional, cast
+from typing import Any, Optional, cast
 
 from clipflow.core.contracts.sound.speech import (
     AUDIO_CHANNELS,
@@ -20,9 +20,11 @@ from clipflow.core.contracts.sound.speech import (
 )
 from clipflow.core.hardware import is_cuda_runtime_failure
 from clipflow.core.processes import run_checked
-from clipflow.source.dialogue.transcript_store import SpeechCache
 
 logger = logging.getLogger(__name__)
+_TRANSCRIPTION_OPTIONS = dict(
+    language=None, word_timestamps=True, beam_size=TRANSCRIPTION_BEAM_SIZE, vad_filter=TRANSCRIPTION_VAD_FILTER,
+)
 
 
 def _configure_cuda_libraries() -> None:
@@ -93,15 +95,12 @@ class FasterWhisperEngine:
         logger.warning("Faster-Whisper CPU fallback: %s", reason)
         self._load_model("cpu")
 
-    def transcription_settings(self, language: Optional[str], word_timestamps: bool) -> dict:
+    def transcription_settings(self) -> dict:
         """Describe inputs that affect a reusable recognition result."""
         return {
             "version": TRANSCRIPTION_VERSION,
             "model": self._model_size,
-            "language": language,
-            "word_timestamps": word_timestamps,
-            "beam_size": TRANSCRIPTION_BEAM_SIZE,
-            "vad_filter": TRANSCRIPTION_VAD_FILTER,
+            **_TRANSCRIPTION_OPTIONS,
             "audio_channels": AUDIO_CHANNELS,
             "audio_sample_rate": AUDIO_SAMPLE_RATE,
         }
@@ -115,29 +114,26 @@ class FasterWhisperEngine:
         except ImportError:
             return False
 
-    def extract_speech_timestamps(
-        self,
-        file_path: str,
-        language: Optional[str] = None,
-        word_timestamps: bool = True,
-    ) -> SpeechAnalysis:
-        """Recognize segments and optional words on the input media's time axis.
+    def transcribe_video(self, video: Path) -> Optional[SpeechAnalysis]:
+        """Recognize the first audio track, returning None only if extraction fails."""
+        with tempfile.TemporaryDirectory(prefix="clipflow_dialogue_") as directory:
+            audio = Path(directory) / "source.wav"
+            try:
+                run_checked([
+                    "ffmpeg", "-nostdin", "-y", "-i", str(video), "-map", "0:a:0", "-vn",
+                    "-ac", str(AUDIO_CHANNELS), "-ar", str(AUDIO_SAMPLE_RATE), str(audio),
+                ])
+            except RuntimeError as error:
+                logger.warning("Skipping dialogue in %s: no readable audio track (%s)", video, error)
+                return None
+            return self.extract_speech_timestamps(str(audio))
 
-        Args:
-            language: Language code, or None for automatic detection.
-
-        Returns:
-            Transcript with all timestamps and duration in seconds.
-
-        Raises:
-            FileNotFoundError: If the media file does not exist.
-            RuntimeError: If model initialization failed.
-        """
+    def extract_speech_timestamps(self, file_path: str) -> SpeechAnalysis:
+        """Recognize segments and words on the input media's time axis in seconds."""
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"Media file '{file_path}' not found for speech extraction.")
 
-        if not self._initialized:
-            self.lazy_load()
+        self.lazy_load()
 
         if self._model is None:
             raise RuntimeError(
@@ -147,7 +143,7 @@ class FasterWhisperEngine:
 
         while True:
             try:
-                return self._transcribe(file_path, language, word_timestamps)
+                return self._transcribe(file_path)
             except Exception as error:
                 if self._device != "cuda" or not is_cuda_runtime_failure(error):
                     raise
@@ -155,116 +151,15 @@ class FasterWhisperEngine:
             # Leave the exception scope so its traceback cannot retain the GPU generator.
             self._fallback_to_cpu(fallback_reason)
 
-    def _transcribe(self, file_path: str, language: Optional[str], word_timestamps: bool) -> SpeechAnalysis:
+    def _transcribe(self, file_path: str) -> SpeechAnalysis:
         """Consume one complete transcript before exposing or caching any segments."""
-        segments_gen, info = self._model.transcribe(
-            file_path,
-            language=language,
-            word_timestamps=word_timestamps,
-            beam_size=TRANSCRIPTION_BEAM_SIZE,
-            vad_filter=TRANSCRIPTION_VAD_FILTER,
-        )
+        segments_gen, info = self._model.transcribe(file_path, **_TRANSCRIPTION_OPTIONS)
 
-        speech_segments = []
-
-        for seg in segments_gen:
-            words = []
-            if word_timestamps and hasattr(seg, "words") and seg.words:
-                for w in seg.words:
-                    words.append(
-                        WordTimestamp(
-                            word=w.word.strip(),
-                            start=float(w.start),
-                            end=float(w.end),
-                            probability=float(w.probability),
-                        )
-                    )
-
-            speech_segments.append(
-                SpeechSegment(
-                    text=seg.text.strip(),
-                    start=float(seg.start),
-                    end=float(seg.end),
-                    words=words,
-                )
-            )
-
-        return SpeechAnalysis(
-            file_path=file_path,
-            language=info.language,
-            duration=float(info.duration),
-            segments=speech_segments,
-        )
-
-
-class SourceDialogueTranscriber:
-    """Recognize source speech once and reuse it across different edit plans."""
-
-    def __init__(
-        self,
-        cache: Optional[SpeechCache] = None,
-        language: Optional[str] = None,
-        *,
-        runner: Optional[Callable[[list[str]], None]] = None,
-        engine: Any = None,
-    ) -> None:
-        self.cache = cache
-        self.language = language
-        self._owns_engine = engine is None
-        # Construction is cheap; model weights are loaded only on a cache miss.
-        self.engine = engine if engine is not None else FasterWhisperEngine(model_size=DEFAULT_ASR_MODEL)
-        self.runner = runner if runner is not None else run_checked
-
-    def close(self) -> None:
-        """Release only the engine created by this transcriber, leaving borrowed engines intact."""
-        if self._owns_engine:
-            self.engine.close()
-
-    def transcribe(self, video_path: str) -> Optional[SpeechAnalysis]:
-        """Recognize source speech, reusing a cache keyed by recognition settings.
-
-        Recognition failures propagate.
-
-        Returns:
-            Source-coordinate transcript, or None when audio extraction fails.
-        """
-        if self.cache is None:
-            return self._transcribe(video_path)
-        return self.cache.speech_for(
-            Path(video_path),
-            self.engine.transcription_settings(self.language, word_timestamps=True),
-            lambda: self._transcribe(video_path),
-        )
-
-    def _transcribe(self, video_path: str) -> Optional[SpeechAnalysis]:
-        """Extract full source audio and recognize it, skipping unreadable audio."""
-        with tempfile.TemporaryDirectory(prefix="clipflow_dialogue_") as temp_name:
-            extracted = Path(temp_name) / "source.wav"
-            try:
-                self.runner(
-                    [
-                        "ffmpeg",
-                        "-nostdin",
-                        "-y",
-                        "-i",
-                        video_path,
-                        "-map",
-                        "0:a:0",
-                        "-vn",
-                        "-ac",
-                        str(AUDIO_CHANNELS),
-                        "-ar",
-                        str(AUDIO_SAMPLE_RATE),
-                        str(extracted),
-                    ]
-                )
-            except RuntimeError as error:
-                logger.warning("Skipping dialogue in %s: no readable audio track (%s)", video_path, error)
-                return None
-            analysis = self.engine.extract_speech_timestamps(
-                str(extracted),
-                language=self.language,
-                word_timestamps=True,
-            )
-            analysis.file_path = str(Path(video_path).resolve())
-            return analysis
+        segments = []
+        for segment in segments_gen:
+            words = [WordTimestamp(word=w.word.strip(), start=float(w.start), end=float(w.end),
+                                   probability=float(w.probability)) for w in getattr(segment, "words", None) or ()]
+            segments.append(SpeechSegment(text=segment.text.strip(), start=float(segment.start),
+                                          end=float(segment.end), words=words))
+        return SpeechAnalysis(file_path=file_path, language=info.language, duration=float(info.duration),
+                              segments=segments)

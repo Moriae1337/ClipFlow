@@ -59,15 +59,7 @@ def read_video_timing(file_path: str) -> VideoTiming:
 
 
 def calculate_frame_motion(prev_frame: np.ndarray, curr_frame: np.ndarray) -> float:
-    """Estimate motion intensity from consecutive grayscale frames.
-
-    Args:
-        prev_frame: Previous grayscale video frame.
-        curr_frame: Current grayscale video frame.
-
-    Returns:
-        Normalized optical-flow score between 0 and 1.
-    """
+    """Score motion between grayscale frames by flow speed and direction spread."""
     flow = cv2.calcOpticalFlowFarneback(  # type: ignore[call-overload]
         prev=prev_frame,
         next=curr_frame,
@@ -82,26 +74,12 @@ def calculate_frame_motion(prev_frame: np.ndarray, curr_frame: np.ndarray) -> fl
     )
 
     mag, ang = cv2.cartToPolar(flow[..., 0], flow[..., 1], angleInDegrees=True)
-    mean_mag = float(np.mean(mag))
-
-    angle_std = float(np.std(ang))
-    direction_factor = min(1.0, angle_std / 90.0)
-
-    base_score = min(1.0, mean_mag / OPTICAL_FLOW_BASE_SPEED)
-    motion_score = base_score * (0.5 + 0.5 * direction_factor)
-    return min(1.0, max(0.0, motion_score))
+    direction = min(1.0, float(np.std(ang)) / 90.0)
+    speed = min(1.0, float(np.mean(mag)) / OPTICAL_FLOW_BASE_SPEED)
+    return min(1.0, max(0.0, speed * (0.5 + 0.5 * direction)))
 
 
 def calculate_frame_sharpness(frame: np.ndarray) -> float:
-    """Estimate normalized sharpness from Laplacian variance.
-
-    Args:
-        frame: Grayscale video frame.
-
-    Returns:
-        Normalized sharpness score between 0 and 1.
-    """
-    laplacian = cv2.Laplacian(frame, cv2.CV_64F)
-    laplacian_var = float(laplacian.var())
-    sharpness_score = min(1.0, laplacian_var / SHARPNESS_PROXY_SCALE_FACTOR)
-    return sharpness_score
+    """Normalize Laplacian variance of a grayscale frame."""
+    variance = float(cv2.Laplacian(frame, cv2.CV_64F).var())
+    return min(1.0, variance / SHARPNESS_PROXY_SCALE_FACTOR)

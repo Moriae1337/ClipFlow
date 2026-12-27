@@ -4,7 +4,7 @@ import pytest
 from clipflow.core.contracts.plan import TimelineClip
 from clipflow.editing.cut.shot_timing import align_events
 from clipflow.editing.cut.speed_policy import attach_ramp, resolve_ramps
-from clipflow.editing.review.source_look import inspect_motion_window
+from clipflow.editing.review.source_look import _measure_range
 
 
 def clip():
@@ -14,11 +14,14 @@ def clip():
 def test_inspection_uses_existing_thumbnails(monkeypatch):
     def decode(path, start, end, *, observe):
         for t, value in enumerate([0, 0, 80, 85]):
-            observe(t / 4, np.full((10, 10, 3), value, np.uint8))
+            frame = np.full((10, 10, 3), value, np.uint8)
+            observe(t / 4, frame, frame, 4)
         return dict(frames_checked=4, candidate_repeats=1)
 
     monkeypatch.setattr("clipflow.source.scenes.repeated_frames.inspect_repeated_frames", decode)
-    report = inspect_motion_window("v", 0, 1)
+    extra, _, frames = _measure_range("v", 0, 1, [0.5], motion=True, repeats=False)
+    assert set(frames) == {2} and "repeated_frames" not in extra
+    report = extra["motion"]
     assert report["estimated_unique_fps"] == 3
     assert report["peaks"][0]["source_event"] == 0.5
 

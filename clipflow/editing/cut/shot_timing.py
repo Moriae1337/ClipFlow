@@ -51,31 +51,13 @@ def trim_safe_spans(safe: dict, shots: list) -> dict:
     return trimmed
 
 
-def _cut_locks(times, count: int, start: float, duration: float):
-    """Convert ordered song-clock cuts to right-end locks without moving free neighbors."""
-    if not isinstance(times, list) or len(times) != count - 1:
-        raise ValueError(f"cut_times needs {count - 1} entries for {count} shots")
-    locks: list[Optional[tuple[None, float]]] = []
-    previous = start
-    for i, value in enumerate(times):
-        if value is None:
-            locks.append(None)
-            continue
-        if type(value) not in (int, float) or not math.isfinite(value) or not previous < value < start + duration:
-            raise ValueError(f"cut_times[{i}] must be a finite song second "
-                             f"strictly between {previous} and {start + duration}")
-        locks.append((None, value))
-        previous = value
-    return [*locks, None]
-
-
 def _indexed_shots(database: Path, report: dict, video) -> tuple[Path, list[CandidateSegment]]:
     """Match an assembly to the catalog: its source file and shots in order."""
     with SourceCatalog(database) as catalog:
         snapshot = catalog.get_analysis(report["source_id"])
         if snapshot is None or snapshot["analysis_id"] != report["analysis_id"]:
             raise ValueError("Sequence does not match the current indexed source")
-        source = Path(video or snapshot["source_path"]).resolve()
+        source = Path(video).resolve()
         if fingerprint_source(source) != report["source_id"]:
             raise ValueError("Source changed since sequence planning")
         by_id = {s["shot_id"]: s for s in snapshot["shots"]}
@@ -113,12 +95,11 @@ def time_sequence(
     catalog_path,
     duration,
     music_window,
-    video=None,
+    video,
 ):
     """Publish the timed plan of an assembly with its diagnostics.
 
     Args:
-        video: The source file to cut; by default the place it was last indexed from.
         music_window: Analysis from `pin_music_window`; the edit covers exactly its window.
     """
     sequence, audio, output = (Path(p).resolve() for p in (sequence_path, audio_path, output_path))
@@ -147,16 +128,7 @@ def time_sequence(
         or abs(music_window.best_end - music_window.best_start - duration) > 1e-6
     ):
         raise ValueError("A fixed music window needs the same audio at the edit duration")
-    fixed_start = music_window.best_start
-    if report.get("cut_times") is not None:
-        options["locked_spans"] = _cut_locks(report["cut_times"], len(candidates), fixed_start, duration)
-    timing = time_ordered_sequence(
-        music_window,
-        spans,
-        duration=duration,
-        fixed_start=fixed_start,
-        **options,
-    )
+    timing = time_ordered_sequence(music_window, spans, duration=duration, cut_times=report.get("cut_times"), **options)
     plan = EditPlan(
         music_path=str(audio),
         music_start=timing["boundaries"][0],
@@ -180,14 +152,7 @@ def time_sequence(
     )
     write_json_atomic(plan_path, plan.model_dump(), overwrite=False)
     write_json_atomic(timing_path, diagnostics, ensure_ascii=False, overwrite=False)
-    return dict(
-        status="planned",
-        output=str(output),
-        plan=str(plan_path),
-        timing=str(timing_path),
-        duration=plan.music_end - plan.music_start,
-        clips=len(plan.clips),
-    )
+    return dict(plan=str(plan_path), timing=str(timing_path))
 
 
 def _action_margins(clip, event, start, spans, first, stop, fps, origin, samples):

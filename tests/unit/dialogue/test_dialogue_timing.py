@@ -15,11 +15,12 @@ def test_quiet_full_and_partial_shots():
 
 
 def test_spoken_spans_skip_broken_segments_and_pauses_between_words():
+    from clipflow.core.contracts.sound.speech import SpeechAnalysis
     from clipflow.editing.dialogue.dialogue_timing import spoken_spans
 
     def word(w, s, e):
         return dict(word=w, start=s, end=e, probability=0.9)
-    transcript = dict(
+    transcript = SpeechAnalysis(
         file_path="s.mp4",
         duration=60,
         segments=[

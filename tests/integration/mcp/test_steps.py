@@ -2,7 +2,7 @@
 import pytest
 
 from clipflow.core.contracts.sound.music import BeatPoint, MusicAnalysis
-from clipflow.editing.cut import shot_timing
+from clipflow.editing.cut import sequence_timing, shot_timing
 
 
 def song(duration=60.0):
@@ -36,7 +36,7 @@ def edit_plan(start, end, music="song.mp3"):
 @pytest.mark.parametrize("times", [[6], [None, 9], [7, 6]])
 def test_invalid_explicit_cuts_are_rejected(times):
     with pytest.raises(ValueError, match="cut_times"):
-        shot_timing._cut_locks(times, 3, 5, 4)
+        sequence_timing._check_cut_times(times, 3, 5, 4)
 
 
 def test_trimmed_safe_spans_keep_the_part_the_agent_chose():

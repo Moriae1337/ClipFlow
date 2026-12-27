@@ -9,51 +9,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.core import processes
+from clipflow.editing.dialogue.dialogue_timing import spoken_spans
 from clipflow.source.dialogue.transcript_search import source_speech_fraction
-
-
-def inspect_motion_window(path: str, start: float, end: float, *, include_repeats: bool = False,
-                          observe_frame=None) -> dict:
-    """Estimate distinct pictures per second and visual phases on the source clock.
-
-    Args:
-        observe_frame: Receives each source second and its full decoded frame.
-    """
-    import cv2
-
-    from clipflow.source.scenes.repeated_frames import inspect_repeated_frames
-
-    previous = None
-    changes: list[tuple[float, float]] = []
-
-    def observe(timestamp, thumb):
-        nonlocal previous
-        if previous is not None:
-            changes.append((timestamp, float(cv2.absdiff(previous, thumb).mean())))
-        previous = thumb
-
-    report = inspect_repeated_frames(path, start, end - min(1e-6, (end - start) / 2), observe=observe,
-                                     **({"observe_frame": observe_frame} if observe_frame else {}))
-    distinct = report["frames_checked"] - report["candidate_repeats"]
-    peaks: list[dict] = []
-    for i in sorted(range(len(changes)), key=lambda j: -changes[j][1]):
-        t, value = changes[i]
-        if value <= 0.5 or any(abs(t - peak["source_event"]) < 0.25 for peak in peaks):
-            continue
-        a = b = i
-        while a and changes[a - 1][1] >= value / 2:
-            a -= 1
-        while b + 1 < len(changes) and changes[b + 1][1] >= value / 2:
-            b += 1
-        peaks.append(dict(source_event=round(t, 6), change=round(value, 2),
-                          phase=[round(changes[a][0], 6), round(changes[b][0], 6)]))
-        if len(peaks) == 5:
-            break
-    return dict(**({"repeated_frames": report} if include_repeats else {}),
-                estimated_unique_fps=round(distinct / (end - start), 2),
-                repeats=report["candidate_repeats"], peaks=peaks,
-                note="Visual changes can include cuts or flashes. Verify the action in frames.")
-
 
 PathLike = Union[Path, str]
 
@@ -86,19 +43,8 @@ def inspection_batch(*, shots: bool):
 
     @functools.lru_cache(maxsize=1)
     def read(video, catalog):
-        from clipflow.editing.dialogue.dialogue_timing import spoken_spans
-        from clipflow.source.catalog.catalog_cache import fingerprint_source
-        from clipflow.source.catalog.catalog_store import SourceCatalog
-
         signatures.setdefault(video, source_signature(video))
-        source_id = fingerprint_source(video)
-        with SourceCatalog(Path(catalog)) as database:
-            snapshot = database.get_analysis(source_id) if shots else None
-            if shots and snapshot is None:
-                raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
-            revision, analysis = transcript_snapshot(database, source_id)
-        speech = spoken_spans(analysis.model_dump(mode="json")) if shots and analysis is not None else None
-        return source_id, snapshot, revision, analysis, speech
+        return _read_source(video, catalog, shots=shots)
 
     token = inspection_state.set(read)
     try:
@@ -110,18 +56,19 @@ def inspection_batch(*, shots: bool):
         read.cache_clear()
 
 
-def load_transcript(database: Any, source_id: str) -> Optional[Any]:
-    """Return the latest stored `SpeechAnalysis` of a source, or `None`."""
-    return transcript_snapshot(database, source_id)[1]
+def _read_source(video, catalog, *, shots):
+    """Read the requested catalog evidence from one source revision."""
+    from clipflow.source.catalog.catalog_cache import fingerprint_source
+    from clipflow.source.catalog.catalog_store import SourceCatalog
 
-
-def source_speech(database: Any, source_id: str) -> Optional[List[Tuple[float, float]]]:
-    """Return spoken spans of the latest stored transcript (word times, broken segments dropped), or None."""
-    from clipflow.editing.dialogue.dialogue_timing import spoken_spans
-
-    # 48de: one segment spanned 34 s of fight with only 3 words; raw segments marked it all as talking.
-    analysis = load_transcript(database, source_id)
-    return None if analysis is None else spoken_spans(analysis.model_dump(mode="json"))
+    source_id = fingerprint_source(video)
+    with SourceCatalog(Path(catalog)) as database:
+        snapshot = database.get_analysis(source_id) if shots else None
+        if shots and snapshot is None:
+            raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
+        revision, analysis = transcript_snapshot(database, source_id)
+    speech = spoken_spans(analysis) if shots else None
+    return source_id, snapshot, revision, analysis, speech
 
 
 MUTED_DB = -70.0  # dBFS: a source this quiet has no sound at all, e.g. muted by whoever uploaded it
@@ -289,21 +236,10 @@ def look_source(video: PathLike, start: float, end: float, *, catalog: PathLike,
     Raises:
         ValueError: The video is not indexed, the range is empty or the page is outside it.
     """
-    from clipflow.source.catalog.catalog_cache import fingerprint_source
-    from clipflow.source.catalog.catalog_store import SourceCatalog
-
     if not end > start:
         raise ValueError("end must be after start")
     batch = inspection_state.get()
-    if batch is not None:
-        _, snapshot, _, _, speech = batch(video, catalog)
-    else:
-        source_id = fingerprint_source(video)
-        with SourceCatalog(Path(catalog)) as database:
-            snapshot = database.get_analysis(source_id)
-            if snapshot is None:
-                raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
-            speech = source_speech(database, source_id)
+    _, snapshot, _, _, speech = batch(video, catalog) if batch else _read_source(video, catalog, shots=True)
     muted = muted_spans(video)
     # Thinning hid which shots were left out; skipped names them, page shows them.
     found = shots_in_range(snapshot, start, end)
@@ -382,35 +318,61 @@ def _check_look(frames: int, size: str, crop: Optional[Sequence[float]]):
         raise ValueError("crop must be [x0, y0, x1, y1] fractions from 0 to 1, each side at least 0.1")
 
 
+def _motion_report(changes, report, duration):
+    """Estimate distinct pictures per second and visual phases on the source clock."""
+    distinct = report["frames_checked"] - report["candidate_repeats"]
+    peaks: list[dict] = []
+    for i in sorted(range(len(changes)), key=lambda j: -changes[j][1]):
+        t, value = changes[i]
+        if value <= 0.5 or any(abs(t - peak["source_event"]) < 0.25 for peak in peaks):
+            continue
+        a = b = i
+        while a and changes[a - 1][1] >= value / 2:
+            a -= 1
+        while b + 1 < len(changes) and changes[b + 1][1] >= value / 2:
+            b += 1
+        peaks.append(dict(source_event=round(t, 6), change=round(value, 2),
+                          phase=[round(changes[a][0], 6), round(changes[b][0], 6)]))
+        if len(peaks) == 5:
+            break
+    return dict(estimated_unique_fps=round(distinct / duration, 2),
+                repeats=report["candidate_repeats"], peaks=peaks,
+                note="Visual changes can include cuts or flashes. Verify the action in frames.")
+
+
 def _measure_range(path: str, start: float, end: float, times: Sequence[float], motion: bool, repeats: bool):
-    """Measure motion and repeated pictures when asked, in one decode.
+    """Share one decode across repeat counts, motion, inner cuts and the requested frames."""
+    import cv2
 
-    Returns:
-        Report fields, the inner-cut scan or `None`, and the frames at `times` met on the way.
-    """
-    from clipflow.source.scenes.cards import InnerCutScan, source_rate
+    from clipflow.source.scenes.cards import InnerCutScan
+    from clipflow.source.scenes.repeated_frames import inspect_repeated_frames
 
-    extra = {}
-    scan = InnerCutScan() if motion else None
+    if not motion:
+        extra = {"repeated_frames": inspect_repeated_frames(path, start, end)} if repeats else {}
+        return extra, None, {}
+
+    scan = InnerCutScan()
+    changes: list[tuple[float, float]] = []
     decoded: dict[int, Any] = {}
-    if motion:
-        # One decode serves motion, repeats, inner cuts and the pictures shown.
-        rate = source_rate(path)
-        shown = {round(t * rate) for t in times}
+    previous = shown = None
 
-        def observe(timestamp, frame):
-            scan.add(timestamp, frame)
-            if round(timestamp * rate) in shown:
-                decoded.setdefault(round(timestamp * rate), frame)
+    def observe(timestamp, frame, thumb, rate):
+        nonlocal previous, shown
+        scan.add(timestamp, frame)
+        if shown is None:
+            shown = {round(t * rate) for t in times}
+        index = round(timestamp * rate)
+        if index in shown:
+            decoded.setdefault(index, frame)
+        if previous is not None:
+            changes.append((timestamp, float(cv2.absdiff(previous, thumb).mean())))
+        previous = thumb
 
-        extra["motion"] = inspect_motion_window(path, start, end, include_repeats=repeats,
-                                                observe_frame=observe)
-        if repeats:
-            extra["repeated_frames"] = extra["motion"].pop("repeated_frames")
-    elif repeats:
-        from clipflow.source.scenes.repeated_frames import inspect_repeated_frames
-
-        extra["repeated_frames"] = inspect_repeated_frames(path, start, end)
+    duration = end - start
+    report = inspect_repeated_frames(path, start, end - min(1e-6, duration / 2), observe=observe)
+    extra = {"motion": _motion_report(changes, report, duration)}
+    if repeats:
+        extra["repeated_frames"] = report
     return extra, scan, decoded
 
 
@@ -470,7 +432,8 @@ def look_shot(video: PathLike, *, catalog: PathLike, shot: Optional[str] = None,
         with SourceCatalog(Path(catalog)) as database:
             source_id = fingerprint_source(video)
             snapshot = database.get_analysis(source_id)
-            speech, analysis = source_speech(database, source_id), load_transcript(database, source_id)
+            _, analysis = transcript_snapshot(database, source_id)
+            speech = spoken_spans(analysis)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     if shot is not None:

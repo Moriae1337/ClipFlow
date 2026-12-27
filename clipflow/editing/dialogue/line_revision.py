@@ -51,7 +51,7 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     for span in voices:
         if any(a <= span["source_start"] and span["source_end"] <= b for a, b in muted):
             raise ValueError(f"line {span['line']} has no source audio")
-    speech = spoken_spans(analysis.model_dump(mode="json")) if analysis is not None else None
+    speech = spoken_spans(analysis)
     messages = line_placement.cut_problems(clips, speech, voices)
     diagnostics = [dict(code="review_dialogue", severity="warning", message=m) for m in messages]
     check = speech_review.read(plan, speech_review.CHECK)
