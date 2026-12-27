@@ -107,6 +107,16 @@ if not BUNDLE_ML:
 if not BUNDLE_ONNX:
     excludes.append("onnxruntime")
 
+if sys.platform == "win32" and not BUNDLE_ML:
+    # The standard build uses librosa for beat analysis, not clustering.
+    # Hub downloads support HTTPS without Xet. Numba uses Pygments for diagnostics.
+    excludes += ["sklearn", "hf_xet", "pygments"]
+    # Requests only needs its legacy PyOpenSSL fallback on Python without SNI.
+    import ssl
+
+    if ssl.HAS_SNI:
+        excludes += ["urllib3.contrib.pyopenssl", "cryptography"]
+
 if sys.platform == "win32":
     app_icon = str(ROOT / "clipflow" / "live" / "window" / "clipflow.ico")
 elif sys.platform == "darwin":

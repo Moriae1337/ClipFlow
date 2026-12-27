@@ -65,43 +65,30 @@ const
 var
   RuntimeFiles: String;
 
-procedure CompactFiles(const Method, Files: String);
+procedure CompactRuntimeFiles;
 var
   ResultCode: Integer;
 begin
-  if Files = '' then
+  if RuntimeFiles = '' then
     Exit;
   { Compression is optional on unsupported volumes or restricted systems. }
-  if not Exec(ExpandConstant('{sys}\compact.exe'), '/C /I /Q /EXE:' + Method + Files,
+  if not Exec(ExpandConstant('{sys}\compact.exe'), '/C /I /Q /EXE:LZX' + RuntimeFiles,
               ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or
      (ResultCode <> 0) then
     Log(Format('Runtime compression incomplete (%d).', [ResultCode]));
-end;
-
-procedure CompactRuntimeFiles;
-begin
-  CompactFiles('XPRESS8K', RuntimeFiles);
   RuntimeFiles := '';
 end;
 
 procedure QueueRuntimeFile;
 var
-  Path, Ext: String;
+  Path: String;
   Size: Int64;
 begin
   { Only target files just installed by this package. Never scan the install directory. }
   Path := ExpandConstant(CurrentFileName);
-  if CompareText(Path, ExpandConstant('{app}\_internal\clipflow.pyz')) = 0 then
-  begin
-    CompactFiles('LZX', ' "' + Path + '"');
+  if Pos(Lowercase(ExpandConstant('{app}\')), Lowercase(Path)) <> 1 then
     Exit;
-  end;
-  Ext := Lowercase(ExtractFileExt(Path));
-  if (Ext <> '.dll') and (Ext <> '.pyd') and (Ext <> '.exe') then
-    Exit;
-  if Pos(Lowercase(ExpandConstant('{app}\_internal\')), Lowercase(Path)) <> 1 then
-    Exit;
-  if not FileSize64(Path, Size) or (Size < 262144) then
+  if not FileSize64(Path, Size) or (Size < 16384) then
     Exit;
   if Length(RuntimeFiles) + Length(Path) > 7000 then
     CompactRuntimeFiles;

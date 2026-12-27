@@ -74,6 +74,21 @@ jobs:
           }
           & $iscc "/DAppVersion=$env:APP_VERSION" "/DSourceDir=..\..\dist\ClipFlow" packaging\windows\clipflow.iss
 
+      - name: Verify installed Windows runtime and report disk usage
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $setup = "dist\installers\ClipFlow-$env:APP_VERSION-windows-x64-setup.exe"
+          $target = Join-Path $env:RUNNER_TEMP 'ClipFlow installed'
+          $options = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /TASKS="!addtopath,!desktopicon" /DIR="' + $target + '"'
+          $process = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
+          uv run --no-sync python packaging/build.py verify --bundle "$target"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync python packaging/build.py size --bundle "$target" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
       - name: Test and build Windows downloader
         if: runner.os == 'Windows'
         shell: pwsh

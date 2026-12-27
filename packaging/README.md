@@ -85,14 +85,21 @@ summary. The `_internal` entry counts only files directly inside that directory.
 Model downloads and user data outside the bundle are excluded.
 
 On Windows, Inno Setup compresses the Python modules together. On supported
-volumes, Setup uses `compact.exe` with LZX for the installed Python archive
-and XPRESS8K for newly installed DLL, PYD and EXE files of at least 256 KiB
-under `_internal`. The other platforms keep Python's per-module compression.
+NTFS volumes, Setup uses `compact.exe` with LZX on newly installed application
+files of at least 16 KiB. It queues only files written by Setup. The other
+platforms keep Python's per-module compression.
 Allow space for the full unpacked size during installation. Setup can finish
 without compression, and copying the folder can expand the files again.
 Run `python packaging/build.py size --bundle "C:\path\to\ClipFlow"` on the
 installed folder to compare logical size with stored file data. The latter
 excludes filesystem metadata and includes any extra files in that folder.
+The Windows release job also runs this check on a fresh installation, including
+the uninstaller. The target is 300 decimal MB before downloading models.
+
+The standard Windows build uses the Hub's HTTPS download path without the
+Xet accelerator. It omits scikit-learn (unused librosa clustering), Pygments
+(colored developer diagnostics) and the legacy Requests TLS fallback when
+Python supports SNI. The optional ML build keeps its full dependency graph.
 
 ## Online setup
 
