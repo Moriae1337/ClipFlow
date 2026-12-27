@@ -58,7 +58,7 @@ def test_grade_replacement_includes_removed_and_nested_ranges(tmp_path, monkeypa
                            adjustments=[Adjustment(start=8, end=24)], fps=24)
     plan.model_copy = lambda update: SimpleNamespace(**update)
     monkeypatch.setattr(iteration, "load_project_plan", lambda *args: plan)
-    monkeypatch.setattr(iteration, "_spans", lambda original: ([], 36))
+    monkeypatch.setattr(iteration, "project_spans", lambda original: ([], 36))
     monkeypatch.setattr(iteration, "render_project", Mock())
     request = iteration.Changes(plan="plan.json", adjustments=[dict(start=10, end=12), dict(start=30)], handles=1)
     assert iteration.changed_ranges(Workspace(tmp_path), request)["ranges"] == [[7, 25], [29, 36]]

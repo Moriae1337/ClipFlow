@@ -1,15 +1,13 @@
-"""The video screen of ClipFlow Live and the small widgets and jobs around it."""
+"""The video screen of ClipFlow Live and the small widgets around it."""
 
 import json
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from PySide6.QtCore import (
-    QObject,
     QPoint,
     QPointF,
     QRectF,
-    QRunnable,
     Qt,
     Signal,
 )
@@ -27,27 +25,6 @@ from PySide6.QtWidgets import (
 
 from clipflow.live.player_service import ReviewSession
 from clipflow.live.window.widgets import AMBER, DIM, GREEN, MENU, TEXT
-
-
-class Done(QObject):
-    finished = Signal(int, object)
-
-
-class Job(QRunnable):
-    """Run one blocking call off the UI thread; stale jobs skip their work."""
-
-    def __init__(self, seq: int, current: Callable[[], int], work: Callable[[], object], done: Done):
-        super().__init__()
-        self.seq, self.current, self.work, self.done = seq, current, work, done
-
-    def run(self):
-        if self.seq != self.current():
-            return
-        try:
-            result = self.work()
-        except Exception as exc:  # Reported in the window; a bad file must not stop the player.
-            result = exc
-        self.done.finished.emit(self.seq, result)
 
 
 class UpwardComboBox(QComboBox):
@@ -295,12 +272,6 @@ def bgr_image(pixels) -> QImage:
     if not pixels.flags.c_contiguous:
         pixels = pixels.copy()
     return QImage(pixels.data, width, height, 3 * width, QImage.Format.Format_BGR888).copy()
-
-
-def make_label(text: str = "", color: str = TEXT) -> QLabel:
-    label = QLabel(text)
-    label.setStyleSheet(f"color: {color};")
-    return label
 
 
 SPEEDS = (0.25, 0.5, 1.0, 1.5, 2.0)

@@ -109,67 +109,67 @@ def _prepare(ws, p, total):
     return edit, files
 
 
-def _blocks(edit, parts):
+def project_spans(plan):
+    """Return half-open frame spans with clip indices or gaps, and the total frame count."""
+    parts, total = timeline_video_parts(plan.edit, plan.fps)
+    spans, cursor = [], 0
+    for part in parts:
+        end = cursor + part.frame_count
+        spans.append((cursor, end, part.input_index))
+        cursor = end
+    return spans, total
+
+
+def _blocks(edit, spans):
     """Group the timeline into clips that render alone and runs of clips joined by transitions.
 
     Returns:
         First frame, clip index, tuple of joined clip indices or `None` for a gap, and frame count.
     """
     joined = {step.after_clip for step in edit.transitions}
-    blocks, cursor = [], 0
-    for part in parts:
-        index = part.input_index
+    blocks = []
+    for start, end, index in spans:
         if index is not None and index - 1 in joined:
-            offset, members, length = blocks.pop()
+            offset, members, _ = blocks.pop()
             members = members if isinstance(members, tuple) else (members,)
-            blocks.append((offset, (*members, index), length + part.frame_count))
+            blocks.append((offset, (*members, index), end - offset))
         else:
-            blocks.append((cursor, index, part.frame_count))
-        cursor += part.frame_count
+            blocks.append((start, index, end - start))
     return blocks
 
 
-def _linked_cut(cut, members, offset, length, fps):
-    """Keep a run of joined clips and move it to its own clock, so other edits leave its cache valid."""
-    origin, first = cut.music_start + offset / fps, members[0]
-
-    def local(seconds):
-        return min(length / fps, max(0.0, round(seconds - origin, 9)))
-
-    cut.transitions = tuple(
-        step.model_copy(update=dict(
-            after_clip=step.after_clip - first,
-            beat_time=None if step.beat_time is None else local(step.beat_time),
-        ))
-        for step in cut.transitions if first <= step.after_clip < members[-1]
-    )
-    cut.clips = [cut.clips[i] for i in members]
-    for clip in cut.clips:
-        clip.timeline_start, clip.timeline_end = local(clip.timeline_start), local(clip.timeline_end)
-    cut.music_start, cut.music_end = 0, length / fps
+def _plain(clip):
+    """Only unchanged source frames can be matched by QA."""
+    return clip.speed == 1 and clip.time_map is None and not clip.effect_stack
 
 
-def _piece(ws, folder, p, edit, index, offset, length, reuse, encoder):
-    cut = edit.model_copy(deep=True)
-    cut.dialogue_overlays = []
-    cut.music_path = "silence.wav"
-    linked = isinstance(index, tuple)
-    if linked:
-        _linked_cut(cut, index, offset, length, p.fps)
-    else:
-        cut.transitions = ()
-        cut.music_start, cut.music_end = 0, length / p.fps
-        cut.clips = [] if index is None else [cut.clips[index]]
-        for clip in cut.clips:
-            clip.timeline_start, clip.timeline_end = 0, cut.music_end
+def _piece(ws, folder, p, edit, block, reuse, encoder):
+    offset, index, length = block
+    duration = length / p.fps
+    # Copy only this block. Copying the whole edit per shot is quadratic in the number of clips.
+    cut = edit.model_copy(update=dict(music_start=0, music_end=duration, dialogue_overlays=[],
+                                      music_path="silence.wav", transitions=(), clips=[]))
+    ordinary = False
+    if isinstance(index, tuple):
+        origin, first = edit.music_start + offset / p.fps, index[0]
+
+        def local(seconds):
+            return min(duration, max(0.0, round(seconds - origin, 9)))
+
+        cut.transitions = tuple(
+            step.model_copy(deep=True, update=dict(
+                after_clip=step.after_clip - first, beat_time=None if step.beat_time is None else local(step.beat_time)))
+            for step in edit.transitions if first <= step.after_clip < index[-1]
+        )
+        for i in index:
+            clip = edit.clips[i]
+            cut.clips.append(clip.model_copy(deep=True, update=dict(
+                timeline_start=local(clip.timeline_start), timeline_end=local(clip.timeline_end))))
+    elif index is not None:
+        clip = edit.clips[index]
+        cut.clips = [clip.model_copy(deep=True, update=dict(timeline_start=0, timeline_end=duration))]
+        ordinary = _plain(clip)
     sources = {c.asset_path: source_signature(Path(c.asset_path)) for c in cut.clips}
-    ordinary = bool(
-        not linked
-        and cut.clips
-        and cut.clips[0].speed == 1
-        and cut.clips[0].time_map is None
-        and not getattr(cut.clips[0], "effect_stack", None)
-    )
     key = digest_json([2, cut.model_dump(mode="json"), sources, p.width, p.height, p.fps, encoder])
     cache = ws.cache_path("picture", key + ".json")
     if reuse and cache.is_file():
@@ -190,42 +190,30 @@ def _piece(ws, folder, p, edit, index, offset, length, reuse, encoder):
         else:
             render_preview(cut, str(picture), p.width, p.height, p.fps, encoder=encoder)
     else:
-        _run(
-            folder,
-            [
-                "-f",
-                "lavfi",
-                "-i",
-                f"color=black:s={p.width}x{p.height}:r={p.fps}",
-                "-frames:v",
-                str(length),
-                *encoder,
-                "-pix_fmt",
-                "yuv420p",
-                str(picture),
-            ],
-        )
+        _run(folder, [
+            "-f", "lavfi", "-i", f"color=black:s={p.width}x{p.height}:r={p.fps}",
+            "-frames:v", str(length), *encoder, "-pix_fmt", "yuv420p", str(picture),
+        ])
     if reuse:
         cache.parent.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(
-            cache,
-            dict(
-                key=key,
-                path=picture.relative_to(ws.root).as_posix(),
-                signature=source_signature(picture),
-                trace=trace,
-            ),
-            overwrite=True,
-        )
+        entry = dict(key=key, path=picture.relative_to(ws.root).as_posix(),
+                     signature=source_signature(picture), trace=trace)
+        write_json_atomic(cache, entry, overwrite=True)
     return picture, False, trace
 
 
-def _without_card(encoder, crf):
-    """Return x264 settings after a graphics card failed to encode, or `None` when it was not used."""
-    if "h264_nvenc" not in encoder:
-        return None
-    refuse_hardware()
-    return final_encoder(crf)
+def _encode(run, encoder, crf, partial=None):
+    """Retry a failed hardware encode once with x264."""
+    try:
+        return run(encoder)
+    except RuntimeError:
+        if "h264_nvenc" not in encoder:
+            raise
+        refuse_hardware()
+        fallback = final_encoder(crf)
+        if partial is not None:
+            partial.unlink(missing_ok=True)
+        return run(fallback)
 
 
 def _sound(ws, folder, p, edit):
@@ -241,87 +229,18 @@ def _sound(ws, folder, p, edit):
         inputs = ["-i", edit.music_path]
         for line in edit.dialogue_overlays:
             inputs += ["-i", line.asset_path]
-        _run(
-            folder,
-            inputs
-            + [
-                "-filter_complex",
-                "".join(build_audio_filtergraph(edit, 0, 1)),
-                "-map",
-                "[outa]",
-                "-c:a",
-                "pcm_f32le",
-                str(master),
-            ],
-        )
+        _run(folder, [
+            *inputs, "-filter_complex", "".join(build_audio_filtergraph(edit, 0, 1)),
+            "-map", "[outa]", "-c:a", "pcm_f32le", str(master),
+        ])
     return mix, master
 
 
-def _finish(ws, folder, p, edit, files, pieces, origin, start, end, total, sound, binding=None, copied=None):
-    """Finish picture and sound. `copied` is a joined picture that needs no more encoding."""
-    fps = p.fps
-    for name, path in files.items():
-        shutil.copyfile(path, folder / name)
-    args, labels = [], []
-    for i, path in enumerate(pieces):
-        args += input_args(path)
-        labels.append(f"[{i}:v]")
-    graph = ["".join(labels) + f"concat=n={len(labels)}:v=1:a=0,settb=1/{fps},setpts=N+{origin}"]
-    if p.lut:
-        graph.append("lut3d=grade.cube")
-    for a in p.adjustments:
-        graph.append(
-            f"eq=contrast={a.contrast}:brightness={a.brightness}:saturation={a.saturation}:"
-            f"gamma={a.gamma}:enable='between(t,{a.start / fps - 0.000001},{(a.end or total) / fps - 0.000001})'"
-        )
-    if binding:
-        # Grade on the absolute project clock, then pipe only the requested frames.
-        graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS")
-        picture_inputs, graded = args, graph
-        args, labels = [], ["[0:v]"]
-        graph = [f"[0:v]settb=1/{fps},setpts=N+{start}",
-                 "scale=flags=area:out_color_matrix=bt709:out_range=tv", "format=yuv420p"]
-        origin = start
-    mix, master = sound
-    if copied is not None:
-        _run(folder, [
-            "-i", str(copied), "-i", str(master),
-            "-filter_complex", f"[1:a]apad,atrim=start={start / fps}:end={end / fps},asetpts=PTS-STARTPTS[a]",
-            "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "320k",
-            "-movflags", "+faststart", "preview.mp4",
-        ])
-        return mix, []
-    args += ["-i", str(master)]
-    # Raw YUV pipes lose tags. Restore them on frames before encoder negotiation.
-    if binding or (not p.lut and tagged_bt709(clip.asset_path for clip in edit.clips)):
-        graph.append("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
-    graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS[v]")
-    audio = f"[{len(labels)}:a]apad,atrim=start={start / fps}:end={end / fps},asetpts=PTS-STARTPTS[a]"
-
-    def encode(encoder):
-        output = args + [
-            "-filter_complex", ",".join(graph) + ";" + audio,
-            "-map", "[v]", "-map", "[a]", "-r", str(fps), "-pix_fmt", "yuv420p",
-            *encoder, "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart",
-        ]
-        if not binding:
-            _run(folder, [*output, "preview.mp4"])
-            return []
-        from clipflow.editing.project.project_layers import render_project_layers
-
-        output += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-        return render_project_layers(folder, binding, start, end, picture_inputs, graded, output)
-
-    encoder = final_encoder(p.crf)
-    try:
-        warnings = encode(encoder)
-    except RuntimeError:
-        fallback = _without_card(encoder, p.crf)
-        if fallback is None:
-            raise
-        (folder / "preview.mp4").unlink(missing_ok=True)
-        warnings = encode(fallback)
-    return mix, warnings
+def _concat(pieces, fps, origin):
+    """Put the joined picture on the project frame clock."""
+    args = [arg for path in pieces for arg in input_args(path)]
+    labels = "".join(f"[{i}:v]" for i in range(len(pieces)))
+    return args, f"{labels}concat=n={len(pieces)}:v=1:a=0,settb=1/{fps},setpts={origin}"
 
 
 def _animate(ws, folder, pieces, animation):
@@ -331,30 +250,12 @@ def _animate(ws, folder, pieces, animation):
 
     base = folder / "picture.mp4"
     output = folder / "animation.mp4"
-    args = []
-    for path in pieces:
-        args.extend(input_args(path))
-    graph = "".join(f"[{i}:v]" for i in range(len(pieces)))
     fps = animation.rate.numerator
-    graph += f"concat=n={len(pieces)}:v=1:a=0,settb=1/{fps},setpts=N[v]"
-    _run(
-        folder,
-        args
-        + [
-            "-filter_complex",
-            graph,
-            "-map",
-            "[v]",
-            "-an",
-            "-r",
-            str(fps),
-            "-c:v",
-            "libx264",
-            "-crf",
-            "0",
-            str(base),
-        ],
-    )
+    args, graph = _concat(pieces, fps, "N")
+    _run(folder, [
+        *args, "-filter_complex", graph + "[v]", "-map", "[v]", "-an", "-r", str(fps),
+        "-c:v", "libx264", "-crf", "0", str(base),
+    ])
     bound = animation.model_copy(update={"video": base.relative_to(ws.root).as_posix()})
     details = snapshot(folder, bound)
     render_video(base, output, bound, include_audio=False)
@@ -371,6 +272,19 @@ def load_project_plan(ws: Workspace, name: str, *, allow_edit_snapshot: bool = F
     return ProjectPlan.model_validate_json(raw)
 
 
+def with_checked_audio(ws, plan: ProjectPlan, audio_lock: Optional[AudioLock] = None) -> ProjectPlan:
+    """Resolve a pinned mix and reject conflicting inline audio."""
+    if audio_lock and plan.audio_lock and audio_lock != plan.audio_lock:
+        raise ValueError("Project already pins a different audio version.")
+    lock = audio_lock or plan.audio_lock
+    if not lock:
+        return plan
+    _, checked = read_audio_version(ws, lock.path, lock.version)
+    if plan.audio is not None and checked != plan.audio:
+        raise ValueError("Project audio differs from the checked plan.")
+    return plan.model_copy(update={"audio": checked, "audio_lock": lock})
+
+
 class _ProjectJob:
     """One validated project, ready to inspect, revise or render.
 
@@ -381,35 +295,23 @@ class _ProjectJob:
                  qa_policy: Optional[ReviewPolicy] = None, audio_lock: Optional[AudioLock] = None,
                  replacement: tuple[str, str, bool] | None = None):
         self.ws, self.qa_policy = ws, qa_policy
-        self.plan = load_project_plan(ws, plan) if isinstance(plan, str) else plan
-        lock = self._pin_audio(audio_lock)
-        self.parts, self.total = timeline_video_parts(self.plan.edit, self.plan.fps)
+        if isinstance(plan, str):
+            plan = load_project_plan(ws, plan)
+        self.plan = with_checked_audio(ws, plan, audio_lock)
+        self.spans, self.total = project_spans(self.plan)
         self.start, self.end = start, self.total if end is None else end
         if not self.plan.edit.clips or not 0 <= start < self.end <= self.total:
             raise ValueError("Expected clips and a nonempty frame range within the edit.")
         self.seconds: dict = {}
         with _stage(self.seconds, "prepare", frames=self.total):
             self.edit, self.files = _prepare(ws, self.plan, self.total)
-        self.report = self._describe(lock)
+        self.report = self._describe()
         self.animation = self._check_animation(render) if self.plan.animation else None
         if replacement is not None and not self.plan.layers:
             raise ValueError("Project has no visual layers")
         self.binding = self._bind_layers(replacement) if self.plan.layers else None
 
-    def _pin_audio(self, audio_lock) -> Optional[AudioLock]:
-        """Put the checked audio version into the plan when the caller or the project pins one."""
-        p = self.plan
-        if audio_lock and p.audio_lock and audio_lock != p.audio_lock:
-            raise ValueError("Project already pins a different audio version.")
-        lock = audio_lock or p.audio_lock
-        if lock:
-            _, checked = read_audio_version(self.ws, lock.path, lock.version)
-            if p.audio is not None and p.audio != checked:
-                raise ValueError("Project audio differs from the checked plan.")
-            self.plan = p.model_copy(update={"audio": checked, "audio_lock": lock})
-        return lock
-
-    def _describe(self, lock) -> dict:
+    def _describe(self) -> dict:
         """Start the report with the range, the sound in use and known limits."""
         p = self.plan
         report = dict(
@@ -432,8 +334,8 @@ class _ProjectJob:
             report["replaced_audio"] = dict(music=p.edit.music_path,
                                             dialogue_events=len(p.edit.dialogue_overlays))
             report["compatibility"].extend(_audio_warnings(p, self.total))
-        if lock:
-            report["audio_lock"] = lock.model_dump(mode="json")
+        if p.audio_lock:
+            report["audio_lock"] = p.audio_lock.model_dump(mode="json")
         if self.qa_policy is not None:
             report["qa_policy"] = self.qa_policy.model_dump(mode="json")
         return report
@@ -546,10 +448,10 @@ class _ProjectJob:
         """Return the blocks this range needs, and the plain clips whose source frames QA can match."""
         whole_picture = self.plan.animation
         anchors, blocks = {}, []
-        for cursor, index, length in _blocks(self.edit, self.parts):
+        for cursor, index, length in _blocks(self.edit, self.spans):
             if isinstance(index, int):
                 clip = self.edit.clips[index]
-                if clip.time_map is None and clip.speed == 1 and not getattr(clip, "effect_stack", None):
+                if _plain(clip):
                     anchors[cursor] = (index, clip)
             if (cursor < self.end and cursor + length > self.start) or whole_picture:
                 blocks.append((cursor, index, length))
@@ -572,21 +474,19 @@ class _ProjectJob:
         quality = p.crf if once else min(p.crf, REENCODED_CRF)
         encoder = final_encoder(quality)
         # Joined shots share one header, so matching color tags belong in every piece. LUTs keep their untagged input.
-        tags = BT709_TAGS if not p.lut and tagged_bt709(clip.asset_path for clip in edit.clips) else ()
+        self.tags = BT709_TAGS if not p.lut and tagged_bt709(clip.asset_path for clip in edit.clips) else ()
 
         def build(block):
-            offset, index, length = block
+            _, index, length = block
             clip = edit.clips[index] if isinstance(index, int) else None
             with timed_operation("project.piece", frames=length, linked=isinstance(index, tuple),
                                  retimed=clip is not None and clip.time_map is not None) as timing:
                 clock = time.monotonic()
-                try:
-                    path, hit, trace = _piece(ws, folder, p, edit, index, offset, length, reuse, (*encoder, *tags))
-                except RuntimeError:
-                    fallback = _without_card(encoder, quality)
-                    if fallback is None:
-                        raise
-                    path, hit, trace = _piece(ws, folder, p, edit, index, offset, length, reuse, (*fallback, *tags))
+
+                def encode(settings):
+                    return _piece(ws, folder, p, edit, block, reuse, (*settings, *self.tags))
+
+                path, hit, trace = _encode(encode, encoder, quality)
                 timing["cached"] = hit
             return path, hit, trace, round(time.monotonic() - clock, 2)
 
@@ -621,14 +521,67 @@ class _ProjectJob:
                     animated, self.report["animation"] = _animate(self.ws, folder, inputs, self.animation)
                 inputs = [animated]
             with _stage(self.seconds, "finish", frames=self.end - self.start, layers=len(p.layers)):
-                mix, warnings = _finish(
-                    self.ws, folder, p, self.edit, self.files, inputs, origin, self.start, self.end, self.total,
-                    sound.result(), self.binding, copied,
-                )
+                mix, warnings = self._finish(inputs, origin, sound.result(), copied)
         self.report["compatibility"].extend(warnings)
         if copied:
             copied.unlink()
         return mix, copied is not None
+
+    def _finish(self, pieces, origin, sound, copied):
+        """Finish picture and sound. A copied picture needs only its soundtrack."""
+        p, folder = self.plan, self.folder
+        fps, start, end = p.fps, self.start, self.end
+        mix, master = sound
+        for name, path in self.files.items():
+            shutil.copyfile(path, folder / name)
+        audio = f"apad,atrim=start={start / fps}:end={end / fps},asetpts=PTS-STARTPTS[a]"
+        mux = ["-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart"]
+        if copied is not None:
+            _run(folder, [
+                "-i", str(copied), "-i", str(master), "-filter_complex", f"[1:a]{audio}",
+                "-map", "0:v", "-map", "[a]", "-c:v", "copy", *mux, "preview.mp4",
+            ])
+            return mix, []
+
+        args, concat = _concat(pieces, fps, f"N+{origin}")
+        graph = [concat]
+        if p.lut:
+            graph.append("lut3d=grade.cube")
+        for a in p.adjustments:
+            graph.append(
+                f"eq=contrast={a.contrast}:brightness={a.brightness}:saturation={a.saturation}:"
+                f"gamma={a.gamma}:enable='between(t,{a.start / fps - 0.000001},{(a.end or self.total) / fps - 0.000001})'"
+            )
+        if self.binding:
+            # Grade on the absolute project clock, then pipe only the requested frames.
+            graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS")
+            picture_inputs, graded = args, graph
+            args = []
+            graph = [f"[0:v]settb=1/{fps},setpts=N+{start}",
+                     "scale=flags=area:out_color_matrix=bt709:out_range=tv", "format=yuv420p"]
+            origin = start
+        args += ["-i", str(master)]
+        # Raw YUV pipes lose tags. Restore them on frames before encoder negotiation.
+        if self.binding or self.tags:
+            graph.append("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
+        graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS[v]")
+        audio_input = 1 if self.binding else len(pieces)
+
+        def encode(encoder):
+            output = args + [
+                "-filter_complex", ",".join(graph) + f";[{audio_input}:a]{audio}",
+                "-map", "[v]", "-map", "[a]", "-r", str(fps), "-pix_fmt", "yuv420p",
+                *encoder, *mux,
+            ]
+            if not self.binding:
+                _run(folder, [*output, "preview.mp4"])
+                return []
+            from clipflow.editing.project.project_layers import render_project_layers
+
+            output += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+            return render_project_layers(folder, self.binding, start, end, picture_inputs, graded, output)
+
+        return mix, _encode(encode, final_encoder(p.crf), p.crf, folder / "preview.mp4")
 
 
 def render_project(

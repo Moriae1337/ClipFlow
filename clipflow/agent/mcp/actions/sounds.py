@@ -1,17 +1,21 @@
 """Find, synthesize, save and place sound effects."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from clipflow.agent import media_tools
+from clipflow.agent.mcp.routes import tool_meta
 
 
-def _register_sounds(server, jobs, read, write):
-    """Bind sound search, one-off mixes and synthesis."""
+def register_sounds(server, jobs, read, write):
+    """Bind sound search, recipes, synthesis and custom processing."""
     import anyio
-    from mcp.types import ToolAnnotations
+    from pydantic import StrictBool
 
-    from clipflow.core.contracts.sound.sfx import SfxRecipe
+    from clipflow.core.contracts.sound.audio_effects import AudioDSP
+    from clipflow.core.contracts.sound.sfx import SfxMatch, SfxRecipe, SfxVariant, SpeechRange
     from clipflow.sound.mix.accents import SoundCue
+
+    external_read = read.model_copy(update={"openWorldHint": True})
 
     @server.tool(annotations=read)
     async def list_sfx_providers() -> dict:
@@ -20,7 +24,7 @@ def _register_sounds(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(SFXRegistry(jobs.workspace).describe)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    @server.tool(annotations=external_read)
     async def search_provider_sfx(provider: str, query: str, page: int = 1, limit: int = 10) -> dict:
         """Search an external source from list_sfx_providers by name, with limit 1-10.
 
@@ -33,14 +37,10 @@ def _register_sounds(server, jobs, read, write):
             raise ValueError("Use search_sfx to browse local folders or rank_sfx for descriptions.")
         return await anyio.to_thread.run_sync(SFXRegistry(jobs.workspace).search, provider, query, page, limit)
 
-    @server.tool(
-        annotations=read,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["rank_sfx", "mix_audio", "search_provider_sfx"],
-            "clipflow/examples": [{"folders": ["shared:sfx"], "page": 1, "limit": 5}],
-        },
-    )
+    @server.tool(annotations=read,
+                 meta=tool_meta("audio",
+                                ["rank_sfx", "mix_audio", "search_provider_sfx"],
+                                {"folders": ["shared:sfx"], "page": 1, "limit": 5}))
     async def search_sfx(
         folders: Optional[list[str]] = None, page: int = 1, limit: int = 10
     ) -> dict:
@@ -55,7 +55,7 @@ def _register_sounds(server, jobs, read, write):
         data = await anyio.to_thread.run_sync(lambda: registry.search("local", "", page, limit, folders=folders))
         return dict(data, provider="local")
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    @server.tool(annotations=external_read)
     async def search_openverse_sfx(query: str, page: int = 1, limit: int = 10) -> dict:
         """Send a sound description to Openverse only when online search is requested.
 
@@ -79,14 +79,10 @@ def _register_sounds(server, jobs, read, write):
         """
         return await anyio.to_thread.run_sync(media_tools.mix_sfx, jobs.workspace, video, cues, dry_run)
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["mix_audio", "search_sfx"],
-            "clipflow/examples": [{"recipe": {"kind": "whoosh", "duration": 0.45, "seed": 42}}],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio",
+                                ["mix_audio", "search_sfx"],
+                                {"recipe": {"kind": "whoosh", "duration": 0.45, "seed": 42}}))
     async def synthesize_sfx(recipe: SfxRecipe) -> dict:
         """Create one nonmusical noise effect locally as a fresh 48 kHz mono WAV.
 
@@ -99,23 +95,10 @@ def _register_sounds(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(publish, jobs.workspace, recipe)
 
-
-def _register_sound_library(server, jobs, read, write):
-    """Bind the local sound index, custom sounds and saved sound recipes."""
-    from typing import Literal, Optional
-
-    import anyio
-
-    from clipflow.core.contracts.sound.sfx import SfxMatch, SfxVariant, SpeechRange
-
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["search_sfx", "rank_sfx", "check_model_weights"],
-            "clipflow/examples": [{"action": "start", "folders": ["shared:sfx"]}],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio",
+                                ["search_sfx", "rank_sfx", "check_model_weights"],
+                                {"action": "start", "folders": ["shared:sfx"]}))
     async def index_sfx(
         folders: Optional[list[str]] = None,
         action: Literal["start", "status", "pause", "resume", "refresh", "stop"] = "start",
@@ -131,14 +114,10 @@ def _register_sound_library(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(control, jobs.workspace, folders, action)
 
-    @server.tool(
-        annotations=read,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["search_sfx", "index_sfx", "mix_audio", "mix_sfx", "check_model_weights"],
-            "clipflow/examples": [{"query": "a car engine idling", "limit": 3}],
-        },
-    )
+    @server.tool(annotations=read,
+                 meta=tool_meta("audio",
+                                ["search_sfx", "index_sfx", "mix_audio", "mix_sfx", "check_model_weights"],
+                                {"query": "a car engine idling", "limit": 3}))
     async def rank_sfx(
         query: str,
         folders: Optional[list[str]] = None,
@@ -159,13 +138,8 @@ def _register_sound_library(server, jobs, read, write):
         result = await anyio.to_thread.run_sync(rank, jobs.workspace, query, folders, limit, refresh, tags)
         return await anyio.to_thread.run_sync(enrich_sounds, jobs.workspace, result)
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["rank_sfx", "listen_audio", "save_sfx_recipe", "mix_audio"],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio", ["rank_sfx", "listen_audio", "save_sfx_recipe", "mix_audio"]))
     async def audition_sfx(
         base: str,
         start: float,
@@ -203,13 +177,8 @@ def _register_sound_library(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(checkout_sfx, jobs.workspace, path)
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["audition_sfx", "inspect_audio_plan", "apply_sfx_recipe"],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio", ["audition_sfx", "inspect_audio_plan", "apply_sfx_recipe"]))
     async def save_sfx_recipe(
         name: str, path: str, expected_version: str, tracks: list[str], at: float, personal: bool = False
     ) -> dict:
@@ -224,31 +193,22 @@ def _register_sound_library(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(save, jobs.workspace, name, path, expected_version, tracks, at, personal)
 
-    @server.tool(
-        annotations=read, meta={"clipflow/category": "audio", "clipflow/related": ["inspect_sfx_recipe"]}
-    )
+    @server.tool(annotations=read, meta=tool_meta("audio", ["inspect_sfx_recipe"]))
     async def list_sfx_recipes(query: str = "", personal: bool = False) -> dict:
         """Find sound combinations by name, layer or source path in the selected library."""
         from clipflow.sound.sfx.sfx_recipes import list_sfx_recipes as find
 
         return await anyio.to_thread.run_sync(find, jobs.workspace, query, personal)
 
-    @server.tool(
-        annotations=read, meta={"clipflow/category": "audio", "clipflow/related": ["apply_sfx_recipe"]}
-    )
+    @server.tool(annotations=read, meta=tool_meta("audio", ["apply_sfx_recipe"]))
     async def inspect_sfx_recipe(recipe_id: str, personal: bool = False) -> dict:
         """Read relative layers and source provenance. Report missing or changed recordings."""
         from clipflow.sound.sfx.sfx_recipes import inspect_sfx_recipe as inspect
 
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, recipe_id, personal)
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["inspect_audio_plan", "mix_audio", "revise_audio_gain"],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio", ["inspect_audio_plan", "mix_audio", "revise_audio_gain"]))
     async def apply_sfx_recipe(
         path: str, expected_version: str, recipe_id: str, recipe_version: str, at: float, prefix: str = "",
         personal: bool = False,
@@ -264,16 +224,6 @@ def _register_sound_library(server, jobs, read, write):
             apply, jobs.workspace, path, expected_version, recipe_id, recipe_version, at, prefix, personal
         )
 
-
-def _register_audio_dsp(server, jobs, read, write):
-    """Bind sound processing written by the agent as a small graph."""
-    from typing import Optional
-
-    import anyio
-    from pydantic import StrictBool
-
-    from clipflow.core.contracts.sound.audio_effects import AudioDSP
-
     example = {
         "format": "clipflow.audio-dsp/1",
         "nodes": [
@@ -283,14 +233,8 @@ def _register_audio_dsp(server, jobs, read, write):
         ],
     }
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["apply_audio_dsp", "inspect_audio_dsp"],
-            "clipflow/examples": [{"recipe": example}],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio", ["apply_audio_dsp", "inspect_audio_dsp"], {"recipe": example}))
     def save_audio_dsp(recipe: AudioDSP) -> dict:
         """Save a validated input-driven signal graph. Reuse its recipe_id with apply_audio_dsp."""
         from clipflow.sound.dsp_library import save_audio_dsp as save
@@ -298,27 +242,17 @@ def _register_audio_dsp(server, jobs, read, write):
         saved = save(jobs.workspace, recipe)
         return dict(saved, ref="dsp:" + saved["recipe_id"])
 
-    @server.tool(
-        annotations=read,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["save_audio_dsp", "apply_audio_dsp"],
-        },
-    )
+    @server.tool(annotations=read, meta=tool_meta("audio", ["save_audio_dsp", "apply_audio_dsp"]))
     def inspect_audio_dsp(recipe_id: str) -> dict:
         """Read and verify a saved signal graph. Edit the returned recipe and save for a new ID."""
         from clipflow.sound.dsp_library import inspect_audio_dsp as inspect
 
         return {"recipe": inspect(jobs.workspace, recipe_id).model_dump()}
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "audio",
-            "clipflow/related": ["save_audio_dsp", "inspect_audio_dsp", "mix_audio"],
-            "clipflow/examples": [{"audio": "noise.wav", "recipe": example, "measure_only": True}],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("audio",
+                                ["save_audio_dsp", "inspect_audio_dsp", "mix_audio"],
+                                {"audio": "noise.wav", "recipe": example, "measure_only": True}))
     async def apply_audio_dsp(
         audio: str,
         recipe: Optional[AudioDSP] = None,
@@ -336,10 +270,3 @@ def _register_audio_dsp(server, jobs, read, write):
         from clipflow.sound.dsp_library import apply_audio_dsp as apply
 
         return await anyio.to_thread.run_sync(apply, jobs.workspace, audio, recipe, recipe_id, measure_only)
-
-
-def register_sounds(server, jobs, read, write):
-    """Bind sound search, recipes, synthesis and custom processing."""
-    _register_sounds(server, jobs, read, write)
-    _register_sound_library(server, jobs, read, write)
-    _register_audio_dsp(server, jobs, read, write)

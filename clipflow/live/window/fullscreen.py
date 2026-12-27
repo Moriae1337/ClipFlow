@@ -54,7 +54,7 @@ class FullScreen(QObject):
         self.blank = False  # The pointer is hidden.
         self.last = QCursor.pos()
         self.place_holder = QWidget()  # Keeps the room of the picture in the player's window.
-        self.strips = (window.note_panel, window.change_panel, window.replay.panel)
+        self.strips = (window.note_panel, window.change_panel, window.replay)
         for widget in self.strips:
             widget.installEventFilter(self)
         # Asking for the pointer's place works over every widget, also those that do not track the mouse.

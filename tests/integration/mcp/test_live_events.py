@@ -208,7 +208,7 @@ def test_native_stdio_live(tmp_path):
             command=sys.executable,
             args=["-m", "clipflow.agent.mcp_server", "--workspace", str(tmp_path)],
         )
-        async with stdio_client(params) as (read, write), ClientSession(read, write) as session:
+        async with stdio_client(params, errlog=log) as streams, ClientSession(*streams) as session:
             await session.initialize()
 
             async def call(name, **args):
@@ -240,7 +240,8 @@ def test_native_stdio_live(tmp_path):
                 "review_edit", action="frames", options={"video": render["video"], "timestamps": [1, 2.5]}
             )
 
-    with live_windows.listener(folder.resolve()):  # What the Qt player holds while it shows the folder.
+    # The subprocess needs a real file descriptor even under pytest's Python stream capture.
+    with live_windows.listener(folder.resolve()), (tmp_path / "server.log").open("w") as log:
         asyncio.run(exercise())
     assert [item["phase"] for item in events(folder)] == ["started", "done"] * 5
     assert events(folder)[-1]["marker"] == events(folder)[-5]["render"]

@@ -1,6 +1,7 @@
 """The Library panel (Ctrl+L): this edit's shots and songs, effects and sounds, to attach to a note for the agent."""
 
 from pathlib import Path
+from threading import Event
 from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
@@ -21,8 +22,8 @@ from PySide6.QtWidgets import (
 
 from clipflow.live.footage import clock
 from clipflow.live.library_data import PICTURED
+from clipflow.live.window.keyboard import latin_key
 from clipflow.live.window.panels.media_preview import MediaPreview
-from clipflow.live.window.shortcuts import latin_key
 from clipflow.live.window.widgets import GREEN, SOFT, TEXT, Background, Panel, button, label, reveal
 
 TABS = (("media", "Media"), ("visual", "Visual"), ("audio", "Audio"))
@@ -105,6 +106,9 @@ class LibraryPanel(Panel):
         self.deep = Background()  # Search by meaning loads a model first.
         self.pictures = Background()
         self.items = Background()  # A slow preview of one item never holds up the next tab.
+        self.waves = Background()
+        self.recipes = Background()
+        self.cancelled = Event()
         self.warmed = False
         self.reading = False  # One frame is read at a time, so scrolling never queues hidden shots.
         self.revision: Callable[[], Optional[str]] = lambda: None  # The version on screen.
@@ -245,6 +249,7 @@ class LibraryPanel(Panel):
                 self._fill(answer[0])
 
         self.pictures.call("ahead", read, ready, lambda _: None)
+        self._warm()
 
     def open(self):
         """Show what the panel showed last time and read everything again behind it."""
@@ -329,7 +334,7 @@ class LibraryPanel(Panel):
         request = self._listing(refresh)
         query = request["query"]
         deep = len(query) > 2 and self.category != "media" and not self.wanted
-        self.deep.latest.clear()  # An older search by meaning no longer applies.
+        self.deep.cancel("meaning")  # An older search by meaning no longer applies.
 
         def named(result):
             self.loaded(result)
@@ -345,10 +350,18 @@ class LibraryPanel(Panel):
             return
         self._fill(result)
         self.next_picture()
+        self._warm()
+
+    def _warm(self):
         if not self.warmed:
             self.warmed = True
-            self.items.call("warm", lambda: self.session.execute(dict(action="library_warm")),
-                            lambda _: None, lambda _: None)
+            self.deep.call("warm", lambda: self.session.execute(dict(action="library_warm")),
+                           self._prepare_sound, lambda _: None)
+
+    def _prepare_sound(self, recipe):
+        if isinstance(recipe, str) and recipe and self.category != "audio":
+            request = dict(action="library_item", category="sounds", key=recipe)
+            self.recipes.call("first", lambda: self.session.execute(request), lambda _: None, lambda _: None)
 
     def _fill(self, result: dict):
         """Show an answer; a list that would look the same is left alone, so nothing flickers."""
@@ -422,6 +435,11 @@ class LibraryPanel(Panel):
                 self.reading = False
                 self.thumbs[name] = image
                 self.fresh.add(name)
+                if self.item and self.item["kind"] == "shot" and name == ("shot", self.item["key"]):
+                    if self.card:
+                        self.card["image"] = image
+                    if image:
+                        self.preview.video_poster(QImage(image))
                 item = self.list.item(row)
                 now = item.data(ENTRY) if item is not None else None
                 if now and (now["kind"], now["key"]) == name and ("thumb" not in now or now["thumb"] != image):
@@ -436,6 +454,7 @@ class LibraryPanel(Panel):
     # The chosen item
 
     def clear(self):
+        self.cancelled.set()
         self.item = self.card = None
         self.preview.show_image(None)
         self.name.setText("")
@@ -448,19 +467,33 @@ class LibraryPanel(Panel):
         entry = chosen.data(ENTRY) if chosen else None
         if not entry or self.item and entry["key"] == self.item["key"]:
             return
+        self.cancelled.set()
+        self.cancelled = cancelled = Event()
         self.item, self.card = entry, None
         self.name.setText(entry["title"])
         self.detail.setText("")
-        self.preview.show_image(None, "Preparing preview...")
+        self.preview.begin_loading()
         self.reveal.setVisible(bool(entry.get("path")))
         self.take.show()
-        request = dict(action="library_item", category=entry["source"], key=entry["key"], item=entry)
+        request = dict(action="library_item", category=entry["source"], key=entry["key"], item=entry, use_tile=True)
 
         def failed(message: str):
-            if self.item == entry:
-                self.preview.show_image(None, message)
+            if not cancelled.is_set() and self.item == entry:
+                if self.preview.mode == "audio":
+                    self.preview.loading.stop()
+                    self.preview.picture.setText(message)
+                else:
+                    self.preview.show_image(None, message)
 
-        self.items.call("library_item", lambda: self.session.execute(request), self.shown, failed)
+        worker = self.items
+        if entry["kind"] == "recipe":
+            worker = self.recipes
+        elif entry["kind"] in ("sound", "music"):
+            worker = self.waves
+            if entry.get("path") and not self.isHidden():
+                self.preview.play_media("audio", entry["path"], markable=True)
+        worker.call("library_item", lambda: None if cancelled.is_set() else self.session.execute(request),
+                    lambda result: None if cancelled.is_set() else self.shown(result), failed)
 
     def shown(self, result: dict, again: bool = False):
         """Show a prepared preview.
@@ -473,6 +506,8 @@ class LibraryPanel(Panel):
         self.card = result
         if self.isHidden():
             return  # Opening the panel shows it.
+        if result["kind"] == "shot":
+            result["image"] = self.thumbs.get(("shot", result["key"])) or result.get("image")
         image = QImage(result["image"]) if result.get("image") else QImage()
         lines = [result.get("description") or ""]
         if result["kind"] == "shot":
@@ -486,22 +521,32 @@ class LibraryPanel(Panel):
             if result["kind"] == "python":
                 self.item.update(path=result["path"])
                 self.reveal.show()
-            self.preview.play_media(result["play"], result["media"], image, span=result.get("span"),
-                                    markable=result["kind"] in MARKABLE)
+            if not again and self.preview.mode == "audio" and result["media"] == self.item.get("path"):
+                self.preview.set_waveform(image)
+            else:
+                self.preview.play_media(result["play"], result["media"], image, span=result.get("span"),
+                                        markable=result["kind"] in MARKABLE)
+        elif result.get("motion"):
+            if not again or not image.isNull():
+                self.preview.pending_motion(image)
         elif image.isNull():
-            if not (again and result.get("motion")):
-                self.preview.show_image(None, "Preparing preview..." if result.get("motion") else "No preview")
+            self.preview.show_image(None, "No preview")
         else:
             self.preview.show_image(image)
         if result.get("motion"):
             category, key = self.item["source"], result["key"]
-            request = dict(action="library_motion", category=category, key=key, shot=category == "effects")
+            cancelled = self.cancelled
+            request = dict(action="library_motion", category=category, key=key, shot=category == "effects",
+                           compact=True, cancelled=cancelled.is_set)
 
             def failed(message: str):
-                if self.item and self.item["key"] == key:
+                if not cancelled.is_set() and self.item and self.item["key"] == key:
+                    self.preview.show_image(image, "No preview")
                     self.detail.setText(f"No moving preview: {message}")
+                    self.detail.show()
 
-            self.motion.call("library_motion", lambda: self.session.execute(request), self.start_motion, failed)
+            self.motion.call("library_motion", lambda: None if cancelled.is_set() else self.session.execute(request),
+                             lambda result: None if cancelled.is_set() else self.start_motion(result), failed)
         self.detail.setText("\n".join(filter(None, lines)))
         self.detail.setVisible(bool(self.detail.text()))
 
@@ -530,6 +575,9 @@ class LibraryPanel(Panel):
         if hasattr(self, "watch"):  # The base class hides the panel before it is built.
             self.watch.stop()
             self.typing.stop()
+            if self.card:
+                self.cancelled.set()
+                self.cancelled = Event()
             self.preview.stop()
             self.session.meaning.close()
         super().hide()
@@ -538,7 +586,8 @@ class LibraryPanel(Panel):
         """Finish background work before the window closes."""
         self.ahead.stop()
         self.session.meaning.close()
-        for work in (self.motion, self.deep, self.pictures, self.items):
+        self.cancelled.set()
+        for work in (self.motion, self.deep, self.pictures, self.items, self.recipes, self.waves):
             work.close()
 
     def eventFilter(self, watched, event):

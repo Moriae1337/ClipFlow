@@ -10,6 +10,7 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel, StrictBool, StrictInt
 
+from clipflow.agent.mcp.routes import tool_meta
 from clipflow.core import graphics_trust
 
 logger = logging.getLogger(__name__)
@@ -175,25 +176,23 @@ class _Renders:
         return {"status": "rendered", "revision": prepared["revision"], **result}
 
 
-def _register_scene_files(server, jobs, read, write):
-    """Bind inspection and edits of saved graphics scenes."""
+def register_graphics(server, jobs, live, read, write):
+    """Bind Blender and HyperFrames graphics: scene sources, live sessions and renders."""
     import anyio
     from mcp.server.fastmcp import Context
+    from mcp.types import ImageContent, TextContent
 
     from clipflow.picture.blender.scenes import BlenderAsset, BlenderChange
+    from clipflow.picture.blender.session import LiveStep
 
-    @server.tool(
-        annotations=read,
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": ["inspect_overlay", "inspect_composition", "replace_layer_source"],
-            "clipflow/examples": [
-                {"media": "graphics/title_v1.mov"},
-                {"composition": "edit.composition.json", "layer_id": "impact_title"},
-                {"plan": "project.json", "layer_id": "impact_title"},
-            ],
-        },
-    )
+    external_write = write.model_copy(update={"openWorldHint": True})
+
+    @server.tool(annotations=read,
+                 meta=tool_meta("editing",
+                                ["inspect_overlay", "inspect_composition", "replace_layer_source"],
+                                {"media": "graphics/title_v1.mov"},
+                                {"composition": "edit.composition.json", "layer_id": "impact_title"},
+                                {"plan": "project.json", "layer_id": "impact_title"}))
     async def inspect_graphics_source(
         media: Optional[str] = None,
         composition: Optional[str] = None,
@@ -210,14 +209,10 @@ def _register_scene_files(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(inspect_source, jobs.workspace, media, composition, plan, layer_id)
 
-    @server.tool(
-        annotations=read.model_copy(update={"openWorldHint": True}),
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": ["inspect_graphics_source", "edit_blender_scene", "preview_graphics"],
-            "clipflow/examples": [{"blend": "graphics/title.blend", "object_type": "FONT", "limit": 5}],
-        },
-    )
+    @server.tool(annotations=read.model_copy(update={"openWorldHint": True}),
+                 meta=tool_meta("editing",
+                                ["inspect_graphics_source", "edit_blender_scene", "preview_graphics"],
+                                {"blend": "graphics/title.blend", "object_type": "FONT", "limit": 5}))
     async def inspect_blender_scene(
         ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
         composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
@@ -235,15 +230,10 @@ def _register_scene_files(server, jobs, read, write):
             query=query, object_type=object_type, frame=frame, offset=offset, limit=limit,
         )
 
-    @server.tool(
-        annotations=write.model_copy(update={"openWorldHint": True}),
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": ["inspect_blender_scene", "preview_graphics", "render_graphics"],
-            "clipflow/examples": [{"blend": "graphics/title.blend",
-                                   "changes": [{"object": "Title", "extrusion": 0.2}]}],
-        },
-    )
+    @server.tool(annotations=external_write,
+                 meta=tool_meta("editing",
+                                ["inspect_blender_scene", "preview_graphics", "render_graphics"],
+                                {"blend": "graphics/title.blend", "changes": [{"object": "Title", "extrusion": 0.2}]}))
     async def edit_blender_scene(
         ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
         composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
@@ -260,21 +250,10 @@ def _register_scene_files(server, jobs, read, write):
             changes=changes or [], imports=imports or [],
         )
 
-
-def _register_blender_sessions(server, jobs, live, write):
-    """Bind the live Blender process shared by the caller's session."""
-    import anyio
-    from mcp.server.fastmcp import Context
-
-    from clipflow.picture.blender.session import LiveStep
-
-    live_write = write.model_copy(update={"openWorldHint": True})
-
-    @server.tool(annotations=live_write, meta={
-        "clipflow/category": "editing",
-        "clipflow/related": ["blender_session_step", "close_blender_session"],
-        "clipflow/examples": [{"blend": "graphics/orbit.blend"}],
-    })
+    @server.tool(annotations=external_write,
+                 meta=tool_meta("editing",
+                                ["blender_session_step", "close_blender_session"],
+                                {"blend": "graphics/orbit.blend"}))
     async def open_blender_session(ctx: Context, blend: str) -> dict:
         """Open one trusted workspace .blend for live edits and silent drafts.
 
@@ -298,14 +277,11 @@ def _register_blender_sessions(server, jobs, live, write):
             lambda: live.open(request, digest, anyio.from_thread.check_cancelled, require_trust=trusted)
         )
 
-    @server.tool(annotations=live_write, meta={
-        "clipflow/category": "editing",
-        "clipflow/related": ["open_blender_session", "close_blender_session", "render_graphics"],
-        "clipflow/examples": [
-            {"session_id": "from-open", "step": {"action": "draft", "height": 480, "fps": 12}},
-            {"session_id": "from-open", "step": {"action": "frame", "frame": 24}},
-        ],
-    })
+    @server.tool(annotations=external_write,
+                 meta=tool_meta("editing",
+                                ["open_blender_session", "close_blender_session", "render_graphics"],
+                                {"session_id": "from-open", "step": {"action": "draft", "height": 480, "fps": 12}},
+                                {"session_id": "from-open", "step": {"action": "frame", "frame": 24}}))
     async def blender_session_step(session_id: str, step: LiveStep) -> dict:
         """Inspect, edit, render a frame or make a draft in the same Blender process.
 
@@ -315,37 +291,19 @@ def _register_blender_sessions(server, jobs, live, write):
         """
         return await anyio.to_thread.run_sync(live.run, session_id, step, anyio.from_thread.check_cancelled)
 
-    @server.tool(annotations=write, meta={
-        "clipflow/category": "editing",
-        "clipflow/related": ["open_blender_session", "blender_session_step"],
-    })
+    @server.tool(annotations=write, meta=tool_meta("editing", ["open_blender_session", "blender_session_step"]))
     async def close_blender_session(session_id: str) -> dict:
         """Release the live Blender process and keep its published copies and previews."""
         return await anyio.to_thread.run_sync(live.close, session_id)
 
-
-def _register_graphics_renders(server, jobs, write):
-    """Bind Blender previews and scene renders."""
-    import anyio
-    from mcp.server.fastmcp import Context
-    from mcp.types import ImageContent, TextContent
-
     renders = _Renders(jobs)
 
-    @server.tool(
-        annotations=write.model_copy(update={"openWorldHint": True}),
-        structured_output=False,
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": ["render_graphics", "inspect_graphics_source", "inspect_blender_scene", "rerender_graphics"],
-            "clipflow/examples": [{
-                "scene": "graphics/title/scene", "frames": [1, 52, 120],
-                "width": 1920, "height": 1080, "duration_frames": 120, "scale_percent": 50,
-            }, {
-                "composition": "edit.composition.json", "layer_id": "title", "parameters": {"text": "AURORA"},
-            }],
-        },
-    )
+    @server.tool(annotations=external_write, structured_output=False,
+                 meta=tool_meta("editing",
+                                ["render_graphics", "inspect_graphics_source", "inspect_blender_scene", "rerender_graphics"],
+                                {"scene": "graphics/title/scene", "frames": [1, 52, 120],
+                                 "width": 1920, "height": 1080, "duration_frames": 120, "scale_percent": 50},
+                                {"composition": "edit.composition.json", "layer_id": "title", "parameters": {"text": "AURORA"}}))
     async def preview_graphics(
         ctx: Context, scene: Optional[str] = None, frames: Optional[List[StrictInt]] = None,
         width: Optional[StrictInt] = None, height: Optional[StrictInt] = None,
@@ -390,22 +348,14 @@ def _register_graphics_renders(server, jobs, write):
                     parts.append(ImageContent(type="image", mimeType="image/png", data=data))
         return [TextContent(type="text", text=json.dumps(result)), *parts]
 
-    @server.tool(
-        annotations=write.model_copy(update={"openWorldHint": True}),
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": ["preview_graphics", "inspect_graphics_source", "rerender_graphics", "add_overlay"],
-            "clipflow/examples": [{
-                "scene": "graphics/orbit/scene", "source_id": "orbit", "assets": ["gsap.min.js"],
-                "parameters": {"title": "SIGNAL", "ink": "#ffac56", "delay": 0.4},
-                "width": 960, "height": 540, "fps_num": 30, "duration_frames": 90,
-            }, {
-                "engine": "blender", "scene": "graphics/title/scene", "source_id": "title",
-                "parameters": {"text": "VLADOS"}, "width": 1920, "height": 1080,
-                "fps_num": 24, "duration_frames": 120, "require_transparency": False,
-            }],
-        },
-    )
+    @server.tool(annotations=external_write,
+                 meta=tool_meta("editing",
+                                ["preview_graphics", "inspect_graphics_source", "rerender_graphics", "add_overlay"],
+                                {"scene": "graphics/orbit/scene", "source_id": "orbit", "assets": ["gsap.min.js"],
+                                 "parameters": {"title": "SIGNAL", "ink": "#ffac56", "delay": 0.4},
+                                 "width": 960, "height": 540, "fps_num": 30, "duration_frames": 90},
+                                {"engine": "blender", "scene": "graphics/title/scene", "source_id": "title",
+                                 "parameters": {"text": "VLADOS"}, "width": 1920, "height": 1080, "fps_num": 24, "duration_frames": 120, "require_transparency": False}))
     async def render_graphics(
         ctx: Context,
         scene: str,
@@ -447,17 +397,12 @@ def _register_graphics_renders(server, jobs, write):
             prepared["engine"] = engine
         return await renders.revision(ctx, prepared, profile, use_cache)
 
-    @server.tool(
-        annotations=write.model_copy(update={"openWorldHint": True}),
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": ["inspect_graphics_source", "replace_layer_source"],
-            "clipflow/examples": [
-                {"media": "v001/title.mov", "parameters": {"title": "VECTOR"}},
-                {"plan": "project.json", "layer_id": "impact_title", "parameters": {"delay": 0.9}},
-            ],
-        },
-    )
+    @server.tool(annotations=external_write,
+                 meta=tool_meta("editing",
+                                ["inspect_graphics_source", "replace_layer_source"],
+                                {"media": "v001/title.mov",
+                                 "parameters": {"title": "VECTOR"}},
+                                {"plan": "project.json", "layer_id": "impact_title", "parameters": {"delay": 0.9}}))
     async def rerender_graphics(
         parameters: dict,
         ctx: Context,
@@ -486,10 +431,3 @@ def _register_graphics_renders(server, jobs, write):
             )
         )
         return await renders.revision(ctx, prepared, profile, use_cache)
-
-
-def register_graphics(server, jobs, live, read, write):
-    """Bind Blender and HyperFrames graphics: scene sources, live sessions and renders."""
-    _register_scene_files(server, jobs, read, write)
-    _register_blender_sessions(server, jobs, live, write)
-    _register_graphics_renders(server, jobs, write)

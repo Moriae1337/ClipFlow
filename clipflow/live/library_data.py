@@ -270,7 +270,7 @@ def _scene_title(folder: Path, render: Path | None, prefix: str) -> str:
 
 def _scenes(base: Path, prefix: str) -> list[dict]:
     """One card per saved graphics run, showing its newest rendered version."""
-    rows = []
+    rows: list[dict] = []
     for root in _media_roots(base):
         for run in root.glob(prefix + "-*"):
             versions = sorted(v for v in run.glob("v[0-9]*") if v.is_dir())

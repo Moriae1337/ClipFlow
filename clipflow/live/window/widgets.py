@@ -6,7 +6,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QByteArray, QEvent, QObject, QRunnable, QSize, Qt, QThreadPool, QUrl, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QSize, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QIcon, QImage, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -203,23 +203,6 @@ def reveal(path: str) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(target.parent if target.is_file() else target)))
 
 
-class _Signal(QObject):
-    finished = Signal(int, object)
-
-
-class _Task(QRunnable):
-    def __init__(self, seq, work, signal):
-        super().__init__()
-        self.seq, self.work, self.signal = seq, work, signal
-
-    def run(self):
-        try:
-            result = self.work()
-        except Exception as exc:  # Shown in the panel; one failure must not close it.
-            result = exc
-        self.signal.finished.emit(self.seq, result)
-
-
 class JumpSlider(QSlider):
     """A horizontal slider that jumps to a click on its groove and keeps dragging from there.
 
@@ -248,37 +231,56 @@ class JumpSlider(QSlider):
         super().mousePressEvent(event)
 
 
-class Background:
-    """Run panel requests one at a time; only the newest answer per channel is applied."""
+class Background(QObject):
+    """Run jobs serially and deliver only the latest answer per channel on the UI thread."""
 
-    def __init__(self):
+    finished = Signal(str, int, object)
+
+    def __init__(self, *, skip_stale: bool = False):
+        super().__init__()
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(1)
-        self.signal = _Signal()
-        self.signal.finished.connect(self._done)
+        self.finished.connect(self._done)
+        self.skip_stale = skip_stale
         self.seq = 0
-        self.latest: dict[str, int] = {}
-        self.handlers: dict[int, tuple[str, Callable, Callable]] = {}
+        self.handlers: dict[str, tuple[int, Callable, Callable]] = {}
 
     def call(self, channel: str, work: Callable[[], object], then: Callable[[Any], object],
              failed: Callable[[str], None]) -> None:
         self.seq += 1
-        self.latest[channel] = self.seq
-        self.handlers[self.seq] = (channel, then, failed)
-        self.pool.start(_Task(self.seq, work, self.signal))
+        seq = self.seq
+        self.handlers[channel] = seq, then, failed
 
-    def _done(self, seq, result):
-        channel, then, failed = self.handlers.pop(seq)
-        if self.latest.get(channel) != seq:
+        def run():
+            # A superseded seek can be skipped. Panel requests may still need to save changes.
+            if self.skip_stale and self.handlers.get(channel, (None,))[0] != seq:
+                return
+            try:
+                result = work()
+            except Exception as exc:
+                result = exc
+            self.finished.emit(channel, seq, result)
+
+        self.pool.start(run)
+
+    def _done(self, channel, seq, result):
+        current = self.handlers.get(channel)
+        if not current or current[0] != seq:
             return
+        _, then, failed = self.handlers.pop(channel)
         if isinstance(result, Exception):
             failed(str(result)[:240] or type(result).__name__)
         else:
             then(result)
 
-    def close(self):
+    def cancel(self, channel: str):
+        """Ignore pending answers for this channel."""
+        self.handlers.pop(channel, None)
+
+    def close(self, timeout_ms: int = 3000):
+        self.handlers.clear()
         self.pool.clear()
-        self.pool.waitForDone(3000)
+        self.pool.waitForDone(timeout_ms)
 
 
 class Panel(QFrame):

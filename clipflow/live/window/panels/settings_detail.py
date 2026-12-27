@@ -6,7 +6,6 @@ from typing import Any, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from clipflow.live.window.panels.settings_cards import HEALTH, STATES, found_fix, key_line
 from clipflow.live.window.widgets import (
     AMBER,
     CARD,
@@ -22,9 +21,28 @@ from clipflow.live.window.widgets import (
     same_path,
 )
 
+HEALTH = dict(ready=(GREEN, "ready"), attention=(RED, "fix"), optional=(DIM, "optional"))
+# The state of a feature, its colour and the word or button its card shows.
+STATES = dict(ready=(GREEN, "ready", None), download=(AMBER, "", "Download"), install=(DIM, "", "How to install"),
+              attention=(RED, "", "Fix"), setup=(DIM, "", "Set up"))
 STATE_TEXT = dict(ready="Ready", download="Model not downloaded", install="Needs a Python package",
                   attention="Needs attention", setup="Not set up")
 SHOWN_RULES = 8  # More would push the buttons below out of the panel; the file has them all.
+
+
+def found_fix(parts: list[dict]) -> Optional[dict]:
+    return next((part["fix"] for part in parts if part.get("fix")), None)
+
+
+def key_line(row: dict) -> str:
+    tail = f" \u2026{row['tail']}" if row["tail"] else ""
+    if row["environment"]:
+        return f"set in the environment{tail}"
+    if row["where"] == "keyring":
+        return f"saved{tail}"
+    if row["where"] == "file":
+        return f"saved in a file{tail}"
+    return "no key"
 
 
 class SettingDetail(QWidget):

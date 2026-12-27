@@ -240,7 +240,7 @@ class SketchPad(QObject):
         note = None if self.panel.isHidden() else self.panel.note()
         if not note or not note.get("sketch"):
             return None, []
-        start, frame = self.window.comments.note_frame(note), note["sketch"]["frame"]
+        start, frame = self.window.note_panel.note_frame(note), note["sketch"]["frame"]
         # Another version matched only the note's own range, so a drawing outside it has no known place there.
         if start is None or (note["revision"] != self.window.current["id"]
                              and not note["frame"] <= frame <= note["end_frame"]):

@@ -12,11 +12,17 @@ from clipflow.picture.effects.programs.program_store import ProgramSource, apply
 from clipflow.picture.effects.search.catalog import unified_catalog
 
 
-def _register_recipes(server, jobs, read, write):
-    """Bind the effect catalog, visual recipes, programs and presets."""
+def _by_format(path: str, program, animation):
+    """Choose the operation for a mixed `.effects.json` program or for an animation snapshot."""
+    return program if path.endswith(".effects.json") else animation
+
+
+def register_animation(server, jobs, read, write):
+    """Bind visual recipes and animation snapshots."""
     import anyio
 
     from clipflow.picture.animation import snapshots as api
+    from clipflow.picture.effects.programs import program_store as programs
 
     @server.tool(annotations=read)
     async def animation_catalog() -> dict[str, Any]:
@@ -172,19 +178,6 @@ def _register_recipes(server, jobs, read, write):
             apply_preset, jobs.workspace, path, revision, preset, preset_revision, start, frames, prefix
         )
 
-
-def _by_format(path: str, program, animation):
-    """Choose the operation for a mixed `.effects.json` program or for an animation snapshot."""
-    return program if path.endswith(".effects.json") else animation
-
-
-def _register_animation_edits(server, jobs, read, write):
-    """Bind animation snapshots: create, revise, render and review them."""
-    import anyio
-
-    from clipflow.picture.animation import snapshots as api
-    from clipflow.picture.effects.programs import program_store as programs
-
     @server.tool(annotations=write)
     async def create_animation(plan: Animation) -> dict[str, Any]:
         """Save an editable workspace animation. Use animation_catalog for effect params and units.
@@ -281,9 +274,3 @@ def _register_animation_edits(server, jobs, read, write):
         """
         return await anyio.to_thread.run_sync(
             _by_format(path, programs.check, api.check_animation), jobs.workspace, path)
-
-
-def register_animation(server, jobs, read, write):
-    """Bind visual recipes and animation snapshots."""
-    _register_recipes(server, jobs, read, write)
-    _register_animation_edits(server, jobs, read, write)

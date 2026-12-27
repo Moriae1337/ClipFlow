@@ -72,6 +72,9 @@ class MediaPreview(QWidget):
         self.with_effect = True
         self.labels = ("effect on", "effect off")
         self.wave: Optional[QImage] = None
+        self.loading = QTimer(self)
+        self.loading.setSingleShot(True)
+        self.loading.timeout.connect(self._placeholder)
         self.ticks = QTimer(self)
         self.ticks.timeout.connect(self._tick)
 
@@ -133,6 +136,8 @@ class MediaPreview(QWidget):
 
     def stop(self):
         """Stop sound, video and clip playback; the picture stays."""
+        self.loading.stop()
+        self.mode = "image"
         self.ticks.stop()
         self.player.stop()
         self.player.setSource(QUrl())
@@ -141,9 +146,42 @@ class MediaPreview(QWidget):
         self.markable, self.last = False, 0
         self.clear_marks()
 
+    def _placeholder(self):
+        text = "Play video" if self.mode == "video" else "Preparing preview..."
+        self.picture.setText(text)
+
+    def begin_loading(self):
+        """Stop playback without flashing a placeholder between fast selections."""
+        self.setEnabled(False)
+        self.stop()
+        self.loading.start(160)
+
+    def pending_motion(self, image: QImage):
+        """Keep the control row in place while the new animation renders."""
+        self.begin_loading()
+        if not image.isNull():
+            self.loading.stop()
+            self._fit(image)
+
+    def set_waveform(self, image: QImage):
+        """Add a waveform without resetting playback or marks."""
+        if self.mode == "audio" and not image.isNull():
+            self.loading.stop()
+            self.wave = image
+            if self.player.duration() > 0:
+                self._paint_wave(self.player.position())
+            else:
+                self._fit(image)
+
+    def video_poster(self, image: QImage):
+        """Fill a pending poster only until the first decoded video frame."""
+        if self.mode == "video" and self.waiting_for_frame and not image.isNull():
+            self.loading.stop()
+            self._fit(image)
+
     def show_image(self, image: Optional[QImage], text: str = ""):
         self.stop()
-        self.mode = "image"
+        self.setEnabled(True)
         if image is None or image.isNull():
             self.picture.clear()
             self.picture.setText(text)
@@ -154,6 +192,7 @@ class MediaPreview(QWidget):
     def start_clip(self, result: dict, labels: tuple[str, str] = ("effect on", "effect off")):
         """Loop plain and treated frames of the preview clip, starting with the treatment on."""
         self.stop()
+        self.setEnabled(True)
         self.mode, self.clip, self.clip_frame, self.labels = "clip", result, 0, labels
         self.with_effect = True
         self.seek.setRange(0, len(result["plain"]) - 1)
@@ -170,12 +209,17 @@ class MediaPreview(QWidget):
             markable: Let the user mark a shorter part with [ and ].
         """
         self.stop()
+        self.setEnabled(True)
+        self.waiting_for_frame = kind == "video"
         self.markable = markable
         self.span = (round(span[0] * 1000), round(span[1] * 1000)) if span else None
         self.mode = kind
         self.wave = picture if kind == "audio" else None
         if picture is not None and not picture.isNull():
             self._fit(picture)
+        else:
+            self.wave = None
+            self.loading.start(160)
         self.player.setSource(QUrl.fromLocalFile(path))
         self.seek.setRange(0, 0)
         self.clock.setText("")
@@ -273,6 +317,8 @@ class MediaPreview(QWidget):
         self.player.setPosition(ms)
 
     def _buttons(self):
+        if not self.isEnabled():
+            return
         playable = self.mode != "image"
         self.play.setVisible(playable)
         self.seek.setVisible(playable)
@@ -312,6 +358,8 @@ class MediaPreview(QWidget):
         if self.mode == "video":
             image = frame.toImage()
             if not image.isNull():
+                self.waiting_for_frame = False
+                self.loading.stop()
                 self._fit(image)
 
     def _ready(self, status):

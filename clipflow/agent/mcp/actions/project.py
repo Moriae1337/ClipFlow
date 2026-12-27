@@ -1,16 +1,21 @@
 """Song and picture cues, spoken lines and the full project render."""
 
-from typing import Optional
+from typing import Literal, Optional, Union
 
 from pydantic import StrictInt
 
+from clipflow.agent.mcp.routes import tool_meta
 
-def _register_timing(server, jobs, read):
-    """Bind music and picture cues."""
-    from typing import Literal, Optional
 
+def register_project(server, jobs, read, write):
+    """Bind cues, spoken lines and project renders."""
     import anyio
 
+    from clipflow.core.contracts.plan import EditPlan
+    from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
+    from clipflow.core.contracts.sound.audio_timeline import AudioLock
+    from clipflow.editing.dialogue.sync import DialogueBinding
+    from clipflow.editing.review.review_reel import ReviewRange
     from clipflow.source.music.placement import PictureTiming
 
     @server.tool(annotations=read)
@@ -67,19 +72,11 @@ def _register_timing(server, jobs, read):
 
         return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
 
-
-def _register_dialogue(server, jobs, read, write):
-    """Bind source audio, spoken lines and their placement."""
-    import anyio
-
-    from clipflow.core.contracts.plan import EditPlan
-    from clipflow.editing.dialogue.sync import DialogueBinding
-
-    @server.tool(annotations=write, structured_output=False, meta={
-        "clipflow/category": "dialogue",
-        "clipflow/related": ["prepare_source", "find_lines", "separate_audio", "mix_audio"],
-        "clipflow/examples": [{"video": "scene.mkv"}, {"video": "scene.mkv", "audio_index": 1}],
-    })
+    @server.tool(annotations=write, structured_output=False,
+                 meta=tool_meta("dialogue",
+                                ["prepare_source", "find_lines", "separate_audio", "mix_audio"],
+                                {"video": "scene.mkv"},
+                                {"video": "scene.mkv", "audio_index": 1}))
     async def select_source_audio(video: str, audio_index: Optional[StrictInt] = None,
                                   language: Optional[str] = None, source_id: Optional[str] = None) -> dict:
         """List audio streams before preparation, or create a single-track working video.
@@ -145,17 +142,6 @@ def _register_dialogue(server, jobs, read, write):
 
         return await anyio.to_thread.run_sync(align, jobs.workspace, plan, bindings, fps, apply)
 
-
-def _register_project(server, jobs, write):
-    """Bind project renders, review reels and stem separation."""
-    from typing import Literal, Optional, Union
-
-    import anyio
-
-    from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
-    from clipflow.core.contracts.sound.audio_timeline import AudioLock
-    from clipflow.editing.review.review_reel import ReviewRange
-
     @server.tool(annotations=write)
     async def render_project(
         plan: Union[ProjectPlan, str],
@@ -186,21 +172,10 @@ def _register_project(server, jobs, write):
         )
         return dict(report, **notes)
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "review",
-            "clipflow/related": ["inspect_frames"],
-            "clipflow/examples": [
-                {
-                    "ranges": [
-                        {"video": "media/a.mp4", "start": 1, "end": 2.5},
-                        {"video": "media/b.mp4", "start": 0, "end": 1.5},
-                    ]
-                }
-            ],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("review",
+                                ["inspect_frames"],
+                                {"ranges": [{"video": "media/a.mp4", "start": 1, "end": 2.5}, {"video": "media/b.mp4", "start": 0, "end": 1.5}]}))
     async def review_reel(
         ranges: list[ReviewRange], height: int = 360, fps: int = 24, reuse: bool = True
     ) -> dict:
@@ -228,10 +203,3 @@ def _register_project(server, jobs, write):
         from clipflow.sound.sound_timeline import separate_audio as separate
 
         return await anyio.to_thread.run_sync(separate, jobs.workspace, path, start, end, model)
-
-
-def register_project(server, jobs, read, write):
-    """Bind cues, spoken lines and project renders."""
-    _register_timing(server, jobs, read)
-    _register_dialogue(server, jobs, read, write)
-    _register_project(server, jobs, write)

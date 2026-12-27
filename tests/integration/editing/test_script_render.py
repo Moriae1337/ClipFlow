@@ -77,8 +77,9 @@ def test_a_new_version_redraws_only_the_changed_range(tmp_path):
     assert np.abs(_greens(tmp_path / "film.mp4") - expected).max() <= 3
 
     # A wrong claim is caught by the sample frame of every kept part.
-    report, _, _ = _render(tmp_path, add=30, start=0, end=144, workers=2, changed=[[0, 1]])
+    report, _, drawn = _render(tmp_path, add=30, start=0, end=144, workers=2, changed=[[0, 1]])
     assert report["redrawn"] == 144
+    assert [n for log in drawn for n in log if 55 <= n < 65] == list(range(55, 65))
     assert np.abs(_greens(tmp_path / "film.mp4") - np.arange(144) - 30).max() <= 3
     (tmp_path / "film.mp4").write_bytes(b"replaced")
     assert not feedback.navigation(tmp_path / "film.mp4")["cuts"]

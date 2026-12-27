@@ -12,10 +12,13 @@ from clipflow.core import processes
 from clipflow.core.contracts.project import Adjustment
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.workspace import Workspace
-from clipflow.editing.project.project_render import load_project_plan, render_project
+from clipflow.editing.project.project_render import (
+    load_project_plan,
+    project_spans,
+    render_project,
+    with_checked_audio,
+)
 from clipflow.editing.project.project_revision import revise_clips
-from clipflow.picture.rendering.frame_timeline import timeline_video_parts
-from clipflow.sound.mix_revision import read_audio_version
 
 
 class Prepare(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
@@ -127,26 +130,6 @@ def native_excerpt(ws, request: Sync):
         return path.read_bytes()
 
 
-def _spans(plan):
-    parts, total = timeline_video_parts(plan.edit, plan.fps)
-    spans, cursor = [], 0
-    for part in parts:
-        end = cursor + part.frame_count
-        spans.append((cursor, end, part.input_index))
-        cursor = end
-    return spans, total
-
-
-def _checked_audio(ws, plan):
-    """Return the plan's own mix, or the locked one after checking they agree."""
-    if not plan.audio_lock:
-        return plan.audio
-    _, checked = read_audio_version(ws, plan.audio_lock.path, plan.audio_lock.version)
-    if plan.audio is not None and checked != plan.audio:
-        raise ValueError("Project audio differs from the checked plan.")
-    return checked
-
-
 def _heard_beats(event, beats):
     """Keep the song beats inside the part of the song an event plays."""
     if event.reverse or event.anchor != "start" or event.tempo != 1:
@@ -157,12 +140,12 @@ def _heard_beats(event, beats):
 def timeline(ws, request: Timeline, *, _all_events=False):
     """Map cuts, song accents and planned audio anchors onto one frame clock."""
     plan = load_project_plan(ws, request.plan)
-    spans, total = _spans(plan)
+    spans, total = project_spans(plan)
     start, end = request.start, request.end or total
     if not start < end <= total:
         raise ValueError("Use a nonempty project frame interval")
     fps, edit = plan.fps, plan.edit
-    audio = _checked_audio(ws, plan)
+    audio = with_checked_audio(ws, plan).audio
     rows = []
 
     def add(first, kind, stop=None, **values):
@@ -226,7 +209,7 @@ def changed_ranges(ws, request: Changes):
         revised = revised.model_copy(update={"adjustments": request.adjustments})
     if original.edit.transitions or original.animation:
         raise ValueError("Linked transitions or animation require a full picture render")
-    spans, total = _spans(original)
+    spans, total = project_spans(original)
     affected = [(a, b) for a, b, i in spans
                 if i is not None and original.edit.clips[i] != revised.edit.clips[i]]
     if request.adjustments is not None:

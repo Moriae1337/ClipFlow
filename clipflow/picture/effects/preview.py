@@ -1,5 +1,7 @@
 """Render short RGB comparisons on generated test plates or caller-supplied frames."""
 
+from functools import lru_cache
+
 import cv2 as cv
 import numpy as np
 
@@ -58,16 +60,8 @@ ANIM = dict(
 
 def plate(side, frame):
     """Draw a repeatable reference with moving geometry and two distinct palettes."""
-    y, x = np.mgrid[:H, :W]
-    a = np.array([10, 16, 40] if not side else [48, 9, 47])
-    b = np.array([26, 132, 159] if not side else [196, 57, 60])
-    im = (a + (b - a) * (x / W * 0.52 + y / H * 0.48)[..., None]).astype("uint8")
+    im = _background(side, W, H).copy()
     tint = (255, 98, 39) if not side else (74, 235, 211)
-    for i in range(-100, 300, 19):
-        cv.line(im, (i, H), (i + 58, 0), (38, 62, 100) if not side else (126, 42, 68), 1, cv.LINE_AA)
-    cv.putText(
-        im, "02" if side else "01", (10, 91), cv.FONT_HERSHEY_DUPLEX, 2.55, (246, 244, 211), 4, cv.LINE_AA
-    )
     cx = 110 + int(40 * np.sin(frame * 0.31))
     cy = 58 + int(14 * np.cos(frame * 0.35))
     cv.circle(im, (cx, cy), 34, (9, 15, 30), -1, cv.LINE_AA)
@@ -78,20 +72,28 @@ def plate(side, frame):
     return cv.cvtColor(im, cv.COLOR_RGB2RGBA).astype("f") / 255
 
 
-def sample(side, frame, width=480, height=270):
-    """Draw the reference plate at any size for moving previews; `plate` keeps the cached small one."""
+@lru_cache(maxsize=4)
+def _background(side, width, height):
     k = width / W
     y, x = np.mgrid[:height, :width]
     a = np.array([10, 16, 40] if not side else [48, 9, 47])
     b = np.array([26, 132, 159] if not side else [196, 57, 60])
     im = (a + (b - a) * (x / width * 0.52 + y / height * 0.48)[..., None]).astype("uint8")
-    tint = (255, 98, 39) if not side else (74, 235, 211)
     thin = max(1, round(k))
     for i in range(-100, 300, 19):
         cv.line(im, (round(i * k), height), (round((i + 58) * k), 0),
                 (38, 62, 100) if not side else (126, 42, 68), thin, cv.LINE_AA)
     cv.putText(im, "02" if side else "01", (round(10 * k), round(91 * k)), cv.FONT_HERSHEY_DUPLEX, 2.55 * k,
                (246, 244, 211), round(4 * k), cv.LINE_AA)
+    return im
+
+
+def sample(side, frame, width=480, height=270):
+    """Draw the moving foreground on a private copy of the reference plate."""
+    im = _background(side, width, height).copy()
+    k = width / W
+    thin = max(1, round(k))
+    tint = (255, 98, 39) if not side else (74, 235, 211)
     cx = round((110 + 40 * np.sin(frame * 0.31)) * k)
     cy = round((58 + 14 * np.cos(frame * 0.35)) * k)
     cv.circle(im, (cx, cy), round(34 * k), (9, 15, 30), -1, cv.LINE_AA)

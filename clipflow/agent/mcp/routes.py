@@ -7,6 +7,14 @@ from mcp.server.fastmcp.exceptions import ToolError
 from clipflow.agent.mcp.replies import agent_names
 
 
+def tool_meta(category: str, related: list[str], *examples: dict) -> dict:
+    """Keep the offline catalog links and examples alongside each operation."""
+    meta: dict[str, object] = {"clipflow/category": category, "clipflow/related": related}
+    if examples:
+        meta["clipflow/examples"] = list(examples)
+    return meta
+
+
 class OperationRegistry:
     """Expose only handlers addressed by the routes."""
 
@@ -198,7 +206,8 @@ class RoutedActions:
         """Reject unknown arguments before forwarding through the original MCP validation."""
         if action not in ACTIONS[group]:
             raise ValueError(f"Unknown {group} action. Use project_context(guide_for='{group}').")
-        schema = (await self.describe(group, action))["options"]
+        name = ACTIONS[group][action]
+        schema = self.operations.get(name).parameters
         unknown = options.keys() - schema.get("properties", {}).keys()
         missing = set(schema.get("required", ())) - options.keys()
         if unknown or missing:
@@ -207,7 +216,7 @@ class RoutedActions:
         if group != "search_online":
             require_local(options)
         try:
-            result = await self.operations.call(ACTIONS[group][action], options)
+            result = await self.operations.call(name, options)
         except ToolError as error:
             # The shared operations name tools this server does not offer.
             raise ToolError(agent_names(str(error))) from error
