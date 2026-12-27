@@ -8,8 +8,8 @@ from typing import Optional
 import numpy as np
 
 from clipflow.sound.mix.accents import RATE
-from clipflow.sound.sfx.clap_windows import unpack
-from clipflow.sound.sfx.index_store import read_entries, version
+from clipflow.sound.sfx.indexing.clap_audio import unpack
+from clipflow.sound.sfx.indexing.index_store import read_entries, version
 from clipflow.sound.sfx.metadata import evidence
 
 MAX_AGE_SECONDS = 300

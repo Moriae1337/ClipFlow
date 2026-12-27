@@ -10,12 +10,12 @@ import numpy as np
 import pytest
 
 from clipflow.core.workspace import Workspace
-from clipflow.sound.sfx import background as sfx_background
-from clipflow.sound.sfx.background import BackgroundIndex
-from clipflow.sound.sfx.clap_windows import Windows
-from clipflow.sound.sfx.index_store import open_index
+from clipflow.sound.sfx.indexing import background as sfx_background
+from clipflow.sound.sfx.indexing.background import BackgroundIndex
+from clipflow.sound.sfx.indexing.clap_audio import Windows
+from clipflow.sound.sfx.indexing.index_store import open_index
+from clipflow.sound.sfx.indexing.retrieval import Snapshot, hybrid_top
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.sound.sfx.retrieval import Snapshot, hybrid_top
 
 
 @pytest.fixture

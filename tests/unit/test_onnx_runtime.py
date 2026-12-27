@@ -10,7 +10,7 @@ from clipflow.picture.segmentation.sam2_backend import onnx_folder
 from clipflow.picture.segmentation.sam2_onnx import CONSTANTS, GRAPHS
 from clipflow.setup.exported import exported
 from clipflow.sound.bandit import _istft_numpy, _stft_numpy
-from clipflow.sound.sfx.clap_onnx import features
+from clipflow.sound.sfx.indexing.clap_audio import features
 from clipflow.source.dialogue.demucs import _htd_ispec_numpy, _htd_spec_numpy
 
 

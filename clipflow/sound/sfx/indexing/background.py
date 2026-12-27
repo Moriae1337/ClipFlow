@@ -13,16 +13,16 @@ from typing import Mapping
 from clipflow.core.files import digest_json, source_signature
 from clipflow.core.sqlite import atomic_write
 from clipflow.core.workspace import SHARED_SFX
-from clipflow.sound.sfx.clap_windows import POLICY, pack, unpack
-from clipflow.sound.sfx.index_store import (
+from clipflow.sound.sfx.indexing.clap_audio import POLICY, pack, unpack
+from clipflow.sound.sfx.indexing.index_store import (
     open_index,
     publish,
     read_entries,
     shared_vectors,
     version,
 )
+from clipflow.sound.sfx.indexing.retrieval import MAX_AGE_SECONDS, hybrid_top, load_snapshot
 from clipflow.sound.sfx.metadata import credits
-from clipflow.sound.sfx.retrieval import MAX_AGE_SECONDS, hybrid_top, load_snapshot
 from clipflow.source.catalog.catalog_cache import catalog_lock
 
 

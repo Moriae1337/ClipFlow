@@ -14,9 +14,8 @@ from clipflow.core.hardware import MODEL_BUILD, available_memory
 from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory as resolve_model_directory
 from clipflow.sound.mix.accents import RATE
-from clipflow.sound.sfx.background import BackgroundIndex
-from clipflow.sound.sfx.clap_onnx import FILES, ClapOnnx
-from clipflow.sound.sfx.clap_windows import SHORT, analyse
+from clipflow.sound.sfx.indexing.background import BackgroundIndex
+from clipflow.sound.sfx.indexing.clap_audio import FILES, SHORT, ClapOnnx, analyse
 from clipflow.sound.sfx.registry import default_libraries
 
 logger = logging.getLogger(__name__)
@@ -251,10 +250,10 @@ def warm_up(ws):
 
 def ready_paths(local, query, limit):
     """Rank only the sounds indexed so far, without starting or refreshing an index."""
-    from clipflow.sound.sfx.background import index_scope
-    from clipflow.sound.sfx.index_store import open_index
+    from clipflow.sound.sfx.indexing.background import index_scope
+    from clipflow.sound.sfx.indexing.index_store import open_index
+    from clipflow.sound.sfx.indexing.retrieval import hybrid_top, load_snapshot
     from clipflow.sound.sfx.metadata import credits
-    from clipflow.sound.sfx.retrieval import hybrid_top, load_snapshot
 
     backend = ClapBackend(local.workspace)
     with open_index(local.workspace) as db:
