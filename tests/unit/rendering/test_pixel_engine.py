@@ -14,6 +14,17 @@ from clipflow.picture.rendering.raster.stack_cpu import apply_sample, render_sta
 WIDTH, HEIGHT, FRAMES = 192, 108, 9
 MODES = ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not devices(), reason="No OpenCL graphics card"))]
 STACKS = {
+    "linear_graph": [dict(kind="effect_graph", nodes=[
+        dict(kind="apply", id="box", effect=dict(kind="box_blur")),
+        dict(kind="apply", id="dim", source="box", effect=dict(kind="opacity", value=0.5)),
+    ])],
+    "spin": [dict(kind="spin_blur", angle_deg=33, center_x=0.17)],
+    "spin_alpha": [dict(kind="opacity", value=0.55), dict(kind="spin_blur", angle_deg=145)],
+    "box": [dict(kind="box_blur", radius_x=0.015, radius_y=0.035, passes=2)],
+    "lens": [dict(kind="camera_lens_blur", blades=5, radius=0.04, rotation_deg=45)],
+    "compound": [dict(kind="compound_blur", max_sigma=0.035, blur_map="inverted_luma")],
+    "mask": [dict(kind="mask", shape="ellipse", feather=0.03)],
+    "scanlines": [dict(kind="scanlines", angle_deg=37, period=5)],
     "transform": [dict(kind="transform", scale=1.1, rotation_deg=3, offset_x=0.02)],
     "small": [dict(kind="transform", scale=0.6), dict(kind="opacity", value=0.5)],
     "tile": [dict(kind="motion_tile", mode="repeat", transform=dict(scale=0.5))],

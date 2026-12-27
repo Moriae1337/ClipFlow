@@ -188,8 +188,32 @@ async def describe_context(jobs, actions, guide_for, action):
     }
 
 
+def _render_docs(action: str | None) -> dict:
+    """Read only published rendering guides from the MCP installation."""
+    from importlib.metadata import distribution
+    from pathlib import Path
+
+    topics = ("fast-effects", "effect-benchmarks", "python-vfx", "edit-sources", "custom-vfx")
+    if action is None:
+        return dict(actions=topics, usage="Use project_context(guide_for='docs', action='<topic>').")
+    if action not in topics:
+        raise ValueError(f"Unknown rendering guide. Choose from {', '.join(topics)}.")
+    source = Path(__file__).resolve().parents[3]
+    path = source / "docs" / f"{action}.md"
+    if not (source / "pyproject.toml").is_file():
+        files = distribution("clipflow").files or ()
+        suffix = ("share", "clipflow", "docs", path.name)
+        guide = next((f for f in files if Path(f).parts[-4:] == suffix), None)
+        if guide is None:
+            raise FileNotFoundError(f"Missing ClipFlow guide: {action}.")
+        path = guide.locate()
+    return dict(topic=action, markdown=path.read_text(encoding="utf8"))
+
+
 async def _own_guide(jobs, group, action):
     """Return the guide of an action without a routed operation, else `None`."""
+    if group == "docs":
+        return await anyio.to_thread.run_sync(_render_docs, action)
     if group == "services" and action is None:
         return dict(services=await anyio.to_thread.run_sync(api_keys.refresh),
                     note="Local check only. not_visible may mean another Windows profile or sandbox. "

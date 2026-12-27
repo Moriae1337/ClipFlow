@@ -5,6 +5,7 @@ from math import floor
 import numpy as np
 
 from clipflow.core.contracts.effects.fractal_noise import NoiseSample
+from clipflow.picture.rendering.raster.fields import cached_field
 
 
 def _smooth(t):
@@ -30,6 +31,7 @@ def hash_plane(x: np.ndarray, y: np.ndarray, salt: int) -> np.ndarray:
     return (v >> 8).astype(np.float32) / 16777215.0
 
 
+@cached_field
 def noise_field(op: NoiseSample, width: int, height: int, *, channel: int = 0) -> np.ndarray:
     """Interpolate independent octaves in space and evolution, dropping subpixel octaves."""
     total = np.zeros((height, width), np.float32)

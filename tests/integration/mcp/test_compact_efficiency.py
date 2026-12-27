@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import wave
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -113,6 +114,36 @@ def test_delivery_copies_mp4_without_overwriting_or_escaping(tmp_path):
             call(server, "export_edit", action="deliver", options=dict(options, filename=name))
     with pytest.raises(ToolError):
         call(server, "export_edit", action="deliver", options={"video": result["output"], "filename": "new.mp4"})
+
+
+def test_render_guide_from_wheel_record(tmp_path, monkeypatch):
+    from importlib import metadata
+
+    from clipflow.agent.mcp import guides
+
+    monkeypatch.setattr(guides, "__file__", str(tmp_path / "site/clipflow/agent/mcp/guides.py"))
+    entry = metadata.PackagePath(str(Path("../../../share/clipflow/docs/fast-effects.md")))
+    entry.dist = Mock()
+    doc = tmp_path / "fast-effects.md"
+    doc.write_text("Installed guide", encoding="utf8")
+    entry.dist.locate_file.return_value = doc
+    monkeypatch.setattr(metadata, "distribution", lambda name: Mock(files=[entry]))
+    assert guides._render_docs("fast-effects")["markdown"] == "Installed guide"
+
+
+def test_render_guides_come_from_the_host(tmp_path, monkeypatch):
+    docs = Path(__file__).resolve().parents[3] / "docs"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs/python-vfx.md").write_text("Project text")
+    server = create_server(Mock())
+    index = json.loads(call(server, "project_context", guide_for="docs")[0].text)
+    assert {"python-vfx", "fast-effects", "effect-benchmarks", "edit-sources", "custom-vfx"} == set(index["actions"])
+    for topic in index["actions"]:
+        reply = call(server, "project_context", guide_for="docs", action=topic)
+        assert json.loads(reply[0].text)["markdown"] == (docs / f"{topic}.md").read_text(encoding="utf8")
+    with pytest.raises(ToolError, match="Unknown rendering guide"):
+        call(server, "project_context", guide_for="docs", action="../README")
 
 
 def test_batch_fields_are_small_and_full_schema_is_unchanged():

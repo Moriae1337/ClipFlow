@@ -17,12 +17,15 @@ from typing import Any, Callable, Optional
 import cv2
 import numpy as np
 
-from clipflow.core.contracts.effects.blur import DirectionalBlurSample, ZoomBlurSample
+from clipflow.core.contracts.effects.blur import DirectionalBlurSample, SpinBlurSample, ZoomBlurSample
+from clipflow.core.contracts.effects.effect_stack import ApplyNode, GraphSample, sample_leaf
 from clipflow.core.contracts.effects.lights import RaySample
+from clipflow.picture.rendering.pixel import filters
 from clipflow.picture.rendering.pixel.builtin_effects import AVERAGE, Call, is_identity, translate_sample
 from clipflow.picture.rendering.pixel.opencl import Buffer, OpenCLError, Queue, choose
-from clipflow.picture.rendering.pixel.translate import NUMBA, OPENCL, kernel
+from clipflow.picture.rendering.pixel.translate import NUMBA, OPENCL, kernel, spin_kernel
 from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, straight_rgb
+from clipflow.picture.rendering.raster.blurs import spin_matrices
 from clipflow.picture.rendering.raster.rows import by_rows
 
 logger = logging.getLogger(__name__)
@@ -211,6 +214,18 @@ def _blur_tables(size: int, sigma: float, *, compact: bool) -> tuple[tuple[np.nd
     return tuple(tables)
 
 
+@lru_cache(maxsize=2)
+def _spin_offsets(w: int, h: int, op: SpinBlurSample) -> np.ndarray:
+    """Split inverse affine coordinates into column and row terms as in warpAffine."""
+    poses = spin_matrices(w, h, op.angle_deg, op.center_x, op.center_y)
+    matrices = np.array([cv2.invertAffineTransform(matrix) for matrix in poses])
+    # Round each term at 10 bits, then add half a 5-bit step before the kernel shifts.
+    cols = np.rint(matrices[:, :, 0, None] * np.arange(w) * 1024).astype(np.int32)
+    rows = matrices[:, :, 1, None] * np.arange(h) + matrices[:, :, 2, None]
+    rows = np.rint(rows * 1024).astype(np.int32) + 16
+    return np.ascontiguousarray(np.concatenate((cols, rows), axis=2).transpose(0, 2, 1))
+
+
 class GraphicsCard:
     """Queue every pass of a frame at once and read back only the final bytes."""
 
@@ -244,6 +259,16 @@ class GraphicsCard:
             arguments += [picture.data, picture.width, picture.height]
         self.queue.run(code, arguments, (width, height))
         return Picture(out, width, height, "yuva" if encode or call.program.channels == 4 else "rgba")
+
+    def spin(self, picture: Picture, op: SpinBlurSample) -> Picture:
+        """Read all poses from the source in one pass without intermediate images."""
+        w, h = picture.width, picture.height
+        offsets = _spin_offsets(w, h, op)
+        code = self._kernel(("spin", picture.kind), lambda: spin_kernel(picture.kind))
+        out = self.queue.buffer(w * h * 16)
+        self._sent.append(offsets)
+        self.queue.run(code, [out, w, h, picture.data, self.queue.write(offsets), len(offsets)], (w, h))
+        return Picture(out, w, h, "yuva")
 
     def _table(self, size: int, sigma: float, compact: bool):
         key = (size, sigma, compact)
@@ -477,6 +502,17 @@ def backend():
     return _open("cpu", "") if isinstance(found, GraphicsCard) and found.name in _failed else found
 
 
+def _sequence(samples, width, height):
+    """Run linear graphs as stacks. Merges still need the graph evaluator."""
+    for sample in samples:
+        if isinstance(sample, GraphSample) and all(isinstance(node, ApplyNode) for node in sample.graph.nodes):
+            nodes = sample.graph.resolved_nodes(sample.progress, sample.transform_progress, frame_count=sample.frame_count)
+            for node in nodes:
+                yield sample_leaf(node.effect, sample.progress, width, height, sample.transform_progress, sample.frame_count)
+        else:
+            yield sample
+
+
 def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int, start: int, end: int, slow=()) -> list:
     """Sample a stack for every shutter pose, with `None` beside each effect that OpenCV should run.
 
@@ -487,8 +523,18 @@ def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int
     for pose in stack.motion_blur.sample_frames(frame - start, frame_count=end - start):
         samples = stack.sample(frame / frame_count, width=width, height=height,
                                transform_progress=(start + pose) / frame_count, frame_count=frame_count)
-        passes.append([(op, None if isinstance(engine, Processor) and isinstance(op, slow)
-                        else translate_sample(op, width, height)) for op in samples if not is_identity(op)])
+        calls = []
+        for op in _sequence(samples, width, height):
+            if is_identity(op):
+                continue
+            if isinstance(engine, GraphicsCard) and filters.supported(op):
+                call = op
+            elif isinstance(engine, Processor) and isinstance(op, slow):
+                call = None
+            else:
+                call = translate_sample(op, width, height)
+            calls.append((op, call))
+        passes.append(calls)
     return passes
 
 
@@ -498,7 +544,7 @@ def adjusts(stack, width: int, height: int, frame: int, frame_count: int) -> boo
     if engine is None:
         return False
     passes = _passes(engine, stack, width, height, frame, frame_count, 0, frame_count)
-    return not any(passes) or any(isinstance(call, Call) for calls in passes for _, call in calls)
+    return not any(passes) or any(call is not None for calls in passes for _, call in calls)
 
 
 def adjust_rgb24(
@@ -585,9 +631,16 @@ def render_picture(
     start, end = segment or (0, frame_count)
     passes = _passes(engine, stack, width, height, frame, frame_count, start, end, OPENCV_FASTER)
     # Sending float layers to a card only to pack them costs more than it saves. Memory is shared with Numba.
-    supported = any(isinstance(call, Call) for calls in passes for _, call in calls)
-    if not supported and (isinstance(engine, GraphicsCard) or as_layer):
-        return None
+    supported = any(call is not None for calls in passes for _, call in calls)
+    if not supported:
+        if as_layer:
+            return None
+        if isinstance(engine, GraphicsCard):
+            if len(passes) != 1 or not passes[0]:
+                return None
+            engine = _open("cpu", "")
+            if engine is None:
+                return None
     try:
         if isinstance(engine, GraphicsCard):
             with engine.lock:
@@ -670,7 +723,14 @@ def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, fra
                 continue
             if layer is not None:
                 picture, layer = engine.send(layer, width, height, "yuva"), None
-            picture = apply_call(engine, call, picture, frame / frame_count, frame)
+            if isinstance(call, Call):
+                picture = apply_call(engine, call, picture, frame / frame_count, frame)
+            elif isinstance(call, SpinBlurSample):
+                picture = engine.spin(picture, call)
+            else:
+                if picture.kind == "i420":
+                    picture = apply_call(engine, translate_sample(1.0, width, height), picture, 0.0, 0)
+                picture = Picture(filters.filter_layer(engine, picture, call), width, height, "yuva")
         if len(passes) == 1 and layer is not None:
             return layer
         if layer is not None:

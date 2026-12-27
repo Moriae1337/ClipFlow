@@ -54,6 +54,7 @@ from clipflow.core.contracts.effects.warps import (
 from clipflow.core.contracts.mask import MaskSample
 from clipflow.picture.rendering.raster.blend import LUMA, merge_layer
 from clipflow.picture.rendering.raster.blurs import (
+    COMPOUND_LEVELS,
     box_blur,
     camera_lens_blur,
     chromatic_aberration,
@@ -84,9 +85,11 @@ from clipflow.picture.rendering.raster.draw_warps import (
     ripple,
     twirl,
 )
+from clipflow.picture.rendering.raster.fields import cached_field
 from clipflow.picture.rendering.raster.meshes import bezier_warp, mesh_warp
 
 
+@cached_field
 def mask_coverage(mask: MaskSample, width: int, height: int, *, preview: bool = False) -> np.ndarray:
     """Compute pixel-center coverage using the requested legacy boundary policy."""
     # Hard and subpixel edges are sensitive to rounding at the inclusion boundary.
@@ -165,7 +168,7 @@ def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, rgb_luma: bool)
             levels = 1 - levels
 
     # Use more levels near focus. Map Gaussian strength to a fractional level index.
-    knots = (0, 1/32, 1/16, 1/8, 1/4, 3/8, 1/2, 3/4, 1)
+    knots = COMPOUND_LEVELS
     if not levels.any():
         return layer
     if levels.min() == 1:

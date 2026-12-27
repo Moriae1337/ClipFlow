@@ -50,6 +50,19 @@ def fold(x, y, src):
 def effect(src):
     return fold(src)
 """
+_SCANLINES = f"""
+dx = {_FREE}
+dy = {_FREE}
+phase = {_FREE}
+intensity = {_FREE}
+def shade(x, y, src):
+    r, g, b = src(x, y)
+    t = (x + 0.5 - width / 2) * dx + (y + 0.5 - height / 2) * dy - phase
+    k = 1 - intensity * (0.5 + 0.5 * cos(2 * pi * t))
+    return r * k, g * k, b * k
+def effect(src):
+    return shade(src)
+"""
 _LINE = f"""
 dx = {_FREE}
 dy = {_FREE}
@@ -383,6 +396,11 @@ def translate_sample(op, width: int, height: int) -> Optional[Call]:
         return _bend(op, width, height)
     if isinstance(op, AberrationSample):
         return Call(parse_effect(_ABERRATION), dict(amount=op.amount, cx=op.x_px, cy=op.y_px))
+    if isinstance(op, StyleSample) and op.kind == "scanlines" and op.params["intensity"]:
+        p = op.params
+        angle = radians(p["angle_deg"] % 360)
+        return Call(parse_effect(_SCANLINES), dict(dx=-sin(angle) / p["period"], dy=cos(angle) / p["period"],
+                                                  phase=p["phase"] % 1, intensity=p["intensity"]))
     if isinstance(op, StyleSample) and op.kind == "chromatic_blur" and max(op.params.values()) <= 0.25:
         return Call(parse_effect(_CHROMATIC_BLUR), dict(op.params))
     if isinstance(op, RaySample):
