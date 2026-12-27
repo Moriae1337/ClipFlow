@@ -15,7 +15,7 @@ def _clip(asset, source_start, start, end, **extra):
 def _plan(clips, **extra):
     edit = dict(music_path="bed.wav", music_start=10.0, music_end=16.0, clips=clips)
     edit.update(extra.pop("edit", {}))
-    return dict(version=1, fps=24, width=1280, height=720, edit=edit, **extra)
+    return dict(version=2, fps=24, width=1280, height=720, edit=edit, **extra)
 
 
 BASE = [_clip("a.mp4", 1, 10, 12), _clip("b.mp4", 5, 12, 14), _clip("c.mp4", 0, 14, 16)]

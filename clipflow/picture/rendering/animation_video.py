@@ -333,7 +333,7 @@ def apply_timed_effect(
     if effect.mask:
         h, w = image.shape[:2]
         mask = effect.mask.sample(row["progress"], width=w, height=h)
-        weight = weight * mask_coverage(mask, w, h, preview=True)[..., None]
+        weight = weight * mask_coverage(mask, w, h)[..., None]
     if coverage is not None:
         weight = weight * coverage[..., None]
     return image + (processed - image) * weight

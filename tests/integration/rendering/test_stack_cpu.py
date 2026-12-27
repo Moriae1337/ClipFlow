@@ -6,9 +6,9 @@ import pytest
 from clipflow.core.contracts.effects.blur import BlurEffect
 from clipflow.core.contracts.effects.compositing import MotionBlur
 from clipflow.core.contracts.effects.effect_stack import EffectStack, MaskEffect, OpacityEffect
-from clipflow.core.contracts.effects.transform import TransformEffect
+from clipflow.core.contracts.effects.transform import TransformEffect, TransformSample
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarKey
-from clipflow.picture.rendering.raster.stack_cpu import render_stack
+from clipflow.picture.rendering.raster.stack_cpu import apply_sample, render_stack
 
 
 def run(*effects):
@@ -155,7 +155,7 @@ def test_compound_luma_uses_straight_signal_and_intermediate_sigma():
     layer *= 0.5
 
     def apply(**op):
-        return render_stack(layer, EffectStack(effects=[op]), 0, frame_count=1)
+        return render_stack(layer, EffectStack(effects=[op]), 0, frame_count=1, yuv=True)
 
     half = apply(kind="blur", sigma=0.025)
     full = apply(kind="blur", sigma=0.05)
@@ -167,6 +167,27 @@ def test_compound_luma_uses_straight_signal_and_intermediate_sigma():
     np.testing.assert_array_equal(inverse[:, 60:], layer[:, 60:])
     np.testing.assert_allclose(inverse[:, :20], full[:, :20])
     assert abs(out[40, 40, 1] - 0.5 * (layer[40, 40, 1] + full[40, 40, 1])) > 1
+
+
+def test_compound_blur_uses_straight_rgb_luma_by_default():
+    layer = np.zeros((40, 40, 4), np.float32)
+    layer[..., 3] = 0.5
+    layer[:, 20, :3] = 0.5
+    stack = EffectStack(effects=[dict(kind="compound_blur", max_sigma=0.05)])
+    full = EffectStack(effects=[dict(kind="blur", sigma=0.05)])
+    result = render_stack(layer, stack, 0, frame_count=1)
+    blurred = render_stack(layer, full, 0, frame_count=1)
+    np.testing.assert_allclose(result[:, 20], blurred[:, 20])
+    np.testing.assert_array_equal(result[:, 19], layer[:, 19])
+
+
+def test_transform_uses_the_same_pixel_centers_with_and_without_alpha():
+    layer = np.random.default_rng(0).random((64, 80, 4), dtype=np.float32)
+    layer[..., 3] = 1
+    pose = TransformSample(32.7234, 17.8325, 1.25, -2, 1.2, 37)
+    rgb = apply_sample(layer[..., :3], pose, frame=0, scope=0)
+    rgba = apply_sample(layer, pose, frame=0, scope=0)
+    np.testing.assert_array_equal(rgb, rgba[..., :3])
 
 
 def test_compound_map_curves_and_zero():

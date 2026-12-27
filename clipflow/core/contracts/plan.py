@@ -3,7 +3,7 @@
 from math import isfinite
 from typing import List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.effects.transition import Transition, TransitionWindow, validate_windows
@@ -34,6 +34,8 @@ class TimelineClip(BaseModel):
     :ivar timeline_end: Out-point on the original music file's time axis.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     asset_path: str = Field(..., description="File path to the raw video media file")
     source_start: float = Field(..., ge=0.0, description="In-point in original video file in seconds")
     source_end: float = Field(..., gt=0.0, description="Out-point in original video file in seconds")
@@ -63,20 +65,6 @@ class TimelineClip(BaseModel):
         default=None,
         description="Crop that fills the output frame, before effects. Null fits the whole picture inside it.",
     )
-
-    @model_serializer(mode="wrap")
-    def serialize_clip(self, handler):
-        """Preserve the serialized shape of constant-speed clips."""
-        data = handler(self)
-        if self.time_map is None:
-            data.pop("time_map", None)
-        if self.interpolation == "off":
-            data.pop("interpolation", None)
-        if self.effect_stack is None:
-            data.pop("effect_stack", None)
-        if self.framing is None:
-            data.pop("framing", None)
-        return data
 
     @property
     def clip_duration(self) -> float:
@@ -145,6 +133,8 @@ class TimelineClip(BaseModel):
 class DialogueOverlay(BaseModel):
     """An isolated source-voice excerpt placed over the music bed."""
 
+    model_config = ConfigDict(extra="forbid")
+
     # Source bounds address the prepared stem; timeline_start uses the music clock.
     asset_path: str = Field(..., description="Path to the isolated voice stem")
     source_start: float = Field(..., ge=0.0, description="Phrase in-point in the isolated source stem")
@@ -198,6 +188,8 @@ class EditPlan(BaseModel):
     :ivar clips: Ordered timeline clips.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     music_path: str = Field(..., description="File path to the selected music track")
     music_start: float = Field(default=0.0, ge=0.0, description="In-point of the music track in seconds")
     music_end: float = Field(..., gt=0.0, description="Out-point of the music track in seconds")
@@ -211,16 +203,6 @@ class EditPlan(BaseModel):
         default=None, strict=True, gt=0, description="Output frame rate for transition durations and handles."
     )
     transitions: Tuple[PlanTransition, ...] = ()
-
-    @model_serializer(mode="wrap")
-    def serialize_plan(self, handler):
-        """Keep legacy plan snapshots unchanged when no new fields are used."""
-        data = handler(self)
-        if self.transition_fps is None:
-            data.pop("transition_fps", None)
-        if not self.transitions:
-            data.pop("transitions", None)
-        return data
 
     @model_validator(mode="after")
     def validate_transitions(self) -> "EditPlan":

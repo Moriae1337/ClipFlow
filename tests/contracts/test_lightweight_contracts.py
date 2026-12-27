@@ -23,15 +23,14 @@ importlib.import_module({module!r})
     assert result.returncode == 0, result.stderr
 
 
-def test_plan_discards_retired_effects_when_loading_existing_artifacts():
+def test_edit_plan_round_trips_defaults_and_rejects_retired_fields():
     from clipflow.core.contracts.plan import EditPlan
 
-    plan = EditPlan.model_validate(dict(
-        music_path="music.wav", music_end=2,
-        sfx_overlays=[dict(asset_path="missing-effect.wav", source_start=0, source_end=1,
-                           timeline_start=0, event_id="old", description="hit",
-                           original_source="video.mp4", original_start=0, original_end=1)],
-    ))
-    assert set(plan.model_dump()) == {
-        "music_path", "music_start", "music_end", "clips", "dialogue_overlays",
-    }
+    clip = dict(asset_path="video.mp4", source_start=0, source_end=2, timeline_start=0, timeline_end=2)
+    plan = EditPlan(music_path="music.wav", music_end=2, clips=[clip])
+    data = plan.model_dump(mode="json")
+    assert data["transitions"] == [] and data["transition_fps"] is None
+    assert data["clips"][0]["effect_stack"] is None and data["clips"][0]["time_map"] is None
+    assert EditPlan.model_validate(data) == plan
+    with pytest.raises(ValueError, match="sfx_overlays"):
+        EditPlan.model_validate(dict(data, sfx_overlays=[]))

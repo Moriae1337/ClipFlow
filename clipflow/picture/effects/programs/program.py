@@ -53,7 +53,7 @@ def render_windowed(
             (op,) = single.sample(
                 progress, width=width, height=height, transform_progress=poses[k] / count, frame_count=count
             )
-            result = apply_sample(image, op, frame=local, scope=id(effect), maps=maps, rgb_luma=True)
+            result = apply_sample(image, op, frame=local, scope=id(effect), maps=maps)
             image = result if np.isscalar(weight) and weight == 1 else (1 - weight) * image + weight * result
         if samples == 1:
             return image
@@ -108,7 +108,7 @@ def render_program(layer, program: EffectProgram, frame: int, *, maps=None, hist
             image = render_windowed(image, item, frame, program.frames, maps=maps)
             continue
         if isinstance(item, EffectStack):
-            image = render_stack(image, item, frame, frame_count=program.frames, maps=maps, rgb_luma=True)
+            image = render_stack(image, item, frame, frame_count=program.frames, maps=maps)
             continue
         if isinstance(item, TemporalEffect):
             if item.active(frame, program.frames):

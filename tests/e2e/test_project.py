@@ -65,17 +65,20 @@ def test_project(tmp_path, monkeypatch):
     )
     assert render_project(ws, plan)["total"] == 24
     snapshot = plan.model_dump(mode="json")
-    assert "layers" not in snapshot
+    assert snapshot["version"] == 2
+    assert snapshot["layers"] == [] and snapshot["audio_lock"] is None
+    with pytest.raises(ValueError, match="version"):
+        ProjectPlan.model_validate(dict(snapshot, version=1))
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         ProjectPlan(**snapshot, typography=None, subtitles=None)
-    assert ProjectPlan(**snapshot, layers=[]).model_dump_json() == plan.model_dump_json()
+    assert ProjectPlan.model_validate(snapshot).model_dump_json() == plan.model_dump_json()
     title = dict(id="title", source_id="title.png", start_frame=23, duration_frames=1)
-    layered = ProjectPlan(**snapshot, layers=[title])
+    layered = ProjectPlan.model_validate(dict(snapshot, layers=[title]))
     restored = ProjectPlan.model_validate_json(layered.model_dump_json())
     assert restored == layered
     for change, message in (({"duration_frames": 2}, "extends beyond"), ({"id": "base"}, "Duplicate layer")):
         with pytest.raises(ValueError, match=message):
-            render_project(ws, ProjectPlan(**snapshot, layers=[{**title, **change}]))
+            render_project(ws, ProjectPlan.model_validate(dict(snapshot, layers=[{**title, **change}])))
     with pytest.raises(FileNotFoundError, match="title.png"):
         render_project(ws, restored, render=True)
     from PIL import Image
@@ -155,7 +158,7 @@ def test_project(tmp_path, monkeypatch):
         render_project(ws, "../escaped.json")
     future = plan.model_dump(mode="json")
     future["edit"]["clips"][0]["unknown_stack"] = []
-    with pytest.raises(ValueError, match="Unsupported TimelineClip"):
+    with pytest.raises(ValueError, match="unknown_stack"):
         ProjectPlan.model_validate(future)
     assert result["qa"]["anchors"][0]["source_pts"] == pytest.approx(0.125)
     assert result["qa"]["anchors"][1]["status"] == "ambiguous"

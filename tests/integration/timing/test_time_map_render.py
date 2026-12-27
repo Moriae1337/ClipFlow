@@ -27,8 +27,8 @@ def plan(video="input.mkv", music="music.wav", mode="off"):
     return EditPlan(music_path=music, music_end=2, clips=[clip])
 
 
-def test_default_omitted_and_mapped_options_round_trip():
-    assert "interpolation" not in plan().model_dump_json()
+def test_default_and_mapped_options_round_trip():
+    assert plan().model_dump()["clips"][0]["interpolation"] == "off"
     for mode in ("auto", "rife", "film"):
         original = plan(mode=mode)
         assert EditPlan.model_validate_json(original.model_dump_json()) == original

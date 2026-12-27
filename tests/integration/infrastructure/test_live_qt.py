@@ -1046,7 +1046,7 @@ def test_qt_keys_work_on_every_installed_windows_layout(tmp_path):
 def _project_render(root: Path, color: str, clips: list) -> Path:
     root.mkdir(parents=True)
     video = _movie(root / "preview.mp4", color)
-    plan = dict(version=1, fps=24, edit=dict(music_path="bed.wav", music_start=0, music_end=2, clips=clips))
+    plan = dict(version=2, fps=24, edit=dict(music_path="bed.wav", music_start=0, music_end=2, clips=clips))
     (root / "project.json").write_text(json.dumps(plan))
     (root / "report.json").write_text(json.dumps(dict(output="preview.mp4", start=0, end=48, total=48)))
     return video

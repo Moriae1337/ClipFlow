@@ -32,6 +32,8 @@ def test_word_lands_at_cue_across_a_cut_with_padding(speech):
     assert not problems and picture == clips
     voice, = cut_report.list_voices(voices)
     assert voice["at_clip"] == 0 and voice["song_start"] == pytest.approx(11.537)
+    assert voice["song_end"] == pytest.approx(13.037)
+    assert "at" not in voice and "duration" not in voice
     assert voice["word_sync"]["predicted_song_time"] == 12.237
     evidence, = caption_words(speech, lines, voices, 10, 14)
     assert [w["word"] for w in evidence["words"]] == ["it", "open"]

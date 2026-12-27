@@ -3,9 +3,9 @@
 from dataclasses import dataclass
 from typing import Iterable, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
-from clipflow.core.contracts.effects.visual_recipe import InputMode, VisualRecipe
+from clipflow.core.contracts.effects.visual_recipe import VisualRecipe
 
 
 @dataclass(frozen=True)
@@ -44,22 +44,17 @@ class TransitionWindow:
         return min(frame, self.end - self.held_tail - 1), max(frame, self.start + self.held_head)
 
 
-class _Placement(BaseModel):
-    """Preserve legacy field ordering in saved plans, schemas and revision hashes."""
-
-    after_clip: int = Field(strict=True, ge=0)
-    duration_frames: int = Field(strict=True, gt=0)
-    alignment: Literal["start", "center", "end"] = "center"
-    mode: InputMode = "cut"
-    shortage: Literal["error", "hold"] = "error"
-
-
-class Transition(VisualRecipe, _Placement):
+class Transition(VisualRecipe):
     """Anchor an effect window to a cut or nearby beat without moving the cut.
 
     Cut processes the visible layer only. Over composites incoming over outgoing.
     Center places the extra frame of an odd duration after the anchor.
     """
+
+    after_clip: int = Field(strict=True, ge=0)
+    duration_frames: int = Field(strict=True, gt=0)
+    alignment: Literal["start", "center", "end"] = "center"
+    shortage: Literal["error", "hold"] = "error"
 
     def window(
         self,

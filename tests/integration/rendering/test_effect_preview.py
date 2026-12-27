@@ -139,7 +139,7 @@ def test_framing_crops_source_pixels(media, tmp_path):
         check=True, timeout=15,
     )
     base = dict(asset_path=str(source), source_start=0, source_end=0.5, timeline_start=1, timeline_end=1.5)
-    assert "framing" not in TimelineClip(**base).model_dump(mode="json")
+    assert TimelineClip(**base).model_dump(mode="json")["framing"] is None
     seen = {}
     for x in (0, 1):
         plan = EditPlan(music_path=media[1], music_start=1, music_end=1.5,

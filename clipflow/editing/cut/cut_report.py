@@ -121,11 +121,11 @@ def _cut_offsets(cut: CutAttempt) -> List[dict]:
 
 
 def list_voices(voices: List[dict]) -> List[dict]:
-    """Include exact song and source times alongside legacy display values."""
+    """Report exact voice intervals on the song and source clocks."""
     listed = []
     for v in voices:
-        row = dict(line=v["line"], text=v["text"], at=v["at"] if "at_music" in v else round(v["at"], 2),
-                   duration=round(v["duration"], 2), at_clip=v["at_clip"], source_start=v["source_start"],
+        row = dict(line=v["line"], text=v["text"], at_clip=v["at_clip"],
+                   source_start=v["source_start"],
                    source_end=v["source_end"], song_start=v["at"], song_end=v["at"] + v["duration"])
         row.update({key: v[key] for key in ("at_music", "offset", "relative_clip", "gain", "duck_db", "audio", "word_sync")
                     if key in v})

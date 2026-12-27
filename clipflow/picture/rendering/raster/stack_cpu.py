@@ -89,18 +89,14 @@ from clipflow.picture.rendering.raster.fields import cached_field
 
 
 @cached_field
-def mask_coverage(mask: MaskSample, width: int, height: int, *, preview: bool = False) -> np.ndarray:
-    """Compute pixel-center coverage using the requested legacy boundary policy."""
+def mask_coverage(mask: MaskSample, width: int, height: int) -> np.ndarray:
+    """Compute mask coverage at pixel centers."""
     # Hard and subpixel edges are sensitive to rounding at the inclusion boundary.
-    dtype = np.float64 if preview or mask.feather_px < 1 else np.float32
+    dtype = np.float64 if mask.feather_px < 1 else np.float32
     dx = np.arange(width, dtype=dtype) + 0.5 - mask.x_px
     dy = np.arange(height, dtype=dtype)[:, None] + 0.5 - mask.y_px
     angle = mask.angle_deg % 360
-    if preview:
-        # Preserve Animation's rounding at hard diagonal boundaries.
-        rad = np.deg2rad(angle)
-        c, s = np.round([np.cos(rad), np.sin(rad)], 15)
-    elif angle % 90 == 0:
+    if angle % 90 == 0:
         c, s = ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle // 90)]
     else:
         c, s = cos(radians(angle)), sin(radians(angle))
@@ -144,7 +140,7 @@ def _blur(layer: np.ndarray, blur: BlurSample) -> np.ndarray:
     return result
 
 
-def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, rgb_luma: bool) -> np.ndarray:
+def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, yuv: bool) -> np.ndarray:
     """Interpolate neighboring Gaussian levels at each output pixel."""
     if not op.max_sigma_px:
         return layer
@@ -154,12 +150,11 @@ def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, rgb_luma: bool)
         levels = mask_coverage(op.blur_map, layer.shape[1], layer.shape[0])
     else:
         alpha = layer[..., 3]
-        if rgb_luma:
+        if not yuv:
             luma = layer[..., :3] @ LUMA
             levels = np.divide(luma, alpha, out=np.zeros_like(alpha), where=alpha > 0)
             np.clip(levels, 0, 1, out=levels)
         else:
-            # Legacy callers provide YUV levels even when texture generation is disabled.
             levels = np.full_like(alpha, 16)
             np.divide(layer[..., 0], alpha, out=levels, where=alpha > 0)
             levels = np.clip((levels - 16) / 219, 0, 1)
@@ -191,21 +186,15 @@ def _compound_blur(layer: np.ndarray, op: CompoundBlurSample, *, rgb_luma: bool)
 
 def _warp(layer: np.ndarray, op: TransformSample, border: int = cv2.BORDER_REFLECT_101) -> np.ndarray:
     """Map pixel centers with bilinear interpolation and the selected edge policy."""
-    if layer.shape[2] == 3:
-        # Legacy Animation passes a single-precision pivot through OpenCV.
-        pivot = (op.anchor_x_px - 0.5, op.anchor_y_px - 0.5)
-        matrix = cv2.getRotationMatrix2D(pivot, -op.rotation_deg, op.scale)
-        matrix[:, 2] += np.array((op.offset_x_px, op.offset_y_px))
-    else:
-        angle = radians(op.rotation_deg)
-        c, s = op.scale * cos(angle), op.scale * sin(angle)
-        x, y = op.map_point(0.5, 0.5)
-        matrix = np.array([[c, -s, x - 0.5], [s, c, y - 0.5]])
+    angle = radians(op.rotation_deg)
+    c, s = op.scale * cos(angle), op.scale * sin(angle)
+    x, y = op.map_point(0.5, 0.5)
+    matrix = np.array([[c, -s, x - 0.5], [s, c, y - 0.5]])
     height, width = layer.shape[:2]
     return cv2.warpAffine(layer, matrix, (width, height), borderMode=border)
 
 
-def _graph(image, op: GraphSample, *, frame, scope, maps, yuv, matrix, rgb_luma):
+def _graph(image, op: GraphSample, *, frame, scope, maps, yuv, matrix):
     """Keep branch outputs only through their last use in this shutter pose."""
     nodes = op.graph.resolved_nodes(op.progress, op.transform_progress, frame_count=op.frame_count)
     remaining = Counter(key for node in nodes for key in node.inputs)
@@ -216,7 +205,7 @@ def _graph(image, op: GraphSample, *, frame, scope, maps, yuv, matrix, rgb_luma)
             leaf = sample_leaf(node.effect, op.progress, width, height, op.transform_progress, op.frame_count)
             result = apply_sample(
                 cache[node.source], leaf, frame=frame, scope=scope, maps=maps,
-                yuv=yuv, matrix=matrix, rgb_luma=rgb_luma, progress=op.progress,
+                yuv=yuv, matrix=matrix, progress=op.progress,
             )
         else:
             opacity = sample_strength(node.opacity, op.progress)
@@ -280,7 +269,6 @@ def apply_sample(
     maps: Optional[MapReader] = None,
     yuv: bool = False,
     matrix: Literal["bt601", "bt709"] = "bt601",
-    rgb_luma: bool = False,
     progress: float = 0.0,
 ) -> np.ndarray:
     """Evaluate a typed sample on straight Animation RGB or premultiplied stack data.
@@ -296,12 +284,12 @@ def apply_sample(
         return colored(image, op, space)
     if isinstance(op, GraphSample):
         return _graph(
-            image, op, frame=frame, scope=scope, maps=maps, yuv=yuv, matrix=matrix, rgb_luma=rgb_luma,
+            image, op, frame=frame, scope=scope, maps=maps, yuv=yuv, matrix=matrix,
         )
     if isinstance(op, BlurSample):
         return soften(image, op.sigma_px) if preview else _blur(image, op)
     if isinstance(op, CompoundBlurSample):
-        return _compound_blur(image, op, rgb_luma=rgb_luma)
+        return _compound_blur(image, op, yuv=yuv)
     if isinstance(op, DisplacementSample):
         if op.noise is not None or op.wave is not None:
             return displace(image, op, None)
@@ -344,7 +332,6 @@ def render_stack(
     maps: Optional[MapReader] = None,
     yuv: bool = False,
     matrix: Literal["bt601", "bt709"] = "bt601",
-    rgb_luma: bool = False,
 ) -> np.ndarray:
     """Apply one stack without mutating the input. Identity may share storage.
 
@@ -352,15 +339,12 @@ def render_stack(
         layer: H×W×4 float32 premultiplied channels with alpha in [0, 1].
         frame: Local output index on the full effect clock.
         frame_count: Duration of the effect in output frames.
-        yuv: Use limited-range YUV for textures and light effects.
+        yuv: Interpret color channels as limited-range YUV instead of normalized RGB.
         matrix: Conversion matrix for YUV light effects.
-        rgb_luma: Use normalized RGB luma for compound blur in a mixed program.
         maps: Render-local source for frame-indexed displacement maps.
         segment_start: Inclusive shutter boundary on the effect clock.
         segment_end: Exclusive shutter boundary, defaulting to frame_count.
     """
-    if yuv and rgb_luma:
-        raise ValueError("RGB luma requires an RGB layer.")
     if layer.ndim != 3 or layer.shape[2] != 4 or layer.dtype != np.float32 or not layer.size:
         raise ValueError("Expected a nonempty float32 four-channel layer.")
     height, width = layer.shape[:2]
@@ -383,7 +367,7 @@ def render_stack(
         ):
             image = apply_sample(
                 image, op, frame=frame, scope=id(stack), maps=maps, yuv=yuv, matrix=matrix,
-                rgb_luma=rgb_luma, progress=frame / frame_count,
+                progress=frame / frame_count,
             )
         if len(poses) == 1:
             return image

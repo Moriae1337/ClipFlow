@@ -2,10 +2,10 @@
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+from pydantic import BaseModel, ConfigDict, Field
 
 from clipflow.core.contracts.layer import VisualLayer
-from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
+from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.sound.audio_timeline import AudioLock, AudioTimeline
 
 MAX_WAIT_SECONDS = 120
@@ -47,7 +47,7 @@ class Marker(_Record):
 class ProjectPlan(_Record):
     """Keep source edits on the music clock and finishing layers on the preview clock."""
 
-    version: Literal[1] = 1
+    version: Literal[2] = 2
     edit: EditPlan
     animation: list[dict] = Field(
         default_factory=list,
@@ -64,32 +64,3 @@ class ProjectPlan(_Record):
     fps: int = Field(default=24, ge=1, le=120)
     crf: int = Field(default=17, ge=0, le=51)
     layers: tuple[VisualLayer, ...] = ()
-
-    @model_serializer(mode="wrap")
-    def serialize_project(self, handler):
-        """Omit absent layers and audio locks to keep project revisions stable."""
-        data = handler(self)
-        if self.audio_lock is None:
-            data.pop("audio_lock", None)
-        if not self.layers:
-            data.pop("layers", None)
-        return data
-
-    @field_validator("edit", mode="before")
-    @classmethod
-    def reject_unknown_edit_fields(cls, value):
-        """Reject unknown edit fields before nested models can discard them."""
-        if isinstance(value, dict):
-
-            def check(item, schema):
-                if isinstance(item, dict) and set(item).difference(schema.model_fields):
-                    raise ValueError(
-                        f"Unsupported {schema.__name__} fields: {sorted(set(item) - schema.model_fields.keys())}"
-                    )
-
-            check(value, EditPlan)
-            for name, schema in (("clips", TimelineClip), ("dialogue_overlays", DialogueOverlay)):
-                if isinstance(value.get(name), (list, tuple)):
-                    for item in value[name]:
-                        check(item, schema)
-        return value

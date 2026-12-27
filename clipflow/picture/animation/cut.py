@@ -34,7 +34,7 @@ def cut_reference(workspace: Workspace, path: str, fps: int) -> tuple[CutReferen
     edit = EditPlan.model_validate_json(raw)
     if not edit.clips or type(fps) is not int or not 1 <= fps <= 240:
         raise ValueError("Expected video clips and a positive integer preview rate up to 240.")
-    if getattr(edit, "transition_fps", None) not in (None, fps):
+    if edit.transition_fps not in (None, fps):
         raise ValueError("Output rate must match the transition clock.")
     total = preview_frame(edit.music_end, edit.music_start, fps)
     shots = tuple(Shot(index=i, start=preview_frame(c.timeline_start, edit.music_start, fps),

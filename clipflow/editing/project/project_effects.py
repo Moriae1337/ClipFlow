@@ -2,7 +2,6 @@
 
 import json
 from collections import Counter
-from hashlib import sha256
 from math import floor
 from typing import Literal
 from uuid import uuid4
@@ -16,7 +15,7 @@ from clipflow.core.contracts.layer import VisualLayer
 from clipflow.core.contracts.project import ProjectPlan
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.contracts.scalar_curve import ScalarCurve
-from clipflow.core.files import write_json_atomic
+from clipflow.core.files import digest_json, write_json_atomic
 from clipflow.core.plans import load_project_plan
 from clipflow.picture.effects.custom_recipes import Snapshot, detached_body, save_custom
 
@@ -127,7 +126,7 @@ def _join_info(step, window, fps):
 def project_effects(ws, request):
     """Inspect the plan or save a selected layer or join after verifying its revision."""
     plan = load_project_plan(ws, request.plan, allow_edit_snapshot=True)
-    revision = sha256(plan.model_dump_json().encode()).hexdigest()
+    revision = digest_json(plan.model_dump(mode="json"))
     frame = request.frame if request.frame is not None else floor(request.seconds * plan.fps)
     layers = _active(plan, frame)
     if isinstance(request, ExtractRecipe):
