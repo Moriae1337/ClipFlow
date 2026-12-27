@@ -41,47 +41,79 @@ INTERFACES = ("clipflow.agent.mcp", "clipflow.cli")
 MAX_MODULE_LINES = 1500
 
 
-def _module_name(path, root):
-    parts = path.relative_to(root).with_suffix("").parts
-    if parts[-1] == "__init__":
-        parts = parts[:-1]
-    return ".".join(("clipflow", *parts))
+class Module:
+    """Collect import evidence once, discarding the syntax tree after each file."""
+
+    def __init__(self, name, source, *, package=False):
+        self.lines = len(source.splitlines())
+        self.alias = "sys.modules[__name__]" in source
+        self.imports = set()
+        self.references = []
+        self.commands = set()
+        parent = name if package else name.rpartition(".")[0]
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Import):
+                for item in node.names:
+                    self.imports.add(item.name)
+                    self.references.append((node.lineno, item.name))
+            elif isinstance(node, ast.ImportFrom):
+                base = importlib.util.resolve_name("." * node.level + (node.module or ""), parent)
+                self.imports.add(base)
+                self.references.append((node.lineno, base))
+                self.references.extend((node.lineno, f"{base}.{item.name}") for item in node.names)
+            elif isinstance(node, ast.Call) and node.args and (
+                isinstance(node.func, ast.Name) and node.func.id == "import_module"
+                or isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "importlib" and node.func.attr == "import_module"
+            ):
+                arg = node.args[0]
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    self.references.append((node.lineno, arg.value))
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("clipflow."):
+                self.commands.add(node.value)
+
+    def dependencies(self, modules, *, commands=False):
+        """Include imported parent packages and optionally names launched with `-m`."""
+        names = {name for _, name in self.references}
+        if commands:
+            names.update(self.commands)
+        for name in names:
+            while name:
+                if name in modules:
+                    yield name
+                name = name.rpartition(".")[0]
 
 
-def _architecture_violations(source, module, aliases):
-    package = module.rpartition(".")[0]
+@pytest.fixture(scope="module")
+def modules():
+    root = PROJECT_ROOT / "clipflow"
+    result = {}
+    for path in root.rglob("*.py"):
+        parts = path.relative_to(root).with_suffix("").parts
+        package = parts[-1] == "__init__"
+        name = ".".join(("clipflow", *(parts[:-1] if package else parts)))
+        result[name] = Module(name, path.read_text(encoding="utf-8"), package=package)
+    return result
+
+
+def _architecture_violations(info, module, aliases):
     owner = _package(module)
     violations = []
-    for node in ast.walk(ast.parse(source)):
-        references = []
-        if isinstance(node, ast.Import):
-            references = [item.name for item in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
-            if base:
-                references = [base, *[f"{base}.{item.name}" for item in node.names]]
-        elif isinstance(node, ast.Call) and (
-            isinstance(node.func, ast.Name) and node.func.id == "import_module"
-            or isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "importlib" and node.func.attr == "import_module"
-        ):
-            if node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                references = [node.args[0].value]
-        for reference in references:
-            if any(reference == alias or reference.startswith(alias + ".") for alias in aliases | LEGACY_PACKAGES):
-                violations.append(f"{node.lineno}: legacy {reference}")
-            parts = reference.split(".")
-            if len(parts) < 2 or parts[0] != "clipflow":
-                continue
-            target = _package(reference)
-            if owner in FEATURES and target in FEATURES and target != owner and reference.startswith(ENGINES):
-                violations.append(f"{node.lineno}: foreign engine {reference}")
-            if reference.startswith(INTERFACES) and owner != "agent" and module not in ENTRY_MODULES:
-                violations.append(f"{node.lineno}: interface dependency {reference}")
-            if owner == "core.contracts" and target != "core.contracts" and reference != "clipflow.core":
-                violations.append(f"{node.lineno}: contract dependency {reference}")
-            if owner == "core" and target in FEATURES:
-                violations.append(f"{node.lineno}: feature dependency {reference}")
+    for line, reference in info.references:
+        if any(reference == alias or reference.startswith(alias + ".") for alias in aliases | LEGACY_PACKAGES):
+            violations.append(f"{line}: legacy {reference}")
+        parts = reference.split(".")
+        if len(parts) < 2 or parts[0] != "clipflow":
+            continue
+        target = _package(reference)
+        if owner in FEATURES and target in FEATURES and target != owner and reference.startswith(ENGINES):
+            violations.append(f"{line}: foreign engine {reference}")
+        if reference.startswith(INTERFACES) and owner != "agent" and module not in ENTRY_MODULES:
+            violations.append(f"{line}: interface dependency {reference}")
+        if owner == "core.contracts" and target != "core.contracts" and reference != "clipflow.core":
+            violations.append(f"{line}: contract dependency {reference}")
+        if owner == "core" and target in FEATURES:
+            violations.append(f"{line}: feature dependency {reference}")
     return violations
 
 
@@ -97,7 +129,7 @@ def _architecture_violations(source, module, aliases):
 ])
 def test_architecture_policy_rejects_absolute_and_relative_violations(module, source, reason):
     aliases = {"clipflow.cli"}
-    assert any(reason in issue for issue in _architecture_violations(source, module, aliases))
+    assert any(reason in issue for issue in _architecture_violations(Module(module, source), module, aliases))
 
 
 @pytest.mark.parametrize("module,source", [
@@ -108,22 +140,13 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
     ("clipflow.agent.example", "from clipflow.source.dialogue.story.timing import DialoguePlacementPolicy"),
 ])
 def test_architecture_policy_allows_public_operations_and_composition(module, source):
-    assert _architecture_violations(source, module, set()) == []
+    assert _architecture_violations(Module(module, source), module, set()) == []
 
 
-def test_features_use_canonical_imports_and_do_not_access_foreign_engines():
-    root = PROJECT_ROOT / "clipflow"
-    sources = {path: path.read_text(encoding="utf-8") for path in root.rglob("*.py")}
-    aliases = {_module_name(path, root) for path, source in sources.items() if "sys.modules[__name__]" in source}
-    violations = []
-    for path, source in sources.items():
-        module = _module_name(path, root)
-        if module in aliases:
-            continue
-        # __init__ imports are relative to that package, not its parent.
-        if path.name == "__init__.py":
-            module += ".__init__"
-        violations.extend(f"{path.relative_to(root)}: {issue}" for issue in _architecture_violations(source, module, aliases))
+def test_features_use_canonical_imports_and_do_not_access_foreign_engines(modules):
+    aliases = {name for name, info in modules.items() if info.alias}
+    violations = [f"{name}: {issue}" for name, info in modules.items() if not info.alias
+                  for issue in _architecture_violations(info, name, aliases)]
     assert violations == []
 
 
@@ -135,25 +158,24 @@ UPWARD_IMPORTS = {
 }
 
 
-def test_packages_import_only_lower_layers():
-    root = PROJECT_ROOT / "clipflow"
-    paths = {_module_name(path, root): path for path in root.rglob("*.py")}
-    owners = {module.split(".")[1] for module in paths if "." in module}
+def test_packages_import_only_lower_layers(modules):
+    owners = {module.split(".")[1] for module in modules if "." in module}
     assert owners - {name.split(".")[0] for name in LAYERS} == {"moved"}
     rank = {name: index for index, name in enumerate(LAYERS)}
     upward = set()
-    for module, path in paths.items():
+    for module, info in modules.items():
         owner = _package(module)
-        for target in _imported_modules(path, module, paths, commands=False) - GROUPS:
+        for target in set(info.dependencies(modules)) - GROUPS:
             package = _package(target)
             if owner in rank and package in rank and rank[package] > rank[owner]:
                 upward.add((module, f"clipflow.{package}"))
     assert upward == UPWARD_IMPORTS
 
 
-def test_former_module_names_reach_current_modules_and_library_code_does_not_use_them():
+def test_former_module_names_reach_current_modules_and_library_code_does_not_use_them(modules):
     from clipflow.moved import MOVED, current_name
 
+    assert importlib.util.find_spec("clipflow.overlays.no_such_module") is None
     for old, new in MOVED.items():
         assert importlib.util.find_spec(new) is not None, new
         assert not (PROJECT_ROOT.joinpath(*old.split(".")).with_suffix(".py")).exists(), old
@@ -163,11 +185,7 @@ def test_former_module_names_reach_current_modules_and_library_code_does_not_use
     from clipflow.rendering.directional import directional_blur
     assert former is custom_vfx  # A second copy would break type checks between saved and current code.
     assert directional_blur is blurs.directional_blur and blurs.__spec__.name == blurs.__name__
-    root = PROJECT_ROOT / "clipflow"
-    used = {name for path in root.rglob("*.py") if path.name != "moved.py"
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            for name in ([node.module] if isinstance(node, ast.ImportFrom) else
-                         [item.name for item in node.names] if isinstance(node, ast.Import) else [])}
+    used = {ref for name, info in modules.items() if name != "clipflow.moved" for ref in info.imports}
     assert {name for name in used if name and current_name(name)} == set()
 
 
@@ -177,11 +195,8 @@ def test_programs_start_by_their_former_names():
     assert result.returncode == 0 and "usage:" in result.stdout, result.stderr
 
 
-def test_no_module_grows_past_the_line_limit():
-    root = PROJECT_ROOT / "clipflow"
-    sizes = {path.relative_to(root).as_posix(): len(path.read_text(encoding="utf-8").splitlines())
-             for path in root.rglob("*.py")}
-    assert {path: lines for path, lines in sizes.items() if lines > MAX_MODULE_LINES} == {}
+def test_no_module_grows_past_the_line_limit(modules):
+    assert {name: info.lines for name, info in modules.items() if info.lines > MAX_MODULE_LINES} == {}
 
 
 # Everything shipped must be reachable from what users run; Blender loads two scripts by path and
@@ -195,35 +210,12 @@ ENTRY_POINTS = {
 }
 
 
-def _imported_modules(path, module, modules, commands=True):
-    package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    names = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            names.update(item.name for item in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package) if node.level else node.module
-            names.update([base, *(f"{base}.{item.name}" for item in node.names)])
-        elif commands and isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("clipflow."):
-            names.add(node.value)  # import_module("clipflow...") and "-m clipflow..." commands
-    found = set()
-    for name in names:
-        while name and name not in modules:
-            name = name.rpartition(".")[0]
-        parts = name.split(".")
-        found.update(".".join(parts[:i]) for i in range(1, len(parts) + 1) if ".".join(parts[:i]) in modules)
-    return found
-
-
-def test_every_module_is_reachable_from_an_entry_point():
-    root = PROJECT_ROOT / "clipflow"
-    paths = {_module_name(path, root): path for path in root.rglob("*.py")}
-    missing = ENTRY_POINTS - set(paths)
-    assert missing == set()
+def test_every_module_is_reachable_from_an_entry_point(modules):
+    assert ENTRY_POINTS <= modules.keys()
     seen, stack = set(), list(ENTRY_POINTS)
     while stack:
         module = stack.pop()
         if module not in seen:
             seen.add(module)
-            stack.extend(_imported_modules(paths[module], module, paths))
-    assert sorted(set(paths) - seen) == []
+            stack.extend(modules[module].dependencies(modules, commands=True))
+    assert sorted(modules.keys() - seen) == []
