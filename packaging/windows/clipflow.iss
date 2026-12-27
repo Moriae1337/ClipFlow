@@ -29,6 +29,8 @@ OutputBaseFilename=ClipFlow-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\..\clipflow\live\window\clipflow.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/max
+; Keep matching blocks from FFmpeg and FFprobe in the compression window.
+LZMADictionarySize=131072
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
@@ -46,7 +48,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "addtopath"; Description: "Add clipflow and clipflow-mcp to user PATH (recommended for AI agents)"; GroupDescription: "Command-line tools:"
 
 [Files]
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; AfterInstall: QueueRuntimeFile
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
@@ -59,6 +61,42 @@ Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(
 [Code]
 const
   EnvKey = 'Environment';
+
+var
+  RuntimeFiles: String;
+
+procedure CompactRuntimeFiles;
+var
+  ResultCode: Integer;
+begin
+  if RuntimeFiles = '' then
+    Exit;
+  { Compression is optional on unsupported volumes or restricted systems. }
+  if not Exec(ExpandConstant('{sys}\compact.exe'), '/C /I /Q /EXE:XPRESS8K' + RuntimeFiles,
+              ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) or
+     (ResultCode <> 0) then
+    Log(Format('Runtime compression incomplete (%d).', [ResultCode]));
+  RuntimeFiles := '';
+end;
+
+procedure QueueRuntimeFile;
+var
+  Path, Ext: String;
+  Size: Int64;
+begin
+  { Only target files just installed by this package. Never scan the install directory. }
+  Path := ExpandConstant(CurrentFileName);
+  Ext := Lowercase(ExtractFileExt(Path));
+  if (Ext <> '.dll') and (Ext <> '.pyd') and (Ext <> '.exe') then
+    Exit;
+  if Pos(Lowercase(ExpandConstant('{app}\_internal\')), Lowercase(Path)) <> 1 then
+    Exit;
+  if not FileSize64(Path, Size) or (Size < 262144) then
+    Exit;
+  if Length(RuntimeFiles) + Length(Path) > 7000 then
+    CompactRuntimeFiles;
+  RuntimeFiles := RuntimeFiles + ' "' + Path + '"';
+end;
 
 function NormalizePathEntry(const Value: String): String;
 begin
@@ -143,8 +181,12 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addtopath') then
-    AddToUserPath(ExpandConstant('{app}'));
+  if CurStep = ssPostInstall then
+  begin
+    CompactRuntimeFiles;
+    if WizardIsTaskSelected('addtopath') then
+      AddToUserPath(ExpandConstant('{app}'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

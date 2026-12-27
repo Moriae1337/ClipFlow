@@ -26,6 +26,10 @@ the build environment, `clipflow.spec` bundles it automatically unless
 
 - `clipflow.spec`: Unified PyInstaller 6 `--onedir` spec (also creates
   `ClipFlow.app` on macOS).
+- `shared_archive.py`: Directs the three Windows launchers to one
+  `_internal/clipflow.pyz` before PyInstaller installs its importer. Keep the
+  launchers and archive together. Run `build.py verify` after upgrading
+  PyInstaller because this step uses its bootloader internals.
 - `launch_live.py`: Windowed entry point. Windows needs a name distinct from
   `clipflow.exe` even on case-insensitive filesystems.
 - `rthook_clipflow.py`: Runtime hook that prepends bundled `bin/` (FFmpeg and
@@ -72,6 +76,14 @@ the unpacked Windows size, each installer size, and the largest components
 and files in decimal MB. Windows release builds include this report in the job
 summary. The `_internal` entry counts only files directly inside that directory.
 Model downloads and user data outside the bundle are excluded.
+
+On supported Windows volumes, Setup uses `compact.exe` with XPRESS8K for
+newly installed DLL, PYD and EXE files of at least 256 KiB under `_internal`.
+Allow space for the full unpacked size during installation. Setup can finish
+without compression, and copying the folder can expand the files again.
+Run `python packaging/build.py size --bundle "C:\path\to\ClipFlow"` on the
+installed folder to compare logical size with stored file data. The latter
+excludes filesystem metadata and includes any extra files in that folder.
 
 The release workflow builds `ClipFlowSetup.exe` after the Inno Setup installer.
 The Rust console downloader uses the Windows system curl with HTTPS, shows

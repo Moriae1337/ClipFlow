@@ -78,6 +78,7 @@ hiddenimports += collect_submodules("clipflow.agent.mcp")
 
 excludes = [
     "pytest",
+    "coverage",
     "mypy",
     "ruff",
     "pre_commit",
@@ -111,42 +112,41 @@ runtime_hooks = [str(SPEC_DIR / "rthook_clipflow.py")]
 pathex = [str(ROOT)]
 
 
-def _analyze(script: Path) -> Analysis:  # type: ignore[name-defined]
-    return Analysis(  # type: ignore[name-defined]
-        [str(script)],
-        pathex=pathex,
-        binaries=binaries,
-        datas=datas,
-        hiddenimports=hiddenimports,
-        hookspath=[],
-        runtime_hooks=runtime_hooks,
-        excludes=excludes,
-        noarchive=False,
-    )
+entry_points = [SPEC_DIR / "launch_live.py", ROOT / "clipflow/cli.py", ROOT / "clipflow/agent/mcp_server.py"]
+analysis = Analysis(
+    [str(path) for path in entry_points],
+    pathex=pathex,
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hiddenimports,
+    hookspath=[],
+    runtime_hooks=runtime_hooks,
+    excludes=excludes,
+    noarchive=False,
+)
 
 
-def _dedupe(items):
-    seen = set()
-    result = []
-    for entry in items:
-        key = (entry[0], entry[2] if len(entry) > 2 else "")
-        if key not in seen:
-            seen.add(key)
-            result.append(entry)
-    return result
+def _scripts(entry_point):
+    # Keep the runtime hooks in their original order and execute just one main script.
+    scripts = [item for item in analysis.scripts if Path(item[1]) not in entry_points or Path(item[1]) == entry_point]
+    if Path(scripts[-1][1]) != entry_point:
+        raise RuntimeError(f"Missing entry point: {entry_point}")
+    return scripts
 
 
-a_live = _analyze(SPEC_DIR / "launch_live.py")
-a_cli = _analyze(ROOT / "clipflow" / "cli.py")
-a_mcp = _analyze(ROOT / "clipflow" / "agent" / "mcp_server.py")
-
-pyz_live = PYZ(a_live.pure)  # type: ignore[name-defined]
-pyz_cli = PYZ(a_cli.pure)  # type: ignore[name-defined]
-pyz_mcp = PYZ(a_mcp.pure)  # type: ignore[name-defined]
+shared = PYZ(analysis.pure)
+if sys.platform == "win32":
+    # Each bootloader needs a PYZ entry, but all three can read one external archive.
+    pyz_live = pyz_cli = pyz_mcp = PYZ([])
+    bootstrap = pyz_live.dependencies
+    index = next(i for i, entry in enumerate(bootstrap) if entry[0] == "pyiboot01_bootstrap")
+    bootstrap.insert(index, ("shared_archive", str(SPEC_DIR / "shared_archive.py"), "PYSOURCE"))
+else:
+    pyz_live = pyz_cli = pyz_mcp = shared
 
 exe_live = EXE(  # type: ignore[name-defined]
     pyz_live,
-    a_live.scripts,
+    _scripts(entry_points[0]),
     [],
     exclude_binaries=True,
     name="ClipFlowLive" if sys.platform == "win32" else "ClipFlow",
@@ -158,7 +158,7 @@ exe_live = EXE(  # type: ignore[name-defined]
 )
 exe_cli = EXE(  # type: ignore[name-defined]
     pyz_cli,
-    a_cli.scripts,
+    _scripts(entry_points[1]),
     [],
     exclude_binaries=True,
     name="clipflow",
@@ -170,7 +170,7 @@ exe_cli = EXE(  # type: ignore[name-defined]
 )
 exe_mcp = EXE(  # type: ignore[name-defined]
     pyz_mcp,
-    a_mcp.scripts,
+    _scripts(entry_points[2]),
     [],
     exclude_binaries=True,
     name="clipflow-mcp",
@@ -181,8 +181,55 @@ exe_mcp = EXE(  # type: ignore[name-defined]
     icon=app_icon,
 )
 
-all_binaries = _dedupe([*a_live.binaries, *a_cli.binaries, *a_mcp.binaries])
-all_datas = _dedupe([*a_live.datas, *a_cli.datas, *a_mcp.datas])
+all_binaries = analysis.binaries
+if sys.platform == "win32":
+    # PATH can supply incompatible OpenSSL and runtime DLLs from unrelated apps.
+    import PySide6
+
+    python_dlls = Path(sys.base_prefix) / "DLLs"
+    qt_dir = Path(PySide6.__file__).parent
+    runtime = {
+        path.name.lower(): str(path)
+        for folder, pattern in (
+            (python_dlls, "libssl-*.dll"),
+            (python_dlls, "libcrypto-*.dll"),
+            (qt_dir, "vcruntime140*.dll"),
+            (qt_dir, "msvcp140*.dll"),
+        )
+        for path in folder.glob(pattern)
+    }
+    # Live uses raster widgets and QVideoSink. Only the unused Qt virtual keyboard
+    # plugin brings in Qt Quick, QML and OpenGL. Windows supplies its own keyboard.
+    unused = {
+        "pyside6/plugins/platforminputcontexts/qtvirtualkeyboardplugin.dll",
+        "pyside6/qt6virtualkeyboard.dll",
+        "pyside6/qt6quick.dll",
+        "pyside6/qt6qml.dll",
+        "pyside6/qt6qmlmeta.dll",
+        "pyside6/qt6qmlmodels.dll",
+        "pyside6/qt6qmlworkerscript.dll",
+        "pyside6/qt6opengl.dll",
+        "pyside6/opengl32sw.dll",
+        # The Python binding embeds the runtime. The standalone C API is separate.
+        "onnxruntime/capi/onnxruntime.dll",
+    }
+    # Windows 10 and later supply the Universal CRT and API sets.
+    all_binaries = [
+        (name, runtime.get(name.lower(), source), kind)
+        for name, source, kind in all_binaries
+        if not name.lower().startswith("api-ms-win-") and name.lower() != "ucrtbase.dll"
+        and Path(name).as_posix().lower() not in unused
+    ]
+all_datas = list(analysis.datas)
+if sys.platform == "win32":
+    all_datas.append(("clipflow.pyz", shared.name, "DATA"))
+
+# project_skills uses pyproject.toml to locate resources without wheel metadata.
+resources = ["pyproject.toml"]
+for folder, files in PYPROJECT["tool"]["setuptools"]["data-files"].items():
+    if folder.startswith("share/clipflow/"):
+        resources.extend(files)
+all_datas.extend((name, str(ROOT / name), "DATA") for name in resources)
 
 coll = COLLECT(  # type: ignore[name-defined]
     exe_live,

@@ -120,8 +120,8 @@ def bundle_executables_dir(bundle: Path) -> Path:
 
 
 def verify_bundle(bundle: Path) -> None:
-    """Smoke-test the frozen CLI and MCP entry points outside the source checkout."""
-    exe_dir = bundle_executables_dir(bundle)
+    """Smoke-test frozen launchers from a separate working directory."""
+    exe_dir = bundle_executables_dir(bundle.resolve())
     suffix = _exe_suffix()
     cli = exe_dir / f"clipflow{suffix}"
     mcp = exe_dir / f"clipflow-mcp{suffix}"
@@ -132,12 +132,35 @@ def verify_bundle(bundle: Path) -> None:
 
     run_dir = STAGING_DIR / "verify-cwd"
     run_dir.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        archive = exe_dir / "_internal" / "clipflow.pyz"
+        if not archive.is_file():
+            raise FileNotFoundError(f"Missing shared Python archive: {archive}")
+        subprocess.run([str(gui), "--check"], cwd=run_dir, check=True, timeout=60)
     for command in ([str(cli), "--help"], [str(cli), "live", "--check"], [str(mcp), "--help"]):
         subprocess.run(command, cwd=run_dir, check=True)
 
 
+def _windows_stored_bytes(bundle: Path, files: dict[Path, int]) -> int:
+    """Sum Windows compressed file sizes, excluding filesystem metadata."""
+    import ctypes
+
+    compressed_size = ctypes.WinDLL("kernel32", use_last_error=True).GetCompressedFileSizeW
+    compressed_size.argtypes = (ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32))
+    compressed_size.restype = ctypes.c_uint32
+    high = ctypes.c_uint32()
+    total = 0
+    for relative in files:
+        ctypes.set_last_error(0)
+        low = compressed_size(str(bundle / relative), ctypes.byref(high))
+        if low == 0xFFFFFFFF and ctypes.get_last_error():
+            raise ctypes.WinError(ctypes.get_last_error())
+        total += (high.value << 32) | low
+    return total
+
+
 def report_size(bundle: Path) -> None:
-    """Report logical file sizes for a frozen directory and its sibling installers."""
+    """Report logical sizes, Windows stored bytes and sibling installers."""
     files = {}
     groups: Counter[str] = Counter()
     for path in bundle.rglob("*"):
@@ -157,6 +180,9 @@ def report_size(bundle: Path) -> None:
 
     print(f"## {bundle.name} size ({len(files):,} files)")
     print(f"\nUnpacked: **{groups.total() / 1e6:,.2f} MB**\n")
+    if sys.platform == "win32":
+        stored = _windows_stored_bytes(bundle, files)
+        print(f"Stored file data (Windows): **{stored / 1e6:,.2f} MB**\n")
     for path in sorted((bundle.parent / "installers").glob("*")):
         if path.is_file():
             print(f"- `{path.name}` {path.stat().st_size / 1e6:,.3f} MB")
