@@ -723,8 +723,8 @@ def test_qt_tab_walks_versions_round(tmp_path):
             record_picture()
             assert pictures[-1] == previous
             assert _wait(lambda e=expected: window.current["path"] == paths[e] and window.meta is not None)
-            assert _wait(lambda: window.player.frame == 12 and window.view.still is not None
-                         and window.view.still.cacheKey() != previous)
+            assert _wait(lambda key=previous: window.player.frame == 12 and window.view.still is not None
+                         and window.view.still.cacheKey() != key)
             assert set(pictures) == {previous, window.view.still.cacheKey()}
         window.view.changed.disconnect(record_picture)
         assert not late

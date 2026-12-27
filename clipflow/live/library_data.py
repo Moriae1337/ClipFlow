@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+from concurrent.futures import Executor
 from pathlib import Path
 from threading import RLock
 from typing import Any, Sequence
@@ -42,7 +43,7 @@ class Meaning:
 
     def __init__(self, base: Path):
         self.base = base
-        self.pool = None
+        self.pool: Executor | None = None
 
     def search(self, category: str, query: str) -> list[str]:
         if self.pool is None:
