@@ -39,7 +39,7 @@ codec removal tests and the checks needed before replacing a video reader.
   FFprobe) to `PATH` and sets `CLIPFLOW_FROZEN=1`.
 - `build.py`: Cross-platform helper to stage FFmpeg, generate `clipflow.icns`
   on macOS, run PyInstaller and smoke-test the built executables.
-- `windows/clipflow.iss`: Inno Setup 6 installer script (per-user by default,
+- `windows/clipflow.iss`: Inno Setup 6 installer script (current user only,
   optional desktop shortcut and user `PATH` registration for AI agents).
 - `macos/build_dmg.sh`: Signs `ClipFlow.app` (ad-hoc by default, Developer ID +
   notarization when env vars are set) and packs a drag-to-Applications `.dmg`.
@@ -75,6 +75,25 @@ Then build the platform installer:
   ```bash
   bash packaging/linux/build_linux.sh
   ```
+
+## Windows installation
+
+Setup installs under the current user's Programs directory. Start menu,
+desktop and finish-page launches use `%LOCALAPPDATA%\ClipFlow\Workspace`.
+If an older installation already has `output\live` in the application folder,
+its shortcuts keep using that workspace. Command-line launches keep their
+working directory. Uninstall leaves user projects in place.
+
+The optional PATH task takes effect in newly opened terminals and agent
+sessions. Setup records the entry only when it adds one. Uninstall leaves
+pre-existing entries alone. If PATH registration fails, use the full paths
+to `clipflow.exe` and `clipflow-mcp.exe` in the installation directory.
+
+The Windows release job installs twice on a disposable runner, checks the
+user PATH, starts Live offscreen, initializes MCP and uninstalls. To rerun
+only the clean-profile launch checks on an existing installation, run
+`uv run --no-sync python packaging/windows/verify_runtime.py "C:\path\to\ClipFlow"`
+from the development checkout.
 
 ## Package sizes
 

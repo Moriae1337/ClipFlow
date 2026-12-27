@@ -4,51 +4,54 @@
 <h1 align="center">ClipFlow</h1>
 <p align="center"><strong>Edit local video with an AI agent. Give feedback right on the frame.</strong></p>
 <p align="center">
-  <a href="docs/assets/clipflow-in-action.mp4">Watch the demo · 1:25</a> &nbsp; · &nbsp;
+  <a href="https://github.com/Moriae1337/ClipFlow/raw/refs/heads/main/docs/assets/clipflow-in-action.mp4">Watch Tokyo to Orbit · 2:29</a> &nbsp; · &nbsp;
   <a href="#quick-start">Quick start</a> &nbsp; · &nbsp;
   <a href="#connect-an-agent">Connect an agent</a> &nbsp; · &nbsp;
   <a href="docs/README.md">Documentation</a>
 </p>
 
-[![Watch ClipFlow turn a dancer's spin into two trails of color behind a moving title.](docs/assets/clipflow-motion.jpg)](docs/assets/clipflow-in-action.mp4)
+[![Play Tokyo to Orbit. Pip dances above Tokyo at night.](docs/assets/clipflow-motion.jpg)](https://github.com/Moriae1337/ClipFlow/raw/refs/heads/main/docs/assets/clipflow-in-action.mp4)
 
-**[▶ Watch the film · 89 seconds](https://github.com/Moriae1337/ClipFlow/raw/refs/heads/main/docs/assets/clipflow-in-action.mp4)** · English audio · [English captions](docs/assets/clipflow-in-action.vtt)
+**[▶ Watch Tokyo to Orbit · 2:29](docs/assets/clipflow-in-action.mp4)** · English narration · [English captions](docs/assets/clipflow-in-action.vtt)
 
-Give your agent a folder of footage and a brief. It can pick a shot, build an effect for that shot, check the result and revise the cut. In this film, it tracks a dancer across 96 frames and turns her earlier poses into two trails of color.
+> Take me from the streets of Tokyo to orbit. Hit ignition on the beat.
 
-Open **ClipFlow Live** to draw on a frame, attach a sound to a note or compare up to four revisions in sync. You can also review a video without an agent.
+ClipFlow lets an AI agent inspect your footage, edit picture and sound, then check its work. In this film the agent finds a rocket ignition at **3.100 seconds** in the source and places it at **2:16.833** in the cut. You can change the timing, replace the sound or draw a correction right on the frame in **ClipFlow Live**.
 
-## Try an edit
+Keep the parts you like. Save a custom effect with its code, settings and preview. Add your own sounds and style references to the library. [Agent Memory](docs/guide.md#agent-memory) carries editing preferences you approve into future projects.
 
-> Find the turn in the road. Slow it down to quarter speed and show me both versions in sync, with and without interpolation. Check the guardrail for warping before you choose.
+## Inside the film
 
-| Jump to | What to look for |
+| Time | What to watch for |
 | --- | --- |
-| **00:04** · Pick a shot | The agent looks through six shots and finds the skater dropping in. |
-| **00:11** · Fix a freeze | Watch the skater stop mid-ramp. The agent removes 24 repeated frames and checks the join. |
-| **00:16** · Isolate a sound | Hear music and engines together, then the engine track [BandIt](docs/dialogue-controls.md) pulled from the mix. |
-| **00:22** · Review with or without audio input | A model that accepts audio can listen through a compatible client. A model without audio input can still read levels and locate a 310 ms pause. |
-| **00:30** · Compare slow motion | Follow the guardrail. The top view repeats frames. The bottom uses [RIFE](docs/time-map-interpolation.md) to fill in motion at the same speed. |
-| **00:35** · Create an effect | A [tracked mask](docs/effect-reference.md) puts the dancer in front of the type. The agent writes an effect that brings back her poses from four and eight frames ago. |
-| **00:43** · Check a revision | Compare two exports at the same instant. In the second, the agent holds the shot until the title fades. |
-| **00:49** · Build the soundtrack | Hear wheels, a shutter, air and an impact enter one at a time. |
-| **00:54** · Direct the next cut | Compare four versions, draw a note and browse [effects](docs/vfx-discovery.md). [Add your own assets](docs/guide.md#shared-asset-directories) to use again. |
-| **00:58** · Build a library | The agent saves Deep Glow with its source, settings and a moving preview. [Save your own effects](docs/custom-vfx.md#save-a-project-package) or add sounds and style references. |
-| **01:02** · Keep a preference | [Agent Memory](docs/guide.md#agent-memory) carries approved rules across projects. See how the rule about animating the Moriae logo shaped the end card. |
-| **01:06** · Reuse finished work | See which eight sections were reused, then watch a rocket come together in [Blender](docs/blender.md) with titles in [HyperFrames](docs/hyperframes.md). |
+| **00:00** | Pip sets the brief. The agent asks for timestamped frames over MCP and matches the flash to the music. |
+| **00:22** | Compare a small moving crop with and without AI upscaling before processing the whole shot. |
+| **00:27** | Pick the skater from six clips, remove 24 repeated frames and check the join. |
+| **00:37** | Compare [interpolated motion](docs/time-map-interpolation.md) at quarter speed, then cut to a Blender drift with four camera angles. |
+| **00:42** | Hear the [engine stem](docs/dialogue-controls.md) without the music. Agents with audio input can listen. Others can inspect levels and pauses. |
+| **00:56** | Listen as wheels, a shutter, a rush of air and an impact enter on separate layers. |
+| **01:01** | Spot the missing sleeve. Watch the agent repair the [mask](docs/effect-reference.md), add two delayed silhouettes and slip type behind the dancer. |
+| **01:23** | [Save Deep Glow](docs/custom-vfx.md#save-a-project-package), reuse it on Tokyo lights and browse the [shared library](docs/guide.md#shared-asset-directories). |
+| **01:35** | See a saved color preference applied to a surf shot. |
+| **01:41** | Compare four cuts in sync, draw on a frame and attach the sound you want. Then compare an early cut with its correction. |
+| **01:55** | See which sections ClipFlow reused and how it handles [Blender](docs/blender.md) scenes and [HyperFrames](docs/hyperframes.md) titles. |
+| **02:10** | Watch one dance change across three passes. The agent retimes the moves to the beat, adds color trails, then lands the punches with sound and light. |
+| **02:16.833** | Hear the last impact give way to the rocket engines on the beat. |
 
 <details>
-<summary>How we made the film, what we measured and footage credits</summary>
+<summary>How we made the film, measurements and footage credits</summary>
 
-ClipFlow cut and mixed the film. We combined recorded Live sessions with graphics that illustrate the agent’s decisions. The score, English narration and sound effects were created for this demo. SoundGen supplied the transition sounds.
+ClipFlow assembled and mixed the film. It combines recordings of Live with animated explanations of the edit plan, effect settings and review decisions. We built Pip and the drift in Blender, used HyperFrames for motion graphics and created original narration, music and transition sounds for the film.
 
-- **Freeze test.** We inserted a one-second hold into a 24 fps skate shot. ClipFlow flagged 25 still frames, including the original. The agent kept one, removed 24 and ran the check again. No still interval remained. A deliberate hold can also trigger a flag.
-- **Deep Glow.** The moving wipe at 00:39 reveals a custom Python effect. It spreads light from the colored silhouettes at five different scales. We corrected the arm mask during the turn and composited the dancer above the glow to keep her face sharp.
-- **Slow motion.** Both views use the same 1.25 seconds of footage over five seconds at 30 fps. The interpolation log records 145 synthesized frames, one original and four boundary frames. RIFE, SAM 2 and BandIt are third-party models used by ClipFlow.
-- **Sound.** The graph shows the isolated eight-second voice clip. Its peak was −6.2 dBFS. ClipFlow found a quiet interval from 4.40 to 4.71 seconds at a −42 dBFS threshold. Measurements help with timing and levels. They can’t tell you whether the voice sounds natural.
-- **Agent review.** The comparison at 00:43 uses frames from two exports of an earlier 84-second edit. At 01:14.74 in the first export, the camera had already changed while the title was fading. The agent extended the shot and compared the same instant again.
+- **Shot repair.** We inserted a one-second freeze into a 24 fps skate shot. ClipFlow flagged 25 still frames including the original. After the agent kept one and cut 24, the check found no remaining still interval. Intentional holds can also trigger this check.
+- **Motion and detail.** The film shows two seconds of a five-second slow-motion test. We stretched 1.25 seconds of driving footage to quarter speed. RIFE supplied 145 intermediate frames for the full test. The separate upscale test compares Lanczos and Real-ESRGAN on 75 frames of the same 192 × 128 crop at 3×.
+- **Animation.** Pip shifts weight, throws two punches, spins and lands. We animated the joints in Blender, timed the four accents to the score and added HyperFrames graphics and SoundGen effects. The version labels describe successive edits of the same animation.
+- **Sound.** The displayed eight-second voice sample peaked at −6.2 dBFS. ClipFlow measured a quiet interval from 4.40 to 4.71 seconds at a −42 dBFS threshold. Measurements help with timing and levels. They cannot tell you whether a voice sounds natural.
+- **Effects.** A second mask restores the sleeve that tracking missed. The effect uses poses from four and eight frames earlier. Five scales of bloom soften the colored trails while the foreground stays sharp.
+- **Review and reuse.** Two exports of an earlier 84-second launch cut show the title at the same instant. Extending the shot fixes the premature camera change. A render log from that project shows eight of ten sections reused. On this machine the 240-frame Blender scene took 255.6 seconds on the first request and 2.5 seconds to retrieve with identical settings. These timings describe one run.
+- **Models.** ClipFlow integrates third-party tools including SAM 2, RIFE, BandIt and Real-ESRGAN. The audio callouts also point to optional Whisper transcription, Demucs separation and CLAP sound search.
 
-**Footage** · Mixkit supplied the [dance](https://mixkit.co/free-stock-video/ballerina-dancing-on-a-dark-background-40934/), [half-pipe](https://mixkit.co/free-stock-video/skater-doing-skate-tricks-on-a-half-pipe-track-1370/), [skate bowl](https://mixkit.co/free-stock-video/a-skater-in-a-skate-bowl-1362/), [sports car](https://mixkit.co/free-stock-video/a-red-sports-car-traveling-along-a-curvy-asphalt-road-52427/), [surf](https://mixkit.co/free-stock-video/surfer-catching-a-wave-form-above-1075/) and [mountain](https://mixkit.co/free-stock-video/aerial-view-around-a-snowy-mountain-51673/) shots under its [Free License](https://mixkit.co/license/). We cropped, retimed and graded excerpts of [NASA’s Artemis II launch footage](https://science.nasa.gov/svs/artemis-ii-launch-live/). Mark Malanoski of Global Science and Technology, Inc. edited the source compilation. NASA does not endorse ClipFlow.
+**Footage** · Mixkit supplied the [dance](https://mixkit.co/free-stock-video/ballerina-dancing-on-a-dark-background-40934/), [half-pipe](https://mixkit.co/free-stock-video/skater-doing-skate-tricks-on-a-half-pipe-track-1370/), [skate bowl](https://mixkit.co/free-stock-video/a-skater-in-a-skate-bowl-1362/), [sports car](https://mixkit.co/free-stock-video/a-red-sports-car-traveling-along-a-curvy-asphalt-road-52427/), [Tokyo skyline](https://mixkit.co/free-stock-video/atop-the-city-of-tokyo-at-night-4455/), [aerial view](https://mixkit.co/free-stock-video/tokyo-aerial-time-lapse-4309/), [night drive](https://mixkit.co/free-stock-video/timelapse-of-a-car-driving-through-the-city-at-night-50990/), [sparks](https://mixkit.co/free-stock-video/flames-and-sparks-684/), [surf](https://mixkit.co/free-stock-video/surfer-catching-a-wave-form-above-1075/) and [mountain](https://mixkit.co/free-stock-video/aerial-view-around-a-snowy-mountain-51673/) shots under its [Free License](https://mixkit.co/license/). We cropped, retimed and graded excerpts of [NASA’s Artemis II launch footage](https://science.nasa.gov/svs/artemis-ii-launch-live/). Mark Malanoski of Global Science and Technology, Inc. edited the source compilation. NASA does not endorse ClipFlow.
 
 </details>
 

@@ -81,13 +81,36 @@ jobs:
           APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $setup = "dist\installers\ClipFlow-$env:APP_VERSION-windows-x64-setup.exe"
-          $target = Join-Path $env:RUNNER_TEMP 'ClipFlow installed'
-          $options = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NOICONS /TASKS="!addtopath,!desktopicon" /DIR="' + $target + '"'
-          $process = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru -WindowStyle Hidden
-          if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
-          uv run --no-sync python packaging/build.py verify --bundle "$target"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run --no-sync python packaging/build.py size --bundle "$target" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          $target = Join-Path $env:RUNNER_TEMP ('ClipFlow installed ' + [char]0x407)
+          if (Test-Path -LiteralPath $target) { throw 'Test directory already exists.' }
+          $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $options = $silent + ' /NOICONS /TASKS="addtopath,!desktopicon" /DIR="' + $target + '"'
+          $before = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $sentinel = Join-Path $target 'user-file.txt'
+          try {
+            foreach ($pass in 1, 2) {
+              $process = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru -WindowStyle Hidden
+              if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
+              $entries = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
+              if (@($entries -eq $target).Count -ne 1) { throw 'Missing or duplicate PATH entry.' }
+              if ($pass -eq 1) { Set-Content -LiteralPath $sentinel -Value 'keep' }
+            }
+            uv run --no-sync python packaging/build.py verify --bundle "$target"
+            if ($LASTEXITCODE) { throw 'Launcher checks failed.' }
+            uv run --no-sync python packaging/windows/verify_runtime.py "$target"
+            if ($LASTEXITCODE) { throw 'First launch failed.' }
+            uv run --no-sync python packaging/build.py size --bundle "$target" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            if ($LASTEXITCODE) { throw 'Size report failed.' }
+          } finally {
+            $uninstall = Join-Path $target 'unins000.exe'
+            if (Test-Path -LiteralPath $uninstall) {
+              $process = Start-Process -FilePath $uninstall -ArgumentList $silent -Wait -PassThru -WindowStyle Hidden
+              if ($process.ExitCode) { throw 'Uninstall failed.' }
+            }
+          }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $before) { throw 'User PATH changed.' }
+          if ((Get-Content -LiteralPath $sentinel) -ne 'keep') { throw 'User file lost.' }
+          if (Test-Path -LiteralPath (Join-Path $target 'ClipFlowLive.exe')) { throw 'Live was not removed.' }
 
       - name: Test and build Windows downloader
         if: runner.os == 'Windows'

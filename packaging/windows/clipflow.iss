@@ -35,9 +35,8 @@ SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-; Install per-user by default so no administrator prompt is required.
+; The workspace and PATH belong to the current user.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 ChangesEnvironment=yes
 
 [Languages]
@@ -50,20 +49,33 @@ Name: "addtopath"; Description: "Add clipflow and clipflow-mcp to user PATH (rec
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; AfterInstall: QueueRuntimeFile
 
+[Dirs]
+Name: "{localappdata}\ClipFlow\Workspace"; Flags: uninsneveruninstall
+
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{code:LiveWorkspace}"
 Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; WorkingDir: "{code:LiveWorkspace}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#AppExeName}"; WorkingDir: "{code:LiveWorkspace}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 const
   EnvKey = 'Environment';
+  InstallerKey = 'Software\ClipFlow\Installer';
 
 var
   RuntimeFiles: String;
+
+function LiveWorkspace(Param: String): String;
+begin
+  { Keep projects from earlier shortcut launches visible after an upgrade. }
+  if DirExists(ExpandConstant('{app}\output\live')) then
+    Result := ExpandConstant('{app}')
+  else
+    Result := ExpandConstant('{localappdata}\ClipFlow\Workspace');
+end;
 
 procedure CompactRuntimeFiles;
 var
@@ -97,7 +109,7 @@ end;
 
 function NormalizePathEntry(const Value: String): String;
 begin
-  Result := RemoveBackslashUnlessRoot(Trim(Value));
+  Result := RemoveBackslashUnlessRoot(RemoveQuotes(Trim(Value)));
 end;
 
 function PathContains(const CurrentPath, Entry: String): Boolean;
@@ -129,51 +141,95 @@ begin
   end;
 end;
 
-procedure AddToUserPath(const Entry: String);
+function RegGetValueType(Key: Integer; SubKey, Name: String; Flags: Cardinal;
+  var ValueType: Cardinal; Data, Size: Integer): Integer;
+  external 'RegGetValueW@advapi32.dll stdcall';
+
+function WriteUserPath(const Value: String): Boolean;
 var
-  CurrentPath: String;
+  ValueType: Cardinal;
 begin
-  if not RegQueryStringValue(HKCU, EnvKey, 'Path', CurrentPath) then
-    CurrentPath := '';
-  if PathContains(CurrentPath, Entry) then
+  Result := False;
+  if RegValueExists(HKCU, EnvKey, 'Path') then
+  begin
+    { Query without expanding references such as %USERPROFILE%. }
+    if RegGetValueType(HKCU, EnvKey, 'Path', $10000006, ValueType, 0, 0) <> 0 then
+      Exit;
+    if ValueType = 1 then
+    begin
+      Result := RegWriteStringValue(HKCU, EnvKey, 'Path', Value);
+      Exit;
+    end;
+  end;
+  Result := RegWriteExpandStringValue(HKCU, EnvKey, 'Path', Value);
+end;
+
+function AddToUserPath(const Entry: String): Boolean;
+var
+  CurrentPath, Previous: String;
+  Missing: Boolean;
+begin
+  Result := False;
+  if Pos(';', Entry) <> 0 then
     Exit;
+  Missing := not RegQueryStringValue(HKCU, EnvKey, 'Path', CurrentPath);
+  if Missing then
+  begin
+    if RegValueExists(HKCU, EnvKey, 'Path') then
+      Exit;
+    CurrentPath := '';
+  end;
+  if PathContains(CurrentPath, Entry) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  Previous := CurrentPath;
   if (CurrentPath <> '') and (CurrentPath[Length(CurrentPath)] <> ';') then
     CurrentPath := CurrentPath + ';';
-  CurrentPath := CurrentPath + Entry;
-  RegWriteExpandStringValue(HKCU, EnvKey, 'Path', CurrentPath);
+  if not RegWriteStringValue(HKCU, InstallerKey, 'PathEntry', Entry) then
+    Exit;
+  if Missing then
+    RegWriteStringValue(HKCU, InstallerKey, 'PathState', 'missing')
+  else if (Previous <> '') and (Previous = CurrentPath) then
+    RegWriteStringValue(HKCU, InstallerKey, 'PathState', 'trailing')
+  else
+    RegDeleteValue(HKCU, InstallerKey, 'PathState');
+  Result := WriteUserPath(CurrentPath + Entry);
+  if not Result then
+    RegDeleteValue(HKCU, InstallerKey, 'PathEntry');
 end;
 
 procedure RemoveFromUserPath(const Entry: String);
 var
-  CurrentPath, Remaining, Part, Updated, Target: String;
-  SepPos: Integer;
+  CurrentPath, Owned, State: String;
+  Start, Count: Integer;
 begin
-  if not RegQueryStringValue(HKCU, EnvKey, 'Path', CurrentPath) then
+  if not RegQueryStringValue(HKCU, InstallerKey, 'PathEntry', Owned) or
+     (CompareText(Owned, Entry) <> 0) then
     Exit;
-  Target := Lowercase(NormalizePathEntry(Entry));
-  Remaining := CurrentPath;
-  Updated := '';
-  while Remaining <> '' do
+  if RegQueryStringValue(HKCU, EnvKey, 'Path', CurrentPath) then
   begin
-    SepPos := Pos(';', Remaining);
-    if SepPos = 0 then
+    { Remove one exact entry and its separator, preserving all other entries. }
+    Start := Pos(';' + Owned + ';', ';' + CurrentPath + ';');
+    if Start > 0 then
     begin
-      Part := Remaining;
-      Remaining := '';
-    end
-    else
-    begin
-      Part := Copy(Remaining, 1, SepPos - 1);
-      Delete(Remaining, 1, SepPos);
-    end;
-    if (Trim(Part) <> '') and (Lowercase(NormalizePathEntry(Part)) <> Target) then
-    begin
-      if Updated <> '' then
-        Updated := Updated + ';';
-      Updated := Updated + Part;
+      RegQueryStringValue(HKCU, InstallerKey, 'PathState', State);
+      Count := Length(Owned) + 1;
+      if (State = 'trailing') and (Start + Length(Owned) > Length(CurrentPath)) then
+        Count := Length(Owned)
+      else if Start > 1 then
+        Start := Start - 1;
+      Delete(CurrentPath, Start, Count);
+      if (State = 'missing') and (CurrentPath = '') then
+        RegDeleteValue(HKCU, EnvKey, 'Path')
+      else if not WriteUserPath(CurrentPath) then
+        Log('Could not remove ClipFlow from the user PATH.');
     end;
   end;
-  RegWriteExpandStringValue(HKCU, EnvKey, 'Path', Updated);
+  RegDeleteValue(HKCU, InstallerKey, 'PathEntry');
+  RegDeleteValue(HKCU, InstallerKey, 'PathState');
+  RegDeleteKeyIfEmpty(HKCU, InstallerKey);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -182,7 +238,12 @@ begin
   begin
     CompactRuntimeFiles;
     if WizardIsTaskSelected('addtopath') then
-      AddToUserPath(ExpandConstant('{app}'));
+      if not AddToUserPath(ExpandConstant('{app}')) then
+      begin
+        Log('Unable to register the ClipFlow command-line tools in PATH.');
+        SuppressibleMsgBox('ClipFlow is installed. To use the command-line tools, run them directly from ' +
+          ExpandConstant('{app}') + '.', mbInformation, MB_OK, IDOK);
+      end;
   end;
 end;
 
