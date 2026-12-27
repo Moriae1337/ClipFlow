@@ -18,6 +18,19 @@ def _pool() -> ThreadPoolExecutor:
     return ThreadPoolExecutor(max(1, min(8, (os.cpu_count() or 2) // 2)), thread_name_prefix="rows")
 
 
+def compiled_rows(layer):
+    """Load optional CPU kernels only for pictures large enough to split into bands."""
+    if layer.shape[0] * layer.shape[1] < 65536 or os.getenv("NUMBA_DISABLE_JIT") == "1":
+        return None
+    if os.getenv("CLIPFLOW_EFFECTS", "").strip().lower() == "off":
+        return None
+    try:
+        from clipflow.picture.rendering.raster import row_kernels
+    except ImportError:
+        return None
+    return row_kernels
+
+
 def by_rows(work: Callable[[slice], None], height: int, rows: int = ROWS) -> None:
     """Call `work` once for every band. Each call must write only its own rows.
 

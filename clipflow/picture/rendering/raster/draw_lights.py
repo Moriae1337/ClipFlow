@@ -14,11 +14,18 @@ from clipflow.core.contracts.effects.lights import (
     SweepSample,
 )
 from clipflow.picture.rendering.grade import Bloom
-from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, encode_rgb, hex_color, straight_rgb
+from clipflow.picture.rendering.raster.blend import (
+    LUMA,
+    BlendSpace,
+    color_coefficients,
+    encode_rgb,
+    hex_color,
+    straight_rgb,
+)
 from clipflow.picture.rendering.raster.blurs import offset, soften
 from clipflow.picture.rendering.raster.draw_generators import noise_field
 from clipflow.picture.rendering.raster.fields import cached_field
-from clipflow.picture.rendering.raster.rows import by_rows
+from clipflow.picture.rendering.raster.rows import by_rows, compiled_rows
 
 
 def process_light(image: np.ndarray, kind: str, p: dict[str, float], tint: Optional[str]) -> np.ndarray:
@@ -124,9 +131,14 @@ def light_leaks(layer: np.ndarray, op: LeakSample, space: BlendSpace) -> np.ndar
     if not op.intensity or not op.reach or op.tint == op.edge_tint == "#000000":
         return layer
     h, w = layer.shape[:2]
-    active, light = _leak_field(op, w, h)
-    if not active.any():
+    active, light, starts = _leak_field(op, w, h)
+    if not len(light):
         return layer
+    if (kernels := compiled_rows(layer)) and np.all(layer[..., 3] == 1):
+        out = layer.copy()
+        matrix = color_coefficients(space)
+        by_rows(lambda s: kernels.leaks(layer[s], out[s], active[s], light, int(starts[s.start]), matrix), h)
+        return out
     pixels = layer[active]
     visible = pixels[:, 3] > 0
     if not visible.any():
@@ -160,7 +172,9 @@ def _leak_field(op: LeakSample, w: int, h: int):
         weight = (op.intensity * t * t * (3 - 2 * t))[:, None]
     base = hex_color(op.tint)
     color = base + (hex_color(op.edge_tint) - base) * depth[:, None] ** 3
-    return active, -np.expm1(-color * weight)
+    # The light field stores active pixels only, in scan order.
+    counts = np.count_nonzero(active, axis=1)
+    return active, -np.expm1(-color * weight), np.cumsum(counts) - counts
 
 
 def light_rays(layer: np.ndarray, op: RaySample, space: BlendSpace) -> np.ndarray:

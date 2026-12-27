@@ -2,11 +2,13 @@
 
 from math import cos, floor, radians, sin
 
+import cv2
 import numpy as np
 
 from clipflow.core.contracts.effects.generators import GeneratorSample, NoiseSample
 from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, hex_color
 from clipflow.picture.rendering.raster.fields import cached_field
+from clipflow.picture.rendering.raster.rows import by_rows, compiled_rows
 
 
 def _stripe(x: np.ndarray, period: float, width: float) -> np.ndarray:
@@ -24,7 +26,13 @@ def _cells(x, y, w, h, p):
     angle = radians(p["angle_deg"] % 360)
     c, s = round(cos(angle), 15), round(sin(angle), 15)
     dx, dy = x - p["center_x"] * w, y - p["center_y"] * h
-    u, v = c * dx + s * dy, c * dy - s * dx
+    # Axis-aligned stripes need only one row and one column before combining them.
+    if not s:
+        u, v = c * dx, c * dy
+    elif not c:
+        u, v = s * dy, -s * dx
+    else:
+        u, v = c * dx + s * dy, c * dy - s * dx
     side = min(w, h)
     a, b = p["cell_width"] * side, p["cell_height"] * side
     if "line_width" in p:
@@ -58,11 +66,16 @@ def generate(layer: np.ndarray, op: GeneratorSample, space: BlendSpace) -> np.nd
     field = _pattern(w, h, op.kind, tuple(op.params.items()), op.colors, op.radial, space)
     alpha = layer[..., 3:]
     if op.kind == "grid":
+        color = encode_rgb(hex_color(op.colors[0]), space)
+        if kernels := compiled_rows(layer):
+            out = np.empty_like(layer)
+            by_rows(lambda s: kernels.grid(layer[s], out[s], field[s], color), h)
+            return out
         rgb = layer[..., :3]
-        painted = rgb + (encode_rgb(hex_color(op.colors[0]), space) * alpha - rgb) * field[..., None]
+        painted = rgb + (color * alpha - rgb) * field[..., None]
     else:
-        painted = field * alpha
-    return np.concatenate((painted, alpha), axis=2)
+        painted = field if np.all(alpha == 1) else field * alpha
+    return cv2.merge((painted, alpha))
 
 
 @cached_field
@@ -152,11 +165,10 @@ def texture(layer: np.ndarray, op: NoiseSample, *, yuv: bool) -> np.ndarray:
     """Fill the existing coverage with grayscale in RGB or limited-range YUV."""
     height, width = layer.shape[:2]
     field = noise_field(op, width, height)
-    result = layer.copy()
+    alpha = cv2.extractChannel(layer, 3)
     if yuv:
-        result[..., 0] = 16 + 219 * field
-        result[..., 1:3] = 128
-    else:
-        result[..., :3] = field[..., None]
-    result[..., :3] *= layer[..., 3:]
-    return result
+        luma = (16 + 219 * field) * alpha
+        neutral = 128 * alpha
+        return cv2.merge((luma, neutral, neutral, alpha))
+    gray = field * alpha
+    return cv2.merge((gray, gray, gray, alpha))

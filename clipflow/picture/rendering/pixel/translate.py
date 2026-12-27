@@ -187,18 +187,21 @@ static float4 px{index}(__global const {storage}* p, int w, int h, int W, int H,
 """
 
 
-def spin_kernel(kind: str) -> str:
-    """Accumulate a rotation arc using OpenCV's 1/32-pixel interpolation grid."""
+def spin_kernel(kind: str, precise: bool = False) -> str:
+    """Accumulate a rotation arc using float or fixed-point affine offsets."""
     storage = "uchar" if kind == "i420" else "float4"
+    coordinate = "float2" if precise else "int2"
+    sample = "point" if precise else "convert_float2(point >> 5) / 32.0f"
     return OPENCL + _samplers_c(kind, "reflect101", 4, 0) + f"""
 __kernel void run(__global float4* out, int W, int H, __global const {storage}* p,
-                  __global const int2* offsets, int count) {{
+                  __global const {coordinate}* offsets, int count) {{
     int x = get_global_id(0), y = get_global_id(1);
     float4 total = px0(p, W, H, W, H, x, y);
     for (int i = 0; i < count; i++) {{
         int start = i * (W + H);
-        int2 point = (offsets[start + x] + offsets[start + W + y]) >> 5;
-        total += at0(p, W, H, W, H, point.x / 32.0f, point.y / 32.0f);
+        {coordinate} point = offsets[start + x] + offsets[start + W + y];
+        float2 xy = {sample};
+        total += at0(p, W, H, W, H, xy.x, xy.y);
     }}
     out[y * W + x] = total / (float)(count + 1);
 }}

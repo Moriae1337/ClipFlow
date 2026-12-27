@@ -19,6 +19,7 @@ STACKS = {
         dict(kind="apply", id="dim", source="box", effect=dict(kind="opacity", value=0.5)),
     ])],
     "spin": [dict(kind="spin_blur", angle_deg=33, center_x=0.17)],
+    "spin_short": [dict(kind="spin_blur", angle_deg=1)],
     "spin_alpha": [dict(kind="opacity", value=0.55), dict(kind="spin_blur", angle_deg=145)],
     "box": [dict(kind="box_blur", radius_x=0.015, radius_y=0.035, passes=2)],
     "lens": [dict(kind="camera_lens_blur", blades=5, radius=0.04, rotation_deg=45)],

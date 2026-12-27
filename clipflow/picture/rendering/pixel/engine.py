@@ -26,7 +26,7 @@ from clipflow.picture.rendering.pixel.opencl import Buffer, OpenCLError, Queue, 
 from clipflow.picture.rendering.pixel.translate import NUMBA, OPENCL, kernel, spin_kernel
 from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, straight_rgb
 from clipflow.picture.rendering.raster.blurs import spin_matrices
-from clipflow.picture.rendering.raster.rows import by_rows
+from clipflow.picture.rendering.raster.rows import by_rows, compiled_rows
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +190,21 @@ def unpack_i420(raw: np.ndarray, width: int, height: int) -> np.ndarray:
     return cv2.merge([raw[:height], *chroma, np.ones((height, width), np.uint8)]).astype(np.float32)
 
 
+def _unpack_for_effects(raw: np.ndarray, width: int, height: int) -> np.ndarray:
+    """Expand a packed frame without allocating full-size intermediate byte planes."""
+    if raw.shape != (height * 3 // 2, width) or not (kernels := compiled_rows(raw)):
+        return unpack_i420(raw, width, height)
+    u, v = raw[height:].reshape(2, height // 2, width // 2)
+    out = np.empty((height, width, 4), np.float32)
+
+    def expand(s):
+        rows = slice(s.start * 2, s.stop * 2)
+        kernels.unpack(raw[rows], u[s], v[s], out[rows])
+
+    by_rows(expand, height // 2)
+    return out
+
+
 def _gaussian(sigma: float) -> int:
     return round(sigma * 8 + 1) | 1
 
@@ -214,15 +229,31 @@ def _blur_tables(size: int, sigma: float, *, compact: bool) -> tuple[tuple[np.nd
     return tuple(tables)
 
 
+_SPIN_EXPAND_POSES = 16
+
+
+@lru_cache(maxsize=1)
+def _subpixel_affine() -> bool:
+    """Detect OpenCV builds that preserve shifts smaller than half a 1/32-pixel step."""
+    step = np.zeros((4, 4, 4), np.float32)
+    step[:, 1:] = 1
+    shift = np.array([[1, 0, -0.01], [0, 1, 0]], np.float64)
+    return bool(cv2.warpAffine(step, shift, (4, 4), borderMode=cv2.BORDER_REFLECT_101)[1, 0, 0])
+
+
 @lru_cache(maxsize=2)
 def _spin_offsets(w: int, h: int, op: SpinBlurSample) -> np.ndarray:
     """Split inverse affine coordinates into column and row terms as in warpAffine."""
     poses = spin_matrices(w, h, op.angle_deg, op.center_x, op.center_y)
     matrices = np.array([cv2.invertAffineTransform(matrix) for matrix in poses])
-    # Round each term at 10 bits, then add half a 5-bit step before the kernel shifts.
-    cols = np.rint(matrices[:, :, 0, None] * np.arange(w) * 1024).astype(np.int32)
+    cols = matrices[:, :, 0, None] * np.arange(w)
     rows = matrices[:, :, 1, None] * np.arange(h) + matrices[:, :, 2, None]
-    rows = np.rint(rows * 1024).astype(np.int32) + 16
+    # Short arcs have too few poses to average away subpixel rounding errors.
+    if len(matrices) < _SPIN_EXPAND_POSES and _subpixel_affine():
+        cols, rows = cols.astype(np.float32), rows.astype(np.float32)
+    else:
+        cols = np.rint(cols * 1024).astype(np.int32)
+        rows = np.rint(rows * 1024).astype(np.int32) + 16
     return np.ascontiguousarray(np.concatenate((cols, rows), axis=2).transpose(0, 2, 1))
 
 
@@ -261,10 +292,14 @@ class GraphicsCard:
         return Picture(out, width, height, "yuva" if encode or call.program.channels == 4 else "rgba")
 
     def spin(self, picture: Picture, op: SpinBlurSample) -> Picture:
-        """Read all poses from the source in one pass without intermediate images."""
+        """Accumulate all poses in one pass over the output."""
         w, h = picture.width, picture.height
         offsets = _spin_offsets(w, h, op)
-        code = self._kernel(("spin", picture.kind), lambda: spin_kernel(picture.kind))
+        # At 16 or more poses, expanding once beats reading three planes per bilinear tap.
+        if len(offsets) >= _SPIN_EXPAND_POSES:
+            picture = _as_yuva(self, picture)
+        precise = offsets.dtype == np.float32
+        code = self._kernel(("spin", picture.kind, precise), lambda: spin_kernel(picture.kind, precise))
         out = self.queue.buffer(w * h * 16)
         self._sent.append(offsets)
         self.queue.run(code, [out, w, h, picture.data, self.queue.write(offsets), len(offsets)], (w, h))
@@ -724,7 +759,7 @@ def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, fra
             if call is None:
                 if layer is None and picture.kind == "i420":
                     assert source is not None
-                    layer = unpack_i420(source, width, height)
+                    layer = _unpack_for_effects(source, width, height)
                 elif layer is None:
                     layer = engine.layer(picture)()
                 layer = fallback(layer, op)
