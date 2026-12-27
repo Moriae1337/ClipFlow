@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import logging
 import os
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from threading import Lock
@@ -14,42 +13,13 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from clipflow.core.contracts.media import CandidateSegment, SceneCard
+from clipflow.core.contracts.media import CandidateSegment
 from clipflow.source.scenes.shot_bounds import (
-    SCENE_CARD_HEIGHT,
+    CUT_CARD_SIZE,
+    FRAME_CARD_SIZE,
     SCENE_CARD_JPEG_QUALITY,
-    SCENE_CARD_WIDTH,
-    inclusive_frame_bounds,
-    scene_anchor_times,
+    card_times,
 )
-
-logger = logging.getLogger(__name__)
-
-
-def sample_scene_times(candidate: CandidateSegment) -> tuple[float, float, float]:
-    """Return start, impact, and end anchors in video-relative seconds.
-
-    Args:
-        candidate: Candidate segment with source bounds.
-
-    Returns:
-        Three anchor timestamps in seconds.
-    """
-    return scene_anchor_times(candidate)
-
-
-def sample_trim_times(candidate: CandidateSegment, fps: float) -> tuple[float, float, float]:
-    """Return first, middle, and last frame times in video-relative seconds.
-
-    Args:
-        candidate: Candidate segment with source bounds.
-        fps: Video frame rate.
-
-    Returns:
-        Three frame timestamps in seconds.
-    """
-    first, last = inclusive_frame_bounds(candidate, fps)
-    return first / fps, ((first + last) // 2) / fps, last / fps
 
 
 def source_rate(file_path: str) -> float:
@@ -123,35 +93,25 @@ def _tile_grid(tiles: Sequence[np.ndarray], columns: int) -> np.ndarray:
     return cv2.vconcat(rows)
 
 
-def compose_batch_sheet(
-    cards: Sequence[SceneCard],
-) -> bytes:
-    """Tile one request's scene cards into a single labelled JPEG.
-
-    For agents that inspect one image per step: tiles keep `scene_id` order and carry large
-    `SCENE <scene_id>` headers; shorter tiles in a row are padded with black. The layout is
-    2 x 576 px only when every card is a wide strip, otherwise 4 x 288 px.
-
-    Raises:
-        ValueError: No cards, an undecodable card or a failed JPEG encode.
-    """
+def compose_batch_sheet(cards: Sequence[bytes], first_index: int = 0) -> bytes:
+    """Tile ordered JPEG cards with scene numbers continuing across pages."""
     if not cards:
         raise ValueError("A batch sheet needs at least one scene card")
     images = []
-    for card in sorted(cards, key=lambda c: c.candidate_index):
-        image = cv2.imdecode(np.frombuffer(card.image_bytes, np.uint8), cv2.IMREAD_COLOR)
+    for index, card in enumerate(cards, first_index):
+        image = cv2.imdecode(np.frombuffer(card, np.uint8), cv2.IMREAD_COLOR)
         if image is None:
-            raise ValueError(f"Scene card {card.candidate_index} is not a decodable image")
-        images.append((card, image))
+            raise ValueError(f"Scene card {index} is not a decodable image")
+        images.append(image)
     # One taller card would be stretched to 576 px wide, so only all-strip requests go wide.
-    wide = all(image.shape[1] >= 2 * image.shape[0] for _, image in images)
+    wide = all(image.shape[1] >= 2 * image.shape[0] for image in images)
     columns, column_width = (2, 576) if wide else (4, 288)
     tiles = []
-    for card, image in images:
+    for index, image in enumerate(images, first_index):
         height = max(1, round(image.shape[0] * column_width / image.shape[1]))
         image = cv2.resize(image, (column_width, height), interpolation=cv2.INTER_AREA)
         band = np.full((SHEET_HEADER_HEIGHT, column_width, 3), 255, np.uint8)
-        cv2.putText(band, f"SCENE {card.candidate_index}", (10, 33), cv2.FONT_HERSHEY_SIMPLEX,
+        cv2.putText(band, f"SCENE {index}", (10, 33), cv2.FONT_HERSHEY_SIMPLEX,
                     1.1, (0, 0, 0), 3, cv2.LINE_AA)
         tiles.append(cv2.vconcat([band, image]))
     ok, encoded = cv2.imencode(".jpg", _tile_grid(tiles, columns), [cv2.IMWRITE_JPEG_QUALITY, 85])
@@ -175,27 +135,28 @@ def _file_version(file_path: str) -> Optional[tuple]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _draw_cards(candidates: list[CandidateSegment], sample: Callable, size: tuple[int, int],
-                labels: tuple[str, ...], kind: str, jpeg_quality: int) -> list[SceneCard]:
-    """Encode the frames at `sample(candidate, fps)` per candidate, reusing cards of an unchanged file."""
-    rows = list(enumerate(candidates))
-    workers = min(4, len(rows) // 4)  # A short list costs less than opening the video again.
+def create_scene_cards(candidates: list[CandidateSegment], *, middle_only: bool = False) -> list[bytes]:
+    """Encode JPEG cards in source-list order, sharing a decoder within each worker."""
+    workers = min(4, len(candidates) // 4)  # Short lists cost less than opening the video again.
     if workers < 2:
-        return _draw_rows(rows, sample, size, labels, kind, jpeg_quality)
-    share = -(-len(rows) // workers)
+        return _draw_rows(candidates, 0, middle_only)
+    share = -(-len(candidates) // workers)
+
+    def draw(first: int) -> list[bytes]:
+        return _draw_rows(candidates[first:first + share], first, middle_only)
+
     with ThreadPoolExecutor(workers, thread_name_prefix="clipflow-cards") as pool:
-        parts = pool.map(lambda first: _draw_rows(rows[first:first + share], sample, size, labels, kind, jpeg_quality),
-                         range(0, len(rows), share))
-        return [card for part in parts for card in part]
+        return [card for part in pool.map(draw, range(0, len(candidates), share)) for card in part]
 
 
-def _draw_rows(rows: list[tuple[int, CandidateSegment]], sample: Callable, size: tuple[int, int],
-               labels: tuple[str, ...], kind: str, jpeg_quality: int) -> list[SceneCard]:
-    """Encode numbered candidates in order with this thread's own decoders."""
-    cards: list[SceneCard] = []
+def _draw_rows(rows: list[CandidateSegment], first: int, middle_only: bool) -> list[bytes]:
+    """Reuse cards only while the file version, frame times and layout match."""
+    size = FRAME_CARD_SIZE if middle_only else CUT_CARD_SIZE
+    labels = ("",) if middle_only else ("START", "MIDDLE", "END")
+    cards: list[bytes] = []
     captures: dict[str, tuple[cv2.VideoCapture, Optional[tuple]]] = {}
     try:
-        for index, candidate in rows:
+        for index, candidate in enumerate(rows, first):
             path = candidate.file_path
             if path not in captures:
                 version = _file_version(path)
@@ -205,16 +166,17 @@ def _draw_rows(rows: list[tuple[int, CandidateSegment]], sample: Callable, size:
                 captures[path] = capture, version
             capture, version = captures[path]
             fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
-            times = tuple(sample(candidate, fps))
-            key = (path, version, times, size, labels, jpeg_quality)
+            times = card_times(candidate, fps, middle_only=middle_only)
+            key = (path, version, times, size, labels, SCENE_CARD_JPEG_QUALITY)
             with _CARDS_GUARD:
                 image = _CARDS.get(key)
                 if image is not None:
                     _CARDS.move_to_end(key)
             if image is None:
                 sheet = _make_contact_sheet([_read_frame(capture, t, fps) for t in times], *size, labels)
-                ok, encoded = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+                ok, encoded = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, SCENE_CARD_JPEG_QUALITY])
                 if not ok:
+                    kind = "frame" if middle_only else "scene"
                     raise ValueError(f"Could not encode {kind} card for candidate {index}.")
                 image = encoded.tobytes()
                 if version is not None:
@@ -222,66 +184,11 @@ def _draw_rows(rows: list[tuple[int, CandidateSegment]], sample: Callable, size:
                         _CARDS[key] = image
                         while len(_CARDS) > _CARDS_LIMIT:
                             _CARDS.popitem(last=False)
-            cards.append(SceneCard(index, image, "image/jpeg"))
+            cards.append(image)
     finally:
         for capture, _ in captures.values():
             capture.release()
     return cards
-
-
-def create_scene_cards(
-    candidates: list[CandidateSegment],
-    width: int = SCENE_CARD_WIDTH,
-    height: int = SCENE_CARD_HEIGHT,
-    jpeg_quality: int = SCENE_CARD_JPEG_QUALITY,
-    labels: tuple[str, str, str] = ("START", "PEAK", "END"),
-    sample_times: Optional[Callable[[CandidateSegment, float], tuple[float, float, float]]] = None,
-) -> list[SceneCard]:
-    """Create one three-panel JPEG card per candidate.
-
-    Args:
-        candidates: Candidate segments to render.
-        width: Contact-sheet width in pixels.
-        height: Contact-sheet height in pixels.
-        jpeg_quality: JPEG quality from 0 to 100.
-        labels: Labels for start, peak, and end panels.
-        sample_times: Rule returning three video-relative seconds for a candidate and its frame rate.
-
-    Returns:
-        Cards in candidate order, carrying zero-based indices.
-
-    Raises:
-        ValueError: If settings, source decoding, or encoding are invalid.
-    """
-    if width < 3 or height < 1:
-        raise ValueError("Scene-card dimensions must be positive and fit three panels.")
-    if not 0 <= jpeg_quality <= 100:
-        raise ValueError("jpeg_quality must be between 0 and 100.")
-    if len(labels) != 3:
-        raise ValueError("Scene cards need exactly three panel labels.")
-
-    def sample(candidate, fps):
-        return sample_times(candidate, fps) if sample_times else sample_scene_times(candidate)
-
-    logger.info("Creating %d scene cards at %dx%d", len(candidates), width, height)
-    return _draw_cards(candidates, sample, (width, height), labels, "scene", jpeg_quality)
-
-
-def create_frame_cards(
-    candidates: list[CandidateSegment],
-) -> list[SceneCard]:
-    """Create one single-frame JPEG card per candidate, sampled at its middle frame.
-
-    Returns:
-        Cards in candidate order, carrying zero-based indices.
-
-    Raises:
-        ValueError: If source decoding or encoding fails.
-    """
-    def sample(candidate, fps):
-        return (sample_trim_times(candidate, fps)[1],)
-
-    return _draw_cards(candidates, sample, (384, 216), ("",), "frame", SCENE_CARD_JPEG_QUALITY)
 
 
 def _sheet_capture(file_path, decoder_threads):

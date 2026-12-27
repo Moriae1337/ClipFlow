@@ -1,20 +1,88 @@
-"""Store original transcript revisions and their source-clock segments."""
+"""Cache recognition results and store transcript revisions on the source clock."""
 
 import hashlib
 import json
+import logging
+import os
 import sqlite3
+import tempfile
 from contextlib import closing
 from pathlib import Path
-from typing import Optional
+from threading import Lock
+from typing import Callable, Optional
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.core.files import digest_json, source_signature
 from clipflow.core.sqlite import atomic_write
+from clipflow.source.catalog.catalog_cache import fingerprint_source
+
+logger = logging.getLogger(__name__)
+_CACHE_FORMAT = 1
+_PUBLICATION_LOCK = Lock()
 
 
-def transcript_digest(analysis: SpeechAnalysis) -> str:
-    """Hash the unchanged recognition document, including original word timestamps."""
-    raw = json.dumps(analysis.model_dump(mode="json"), sort_keys=True, allow_nan=False)
-    return hashlib.sha256(raw.encode()).hexdigest()
+class SpeechCache:
+    """Reuse transcripts across runs and file moves within a bounded disk budget."""
+
+    def __init__(self, directory: Path, max_bytes: int = 1024**3):
+        if max_bytes <= 0:
+            raise ValueError("Cache size limit must be positive.")
+        self.directory = Path(directory)
+        self.max_bytes = max_bytes
+
+    def _publish(self, entry: Path, content: bytes) -> None:
+        """Replace one transcript atomically and evict the least recently used entries."""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix="cf-tmp-", suffix=".tmp", dir=self.directory)
+        try:
+            with os.fdopen(descriptor, "wb") as output:
+                output.write(content)
+            with _PUBLICATION_LOCK:
+                os.replace(temporary, entry)
+                files = [(p, p.stat()) for p in self.directory.glob("cf-speech-*.json") if p.is_file()]
+                total = sum(stat.st_size for _, stat in files)
+                for path, stat in sorted(files, key=lambda item: item[1].st_mtime_ns):
+                    if total <= self.max_bytes:
+                        break
+                    path.unlink(missing_ok=True)
+                    total -= stat.st_size
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+
+    def speech_for(
+        self, video_path: Path, settings: dict, transcribe: Callable[[], Optional[SpeechAnalysis]]
+    ) -> Optional[SpeechAnalysis]:
+        """Read either cache key, saving new transcripts under the content hash."""
+        source = Path(video_path).resolve()
+        schema = SpeechAnalysis.model_json_schema()
+
+        def entry_for(identity) -> Path:
+            key = digest_json(dict(format=_CACHE_FORMAT, source=identity, settings=settings, schema=schema))
+            return self.directory / f"cf-speech-{key}.json"
+
+        legacy = entry_for(source_signature(source))
+        current = entry_for(fingerprint_source(source))
+        for entry in (legacy, current):
+            try:
+                analysis = SpeechAnalysis.model_validate_json(entry.read_bytes())
+            except (OSError, ValueError, TypeError):
+                continue
+            analysis.file_path = str(source)
+            try:
+                os.utime(entry, None)
+            except OSError:
+                pass
+            return analysis
+
+        fresh = transcribe()
+        if fresh is not None:
+            # The extracted WAV was temporary. Only the source video survives recognition.
+            fresh.file_path = str(source)
+            try:
+                self._publish(current, fresh.model_dump_json().encode("utf-8"))
+            except OSError as error:
+                logger.warning("Could not save speech analysis cache: %s", error)
+        return fresh
 
 
 def save_transcript(connection, source_id: str, analysis: SpeechAnalysis) -> str:
@@ -22,9 +90,10 @@ def save_transcript(connection, source_id: str, analysis: SpeechAnalysis) -> str
     if not isinstance(source_id, str) or not source_id.strip():
         raise ValueError("Source identity is required")
 
-    digest = transcript_digest(analysis)
+    document = analysis.model_dump(mode="json")
+    digest = hashlib.sha256(json.dumps(document, sort_keys=True, allow_nan=False).encode()).hexdigest()
     transcript_id = f"{source_id}:{digest}"
-    original = json.dumps(analysis.model_dump(mode="json"), allow_nan=False)
+    original = json.dumps(document, allow_nan=False)
 
     with atomic_write(connection):
         inserted = connection.execute(

@@ -217,35 +217,25 @@ def overview_shots(found: List[dict]) -> Tuple[List[dict], bool]:
 
 
 def frame_sheets(spans: List[Tuple[str, float, float]]) -> List[bytes]:
-    """Return JPEG sheets of the middle frame of each `(file, start, end)` span; SCENE n is its index."""
-    from clipflow.core.contracts.media import CandidateSegment
-    from clipflow.source.scenes.cards import compose_batch_sheet, create_frame_cards
-
-    if not spans:
-        return []
-    cards = create_frame_cards([
-        CandidateSegment(asset_id="look", file_path=path, source_start=a, source_end=b) for path, a, b in spans
-    ])
-    return [compose_batch_sheet(cards[i : i + SHEET_FRAMES]) for i in range(0, len(cards), SHEET_FRAMES)]
+    """Return a middle frame per span, labelled with its zero-based index."""
+    return _scene_sheets(spans, middle_only=True)
 
 
 def cut_sheets(spans: List[Tuple[str, float, float]]) -> List[bytes]:
-    """Return JPEG sheets with the start, middle and end frame of each `(file, start, end)` clip; SCENE n is clip n."""
+    """Show the start, middle and end of each clip to catch partial appearances."""
+    return _scene_sheets(spans, middle_only=False)
+
+
+def _scene_sheets(spans, *, middle_only: bool) -> List[bytes]:
     from clipflow.core.contracts.media import CandidateSegment
     from clipflow.source.scenes.cards import compose_batch_sheet, create_scene_cards
 
-    def times(candidate, fps):
-        # One middle frame hid clips that show the subject only partly or only at one end.
-        edge = min(1 / fps, (candidate.source_end - candidate.source_start) / 4)
-        return (candidate.source_start + edge, (candidate.source_start + candidate.source_end) / 2,
-                candidate.source_end - edge)
-
-    if not spans:
-        return []
-    cards = create_scene_cards([
-        CandidateSegment(asset_id="cut", file_path=path, source_start=a, source_end=b) for path, a, b in spans
-    ], labels=("START", "MIDDLE", "END"), sample_times=times)
-    return [compose_batch_sheet(cards[i : i + CUT_SHEET_CLIPS]) for i in range(0, len(cards), CUT_SHEET_CLIPS)]
+    page = SHEET_FRAMES if middle_only else CUT_SHEET_CLIPS
+    asset = "look" if middle_only else "cut"
+    candidates = [CandidateSegment(asset_id=asset, file_path=path, source_start=a, source_end=b)
+                  for path, a, b in spans]
+    cards = create_scene_cards(candidates, middle_only=middle_only)
+    return [compose_batch_sheet(cards[i:i + page], i) for i in range(0, len(cards), page)]
 
 
 def skipped_gaps(found: List[dict], shown: List[dict]) -> List[dict]:

@@ -743,21 +743,28 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
 
 
 def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):
-    from clipflow.source.scenes import cards as cards_module
+    from unittest.mock import Mock
 
-    seen = {}
+    import numpy as np
 
-    def fake_cards(candidates, labels, sample_times):
-        seen["times"] = [sample_times(c, 25.0) for c in candidates]
-        seen["labels"] = labels
-        return list(range(len(candidates)))
+    from clipflow.source.scenes import cards
 
-    monkeypatch.setattr("clipflow.source.scenes.cards.create_scene_cards", fake_cards, raising=False)
-    monkeypatch.setattr(cards_module, "compose_batch_sheet", lambda cards: bytes(len(cards)))
+    capture = Mock()
+    capture.get.return_value = 25.0
+    monkeypatch.setattr(cards.cv2, "VideoCapture", lambda path: capture)
+    times, labels = [], []
+
+    def read_frame(capture, timestamp, fps):
+        times.append(timestamp)
+        return np.zeros((16, 16, 3), np.uint8)
+
+    monkeypatch.setattr(cards, "_read_frame", read_frame)
+    monkeypatch.setattr(cards.cv2, "putText", lambda image, text, *args: labels.append(text))
     sheets = source_look.cut_sheets([("v.mp4", 10.0, 12.0)] * 12)
-    assert [len(s) for s in sheets] == [10, 2]
-    assert seen["times"][0] == (10.04, 11.0, 11.96)
-    assert seen["labels"] == ("START", "MIDDLE", "END")
+    assert len(sheets) == 2
+    assert set(times) == {10.04, 11.0, 11.96}
+    assert set(labels) >= {"START", "MIDDLE", "END"}
+    assert [s for s in labels if s.startswith("SCENE")] == [f"SCENE {i}" for i in range(12)]
 
 
 def test_a_silent_talking_clip_is_offered_its_line_its_quiet_part_or_another_shot():

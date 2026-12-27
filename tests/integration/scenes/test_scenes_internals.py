@@ -7,7 +7,7 @@ import pytest
 
 from clipflow.core.contracts.media import CandidateSegment
 from clipflow.source.scenes import span_decoder as inspector
-from clipflow.source.scenes.cards import sample_scene_times, sample_trim_times
+from clipflow.source.scenes.shot_bounds import card_times
 
 
 def candidate(start=1, end=2, peak=None):
@@ -66,5 +66,5 @@ def test_incomplete_decode_is_rejected(monkeypatch):
 
 def test_exact_trim_rounding_and_scene_anchors():
     selected = candidate(10.000000001, 14.000000001, 12.4)
-    assert sample_trim_times(selected, 30) == (10, 359 / 30, 419 / 30)
-    assert sample_scene_times(candidate(1, 2, 10)) == (1.12, 1.5, 1.88)
+    assert card_times(selected, 30, middle_only=True) == (359 / 30,)
+    assert card_times(candidate(1, 1.08, 10), 25, middle_only=False) == pytest.approx((1.02, 1.04, 1.06))

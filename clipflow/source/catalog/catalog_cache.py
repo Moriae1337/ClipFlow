@@ -9,10 +9,6 @@ from typing import Any, Union, cast
 from clipflow.core.files import file_digest
 
 
-def _lock_path(catalog_path, purpose):
-    return Path(catalog_path).with_suffix(".describe.lock" if purpose == "description" else f".{purpose}.lock")
-
-
 def _take(path, purpose):
     """Take the operating-system lock and return its open handle.
 
@@ -63,7 +59,7 @@ def _release(handle):
 @contextmanager
 def catalog_lock(catalog_path, purpose):
     """Reject overlapping writers; the operating system releases the lock on exit."""
-    handle = _take(_lock_path(catalog_path, purpose), purpose)
+    handle = _take(Path(catalog_path).with_suffix(f".{purpose}.lock"), purpose)
     try:
         yield
     finally:

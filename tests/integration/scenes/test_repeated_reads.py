@@ -27,7 +27,7 @@ def test_unchanged_clips_are_not_decoded_again_and_a_new_file_is(tmp_path, monke
     read = cards._read_frame
     monkeypatch.setattr(cards, "_read_frame", lambda *args: reads.append(args) or read(*args))
     assert cards.create_scene_cards(clip) == card and not reads
-    assert cards.create_scene_cards(clip, width=300) != card and len(reads) == 3
+    assert cards.create_scene_cards(clip, middle_only=True) != card and len(reads) == 1
     hits = cards._inner_cuts.cache_info().hits
     assert cards.find_inner_cuts(str(path), 0, 2) == [1.0]
     assert cards._inner_cuts.cache_info().hits == hits + 1

@@ -17,7 +17,7 @@ from clipflow.core.files import file_digest
 from clipflow.core.processes import record_operation
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_cache import SpeechCache
+from clipflow.source.dialogue.transcript_store import SpeechCache
 from clipflow.source.inventory import probe_video
 from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 from clipflow.source.scenes.shot_windows import analyze_source_any_rate, window_version
@@ -35,7 +35,7 @@ def transcribe_document(video, *, cache_dir):
     """
     from clipflow.source.dialogue.whisper import SourceDialogueTranscriber
 
-    transcriber = SourceDialogueTranscriber(cache=SpeechCache(Path(cache_dir), identify=fingerprint_source))
+    transcriber = SourceDialogueTranscriber(cache=SpeechCache(Path(cache_dir)))
     try:
         analysis = transcriber.transcribe(str(Path(video).resolve()))
     finally:
