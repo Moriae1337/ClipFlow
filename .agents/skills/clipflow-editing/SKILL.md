@@ -9,6 +9,7 @@ For advice, stop at the plan. Preserve approved decisions across revisions.
 For every full edit, use `clipflow-sound-design` from source exploration
 and `clipflow-picture` for visual finishing. Use `clipflow-styles` for
 references or saved styles and `clipflow-motion-design` for graphics.
+For slow renders or incremental redraws, use [clipflow-performance](../clipflow-performance/SKILL.md).
 
 ## Explore
 

@@ -7,7 +7,7 @@ description: Motion design in ClipFlow - titles, captions, logos, charts, backgr
 
 Decide what the graphic says, where it stands in the frame, when it appears and when it leaves.
 
-Read [performance](../clipflow-picture/references/performance.md) before building procedural graphics.
+Read [clipflow-performance](../clipflow-performance/SKILL.md) before building procedural graphics.
 
 ## 1. HyperFrames
 

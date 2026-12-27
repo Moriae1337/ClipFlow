@@ -317,7 +317,10 @@ On its first start in a media project ClipFlow adds its skills to `.agents/skill
 `.claude/skills`, and [the editor instructions](templates/editor/AGENTS.md) as `AGENTS.md`
 if the project has none. Start a new agent session afterwards so it reads them. Later
 starts update these files but keep any you changed or deleted. `CLIPFLOW_SKILLS=0` turns
-this off. It needs ClipFlow to run from its source folder. Point ClipFlow MCP at the same directory with
+this off. Source checkouts and installed wheels both include the skills.
+For custom effects or slow renders, open [clipflow-performance](.agents/skills/clipflow-performance/SKILL.md)
+or call `project_context(guide_for="docs", action="performance")` over MCP.
+Point ClipFlow MCP at the same directory with
 `clipflow-mcp --workspace PATH`. Each server serves one project; start another
 process for another project. Use the same `CLIPFLOW_DATA_DIR` to share installed
 models. Media and outputs remain project-local.

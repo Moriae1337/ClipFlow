@@ -190,23 +190,14 @@ async def describe_context(jobs, actions, guide_for, action):
 
 def _render_docs(action: str | None) -> dict:
     """Read only published rendering guides from the MCP installation."""
-    from importlib.metadata import distribution
-    from pathlib import Path
+    from clipflow.setup.project_skills import PERFORMANCE, bundled_file
 
-    topics = ("fast-effects", "effect-benchmarks", "python-vfx", "edit-sources", "custom-vfx")
+    topics = ("performance", "fast-effects", "effect-benchmarks", "python-vfx", "edit-sources", "custom-vfx")
     if action is None:
         return dict(actions=topics, usage="Use project_context(guide_for='docs', action='<topic>').")
     if action not in topics:
         raise ValueError(f"Unknown rendering guide. Choose from {', '.join(topics)}.")
-    source = Path(__file__).resolve().parents[3]
-    path = source / "docs" / f"{action}.md"
-    if not (source / "pyproject.toml").is_file():
-        files = distribution("clipflow").files or ()
-        suffix = ("share", "clipflow", "docs", path.name)
-        guide = next((f for f in files if Path(f).parts[-4:] == suffix), None)
-        if guide is None:
-            raise FileNotFoundError(f"Missing ClipFlow guide: {action}.")
-        path = guide.locate()
+    path = bundled_file(PERFORMANCE if action == "performance" else f"docs/{action}.md")
     return dict(topic=action, markdown=path.read_text(encoding="utf8"))
 
 

@@ -62,7 +62,7 @@ Find one in the catalog with `category: "transition"`. Compare on the cut with `
 Create your own effects, transitions and colors, and mix them with catalog ones.
 
 - **Effect:** write it with `compose_layers.pixel_code`, or in Python with `EditSources.render` if that is not enough.
-- Read [performance](references/performance.md) before writing custom effects or procedural overlays.
+- Read [clipflow-performance](../clipflow-performance/SKILL.md) before writing custom effects or procedural overlays.
 - **Transition:** put your effects on the `outgoing` and `incoming` shots, and on both together with `post`.
 - **Color:** shape curves, gradients and separate hues in `compose_layers.grade`, or write the color in `pixel_code`.
 

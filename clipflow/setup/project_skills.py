@@ -11,6 +11,21 @@ SOURCE = Path(__file__).resolve().parents[2]
 RECORD = Path(".agents/skills/.clipflow.json")
 FOLDERS = (".agents/skills", ".claude/skills")
 INSTRUCTIONS = "templates/editor/AGENTS.md"
+PERFORMANCE = ".agents/skills/clipflow-performance/SKILL.md"
+_OLD_PERFORMANCE = ".agents/skills/clipflow-picture/references/performance.md"
+
+
+def bundled_file(name: str) -> Path:
+    """Locate a published project resource in the checkout or installed wheel."""
+    from importlib.metadata import distribution
+
+    if (SOURCE / "pyproject.toml").is_file():
+        return SOURCE / name
+    suffix = ("share", "clipflow", *Path(name).parts)
+    for entry in distribution("clipflow").files or ():
+        if Path(entry).parts[-len(suffix):] == suffix:
+            return entry.locate()
+    raise FileNotFoundError(f"Missing ClipFlow resource: {name}.")
 
 
 def _digest(data: bytes) -> str:
@@ -42,6 +57,11 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
     """
     if os.environ.get("CLIPFLOW_SKILLS") == "0" or ws.root == source or ws.root.is_relative_to(source):
         return []  # Folders inside the ClipFlow checkout already see its own skills.
+    if source == SOURCE and not (source / "pyproject.toml").is_file():
+        try:
+            source = bundled_file(INSTRUCTIONS).parents[2]
+        except FileNotFoundError:
+            return []
     record = ws.contained(ws.root / RECORD)
     try:
         known = json.loads(record.read_text(encoding="utf8"))
@@ -50,9 +70,13 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
         known = {}
     written = []
     placed = dict(known)
-    for name, path in _files(source).items():
+    files = _files(source)
+    updates = {name: path.read_bytes() for name, path in files.items()}
+    # Preserve links in locally edited skills without maintaining a second guide.
+    if PERFORMANCE in files and _OLD_PERFORMANCE in known:
+        updates[_OLD_PERFORMANCE] = b"Read [clipflow-performance](../../clipflow-performance/SKILL.md).\n"
+    for name, data in updates.items():
         target = ws.contained(ws.root / name)
-        data = path.read_bytes()
         if target.exists():
             present = _digest(target.read_bytes())
             # A file ClipFlow did not write, or one edited since, belongs to the user.

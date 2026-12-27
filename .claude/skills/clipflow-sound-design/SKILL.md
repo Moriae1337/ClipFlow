@@ -35,6 +35,8 @@ Add SFX to key moments. Compare the literal sound with similar motion in another
 
 Extract (`prepare_audio.separate`), find (`design_sound.search`) or create sounds (`design_sound.synthesize`). Check timing and overlap against the original in `design_sound.compare`. Layer only missing attack, body or tail. Match rate to motion. Use `anchor: "peak"` for contact peaks.
 
+Read [clipflow-performance](../clipflow-performance/SKILL.md) before writing a Python SFX generator.
+
 ## Processing
 
 Change a sound to convey space, distance, memory, tension or a break. Choose the processing with `mix_audio.effects`. It applies to a whole track, so give a single sound its own track.

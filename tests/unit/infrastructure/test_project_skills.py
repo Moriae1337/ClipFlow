@@ -1,7 +1,7 @@
 import pytest
 
 from clipflow.core.workspace import Workspace
-from clipflow.setup.project_skills import SOURCE, install_skills
+from clipflow.setup.project_skills import PERFORMANCE, SOURCE, install_skills
 
 SKILL = ".agents/skills/clipflow-editing/SKILL.md"
 
@@ -48,6 +48,52 @@ def test_existing_instructions_stay(ws, source):
 def test_switch_and_own_checkout_write_nothing(ws, source, monkeypatch):
     assert install_skills(Workspace(source), source) == []
     monkeypatch.setenv("CLIPFLOW_SKILLS", "0")
+    assert install_skills(ws, source) == []
+
+
+def test_performance_links_in_new_project(ws, monkeypatch):
+    monkeypatch.delenv("CLIPFLOW_SKILLS", raising=False)
+    install_skills(ws)
+    assert not (ws.root / ".agents/skills/clipflow-picture/references/performance.md").exists()
+    for folder, skill in (
+        (".agents", "editing"), (".agents", "motion-design"), (".agents", "picture"),
+        (".agents", "sound-design"), (".claude", "sound-design"),
+    ):
+        path = ws.root / folder / "skills" / f"clipflow-{skill}" / "SKILL.md"
+        link = "../clipflow-performance/SKILL.md"
+        assert f"]({link})" in path.read_text(encoding="utf8")
+        assert (path.parent / link).is_file()
+    assert PERFORMANCE in (ws.root / ".claude/skills/clipflow-performance/SKILL.md").read_text(encoding="utf8")
+    assert install_skills(ws) == []
+
+
+@pytest.mark.parametrize("state", ["original", "edited", "deleted"])
+def test_performance_upgrade_preserves_local_choices(ws, source, state):
+    name = ".agents/skills/clipflow-picture/references/performance.md"
+    old = source / name
+    old.parent.mkdir(parents=True)
+    old.write_text("Previous guidance", encoding="utf8")
+    install_skills(ws, source)
+    old.unlink()
+    current = source / PERFORMANCE
+    current.parent.mkdir(parents=True)
+    current.write_text("Shared guidance", encoding="utf8")
+    target = ws.root / name
+    if state == "edited":
+        target.write_text("Local guidance", encoding="utf8")
+    elif state == "deleted":
+        target.unlink()
+
+    install_skills(ws, source)
+    assert (ws.root / PERFORMANCE).read_text(encoding="utf8") == "Shared guidance"
+    if state == "original":
+        link = "../../clipflow-performance/SKILL.md"
+        assert f"]({link})" in target.read_text(encoding="utf8")
+        assert (target.parent / link).resolve() == ws.root / PERFORMANCE
+    elif state == "edited":
+        assert target.read_text(encoding="utf8") == "Local guidance"
+    else:
+        assert not target.exists()
     assert install_skills(ws, source) == []
 
 
