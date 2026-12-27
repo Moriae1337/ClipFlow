@@ -226,7 +226,7 @@ def render_blocks(blocks, edit, build, *, workers=MAX_WORKERS):
 
 def _plain(clip):
     """Only unchanged source frames can be matched by QA."""
-    return clip.speed == 1 and clip.time_map is None and not clip.effect_stack
+    return clip.speed == 1 and clip.time_map is None and not clip.framing and not clip.effect_stack
 
 
 def _piece(ws, folder, p, edit, block, reuse, encoder):

@@ -32,7 +32,7 @@ class PictureTiming(BaseModel):
             first, last = self.time_map.keyframes[0], self.time_map.keyframes[-1]
             if first.at != 0 or abs(last.at - duration) > 1e-9:
                 raise ValueError("Time map must cover playback from zero to window_seconds.")
-            left, right = first.source, last.source
+            left, right = self.time_map.source_range
             peak = self.time_map.timeline_at(self.peak)
         else:
             if self.speed is not None and self.source_start is None:

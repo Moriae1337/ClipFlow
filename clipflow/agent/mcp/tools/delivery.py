@@ -256,7 +256,7 @@ def register_delivery(server, jobs, actions, reviews, render, local):
                           summary: bool = False):
         """Preflight options.plan (project or JSON path). Use save_plan=true for inline plans, then
         render=true with the returned path. On saved plans replace adjustments or pass clip_updates
-        (index, source_start/end, speed, time_map, interpolation, effect_stack). Keep duration fixed.
+        (index, source_start/end, speed, time_map, interpolation, effect_stack, framing). Keep duration fixed.
         Use changes with plan and clip_updates for local renders and compare=true for A/B.
         Optional audio_lock pins audio. summary=true keeps block traces in report.json.
         Use cut or cuts to carry preview_edit picture and mix. Timeline takes composition. Enhance takes

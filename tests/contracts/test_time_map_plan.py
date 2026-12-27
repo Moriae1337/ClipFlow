@@ -26,3 +26,14 @@ def test_standalone_command_requires_frame_producer(tmp_path):
     with pytest.raises(ValueError, match="render_preview"):
         build_preview_command(plan, str(output), {})
     assert not output.exists()
+
+
+def test_source_interval_covers_a_reversed_or_held_map():
+    back = TimeMap((TimeKeyframe(0, 14), TimeKeyframe(1, 12), TimeKeyframe(2, 13)))
+    assert mapped_clip(time_map=back).source_end == 14
+    with pytest.raises(ValueError, match="lowest source"):
+        mapped_clip(time_map=back, source_start=12.5)
+    hold = TimeMap((TimeKeyframe(0, 13), TimeKeyframe(2, 13)))
+    assert mapped_clip(time_map=hold).time_map == hold
+    with pytest.raises(ValueError, match="lowest source"):
+        mapped_clip(time_map=hold, source_start=13.5)

@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from clipflow.core import processes
-from clipflow.core.contracts.plan import EditPlan, TimelineClip
+from clipflow.core.contracts.plan import EditPlan, Framing, TimelineClip
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
 from clipflow.picture.rendering.animation_video import in_order
@@ -210,6 +210,22 @@ def _duration(path: str) -> float:
     return float(info.get("duration", "nan"))
 
 
+def _crop(frame, framing: Framing, width: int, height: int):
+    """Cut the framed area out of the decoded picture on the chroma grid."""
+    import av
+
+    unit = min(frame.width / width, frame.height / height) / framing.zoom
+    w, h = (max(2, 2 * round(size * unit / 2)) for size in (width, height))
+    x, y = (2 * round(min(max(center * size - part / 2, 0), size - part) / 2)
+            for center, size, part in ((framing.x, frame.width, w), (framing.y, frame.height, h)))
+    raw = frame.reformat(format="yuv420p").to_ndarray()
+    luma, chroma = raw[: frame.height], raw[frame.height :].reshape(2, frame.height // 2, frame.width // 2)
+    part = np.empty((h * 3 // 2, w), np.uint8)
+    part[:h] = luma[y : y + h, x : x + w]
+    part[h:].reshape(2, h // 2, w // 2)[:] = chroma[:, y // 2 : (y + h) // 2, x // 2 : (x + w) // 2]
+    return av.VideoFrame.from_ndarray(part, format="yuv420p").reformat(width=width, height=height).to_ndarray()
+
+
 def _fit(frame, width: int, height: int) -> np.ndarray:
     """Fit to an even I420 canvas, centering on the chroma grid."""
     ratio = min(width / frame.width, height / frame.height)
@@ -262,7 +278,10 @@ def _pictures(
         for item in frames:
             if session is not None:
                 session.observe(item)
-            yield _fit(item.frame, width, height)
+            if clip.framing is None:
+                yield _fit(item.frame, width, height)
+            else:
+                yield _crop(item.frame, clip.framing, width, height)
 
 
 def _ranges(plan: EditPlan, fps: int):
