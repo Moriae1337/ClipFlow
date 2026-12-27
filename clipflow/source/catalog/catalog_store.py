@@ -184,16 +184,16 @@ class SourceCatalog:
             return None
         return self.connection.execute("SELECT count(*) FROM shots WHERE analysis_id=?", (row[0],)).fetchone()[0]
 
-    def get_analysis(self, source_id: str, analysis_version: str | None = None):
+    def get_analysis(self, source_id: str, analysis_version: str | None = None, *, include_motion: bool = True):
         """Return shots in source order. The stored path may point to another copy of the video."""
         row = self._analysis(source_id, analysis_version)
         if row is None:
             return None
         analysis_id, path, analysis_version = row
         shots = self.connection.execute(
-            """SELECT shot_id, candidate_json, motion_json FROM shots
+            """SELECT shot_id, candidate_json, CASE WHEN ? THEN motion_json END FROM shots
             WHERE analysis_id=? ORDER BY source_start, source_end, shot_id""",
-            (analysis_id,),
+            (include_motion, analysis_id),
         ).fetchall()
         return {
             "source_id": source_id,

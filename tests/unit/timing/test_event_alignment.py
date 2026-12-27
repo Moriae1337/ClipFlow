@@ -2,7 +2,7 @@
 
 import pytest
 
-from clipflow.editing.cut.shot_timing import align_events
+from clipflow.editing.cut.free_cut import align_events
 
 
 def place(events, speed=1.0, spans=None):

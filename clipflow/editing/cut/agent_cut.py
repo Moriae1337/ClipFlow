@@ -80,7 +80,7 @@ def try_cut(
     """
     result = CutAttempt(
         video, shots, audio, output, music_start=music_start, duration=duration, catalog=catalog,
-        music=music, lines=lines, previous=previous, chapter=chapter, needs=needs, trims=trims,
+        music=music, lines=lines, previous=previous, chapter=chapter, needs=needs if needs is not None else [], trims=trims,
         holds=holds, looked=looked, own_lines=own_lines, events=events, speeds=speeds, ramps=ramps, retiming=retiming,
         auto_shift=auto_shift, cut_times=cut_times, word_snapshot={} if include_words else None,
     ).run()

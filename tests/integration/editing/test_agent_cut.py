@@ -49,7 +49,7 @@ def test_free_assembly_reports_independent_timing_problems_together():
 
     def problem(trims, duration=4):
         with pytest.raises(ValueError) as error:
-            free_assembly({}, shots, duration, 0.5, trims=trims)
+            free_assembly({}, shots, duration, 0.5, [1.0] * len(shots), trims=trims)
         return str(error.value)
 
     bad = problem([[0, 3], [10, 11], [19, 21]])
@@ -533,7 +533,7 @@ def test_look_song_gives_chapters_that_meet_on_beats(monkeypatch, tmp_path):
         calls.append(path)
         return SimpleNamespace(music=music, activity=SimpleNamespace(reason="silent", samples=[], unreliable_ranges=[]))
 
-    monkeypatch.setattr("clipflow.editing.cut.shot_timing.analyze_music_with_activity", analyze)
+    monkeypatch.setattr("clipflow.source.music.song_analysis.analyze_music_with_activity", analyze)
     monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda path: "a" * 64)
     song = song_plan.look_song("s.mp3", tmp_path / "song")
     chapters = song["chapters"]
@@ -802,7 +802,7 @@ def test_jobs_apply_cut_waits_for_open_problems_or_a_reason_to_keep_them(monkeyp
 
 
 def _catalog(monkeypatch, snapshot, speech=None):
-    database = SimpleNamespace(get_analysis=lambda source_id: snapshot)
+    database = SimpleNamespace(get_analysis=lambda source_id, **kwargs: snapshot)
     monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: nullcontext(database))
     monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda video: "src")
     for module in (cut_attempt, source_look, song_plan):
@@ -818,22 +818,26 @@ def _cut_catalog(monkeypatch, snapshot, *, speech=None, transcript=None):
         monkeypatch.setattr(module, "cut_sheets", lambda spans: [])
 
 
+def _stub_timing(monkeypatch, clips, **diagnostics):
+    made = {}
+
+    def free_edit(video, shots, audio, output, **kwargs):
+        made.update(kwargs, shots=shots)
+        path = output.with_suffix(".edit_plan.json")
+        plan = dict(clips=clips, music_start=0)
+        path.write_text(json.dumps(plan))
+        return path, plan, diagnostics, kwargs["holds"]
+
+    monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
+    return made
+
+
 def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tmp_path):
 
     snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
     clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=3.5, timeline_start=0.0, timeline_end=3.0),
              dict(asset_path="v.mp4", source_start=4.5, source_end=5.5, timeline_start=3.0, timeline_end=4.0)]
-    made = {}
-
-    def free_edit(video, shots, audio, output, **kwargs):
-        made.update(kwargs)
-        plan = output.with_suffix(".edit_plan.json")
-        plan.write_text(json.dumps(dict(clips=clips)))
-        assembly = output.with_suffix(".assembly.json")
-        assembly.write_text(json.dumps(dict(holds=kwargs.get("holds"))))
-        return dict(plan=str(plan), assembly=str(assembly))
-
-    monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
+    made = _stub_timing(monkeypatch, clips)
     _cut_catalog(monkeypatch, snapshot)
     chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "he walks away"], source=[0.0, 60.0])
     middle = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "bbbbbbbb"], "a.mp3", tmp_path / "middle.mp4", music_start=0,
@@ -869,21 +873,17 @@ def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path
     for module in (cut_attempt, source_look, song_plan):
         monkeypatch.setattr(module, "muted_spans", lambda video: muted)
 
-    def free_edit(video, shots, audio, output, **kwargs):
-        assert kwargs["speeds"] == [1.0, 0.5]
-        clips = [dict(timed(0, 2, 1, 3), speed=1.0, asset_path=video),
-                 dict(timed(2, 4, 10, 11), speed=0.5, asset_path=video)]
-        plan = output.with_suffix(".edit_plan.json")
-        plan.write_text(json.dumps(dict(clips=clips)))
-        return dict(plan=str(plan))
-
-    monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
+    made = _stub_timing(monkeypatch, [
+        dict(timed(0, 2, 1, 3), speed=1.0, asset_path="v.mp4"),
+        dict(timed(2, 4, 10, 11), speed=0.5, asset_path="v.mp4"),
+    ])
     chapter = dict(needs=["speaker", "reaction"], source=[0, 14], moments=[
         dict(shot="aaaaaaaa", saw="speaker", line=[0, 0]), dict(shot="bbbbbbbb", saw="reaction")
     ])
     result = agent_cut.try_cut("v.mp4", None, "m.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter,
                                own_lines=False, **timing)
+    assert made["speeds"] == [1.0, 0.5]
     if muted == [(1, 2)]:
         assert result["plan"] is None and "line 0 has no source audio" in result["problems"][0]
         return
@@ -907,15 +907,7 @@ def test_try_cut_keeps_clips_inside_the_trim_and_notes_back_jumps(monkeypatch, t
     # Clip 1 starts at the trim's in point, where someone talks until 6 s.
     clips = [dict(asset_path="v.mp4", source_start=22.0, source_end=24.0, timeline_start=0.0, timeline_end=2.0),
              dict(asset_path="v.mp4", source_start=2.5, source_end=4.5, timeline_start=2.0, timeline_end=4.0)]
-    made = {}
-
-    def free_edit(video, shots, audio, output, **kwargs):
-        made.update(kwargs)
-        plan = output.with_suffix(".edit_plan.json")
-        plan.write_text(json.dumps(dict(clips=clips)))
-        return dict(plan=str(plan))
-
-    monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
+    made = _stub_timing(monkeypatch, clips)
     _cut_catalog(monkeypatch, snapshot, speech=[(2.5, 6.0)])
     chapter = dict(brief="Rival", story="the ambush", needs=["Rival close-up", "the knife"], source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", ["bbbbbbbb", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
@@ -1059,7 +1051,7 @@ def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch)
         calls.append(path)
         return SimpleNamespace(music=_hits_music(), activity=activity)
 
-    monkeypatch.setattr("clipflow.editing.cut.shot_timing.analyze_music_with_activity", analyze)
+    monkeypatch.setattr("clipflow.source.music.song_analysis.analyze_music_with_activity", analyze)
     folder = tmp_path / "cache"
     summary = song_plan.look_song(audio, folder)
     assert "activity" not in summary
@@ -1112,22 +1104,32 @@ def test_look_song_zooms_into_a_short_range_only(monkeypatch, tmp_path):
 
 
 def test_try_cut_gives_each_use_of_a_repeated_shot_its_own_need(monkeypatch, tmp_path):
+    from clipflow.core.contracts.sound.music import MusicAnalysis
 
-    snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 10.0)])
-    clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=2.5, timeline_start=0.0, timeline_end=2.0),
-             dict(asset_path="v.mp4", source_start=5.5, source_end=7.5, timeline_start=2.0, timeline_end=4.0)]
+    item = shot("aaaaaaaa1", 0.0, 10.0)
+    item["candidate"]["asset_id"] = "src"
+    _cut_catalog(monkeypatch, dict(source_id="src", analysis_id="analysis", shots=[item]))
+    music = MusicAnalysis(file_path="a.mp3", duration=3, bpm=120, beats=[], onsets=[], best_start=0, best_end=3)
+    monkeypatch.setattr("clipflow.editing.cut.free_cut.load_music", lambda *args: music)
 
-    def free_edit(video, shots, audio, output, **kwargs):
-        plan = output.with_suffix(".edit_plan.json")
-        plan.write_text(json.dumps(dict(clips=clips)))
-        return dict(plan=str(plan))
+    def inspect(candidates, *args, **kwargs):
+        assert len(candidates) == 1
+        return {"0": [(0, 10)]}
 
-    monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
-    _cut_catalog(monkeypatch, snapshot)
-    chapter = dict(brief="Rival", story="look, then strike", needs=["the look", "the strike"], source=[0.0, 60.0])
+    monkeypatch.setattr("clipflow.editing.review.inspection_cache.cached_safe_spans", inspect)
+    monkeypatch.setattr(cut_attempt, "clear_edges", lambda clip, *args: (clip, None))
+    monkeypatch.setattr(cut_attempt, "muted_spans", lambda video: [])
+    # A short slow-motion clip fits within 50 ms of the first trim but belongs to the second use.
+    chapter = dict(needs=["the look", "the strike"], source=[0.0, 10.0], min_hold=1 / 30)
     result = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
-                               duration=4, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
-                               trims=[[0.0, 3.0], [5.0, 8.0]])
+                               duration=2.05, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
+                               music=tmp_path / "music.json", cut_times=[2], speeds=[1, 0.25],
+                               trims=[[0.0, 3.0], [3.034, 8.0]], holds=[2, 0.05])
+    assert result["problems"] == []
+    assert [c["wanted"] for c in result["clips"]] == [2, 0.05]
+    assert result["cut_report"][0]["timeline_time"] == 2
+    timing = json.loads((tmp_path / "cut.timing.json").read_text())
+    assert timing["safe_spans"] == {"0": [[0, 3]], "1": [[3.034, 8]]}
     assert [c["need"] for c in result["clips"]] == ["the look", "the strike"]
     assert json.loads((tmp_path / "cut.chapter.json").read_text(encoding="utf-8"))["clip_needs"] == [0, 1]
 
@@ -1305,37 +1307,23 @@ def test_plan_song_adds_moments_to_the_saved_plan_and_refuses_needs_written_blin
         assert result["status"] == "ok" and result["todo"] == []
 
 
-@pytest.mark.parametrize("with_event", [True])
-def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, tmp_path, with_event):
+def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, tmp_path):
 
     snapshot = dict(shots=[shot("aaaaaaaa1", 0.0, 4.0), shot("bbbbbbbb2", 4.0, 8.0)])
     clips = [dict(asset_path="v.mp4", source_start=0.5, source_end=3.5, timeline_start=0.0, timeline_end=3.0),
              dict(asset_path="v.mp4", source_start=4.5, source_end=6.5, timeline_start=3.0, timeline_end=5.0)]
-    made = {}
-
-    def free_edit(video, shots, audio, output, **kwargs):
-        made.update(kwargs, shots=shots)
-        plan = output.with_suffix(".edit_plan.json")
-        plan.write_text(json.dumps(dict(clips=clips, music_start=0)))
-        timing = output.with_suffix(".timing.json")
-        timing.write_text(json.dumps(dict(timing=dict(fps=30), safe_spans={"0": [[0, 4]]})))
-        return dict(plan=str(plan), timing=str(timing))
-
-    monkeypatch.setattr("clipflow.editing.cut.free_cut.free_edit", free_edit)
+    made = _stub_timing(monkeypatch, clips, timing=dict(fps=30), safe_spans={"0": [[0, 4]]})
     _cut_catalog(monkeypatch, snapshot)
     moments = [dict(shot="aaaaaaaa", saw="close: Gin smiles", role="a smile"),
                dict(shot="bbbbbbbb", saw="wide: a roof", role="the roof", trim=[4.5, 6.5])]
     chapter = dict(brief="Gin", story="a smile", min_hold=0.2, needs=["a smile", "the roof"], moments=moments, source=[0.0, 60.0])
     result = agent_cut.try_cut("v.mp4", None, "a.mp3", tmp_path / "cut.mp4", music_start=0, duration=5,
                                catalog=tmp_path / "c.sqlite3", chapter=chapter, looked=dict(shots=["aaaaaaaa1"]),
-                               events=[dict(clip=0, source_event=1.75, target_beat=1)] if with_event else None)
+                               events=[dict(clip=0, source_event=1.75, target_beat=1)])
     first = result["clips"][0]
-    if with_event:
-        assert first["event"]["preview_frame"] == 30
-        assert first["source"] == [0.75, 3.75]
-        assert json.loads((tmp_path / "cut.edit_plan.json").read_text())["clips"][0]["source_start"] == 0.75
-    else:
-        assert "event" not in first and first["source"] == [0.5, 3.5]
+    assert first["event"]["preview_frame"] == 30
+    assert first["source"] == [0.75, 3.75]
+    assert json.loads((tmp_path / "cut.edit_plan.json").read_text())["clips"][0]["source_start"] == 0.75
     assert made["min_hold"] == 0.2
     assert made["shots"] == ["aaaaaaaa", "bbbbbbbb"] and made["trims"] == [None, [4.5, 6.5]]
     assert [c["saw"] for c in result["clips"]] == ["close: Gin smiles", "wide: a roof"]

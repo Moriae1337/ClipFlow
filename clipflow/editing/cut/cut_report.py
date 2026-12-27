@@ -37,7 +37,7 @@ def save_cut(cut: CutAttempt):
                       overwrite=False)
     write_json_atomic(output.with_suffix(speech_review.CHAPTER),
                       dict(brief=cut.brief, story=cut.story, needs=cut.planned_needs,
-                           clip_needs=cut.clip_needs, final=cut.final, saws=[m["saw"] for m in cut.moments],
+                           clip_needs=cut.needs, final=cut.final, saws=[m["saw"] for m in cut.moments],
                            **({"events": list(cut.aligned.values())} if cut.aligned else {})),
                       ensure_ascii=False, overwrite=False)
 
@@ -72,20 +72,19 @@ def describe_cut(cut: CutAttempt) -> Dict[str, Any]:
             for index, row in enumerate(listed_voices):
                 row.update(timings[index])
     # Chapter 3 spent the story's ending and chapter 4 went back 221 s; show how far the song got.
-    end = max((s["candidate"]["source_end"] for s in cut.evidence.shots), default=0.0)
     return dict(status="problems" if cut.problems else "ok", brief=cut.brief, story=cut.story,
                 problems=cut.problems, notes=cut.notes, fixed=cut.fixed, plan=str(cut.plan_path),
                 clips=_listed_clips(cut), voices=listed_voices,
-                source_used=source_used(clips, cut.earlier, end), sheets=sheets, **extra)
+                source_used=source_used(clips, cut.earlier, cut.evidence.source_end), sheets=sheets, **extra)
 
 
 def _listed_clips(cut: CutAttempt) -> List[dict]:
     """List each clip with its shot, times, speed, need and what it shows."""
     starts = {v["at_clip"]: v["line"] for v in cut.voices}
     speech, rows = cut.evidence.speech, []
-    for i, (clip, owner, need) in enumerate(zip(cut.clips, cut.owners, cut.clip_needs)):
-        row = dict(scene=i, shot=owner[2][:SHOT_ID_CHARS] if owner else None)
-        if cut.speeds is not None or cut.ramps:
+    for i, (clip, shot, need) in enumerate(zip(cut.clips, cut.evidence.picked, cut.needs, strict=True)):
+        row = dict(scene=i, shot=shot["shot_id"][:SHOT_ID_CHARS])
+        if cut.retiming is not None or cut.speeds is not None or cut.ramps:
             row.update(requested_speed=cut.requested[i], speed=cut.rates[i])
         if i in cut.curves:
             row["ramp"] = cut.curves[i].model_dump()
@@ -93,11 +92,11 @@ def _listed_clips(cut: CutAttempt) -> List[dict]:
             at=[round(clip["timeline_start"], 2), round(clip["timeline_end"], 2)],
             source=[round(clip["source_start"], 2), round(clip["source_end"], 2)],
             speech=source_speech_fraction(clip["source_start"], clip["source_end"], speech) if speech else None,
-            need=cut.planned_needs[need] if need is not None else None)
-        if need is not None and need < len(cut.moments):
+            need=cut.planned_needs[need])
+        if need < len(cut.moments):
             row["saw"] = cut.moments[need]["saw"]
-        if cut.ideals and owner and owner[3] is not None:
-            row["wanted"] = cut.ideals[owner[3]]
+        if cut.ideals:
+            row["wanted"] = cut.ideals[i]
         if i in cut.aligned:
             row["event"] = cut.aligned[i]
         if i in starts:

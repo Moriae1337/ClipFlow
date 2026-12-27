@@ -1,92 +1,50 @@
 """Playback speed policies for agent-directed editing."""
 
 import math
-from typing import List, Optional, Sequence, Tuple
+from typing import Collection, List, Optional, Sequence, Tuple
 
 
-def resolve_speeds(
-    speeds: Optional[Sequence[Optional[float]]],
-    shot_count: int,
-) -> List[float]:
-    """Resolve optional playback speeds in shot order.
-
-    Args:
-        speeds: Per-shot multipliers; omitted values use normal speed.
-
-    Raises:
-        ValueError: If the count or a speed is invalid.
-    """
+def resolve_speeds(speeds: Optional[Sequence[Optional[float]]], shot_count: int) -> List[float]:
+    """Validate playback multipliers and fill unspecified speeds with normal playback."""
     if speeds is None:
         return [1.0] * shot_count
-
     if len(speeds) != shot_count:
-        raise ValueError(
-            f"give speeds: one multiplier or null per shot; "
-            f"got {len(speeds)} for {shot_count} shots"
-        )
-
-    resolved = []
-
+        raise ValueError(f"give speeds: one multiplier or null per shot; got {len(speeds)} for {shot_count} shots")
+    rates = []
     for i, speed in enumerate(speeds):
         if speed is None:
-            resolved.append(1.0)
-            continue
-
-        if (
-            type(speed) not in (int, float)
-            or not math.isfinite(speed)
-            or speed <= 0
-        ):
-            raise ValueError(
-                f"speed of shot {i} must be finite and positive"
-            )
-
-        resolved.append(float(speed))
-
-    return resolved
+            speed = 1.0
+        if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
+            raise ValueError(f"speed of shot {i} must be finite and positive")
+        rates.append(float(speed))
+    return rates
 
 
-def protect_dialogue_speeds(
-    speeds: Sequence[float],
-    source_ranges: Sequence[Tuple[float, float]],
-    lines: Sequence[dict],
-) -> Tuple[List[float], List[int]]:
-    """Restore normal playback for shots containing their assigned dialogue.
-
-    Args:
-        source_ranges: Kept source intervals in shot order, in seconds.
-        lines: Resolved source dialogue spans with assigned clip indices.
+def protect_dialogue_speeds(speeds: Sequence[float], source_ranges: Sequence[Tuple[float, float]],
+                            lines: Sequence[dict], curves: Collection[int] = ()) -> Tuple[List[float], List[int]]:
+    """Restore normal playback where assigned dialogue overlaps the kept source range.
 
     Returns:
-        Effective speeds and the indices changed to normal playback.
-
-    Raises:
-        ValueError: If shot counts differ or a line targets an unknown clip.
+        Effective rates and locked clips in correction order, with curve-only locks last.
     """
     if len(speeds) != len(source_ranges):
         raise ValueError("Expected one speed per source range")
-
-    resolved = list(speeds)
-    locked = []
-
+    rates = list(speeds)
+    locked, curve_only = [], []
     for line in lines:
-        index = line["at_clip"]
-
-        if not 0 <= index < len(resolved):
-            raise ValueError(
-                f"line {line['line']} targets unknown clip {index}"
-            )
-
-        if resolved[index] == 1.0:
+        if "at_clip" not in line:
             continue
-
-        start, end = source_ranges[index]
-
+        i = line["at_clip"]
+        if not 0 <= i < len(rates):
+            raise ValueError(f"line {line['line']} targets unknown clip {i}")
+        start, end = source_ranges[i]
         if start < line["source_end"] and line["source_start"] < end:
-            resolved[index] = 1.0
-            locked.append(index)
-
-    return resolved, locked
+            if rates[i] != 1.0:
+                rates[i] = 1.0
+                locked.append(i)
+            elif i in curves and i not in locked and i not in curve_only:
+                curve_only.append(i)
+    return rates, locked + curve_only
 
 
 def resolve_ramps(ramps, speeds, count):
@@ -129,12 +87,12 @@ def attach_ramp(clip, ramp):
     return TimelineClip.model_validate(data).model_dump(mode="json")
 
 
-def expand_retiming(retiming: list[dict], count: int) -> Tuple[List[float], List[dict]]:
+def expand_retiming(retiming: list[dict], count: int):
     """Expand sparse timing overrides in shot order with a single owner per clip."""
     from clipflow.core.contracts.retiming import ClipSpeed, IndexedRamp
 
     rates = [1.0] * count
-    curves = []
+    curves = {}
     seen = set()
     for row in retiming:
         if not isinstance(row, dict):
@@ -144,7 +102,7 @@ def expand_retiming(retiming: list[dict], count: int) -> Tuple[List[float], List
             row = dict(row, entry=1.0, exit=1.0)
         if "entry" in row or "exit" in row:
             change: IndexedRamp | ClipSpeed = IndexedRamp.model_validate(row)
-            curves.append(change.model_dump())
+            curves[change.clip] = change
         else:
             change = ClipSpeed.model_validate(row)
         i = change.clip

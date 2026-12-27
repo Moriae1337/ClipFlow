@@ -12,16 +12,11 @@ from clipflow.picture.rendering.enhance.interpolation import InterpolationDecisi
 from tests.helpers.evidence import select_frame
 
 
-@pytest.mark.parametrize(
-    "value",
-    [float("nan")],
-)
-def test_invalid_playback_values(value):
+def test_invalid_playback_values():
     with pytest.raises(ValueError):
-        playback_duration(2.0, value)
-
+        playback_duration(2.0, float("nan"))
     with pytest.raises(ValueError):
-        playback_duration(value)
+        playback_duration(float("nan"))
 
 
 def test_source_shorter_than_margin_has_no_capacity():
@@ -33,53 +28,17 @@ def test_speed_count_must_match_shots():
         resolve_speeds([0.5], 3)
 
 
-def dialogue(index, start, end):
-    return {
-        "line": 0,
-        "at_clip": index,
-        "source_start": start,
-        "source_end": end,
-    }
+def test_dialogue_locks_only_overlapping_clips_once_and_keeps_correction_order():
+    lines = [dict(at_clip=i, source_start=10, source_end=13) for i in (0, 1, 2, 3, 1, 0)]
+    rates, locked = protect_dialogue_speeds(
+        [1.0, 0.5, 0.25, 0.5], [(10, 16), (10, 16), (13, 16), (100, 104)], lines, curves={0, 1})
+    assert rates == [1.0, 1.0, 0.25, 0.5]
+    assert locked == [1, 0]
 
 
-def test_voiceover_preserves_requested_speed():
-    resolved, locked = protect_dialogue_speeds(
-        [0.5],
-        [(100, 104)],
-        [dialogue(0, 250, 253)],
-    )
-
-    assert resolved == [0.5]
-    assert locked == []
-
-
-def test_trim_after_dialogue_allows_slow_motion():
-    resolved, locked = protect_dialogue_speeds(
-        [0.25],
-        [(103, 106)],
-        [dialogue(0, 100, 103)],
-    )
-
-    assert resolved == [0.25]
-    assert locked == []
-
-
-def test_multiple_lines_lock_each_clip_once():
-    resolved, locked = protect_dialogue_speeds(
-        [0.5],
-        [(10, 16)],
-        [dialogue(0, 10, 12), dialogue(0, 13, 15)],
-    )
-
-    assert resolved == [1.0]
-    assert locked == [0]
-
-
-@pytest.mark.parametrize("enabled, cut, repeated, expected, single", [(False, False, False, "native", False)])
-def test_interpolation_priority(single, enabled, cut, repeated, expected):
-    frame = FrameSelection(120, 120, 0.0) if single else FrameSelection(120, 121, 0.45)
-    decision = decide_interpolation(frame, enabled=enabled, scene_cut=cut, repeated=repeated)
-    assert decision == InterpolationDecision("original" if single else expected, frame)
+def test_disabled_interpolation_keeps_native_frame_selection():
+    frame = FrameSelection(120, 121, 0.45)
+    assert decide_interpolation(frame, enabled=False, scene_cut=False) == InterpolationDecision("native", frame)
 
 
 def test_cut_protects_gap_until_next_source_timestamp():

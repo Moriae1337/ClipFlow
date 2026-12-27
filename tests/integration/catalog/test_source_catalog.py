@@ -110,6 +110,18 @@ def test_database_failure_rolls_back_entire_import(tmp_path):
         assert catalog.get_analysis(first["source_id"], "v2") is None
 
 
+def test_timing_can_skip_motion_samples_without_losing_shot_metadata(tmp_path):
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source")
+    profile = dict(source_start=0, source_end=2, complete=True, method="test", fps=30, samples=[dict(time=.5, score=.2)])
+    with SourceCatalog(tmp_path / "catalog.sqlite3") as catalog:
+        source_id = catalog.import_source(source, [candidate(source)], analysis_version="v1", motion_profiles=[profile])
+        summary, = catalog.get_analysis(source_id, "v1", include_motion=False)["shots"]
+        full, = catalog.get_analysis(source_id, "v1")["shots"]
+        assert full["motion_profile"] == profile
+        assert summary == dict(full, motion_profile=None)
+
+
 @pytest.mark.parametrize("samples", [
         [{"time": .5, "score": float("nan")}],
         [{"time": .5, "score": 2}],

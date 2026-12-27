@@ -129,7 +129,7 @@ _MERGED = {
     "core.files": "source_identity",
     "core.processes": "observability source.dialogue.audio_commands",
     "core.sqlite": "core.contracts.search",
-    "editing.cut.shot_timing": "event_alignment",
+    "editing.cut.free_cut": "event_alignment shot_timing",
     "editing.dialogue.voice_selection": "voice_assets",
     "editing.project.iteration": "final_copy",
     "editing.project.project_effects": "batch_effects",

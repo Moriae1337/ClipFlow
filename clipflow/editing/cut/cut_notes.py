@@ -243,7 +243,7 @@ def picked_sheets(video: PathLike, shots: List[str], catalog: PathLike) -> List[
 
     try:
         with SourceCatalog(Path(catalog)) as database:
-            snapshot = database.get_analysis(fingerprint_source(video))
+            snapshot = database.get_analysis(fingerprint_source(video), include_motion=False)
         picked = resolve_shot_ids(snapshot, shots) if snapshot else []
     except (ValueError, OSError):
         return []

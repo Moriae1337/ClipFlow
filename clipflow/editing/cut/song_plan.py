@@ -142,7 +142,6 @@ def activity_window(data: dict, start: float, end: float) -> dict:
 def _song_activity(audio: PathLike, directory: Path, start: float, end: float, bpm: float) -> dict:
     """Reuse measured activity or fill a missing or outdated cache on the first range request."""
     from clipflow.core.contracts.sound.music import FALLBACK_BPM
-    from clipflow.editing.cut.shot_timing import analyze_music_with_activity
     from clipflow.source.catalog.catalog_cache import fingerprint_source
 
     path = directory / "activity-v1.json"
@@ -154,6 +153,8 @@ def _song_activity(audio: PathLike, directory: Path, start: float, end: float, b
             return activity_window(data, start, end)
     except (FileNotFoundError, ValueError, TypeError, KeyError, ZeroDivisionError):
         pass
+    from clipflow.source.music.song_analysis import analyze_music_with_activity
+
     data = _activity_data(analyze_music_with_activity(str(audio), target_window=15).activity, digest)
     write_json_atomic(path, data)
     return activity_window(data, start, end)
@@ -186,7 +187,6 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
         ValueError: Only one of start and end, or a zoom range over 30 s or outside the song.
     """
     from clipflow.editing.cut.free_cut import MUSIC_FORMAT, load_music
-    from clipflow.editing.cut.shot_timing import analyze_music_with_activity
     from clipflow.source.catalog.catalog_cache import fingerprint_source
 
     directory = Path(directory)
@@ -216,6 +216,8 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
                     row["beats"] = False
         return cached
     directory.mkdir(parents=True, exist_ok=True)
+    from clipflow.source.music.song_analysis import analyze_music_with_activity
+
     analysis = analyze_music_with_activity(str(audio), target_window=15)
     music = analysis.music
     digest = fingerprint_source(audio)
@@ -309,7 +311,7 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     from clipflow.source.catalog.catalog_store import SourceCatalog
 
     with SourceCatalog(Path(catalog)) as database:
-        snapshot = database.get_analysis(fingerprint_source(video))
+        snapshot = database.get_analysis(fingerprint_source(video), include_motion=False)
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     planned: List[Dict[str, Any]] = []

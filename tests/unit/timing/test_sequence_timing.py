@@ -4,7 +4,7 @@
 import pytest
 
 from clipflow.core.contracts.sound.music import BeatPoint, MusicAnalysis
-from clipflow.editing.cut.sequence_timing import time_ordered_sequence
+from clipflow.editing.cut.sequence_timing import _check_cut_times, time_ordered_sequence
 
 
 def music():
@@ -130,3 +130,18 @@ def test_desired_holds_lengthen_the_wished_shot_and_keep_the_order():
     assert [p["source_start"] for p in wished["placements"]]==[p["source_start"] for p in even["placements"]]
     with pytest.raises(ValueError,match="Desired holds"):
         time_ordered_sequence(music(),spans,duration=4,min_hold=.5,holds=[1,1,1])
+
+
+@pytest.mark.parametrize("times", [[6], [None, 9], [7, 6]])
+def test_invalid_explicit_cuts_are_rejected(times):
+    with pytest.raises(ValueError, match="cut_times"):
+        _check_cut_times(times, 3, 5, 4)
+
+
+def test_trimmed_safe_spans_keep_the_part_the_agent_chose():
+    from clipflow.editing.cut.free_cut import trim_safe_spans
+
+    safe = {"a": [(10.0, 16.0)], "b": [(20.0, 22.0), (22.5, 26.0)]}
+    trimmed = trim_safe_spans(safe, [dict(shot_id="a", trim=[10.9, 15.1]), dict(shot_id="b", trim=[21.0, 23.0])])
+    assert trimmed == {"0": [(10.9, 15.1)], "1": [(21.0, 22.0), (22.5, 23.0)]}
+    assert trim_safe_spans(safe, [dict(shot_id="a")]) == {"0": [(10.0, 16.0)]}

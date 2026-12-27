@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from clipflow.core.contracts.plan import TimelineClip
-from clipflow.editing.cut.shot_timing import align_events
+from clipflow.editing.cut.free_cut import align_events
 from clipflow.editing.cut.speed_policy import attach_ramp, resolve_ramps
 from clipflow.editing.review.source_look import _measure_range
 
@@ -44,5 +44,5 @@ def test_sparse_retiming_matches_legacy_rates_and_curves():
 
     curve = dict(clip=2, entry=1.5, exit=0.5, speed=0.6, interpolation="film")
     speeds, ramps = expand_retiming([curve, dict(clip=0, speed=1.2)], 4)
-    assert resolve_ramps(ramps, speeds, 4) == resolve_ramps([curve], [1.2, None, None, None], 4)
-    assert expand_retiming([], 3) == ([1.0] * 3, [])
+    assert (speeds, ramps) == resolve_ramps([curve], [1.2, None, None, None], 4)
+    assert expand_retiming([], 3) == ([1.0] * 3, {})
