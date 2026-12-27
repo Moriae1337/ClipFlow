@@ -104,6 +104,9 @@ include = ["clipflow*"]
 [tool.setuptools.package-data]
 clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
+[tool.setuptools.data-files]
+"share/clipflow/docs" = ["docs/fast-effects.md", "docs/effect-benchmarks.md", "docs/python-vfx.md", "docs/edit-sources.md", "docs/custom-vfx.md"]
+
 [tool.ruff]
 target-version = "py310"
 line-length = 110

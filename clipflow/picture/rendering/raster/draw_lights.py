@@ -17,6 +17,7 @@ from clipflow.picture.rendering.grade import Bloom
 from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, encode_rgb, hex_color, straight_rgb
 from clipflow.picture.rendering.raster.blurs import offset, soften
 from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
+from clipflow.picture.rendering.raster.fields import cached_field
 from clipflow.picture.rendering.raster.rows import by_rows
 
 
@@ -123,6 +124,24 @@ def light_leaks(layer: np.ndarray, op: LeakSample, space: BlendSpace) -> np.ndar
     if not op.intensity or not op.reach or op.tint == op.edge_tint == "#000000":
         return layer
     h, w = layer.shape[:2]
+    active, light = _leak_field(op, w, h)
+    if not active.any():
+        return layer
+    pixels = layer[active]
+    visible = pixels[:, 3] > 0
+    if not visible.any():
+        return layer
+    rgb = straight_rgb(pixels, space)
+    lit = rgb + (1 - rgb) * light
+    painted = encode_rgb(lit, space) * pixels[:, 3:]
+    painted[~visible] = pixels[~visible, :3]
+    out = layer.copy()
+    out[active, :3] = painted
+    return out
+
+
+@cached_field
+def _leak_field(op: LeakSample, w: int, h: int):
     angle = radians(op.angle_deg % 360)
     nx, ny = round(cos(angle), 15), round(sin(angle), 15)
     span = abs(nx) * w + abs(ny) * h
@@ -133,9 +152,7 @@ def light_leaks(layer: np.ndarray, op: LeakSample, space: BlendSpace) -> np.ndar
     if op.texture:
         field = noise_field(op.noise, w, h)
         reach = reach * (1 + op.texture * 1.8 * (field - 0.5))
-    active = (distance < reach) & (layer[..., 3] > 0)
-    if not active.any():
-        return layer
+    active = distance < reach
     depth = 1 - distance[active] / (reach[active] if op.texture else reach)
     weight = op.intensity
     if op.softness:
@@ -143,12 +160,7 @@ def light_leaks(layer: np.ndarray, op: LeakSample, space: BlendSpace) -> np.ndar
         weight = (op.intensity * t * t * (3 - 2 * t))[:, None]
     base = hex_color(op.tint)
     color = base + (hex_color(op.edge_tint) - base) * depth[:, None] ** 3
-    pixels = layer[active]
-    rgb = straight_rgb(pixels, space)
-    lit = rgb + (1 - rgb) * (-np.expm1(-color * weight))
-    out = layer.copy()
-    out[active, :3] = encode_rgb(lit, space) * pixels[:, 3:]
-    return out
+    return active, -np.expm1(-color * weight)
 
 
 def light_rays(layer: np.ndarray, op: RaySample, space: BlendSpace) -> np.ndarray:
@@ -194,12 +206,7 @@ def light_sweep(layer: np.ndarray, op: SweepSample, space: BlendSpace) -> np.nda
     if not op.intensity or not op.width_px or op.tint == "#000000":
         return layer
     h, w = layer.shape[:2]
-    angle = radians(op.angle_deg % 360)
-    nx, ny = round(cos(angle), 15), round(sin(angle), 15)
-    span = abs(nx) * w + abs(ny) * h
-    x = (np.arange(w) + 0.5 - w / 2) * nx
-    y = (np.arange(h) + 0.5 - h / 2) * ny
-    distance = np.abs(x + y[:, None] - (op.position - 0.5) * span)
+    distance = _sweep_distance(op, w, h)
     half = op.width_px / 2
     inside = (distance < half) & (layer[..., 3] > 0)
     if not inside.any():
@@ -215,6 +222,16 @@ def light_sweep(layer: np.ndarray, op: SweepSample, space: BlendSpace) -> np.nda
     result = layer.copy()
     result[inside, :3] = encode_rgb(lit, space) * pixels[:, 3:]
     return result
+
+
+@cached_field
+def _sweep_distance(op: SweepSample, w: int, h: int) -> np.ndarray:
+    angle = radians(op.angle_deg % 360)
+    nx, ny = round(cos(angle), 15), round(sin(angle), 15)
+    span = abs(nx) * w + abs(ny) * h
+    x = (np.arange(w) + 0.5 - w / 2) * nx
+    y = (np.arange(h) + 0.5 - h / 2) * ny
+    return np.abs(x + y[:, None] - (op.position - 0.5) * span)
 
 
 def light_wrap(
@@ -250,6 +267,21 @@ def lens_flare(layer: np.ndarray, op: FlareSample, space: BlendSpace) -> np.ndar
     if not op.intensity or not op.radius_px or op.tint == "#000000":
         return layer
     h, w = layer.shape[:2]
+    gain = _flare_gain(op, w, h)
+    active = (gain > 0) & (layer[..., 3] > 0)
+    if not active.any():
+        return layer
+    pixels = layer[active]
+    rgb = straight_rgb(pixels, space)
+    tint = hex_color(op.tint)
+    light = -np.expm1(-gain[active, None] * op.intensity * tint)
+    out = layer.copy()
+    out[active, :3] = encode_rgb(rgb + (1 - rgb) * light, space) * pixels[:, 3:]
+    return out
+
+
+@cached_field
+def _flare_gain(op: FlareSample, w: int, h: int) -> np.ndarray:
     x = np.arange(w, dtype=np.float32)[None, :]
     y = np.arange(h, dtype=np.float32)[:, None]
     dx, dy = x - op.x_px, y - op.y_px
@@ -269,13 +301,4 @@ def lens_flare(layer: np.ndarray, op: FlareSample, space: BlendSpace) -> np.ndar
         gain += op.ghost * (0.5 * _profile(d * 1.6) + _profile((d - 0.47) * 14))
     if op.streak and op.length_px:
         gain += op.streak * _profile(dx / max(op.length_px, 1e-6)) * _profile(dy / max(0.5, radius * 0.065))
-    active = (gain > 0) & (layer[..., 3] > 0)
-    if not active.any():
-        return layer
-    pixels = layer[active]
-    rgb = straight_rgb(pixels, space)
-    tint = hex_color(op.tint)
-    light = -np.expm1(-gain[active, None] * op.intensity * tint)
-    out = layer.copy()
-    out[active, :3] = encode_rgb(rgb + (1 - rgb) * light, space) * pixels[:, 3:]
-    return out
+    return gain

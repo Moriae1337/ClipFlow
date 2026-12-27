@@ -9,6 +9,7 @@ import numpy as np
 from clipflow.core.contracts.effects.warps import DisplacementSample, WaveSample
 from clipflow.picture.rendering.raster.blend import LUMA
 from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
+from clipflow.picture.rendering.raster.fields import cached_field
 from clipflow.picture.rendering.raster.matte import decode_map_frames
 
 
@@ -85,19 +86,33 @@ def displace(layer: np.ndarray, op: DisplacementSample, rgba: Optional[np.ndarra
     if not op.x_px and not op.y_px:
         return layer
     height, width = layer.shape[:2]
-    if op.wave is not None:
-        dx = dy = _wave_signal(op.wave, width, height)
-    elif op.noise is not None:
-        channels = {"red": 0, "luma": 0, "green": 1, "blue": 2}
-        cx, cy = channels[op.channel_x], channels[op.channel_y]
-        dx = noise_field(op.noise, width, height, channel=cx) * 2 - 1
-        dy = dx if cx == cy else noise_field(op.noise, width, height, channel=cy) * 2 - 1
+    if op.noise is not None or op.wave is not None:
+        x, y = _generated_maps(op, width, height)
     else:
         if rgba is None:
             raise ValueError("Displacement requires map pixels.")
         rgba = rgba.astype(np.float32)
         dx = _signal(rgba, op.channel_x, width, height)
         dy = _signal(rgba, op.channel_y, width, height)
+        x, y = _maps(op, width, height, dx, dy)
+    border = {"mirror": cv2.BORDER_REFLECT, "repeat": cv2.BORDER_WRAP, "transparent": cv2.BORDER_CONSTANT}
+    return cv2.remap(layer, x, y, cv2.INTER_LINEAR, borderMode=border[op.edge])
+
+
+@cached_field
+def _generated_maps(op: DisplacementSample, width: int, height: int):
+    if op.wave is not None:
+        dx = dy = _wave_signal(op.wave, width, height)
+    else:
+        assert op.noise is not None
+        channels = {"red": 0, "luma": 0, "green": 1, "blue": 2}
+        cx, cy = channels[op.channel_x], channels[op.channel_y]
+        dx = noise_field(op.noise, width, height, channel=cx) * 2 - 1
+        dy = dx if cx == cy else noise_field(op.noise, width, height, channel=cy) * 2 - 1
+    return _maps(op, width, height, dx, dy)
+
+
+def _maps(op, width, height, dx, dy):
     cols = np.arange(width, dtype=np.float32)
     rows = np.arange(height, dtype=np.float32)
     if op.pin_px > 0:
@@ -108,5 +123,4 @@ def displace(layer: np.ndarray, op: DisplacementSample, rgba: Optional[np.ndarra
         dx, dy = dx * gain, dy * gain
     x = cols[None, :] - op.x_px * dx
     y = rows[:, None] - op.y_px * dy
-    border = {"mirror": cv2.BORDER_REFLECT, "repeat": cv2.BORDER_WRAP, "transparent": cv2.BORDER_CONSTANT}
-    return cv2.remap(layer, x, y, cv2.INTER_LINEAR, borderMode=border[op.edge])
+    return x, y

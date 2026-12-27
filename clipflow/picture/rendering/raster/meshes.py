@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from clipflow.core.contracts.effects.warps import BezierWarpSample, MeshSample, Pair
+from clipflow.picture.rendering.raster.fields import cached_field
 
 
 def _blend(a: Pair, b: Pair, t: np.ndarray, s: np.ndarray, k: int):
@@ -20,8 +21,13 @@ def bezier_warp(image: np.ndarray, op: BezierWarpSample) -> np.ndarray:
     """Invert the bounded displacement field in strips and fade uncovered pixels."""
     if not any(x or y for pair in (op.top, op.bottom, op.left, op.right) for x, y in pair):
         return image
-    h, w = image.shape[:2]
-    result = np.empty_like(image)
+    maps = _bezier_warp_maps(*image.shape[:2], op)
+    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+
+
+@cached_field
+def _bezier_warp_maps(h: int, w: int, op: BezierWarpSample):
+    maps = np.empty((2, h, w), np.float32)
     x = (np.arange(w, dtype=np.float64)[None, :] + 0.5) / w
     for row in range(0, h, 128):
         stop = min(row + 128, h)
@@ -36,16 +42,10 @@ def bezier_warp(image: np.ndarray, op: BezierWarpSample) -> np.ndarray:
             if delta * max(h, w) < 0.0001:
                 break
         else:
-            raise ValueError("Bézier warp inverse did not converge.")
+            raise ValueError("BГ©zier warp inverse did not converge.")
         mx, my = np.broadcast_arrays(u * w - 0.5, v * h - 0.5)
-        result[row:stop] = cv2.remap(
-            image,
-            mx.astype(np.float32),
-            my.astype(np.float32),
-            cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_CONSTANT,
-        )
-    return result
+        maps[0, row:stop], maps[1, row:stop] = mx, my
+    return maps
 
 
 def _axis(t, count):
@@ -91,27 +91,26 @@ def _inverse_strip(offsets, x, y, sx, sy):
 
 def smooth_mesh(image: np.ndarray, op: MeshSample) -> np.ndarray:
     """Interpolate offsets with zero normal derivative at each cell boundary."""
-    h, w = image.shape[:2]
+    maps = _smooth_mesh_maps(*image.shape[:2], op)
+    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+@cached_field
+def _smooth_mesh_maps(h: int, w: int, op: MeshSample):
     nodes = np.asarray(op.nodes, np.float64)
     ny, nx = nodes.shape[0] - 1, nodes.shape[1] - 1
     sx, sy = w / nx, h / ny
     offsets = np.stack(
         (nodes[..., 0] * nx - np.arange(nx + 1), nodes[..., 1] * ny - np.arange(ny + 1)[:, None])
     )
-    result = np.empty_like(image)
+    maps = np.empty((2, h, w), np.float32)
     x = (np.arange(w)[None, :] + 0.5) / sx
     for row in range(0, h, 96):
         stop = min(row + 96, h)
         y = (np.arange(row, stop)[:, None] + 0.5) / sy
         mx, my = _inverse_strip(offsets, x, y, sx, sy)
-        result[row:stop] = cv2.remap(
-            image,
-            mx.astype(np.float32),
-            my.astype(np.float32),
-            cv2.INTER_LINEAR,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-    return result
+        maps[0, row:stop], maps[1, row:stop] = mx, my
+    return maps
 
 
 def _inverse(x, y, b, c, d):
@@ -146,7 +145,12 @@ def mesh_warp(image: np.ndarray, op: MeshSample) -> np.ndarray:
         return image
     if op.interpolation == "smooth":
         return smooth_mesh(image, op)
-    h, w = image.shape[:2]
+    maps = _mesh_warp_maps(*image.shape[:2], op)
+    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
+@cached_field
+def _mesh_warp_maps(h: int, w: int, op: MeshSample):
     nodes = np.asarray(op.nodes, np.float64)
     ny, nx = nodes.shape[0] - 1, nodes.shape[1] - 1
     mx = np.full((h, w), np.nan, np.float32)
@@ -169,4 +173,4 @@ def mesh_warp(image: np.ndarray, op: MeshSample) -> np.ndarray:
                 my[row:stop, left:right][valid] = (j + v[valid]) * (h / ny) - 0.5
     if np.isnan(mx).any():
         raise ValueError("Mesh inversion left uncovered pixels.")
-    return cv2.remap(image, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return mx, my

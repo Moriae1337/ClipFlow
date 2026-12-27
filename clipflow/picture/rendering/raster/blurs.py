@@ -1,5 +1,6 @@
 """Average or sharpen samples of float RGB and premultiplied layers."""
 
+from collections.abc import Iterator
 from math import ceil, cos, hypot, pi, radians, sin
 
 import cv2
@@ -87,6 +88,9 @@ def _axis(image: np.ndarray, radius: float, horizontal: bool) -> np.ndarray:
     return cv2.addWeighted(inner, 1 - weight, outer, weight, 0)
 
 
+COMPOUND_LEVELS = (0, 1/32, 1/16, 1/8, 1/4, 3/8, 1/2, 3/4, 1)
+
+
 def box_blur(image: np.ndarray, radius_x_px: float, radius_y_px: float, passes: int) -> np.ndarray:
     """Average premultiplied channels over each axis for the requested passes."""
     for _ in range(passes):
@@ -95,7 +99,7 @@ def box_blur(image: np.ndarray, radius_x_px: float, radius_y_px: float, passes: 
     return image
 
 
-def _aperture(radius: float, blades: int, rotation_deg: float) -> np.ndarray:
+def aperture(radius: float, blades: int, rotation_deg: float) -> np.ndarray:
     """Approximate pixel coverage with a one-pixel ramp at the aperture boundary."""
     extent = ceil(radius)
     x = np.arange(-extent, extent + 1, dtype=np.float64)[None, :]
@@ -117,7 +121,7 @@ def camera_lens_blur(image: np.ndarray, radius_px: float, blades: int, rotation_
     """Spread each pixel over a disk or polygon with clockwise vertex rotation."""
     if not radius_px:
         return image
-    kernel = _aperture(radius_px, blades, rotation_deg)
+    kernel = aperture(radius_px, blades, rotation_deg)
     # OpenCV correlates. Reverse the kernel to preserve odd-sided aperture orientation.
     out = cv2.filter2D(image, -1, kernel[::-1, ::-1], borderType=cv2.BORDER_REFLECT_101)
     if out.shape[2] == 4:
@@ -130,17 +134,27 @@ def spin_blur(image: np.ndarray, angle_deg: float, center_x: float, center_y: fl
     if not angle_deg:
         return image
     h, w = image.shape[:2]
+    total = image.copy()
+    scratch = np.empty_like(image, order="C")
+    count = 1
+    for matrix in spin_matrices(w, h, angle_deg, center_x, center_y):
+        cv2.warpAffine(image, matrix, (w, h), dst=scratch, borderMode=cv2.BORDER_REFLECT_101)
+        total += scratch
+        count += 1
+    total /= count
+    return total
+
+
+def spin_matrices(w: int, h: int, angle_deg: float, center_x: float, center_y: float) -> Iterator[np.ndarray]:
+    """Yield the same pairs of shutter poses for OpenCV and OpenCL."""
     x, y = center_x * w - 0.5, center_y * h - 0.5
     radius = hypot(max(x, w - 1 - x), max(y, h - 1 - y))
     # Aim for one pixel per step at the furthest corner. Bound work on long arcs.
     half = min(64, max(1, ceil(radius * radians(angle_deg) / 2)))
-    total = image.copy()
     for i in range(1, half + 1):
         angle = angle_deg * i / (2 * half)
         for rotation in (-angle, angle):
-            matrix = cv2.getRotationMatrix2D((x, y), rotation, 1.0)
-            total += cv2.warpAffine(image, matrix, (w, h), borderMode=cv2.BORDER_REFLECT_101)
-    return total / (2 * half + 1)
+            yield cv2.getRotationMatrix2D((x, y), rotation, 1.0)
 
 
 def zoom_blur(image: np.ndarray, amount: float, center_x: float, center_y: float) -> np.ndarray:

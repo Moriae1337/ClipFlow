@@ -6,6 +6,7 @@ import numpy as np
 
 from clipflow.core.contracts.effects.generators import GeneratorSample
 from clipflow.picture.rendering.raster.blend import BlendSpace, encode_rgb, hex_color
+from clipflow.picture.rendering.raster.fields import cached_field
 
 
 def _stripe(x: np.ndarray, period: float, width: float) -> np.ndarray:
@@ -52,32 +53,39 @@ def _four(x, y, w, h, p, colors):
 def generate(layer: np.ndarray, op: GeneratorSample, space: BlendSpace) -> np.ndarray:
     """Fill at pixel centers, retaining input alpha and exact pixels between grid lines."""
     h, w = layer.shape[:2]
-    p = op.params
-    x = np.arange(w)[None, :] + 0.5
-    y = np.arange(h)[:, None] + 0.5
-    colors = [hex_color(c) for c in op.colors]
+    if op.kind == "grid" and not op.params["line_width"]:
+        return layer
+    field = _pattern(w, h, op.kind, tuple(op.params.items()), op.colors, op.radial, space)
     alpha = layer[..., 3:]
     if op.kind == "grid":
-        if not p["line_width"]:
-            return layer
-        weight = _cells(x, y, w, h, p)[..., None]
         rgb = layer[..., :3]
-        painted = rgb + (encode_rgb(colors[0], space) * alpha - rgb) * weight
-    elif op.kind == "four_color_gradient":
-        painted = encode_rgb(_four(x, y, w, h, p, colors), space) * alpha
+        painted = rgb + (encode_rgb(hex_color(op.colors[0]), space) * alpha - rgb) * field[..., None]
     else:
-        if op.kind == "gradient_ramp":
-            dx, dy = x - p["start_x"] * w, y - p["start_y"] * h
-            vx, vy = (p["end_x"] - p["start_x"]) * w, (p["end_y"] - p["start_y"]) * h
-            length = np.hypot(vx, vy)
-            if length < 1e-9:
-                t = np.zeros((h, w), np.float32)
-            else:
-                t = np.hypot(dx, dy) / length if op.radial else (dx * vx + dy * vy) / (length * length)
-                t = np.clip(t, 0, 1).astype(np.float32)
-        elif op.kind == "checkerboard":
-            t = _cells(x, y, w, h, p)
-        else:
-            raise ValueError("Unknown spatial generator.")
-        painted = encode_rgb(colors[0] + t[..., None] * (colors[1] - colors[0]), space) * alpha
+        painted = field * alpha
     return np.concatenate((painted, alpha), axis=2)
+
+
+@cached_field
+def _pattern(w, h, kind, params, palette, radial, space):
+    p = dict(params)
+    x = np.arange(w)[None, :] + 0.5
+    y = np.arange(h)[:, None] + 0.5
+    if kind == "grid":
+        return _cells(x, y, w, h, p)
+    colors = [hex_color(c) for c in palette]
+    if kind == "four_color_gradient":
+        return encode_rgb(_four(x, y, w, h, p, colors), space)
+    if kind == "gradient_ramp":
+        dx, dy = x - p["start_x"] * w, y - p["start_y"] * h
+        vx, vy = (p["end_x"] - p["start_x"]) * w, (p["end_y"] - p["start_y"]) * h
+        length = np.hypot(vx, vy)
+        if length < 1e-9:
+            t = np.zeros((h, w), np.float32)
+        else:
+            t = np.hypot(dx, dy) / length if radial else (dx * vx + dy * vy) / (length * length)
+            t = np.clip(t, 0, 1).astype(np.float32)
+    elif kind == "checkerboard":
+        t = _cells(x, y, w, h, p)
+    else:
+        raise ValueError("Unknown spatial generator.")
+    return encode_rgb(colors[0] + t[..., None] * (colors[1] - colors[0]), space)

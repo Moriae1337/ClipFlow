@@ -7,6 +7,8 @@ description: Motion design in ClipFlow - titles, captions, logos, charts, backgr
 
 Decide what the graphic says, where it stands in the frame, when it appears and when it leaves.
 
+Read [performance](../clipflow-picture/references/performance.md) before building procedural graphics.
+
 ## 1. HyperFrames
 
 Make titles, captions, logos, charts, interfaces, backgrounds and other 2D animation in HyperFrames, over the video or full frame. Run its commands with the `command` from `project_context` under `features.hyperframes`.
@@ -32,8 +34,6 @@ Place the graphic with `compose_layers.add`, behind an object with a mask or wit
 ## 4. Check
 
 Look at its entrance, middle and exit in the video with `review_edit.frames`.
-
-If a draft renders slowly, [time the busiest frames](../clipflow-picture/references/performance.md) before reducing detail or samples.
 
 ## Pitfalls
 

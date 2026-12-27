@@ -8,14 +8,20 @@ import numpy as np
 from clipflow.core.contracts.effects.stylization import StyleSample
 from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, encode_rgb, hex_color, straight_rgb
 from clipflow.picture.rendering.raster.blurs import soften
+from clipflow.picture.rendering.raster.rows import by_rows
 
 
 def _relief(rgb, alpha, sigma):
     """Normalize visible neighbors before taking a signed Sobel derivative."""
     if sigma > 0:
-        weighted = cv2.GaussianBlur(rgb * alpha, (0, 0), sigma)
+        # Even opaque coverage needs normalization before cartoon palette rounding.
+        opaque = np.all(alpha == 1)
+        weighted = cv2.GaussianBlur(rgb if opaque else rgb * alpha, (0, 0), sigma)
         coverage = cv2.GaussianBlur(alpha[..., 0], (0, 0), sigma)[..., None]
-        rgb = np.divide(weighted, coverage, out=np.zeros_like(rgb), where=coverage > 0)
+        if opaque:
+            rgb = np.divide(weighted, coverage, out=weighted)
+        else:
+            rgb = np.divide(weighted, coverage, out=np.zeros_like(rgb), where=coverage > 0)
     luma = rgb @ LUMA
 
     def derivative(dx, dy):
@@ -31,8 +37,9 @@ def _pixel_sort(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.nda
         return layer
     src = layer if op.axis == "x" else layer.swapaxes(0, 1)
     out = src.copy()
-    for start in range(0, len(src), 64):
-        block = src[start : start + 64]
+
+    def sort(band):
+        block = src[band]
         rgb = straight_rgb(block, space)
         luma = rgb @ LUMA
         active = (block[..., 3] > 0) & (luma >= op.params["threshold"])
@@ -40,10 +47,12 @@ def _pixel_sort(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.nda
         groups = 2 * np.cumsum(~active, axis=1) + active
         order = np.lexsort((-luma if op.invert else luma, groups), axis=1)
         rows, cols = np.nonzero(order != np.arange(block.shape[1]))
-        dest = out[start : start + 64, :, :3]
+        dest = out[band, :, :3]
         sorted_rgb = rgb[rows, order[rows, cols]]
         mixed = rgb[rows, cols] * (1 - mix) + sorted_rgb * mix
         dest[rows, cols] = encode_rgb(mixed, space) * block[rows, cols, 3:]
+
+    by_rows(sort, len(src), 64)
     return out if op.axis == "x" else out.swapaxes(0, 1)
 
 
@@ -94,9 +103,17 @@ def stylize(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.ndarray
                 result = rgb + (1 - rgb) * light[..., None] * tint
             elif op.kind == "cartoon":
                 levels = round(p["levels"]) - 1
-                flat = np.rint(soft * levels) / levels
                 ink = hex_color(op.tint)
-                result = flat + (ink - flat) * edge * p["ink"]
+                result = np.empty_like(soft)
+
+                def paint(band):
+                    flat = np.rint(soft[band] * levels) / levels
+                    result[band] = flat + (ink - flat) * edge[band] * p["ink"]
+
+                by_rows(paint, h)
             else:
                 raise ValueError("Unknown style operation.")
-    return np.concatenate((encode_rgb(result, space) * alpha, alpha), axis=2)
+    painted = encode_rgb(result, space)
+    if not np.all(alpha == 1):
+        painted = painted * alpha
+    return cv2.merge((painted, alpha))
