@@ -1,12 +1,15 @@
 """Portable edit envelope. Layer windows are half-open on the output frame clock."""
 
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from clipflow.core.contracts.layer import VisualLayer
 from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.core.contracts.sound.audio_timeline import AudioLock, AudioTimeline
+
+MAX_WAIT_SECONDS = 120
+WaitSeconds = Annotated[float, Field(ge=0, le=MAX_WAIT_SECONDS)]
 
 
 class ReviewPolicy(BaseModel):

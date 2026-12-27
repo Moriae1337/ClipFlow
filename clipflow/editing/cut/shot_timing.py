@@ -11,7 +11,7 @@ from clipflow.core.contracts.plan import EditPlan, TimelineClip
 from clipflow.core.contracts.retiming import available_playback_duration, preview_frame
 from clipflow.core.contracts.sound.music import MusicAnalysis
 from clipflow.core.files import write_json_atomic
-from clipflow.editing.cut.sequence_timing import time_ordered_sequence
+from clipflow.editing.cut.sequence_timing import repeat_problem, time_ordered_sequence
 from clipflow.editing.review.inspection_cache import cached_safe_spans
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 from clipflow.source.catalog.catalog_store import SourceCatalog
@@ -51,21 +51,6 @@ def trim_safe_spans(safe: dict, shots: list) -> dict:
     return trimmed
 
 
-def repeats_keep_apart(shots: list) -> bool:
-    """Return whether every repeated shot has a `trim` on each use and those trims do not overlap."""
-    uses: dict = {}
-    for shot in shots:
-        uses.setdefault(shot["shot_id"], []).append(shot.get("trim"))
-    for trims in uses.values():
-        if len(trims) > 1:
-            if any(t is None for t in trims):
-                return False
-            parts = sorted(trims)
-            if any(b > c - 1 / 30 for (_, b), (c, _) in zip(parts, parts[1:])):
-                return False
-    return True
-
-
 def _cut_locks(times, count: int, start: float, duration: float):
     """Convert ordered song-clock cuts to right-end locks without moving free neighbors."""
     if not isinstance(times, list) or len(times) != count - 1:
@@ -94,8 +79,7 @@ def _indexed_shots(database: Path, report: dict, video) -> tuple[Path, list[Cand
         if fingerprint_source(source) != report["source_id"]:
             raise ValueError("Source changed since sequence planning")
         by_id = {s["shot_id"]: s for s in snapshot["shots"]}
-        ids = [s["shot_id"] for s in report["shots"]]
-        if len(ids) != len(set(ids)) and not repeats_keep_apart(report["shots"]):
+        if repeat_problem(report["shots"], [s.get("trim") for s in report["shots"]]):
             raise ValueError("Sequence shots must be distinct")
         candidates = []
         for shot in report["shots"]:

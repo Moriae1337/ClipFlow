@@ -4,13 +4,12 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
+from clipflow.core.contracts.retiming import DEFAULT_PLANNING_FPS
 from clipflow.core.files import write_json_atomic
 from clipflow.editing.cut.cut_attempt import CutAttempt
-from clipflow.editing.cut.cut_notes import (
-    voice_overlap,
-)
+from clipflow.editing.cut.cut_notes import voice_overlap
 from clipflow.editing.dialogue import speech_review
-from clipflow.editing.dialogue.speech_review import cut_artifact, requires_isolation_review
+from clipflow.editing.dialogue.speech_review import cut_artifact
 from clipflow.editing.review.source_look import (
     load_transcript,
     shot_frame_times,
@@ -86,11 +85,7 @@ def try_cut(
         auto_shift=auto_shift, cut_times=cut_times, word_snapshot={} if include_words else None,
     ).run()
     if include_words and result["plan"]:
-        plan = Path(result["plan"])
-        path = cut_artifact(plan, ".words.json")
-        payload = {k: result[k] for k in ("plan", "transcript_id", "word_time_basis", "voices")}
-        write_json_atomic(path, payload, ensure_ascii=False, overwrite=False)
-        result["words_path"] = str(path)
+        speech_review.save_words(result)
     return result
 
 
@@ -114,34 +109,11 @@ def clip_sheet(clip: dict, k: int) -> List[bytes]:
 
         item = TimelineClip.model_validate(clip)
         assert item.time_map is not None
-        frames = [t if t < b else b - edge for t in item.time_map.sample_frames(max(1, round(item.clip_duration * 30)))]
+        count = max(1, round(item.clip_duration * DEFAULT_PLANNING_FPS))
+        frames = [t if t < b else b - edge for t in item.time_map.sample_frames(count)]
         marks = (("START", frames[0]), ("MIDDLE", frames[len(frames) // 2]), ("END", frames[-1]))
     return create_timed_frame_sheets(clip["asset_path"], [t for _, t in marks], column_width=512, columns=3,
                                      per_sheet=3, labels=[f"clip {k} {name}" for name, _ in marks])
-
-
-def voiced_clips(plan: Path) -> Dict[int, int]:
-    """Map each clip of a tried cut that a line plays over to that line's index, from `.voices.json`."""
-    path = cut_artifact(plan, ".voices.json")
-    if not path.is_file():
-        return {}
-    clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
-    voiced: Dict[int, int] = {}
-    for voice in json.loads(path.read_text(encoding="utf-8"))["voices"]:
-        a, b = voice["at"], voice["at"] + voice["duration"]
-        for k, clip in enumerate(clips):
-            if min(b, clip["timeline_end"]) > max(a, clip["timeline_start"]):
-                voiced.setdefault(k, voice["line"])
-    return voiced
-
-
-def cut_chapter(plan: Path) -> Optional[dict]:
-    """Return the plan chapter a try_cut plan was cut for (`brief`, `story`, `needs`, `clip_needs`, `saws`).
-
-    `None` for a cut made before plans were required.
-    """
-    path = cut_artifact(plan, ".chapter.json")
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def bad_frame(answer: dict) -> bool:
@@ -153,15 +125,22 @@ class _ClipCheck:
     """The clip-by-clip review of one tried cut, with its progress kept beside the plan."""
 
     def __init__(self, plan: Path, sheets: bool):
-        self.plan, self.sheets = plan, sheets
+        self.sheets = sheets
         self.clips = json.loads(plan.read_text(encoding="utf-8"))["clips"]
-        self.chapter = chapter = cut_chapter(plan) or {}
+        self.chapter = chapter = speech_review.cut_chapter(plan) or {}
         self.clip_needs = chapter.get("clip_needs") or [None] * len(self.clips)
         self.saws, self.needs = chapter.get("saws") or [], chapter.get("needs") or []
-        self.voiced = voiced_clips(plan)
+        self.voices = speech_review.placed_voices(plan)
+        self.placed: List[List[dict]] = [[] for _ in self.clips]
+        self.first_line: Dict[int, int] = {}
+        for voice in self.voices:
+            for k, clip in enumerate(self.clips):
+                if voice_overlap(clip, voice) > 0:
+                    self.first_line.setdefault(k, voice["line"])
+                    self.placed[k].append(voice)
+        self.seen = cut_artifact(plan, speech_review.SEEN)
         self.marker = look_marker(plan)
         self.revision = speech_review.revision(plan, self.clips)
-        self.voices = speech_review.read(plan, ".voices.json").get("voices", [])
         self.state = self._saved_progress()
         self.answers: Dict[str, dict] = (self.state or {}).get("answers", {})
         self.problems: List[str] = []
@@ -183,21 +162,21 @@ class _ClipCheck:
         from clipflow.editing.review.video_inspection import clip_review
 
         write_json_atomic(self.marker, dict(shown=k, answers=self.answers, revision=self.revision))
-        write_json_atomic(cut_artifact(self.plan, ".seen.json"), dict(problems=["speech review in progress"]))
+        write_json_atomic(self.seen, dict(problems=["speech review in progress"]))
         n, saws, needs = self.need(k), self.saws, self.needs
         planned = saws[n] if n is not None and n < len(saws) else needs[n] if n is not None and n < len(needs) else None
-        placed = [v for v in self.voices if voice_overlap(self.clips[k], v) > 0]
-        return dict(status="look", clip=k, clips=len(self.clips), planned=planned, line=self.voiced.get(k),
-                    ask=self._question(k, planned, placed), picture=self.clips[k], voices=placed,
+        placed = self.placed[k]
+        return dict(status="look", clip=k, clips=len(self.clips), planned=planned, line=self.first_line.get(k),
+                    ask=self._question(k, planned), picture=self.clips[k], voices=placed,
                     problems=self.problems, brief=self.chapter.get("brief"), story=self.chapter.get("story"),
-                    picture_review=clip_review(self.clips[k], k, k in self.voiced),
+                    picture_review=clip_review(self.clips[k], k, bool(placed)),
                     sheets=clip_sheet(self.clips[k], k) if self.sheets else [])
 
-    def _question(self, k: int, planned: Optional[str], placed: List[dict]) -> str:
+    def _question(self, k: int, planned: Optional[str]) -> str:
         count, has_need = len(self.clips), self.need(k) is not None
         ask = (f"clip {k} of {count}" + (f": you planned it as \"{planned}\"" if planned else "")
                + ". What do its FIRST and its LAST frame show: who is in frame, close/medium/wide, a face or a back?"
-               + (f" Line {self.voiced[k]} plays over it: who is seen while it plays?" if k in self.voiced else "")
+               + (f" Line {self.first_line[k]} plays over it: who is seen while it plays?" if k in self.first_line else "")
                + (" fits: does it show its need, yes, partly or no?" if has_need else "")
                + " bad: is any frame washed out, a flash, black, or an object instead of a person? Say what, or none."
                + " Add keep=\"why this frame\" only when that frame is deliberate."
@@ -205,8 +184,8 @@ class _ClipCheck:
                + (f" After viewing clips {k} to {count - 1} (inspect_media frames takes many times), send them together as answer=[{{clip, ...}}]."
                   if k + 1 < count else ""))
         ask += " " + speech_review.ASK
-        if placed:
-            ask += (f' Listen to each original line, including offscreen speech. Add isolation={{"{placed[0]["line"]}":'
+        if k in self.first_line:
+            ask += (f' Listen to each original line, including offscreen speech. Add isolation={{"{self.first_line[k]}":'
                     '"clean"} with one entry per line ID in voices. Use clean only for clear originals, '
                     'noisy for distracting background, compared after listening to the same original and isolated '
                     'passage (try separate_audio and listen_audio), or unknown if unable to listen. '
@@ -227,9 +206,9 @@ class _ClipCheck:
         if issue and (speech in speech_review.FAILURES or (isinstance(speech, list) and speech)):
             rejected = dict(status="rejected", problems=[f"clip {k}: {issue}"], clip=k, speech=speech,
                             next="replace voices with revise_dialogue or change picture with try_cut")
-            write_json_atomic(cut_artifact(self.plan, ".seen.json"), rejected)
+            write_json_atomic(self.seen, rejected)
             return rejected
-        keep = keep if bad_frame({"bad": row["bad"]}) else ""
+        keep = keep if bad_frame(row) else ""
         problem = self._missing_detail(row, fits, issue) or self._repeated_reason(k, keep, row["bad"])
         if problem:
             self.problems.append(f"clip {k}: {problem}")
@@ -261,15 +240,12 @@ class _ClipCheck:
     def _isolation(self, k: int, reported) -> Dict[str, str]:
         """Collect how clean each line over clip `k` sounds, noting lines that still need a listen."""
         isolation = {}
-        for voice in self.voices:
-            if voice_overlap(self.clips[k], voice) <= 0:
-                continue
+        for voice in self.placed[k]:
             line = str(voice["line"])
             status = reported.get(line) if isinstance(reported, dict) else None
             if status not in ("clean", "noisy", "compared"):
                 self.problems.append(f"clip {k}, line {line}: listen and report isolation for this line")
-            elif requires_isolation_review(has_dialogue=True, has_background_noise=status != "clean",
-                                           isolation_compared=status == "compared"):
+            elif status == "noisy":
                 self.problems.append(f"clip {k}, line {line}: compare the original and isolated dialogue before accepting this clip")
             else:
                 isolation[line] = status
@@ -295,8 +271,7 @@ class _ClipCheck:
         if not problems:
             # An ok with no next step read as the end; two runs stopped before rendering.
             result["next"] = NEXT_RENDER
-        write_json_atomic(cut_artifact(self.plan, ".seen.json"),
-                          dict(result, seen=seen, speech_revision=self.revision), ensure_ascii=False)
+        write_json_atomic(self.seen, dict(result, seen=seen, speech_revision=self.revision), ensure_ascii=False)
         return dict(result, seen=seen)
 
 
@@ -401,7 +376,7 @@ def look_final(final_plan: PathLike, video: PathLike, answer: Optional[dict] = N
     from clipflow.source.scenes.cards import create_timed_frame_sheets
 
     final_plan = Path(final_plan)
-    record = cut_artifact(final_plan, ".look.json")
+    record = cut_artifact(final_plan, speech_review.LOOK)
     data = json.loads(final_plan.read_bytes())
     if answer is not None:
         issue = speech_review.final_problem(data, answer.get("speech"), expected_speech)
@@ -442,8 +417,7 @@ def voiced_plan(plan: Path, catalog: PathLike) -> Tuple[Any, List[dict], List[st
     from clipflow.source.catalog.catalog_store import SourceCatalog
 
     edit = EditPlan.model_validate_json(plan.read_text(encoding="utf-8"))
-    voices_path = cut_artifact(plan, ".voices.json")
-    voices = json.loads(voices_path.read_text(encoding="utf-8"))["voices"] if voices_path.is_file() else []
+    voices = speech_review.placed_voices(plan)
     if voices:
         video = edit.clips[0].asset_path
         source_id = fingerprint_source(video)
@@ -466,7 +440,7 @@ def voiced_plan(plan: Path, catalog: PathLike) -> Tuple[Any, List[dict], List[st
 
 def _cut_issues(plan: Path) -> List[Tuple[str, bool]]:
     """Pair each open issue with whether it requires a source range change."""
-    check_path, seen_path = cut_artifact(plan, ".check.json"), cut_artifact(plan, ".seen.json")
+    check_path, seen_path = cut_artifact(plan, speech_review.CHECK), cut_artifact(plan, speech_review.SEEN)
     check = json.loads(check_path.read_text(encoding="utf-8")) if check_path.is_file() else {}
     seen = (json.loads(seen_path.read_text(encoding="utf-8"))["problems"] if seen_path.is_file()
             else ["not checked: call check_cut and answer it clip by clip"])
@@ -564,7 +538,7 @@ def _render_cut(edit, plans: List[Path], voiced, final: Path, video: Optional[di
     if mapped:
         offset = 0
         for path, (part, _, _) in sorted(zip(plans, voiced), key=lambda item: item[1][0].music_start):
-            for event in (cut_chapter(path) or {}).get("events", []):
+            for event in (speech_review.cut_chapter(path) or {}).get("events", []):
                 targets[offset + event["clip"]] = event
             offset += len(part.clips)
     names = dict(width="scale_width", height="scale_height", fps="fps")
@@ -605,8 +579,8 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
             `.voices.json` and `.check.json` sit next to it.
         output_dir: Required for joined songs. A single plan defaults to its own directory.
         duck_db: How far the music dips under each line, 0 to -12 dB; `None` is -4.
-        video: Preview `width`, `height` and `fps`; missing ones are 1280, 720 and 30. Transitions keep
-            their own rate.
+        video: Preview dimensions and frame rate. The project default applies when the rate is omitted.
+            Transitions keep their own rate.
 
     Returns:
         `preview`, `plan`, `voices`, `source_effects`, `open_problems` from the last tries

@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from clipflow.core.contracts.media import CandidateSegment
-from clipflow.source.scenes.motion_analysis import release_capture
+from clipflow.source.scenes.motion_analysis import capture_rate, release_capture
 from clipflow.source.scenes.shot_bounds import (
     CUT_SIDE_FRAMES,
     CUT_WINDOW_FRAMES,
@@ -243,9 +243,7 @@ class SelectedSceneInspector:
         """
         candidate = self.candidates[index]
         capture = self.capture(candidate.file_path)
-        fps = float(capture.get(cv2.CAP_PROP_FPS))
-        if not np.isfinite(fps) or fps <= 0:
-            fps = 30.0
+        fps = capture_rate(capture)
         frames_read, first, last, cuts, (context_before, head, tail, context_after) = (
             self._scan_shot_frames(candidate, capture, fps)
         )

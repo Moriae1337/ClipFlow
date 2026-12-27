@@ -3,11 +3,14 @@
 import io
 import math
 
+from clipflow.core.contracts.media import EXCERPT_SECONDS, MAX_MEASURE_MARKS, MEASURE_SECONDS
 from clipflow.core.workspace import Workspace
 from clipflow.sound.mix.accents import RATE
 from clipflow.sound.mix.mix_measure import compare_windows, decode_window, levels, quiet_intervals
 from clipflow.sound.mix.mix_render import measure_mix
 from clipflow.sound.sound_timeline import audio_media
+
+_QUIET_DBFS = -70.0
 
 
 def sample_bounds(start, end, maximum):
@@ -23,7 +26,7 @@ def listen_audio(workspace: Workspace, path: str, start: float, end: float) -> b
     """Return a short stereo PCM16 WAV on the file clock without normalization."""
     import soundfile as sf
 
-    first, stop = sample_bounds(start, end, 5)
+    first, stop = sample_bounds(start, end, EXCERPT_SECONDS)
     pcm, _ = decode_window(audio_media(workspace, path, sfx=True), first, stop)
     with io.BytesIO() as buffer:
         sf.write(buffer, pcm, RATE, format="WAV", subtype="PCM_16")
@@ -66,12 +69,12 @@ def inspect_audio_ranges(workspace: Workspace, path: str, ranges: list[list[floa
 
     if not 1 <= len(ranges) <= 3 or any(len(pair) != 2 for pair in ranges):
         raise ValueError("Use one to three [start, end] pairs")
-    windows = [sample_bounds(start, end, 30) for start, end in ranges]
+    windows = [sample_bounds(start, end, MEASURE_SECONDS) for start, end in ranges]
     source = audio_media(workspace, path)
     signature = source_signature(source)
     reports, full = [], None
     for first, stop in windows:
-        _, report = _window_report(source, path, first, stop, -70.0, full)
+        _, report = _window_report(source, path, first, stop, _QUIET_DBFS, full)
         full = report["target"]["full_file"]
         reports.append(report)
     if source_signature(source) != signature:
@@ -80,19 +83,19 @@ def inspect_audio_ranges(workspace: Workspace, path: str, ranges: list[list[floa
 
 
 def inspect_audio(workspace: Workspace, path: str, start: float, end: float, reference=None,
-                  marks=None, quiet_dbfs=-70.0) -> dict:
+                  marks=None, quiet_dbfs=_QUIET_DBFS) -> dict:
     """Measure a file and optionally compare the same file-relative interval in a reference."""
-    first, stop = sample_bounds(start, end, 30)
+    first, stop = sample_bounds(start, end, MEASURE_SECONDS)
     if not -120 <= quiet_dbfs <= 0:
         raise ValueError("Use a quiet threshold between -120 and 0 dBFS.")
-    if marks is not None and len(marks) > 64:
-        raise ValueError("Use at most 64 marks.")
+    if marks is not None and len(marks) > MAX_MEASURE_MARKS:
+        raise ValueError(f"Use at most {MAX_MEASURE_MARKS} marks.")
     ranges = []
     for mark in marks or []:
         a, b = mark.get("preview_start"), mark.get("preview_end")
         if not all(type(v) in (int, float) and start <= v <= end for v in (a, b)):
             raise ValueError("Each mark needs preview_start and preview_end within the file window.")
-        ranges.append(sample_bounds(a, b, 30))
+        ranges.append(sample_bounds(a, b, MEASURE_SECONDS))
     source = audio_media(workspace, path)
     other = audio_media(workspace, reference) if reference is not None else None
     pcm, result = _window_report(source, path, first, stop, quiet_dbfs)

@@ -7,6 +7,7 @@ from typing import Optional, Union
 from clipflow.core import project_folder
 from clipflow.core.files import direct
 from clipflow.core.paths import (
+    LOCAL_CATALOG,
     asset_directory,
     cache_root,
     configured_catalog,
@@ -108,7 +109,7 @@ class Workspace:
         configured = configured_catalog()
         if configured is not None:
             return configured
-        return self.contained(self.root / ".clipflow-library" / "catalog.sqlite3")
+        return self.contained(self.root / LOCAL_CATALOG)
 
     def cache_path(self, *parts: str) -> Path:
         """Keep derived entries in a private namespace for this workspace."""

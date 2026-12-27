@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from typing import NamedTuple
@@ -29,6 +30,12 @@ class VideoTiming(NamedTuple):
     fps: float
 
 
+def capture_rate(capture: cv2.VideoCapture) -> float:
+    """Use the nominal rate or the scene decoder's 30 fps fallback for invalid metadata."""
+    fps = float(capture.get(cv2.CAP_PROP_FPS))
+    return fps if math.isfinite(fps) and fps > 0 else 30.0
+
+
 def read_video_timing(file_path: str) -> VideoTiming:
     """Read frame rate and duration with OpenCV; a missing frame rate counts as 30 fps.
 
@@ -43,13 +50,11 @@ def read_video_timing(file_path: str) -> VideoTiming:
     try:
         if not capture.isOpened():
             raise ValueError(f"Failed to open video file '{file_path}'.")
-        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        fps = capture_rate(capture)
         total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     finally:
         release_capture(capture)
 
-    if fps <= 0:
-        fps = 30.0
     return VideoTiming(max(0.1, total_frames / fps), fps)
 
 

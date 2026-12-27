@@ -17,6 +17,8 @@ from PySide6.QtCore import QObject, QRunnable, QThreadPool, Signal
 from PySide6.QtGui import QIcon, QImage
 from PySide6.QtMultimedia import QVideoFrame, QVideoFrameFormat
 
+from clipflow.setup.settings import PREVIEW_HEIGHTS
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -31,7 +33,7 @@ def _picture(frame: QVideoFrame, box: tuple[int, int]) -> QImage:
     kind = frame.pixelFormat()
     width, height = frame.width(), frame.height()
     limit = os.getenv("CLIPFLOW_PREVIEW_QUALITY", "")
-    limited = limit in ("480", "720", "1080") and min(width, height) > 0
+    limited = limit in PREVIEW_HEIGHTS and min(width, height) > 0
     if limited:
         scale = min(1.0, int(limit) / min(width, height))
         box = min(box[0], round(width * scale)), min(box[1], round(height * scale))

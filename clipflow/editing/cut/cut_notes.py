@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from clipflow.core.contracts.retiming import DEFAULT_PLANNING_FPS
 from clipflow.core.contracts.sound.speech import MOSTLY_SPEECH
 from clipflow.editing.cut.sequence_timing import cut_min_hold
 from clipflow.editing.review.source_look import frame_sheets
@@ -255,7 +256,8 @@ def quiet_shift(clip: dict, shot: Tuple[float, float], speech: List[Tuple[float,
     from clipflow.editing.dialogue.dialogue_timing import quiet_spans
 
     length = clip["source_end"] - clip["source_start"]
-    pieces = [(a, b) for a, b in quiet_spans([(shot[0], shot[1] - 1 / 30)], speech, length) if b - a >= length]
+    spans = quiet_spans([(shot[0], shot[1] - 1 / DEFAULT_PLANNING_FPS)], speech, length)
+    pieces = [(a, b) for a, b in spans if b - a >= length]
     if not pieces:
         return None
     # The quiet piece nearest the original keeps the edit's order and moment.

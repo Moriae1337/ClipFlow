@@ -9,7 +9,8 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, model_validator
 
 from clipflow.core import processes
-from clipflow.core.contracts.project import Adjustment
+from clipflow.core.contracts.media import EXCERPT_SECONDS, MAX_REVIEW_WINDOWS
+from clipflow.core.contracts.project import Adjustment, WaitSeconds
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project.project_render import (
@@ -19,11 +20,12 @@ from clipflow.editing.project.project_render import (
     with_checked_audio,
 )
 from clipflow.editing.project.project_revision import revise_clips
+from clipflow.editing.review.video_inspection import REVIEW_FRAMES
 
 
 class Prepare(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
     music: str
-    wait_seconds: float = Field(default=0, ge=0, le=120)
+    wait_seconds: WaitSeconds = 0
     overview: Optional[list[float]] = Field(default=None, min_length=2, max_length=2,
                                              description="Return available shots in [start, end] source seconds.")
 
@@ -85,8 +87,8 @@ class Sync(BaseModel, extra="forbid", allow_inf_nan=False, strict=True):
     video: str
     start: Optional[float] = Field(default=None, ge=0)
     end: Optional[float] = None
-    ranges: Optional[list[list[float]]] = Field(default=None, min_length=1, max_length=3)
-    frames: int = Field(default=8, ge=1, le=16)
+    ranges: Optional[list[list[float]]] = Field(default=None, min_length=1, max_length=MAX_REVIEW_WINDOWS)
+    frames: int = Field(default=8, ge=1, le=REVIEW_FRAMES)
     native: bool = False
     run: Optional[str] = Field(default=None, pattern="^[0-9a-f]{32}$")
 
@@ -95,9 +97,9 @@ class Sync(BaseModel, extra="forbid", allow_inf_nan=False, strict=True):
         if self.ranges is not None:
             if self.start is not None or self.end is not None or self.native:
                 raise ValueError("Use ranges without start, end or native playback")
-            if any(len(r) != 2 or r[0] < 0 or not 0 < r[1] - r[0] <= 5 for r in self.ranges):
+            if any(len(r) != 2 or r[0] < 0 or not 0 < r[1] - r[0] <= EXCERPT_SECONDS for r in self.ranges):
                 raise ValueError("Choose [start, end] pairs of up to five seconds")
-        elif self.start is None or self.end is None or not 0 < self.end - self.start <= 5:
+        elif self.start is None or self.end is None or not 0 < self.end - self.start <= EXCERPT_SECONDS:
             raise ValueError("Choose up to five seconds on the file clock")
         return self
 

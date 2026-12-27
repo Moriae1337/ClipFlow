@@ -8,10 +8,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from clipflow.core.contracts.retiming import available_playback_duration
 from clipflow.core.contracts.sound.music import MusicAnalysis
 from clipflow.core.files import write_json_atomic
-from clipflow.editing.cut.sequence_timing import MAX_SHOTS, MAX_SHOTS_PER_GROUP
+from clipflow.core.paths import LOCAL_CATALOG
+from clipflow.editing.cut.sequence_timing import MAX_SHOTS, MAX_SHOTS_PER_GROUP, repeat_problem
 
 MUSIC_FORMAT = 1
-DEFAULT_CATALOG = ".clipflow-library/catalog.sqlite3"
 PathLike = Union[Path, str]
 
 
@@ -56,23 +56,6 @@ def resolve_shot_ids(snapshot: dict, shots: List[str], allow_repeats: bool = Fal
             raise ValueError(f"Shot {wanted} is used twice")
         picked.append(found[0])
     return picked
-
-
-def repeat_problems(shots: List[dict], kept: Sequence[Tuple[float, float]],
-                    trims: Optional[Sequence[Optional[Sequence[float]]]]) -> Optional[str]:
-    """Name a shot used twice without a trim on every use or with kept parts that overlap, else `None`."""
-    uses_by_shot: Dict[str, List[int]] = {}
-    for i, s in enumerate(shots):
-        uses_by_shot.setdefault(s["shot_id"], []).append(i)
-    for sid, uses in uses_by_shot.items():
-        if len(uses) < 2:
-            continue
-        if any(not trims or trims[i] is None for i in uses):
-            return f"shot {sid[:8]} is used {len(uses)} times; give each use its own trim"
-        parts = sorted(kept[i] for i in uses)
-        if any(b > c - 1 / 30 for (_, b), (c, _) in zip(parts, parts[1:])):
-            return f"shot {sid[:8]} is used twice with overlapping trims; keep different parts of it"
-    return None
 
 
 def trim_range(shot: dict, trim: Optional[Sequence[float]]) -> Tuple[float, float]:
@@ -179,7 +162,8 @@ def free_assembly(snapshot: dict, shots: List[dict], duration: float, min_hold: 
             bad.append(str(error))
     if bad:
         raise ValueError("; ".join(bad))
-    repeated = repeat_problems(shots, kept, trims)
+    applied = [span if trims and trims[i] is not None else None for i, span in enumerate(kept)]
+    repeated = repeat_problem(shots, applied)
     if repeated:
         raise ValueError(repeated)
     rates = resolve_speeds(speeds, len(kept))
@@ -194,8 +178,8 @@ def free_assembly(snapshot: dict, shots: List[dict], duration: float, min_hold: 
         **({"speeds": rates} if any(rate != 1.0 for rate in rates) else {}),
         shots=[dict(shot_id=s["shot_id"], group=group,
                     source_start=s["candidate"]["source_start"], source_end=s["candidate"]["source_end"],
-                    **({"trim": list(kept[i])} if trims and trims[i] is not None else {}))
-               for i, (s, group) in enumerate(zip(shots, groups))],
+                    **({"trim": list(trim)} if trim is not None else {}))
+               for s, group, trim in zip(shots, groups, applied)],
     )
 
 
@@ -207,7 +191,7 @@ def free_edit(
     *,
     music_start: float,
     duration: float,
-    catalog: PathLike = DEFAULT_CATALOG,
+    catalog: PathLike = LOCAL_CATALOG,
     music: Optional[PathLike] = None,
     trims: Optional[List[Optional[Sequence[float]]]] = None,
     holds: Optional[List[Optional[float]]] = None,

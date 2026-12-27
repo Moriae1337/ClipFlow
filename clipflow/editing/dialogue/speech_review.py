@@ -8,17 +8,13 @@ import math
 from pathlib import Path
 from typing import Optional, TypeGuard
 
-from clipflow.core.files import source_signature
+from clipflow.core.files import source_signature, write_json_atomic
 
-
-def requires_isolation_review(
-    has_dialogue: bool,
-    has_background_noise: bool,
-    isolation_compared: bool,
-) -> bool:
-    """Return whether noisy dialogue still needs an original and isolated comparison."""
-    return has_dialogue and has_background_noise and not isolation_compared
-
+VOICES = ".voices.json"
+CHECK = ".check.json"
+SEEN = ".seen.json"
+CHAPTER = ".chapter.json"
+LOOK = ".look.json"
 
 FAILURES = ("silent", "wrong_speaker", "desync")
 ASK = (
@@ -40,10 +36,33 @@ def read(plan: Path, suffix: str) -> dict:
     return json.loads(path.read_bytes()) if path.exists() else {}
 
 
+def save_words(result: dict) -> None:
+    """Save the selected plan's word timings and add the path to its report."""
+    path = cut_artifact(Path(result["plan"]), ".words.json")
+    payload = {k: result[k] for k in ("plan", "transcript_id", "word_time_basis", "voices")}
+    write_json_atomic(path, payload, ensure_ascii=False, overwrite=False)
+    result["words_path"] = str(path)
+
+
+def placed_voices(plan: Path) -> list[dict]:
+    """Read the placed lines in their original order, or an empty list for a silent cut."""
+    path = cut_artifact(plan, VOICES)
+    return json.loads(path.read_text(encoding="utf-8"))["voices"] if path.is_file() else []
+
+
+def cut_chapter(plan: Path) -> Optional[dict]:
+    """Return the plan chapter a try_cut plan was cut for (`brief`, `story`, `needs`, `clip_needs`, `saws`).
+
+    `None` for a cut made before plans were required.
+    """
+    path = cut_artifact(plan, CHAPTER)
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
 def revision(plan: Path, clips: list) -> str:
     """Bind the review to picture, original media and placed voices."""
     digest = hashlib.sha256(plan.read_bytes())
-    voices = cut_artifact(plan, ".voices.json")
+    voices = cut_artifact(plan, VOICES)
     if voices.exists():
         digest.update(voices.read_bytes())
     for path in sorted({c["asset_path"] for c in clips if c.get("asset_path")}):
@@ -120,7 +139,7 @@ def _unit_interval(clip, start, end):
 def observations(plans):
     """Flatten verified observations in the same music order as the joined edit."""
     ordered = sorted(plans, key=lambda p: json.loads(p.read_bytes()).get("music_start", 0))
-    return [row["speech"] for path in ordered for row in read(path, ".seen.json").get("seen", [])]
+    return [row["speech"] for path in ordered for row in read(path, SEEN).get("seen", [])]
 
 
 def check_stems(plan, voices, overlays):
@@ -152,13 +171,13 @@ def blockers(plan: Path) -> list[str]:
     clips = json.loads(plan.read_bytes()).get("clips", [])
     if not clips:
         return []
-    seen = read(plan, ".seen.json")
+    seen = read(plan, SEEN)
     if seen.get("status") == "rejected":
         return seen["problems"]
     answers = seen.get("seen", [])
     if seen.get("speech_revision") != revision(plan, clips) or len(answers) != len(clips):
         return ["missing or stale visible speech review: call check_cut"]
-    voices = read(plan, ".voices.json").get("voices", [])
+    voices = read(plan, VOICES).get("voices", [])
     issues = []
     for i, (clip, answer) in enumerate(zip(clips, answers)):
         issue = problem(clip, voices, answer.get("speech")) if answer.get("clip") == i else "wrong review clip"

@@ -5,7 +5,6 @@ from pathlib import Path
 
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.files import write_json_atomic
-from clipflow.editing.cut import agent_cut
 from clipflow.editing.cut.cut_report import list_voices
 from clipflow.editing.dialogue import line_placement, speech_review
 from clipflow.editing.dialogue.dialogue_timing import caption_words, spoken_spans
@@ -55,7 +54,7 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     speech = spoken_spans(analysis.model_dump(mode="json")) if analysis is not None else None
     messages = line_placement.cut_problems(clips, speech, voices)
     diagnostics = [dict(code="review_dialogue", severity="warning", message=m) for m in messages]
-    check = speech_review.read(plan, ".check.json")
+    check = speech_review.read(plan, speech_review.CHECK)
     check.update(dialogue_diagnostics=diagnostics)
     problems = check.get("problems", [])
     result = dict(status="problems" if problems else "ok", plan=str(output), previous_plan=str(plan),
@@ -67,15 +66,12 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
             times = caption_words(analysis, anchored, voices, edit.music_start, edit.music_end)
             for row, words in zip(result["voices"], times):
                 row.update(words)
-        path = cut_artifact(output, ".words.json")
-        payload = {k: result[k] for k in ("plan", "transcript_id", "word_time_basis", "voices")}
-        write_json_atomic(path, payload, overwrite=False, ensure_ascii=False)
-        result["words_path"] = str(path)
-    chapter = agent_cut.cut_chapter(plan)
+        speech_review.save_words(result)
+    chapter = speech_review.cut_chapter(plan)
     if chapter is not None:
-        write_json_atomic(cut_artifact(output, ".chapter.json"), chapter, overwrite=False, ensure_ascii=False)
-    write_json_atomic(cut_artifact(output, ".check.json"), check, overwrite=False, ensure_ascii=False)
-    write_json_atomic(cut_artifact(output, ".voices.json"), dict(voices=voices), overwrite=False, ensure_ascii=False)
+        write_json_atomic(cut_artifact(output, speech_review.CHAPTER), chapter, overwrite=False, ensure_ascii=False)
+    write_json_atomic(cut_artifact(output, speech_review.CHECK), check, overwrite=False, ensure_ascii=False)
+    write_json_atomic(cut_artifact(output, speech_review.VOICES), dict(voices=voices), overwrite=False, ensure_ascii=False)
     with output.open("xb") as file:
         file.write(raw)
     return result

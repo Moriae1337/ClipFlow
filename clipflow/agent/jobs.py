@@ -8,11 +8,19 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from clipflow.agent import edit_defaults
+from clipflow.core.contracts.project import MAX_WAIT_SECONDS
 from clipflow.core.files import digest_json, file_digest, source_signature, write_json_atomic
 from clipflow.core.workspace import Workspace
+from clipflow.editing.dialogue import speech_review
 from clipflow.live import activity as live_activity
 
 MAX_BRIEF_CHARS = 2000
+_DIALOGUE_VERSION = 2
+
+
+def _check_wait(seconds: float) -> None:
+    if not 0 <= seconds <= MAX_WAIT_SECONDS:
+        raise ValueError(f"Wait must be between 0 and {MAX_WAIT_SECONDS} seconds")
 
 
 def _catalog_id(path):
@@ -36,15 +44,13 @@ def _with_next(result: dict) -> dict:
 
 def _cut_revision(workspace: Workspace, plans: list[Path]) -> str:
     """Fingerprint ordered plans and the sidecars used to validate and render them."""
-    from clipflow.editing.dialogue.speech_review import cut_artifact
-
     files: list = []
     media: set[str] = set()
     for plan in plans:
         data = plan.read_bytes()
         files.append((str(plan), hashlib.sha256(data).hexdigest()))
-        for suffix in (".voices.json", ".check.json", ".seen.json"):
-            path = cut_artifact(plan, suffix)
+        for suffix in (speech_review.VOICES, speech_review.CHECK, speech_review.SEEN):
+            path = speech_review.cut_artifact(plan, suffix)
             files.append(hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
         edit = json.loads(data)
         if edit.get("music_path"):
@@ -83,8 +89,7 @@ class EditJobs:
             `state` "preparing", "done" with `sources.preparation.prepare_source`'s result, or "failed"
             with `error`.
         """
-        if not 0 <= wait_seconds <= 120:
-            raise ValueError("Wait must be between 0 and 120 seconds")
+        _check_wait(wait_seconds)
         catalog = self.workspace.catalog(catalog_path)
         source = self.workspace.video(video)
         stat = source.stat()
@@ -437,7 +442,6 @@ class EditJobs:
 
         found = self._review_inputs(plan, plans)
         rendered = self._finished_cut(found)
-        from clipflow.editing.dialogue import speech_review
 
         expected = ["none" if speech == "none" else "synced" for speech in speech_review.observations(found)]
         result = look_final(Path(rendered["plan"]), Path(rendered["preview"]),
@@ -466,7 +470,6 @@ class EditJobs:
             result, or "failed" with `error`.
         """
         from clipflow.editing.cut.agent_cut import unresolved
-        from clipflow.editing.dialogue import speech_review
         from clipflow.sound.mix.voice_levels import DEFAULT_DUCK_DB, duck_gain
 
         chosen_duck = duck_db is not None
@@ -483,11 +486,11 @@ class EditJobs:
         blocked = [f"chapter {i}: {issue}" for i, path in enumerate(found)
                    for issue in speech_review.blockers(path)]
         if blocked:
-            if any(speech_review.read(path, ".seen.json").get("status") == "rejected" for path in found):
+            if any(speech_review.read(path, speech_review.SEEN).get("status") == "rejected" for path in found):
                 return dict(state="rejected", open_problems=blocked, next="revise picture or dialogue with try_cut")
             return dict(state="open", open_problems=blocked, next="check_cut requires visible speech review")
         request = dict(revision=revision, catalog=str(catalog), source_effects=bool(source_effects),
-                       duck_db=duck_db, dialogue_version=2)
+                       duck_db=duck_db, dialogue_version=_DIALOGUE_VERSION)
         video = edit_defaults.draft_format(self.workspace, found)
         if video:
             request["video"] = video
@@ -507,7 +510,7 @@ class EditJobs:
                 if chosen_duck:
                     saved = {k: v for k, v in saved.items() if k != "sound_defaults"}
                 review = dict(plan=str(found[0])) if len(found) == 1 else dict(plans=[str(p) for p in found])
-                verdict = speech_review.read(Path(saved["plan"]), ".look.json")
+                verdict = speech_review.read(Path(saved["plan"]), speech_review.LOOK)
                 if verdict.get("status") == "rejected":
                     return dict(state="rejected", open_problems=verdict["problems"], next="revise with try_cut")
                 return _with_next(dict(saved, look_final_args=review))
@@ -526,8 +529,7 @@ class EditJobs:
 
     def wait_for_cut(self, plans: list[str], seconds: float) -> bool:
         """Wait for a render to leave the active registry before rechecking its receipt."""
-        if not 0 <= seconds <= 120:
-            raise ValueError("Wait must be between 0 and 120 seconds")
+        _check_wait(seconds)
         key = tuple(Path(name) for name in plans)
         with self._condition:
             def finished():
@@ -563,7 +565,7 @@ class EditJobs:
             return None
         record = json.loads(path.read_text(encoding="utf-8"))
         saved = record.get("request", {})
-        if saved.get("dialogue_version") != 2:
+        if saved.get("dialogue_version") != _DIALOGUE_VERSION:
             return None
         if saved.get("revision") != revision or (request is not None and saved != request):
             return None

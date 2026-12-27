@@ -29,13 +29,13 @@ def save_cut(cut: CutAttempt):
         # Keep the final source ranges after event placement and dialogue checks.
         write_json_atomic(cut.plan_path, dict(cut.plan, clips=cut.clips), ensure_ascii=False)
     if cut.voices:
-        write_json_atomic(output.with_suffix(".voices.json"), dict(voices=cut.voices), ensure_ascii=False,
+        write_json_atomic(output.with_suffix(speech_review.VOICES), dict(voices=cut.voices), ensure_ascii=False,
                           overwrite=False)
-    write_json_atomic(output.with_suffix(".check.json"),
+    write_json_atomic(output.with_suffix(speech_review.CHECK),
                       dict(status="problems" if cut.problems else "ok", problems=cut.problems,
                            range_indices=cut.range_indices, dialogue_diagnostics=cut.diagnostics),
                       overwrite=False)
-    write_json_atomic(output.with_suffix(".chapter.json"),
+    write_json_atomic(output.with_suffix(speech_review.CHAPTER),
                       dict(brief=cut.brief, story=cut.story, needs=cut.planned_needs,
                            clip_needs=cut.clip_needs, final=cut.final, saws=[m["saw"] for m in cut.moments],
                            **({"events": list(cut.aligned.values())} if cut.aligned else {})),

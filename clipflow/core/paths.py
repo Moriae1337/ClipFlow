@@ -6,6 +6,8 @@ from typing import Mapping, Optional
 
 from clipflow.core.files import digest_json, direct
 
+LOCAL_CATALOG = ".clipflow-library/catalog.sqlite3"
+
 
 def data_root(environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
     """Return the configured absolute root or None when unset or empty.

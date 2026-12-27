@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 
 from clipflow.core.contracts.media import CandidateSegment
+from clipflow.source.scenes.motion_analysis import capture_rate
 from clipflow.source.scenes.shot_bounds import (
     CUT_CARD_SIZE,
     FRAME_CARD_SIZE,
@@ -26,7 +27,7 @@ def source_rate(file_path: str) -> float:
     """Return the frame rate that numbers this file's frames in `create_timed_frame_sheets`."""
     capture = cv2.VideoCapture(file_path)
     try:
-        return capture.get(cv2.CAP_PROP_FPS) or 30.0
+        return capture_rate(capture)
     finally:
         capture.release()
 
@@ -165,7 +166,7 @@ def _draw_rows(rows: list[CandidateSegment], first: int, middle_only: bool) -> l
                     raise ValueError(f"Could not open video '{path}'.")
                 captures[path] = capture, version
             capture, version = captures[path]
-            fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+            fps = capture_rate(capture)
             times = card_times(candidate, fps, middle_only=middle_only)
             key = (path, version, times, size, labels, SCENE_CARD_JPEG_QUALITY)
             with _CARDS_GUARD:
@@ -238,7 +239,7 @@ def create_timed_frame_sheets(
     tiles = []
     previous = None
     try:
-        fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
+        fps = capture_rate(capture)
         cursor = None
         for number, timestamp in enumerate(times):
             target = round(timestamp * fps)

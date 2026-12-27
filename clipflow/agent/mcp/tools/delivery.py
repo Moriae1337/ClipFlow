@@ -11,8 +11,14 @@ from clipflow.agent import edit_defaults, edit_workflow
 from clipflow.agent.mcp.render_review import TaskScope, review_windows
 from clipflow.agent.mcp.replies import agent_words, compact_report, with_sheets
 from clipflow.agent.mcp.tools.sound import rename_option
-from clipflow.agent.mcp.tools.sources import WaitSeconds
+from clipflow.core.contracts.media import EXCERPT_SECONDS, LISTEN_SECONDS, MAX_REVIEW_WINDOWS
+from clipflow.core.contracts.project import WaitSeconds
 from clipflow.editing.review import review_memory
+
+
+def _valid_pairs(ranges):
+    return (isinstance(ranges, list) and 1 <= len(ranges) <= MAX_REVIEW_WINDOWS
+            and all(isinstance(pair, list) and len(pair) == 2 for pair in ranges))
 
 
 def _review_windows(action, options):
@@ -24,8 +30,7 @@ def _review_windows(action, options):
         return [args]
     if "ranges" in args:
         ranges = args.pop("ranges")
-        if (set(args) - {"path", "run"} or not isinstance(ranges, list) or not 1 <= len(ranges) <= 3
-                or any(not isinstance(pair, list) or len(pair) != 2 for pair in ranges)):
+        if set(args) - {"path", "run"} or not _valid_pairs(ranges):
             raise ValueError("Use path, optional run and one to three [start, end] pairs")
         return [
             window for start, end in ranges
@@ -39,9 +44,9 @@ def _review_windows(action, options):
             raise ValueError("Supply end or duration, not both.")
         args["end"] = start + float(args.pop("duration"))
     end = float(args["end"])
-    if not (math.isfinite(end) and 0 <= start < end and end - start <= 15):
-        raise ValueError("Choose a positive audio window of at most 15 seconds.")
-    count = math.ceil((end - start) / 5)
+    if not (math.isfinite(end) and 0 <= start < end and end - start <= LISTEN_SECONDS):
+        raise ValueError(f"Choose a positive audio window of at most {LISTEN_SECONDS} seconds.")
+    count = math.ceil((end - start) / EXCERPT_SECONDS)
     edges = [start + (end - start) * i / count for i in range(count)] + [end]
     return [dict(args, start=a, end=b) for a, b in zip(edges, edges[1:])]
 
@@ -67,8 +72,7 @@ async def _measure_ranges(actions, options):
     """Measure one to three windows of a file in order."""
     options = dict(options)
     spans = options.pop("ranges")
-    if (options.keys() & {"start", "end", "marks"} or not isinstance(spans, list) or not 1 <= len(spans) <= 3
-            or any(not isinstance(pair, list) or len(pair) != 2 for pair in spans)):
+    if options.keys() & {"start", "end", "marks"} or not _valid_pairs(spans):
         raise ValueError("Use ranges with one to three [start, end] windows and no start, end or marks")
     return {"windows": [await actions.call("review_edit", "measure", dict(options, start=start, end=end))
                         for start, end in spans]}

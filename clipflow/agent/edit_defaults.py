@@ -53,8 +53,8 @@ def footage_format(workspace: Workspace, clips: list[dict]) -> dict[str, int]:
     def read(path):
         try:
             stream = probe_stream(workspace.video(path, allow_generated=True))
-            size = edit_format.fit(shown_size(stream), (1920, 1080), enlarge=False)
-            return *size, min(60, max(1, round(Fraction(stream["avg_frame_rate"]))))
+            size = edit_format.fit(shown_size(stream), settings.FULL_HD, enlarge=False)
+            return *size, min(settings.AUTO_FPS, max(1, round(Fraction(stream["avg_frame_rate"]))))
         except Exception:  # An unreadable file is reported by the render itself.
             return None
 
@@ -69,8 +69,7 @@ def footage_format(workspace: Workspace, clips: list[dict]) -> dict[str, int]:
     largest: tuple = max(shares, key=shares.__getitem__)
     width, height, fps = largest
     if resolution := _chosen("CLIPFLOW_RESOLUTION"):
-        side = int(resolution)
-        width, height = edit_format.fit((width, height), (round(side * 16 / 9), side))
+        width, height = edit_format.fit((width, height), settings.resolution_box(int(resolution)))
     return dict(width=width, height=height, fps=int(_chosen("CLIPFLOW_FPS") or fps))
 
 

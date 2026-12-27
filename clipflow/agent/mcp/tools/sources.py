@@ -9,9 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from pydantic_core import to_json
 
 from clipflow.agent.mcp.replies import agent_words, compact_report, shot_table, with_sheets
+from clipflow.agent.mcp.tools.scoped_inspection import Windows, split_window
+from clipflow.core.contracts.media import MAX_REVIEW_WINDOWS
+from clipflow.core.contracts.project import WaitSeconds
 from clipflow.editing.dialogue.voice_selection import LINE_FORMAT
-
-WaitSeconds = Annotated[float, Field(ge=0, le=120)]
 
 
 async def _lines(jobs, actions, video, start, end, wait_seconds, options):
@@ -244,21 +245,19 @@ def register_sources(server, jobs, actions, local, *, scoped=False):
                 raise ValueError("Give audio, start and end once at the top level")
             reply = await actions.call("inspect_music", action, dict(options or {}, audio=audio, start=start, end=end))
             return reply if isinstance(reply, dict) else json.loads(reply[0].text)
-        if options is not None:
-            from clipflow.agent.mcp.tools.scoped_inspection import Windows
+        from clipflow.editing.cut.song_plan import LOOK_SONG_ZOOM_SECONDS as limit
 
+        if options is not None:
             if start is not None or end is not None:
                 raise ValueError("Use ranges without start or end")
-            ranges = Windows.model_validate(options).ranges
-            if any(len(pair) != 2 or not 0 <= pair[0] < pair[1] or pair[1] - pair[0] > 30 for pair in ranges):
-                raise ValueError("Choose one to three [start, end] pairs of up to 30 seconds each")
-            windows = [await run_sync(jobs.look_song, audio, a, b) for a, b in ranges]
-            return compact_report({"windows": windows})
-        if start is not None and end is not None and 30 < end - start <= 90:
-            cuts = [start, *(start + 30 * i for i in (1, 2) if start + 30 * i < end), end]
-            windows = [await run_sync(jobs.look_song, audio, a, b) for a, b in zip(cuts, cuts[1:])]
-            return compact_report({"windows": windows})
-        return compact_report(await run_sync(jobs.look_song, audio, start, end))
+            ranges = Windows.model_validate(options).checked(
+                limit, f"Choose one to three [start, end] pairs of up to {limit:g} seconds each")
+        elif start is not None and end is not None and limit < end - start <= MAX_REVIEW_WINDOWS * limit:
+            ranges = split_window(start, end, limit)
+        else:
+            return compact_report(await run_sync(jobs.look_song, audio, start, end))
+        windows = [await run_sync(jobs.look_song, audio, a, b) for a, b in ranges]
+        return compact_report({"windows": windows})
 
     @server.tool(structured_output=False, annotations=local)
     async def plan_cut(video: str, audio: str, brief: str, chapters: list[dict], why: str = "",

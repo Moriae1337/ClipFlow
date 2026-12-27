@@ -11,6 +11,20 @@ from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import KEY as PROJECT_DIR
 from clipflow.core.project_folder import settings_file
 
+RESOLUTIONS = {720: "720p", 1080: "Full HD", 1440: "2K", 2160: "4K"}
+PREVIEW_HEIGHTS = ("1080", "720", "480")
+AUTO_FPS = 60
+DEFAULT_ITERATIONS = 2
+MAX_CRF = 51
+
+
+def resolution_box(height: int) -> tuple[int, int]:
+    """Return the landscape bounds of a resolution preset before fitting the footage."""
+    return round(height * 16 / 9), height
+
+
+FULL_HD = resolution_box(1080)
+
 # key, group, label, kind, purpose (why it exists), impact (what stops working without it)
 FIELDS = (
     ("CLIPFLOW_DATA_DIR", "Storage", "Global folder", "dir",
@@ -56,9 +70,9 @@ FIELDS = (
      "Open the file to edit rules for every project. Chat instructions take priority.",
      ""),
     ("CLIPFLOW_RESOLUTION", "Editing", "Default resolution", "choice",
-     "New edits keep the original shape. Auto uses up to 1080p.", ""),
+     f"New edits keep the original shape. Auto uses up to {FULL_HD[1]}p.", ""),
     ("CLIPFLOW_FPS", "Editing", "Default frame rate", "choice",
-     "Choose frames per second for new edits. Auto follows the footage up to 60 fps.", ""),
+     f"Choose frames per second for new edits. Auto follows the footage up to {AUTO_FPS} fps.", ""),
     ("CLIPFLOW_PREVIEW_QUALITY", "Editing", "Preview quality", "choice",
      "Lower the playback resolution for smoother viewing. Exports stay full quality.", ""),
     ("CLIPFLOW_EXPORT_DIR", "Editing", "Export folder", "dir",
@@ -76,18 +90,18 @@ FIELDS = (
 KEYS = {f[0]: f for f in FIELDS}
 # Suggested values of each "choice" setting and their labels; "" keeps the built-in default.
 CHOICES = {
-    "CLIPFLOW_RESOLUTION": (("", "Auto"), ("720", "720p"), ("1080", "1080p"), ("1440", "1440p"), ("2160", "4K")),
-    "CLIPFLOW_FPS": (("", "Auto"), ("24", "24 fps"), ("30", "30 fps"), ("60", "60 fps")),
-    "CLIPFLOW_PREVIEW_QUALITY": (("", "Auto"), ("1080", "Up to 1080p"), ("720", "Up to 720p"), ("480", "Up to 480p")),
+    "CLIPFLOW_RESOLUTION": (("", "Auto"), *((str(h), "4K" if h == 2160 else f"{h}p") for h in RESOLUTIONS)),
+    "CLIPFLOW_FPS": (("", "Auto"), *((str(fps), f"{fps} fps") for fps in (24, 30, AUTO_FPS))),
+    "CLIPFLOW_PREVIEW_QUALITY": (("", "Auto"), *((h, f"Up to {h}p") for h in PREVIEW_HEIGHTS)),
     "CLIPFLOW_VIDEO_CRF": (("", "17, high"), ("14", "14, highest, larger file"), ("21", "21, good, smaller file")),
-    "CLIPFLOW_EDIT_CYCLES": (("", "2 times"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
+    "CLIPFLOW_EDIT_CYCLES": (("", f"{DEFAULT_ITERATIONS} times"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
                              ("4", "4 times")),
     "CLIPFLOW_OPEN_LIVE": (("", "On"), ("0", "Off")),
     "CLIPFLOW_CUT_MARKERS": (("", "Off (default)"), ("all", "All cuts"), ("exact", "Exact cuts only"), ("0", "Off")),
 }
 # Settings that also take a typed value, with the hint their field shows.
 TYPED = {
-    "CLIPFLOW_VIDEO_CRF": "Pick one or type a number from 0 to 51.",
+    "CLIPFLOW_VIDEO_CRF": f"Pick one or type a number from 0 to {MAX_CRF}.",
 }
 
 
@@ -98,8 +112,8 @@ def _choice(key: str, value: str) -> str:
         return value
     if key not in TYPED:
         raise ValueError(f"Choose one of {', '.join(name for name, _ in CHOICES[key] if name)}.")
-    if not re.fullmatch("[0-9]{1,3}", value) or int(value) > 51:
-        raise ValueError("Type a whole number from 0 to 51.")
+    if not re.fullmatch("[0-9]{1,3}", value) or int(value) > MAX_CRF:
+        raise ValueError(f"Type a whole number from 0 to {MAX_CRF}.")
     return str(int(value))
 
 

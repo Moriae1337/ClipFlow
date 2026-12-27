@@ -21,6 +21,7 @@ from clipflow.live import sketch as live_sketch
 from clipflow.live.player_service import FrameIndex
 from clipflow.live.versions import existing_snapshot, publish, session_files
 from clipflow.setup import taste
+from clipflow.setup.settings import DEFAULT_ITERATIONS
 
 logger = logging.getLogger(__name__)
 
@@ -46,7 +47,6 @@ GUIDES = {
 }
 MAX_CONTINUATIONS = 2
 MAX_RETRIES = 2
-DEFAULT_ITERATIONS = 2
 START_HINT = ('Start with review_edit(action="workflow", options={"op":"start","baseline":"<first full draft>"}). '
               "Omit run to receive a key.")
 

@@ -9,6 +9,13 @@ from pydantic import BaseModel, Field
 from pydantic_core import to_json
 
 from clipflow.agent.mcp.replies import shot_table
+from clipflow.core.contracts.media import (
+    LISTEN_SECONDS,
+    MAX_MEASURE_MARKS,
+    MAX_REVIEW_WINDOWS,
+    MEASURE_SECONDS,
+)
+from clipflow.editing.review.video_inspection import OVERVIEW_FRAMES
 
 
 class Window(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
@@ -18,20 +25,25 @@ class Window(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
 
 class Measure(Window):
     reference: str | None = None
-    marks: list[dict] | None = Field(default=None, max_length=64)
+    marks: list[dict] | None = Field(default=None, max_length=MAX_MEASURE_MARKS)
 
 
 class Windows(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
-    ranges: list[list[float]] = Field(min_length=1, max_length=3)
+    ranges: list[list[float]] = Field(min_length=1, max_length=MAX_REVIEW_WINDOWS)
+
+    def checked(self, limit: float, message: str) -> list[list[float]]:
+        if any(len(r) != 2 or not 0 <= r[0] < r[1] or r[1] - r[0] > limit for r in self.ranges):
+            raise ValueError(message)
+        return self.ranges
 
 
 class ListeningDuration(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
     start: float = Field(ge=0)
-    duration: float = Field(gt=0, le=15)
+    duration: float = Field(gt=0, le=LISTEN_SECONDS)
 
 
 class Frames(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
-    timestamps: list[float] = Field(min_length=1, max_length=96)
+    timestamps: list[float] = Field(min_length=1, max_length=OVERVIEW_FRAMES)
 
 
 def _relative(ws, name):
@@ -85,11 +97,11 @@ def _window(options, limit, model=Window):
     return window.model_dump(exclude_none=True)
 
 
-def _split_window(start, end, limit):
+def split_window(start, end, limit):
     """Fit one long request into the existing batch of at most three windows."""
-    if end - start > 3 * limit:
+    if end - start > MAX_REVIEW_WINDOWS * limit:
         raise ValueError(f"Choose up to three windows of at most {limit} seconds each")
-    points = [start, *(start + n * limit for n in (1, 2) if start + n * limit < end), end]
+    points = [start, *(start + n * limit for n in range(1, MAX_REVIEW_WINDOWS) if start + n * limit < end), end]
     return [list(pair) for pair in zip(points, points[1:])]
 
 
@@ -108,13 +120,12 @@ def _options(action, path, options):
     if action == "listen" and "duration" in options:
         return dict(path=path, **ListeningDuration.model_validate(options).model_dump())
     if action == "listen" and "ranges" in options:
-        spans = Windows.model_validate(options).ranges
-        if any(len(pair) != 2 or not 0 <= pair[0] < pair[1] or pair[1] - pair[0] > 15 for pair in spans):
-            raise ValueError("Use one to three [start, end] windows of up to 15 seconds")
+        spans = Windows.model_validate(options).checked(
+            LISTEN_SECONDS, f"Use one to three [start, end] windows of up to {LISTEN_SECONDS} seconds")
         return dict(path=path, ranges=spans)
-    span = _window(options, 45)
-    if span["end"] - span["start"] > 15:
-        return dict(path=path, ranges=_split_window(span["start"], span["end"], 15))
+    span = _window(options, MAX_REVIEW_WINDOWS * LISTEN_SECONDS)
+    if span["end"] - span["start"] > LISTEN_SECONDS:
+        return dict(path=path, ranges=split_window(span["start"], span["end"], LISTEN_SECONDS))
     return dict(path=path, **span)
 
 
@@ -140,7 +151,7 @@ def _catalog(jobs, action, path, options):
     if not options and not include_lines:
         duration = jobs.source_seconds(path)
         if action == "lines" and duration > limit:
-            options = dict(ranges=_split_window(0, duration, limit))
+            options = dict(ranges=split_window(0, duration, limit))
         else:
             options = dict(start=0, end=duration)
     if "ranges" in options:
@@ -204,7 +215,7 @@ def register_inspection(server, jobs, review_edit):
             reports = await run_sync(inspect_audio_ranges, jobs.workspace, path, spans)
             return [TextContent(type="text", text=to_json(report).decode()) for report in reports]
         if action == "measure":
-            options = _window(options or dict(start=0, end=30), 30, Measure)
+            options = _window(options or dict(start=0, end=MEASURE_SECONDS), MEASURE_SECONDS, Measure)
             if "reference" in options:
                 name = _relative(jobs.workspace, options["reference"])
                 options["reference"] = await run_sync(_local, jobs.workspace, name)

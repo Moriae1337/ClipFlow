@@ -1,7 +1,7 @@
 """Fit an ordered visual sequence to measured music events and safe source spans."""
 
 import math
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from clipflow.core.contracts.retiming import DEFAULT_PLANNING_FPS, available_playback_duration
 
@@ -11,6 +11,22 @@ MAX_SHOTS = MAX_GROUPS * MAX_SHOTS_PER_GROUP
 DEFAULT_MIN_HOLD_SECONDS = 0.8
 MAX_TIMING_EVENTS = 1000
 LOCK_TOLERANCE_SECONDS = 1e-6
+
+
+def repeat_problem(shots: list[dict], trims: Sequence[Optional[Sequence[float]]]) -> Optional[str]:
+    """Require an explicit trim on every repeat and a planning frame between kept parts."""
+    uses: dict[str, list] = {}
+    for shot, trim in zip(shots, trims, strict=True):
+        uses.setdefault(shot["shot_id"], []).append(trim)
+    for sid, parts in uses.items():
+        if len(parts) < 2:
+            continue
+        if None in parts:
+            return f"shot {sid[:8]} is used {len(parts)} times; give each use its own trim"
+        parts.sort()
+        if any(b > c - 1 / DEFAULT_PLANNING_FPS for (_, b), (c, _) in zip(parts, parts[1:])):
+            return f"shot {sid[:8]} is used twice with overlapping trims; keep different parts of it"
+    return None
 
 
 def music_cut_points(music, start, end, extra=()):

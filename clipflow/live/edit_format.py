@@ -11,11 +11,12 @@ from clipflow.core.files import write_json_atomic
 from clipflow.live import feedback as live_feedback
 from clipflow.live import projects as live_projects
 from clipflow.live.versions import current_session, session_files
+from clipflow.setup.settings import FULL_HD, RESOLUTIONS, resolution_box
 
 Size = tuple[int, int]
-# Sizes are fitted into these boxes, turned for vertical video.
-_BOXES = ((1280, 720, "720p"), (1920, 1080, "Full HD"), (2560, 1440, "2K"), (3840, 2160, "4K"))
-_SHAPES = ((1920, 1080, "wide"), (1080, 1920, "vertical"), (1080, 1080, "square"))
+_SHAPES = ((FULL_HD, "wide"), (FULL_HD[::-1], "vertical"), ((FULL_HD[1], FULL_HD[1]), "square"))
+_MIN_SIDE, _MAX_SIDE = 16, 7680
+_MAX_FPS = 120
 RATES = (24, 25, 30, 48, 60)
 _ROW = dict(kind="choice", health="ready", state="ready", environment="",
             note="For this edit, from the next version on. Also under the picture.")
@@ -42,15 +43,15 @@ def fit(size: Size, box: Size, enlarge: bool = True) -> Size:
 
 def offers(size: Size) -> list[list[tuple[Size, str]]]:
     """Sizes to pick from with their names: first the same shape, then the others."""
-    same = [(fit(size, box[:2]), box[2]) for box in _BOXES]
-    return [same, [(shape[:2], shape[2]) for shape in _SHAPES if not same_shape(size, shape[:2])]]
+    same = [(fit(size, resolution_box(h)), name) for h, name in RESOLUTIONS.items()]
+    return [same, [(shape, name) for shape, name in _SHAPES if not same_shape(size, shape)]]
 
 
 def check(size) -> Size:
     """Return a usable (width, height) or raise ValueError."""
-    if (not isinstance(size, (list, tuple)) or len(size) != 2 or any(type(side) is not int for side in size)
-            or any(side % 2 or not 16 <= side <= 7680 for side in size)):
-        raise ValueError("Give the size as two even numbers, [width, height], each from 16 to 7680.")
+    if (not isinstance(size, (list, tuple)) or len(size) != 2
+            or any(type(side) is not int or side % 2 or not _MIN_SIDE <= side <= _MAX_SIDE for side in size)):
+        raise ValueError(f"Give the size as two even numbers, [width, height], each from {_MIN_SIDE} to {_MAX_SIDE}.")
     return size[0], size[1]
 
 
@@ -60,23 +61,23 @@ def parse(typed: str) -> Size:
     if not sides:
         raise ValueError("Type width and height, such as 1920x1080.")
     width, height = map(int, sides.groups())
-    if not (16 <= width <= 7680 and 16 <= height <= 7680):
-        raise ValueError("Each side must be from 16 to 7680 pixels.")
+    if not (_MIN_SIDE <= width <= _MAX_SIDE and _MIN_SIDE <= height <= _MAX_SIDE):
+        raise ValueError(f"Each side must be from {_MIN_SIDE} to {_MAX_SIDE} pixels.")
     if width % 2 or height % 2:
         raise ValueError(f"Both sides must be even, such as {width + width % 2}x{height + height % 2}.")
     return width, height
 
 
 def check_rate(rate) -> int:
-    if type(rate) is not int or not 1 <= rate <= 120:
-        raise ValueError("Give the frame rate as a whole number from 1 to 120.")
+    if type(rate) is not int or not 1 <= rate <= _MAX_FPS:
+        raise ValueError(f"Give the frame rate as a whole number from 1 to {_MAX_FPS}.")
     return rate
 
 
 def parse_rate(typed: str) -> int:
     """Read a typed frame rate, or raise ValueError with a user-facing reason."""
     if not re.fullmatch(r"\s*[0-9]{1,3}\s*", typed):
-        raise ValueError("Type a whole number from 1 to 120.")
+        raise ValueError(f"Type a whole number from 1 to {_MAX_FPS}.")
     return check_rate(int(typed))
 
 
@@ -92,7 +93,10 @@ def chosen(folder: Path, session: Optional[str] = None) -> Optional[Size]:
 def chosen_rate(folder: Path, session: Optional[str] = None) -> Optional[int]:
     """The frame rate picked for one session (None: the agent's current one)."""
     rate = live_projects.details(folder, session).get("fps")
-    return rate if type(rate) is int and 1 <= rate <= 120 else None
+    try:
+        return check_rate(rate)
+    except ValueError:
+        return None
 
 
 def rate_setting(rate: Optional[int], now: Optional[int]) -> dict:
@@ -104,7 +108,7 @@ def rate_setting(rate: Optional[int], now: Optional[int]) -> dict:
     return dict(_ROW, key="fps", label="Frames per second", used=used, chosen=str(rate or ""),
                 purpose="Effects and markers keep their moments. A higher rate won't smooth out the footage itself.",
                 options=[("", first), *((str(value), str(value)) for value in RATES)],
-                hint="Pick one or type a whole number from 1 to 120.")
+                hint=f"Pick one or type a whole number from 1 to {_MAX_FPS}.")
 
 
 def setting(size: Optional[Size], now: Optional[Size]) -> dict:
@@ -115,7 +119,7 @@ def setting(size: Optional[Size], now: Optional[Size]) -> dict:
         now: Size of the newest version, or None before the first one.
     """
     options = [("", "Same as the last version" if now else "Same as the footage")]
-    options += [(text(other), f"{text(other)}  {name}") for group in offers(now or (1920, 1080)) for other, name in group]
+    options += [(text(other), f"{text(other)}  {name}") for group in offers(now or FULL_HD) for other, name in group]
     shown = size or now
     used = text(shown) if shown else options[0][1]
     if size and now and size != now:

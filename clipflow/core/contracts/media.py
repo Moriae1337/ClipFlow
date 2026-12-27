@@ -5,6 +5,13 @@ from typing import List, Optional, Tuple
 
 from pydantic import BaseModel, Field, model_validator
 
+# Listening requests can span several short playback copies on the same file clock.
+MAX_REVIEW_WINDOWS = 3
+LISTEN_SECONDS = 15
+EXCERPT_SECONDS = 5
+MEASURE_SECONDS = 30
+MAX_MEASURE_MARKS = 64
+
 
 class CandidateSegment(BaseModel):
     """Sub-clip candidate segment extracted from raw media."""
