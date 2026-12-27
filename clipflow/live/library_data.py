@@ -109,12 +109,12 @@ def _recordings(root: Path) -> list[tuple[str, str, str]]:
 
 
 def _vfx_stamp(base: Path) -> tuple:
-    """Watch only directories that receive atomic publications, including legacy recipes."""
+    """Watch the directories that receive published recipes and Python effects."""
     folders = [base / ".clipflow-recipes", base / ".clipflow-library/vfx/custom"]
     shared = library_root()
     if shared:
         root = shared / "effects/vfx"
-        folders.extend([root, root / "recipes", root / "custom"])
+        folders.extend([root / "recipes", root / "custom"])
 
     def modified(path):
         try:

@@ -139,17 +139,15 @@ def activity_window(data: dict, start: float, end: float) -> dict:
                 intervals=rows)
 
 
-def _song_activity(audio: PathLike, directory: Path, start: float, end: float, bpm: float) -> dict:
+def _song_activity(audio: PathLike, directory: Path, start: float, end: float) -> dict:
     """Reuse measured activity or fill a missing or outdated cache on the first range request."""
-    from clipflow.core.contracts.sound.music import FALLBACK_BPM
     from clipflow.source.catalog.catalog_cache import fingerprint_source
 
     path = directory / "activity-v1.json"
     digest = fingerprint_source(audio)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        # Legacy activity cannot distinguish a measured tempo equal to the fallback.
-        if data["audio_sha256"] == digest and (bpm != FALLBACK_BPM or data.get("tempo_checked")):
+        if data["audio_sha256"] == digest and data["tempo_checked"] is True:
             return activity_window(data, start, end)
     except (FileNotFoundError, ValueError, TypeError, KeyError, ZeroDivisionError):
         pass
@@ -201,20 +199,10 @@ def look_song(audio: PathLike, directory: PathLike, start: Optional[float] = Non
             raise ValueError(f"start and end must be an increasing range of at most {LOOK_SONG_ZOOM_SECONDS:g} s "
                              f"inside the {whole['duration']:g} s song")
         music = load_music(whole["music"], audio)
-        return dict(song_events(music, start, end), activity=_song_activity(audio, directory, start, end, music.bpm))
-    music_path = directory / "music.json"
+        return dict(song_events(music, start, end), activity=_song_activity(audio, directory, start, end))
     if cached is not None:
-        # Older summaries treated an empty gap list as evidence of a pulse, even with 0–1 beats.
-        if any(row.get("beats") for row in cached.get("energy", [])):
-            try:
-                beats = json.loads(music_path.read_text(encoding="utf-8"))["music"]["beats"]
-            except (OSError, ValueError, KeyError, TypeError):
-                # A summary can still be inspected. Range requests validate the full analysis.
-                return cached
-            if isinstance(beats, list) and len(beats) < 2:
-                for row in cached["energy"]:
-                    row["beats"] = False
         return cached
+    music_path = directory / "music.json"
     directory.mkdir(parents=True, exist_ok=True)
     from clipflow.source.music.song_analysis import analyze_music_with_activity
 

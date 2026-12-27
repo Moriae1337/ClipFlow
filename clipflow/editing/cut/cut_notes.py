@@ -53,11 +53,11 @@ def story_notes(k: int, chapter: dict, snapshot: dict, speech: Optional[List[Tup
 
 def normalize_moment(moment: dict) -> dict:
     """Normalize a moment, preserving optional playback speed and source-clock trims."""
-    from clipflow.editing.cut.speed_policy import resolve_speeds
-
     speed = moment.get("speed")
     if speed is not None:
-        speed = resolve_speeds([speed], 1)[0]
+        if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
+            raise ValueError("Moment speed must be finite and positive")
+        speed = float(speed)
     line = moment.get("line")
     if type(line) is int:
         line = [line, line]

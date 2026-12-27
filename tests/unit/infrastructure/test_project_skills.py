@@ -79,36 +79,6 @@ def test_performance_links_in_new_project(ws, tmp_path, monkeypatch):
     assert install_skills(ws, app) == []
 
 
-@pytest.mark.parametrize("state", ["original", "edited", "deleted"])
-def test_performance_upgrade_preserves_local_choices(ws, source, state):
-    name = ".agents/skills/clipflow-picture/references/performance.md"
-    old = source / name
-    old.parent.mkdir(parents=True)
-    old.write_text("Previous guidance", encoding="utf8")
-    install_skills(ws, source)
-    old.unlink()
-    current = source / PERFORMANCE
-    current.parent.mkdir(parents=True)
-    current.write_text("Shared guidance", encoding="utf8")
-    target = ws.root / name
-    if state == "edited":
-        target.write_text("Local guidance", encoding="utf8")
-    elif state == "deleted":
-        target.unlink()
-
-    install_skills(ws, source)
-    assert (ws.root / PERFORMANCE).read_text(encoding="utf8") == "Shared guidance"
-    if state == "original":
-        link = "../../clipflow-performance/SKILL.md"
-        assert f"]({link})" in target.read_text(encoding="utf8")
-        assert (target.parent / link).resolve() == ws.root / PERFORMANCE
-    elif state == "edited":
-        assert target.read_text(encoding="utf8") == "Local guidance"
-    else:
-        assert not target.exists()
-    assert install_skills(ws, source) == []
-
-
 def test_every_named_skill_is_shipped():
     text = INSTRUCTIONS.read_text(encoding="utf8")
     names = {path.parent.name for path in (SOURCE / ".agents/skills").glob("clipflow-*/SKILL.md")}

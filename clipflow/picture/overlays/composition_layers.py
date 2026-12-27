@@ -19,6 +19,7 @@ from clipflow.core.contracts.layer import LayerGrade, VisualLayer
 from clipflow.core.contracts.mask import MaskRegistry
 from clipflow.core.contracts.scalar_curve import ScalarCurve
 from clipflow.core.files import digest_json, write_json_atomic
+from clipflow.core.plans import load_composition_plan
 from clipflow.core.workspace import Workspace
 from clipflow.picture.effects.python.runtime import prepare_python
 from clipflow.picture.overlays.assets import materialize
@@ -87,11 +88,6 @@ def _check_source(path: Path, layer: VisualLayer, plan: Composition) -> None:
     _check_stack(layer)
     meta = overlay_metadata(path)
     source_cycle(layer, plan, meta, still=path.suffix.lower() == ".png")
-
-
-def load_composition_plan(ws: Workspace, name: str) -> Composition:
-    """Load a composition document without resolving its media."""
-    return Composition.model_validate_json(ws.document(name, ".composition.json", 8).read_bytes())
 
 
 def _load(ws: Workspace, name: str) -> Composition:

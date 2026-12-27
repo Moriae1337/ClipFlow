@@ -68,12 +68,9 @@ def record_render(root: Path) -> None:
     write_json_atomic(root / MANIFEST, _snapshot(root), overwrite=False)
 
 
-def inventory(root: Path, *, legacy=False) -> dict:
+def inventory(root: Path) -> dict:
     """Rebuild the allowlist from the source, never from manifest paths."""
     snapshot = _snapshot(root)
-    manifest = root / MANIFEST
-    if legacy and not manifest.exists() and not manifest.is_symlink():
-        return snapshot
     if digest_json(json.loads(_read(root, MANIFEST))) != digest_json(snapshot):
         raise ValueError("Graphics package checksum mismatch")
     return snapshot

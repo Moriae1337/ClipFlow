@@ -12,9 +12,9 @@ from clipflow.core import processes
 from clipflow.core.contracts.media import EXCERPT_SECONDS, MAX_REVIEW_WINDOWS
 from clipflow.core.contracts.project import Adjustment, WaitSeconds
 from clipflow.core.contracts.retiming import preview_frame
+from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project.project_render import (
-    load_project_plan,
     project_spans,
     render_project,
     with_checked_audio,

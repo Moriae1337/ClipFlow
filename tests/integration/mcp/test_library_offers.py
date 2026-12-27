@@ -61,7 +61,7 @@ def test_portable_recipes_only(projects, monkeypatch):
     assert [row["title"] for row in offer["items"]] == ["Prism Glow", "Steel"]
     result = call(server, op="library", offer_id=offer["offer_id"], selection="all")
     assert len(result["saved"]) == 2
-    assert visual["id"][7:] in personal.keys("vfx")
+    assert visual["id"][7:] in personal.keys()
     assert not inspect_sfx_recipe(other, sound["recipe_id"], personal=True)["source_issues"]
 
 

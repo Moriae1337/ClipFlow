@@ -50,21 +50,6 @@ def canonical_source(source: bytes) -> bytes:
     return source if b"\r" in normalized else normalized
 
 
-def _source_versions(source: bytes):
-    """Try original bytes first, then legacy editor conversions including a mixed final EOL."""
-    yield source
-    lf = canonical_source(source)
-    if b"\r" in lf:
-        return
-    if lf != source:
-        yield lf
-    crlf = lf.replace(b"\n", b"\r\n")
-    yield crlf
-    if lf.endswith(b"\n"):
-        yield lf[:-1] + b"\r\n"
-        yield crlf[:-2] + b"\n"
-
-
 def _validate_media(source: bytes, preview: bytes) -> None:
     import av
 
@@ -89,11 +74,12 @@ def _load(folder: Path):
     manifest = _metadata(folder)
     source = _read(folder / _SOURCE)
     preview = _read(folder / _PREVIEW)
-    if sha256(preview).hexdigest() == manifest.preview_sha256:
-        for version in _source_versions(source):
-            if sha256(version).hexdigest() == manifest.source_sha256:
-                return manifest, version, preview
-    raise ValueError("VFX package changed. Check the manifest, source and preview.")
+    if (
+        sha256(preview).hexdigest() != manifest.preview_sha256
+        or sha256(source).hexdigest() != manifest.source_sha256
+    ):
+        raise ValueError("VFX package changed. Check the manifest, source and preview.")
+    return manifest, source, preview
 
 
 def _store(folder: Path, manifest: _Manifest, source: bytes, preview: bytes) -> dict:
@@ -168,27 +154,19 @@ class CustomVFXLibrary:
             preview_sha256=sha256(movie).hexdigest(),
             revision="",
         )
-        # Re-saving an older snapshot must retain its pinned ID and source digest.
-        package_source = code
-        if folder.exists():
-            old, stored, _ = _load(folder)
-            if canonical_source(stored) == code:
-                package_source = stored
-                metadata = metadata.model_copy(update={"source_sha256": old.source_sha256})
         revision = digest_json(metadata.model_dump(exclude={"revision"}))
         from clipflow.picture.effects.checks import python_check
 
         if (render is None) != (params is None):
             raise ValueError("Pass trusted render and params together.")
         matches = []
-        source_hashes = {sha256(v).hexdigest() for v in _source_versions(code)}
         for personal in (False, True):
             for existing in self.list_packages(personal=personal):
                 if not personal and existing == slug:
                     continue
                 try:
                     candidate = self.metadata(existing, personal=personal)
-                    if candidate["source_sha256"] not in source_hashes:
+                    if candidate["source_sha256"] != metadata.source_sha256:
                         continue
                     entry = self.inspect(existing, personal=personal)
                 except (OSError, ValueError):
@@ -216,7 +194,7 @@ class CustomVFXLibrary:
         report = python_check(self.root, revision, code, render, params)
         if matches:
             report["same_source"] = sorted(set(matches))
-        receipt = _store(folder, metadata.model_copy(update={"revision": revision}), package_source, movie)
+        receipt = _store(folder, metadata.model_copy(update={"revision": revision}), code, movie)
         return dict(receipt, duplicate_check=report)
 
     def publish(self, slug: str, *, revision: str) -> dict:

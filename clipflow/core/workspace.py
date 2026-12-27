@@ -11,7 +11,6 @@ from clipflow.core.paths import (
     asset_directory,
     cache_root,
     configured_catalog,
-    previous_catalog,
     workspace_id,
 )
 
@@ -98,12 +97,12 @@ class Workspace:
         return path
 
     def catalog(self, value: Optional[Union[str, Path]] = None) -> Path:
-        """Allow workspace files, the shared library database and this workspace's earlier one."""
+        """Allow workspace files and the shared library database."""
         if value:
             path = self.root / value
             if path.is_relative_to(self.root):
                 return self.contained(path)
-            if path in (configured_catalog(), previous_catalog(self.root)):
+            if path == configured_catalog():
                 return path
             return self.contained(path)
         configured = configured_catalog()

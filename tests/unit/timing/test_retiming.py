@@ -7,7 +7,7 @@ from clipflow.core.contracts.retiming import (
     playback_duration,
 )
 from clipflow.core.contracts.time_map import FrameSelection
-from clipflow.editing.cut.speed_policy import protect_dialogue_speeds, resolve_speeds
+from clipflow.editing.cut.speed_policy import protect_dialogue_speeds
 from clipflow.picture.rendering.enhance.interpolation import InterpolationDecision, decide_interpolation
 from tests.helpers.evidence import select_frame
 
@@ -21,11 +21,6 @@ def test_invalid_playback_values():
 
 def test_source_shorter_than_margin_has_no_capacity():
     assert available_playback_duration(0, 0.01) == 0.0
-
-
-def test_speed_count_must_match_shots():
-    with pytest.raises(ValueError, match="one multiplier"):
-        resolve_speeds([0.5], 3)
 
 
 def test_dialogue_locks_only_overlapping_clips_once_and_keeps_correction_order():

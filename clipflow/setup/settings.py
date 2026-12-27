@@ -129,7 +129,12 @@ def _choice_label(key: str, value: str) -> str:
     return dict(CHOICES[key]).get(value) or value
 
 
-_MODEL_NAMES = {"CLIPFLOW_CLAP_DIR": "clap", "CLIPFLOW_SAM_DIR": "segmentation", "CLIPFLOW_VFI_DIR": "interpolation"}
+_MODEL_NAMES = {
+    "CLIPFLOW_BANDIT_DIR": "bandit",
+    "CLIPFLOW_CLAP_DIR": "clap",
+    "CLIPFLOW_SAM_DIR": "segmentation",
+    "CLIPFLOW_VFI_DIR": "interpolation",
+}
 _applied: set[str] = set()
 
 
@@ -370,10 +375,6 @@ def _resolve(key: str, env: Mapping[str, str], base: Path) -> tuple[Optional[Pat
     value = env.get(key) or None
     if key in _MODEL_NAMES:
         return model_directory(value, base / ".clipflow-models" / _MODEL_NAMES[key], env), True
-    if key == "CLIPFLOW_BANDIT_DIR":
-        # Mirrors the adapter default without importing its runtime dependencies.
-        legacy = Path(__file__).resolve().parents[2] / ".clipflow-models" / "bandit"
-        return model_directory(value, legacy, env), True
     if key == "CLIPFLOW_LIBRARY_DIR":
         root = data_root(env)
         return (Path(value) if value else root / "library" if root else None), bool(value or root)
@@ -398,14 +399,13 @@ def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str
     if kind == "file":
         found = where.is_file()
     else:
-        found = where.is_dir() and (key not in _MODEL_NAMES and key != "CLIPFLOW_BANDIT_DIR"
-                                    or any(where.iterdir()))
+        found = where.is_dir() and (key not in _MODEL_NAMES or any(where.iterdir()))
     if found:
         return "ready", str(where)
-    return ("missing" if configured or key in _MODEL_NAMES or key == "CLIPFLOW_BANDIT_DIR" else "off"), str(where)
+    return ("missing" if configured else "off"), str(where)
 
 
-CHECKOUT_MODELS = Path(__file__).resolve().parents[2] / ".clipflow-models"  # Older per-checkout models.
+CHECKOUT_MODELS = Path(__file__).resolve().parents[2] / ".clipflow-models"
 _DERIVED = {"CLIPFLOW_LIBRARY_DIR": "follows the global folder", "CLIPFLOW_CACHE_DIR": "follows the global folder"}
 
 
@@ -417,7 +417,7 @@ def _source(key: str, row: dict, env: Mapping[str, str]) -> str:
         return "saved here"
     if row["state"] == "builtin":
         return "built-in default"
-    if key in _MODEL_NAMES or key == "CLIPFLOW_BANDIT_DIR":
+    if key in _MODEL_NAMES:
         if env.get("CLIPFLOW_MODELS_DIR"):
             return "follows the models folder"
         return "follows the global folder" if env.get("CLIPFLOW_DATA_DIR") else "default folder"
@@ -429,15 +429,12 @@ def _source(key: str, row: dict, env: Mapping[str, str]) -> str:
 
 
 def _candidates(key: str, base: Path) -> list[Path]:
-    """Places where a missing model often already sits, such as an older per-checkout folder."""
-    if key == "CLIPFLOW_BANDIT_DIR":
-        names = ["bandit"]
-    elif key in _MODEL_NAMES:
-        names = [_MODEL_NAMES[key]]
-    else:
+    """Offer local model folders for explicit selection in Settings."""
+    name = _MODEL_NAMES.get(key)
+    if name is None:
         return []
     roots = [base / ".clipflow-models", CHECKOUT_MODELS]
-    return [root / name for root in dict.fromkeys(roots) for name in names]
+    return [root / name for root in dict.fromkeys(roots)]
 
 
 def _health(key: str, row: dict, base: Path) -> None:

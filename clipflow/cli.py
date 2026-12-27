@@ -43,8 +43,6 @@ def build_parser() -> argparse.ArgumentParser:
     live.add_argument("--note", help="Public edit note for the agent marker.")
     live.add_argument("--point", nargs=2, type=float, metavar="XY", help="Relative image coordinates from 0 to 1.")
     live.add_argument("--check", action="store_true", help="Check what the player needs and exit.")
-    # Accepted for old scripts and agent habits; the Qt player is the only one now.
-    live.add_argument("--qt", action="store_true", help=argparse.SUPPRESS)
 
     doctor = subparsers.add_parser("doctor", help="Check the local MCP server and workspace.")
     doctor.add_argument("--workspace", type=Path, default=Path.cwd())

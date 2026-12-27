@@ -9,7 +9,7 @@
 | `sound/` | Everything heard: mix, sound effects, voice-over, separation |
 | `live/` | The ClipFlow Live player |
 | `setup/` | Settings, API keys, model downloads and the skills copied into video projects |
-| `core/` | Shared base: data formats in `core/contracts/`, files and paths |
+| `core/` | Shared data formats in `core/contracts/`, plan readers in `core/plans.py`, files and paths |
 
 Larger folders are divided by topic:
 

@@ -45,18 +45,15 @@ class Module:
     def __init__(self, name, source, *, package=False):
         self.lines = len(source.splitlines())
         self.alias = "sys.modules[__name__]" in source
-        self.imports = set()
         self.references = []
         self.commands = set()
         parent = name if package else name.rpartition(".")[0]
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.Import):
                 for item in node.names:
-                    self.imports.add(item.name)
                     self.references.append((node.lineno, item.name))
             elif isinstance(node, ast.ImportFrom):
                 base = importlib.util.resolve_name("." * node.level + (node.module or ""), parent)
-                self.imports.add(base)
                 self.references.append((node.lineno, base))
                 self.references.extend((node.lineno, f"{base}.{item.name}") for item in node.names)
             elif isinstance(node, ast.Call) and node.args and (
@@ -94,11 +91,11 @@ def modules():
     return result
 
 
-def _architecture_violations(info, module, aliases):
+def _architecture_violations(info, module):
     owner = _package(module)
     violations = []
     for line, reference in info.references:
-        if any(reference == alias or reference.startswith(alias + ".") for alias in aliases | LEGACY_PACKAGES):
+        if any(reference == alias or reference.startswith(alias + ".") for alias in LEGACY_PACKAGES):
             violations.append(f"{line}: legacy {reference}")
         parts = reference.split(".")
         if len(parts) < 2 or parts[0] != "clipflow":
@@ -117,17 +114,16 @@ def _architecture_violations(info, module, aliases):
 
 @pytest.mark.parametrize("module,source,reason", [
     ("clipflow.source.scenes.example", "from ..dialogue import whisper", "foreign engine"),
-    ("clipflow.source.scenes.example", "from clipflow.cli import main", "legacy"),
+    ("clipflow.source.scenes.example", "from clipflow.cli import main", "interface dependency"),
     ("clipflow.source.scenes.example", "from clipflow.render.planner import build_plan", "legacy"),
-    ("clipflow.source.scenes.example", "import importlib; importlib.import_module('clipflow.cli')", "legacy"),
+    ("clipflow.source.scenes.example", "import importlib; importlib.import_module('clipflow.cli')", "interface dependency"),
     ("clipflow.core.contracts.example", "from clipflow.source.scenes.models import SceneCard", "contract dependency"),
     ("clipflow.core.example", "from clipflow.source.scenes import create_scene_cards", "feature dependency"),
     ("clipflow.live.example", "from clipflow.agent.mcp import tools", "interface dependency"),
     ("clipflow.setup.example", "import clipflow.cli", "interface dependency"),
 ])
 def test_architecture_policy_rejects_absolute_and_relative_violations(module, source, reason):
-    aliases = {"clipflow.cli"}
-    assert any(reason in issue for issue in _architecture_violations(Module(module, source), module, aliases))
+    assert any(reason in issue for issue in _architecture_violations(Module(module, source), module))
 
 
 @pytest.mark.parametrize("module,source", [
@@ -138,22 +134,14 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
     ("clipflow.agent.example", "from clipflow.source.dialogue.story.timing import DialoguePlacementPolicy"),
 ])
 def test_architecture_policy_allows_public_operations_and_composition(module, source):
-    assert _architecture_violations(Module(module, source), module, set()) == []
+    assert _architecture_violations(Module(module, source), module) == []
 
 
 def test_features_use_canonical_imports_and_do_not_access_foreign_engines(modules):
-    aliases = {name for name, info in modules.items() if info.alias}
-    violations = [f"{name}: {issue}" for name, info in modules.items() if not info.alias
-                  for issue in _architecture_violations(info, name, aliases)]
+    assert not {name for name, info in modules.items() if info.alias}
+    violations = [f"{name}: {issue}" for name, info in modules.items()
+                  for issue in _architecture_violations(info, name)]
     assert violations == []
-
-
-UPWARD_IMPORTS = {
-    # A graphics layer is looked up in the composition or project that places it.
-    ("clipflow.picture.graphics.sources", "clipflow.picture.overlays"), ("clipflow.picture.graphics.sources", "clipflow.editing"),
-    # Weight downloads report progress to the player's settings.
-    ("clipflow.picture.rendering.enhance.enhancement_models", "clipflow.setup"),
-}
 
 
 def test_packages_import_only_lower_layers(modules):
@@ -167,7 +155,7 @@ def test_packages_import_only_lower_layers(modules):
             package = _package(target)
             if owner in rank and package in rank and rank[package] > rank[owner]:
                 upward.add((module, f"clipflow.{package}"))
-    assert upward == UPWARD_IMPORTS
+    assert not upward
 
 
 def test_no_module_grows_past_the_line_limit(modules):

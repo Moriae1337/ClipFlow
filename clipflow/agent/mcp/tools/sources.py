@@ -162,11 +162,9 @@ class TrialTiming(BaseModel):
     holds: list[float | None] | None = None
     own_lines: bool = False
     events: list[dict] | None = None
-    speeds: list[float | None] | None = None
     include_words: bool = False
     auto_shift: bool = False
     cut_times: list[float | None] | None = None
-    ramps: list[dict] | None = None
     retiming: list[dict] | None = None
 
 
@@ -266,7 +264,8 @@ def register_sources(server, jobs, actions, local, *, scoped=False):
         """After inspect_music give chapters with music_start, duration, source bounds, story and moments
         (shot, saw, role). Give why for a partial song. Use zero-based trial_chapter and previous trial paths.
         trial_view=table compacts rows. first adds the opening check_cut view. Answer each clip via check_cut.
-        Timing accepts events, lines, speeds, retiming and own_lines (true/false). Hits suggest timing, cut_times fixes it.
+        Timing accepts events, lines, retiming and own_lines (true/false). Hits suggest timing, cut_times fixes it.
+        Use retiming=[{"clip":0,"speed":0.5}] for half speed. Add entry and exit multipliers for a ramp.
         """
         if trial_chapter is not None and not 0 <= trial_chapter < len(chapters):
             raise ValueError("Invalid chapter index")

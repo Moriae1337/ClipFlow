@@ -15,7 +15,7 @@ from clipflow.core.contracts.effects.visual_recipe import TimedRecipe, VFXUsage
 from clipflow.core.contracts.plan import PlanTransition
 from clipflow.picture.effects.checks import draft_check
 from clipflow.picture.effects.custom_recipes import Snapshot, detached_body, list_custom, load_custom
-from clipflow.picture.effects.effect_recipes import canonical_recipe_id, expand_recipe, visual_recipe
+from clipflow.picture.effects.effect_recipes import expand_recipe, visual_recipe
 from clipflow.picture.effects.preview import (
     H,
     W,
@@ -326,8 +326,7 @@ def catalog(ws, intent="", category="", page=1, limit=6, used=(), images=True, p
     """
     intent = intent.strip()
     if not intent.startswith(("local:", "shared:", "project:")):
-        intent = canonical_recipe_id(intent.casefold())
-    used = tuple(canonical_recipe_id(key) for key in used)
+        intent = intent.casefold()
     types = types or ("vfx", "asset", "overlay")
     cards, invalid = _registry(ws) if "vfx" in types else ([], 0)
     categories = sorted({"python", "asset", "overlay", "image", "video"}
@@ -567,7 +566,6 @@ class _Audition:
         if isinstance(key, dict) and "python_id" in key:
             return self._add_python(key, treated)
         if not isinstance(key, dict):
-            key = canonical_recipe_id(key)
             card = self._card(key)
             if card.route == "blend":
                 return self.add(*self.blend(self.source, card, self.overlay))
@@ -742,7 +740,7 @@ def audition(
     """Compare one to three treatments on matching frames, leaving the baseline untouched."""
     if intent is not None:
         # A quick shot comparison needs no custom registry, media scan or reference tiles.
-        query = canonical_recipe_id(intent.strip().casefold())
+        query = intent.strip().casefold()
         cards = [c for c in builtins() if "shot" in c.usage.placements]
         ranked, _ = workspace_rank(ws, cards, query, fast=True)
         candidates = [card.key for card in _unique(ranked, query)[:2]]

@@ -37,8 +37,6 @@ def try_cut(
     looked: Optional[dict] = None,
     own_lines: bool = False,
     events: Optional[List[dict]] = None,
-    speeds: Optional[List[Optional[float]]] = None,
-    ramps: Optional[List[dict]] = None,
     include_words: bool = False,
     auto_shift: bool = False,
     cut_times: Optional[List[Optional[float]]] = None,
@@ -64,8 +62,7 @@ def try_cut(
         holds: Per shot `None` or desired seconds on screen; soft, scaled to `duration` when they do not
             add up, and each clip shows the `wanted` hold next to its real one.
         retiming: Sparse overrides in shot order. Omitted clips play at 1x.
-        ramps: Optional per-clip entry and exit multipliers of the mean speed.
-        speeds: Override planned multipliers in shot order. Clip-bound source dialogue restores normal speed.
+            Clip-bound source dialogue restores normal speed.
         events: One optional source event per clip, targeted in original song seconds. Each aligned clip
             reports its predicted chapter preview frame and signed offset in milliseconds.
         cut_times: Fixed song seconds between consecutive shots, with None for free cuts.
@@ -81,7 +78,7 @@ def try_cut(
     result = CutAttempt(
         video, shots, audio, output, music_start=music_start, duration=duration, catalog=catalog,
         music=music, lines=lines, previous=previous, chapter=chapter, needs=needs if needs is not None else [], trims=trims,
-        holds=holds, looked=looked, own_lines=own_lines, events=events, speeds=speeds, ramps=ramps, retiming=retiming,
+        holds=holds, looked=looked, own_lines=own_lines, events=events, retiming=retiming,
         auto_shift=auto_shift, cut_times=cut_times, word_snapshot={} if include_words else None,
     ).run()
     if include_words and result["plan"]:

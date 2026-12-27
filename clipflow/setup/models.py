@@ -89,6 +89,7 @@ def _prepare_pytorch(profile: str, *, fetch: bool, workspace=None) -> dict:
             list_enhancement_models,
             verified_weights,
         )
+        from clipflow.setup.downloads import read_bounded
 
         key = profile.removeprefix("upscale_")
         report = {"profile": profile, "file": f"{key}.pth"}
@@ -98,7 +99,7 @@ def _prepare_pytorch(profile: str, *, fetch: bool, workspace=None) -> dict:
         if not fetch:
             return dict(report, status="missing", missing_files=[f"{key}.pth"])
         try:
-            verified_weights(key, fetch=True)
+            verified_weights(key, fetch=True, read_response=read_bounded)
         except ValueError:
             return dict(report, status="error", error="checksum_mismatch")
         except OSError:

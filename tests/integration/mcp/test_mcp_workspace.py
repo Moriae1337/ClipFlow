@@ -31,8 +31,8 @@ def test_media_paths_and_exclusive_runs(tmp_path):
         workspace.create_run("../escape")
 
 
-def test_workspaces_share_one_catalog_and_keep_their_earlier_one_private(tmp_path, monkeypatch):
-    from clipflow.core.paths import previous_catalog
+def test_workspaces_allow_only_the_shared_catalog_outside_their_root(tmp_path, monkeypatch):
+    from clipflow.core.paths import workspace_id
     from clipflow.core.workspace import Workspace
 
     monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
@@ -43,8 +43,9 @@ def test_workspaces_share_one_catalog_and_keep_their_earlier_one_private(tmp_pat
     ws = Workspace(a)
     db = ws.catalog()
     assert db == tmp_path / "library" / "catalog.sqlite3" == Workspace(b).catalog()
-    earlier = previous_catalog(a)
-    assert ws.catalog(earlier) == earlier
+    earlier = db.parent / "workspaces" / workspace_id(a) / "catalog.sqlite3"
+    with pytest.raises(ValueError, match="workspace"):
+        ws.catalog(earlier)
     assert ws.catalog(db) == db
     assert ws.catalog("local.db") == a / "local.db"
     with pytest.raises(ValueError, match="workspace"):

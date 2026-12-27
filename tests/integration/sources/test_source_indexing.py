@@ -10,7 +10,8 @@ import pytest
 from clipflow.core.contracts.media import CandidateSegment
 from clipflow.source import preparation
 from clipflow.source.catalog.catalog_cache import fingerprint_source
-from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.scenes.shot_windows import window_version
 
 
 @pytest.fixture(autouse=True)
@@ -19,13 +20,13 @@ def offline(monkeypatch):
     monkeypatch.setattr(preparation, "ensure_transcript", lambda *_: 0)
 
 
-def test_existing_legacy_analysis_is_reused_without_decoding(tmp_path, monkeypatch):
+def test_existing_window_analysis_is_reused_without_decoding(tmp_path, monkeypatch):
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")
     candidate = CandidateSegment(asset_id="source", file_path=str(source), source_start=0, source_end=2)
     path = tmp_path / "catalog.sqlite3"
     with SourceCatalog(path) as catalog:
-        source_id = catalog.import_source(source, [candidate], analysis_version=LEGACY_ANALYSIS_VERSION)
+        source_id = catalog.import_source(source, [candidate], analysis_version=window_version())
         before = catalog.get_analysis(source_id)
     monkeypatch.setattr(preparation, "analyze_source_any_rate", lambda *a, **kw: pytest.fail("Source re-cut"))
     with monkeypatch.context() as patch:

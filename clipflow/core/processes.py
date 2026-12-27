@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Lock
 from typing import Any, Iterator
 
@@ -18,6 +19,14 @@ from typing import Any, Iterator
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 _profile_lock = Lock()
+
+
+def isolated_python(script: str, *args: str) -> list[str]:
+    """Build an isolated command using this copy of ClipFlow and the supplied script."""
+    root = Path(__file__).resolve().parents[2]
+    # Isolated mode ignores PYTHONPATH and the workspace. Prefer this checkout over site-packages.
+    bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+    return [sys.executable, "-I", "-c", bootstrap + script, str(root), *args]
 
 
 @contextmanager

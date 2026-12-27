@@ -96,7 +96,7 @@ def _shared(ws: Workspace, reference: str) -> bool:
         if kind in components.FOLDERS:
             return components.available(ws, reference, True)
         if kind == "custom":
-            return bool(personal.read("vfx", key))
+            return bool(personal.read(key))
         if kind == "python":
             return reference in _python_effects(ws, True)
         if key.startswith("sfx/"):

@@ -12,7 +12,6 @@ RECORD = Path(".agents/skills/.clipflow.json")
 FOLDERS = (".agents/skills", ".claude/skills")
 INSTRUCTIONS = Path(__file__).with_name("project-agents.md")
 PERFORMANCE = ".agents/skills/clipflow-performance/SKILL.md"
-_OLD_PERFORMANCE = ".agents/skills/clipflow-picture/references/performance.md"
 
 
 def bundled_file(name: str) -> Path:
@@ -70,11 +69,7 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
         known = {}
     written = []
     placed = dict(known)
-    files = _files(source)
-    updates = {name: path.read_bytes() for name, path in files.items()}
-    # Preserve links in locally edited skills without maintaining a second guide.
-    if PERFORMANCE in files and _OLD_PERFORMANCE in known:
-        updates[_OLD_PERFORMANCE] = b"Read [clipflow-performance](../../clipflow-performance/SKILL.md).\n"
+    updates = {name: path.read_bytes() for name, path in _files(source).items()}
     for name, data in updates.items():
         target = ws.contained(ws.root / name)
         if target.exists():

@@ -467,7 +467,7 @@ def test_live_notes_reach_an_mcp_agent_and_its_reply_reaches_the_viewer(tmp_path
         parameters = StdioServerParameters(
             command=sys.executable,
             args=["-c", "from clipflow.agent.mcp_server import main; main()",
-                  "--workspace", str(tmp_path), "--compact"],
+                  "--workspace", str(tmp_path)],
             env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)),
             cwd=str(PROJECT_ROOT),
         )

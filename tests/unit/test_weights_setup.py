@@ -84,8 +84,11 @@ def test_download_status_counts_bytes_and_marks_quiet_downloads_stopped(monkeypa
 
 def test_upscale_profiles_report_and_fetch_pinned_weights(monkeypatch, tmp_path):
     from clipflow.picture.rendering.enhance import enhancement_models
+    from clipflow.setup import downloads
     from clipflow.setup import models as model_setup
 
+    seen = []
+    monkeypatch.setattr(downloads, "progress", lambda done, total: seen.append((done, total)))
     monkeypatch.setenv("CLIPFLOW_ENHANCEMENT_DIR", str(tmp_path))
     data = b"anime-weights"
     monkeypatch.setitem(enhancement_models.WEIGHTS, "anime",
@@ -93,6 +96,7 @@ def test_upscale_profiles_report_and_fetch_pinned_weights(monkeypatch, tmp_path)
     monkeypatch.setattr(enhancement_models, "urlopen", lambda url, timeout: io.BytesIO(data))
     assert model_setup.prepare_model("upscale_anime")["status"] == "missing"
     assert model_setup.prepare_model("upscale_anime", fetch=True)["status"] == "present"
+    assert seen == [(len(data), len(data))]
     assert (tmp_path / "anime.pth").read_bytes() == data
     monkeypatch.setattr(enhancement_models, "urlopen", lambda url, timeout: io.BytesIO(b"tampered-data"))
     (tmp_path / "anime.pth").unlink()

@@ -13,7 +13,6 @@ from clipflow.core.paths import model_directory
 logger = logging.getLogger(__name__)
 
 WEIGHTS = "model_bandit_plus_dnr_sdr_11.47.chpt"
-DEFAULT_WEIGHTS_DIR = Path(__file__).resolve().parents[2] / ".clipflow-models" / "bandit"
 # config_dnr_bandit_bsrnn_multi_mus64.yaml from the same release, model section.
 MODEL_CONFIG: dict[str, Any] = dict(
     in_channel=1, stems=["speech", "music", "effects"], band_specs="musical", n_bands=64, fs=44100,
@@ -89,13 +88,8 @@ class BanditEffectsSeparator:
 
     def __init__(self, weights_dir: Optional[Path] = None) -> None:
         explicit = weights_dir or os.environ.get("CLIPFLOW_BANDIT_DIR") or None
-        root = model_directory(str(explicit) if explicit else None, DEFAULT_WEIGHTS_DIR)
-        self.weights = Path(root) / WEIGHTS
-        if (not explicit and not os.environ.get("CLIPFLOW_MODELS_DIR") and not self.weights.is_file()
-                and not self.onnx_file.is_file()
-                and (DEFAULT_WEIGHTS_DIR / WEIGHTS).is_file()):
-            self.weights = DEFAULT_WEIGHTS_DIR / WEIGHTS
-            logger.info("Using existing local BandIt weights at %s", self.weights)
+        root = model_directory(str(explicit) if explicit else None, Path(".clipflow-models/bandit"))
+        self.weights = root / WEIGHTS
         self._model: Any = None
         self._onnx: Any = None
         self._device = "cpu"

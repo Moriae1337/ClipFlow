@@ -73,7 +73,7 @@ def list_enhancement_models():
     ]
 
 
-def verified_weights(key, fetch=False):
+def verified_weights(key, fetch=False, *, read_response=None):
     """Read only pinned weights, optionally retrieving missing files."""
     url, size, digest = WEIGHTS[key]
     target = _path(key)
@@ -81,10 +81,8 @@ def verified_weights(key, fetch=False):
     if missing:
         if not fetch:
             raise FileNotFoundError(f"Install {key} first or explicitly enable download.")
-        from clipflow.setup import downloads as download_status
-
         with urlopen(url, timeout=60) as response:
-            data = download_status.read_bounded(response, size)
+            data = read_response(response, size) if read_response else response.read(size + 1)
     else:
         with target.open("rb") as f:
             data = f.read(size + 1)

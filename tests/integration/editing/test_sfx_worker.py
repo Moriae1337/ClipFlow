@@ -152,7 +152,7 @@ def test_worker_runs_the_same_copy_of_clipflow_and_reports_a_crash(workspace, tm
     for folder in (copy / "clipflow", copy / "clipflow/sound", package):
         (folder / "__init__.py").touch()
     (package / "worker.py").write_text("def main(root, scope, mode):\n    raise SystemExit('copy ' + mode)\n")
-    monkeypatch.setattr(sfx_worker, "__file__", str(package / "worker.py"))
+    monkeypatch.setattr(sfx_worker.processes, "__file__", str(copy / "clipflow/core/processes.py"))
 
     def request(action):
         return sfx_worker.control(workspace, "abc", ["sounds"], action, _status)

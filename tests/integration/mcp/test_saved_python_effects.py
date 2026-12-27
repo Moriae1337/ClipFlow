@@ -13,8 +13,9 @@ import pytest
 from clipflow.agent.mcp.server import create_server
 from clipflow.cli import main
 from clipflow.core.contracts.effects.effect_stack import EffectStack
+from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
-from clipflow.editing.project.project_render import load_project_plan, render_project
+from clipflow.editing.project.project_render import render_project
 from clipflow.picture.effects.python import runtime
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
 from clipflow.picture.rendering.raster.stack_cpu import render_stack

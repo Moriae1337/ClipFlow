@@ -20,7 +20,7 @@ def register_project(server, jobs, read, write):
 
     @server.tool(annotations=read)
     async def music_cues(audio: str, start: float, end: float, adaptive: bool = False,
-                         view: Literal["legacy", "context", "summary"] = "legacy",
+                         view: Literal["context", "summary"] = "context",
                          window_seconds: Optional[float] = None,
                          pulse_tolerance_ms: Optional[Literal[20, 40, 80]] = None,
                          music_interpretation_path: Optional[str] = None,

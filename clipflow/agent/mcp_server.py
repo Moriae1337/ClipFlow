@@ -67,7 +67,6 @@ def main(argv=None) -> int:
     """Start a local MCP server with explicit workspace and optional dependencies."""
     parser = argparse.ArgumentParser(description="Control ClipFlow from a connected AI agent.")
     parser.add_argument("--workspace", type=Path, required=True, help="Root containing allowed source media and outputs.")
-    parser.add_argument("--compact", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     from clipflow.setup import api_keys, settings
 

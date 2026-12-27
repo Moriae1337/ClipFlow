@@ -13,7 +13,7 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.setenv("TORCH_HOME", str(tmp_path / "torch"))
-    for key in (*settings.KEYS, "CLIPFLOW_ENHANCEMENT_DIR"):
+    for key in (*settings.KEYS, "CLIPFLOW_ENHANCEMENT_DIR", "CLIPFLOW_DEMUCS_DIR"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(settings, "_applied", set())
     monkeypatch.setattr(settings, "CHECKOUT_MODELS", tmp_path / "checkout/.clipflow-models")
@@ -30,20 +30,20 @@ def _write(path, size=10):
     return path
 
 
-def test_only_the_models_own_files_go_with_older_copies(tmp_path):
+def test_remove_leaves_other_stores_and_neighbouring_models_intact(tmp_path):
     rife = _write(tmp_path / "data/models/interpolation/rife46.bin", 30)
     film = _write(tmp_path / "data/models/interpolation/film.npz")
     older = _write(tmp_path / "checkout/.clipflow-models/interpolation/rife46.bin", 30)
-    assert removal.plan("rife")["size"] == 60
+    assert removal.plan("rife")["size"] == 30
     assert removal.remove("rife")["kind"] == "delete"
-    assert not rife.exists() and not older.parent.exists() and film.is_file()
+    assert not rife.exists() and older.is_file() and film.is_file()
     assert removal.plan("rife") is None and removal.plan("film") is not None
     with pytest.raises(ValueError, match="nothing"):
         removal.remove("rife")
 
 
 def test_a_folder_the_person_chose_is_forgotten_and_kept(tmp_path, monkeypatch):
-    own = _write(tmp_path / "my models/tiny.pt")
+    own = _write(tmp_path / "custom/.clipflow-models/segmentation/tiny.pt")
     settings.save("CLIPFLOW_SAM_DIR", str(own.parent))
     assert removal.plan("sam")["kind"] == "forget"
     removal.remove("sam")
@@ -73,11 +73,11 @@ def test_hub_models_go_from_the_shared_cache_without_their_neighbours(tmp_path, 
     monkeypatch.setattr(models, "model_snapshot", lambda profile, local: cache / "models--a--used/snapshots" / ("1" * 40))
     found = removal.plan("whisper")
     assert found["shared"] and found["size"] == 50 and found["folders"] == [str(cache / "models--a--used")]
-    legacy = _write(tmp_path / "torch/hub/checkpoints" / removal._LEGACY_DEMUCS)
-    neighbour = _write(legacy.with_name("resnet18.pth"))
+    checkpoint = _write(tmp_path / "torch/hub/checkpoints/955717e8-8726e21a.th")
+    onnx = _write(tmp_path / "data/models/dialogue/htdemucs.onnx")
     removal.remove("demucs")
     assert not (cache / "models--a--used").exists() and other.is_dir()
-    assert not legacy.exists() and neighbour.is_file()
+    assert not onnx.exists() and checkpoint.is_file()
 
 
 def test_a_model_in_use_or_downloading_stays(tmp_path, monkeypatch):

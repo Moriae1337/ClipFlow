@@ -4,8 +4,8 @@ from pathlib import PurePath
 from typing import Union
 
 from clipflow.core.contracts.project import ProjectPlan
+from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
-from clipflow.editing.project.project_render import load_project_plan
 from clipflow.picture.rendering.frame_timeline import timeline_video_parts
 
 _FIELDS = {"source_start", "source_end", "speed", "time_map", "interpolation", "effect_stack", "framing"}

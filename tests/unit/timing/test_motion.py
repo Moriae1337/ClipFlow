@@ -3,7 +3,7 @@ import pytest
 
 from clipflow.core.contracts.plan import TimelineClip
 from clipflow.editing.cut.free_cut import align_events
-from clipflow.editing.cut.speed_policy import attach_ramp, resolve_ramps
+from clipflow.editing.cut.speed_policy import attach_ramp, expand_retiming
 from clipflow.editing.review.source_look import _measure_range
 
 
@@ -27,7 +27,7 @@ def test_inspection_uses_existing_thumbnails(monkeypatch):
 
 
 def test_curve_lands_event_on_actual_frame():
-    rates, ramps = resolve_ramps([dict(clip=0, entry=1.5, exit=0.5, speed=0.5)], None, 1)
+    rates, ramps = expand_retiming([dict(clip=0, entry=1.5, exit=0.5, speed=0.5)], 1)
     assert rates == [0.5]
     timing = dict(timing=dict(fps=30), safe_spans={"0": [[3, 6]]})
     events = [dict(clip=0, source_event=4.5, target_beat=3.013, action_span=[4.4, 4.6])]
@@ -39,10 +39,9 @@ def test_curve_lands_event_on_actual_frame():
     assert reports[0]["source_margin_after"] == pytest.approx(mapped.source_end - 4.6)
 
 
-def test_sparse_retiming_matches_legacy_rates_and_curves():
-    from clipflow.editing.cut.speed_policy import expand_retiming
-
+def test_sparse_retiming_applies_curves_and_defaults_in_shot_order():
     curve = dict(clip=2, entry=1.5, exit=0.5, speed=0.6, interpolation="film")
     speeds, ramps = expand_retiming([curve, dict(clip=0, speed=1.2)], 4)
-    assert (speeds, ramps) == resolve_ramps([curve], [1.2, None, None, None], 4)
+    assert speeds == [1.2, 1.0, 0.6, 1.0]
+    assert {i: ramp.model_dump() for i, ramp in ramps.items()} == {2: curve}
     assert expand_retiming([], 3) == ([1.0] * 3, {})

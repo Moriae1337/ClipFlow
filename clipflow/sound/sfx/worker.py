@@ -107,9 +107,6 @@ def writable_by_others(path):
 HEARTBEAT = 5
 RECONCILE = 300
 SETTLE = 2
-# Isolated mode ignores PYTHONPATH, so name the running copy of ClipFlow instead of the installed one.
-_RUN = ("import sys; root = sys.argv.pop(1); root in sys.path or sys.path.insert(0, root); "
-        "from clipflow.sound.sfx.worker import main; main(*sys.argv[1:])")
 _ENDING = {"paused": "pausing", "stopped": "stopping"}
 _MONITORS: dict = {}  # last monitor process started here, by workspace and scope
 
@@ -126,16 +123,9 @@ def _spawn(ws, scope, mode):
             cli = Path(sys.executable).with_name("clipflow.exe" if os.name == "nt" else "clipflow")
             command = [str(cli if cli.is_file() else Path(sys.executable)), "sfx-worker", str(ws.root), scope, mode]
         else:
-            command = [
-                sys.executable,
-                "-I",
-                "-c",
-                _RUN,
-                str(Path(__file__).resolve().parents[3]),
-                str(ws.root),
-                scope,
-                mode,
-            ]
+            command = processes.isolated_python(
+                "from clipflow.sound.sfx.worker import main; main(*sys.argv[1:])", str(ws.root), scope, mode
+            )
         return processes.popen(
             command,
             stdin=subprocess.DEVNULL,

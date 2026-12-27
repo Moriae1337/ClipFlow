@@ -135,8 +135,6 @@ class CutAttempt:
     looked: Optional[dict]
     own_lines: bool
     events: Optional[List[dict]]
-    speeds: Optional[List[Optional[float]]]
-    ramps: Optional[List[dict]]
     retiming: Optional[List[dict]]
     auto_shift: bool
     cut_times: Optional[List[Optional[float]]]
@@ -191,8 +189,9 @@ class CutAttempt:
             if not moments:
                 raise _Refused("give shots, or plan moments with plan_song and leave shots out to cut them")
             self.shots, self.needs = [m["shot"] for m in moments], list(range(len(moments)))
-            if self.retiming is None and self.speeds is None and any("speed" in m for m in moments):
-                self.speeds = [m.get("speed") for m in moments]
+            if self.retiming is None:
+                self.retiming = [dict(clip=i, speed=m["speed"]) for i, m in enumerate(moments)
+                                 if m.get("speed") is not None] or None
             if self.trims is None and any("trim" in m for m in moments):
                 self.trims = [m.get("trim") for m in moments]
             if self.lines is None and any("line" in m for m in moments):
@@ -207,16 +206,11 @@ class CutAttempt:
 
     def _set_speeds(self):
         """Resolve playback speeds, keeping clips that carry source dialogue at normal speed."""
-        from clipflow.editing.cut.speed_policy import expand_retiming, protect_dialogue_speeds, resolve_ramps
+        from clipflow.editing.cut.speed_policy import expand_retiming, protect_dialogue_speeds
 
         locks = []
         with _refusing():
-            if self.retiming is not None:
-                if self.speeds is not None or self.ramps is not None:
-                    raise ValueError("Use retiming alone or the legacy speeds and ramps.")
-                self.requested, self.curves = expand_retiming(self.retiming, len(self.shots))
-            else:
-                self.requested, self.curves = resolve_ramps(self.ramps, self.speeds, len(self.shots))
+            self.requested, self.curves = expand_retiming(self.retiming or [], len(self.shots))
             self.rates = self.requested
             # Only a retimed line needs source evidence before the original timing checks.
             if self.lines and (self.curves or any(rate != 1.0 for rate in self.requested)):

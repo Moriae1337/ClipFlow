@@ -1,13 +1,10 @@
-"""Store and reuse source shots, motion profiles and earlier workspace analyses."""
+"""Store source shots and motion profiles by content and analysis version."""
 
 from __future__ import annotations
 
 import json
 import math
-import shutil
-import sqlite3
 from collections.abc import Container, Iterable
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -19,9 +16,6 @@ from clipflow.core.sqlite import (
     connect_sqlite,
 )
 from clipflow.source.catalog.catalog_cache import fingerprint_source
-
-# Saved cuts can still reference shots from before the windowed detector.
-LEGACY_ANALYSIS_VERSION = "source-v1-content-verified-farneback-160x120-step4"
 
 
 def _finite(value: Any) -> bool:
@@ -92,16 +86,6 @@ def prepare_candidates(
     return prepared
 
 
-# Parents come before the rows that reference them.
-_ADOPTED = {
-    "sources": "WHERE source_id=?",
-    "analyses": "WHERE source_id=? ORDER BY rowid",
-    "shots": "JOIN analyses USING(analysis_id) WHERE source_id=?",
-    "transcripts": "WHERE source_id=? ORDER BY rowid",
-    "speech_segments": "JOIN transcripts USING(transcript_id) WHERE source_id=?",
-}
-
-
 class SourceCatalog:
     """Keep durable analyses in a versioned SQLite file outside cache eviction."""
 
@@ -121,60 +105,18 @@ class SourceCatalog:
     def __exit__(self, *args):
         self.connection.close()
 
-    def adopt_earlier(self, source_id: str) -> bool:
-        """Reuse shots and cached speech from earlier read-only workspace catalogs."""
-        root = self.path.resolve().parent
-        adopted, speech = False, root / "speech-cache"
-        for earlier in sorted(root.glob("workspaces/*/catalog.sqlite3")):
-            try:
-                if not self._adopt(source_id, earlier):
-                    continue
-                adopted = True
-                for entry in earlier.parent.glob("speech-cache/*.json"):
-                    if not (speech / entry.name).exists():
-                        speech.mkdir(exist_ok=True)
-                        shutil.copy2(entry, speech / entry.name)
-            except (sqlite3.Error, OSError):
-                continue  # An unreadable earlier catalog only means a new analysis.
-        return adopted
-
-    def _adopt(self, source_id: str, earlier: Path) -> bool:
-        """Copy one source's shots and transcripts from an earlier catalog, which is only read.
-
-        Shot and transcript ids depend on content, so saved edits keep pointing at the same rows.
-
-        Returns:
-            Whether the earlier catalog knew this source and had the same schema.
-        """
-        with closing(sqlite3.connect(f"{Path(earlier).resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as old:
-            version = "PRAGMA user_version"
-            if old.execute(version).fetchone() != self.connection.execute(version).fetchone():
-                return False
-            rows = {table: old.execute(f"SELECT {table}.* FROM {table} {where}", (source_id,)).fetchall()
-                    for table, where in _ADOPTED.items()}
-        if not rows["shots"]:
-            return False
-        with atomic_write(self.connection):
-            for table, found in rows.items():
-                if found:
-                    marks = ",".join("?" * len(found[0]))
-                    self.connection.executemany(f"INSERT OR IGNORE INTO {table} VALUES ({marks})", found)
-        return True
-
     def _analysis(self, source_id: str, version: str | None = None):
-        """Prefer the requested version, otherwise legacy, published job, then direct import."""
+        """Prefer the requested version, then a published job or a direct window analysis."""
         return self.connection.execute(
             """SELECT a.analysis_id, s.path, a.version FROM analyses a JOIN sources s USING(source_id)
             WHERE a.source_id=:source AND a.version=COALESCE(
                 :version,
-                (SELECT version FROM analyses WHERE source_id=:source AND version=:legacy),
                 (SELECT analysis_version FROM indexing_jobs JOIN window_manifests USING(job_id)
                  WHERE source_id=:source AND status='succeeded' ORDER BY job_id LIMIT 1),
                 (SELECT version FROM analyses WHERE source_id=:source AND version LIKE :pattern
                  ORDER BY rowid LIMIT 1)
             )""",
-            dict(source=source_id, version=version, legacy=LEGACY_ANALYSIS_VERSION,
-                 pattern=WINDOW_ANALYSIS_ALGORITHM + "-%"),
+            dict(source=source_id, version=version, pattern=WINDOW_ANALYSIS_ALGORITHM + "-%"),
         ).fetchone()
 
     def shot_count(self, source_id: str) -> int | None:

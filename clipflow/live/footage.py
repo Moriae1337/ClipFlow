@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Optional
 
-from clipflow.core.paths import LOCAL_CATALOG, configured_catalog, previous_catalog
+from clipflow.core.paths import LOCAL_CATALOG, configured_catalog
 from clipflow.core.workspace import Workspace
 from clipflow.live import journal
 from clipflow.live.version_changes import project_for, read_plan
@@ -42,7 +42,8 @@ def _analyzed(base: Path, video: Path) -> list[tuple[float, float, str]]:
     """Read the saved shots of a video as start, end and the words spoken in it, without changing any database."""
     catalogs = [base / LOCAL_CATALOG]
     try:
-        catalogs[:0] = [c for c in (configured_catalog(), previous_catalog(base.resolve())) if c]
+        if shared := configured_catalog():
+            catalogs.insert(0, shared)
     except (OSError, ValueError):
         pass
     for catalog in catalogs:

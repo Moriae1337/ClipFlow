@@ -2,9 +2,7 @@
 
 import asyncio
 import json
-import sqlite3
 import time
-from contextlib import closing
 
 import pytest
 
@@ -55,11 +53,6 @@ def test_calls_are_kept_in_plain_words_without_a_player(tmp_path):
 
 def test_searches_keep_what_they_found_and_what_the_next_version_used(tmp_path):
     folder = _live(tmp_path)
-    with closing(sqlite3.connect(folder / journal.DB)) as db, db:  # A journal from before searches were kept.
-        db.execute("CREATE TABLE calls (call TEXT PRIMARY KEY, session REAL, started REAL, ms INTEGER, route TEXT, "
-                   "phase TEXT, text TEXT, note TEXT, version TEXT, seconds REAL)")
-        db.execute("INSERT INTO calls VALUES ('old', 0, 1, 5, 'plan_cut', 'done', 'Planned the cut', '', NULL, NULL)")
-    assert journal.entries(folder)[0]["found"] == [] and journal.files(folder) == []
     _call(tmp_path, "compose_layers", {"items": [{"id": "edge_glow"}, {"id": "recipe:flash"}]}, action="catalog",
           options=dict(intent="sharp impact"))
     sound = "shared:sfx/cc0/Water Splash__320263.wav"
@@ -70,7 +63,7 @@ def test_searches_keep_what_they_found_and_what_the_next_version_used(tmp_path):
     video.write_bytes(b"\0\0\0\x08ftyp\0\0\0\x08moov\0\0\0\x08mdat")
     (folder / f".plan-{revision_key(video)}.json").write_text(json.dumps(
         dict(edit={}, effects=[dict(kind="edge_glow")], audio=dict(path=sound))))
-    old, looks, sounds, _, version = journal.entries(folder)
+    looks, sounds, _, version = journal.entries(folder)
     assert looks["text"] == "Searched for effects \u00b7 \u201csharp impact\u201d" and looks["tab"] == "visual"
     assert looks["found"] == [dict(title="edge glow", key="edge_glow", used=True),
                               dict(title="flash", key="recipe:flash", used=False)]
@@ -87,18 +80,14 @@ def test_a_call_goes_to_the_project_its_files_lie_in(tmp_path):
     assert len(journal.entries(root)) == 1
 
 
-def test_background_results_sessions_and_older_events(tmp_path):
+def test_background_results_and_session_boundaries(tmp_path):
     folder = _live(tmp_path)
-    (folder / ".activity.json").write_text(json.dumps([
-        dict(call="old", route="compose_layers.segment", started=5.0, phase=phase, ms=ms, updated=6.0)
-        for phase, ms in (("started", 0), ("done", 900))]))
-    assert [row["text"] for row in journal.entries(folder)] == ["Cut out a subject"]
     job = Observation(Workspace(tmp_path), "preview_edit", dict(plan="cut.json"))
     job.send("started")
     assert journal.entries(folder)[-1]["phase"] == "working"
     job.completed({"state": "done"})
     job.send("done", {"state": "rendering"})  # The first answer can arrive after the job has ended.
-    assert [row["phase"] for row in journal.entries(folder)] == ["done", "done"]
+    assert [row["phase"] for row in journal.entries(folder)] == ["done"]
     lost = Observation(Workspace(tmp_path), "preview_edit", {})
     lost.started -= journal.STALE_SECONDS + 1
     lost.send("started")

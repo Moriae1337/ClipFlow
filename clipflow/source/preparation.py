@@ -124,11 +124,6 @@ def _prepare_shots(video: Path, catalog: Path) -> tuple[int, Thread | None]:
             return count, None
 
         early = _recognize_early(video, catalog)
-        if database.adopt_earlier(digest):
-            count = database.shot_count(digest)
-            if count is not None:
-                return count, early
-
         measured = analyze_source_any_rate(video, digest, probe_video(video), catalog.parent / "proxies")
         if fingerprint_source(video) != digest:
             raise ValueError("Source changed during analysis")

@@ -320,7 +320,7 @@ def save_graphics_overlay(
     movie = direct(ws.root / media)
     if not movie.is_relative_to(ws.root) or movie.name != graphics_bundle.MOVIE:
         raise ValueError("Use a workspace title.mov from design_graphics.render")
-    snapshot = graphics_bundle.inventory(movie.parent, legacy=True)
+    snapshot = graphics_bundle.inventory(movie.parent)
     folder, prefix = _folder(slug, personal)
     target = direct(folder / digest_json(snapshot)[:24])
     if not target.exists():

@@ -12,7 +12,7 @@ from threading import Lock
 from typing import Callable, Optional
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
-from clipflow.core.files import digest_json, source_signature
+from clipflow.core.files import digest_json
 from clipflow.core.sqlite import atomic_write
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 
@@ -52,21 +52,18 @@ class SpeechCache:
     def speech_for(
         self, video_path: Path, settings: dict, transcribe: Callable[[], Optional[SpeechAnalysis]]
     ) -> Optional[SpeechAnalysis]:
-        """Read either cache key, saving new transcripts under the content hash."""
+        """Reuse transcripts for identical content and transcription settings."""
         source = Path(video_path).resolve()
-        schema = SpeechAnalysis.model_json_schema()
-
-        def entry_for(identity) -> Path:
-            key = digest_json(dict(format=_CACHE_FORMAT, source=identity, settings=settings, schema=schema))
-            return self.directory / f"cf-speech-{key}.json"
-
-        legacy = entry_for(source_signature(source))
-        current = entry_for(fingerprint_source(source))
-        for entry in (legacy, current):
-            try:
-                analysis = SpeechAnalysis.model_validate_json(entry.read_bytes())
-            except (OSError, ValueError, TypeError):
-                continue
+        key = digest_json(dict(
+            format=_CACHE_FORMAT, source=fingerprint_source(source), settings=settings,
+            schema=SpeechAnalysis.model_json_schema(),
+        ))
+        entry = self.directory / f"cf-speech-{key}.json"
+        try:
+            analysis = SpeechAnalysis.model_validate_json(entry.read_bytes())
+        except (OSError, ValueError, TypeError):
+            pass
+        else:
             analysis.file_path = str(source)
             try:
                 os.utime(entry, None)
@@ -79,7 +76,7 @@ class SpeechCache:
             # The extracted WAV was temporary. Only the source video survives recognition.
             fresh.file_path = str(source)
             try:
-                self._publish(current, fresh.model_dump_json().encode("utf-8"))
+                self._publish(entry, fresh.model_dump_json().encode("utf-8"))
             except OSError as error:
                 logger.warning("Could not save speech analysis cache: %s", error)
         return fresh

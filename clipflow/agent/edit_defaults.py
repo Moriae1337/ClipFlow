@@ -142,7 +142,7 @@ def _apply_pick(workspace: Workspace, plan, notes: dict) -> tuple:
 
 def _read(workspace: Workspace, plan) -> Optional[ProjectPlan]:
     """Read a plan in any form, or return None for one that the preflight will refuse."""
-    from clipflow.editing.project.project_render import load_project_plan
+    from clipflow.core.plans import load_project_plan
 
     try:
         return load_project_plan(workspace, plan) if isinstance(plan, str) else ProjectPlan.model_validate(plan)

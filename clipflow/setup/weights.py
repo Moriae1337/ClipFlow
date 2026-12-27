@@ -16,12 +16,12 @@ from clipflow.core.paths import model_directory
 from clipflow.picture.rendering.enhance.interpolation import weights_file
 from clipflow.setup import downloads as download_status
 
-# name: (folder setting, legacy folder, file name, official URL, bytes, SHA-256)
+# name: (folder setting, default folder, file name, official URL, bytes, SHA-256)
 FILES = {
     "sam": ("CLIPFLOW_SAM_DIR", Path(".clipflow-models/segmentation"), "tiny.pt",
             "https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt", 156008466,
             "7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69"),
-    "bandit": ("CLIPFLOW_BANDIT_DIR", Path(__file__).resolve().parents[2] / ".clipflow-models" / "bandit",
+    "bandit": ("CLIPFLOW_BANDIT_DIR", Path(".clipflow-models/bandit"),
                "model_bandit_plus_dnr_sdr_11.47.chpt",
                "https://github.com/ZFTurbo/Music-Source-Separation-Training/releases/download/v.1.0.3/"
                "model_bandit_plus_dnr_sdr_11.47.chpt", 148891175,
@@ -85,8 +85,8 @@ FILM_LAYERS = (
 
 def target(name: str) -> Path:
     """Return where one pinned model file belongs on this computer."""
-    setting, legacy, filename = FILES[name][:3]
-    return model_directory(os.environ.get(setting) or None, legacy) / filename
+    setting, default, filename = FILES[name][:3]
+    return model_directory(os.environ.get(setting) or None, default) / filename
 
 
 def stream(url: str, size: int, sha256: str, out: Path, opener: Optional[Callable] = None, *,

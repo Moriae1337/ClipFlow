@@ -84,10 +84,8 @@ def _compare_recipe(key):
     original = BASELINE[key]
     lengths = [1, 2, 3, 7, original["catalog"]["frames"]]
     expanded = [visual_recipe(key, n, original["catalog"]["revision"], after_clip=0) for n in lengths]
-    canonical = key.replace("transition:", "recipe:")
-    assert all(item["id"] == canonical for item in expanded)
-    assert expanded == [visual_recipe(canonical, n, after_clip=0) for n in lengths]
-    assert digest_json([dict(item, id=key) for item in expanded]) == original["expansions"]
+    assert all(item["id"] == key for item in expanded)
+    assert digest_json(expanded) == original["expansions"]
     for n, data in zip(lengths, expanded):
         step = PlanTransition.model_validate(data["transition"])
         if n <= 2:

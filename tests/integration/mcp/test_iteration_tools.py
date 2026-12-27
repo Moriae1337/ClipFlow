@@ -341,17 +341,17 @@ def test_vector_snapshot_invalidates_changed_documents(tmp_path, monkeypatch):
     assert engine.encode.call_count == 7
 
 
-def test_bandit_legacy_discovery_honors_explicit_paths(tmp_path, monkeypatch):
+def test_bandit_uses_the_configured_store_even_when_local_weights_exist(tmp_path, monkeypatch):
     from clipflow.sound import bandit
 
     monkeypatch.delenv("CLIPFLOW_BANDIT_DIR", raising=False)
     monkeypatch.delenv("CLIPFLOW_MODELS_DIR", raising=False)
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
-    legacy = tmp_path / "bandit"
-    legacy.mkdir()
-    (legacy / bandit.WEIGHTS).touch()
-    monkeypatch.setattr(bandit, "DEFAULT_WEIGHTS_DIR", legacy)
-    assert bandit.BanditEffectsSeparator().weights.parent == legacy
+    monkeypatch.chdir(tmp_path)
+    local = tmp_path / ".clipflow-models/bandit"
+    local.mkdir(parents=True)
+    (local / bandit.WEIGHTS).touch()
+    assert bandit.BanditEffectsSeparator().weights.parent == tmp_path / "data/models/bandit"
     custom = tmp_path / "custom"
     monkeypatch.setenv("CLIPFLOW_BANDIT_DIR", str(custom))
     assert bandit.BanditEffectsSeparator().weights.parent == custom

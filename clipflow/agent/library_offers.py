@@ -78,7 +78,7 @@ def _candidate(ws, kind, root, path):
         from clipflow.picture.effects import custom_recipes, personal
 
         revision = path.name.removesuffix(".recipe.json")
-        if library_root() and revision not in personal.keys("vfx"):
+        if library_root() and revision not in personal.keys():
             key = "custom:" + revision
             title = custom_recipes.load_recipe(ws, key).name
             return title, revision, partial(custom_recipes.publish_visual, ws, dict(recipe_id=key, description=title))

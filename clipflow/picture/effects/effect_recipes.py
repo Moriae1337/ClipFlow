@@ -141,15 +141,15 @@ def _load_presets(data: dict) -> dict[str, _Preset]:
                 if len(value) != 1 or value["ref"] not in data["blocks"]:
                     raise ValueError("Expected a single known VFX block reference.")
                 body[field] = data["blocks"][value["ref"]]
-        legacy = dict(
+        revision_data = dict(
             name=key.split(":", 1)[-1], category=item["category"], number=item["number"], transition=body
         )
         if "follow_wipe" in item:
-            legacy["follow_wipe"] = item["follow_wipe"]
+            revision_data["follow_wipe"] = item["follow_wipe"]
         entries[key] = _Preset(
             item["category"],
             item["number"],
-            _revision(legacy),
+            _revision(revision_data),
             TimedRecipe.model_validate(body),
             item.get("follow_wipe", False),
         )
@@ -167,16 +167,9 @@ def visual_identity(recipe: TimedRecipe, fps: int, follow_wipe: bool) -> str:
     return digest_json(dict(version=1, recipe=recipe.model_dump(mode="json"), fps=fps, follow_wipe=follow_wipe))
 
 
-def canonical_recipe_id(key: str) -> str:
-    """Resolve historical join IDs at input boundaries without listing aliases."""
-    if key.startswith("transition:"):
-        return "recipe:" + key.removeprefix("transition:")
-    return key
-
-
 def builtin_identity(key: str) -> str:
     """Return the normalized identity of a timed visual recipe, if applicable."""
-    preset = _presets().get(canonical_recipe_id(key))
+    preset = _presets().get(key)
     return visual_identity(preset.recipe, 60, preset.follow_wipe) if preset else ""
 
 
@@ -184,7 +177,6 @@ def builtin_usage(key: str) -> VFXUsage:
     """Read built-in requirements without rendering or changing recipe identities."""
     from clipflow.core.contracts.effects.temporal import TemporalEffect
 
-    key = canonical_recipe_id(key)
     if key in _presets():
         return _presets()[key].recipe.usage
     if key.startswith("builtin:"):
@@ -216,7 +208,6 @@ def visual_recipe(
     """Expand to editable JSON on a zero-based local clock without claiming available handles."""
     if type(frames) is not int or not 1 <= frames <= 108000:
         raise ValueError("Choose 1 to 108000 frames.")
-    recipe_id = canonical_recipe_id(recipe_id)
     row = _presets().get(recipe_id)
     if row is not None:
         actual = row.revision

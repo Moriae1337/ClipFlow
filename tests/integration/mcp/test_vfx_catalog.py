@@ -325,12 +325,8 @@ def test_personal_visual_across_projects(editor, tmp_path, monkeypatch):
     assert copy["id"] == saved["id"] and copy["duplicate_check"]["status"] == "reused"
     assert (other / copy["path"]).is_file()
     path = next((tmp_path / "library/effects/vfx/recipes").glob("*.json"))
-    legacy = path.parent.parent / path.name
-    path.rename(legacy)
-    assert call(editor, "publish_recipe", **request)[0]["reused"]
-    assert not path.exists()
-    assert call(second, "recipes")[0]["recipes"][0]["id"] == saved["id"]
-    path = legacy
+    (path.parent.parent / ("a" * 64 + ".json")).write_bytes(b"{}")
+    assert call(second, "catalog", images=False)[0]["invalid_custom"] == 0
     path.write_bytes(b"{}")
     assert call(second, "catalog", images=False)[0]["invalid_custom"] == 1
 
@@ -515,7 +511,7 @@ def test_python_trial_pins_source_and_window(editor, tmp_path, monkeypatch):
     from clipflow.core.contracts.effects.custom_vfx import VFXParams
     from clipflow.picture.effects.preview import read_preview_frames, rgb
     from clipflow.picture.effects.python.python_library import CustomVFXLibrary
-    from clipflow.picture.effects.python.python_trials import _signature, prepare_python_trial
+    from clipflow.picture.effects.python.python_trials import prepare_python_trial
     from clipflow.sdk import EditSources
 
     monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "library"))
@@ -558,11 +554,7 @@ def test_python_trial_pins_source_and_window(editor, tmp_path, monkeypatch):
     with pytest.raises(ToolError, match="prepared Python trial"):
         call(editor, "audition", **window, candidates=[dict(trial, trial="../bad")])
     path = tmp_path / "output/mcp" / ("python-vfx-" + trial["trial"]) / "trial.rgb"
-    frames, rate = read_preview_frames(tmp_path / "cut.mp4", 2, 8)
-    legacy = _signature(key, 2, frames, rate, trial["params"])
-    legacy.update(path.read_bytes())
-    assert legacy.hexdigest() != trial["checksum"]
-    call(editor, "audition", **window, candidates=[dict(trial, checksum=legacy.hexdigest())])
+    frames, _ = read_preview_frames(tmp_path / "cut.mp4", 2, 8)
     export = EditSources(tmp_path, script, fps=30)
     effect = export.python_effect(key, render, Params(**trial["params"]))
     rendered = [
@@ -592,24 +584,17 @@ def test_trial_numbers_preserve_large_seeds_and_boolean_types():
     assert signature(2**53 + 1) != signature(float(2**53 + 1))
 
 
-def test_recipe_aliases_and_save_checks(editor, tmp_path, monkeypatch):
+def test_used_recipe_and_duplicate_check(editor, tmp_path, monkeypatch):
     monkeypatch.setattr(ranking, "semantic", lambda *_: [])
-    video(tmp_path)
-    old, new = "transition:whip_pan", "recipe:whip_pan"
-    result, _ = call(editor, "catalog", intent=old, used=[old], images=False)
-    assert result["items"][0]["id"] == new and result["items"][0]["used"]
-    assert all(not row["id"].startswith("transition:") for row in result["items"])
-
-    def get(key):
-        return call(editor, "recipe", recipe_id=key, frames=12, after_clip=0)[0]
-    assert get(old) == get(new)
-    args = dict(video="cut.mp4", start_frame=14, duration_frames=12, cut_frame=20)
-    assert call(editor, "audition", **args, candidates=[old]) == call(editor, "audition", **args, candidates=[new])
-    saved, _ = call(editor, "save_recipe", name="Custom pan", fps=30, transition=get(old)["transition"])
+    key = "recipe:whip_pan"
+    result, _ = call(editor, "catalog", intent=key, used=[key], images=False)
+    assert result["items"][0]["id"] == key and result["items"][0]["used"]
+    preset, _ = call(editor, "recipe", recipe_id=key, frames=12, after_clip=0)
+    saved, _ = call(editor, "save_recipe", name="Custom pan", fps=30, transition=preset["transition"])
     report = saved["duplicate_check"]
     assert report["compared"] >= 138 and report["status"] == "review"
     assert len(report["candidates"]) == 5
-    assert report["candidates"][0]["id"] == new
+    assert report["candidates"][0]["id"] == key
     assert report["candidates"][0]["pixel_match"]
     assert (tmp_path / saved["path"]).is_file()
 

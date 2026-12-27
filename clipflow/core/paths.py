@@ -44,19 +44,8 @@ def library_root() -> Optional[Path]:
 
 def configured_catalog() -> Optional[Path]:
     """Return the one source database every workspace shares, or `None` without a library."""
-    return _library_file("catalog.sqlite3")
-
-
-def previous_catalog(workspace: Path) -> Optional[Path]:
-    """Return the database this workspace had to itself before the library became shared."""
-    return _library_file("workspaces", workspace_id(workspace), "catalog.sqlite3")
-
-
-def _library_file(*parts: str) -> Optional[Path]:
     root = library_root()
-    if root is None:
-        return None
-    return direct(root.joinpath(*parts), "library")
+    return direct(root / "catalog.sqlite3", "library") if root is not None else None
 
 
 def cache_root(environ: Optional[Mapping[str, str]] = None) -> Optional[Path]:
@@ -102,7 +91,7 @@ def hyperframes_paths() -> tuple[Path, Path]:
 
 
 def model_directory(override: Optional[str], default: Path, environ: Optional[Mapping[str, str]] = None) -> Path:
-    """Prefer the model override, shared store, data root, then the legacy directory.
+    """Prefer the model override, shared store, data root, then the workspace default.
 
     Args:
         environ: Variables to read instead of the process environment.

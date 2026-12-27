@@ -81,8 +81,6 @@ def select_context(raw, pcm, origin, rate, start, end):
             if start <= at < end:
                 item = dict(row, at=at, sample=sample, grid_at=(origin + index) / rate,
                             support=index >= 20 * hop and index <= (frames - 20) * hop)
-                if item.get("candidate") == "kick":
-                    item["candidate"] = "low attack"
                 yield item
 
     drops = list(points(raw["drops"]))
@@ -296,7 +294,7 @@ def describe_context(result, pcm, origin, rate, gate, *, compact, window_seconds
         if rises[i] < 0:
             record(i, "fall", delta=float(rises[i]))
 
-    # Preserve secondary peaks suppressed by the legacy 100 ms spacing.
+    # Preserve secondary peaks suppressed by the 100 ms attack spacing.
     for i in find_peaks(rises, prominence=gate)[0]:
         if rises[i] > 0:
             record(i, "rise", delta=float(rises[i]))

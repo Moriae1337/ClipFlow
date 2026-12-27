@@ -3,10 +3,11 @@
 import json
 import os
 from pathlib import Path, PureWindowsPath
-from typing import Any, Optional
+from typing import Optional
 
 from clipflow.core.contracts.layer import GraphicsSource, VisualLayer
 from clipflow.core.files import file_digest, write_json_atomic
+from clipflow.core.plans import load_composition_plan, load_project_plan
 from clipflow.core.workspace import Workspace
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -113,15 +114,11 @@ def inspect_graphics_source(
         if not layer_id or not layer_id.strip():
             raise ValueError("Supply a layer_id")
         if composition is not None:
-            from clipflow.picture.overlays.composition_layers import load_composition_plan
-
-            document: Any = load_composition_plan(ws, composition)
+            layers = load_composition_plan(ws, composition).layers
         else:
-            from clipflow.editing.project.project_render import load_project_plan
-
             assert plan is not None
-            document = load_project_plan(ws, plan)
-        media = _layer_media(document.layers, layer_id)
+            layers = load_project_plan(ws, plan).layers
+        media = _layer_media(layers, layer_id)
 
     output, sidecar = _paths(ws, media)
     source = load_graphics_source(ws, media)

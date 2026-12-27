@@ -222,43 +222,14 @@ def test_new_packages_are_stable_across_line_endings(project):
     first = save(project)
     stored = Path(first["path"]) / "effect.py"
     assert stored.read_bytes() == lf
-    stored.write_bytes(lf[:-1] + b"\r\n")
     source.write_bytes(lf)
     assert save(project)["revision"] == first["revision"]
     assert save(project, "alias")["slug"] == "wave"
     published = project.publish("wave", revision=first["revision"])
     assert (Path(published["path"]) / "effect.py").read_bytes() == lf
-    for damaged in [lf[:-1], lf + b"\n", lf.replace(b"return", b" return"), lf + b"# edited\n"]:
+    for damaged in [
+        lf[:-1] + b"\r\n", lf[:-1], lf + b"\n", lf.replace(b"return", b" return"), lf + b"# edited\n"
+    ]:
         stored.write_bytes(damaged)
         with pytest.raises(ValueError, match="package changed"):
             project.inspect("wave")
-
-
-@pytest.mark.parametrize("style", ["crlf"])
-def test_legacy_source_recovery_preserves_pinned_revision(project, style):
-    from hashlib import sha256
-
-    from clipflow.core.files import digest_json
-
-    folder = Path(save(project)["path"])
-    source = folder / "effect.py"
-    lf = source.read_bytes()
-    crlf = lf.replace(b"\n", b"\r\n")
-    original = {"crlf": crlf, "last_crlf": lf[:-1] + b"\r\n", "last_lf": crlf[:-2] + b"\n"}[style]
-    path = folder / "manifest.json"
-    manifest = json.loads(path.read_bytes())
-    del manifest["revision"]
-    manifest["source_sha256"] = sha256(original).hexdigest()
-    manifest["revision"] = revision = digest_json(manifest)
-    path.write_text(json.dumps(manifest))
-    assert project.verified_source("wave", revision) == original
-    assert save(project)["revision"] == revision
-    assert save(project, "alias")["slug"] == "wave"
-    published = project.publish("wave", revision=revision)
-    remote = Path(published["path"])
-    assert (remote / "effect.py").read_bytes() == original
-    (remote / "effect.py").write_bytes(lf)
-    assert project.inspect("wave", personal=True)["revision"] == revision
-    (remote / "preview.mp4").write_bytes(b"changed")
-    with pytest.raises(ValueError, match="package changed"):
-        project.inspect("wave", personal=True)

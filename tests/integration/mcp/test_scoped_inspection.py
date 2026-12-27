@@ -162,7 +162,8 @@ def test_shots_with_lines_share_one_revision_per_request(scoped, tmp_path, monke
     from clipflow.core.contracts.sound.speech import SpeechAnalysis
     from clipflow.editing.review import source_look
     from clipflow.source.catalog import catalog_cache
-    from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
+    from clipflow.source.catalog.catalog_store import SourceCatalog
+    from clipflow.source.scenes.shot_windows import window_version
 
     server, jobs = scoped
     video = tmp_path / "input/a.mp4"
@@ -170,7 +171,7 @@ def test_shots_with_lines_share_one_revision_per_request(scoped, tmp_path, monke
     candidates = [CandidateSegment(asset_id="source", file_path=str(video), source_start=i, source_end=i + 1)
                   for i in range(3)]
     with SourceCatalog(jobs.workspace.catalog()) as store:
-        store.import_source(video, candidates, analysis_version=LEGACY_ANALYSIS_VERSION)
+        store.import_source(video, candidates, analysis_version=window_version())
     fingerprint = Mock(wraps=catalog_cache.fingerprint_source)
     monkeypatch.setattr(catalog_cache, "fingerprint_source", fingerprint)
     monkeypatch.setattr(source_look, "muted_spans", lambda path: [])

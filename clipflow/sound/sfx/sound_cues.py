@@ -110,7 +110,7 @@ def _music_thresholds(energy, rises):
     return gate, quiet, typical
 
 
-def _events(pcm, start, *, adaptive=False, all_drops=False):
+def _events(pcm, *, adaptive=False):
     hop = RATE // 50
     frames = pcm[: len(pcm) // hop * hop].reshape(-1, hop, 2)
     if len(frames) < 45:
@@ -126,11 +126,11 @@ def _events(pcm, start, *, adaptive=False, all_drops=False):
     for i in peaks:
         low, high = _bands(frames[i : i + 3].reshape(-1, 2))
         row = dict(
-            at=start + int(i) / 50,
+            at=int(i) / 50,
             rise=float(rises[i]),
             bass=low,
             treble=high,
-            candidate="kick" if low > 0.55 else "bright attack" if high > 0.3 else "mid attack",
+            candidate="low attack" if low > 0.55 else "bright attack" if high > 0.3 else "mid attack",
         )
         attacks.append(row)
         if 20 <= i <= len(energy) - 20:
@@ -153,18 +153,9 @@ def _events(pcm, start, *, adaptive=False, all_drops=False):
     for silent, indices in groupby(range(len(quiet)), key=quiet.__getitem__):
         ids = list(indices)
         if silent and len(ids) >= 10:
-            pauses.append(dict(start=start + ids[0] / 50, end=start + (ids[-1] + 1) / 50))
+            pauses.append(dict(start=ids[0] / 50, end=(ids[-1] + 1) / 50))
     drops.sort(key=lambda d: -d["score"])
-    for d in drops:
-        d["relative_strength"] = d["score"] / drops[0]["score"]
-    return dict(
-        **({"gate": gate} if all_drops else {}),
-        drops=drops if all_drops else drops[:10],
-        attacks=attacks,
-        pauses=pauses,
-        decoded_end=start + len(frames) / 50,
-        note="20 ms energy candidates. Relative strength is not a probability. Verify against look_song.",
-    )
+    return dict(gate=gate, drops=drops, attacks=attacks, pauses=pauses)
 
 
 def _vocal_intervals(ws, audio, path, start, end):
@@ -191,16 +182,18 @@ def _vocal_intervals(ws, audio, path, start, end):
     return intervals
 
 
-def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seconds=None,
+def music_cues(ws, audio, start, end, adaptive=False, view="context", window_seconds=None,
                pulse_tolerance_ms=None, song_reader=None, music_interpretation_path=None, picture=None):
     """Return candidate changes on the song clock."""
     if not 0 <= start < end or end - start > 120:
         raise ValueError("Use a range of at most 120 seconds.")
+    if view not in ("context", "summary"):
+        raise ValueError("Choose context or summary.")
     if pulse_tolerance_ms is not None and (
-        view == "legacy" or end - start > 30 or pulse_tolerance_ms not in (20, 40, 80) or song_reader is None
+        end - start > 30 or pulse_tolerance_ms not in (20, 40, 80) or song_reader is None
     ):
         raise ValueError("Compare pulses in context or summary over at most 30 s with tolerance 20, 40 or 80 ms.")
-    if window_seconds is not None and (view == "legacy" or not 0 < window_seconds <= 120):
+    if window_seconds is not None and not 0 < window_seconds <= 120:
         raise ValueError("Use window_seconds in (0, 120] with context or summary.")
     if picture is not None:
         from clipflow.source.music.placement import PictureTiming
@@ -209,12 +202,6 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
             raise ValueError("Supply window_seconds for the selected picture duration.")
         picture = PictureTiming.model_validate(picture)
         picture.playback(window_seconds)
-    if view == "legacy":
-        if music_interpretation_path is not None:
-            raise ValueError("Use a music interpretation with context or summary.")
-        return _events(decode_excerpt(ws.audio(audio), start, end - start), start, adaptive=adaptive)
-    if view not in ("context", "summary"):
-        raise ValueError("Choose legacy, context or summary.")
     from clipflow.source.music.music_cues import (
         context_bounds,
         describe_context,
@@ -227,7 +214,7 @@ def music_cues(ws, audio, start, end, adaptive=False, view="legacy", window_seco
               if music_interpretation_path is not None else [])
     first, stop = context_bounds(start, end, RATE)
     pcm = decode_excerpt(source, first / RATE, (stop - first) / RATE)
-    raw = _events(pcm, 0, adaptive=adaptive, all_drops=True)
+    raw = _events(pcm, adaptive=adaptive)
     result = select_context(raw, pcm, first, RATE, start, end)
     if pulse_tolerance_ms is not None:
         song = song_reader(audio, start, end)

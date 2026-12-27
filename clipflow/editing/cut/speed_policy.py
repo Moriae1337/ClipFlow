@@ -1,23 +1,6 @@
 """Playback speed policies for agent-directed editing."""
 
-import math
-from typing import Collection, List, Optional, Sequence, Tuple
-
-
-def resolve_speeds(speeds: Optional[Sequence[Optional[float]]], shot_count: int) -> List[float]:
-    """Validate playback multipliers and fill unspecified speeds with normal playback."""
-    if speeds is None:
-        return [1.0] * shot_count
-    if len(speeds) != shot_count:
-        raise ValueError(f"give speeds: one multiplier or null per shot; got {len(speeds)} for {shot_count} shots")
-    rates = []
-    for i, speed in enumerate(speeds):
-        if speed is None:
-            speed = 1.0
-        if type(speed) not in (int, float) or not math.isfinite(speed) or speed <= 0:
-            raise ValueError(f"speed of shot {i} must be finite and positive")
-        rates.append(float(speed))
-    return rates
+from typing import Collection, List, Sequence, Tuple
 
 
 def protect_dialogue_speeds(speeds: Sequence[float], source_ranges: Sequence[Tuple[float, float]],
@@ -45,25 +28,6 @@ def protect_dialogue_speeds(speeds: Sequence[float], source_ranges: Sequence[Tup
             elif i in curves and i not in locked and i not in curve_only:
                 curve_only.append(i)
     return rates, locked + curve_only
-
-
-def resolve_ramps(ramps, speeds, count):
-    """Merge optional mean speeds before music timing and reject ambiguous overrides."""
-    from clipflow.core.contracts.retiming import IndexedRamp
-
-    rates = resolve_speeds(speeds, count)
-    curves = {}
-    for row in ramps or ():
-        curve = IndexedRamp.model_validate(row)
-        i = curve.clip
-        if i >= count or i in curves:
-            raise ValueError(f"Unknown or duplicate ramp clip {i}")
-        if curve.speed is not None:
-            if speeds and speeds[i] is not None and rates[i] != curve.speed:
-                raise ValueError(f"Conflicting speeds for clip {i}")
-            rates[i] = curve.speed
-        curves[i] = curve
-    return rates, curves
 
 
 def ramp_map(clip, ramp):

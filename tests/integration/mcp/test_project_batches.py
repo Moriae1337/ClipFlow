@@ -11,9 +11,10 @@ import pytest
 
 from clipflow.agent.jobs import EditJobs
 from clipflow.core.hardware import available_memory
+from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project import project_render
-from clipflow.editing.project.project_render import load_project_plan, render_blocks
+from clipflow.editing.project.project_render import render_blocks
 from clipflow.picture.rendering.enhance import interpolation
 
 pytest.importorskip("mcp")

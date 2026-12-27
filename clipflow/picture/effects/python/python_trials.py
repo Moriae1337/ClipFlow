@@ -87,7 +87,7 @@ def _trial_numbers(value):
 
 
 def _signature(effect_id, start, source, rate, params):
-    header = dict(effect=effect_id, start=start, shape=source[0].shape, rate=str(rate), params=params)
+    header = dict(effect=effect_id, start=start, shape=source[0].shape, rate=str(rate), params=_trial_numbers(params))
     check = sha256(digest_json(header).encode())
     for frame in source:
         check.update(frame.tobytes())
@@ -129,7 +129,7 @@ def prepare_python_trial(workspace, effect_id, render, params, *, video, start_f
     if not isinstance(params, VFXParams):
         raise TypeError("Expected VFXParams.")
     settings = params.model_dump(mode="json")
-    check = _signature(effect_id, start_frame, source, rate, _trial_numbers(settings))
+    check = _signature(effect_id, start_frame, source, rate, settings)
     frames = []
     for i, image in enumerate(source):
         ctx = VFXContext(width=width, height=height, fps=float(rate), frame=i, frame_count=duration_frames)
@@ -158,11 +158,8 @@ def prepared_frames(ws, card, candidate, start, source, rate):
     if ws.contained(path) != path or not path.is_file() or path.stat().st_size != np.prod(shape):
         raise ValueError("Missing or incompatible Python trial.")
     data = path.read_bytes()
-    params = candidate.get("params")
-    # Older trials signed the original typed settings. Accept their exact digest too.
-    for settings in (_trial_numbers(params), params):
-        check = _signature(card.key, start, source, rate, settings)
-        check.update(data)
-        if check.hexdigest() == candidate.get("checksum"):
-            return np.frombuffer(data, dtype=np.uint8).reshape(shape)
-    raise ValueError("Python trial changed or belongs to a different preview. Prepare it again.")
+    check = _signature(card.key, start, source, rate, candidate.get("params"))
+    check.update(data)
+    if check.hexdigest() != candidate.get("checksum"):
+        raise ValueError("Python trial changed or belongs to a different preview. Prepare it again.")
+    return np.frombuffer(data, dtype=np.uint8).reshape(shape)

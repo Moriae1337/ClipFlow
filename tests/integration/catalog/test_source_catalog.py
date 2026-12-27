@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from clipflow.core.contracts.media import WINDOW_ANALYSIS_ALGORITHM, CandidateSegment
-from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
+from clipflow.source.catalog.catalog_store import SourceCatalog
 
 
 def candidate(path, start=0.0, end=2.0):
@@ -141,7 +141,7 @@ def test_invalid_motion_cannot_replace_published_evidence(tmp_path, samples):
         assert catalog.get_analysis(first["source_id"], "v1") == first
 
 
-def test_default_analysis_prefers_legacy_then_published_job_then_direct_import(tmp_path):
+def test_default_analysis_prefers_published_job_then_direct_import(tmp_path):
     source = tmp_path / "source.mp4"
     source.write_bytes(b"source")
     rows = [candidate(source), candidate(source, 2, 4)]
@@ -160,6 +160,5 @@ def test_default_analysis_prefers_legacy_then_published_job_then_direct_import(t
             db.execute("INSERT INTO window_manifests VALUES (?, '{}', 60, 30, 30, '{}')", (cursor.lastrowid,))
         assert catalog.get_analysis(source_id) == published
         assert catalog.shot_count(source_id) == 1
-        catalog.import_source(source, rows, analysis_version=LEGACY_ANALYSIS_VERSION)
-        assert catalog.get_analysis(source_id)["analysis_version"] == LEGACY_ANALYSIS_VERSION
-        assert catalog.shot_count(source_id) == 2
+        catalog.import_source(source, rows, analysis_version="unrelated")
+        assert catalog.get_analysis(source_id) == published

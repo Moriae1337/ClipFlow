@@ -21,6 +21,7 @@ from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
 from clipflow.core.contracts.sound.audio_timeline import AudioLock
 from clipflow.core.files import digest_json, source_signature, write_json_atomic
 from clipflow.core.hardware import available_memory
+from clipflow.core.plans import load_project_plan
 from clipflow.core.processes import timed_operation
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project.project_join import (
@@ -346,16 +347,6 @@ def _animate(ws, folder, pieces, animation):
     details = snapshot(folder, bound)
     render_video(base, output, bound, include_audio=False)
     return output, details
-
-
-def load_project_plan(ws: Workspace, name: str, *, allow_edit_snapshot: bool = False) -> ProjectPlan:
-    """Load a project document, optionally accepting a timed edit snapshot for inspection."""
-    raw = ws.document(name, ".json", 16).read_bytes()
-    if allow_edit_snapshot:
-        data = json.loads(raw)
-        if isinstance(data, dict) and "edit" not in data and data.get("transition_fps"):
-            return ProjectPlan.model_validate(dict(edit=data, fps=data["transition_fps"]))
-    return ProjectPlan.model_validate_json(raw)
 
 
 def with_checked_audio(ws, plan: ProjectPlan, audio_lock: Optional[AudioLock] = None) -> ProjectPlan:

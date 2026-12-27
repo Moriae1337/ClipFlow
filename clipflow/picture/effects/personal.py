@@ -1,4 +1,4 @@
-"""Store explicitly selected effect snapshots and their immutable sound assets."""
+"""Store visual recipes explicitly published to the personal library."""
 
 import base64
 import re
@@ -26,66 +26,45 @@ class Publication(BaseModel):
         return dict(scope="personal", description=self.description, tags=self.tags)
 
 
-class SoundPublication(Publication):
-    """Collect selected SFX recordings with a pinned recipe version."""
-
-    recipe_version: str = Field(pattern=r"^[0-9a-f]{64}$")
-
-
 class _Entry(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: Literal["clipflow.personal/1"]
-    request: SoundPublication | Publication
+    request: Publication
     snapshot: str
     checksum: str
 
 
-def _folder(kind):
+def _folder():
     root = library_root()
-    if root is None:
-        raise ValueError("Set CLIPFLOW_DATA_DIR or CLIPFLOW_LIBRARY_DIR for personal recipes.")
-    if kind not in {"vfx", "sfx", "assets"}:
-        raise ValueError("Invalid library folder.")
-    return direct(root / "effects" / kind)
+    return direct(root / "effects" / "vfx" / "recipes") if root else None
 
 
-def keys(kind):
-    """Discover personal entries without creating a library."""
-    if library_root() is None:
-        return []
-    folder = _folder(kind)
-    roots = [folder]
-    if kind == "vfx":
-        roots.append(direct(folder / "recipes"))
-    return sorted({p.stem for root in roots for p in root.glob("*.json")})
+def keys():
+    """Discover personal recipes without creating a library."""
+    folder = _folder()
+    return sorted(path.stem for path in folder.glob("*.json")) if folder else []
 
 
-def _path(kind, key):
+def _path(key):
     if not re.fullmatch("[0-9a-f]{64}", key):
         raise ValueError("Invalid personal recipe ID.")
-    folder = _folder(kind)
-    if kind == "vfx":
-        current = direct(folder / "recipes" / (key + ".json"))
-        if current.exists():
-            return current
-        legacy = direct(folder / (key + ".json"))
-        return legacy if legacy.exists() else current
+    folder = _folder()
+    if folder is None:
+        raise ValueError("Set CLIPFLOW_DATA_DIR or CLIPFLOW_LIBRARY_DIR for personal recipes.")
     return direct(folder / (key + ".json"))
 
 
-def read(kind, key):
+def read(key):
     """Verify a portable snapshot and preserve its exact original byte revision."""
-    path = _path(kind, key)
+    path = _path(key)
     if not path.is_file() or path.stat().st_size > 12 * 1024 * 1024:
         raise ValueError("Missing or oversized personal recipe.")
     entry = _Entry.model_validate_json(path.read_bytes())
     request = entry.request
-    audio = kind == "sfx"
     raw = base64.b64decode(entry.snapshot, validate=True)
     if (
-        isinstance(request, SoundPublication) != audio
-        or request.recipe_id != (key if audio else "custom:" + key)
-        or sha256(raw).hexdigest() != (request.recipe_version if audio else key)
+        request.recipe_id != "custom:" + key
+        or sha256(raw).hexdigest() != key
         or entry.checksum != _checksum(request, raw)
     ):
         raise ValueError("Modified personal recipe.")
@@ -96,13 +75,11 @@ def _checksum(request, raw):
     return sha256(request.model_dump_json().encode() + raw).hexdigest()
 
 
-def publish(request, raw):
-    """Commit the entry last so partial media copies never appear in discovery."""
-    audio = isinstance(request, SoundPublication)
-    kind = "sfx" if audio else "vfx"
+def publish(request: Publication, raw: bytes):
+    """Save the snapshot atomically and reuse an identical publication."""
     key = request.recipe_id.removeprefix("custom:")
-    path = _path(kind, key)
-    if sha256(raw).hexdigest() != (request.recipe_version if audio else key):
+    path = _path(key)
+    if request.recipe_id != "custom:" + key or sha256(raw).hexdigest() != key:
         raise ValueError("Recipe changed during publication.")
     entry = _Entry(
         format="clipflow.personal/1",
@@ -114,7 +91,7 @@ def publish(request, raw):
         write_json_atomic(path, entry.model_dump(), overwrite=False)
         reused = False
     except FileExistsError:
-        if read(kind, key) != (raw, request.metadata()):
+        if read(key) != (raw, request.metadata()):
             raise ValueError("Personal recipe already exists with different metadata.") from None
         reused = True
     return dict(**request.model_dump(), scope="personal", reused=reused)

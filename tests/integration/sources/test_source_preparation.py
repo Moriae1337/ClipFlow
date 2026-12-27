@@ -5,9 +5,10 @@ import pytest
 from clipflow.core.contracts.media import CandidateSegment
 from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
 from clipflow.source import preparation
-from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
+from clipflow.source.catalog.catalog_store import SourceCatalog
 from clipflow.source.dialogue import whisper
 from clipflow.source.dialogue.transcript_store import get_transcript, latest_transcript_id
+from clipflow.source.scenes.shot_windows import window_version
 
 
 @pytest.fixture
@@ -17,7 +18,7 @@ def indexed(tmp_path):
     shots = [CandidateSegment(asset_id="v", file_path=str(video), source_start=i, source_end=i + 1)
              for i in range(3)]
     with SourceCatalog(catalog) as database:
-        source_id = database.import_source(video, shots, analysis_version=LEGACY_ANALYSIS_VERSION)
+        source_id = database.import_source(video, shots, analysis_version=window_version())
     return video, catalog, source_id
 
 

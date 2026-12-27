@@ -195,19 +195,11 @@ def _render_docs(action: str | None) -> dict:
     topics = ("performance", "python-rendering", "effect-performance")
     if action is None:
         return dict(actions=topics, usage="Use project_context(guide_for='docs', action='<topic>').")
-    # Older projects may still have locally edited skills with the original topic names.
-    topic = {
-        "python-vfx": "python-rendering",
-        "edit-sources": "python-rendering",
-        "custom-vfx": "python-rendering",
-        "fast-effects": "effect-performance",
-        "effect-benchmarks": "effect-performance",
-    }.get(action, action)
-    if topic not in topics:
+    if action not in topics:
         raise ValueError(f"Unknown rendering guide. Choose from {', '.join(topics)}.")
     path = bundled_file(PERFORMANCE)
-    if topic != "performance":
-        path = path.parent / "references" / f"{topic}.md"
+    if action != "performance":
+        path = path.parent / "references" / f"{action}.md"
     return dict(topic=action, markdown=path.read_text(encoding="utf8"))
 
 

@@ -347,11 +347,9 @@ class EditJobs:
         catalog_path: Optional[str] = None, lines: Optional[list] = None, previous: Optional[list] = None,
         trims: Optional[list] = None, holds: Optional[list] = None, own_lines: bool = False,
         events: Optional[list[dict]] = None,
-        speeds: Optional[list] = None,
         include_words: bool = False,
         auto_shift: bool = False,
         cut_times: Optional[list] = None,
-        ramps: Optional[list[dict]] = None,
         retiming: Optional[list[dict]] = None,
     ) -> dict:
         """Time the agent's shots and lines for a planned chapter in a new run folder; see `agent_cut.try_cut`."""
@@ -364,9 +362,11 @@ class EditJobs:
         directory = self.workspace.create_run("cut-" + uuid4().hex)
         source = self.workspace.video(video)
         # Only given options are passed and logged.
-        timing: dict[str, Any] = {name: value for name, value in dict(
-            cut_times=list(cut_times) if cut_times is not None else None, retiming=retiming, ramps=ramps,
-            speeds=list(speeds) if speeds is not None else None).items() if value is not None}
+        timing: dict[str, Any] = {}
+        if cut_times is not None:
+            timing["cut_times"] = list(cut_times)
+        if retiming is not None:
+            timing["retiming"] = retiming
         words: dict[str, Any] = {"include_words": True} if include_words else {}
         result = try_cut(source, list(shots) if shots else None, song, directory / "cut.mp4",
                          music_start=float(music_start), duration=float(duration), catalog=catalog,

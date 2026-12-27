@@ -18,7 +18,7 @@ from clipflow.core.sqlite import connect_sqlite
 from clipflow.live.activity import revision_key
 from clipflow.live.descriptions import read
 from clipflow.live.version_changes import read_plan
-from clipflow.live.versions import current_session, session_files
+from clipflow.live.versions import session_files
 
 DB = ".journal.sqlite3"
 KEPT = 5000  # Rows per Live folder; the oldest go first.
@@ -228,39 +228,14 @@ def _session(folder: Path) -> float:
         return 0.0
 
 
-def _recent(folder: Path) -> list[dict]:
-    """Calls the older 64-event status file still holds, one row per call."""
-    try:
-        events = json.loads((folder / ".activity.json").read_text(encoding="utf8"))
-    except (OSError, ValueError):
-        return []
-    rows: dict[str, dict] = {}
-    session = _session(folder)
-    for event in events if isinstance(events, list) else []:
-        try:
-            if event["started"] >= session:
-                rows[event["call"]] = dict(call=event["call"], session=session, started=event["started"],
-                                           ms=event.get("ms") or 0, route=event["route"], phase=event["phase"],
-                                           text=describe(event["route"], {})[0], note="",
-                                           version=event.get("render") or event.get("marker"), seconds=None,
-                                           files=None, found=None)
-        except (KeyError, TypeError):
-            continue
-    return list(rows.values())
-
-
-def _columns(db) -> set[str]:
-    return {row[1] for row in db.execute("PRAGMA table_info(calls)")}
-
-
 def _read(folder: Path, started: float) -> list[dict]:
-    """One session's calls, oldest first. Columns an older journal lacks are None."""
+    """Read one session's calls, oldest first."""
     if not (folder / DB).is_file():
         return []
     with closing(sqlite3.connect(f"{(folder / DB).resolve().as_uri()}?mode=ro", uri=True)) as db:
-        names = [name for name in _COLUMNS if name in _columns(db)]
-        return [{**dict.fromkeys(_COLUMNS), **dict(zip(names, row))} for row in db.execute(
-            f"SELECT {', '.join(names)} FROM calls WHERE session = ? ORDER BY started", (started,))]
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute(
+            f"SELECT {', '.join(_COLUMNS)} FROM calls WHERE session = ? ORDER BY started", (started,))]
 
 
 def files(folder: Path, session: Optional[str] = None) -> list[str]:
@@ -283,25 +258,17 @@ def forget(folder: Path, session: float) -> None:
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
 
-def _insert(db, row: dict) -> None:
-    db.execute(f"INSERT OR IGNORE INTO calls ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})",
-               [row[key] for key in _COLUMNS])
-
-
 def begin(folder: Path, call: str, route: str, options: dict, started: float) -> None:
     """Record that a call started."""
-    fresh = not (folder / DB).exists()
     with closing(connect_sqlite(folder / DB)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS calls (call TEXT PRIMARY KEY, session REAL, started REAL, ms INTEGER, "
                    "route TEXT, phase TEXT, text TEXT, note TEXT, version TEXT, seconds REAL, files TEXT, found TEXT)")
-        for column in {"files", "found"} - _columns(db):  # A journal from before searches were kept.
-            db.execute(f"ALTER TABLE calls ADD COLUMN {column} TEXT")
-        for row in _recent(folder) if fresh else ():
-            _insert(db, row)
         text, note = describe(route, options)
-        _insert(db, dict(call=call, session=_session(folder), started=started, ms=0, route=route, phase="started",
-                         text=text, note=note, version=None, seconds=_seconds(options),
-                         files=json.dumps(opened(options), ensure_ascii=False), found=None))
+        db.execute(
+            f"INSERT OR IGNORE INTO calls ({', '.join(_COLUMNS)}) VALUES ({', '.join('?' * len(_COLUMNS))})",
+            (call, _session(folder), started, 0, route, "started", text, note, None, _seconds(options),
+             json.dumps(opened(options), ensure_ascii=False), None),
+        )
         db.execute("DELETE FROM calls WHERE rowid <= (SELECT MAX(rowid) FROM calls) - ?", (KEPT,))
 
 
@@ -323,7 +290,7 @@ def finish(folder: Path, call: str, phase: str, ms: int, error: str = "", versio
 def stamp(folder: Path) -> tuple:
     """Change whenever `entries` may return something else."""
     found: list[Optional[int]] = []
-    for name in (DB, ".activity.json", ".session.json", "."):  # The folder itself changes with a new description.
+    for name in (DB, ".session.json", "."):  # The folder itself changes with a new description.
         try:
             found.append((folder / name).stat().st_mtime_ns)
         except OSError:
@@ -339,14 +306,10 @@ def entries(folder: Path, session: Optional[str] = None) -> list[dict]:
     `version` (a snapshot key or None), `seconds` (a time on that version or None), `found` (what a search
     returned, each with `used`: whether the next version's plan has it) and `tab` (its Library tab).
     """
-    rows, started = [], _session(folder) if session is None else float(session)
     try:
-        if (folder / DB).is_file():
-            rows = _read(folder, started)
-        elif session in (None, current_session(folder)):
-            rows = _recent(folder)
+        rows = _read(folder, _session(folder) if session is None else float(session))
     except sqlite3.Error:
-        pass
+        rows = []
     now, found = time.time(), []
     for row in rows:
         if row["phase"] in WORKING:

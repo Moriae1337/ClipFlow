@@ -1,4 +1,4 @@
-"""Offline checks of optional song-clock evidence and the original cue response."""
+"""Offline checks of song-clock evidence and cue selection."""
 
 from types import SimpleNamespace
 
@@ -40,10 +40,13 @@ def test_zoom_preserves_sample_across_201_requests(step, adaptive, shift):
     assert left["attacks"] == left["drops"] == []
 
 
-def test_default_preserves_old_response_and_validation(step):
+def test_default_includes_context_at_the_left_boundary(step):
     step[2 * RATE:] = 0.1
-    assert inspect(2, 4) == sound_cues._events(step[2 * RATE:4 * RATE], 2)
-    assert inspect(2, 4)["attacks"] == []
+    result = inspect(2, 4)
+    assert result == inspect(2, 4, view="context")
+    assert [a["sample"] for a in result["attacks"]] == [2 * RATE]
+    with pytest.raises(ValueError, match="context or summary"):
+        inspect(2, 4, view="legacy")
     for bounds in [(-1, 3), (0, 121), (1, 1)]:
         with pytest.raises(ValueError, match="120"):
             inspect(*bounds, view="context")

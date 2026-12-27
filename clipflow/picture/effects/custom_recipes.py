@@ -64,8 +64,8 @@ def _file(ws: Workspace, key: str) -> Path:
 
 def load_recipe(ws: Workspace, key: str) -> Snapshot:
     path = _file(ws, key)
-    if not path.exists() and key[7:] in personal.keys("vfx"):
-        return Snapshot.model_validate_json(personal.read("vfx", key[7:])[0])
+    if not path.exists() and key[7:] in personal.keys():
+        return Snapshot.model_validate_json(personal.read(key[7:])[0])
     if not path.is_file() or path.stat().st_size > _LIMIT:
         raise ValueError("Missing or oversized custom recipe.")
     data = path.read_bytes()
@@ -143,7 +143,7 @@ def save_custom(
                         path=dest.relative_to(ws.root).as_posix(),
                         duplicate_check=report,
                     )
-                data, _ = personal.read("vfx", key[7:])
+                data, _ = personal.read(key[7:])
                 break
     if report is None:
         report = recipe_check(ws, key, recipe)
@@ -194,10 +194,10 @@ def list_custom(ws: Workspace, *, include_usage: bool = False) -> dict:
         except (OSError, ValueError):
             invalid.append(path.name)
     local = {item["id"]: item for item in items}
-    for digest in personal.keys("vfx"):
+    for digest in personal.keys():
         key = "custom:" + digest
         try:
-            raw, labels = personal.read("vfx", digest)
+            raw, labels = personal.read(digest)
             if key in local:
                 local[key].update(labels)
             elif not _file(ws, key).exists():

@@ -21,7 +21,6 @@ MODELS = {
     "upscale_realbasicvsr": ("CLIPFLOW_ENHANCEMENT_DIR", "enhancement", "Compressed video won't be cleaned up."),
     "semantic": (None, None, "Visual effect search will use keywords only."),
 }
-_LEGACY_DEMUCS = "955717e8-8726e21a.th"  # Older ClipFlow versions downloaded this copy into torch's cache.
 
 
 def _names(profile: str) -> list[str]:
@@ -64,26 +63,17 @@ def _hub(profile: str):
     return cache.delete_revisions(snapshot.name), files, snapshot
 
 
-def _legacy_demucs() -> Path:
-    home = os.getenv("TORCH_HOME") or os.path.join(os.getenv("XDG_CACHE_HOME") or "~/.cache", "torch")
-    return Path(home).expanduser() / "hub/checkpoints" / _LEGACY_DEMUCS
-
-
 def _separate_demucs() -> list[Path]:
     """The Demucs files outside the Hub cache."""
     from clipflow.source.dialogue.demucs import onnx_file
 
-    return [path for path in (_legacy_demucs(), onnx_file()) if path.is_file() and not path.is_symlink()]
+    path = onnx_file()
+    return [path] if path.is_file() and not path.is_symlink() else []
 
 
 def _files(profile: str, folder: Path) -> list[Path]:
-    """The model's files in `folder` and in older per-checkout stores, which would otherwise be offered again."""
-    name = MODELS[profile][1]
-    if name is None:
-        return []
-    folders = [folder, Path.cwd() / ".clipflow-models" / name, settings.CHECKOUT_MODELS / name]
-    return [path for place in dict.fromkeys(p.absolute() for p in folders)
-            for path in (place / file for file in _names(profile)) if path.is_file() and not path.is_symlink()]
+    """List model files only in the active managed folder."""
+    return [path for path in (folder / file for file in _names(profile)) if path.is_file() and not path.is_symlink()]
 
 
 def plan(profile: str) -> Optional[dict]:
@@ -104,7 +94,7 @@ def plan(profile: str) -> Optional[dict]:
         return dict(kind="delete", folders=folders + [str(p) for p in extra], size=size, shared=True, impact=impact)
     default = model_directory(None, Path(".clipflow-models") / name).absolute()
     folder = Path(os.environ.get(key) or default).absolute()
-    if folder != default and ".clipflow-models" not in folder.parts:
+    if folder != default:
         if not settings.load().get(key) or os.environ.get(key) != settings.load()[key]:
             return None  # Set outside ClipFlow's settings.
         return dict(kind="forget", folders=[str(folder)], size=0, shared=False, impact=impact)

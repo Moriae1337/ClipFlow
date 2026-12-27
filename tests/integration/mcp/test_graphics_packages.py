@@ -99,7 +99,7 @@ def test_hyperframes_cross_project_roundtrip(projects):
     ])
 def test_modified_package_cannot_be_checked_out(projects, name):
     a, b = projects
-    scene(a, "blender")
+    graphics_bundle.record_render(scene(a, "blender"))
     ref = sdk.save_graphics_overlay(a.root, **OPTIONS)
     (b.visual_asset(ref).parent / name).write_bytes(b"changed")
     with pytest.raises(ValueError):
@@ -113,6 +113,9 @@ def test_snapshot_and_project_scope(projects, choose_project_folder):
     root = scene(a)
     options = dict(OPTIONS, personal=False)
     folder = choose_project_folder(a.root)
+    with pytest.raises(ValueError, match="Missing graphics package file: manifest"):
+        sdk.save_graphics_overlay(a.root, **options)
+    graphics_bundle.record_render(root)
     ref = sdk.save_graphics_overlay(a.root, **options)
     assert ref.startswith(folder + "/custom/")
     choose_project_folder(None)
@@ -120,11 +123,11 @@ def test_snapshot_and_project_scope(projects, choose_project_folder):
     assert sdk.checkout_overlay_source(a.root, ref)["engine"] == "hyperframes"
     (root / "scene/logo.png").write_bytes(b"alternate source")
     choose_project_folder(a.root)
-    assert sdk.save_graphics_overlay(a.root, **options) != ref
-    graphics_bundle.record_render(root)
-    (root / "scene/logo.png").write_bytes(b"modified")
     with pytest.raises(ValueError, match="checksum"):
         sdk.save_graphics_overlay(a.root, **options)
+    (root / "manifest.json").unlink()
+    graphics_bundle.record_render(root)
+    assert sdk.save_graphics_overlay(a.root, **options) != ref
 
 
 def test_bounded_control_hint_and_damaged_sidecar(projects):
@@ -135,6 +138,7 @@ def test_bounded_control_hint_and_damaged_sidecar(projects):
     path = root / "title.mov.graphics.json"
     path.write_text(json.dumps(dict(json.loads(path.read_text()), parameters=params)))
     (root / "params.json").write_text(json.dumps(params))
+    graphics_bundle.record_render(root)
     ref = sdk.save_graphics_overlay(a.root, **OPTIONS)
     hint = audition_controls(b, ref)
     assert hint["more_controls"] and len(hint["controls"]) == 8

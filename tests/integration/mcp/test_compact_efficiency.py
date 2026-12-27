@@ -145,8 +145,6 @@ def test_render_guides_come_from_the_host(tmp_path, monkeypatch):
         reply = call(server, "project_context", guide_for="docs", action=topic)
         source = root / skill / ("SKILL.md" if topic == "performance" else f"references/{topic}.md")
         assert json.loads(reply[0].text)["markdown"] == source.read_text(encoding="utf8")
-    reply = call(server, "project_context", guide_for="docs", action="python-vfx")
-    assert json.loads(reply[0].text)["markdown"] == (root / skill / "references/python-rendering.md").read_text("utf8")
     with pytest.raises(ToolError, match="Unknown rendering guide"):
         call(server, "project_context", guide_for="docs", action="../README")
 

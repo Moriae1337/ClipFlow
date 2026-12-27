@@ -696,9 +696,9 @@ def test_jobs_plan_song_keeps_the_plan_for_try_cut(monkeypatch, tmp_path):
     assert seen["needs"] == [0]
     assert seen["own_lines"] is False and seen["events"] is None
     assert seen["auto_shift"] is False
-    assert "speeds" not in seen
-    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 20.0, speeds=[0.5])
-    assert seen["speeds"] == [0.5]
+    assert "retiming" not in seen
+    jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 0.0, 20.0, retiming=[dict(clip=0, speed=0.5)])
+    assert seen["retiming"] == [dict(clip=0, speed=0.5)]
     events = [dict(clip=0, source_event=12, target_beat=20.5)]
     jobs.try_cut("v.mp4", ["a"], [0], "s.mp3", 20.0, 20.0, own_lines=True, auto_shift=True, events=events)
     assert seen["auto_shift"] is True
@@ -832,7 +832,7 @@ def test_try_cut_respects_short_endings_and_checks_the_last_need(monkeypatch, tm
 
 
 @pytest.mark.parametrize("timing, muted", [
-    (dict(speeds=[0.25, 0.5], ramps=[dict(clip=0, entry=1.5, exit=0.5)]), [(1, 2)]),
+    (dict(retiming=[dict(clip=0, speed=0.25, entry=1.5, exit=0.5), dict(clip=1, speed=0.5)]), [(1, 2)]),
     (dict(retiming=[dict(clip=0, speed=0.25, entry=1.5, exit=0.5), dict(clip=1, speed=0.5)]), [(10, 14)]),
     (dict(retiming=[dict(clip=0, speed=0.25, interpolation="rife"), dict(clip=1, speed=0.5, interpolation="rife")]), [(10, 14)]),
 ])
@@ -865,7 +865,7 @@ def test_try_cut_resolves_inherited_dialogue_before_timing(monkeypatch, tmp_path
     assert result["status"] == "ok"
     assert any("clip 1 overlaps a part with no sound" in note for note in result["notes"]) == bool(muted)
     assert "ramp" not in result["clips"][0]
-    if timing.get("retiming") and "interpolation" in timing["retiming"][1]:
+    if "interpolation" in timing["retiming"][1]:
         saved = json.loads((tmp_path / "cut.edit_plan.json").read_text())["clips"]
         assert saved[1]["interpolation"] == "rife" and saved[1]["time_map"]
         assert not saved[0].get("time_map")
@@ -1014,7 +1014,7 @@ def test_activity_window_preserves_bounds_and_previous_energy():
     assert song_plan.activity_window(data, 0, 1)["intervals"] == [[0, 1, -15, None, None, 2, 2]]
 
 
-def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch):
+def test_look_song_reuses_activity_and_rebuilds_invalid_cache(tmp_path, monkeypatch):
 
     audio = tmp_path / "track.wav"
     audio.write_bytes(b"fixture")
@@ -1034,9 +1034,9 @@ def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch)
     assert first["activity"]["intervals"] == [[0, 2, -10, None, 4, 3, 1.5]]
     assert len(calls) == 1
     cache = folder / "activity-v1.json"
-    legacy = json.loads(cache.read_text())
-    legacy.pop("tempo_checked")
-    for count, content in enumerate([json.dumps(legacy), None, "{", '{"audio_sha256":"wrong"}'], 2):
+    incomplete = json.loads(cache.read_text())
+    incomplete.pop("tempo_checked")
+    for count, content in enumerate([json.dumps(incomplete), None, "{", '{"audio_sha256":"wrong"}'], 2):
         if content is None:
             cache.unlink()
         else:
@@ -1044,24 +1044,6 @@ def test_look_song_reuses_activity_and_upgrades_old_cache(tmp_path, monkeypatch)
         assert song_plan.look_song(audio, folder, 0, 1) == first
         assert song_plan.look_song(audio, folder, 0, 1) == first
         assert len(calls) == count
-
-
-@pytest.mark.parametrize("count", [1, 2])
-def test_old_song_summary_checks_pulse_without_reanalysis_or_rewriting(tmp_path, count):
-    summary = tmp_path / "song.json"
-    old = dict(energy=[dict(start=0, end=5, level=4, beats=True)])
-    summary.write_text(json.dumps(old))
-    (tmp_path / "music.json").write_text(json.dumps(dict(music=dict(beats=[{}] * count))))
-    result = song_plan.look_song("unavailable.wav", tmp_path)
-    assert result["energy"] == [dict(start=0, end=5, level=4, beats=count >= 2)]
-    assert json.loads(summary.read_text()) == old
-
-
-def test_old_summary_remains_readable_when_detail_is_damaged(tmp_path):
-    summary = dict(energy=[dict(start=0, end=5, level=4, beats=True)])
-    (tmp_path / "song.json").write_text(json.dumps(summary))
-    (tmp_path / "music.json").write_text("{")
-    assert song_plan.look_song("unavailable.wav", tmp_path) == summary
 
 
 def test_look_song_zooms_into_a_short_range_only(monkeypatch, tmp_path):
@@ -1098,7 +1080,7 @@ def test_try_cut_gives_each_use_of_a_repeated_shot_its_own_need(monkeypatch, tmp
     chapter = dict(needs=["the look", "the strike"], source=[0.0, 10.0], min_hold=1 / 30)
     result = agent_cut.try_cut("v.mp4", ["aaaaaaaa", "aaaaaaaa"], "a.mp3", tmp_path / "cut.mp4", music_start=0,
                                duration=2.05, catalog=tmp_path / "c.sqlite3", chapter=chapter, needs=[0, 1],
-                               music=tmp_path / "music.json", cut_times=[2], speeds=[1, 0.25],
+                               music=tmp_path / "music.json", cut_times=[2], retiming=[dict(clip=1, speed=0.25)],
                                trims=[[0.0, 3.0], [3.034, 8.0]], holds=[2, 0.05])
     assert result["problems"] == []
     assert [c["wanted"] for c in result["clips"]] == [2, 0.05]
@@ -1306,7 +1288,6 @@ def test_try_cut_cuts_the_planned_moments_when_shots_are_left_out(monkeypatch, t
     moments[1]["speed"] = 0.5
     for tag, options, expected in [
         ("inherit", {}, [1.0, 0.5]),
-        ("override", dict(speeds=[None, 1.0]), [1.0, 1.0]),
         ("clear", dict(retiming=[]), [1.0, 1.0]),
         ("replace", dict(retiming=[dict(clip=0, speed=0.8)]), [0.8, 1.0]),
     ]:
@@ -1611,10 +1592,10 @@ def test_plan_song_notes_moments_from_a_part_with_no_sound(monkeypatch):
     assert "shot00003" in silent[0] and "30.0-60.0 s" in silent[0]
 
 
-@pytest.mark.parametrize("legacy", [dict(speeds=[1])])
-def test_sparse_and_legacy_are_mutually_exclusive(tmp_path, legacy):
+def test_duplicate_retiming_is_rejected_before_reading_media(tmp_path):
     result = agent_cut.try_cut("v.mp4", ["aaaaaaaa"], "m.mp3", tmp_path / "cut.mp4",
                                catalog=tmp_path / "c", music_start=0, duration=2,
-                               chapter=dict(needs=["beat"], source=[0, 4]), needs=[0], retiming=[], **legacy)
+                               chapter=dict(needs=["beat"], source=[0, 4]), needs=[0],
+                               retiming=[dict(clip=0, speed=0.5), dict(clip=0, entry=1.5, exit=0.5)])
     assert result["plan"] is None
-    assert "Use retiming alone" in result["problems"][0]
+    assert "duplicate retiming clip 0" in result["problems"][0]

@@ -84,7 +84,7 @@ def _listed_clips(cut: CutAttempt) -> List[dict]:
     speech, rows = cut.evidence.speech, []
     for i, (clip, shot, need) in enumerate(zip(cut.clips, cut.evidence.picked, cut.needs, strict=True)):
         row = dict(scene=i, shot=shot["shot_id"][:SHOT_ID_CHARS])
-        if cut.retiming is not None or cut.speeds is not None or cut.ramps:
+        if cut.retiming is not None:
             row.update(requested_speed=cut.requested[i], speed=cut.rates[i])
         if i in cut.curves:
             row["ramp"] = cut.curves[i].model_dump()

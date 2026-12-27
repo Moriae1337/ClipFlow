@@ -16,9 +16,6 @@ from clipflow.live.versions import publish
 from clipflow.live.versions import session_files as _session_files
 from clipflow.setup import api_keys, settings
 
-# Isolated mode ignores PYTHONPATH and the workspace's own modules, so name the running copy of ClipFlow.
-_PLAYER = ("import sys; root = sys.argv.pop(1); root in sys.path or sys.path.insert(0, root); "
-           "from clipflow.cli import main; sys.exit(main(sys.argv[1:]))")
 _opened: dict[Path, subprocess.Popen] = {}  # A player can take a few seconds to register.
 _offered: set[Path] = set()  # Folders whose player was opened or already open; one the user closed stays closed.
 
@@ -111,8 +108,9 @@ def open_for_edit(folder: Path, base: Path) -> bool:
             target = gui if gui.is_file() else exe_dir / f"clipflow{suffix}"
             command = [str(target), "live", "--folder", str(folder)]
         else:
-            command = [sys.executable, "-I", "-c", _PLAYER, str(Path(__file__).resolve().parents[2]),
-                       "live", "--folder", str(folder)]
+            command = processes.isolated_python(
+                "from clipflow.cli import main; sys.exit(main())", "live", "--folder", str(folder)
+            )
         env = api_keys.outside(settings.outside())
         if sys.platform.startswith("linux"):
             env = _screen(env)

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 from clipflow.core.contracts.layer import VisualLayer
 from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
@@ -67,7 +67,7 @@ class ProjectPlan(_Record):
 
     @model_serializer(mode="wrap")
     def serialize_project(self, handler):
-        """Preserve legacy project JSON without layers or a checked mix."""
+        """Omit absent layers and audio locks to keep project revisions stable."""
         data = handler(self)
         if self.audio_lock is None:
             data.pop("audio_lock", None)
@@ -75,22 +75,10 @@ class ProjectPlan(_Record):
             data.pop("layers", None)
         return data
 
-    @model_validator(mode="before")
-    @classmethod
-    def drop_empty_titles(cls, value):
-        """Open projects saved while ClipFlow drew titles and ASS subtitles, unless they contain any."""
-        former = ("typography", "subtitles")
-        if isinstance(value, dict) and any(key in value for key in former):
-            if any(value.get(key) for key in former):
-                raise ValueError(
-                    "ClipFlow no longer draws titles or ASS subtitles. Render them with HyperFrames and add a layer.")
-            value = {key: item for key, item in value.items() if key not in former}
-        return value
-
     @field_validator("edit", mode="before")
     @classmethod
     def reject_unknown_edit_fields(cls, value):
-        """Refuse fields from newer clip and edit schemas before legacy parsing drops them."""
+        """Reject unknown edit fields before nested models can discard them."""
         if isinstance(value, dict):
 
             def check(item, schema):

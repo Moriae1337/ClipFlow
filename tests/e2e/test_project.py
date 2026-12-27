@@ -64,16 +64,18 @@ def test_project(tmp_path, monkeypatch):
         ),
     )
     assert render_project(ws, plan)["total"] == 24
-    legacy = plan.model_dump(mode="json")
-    assert "layers" not in legacy
-    assert ProjectPlan(**legacy, layers=[]).model_dump_json() == plan.model_dump_json()
+    snapshot = plan.model_dump(mode="json")
+    assert "layers" not in snapshot
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        ProjectPlan(**snapshot, typography=None, subtitles=None)
+    assert ProjectPlan(**snapshot, layers=[]).model_dump_json() == plan.model_dump_json()
     title = dict(id="title", source_id="title.png", start_frame=23, duration_frames=1)
-    layered = ProjectPlan(**legacy, layers=[title])
+    layered = ProjectPlan(**snapshot, layers=[title])
     restored = ProjectPlan.model_validate_json(layered.model_dump_json())
     assert restored == layered
     for change, message in (({"duration_frames": 2}, "extends beyond"), ({"id": "base"}, "Duplicate layer")):
         with pytest.raises(ValueError, match=message):
-            render_project(ws, ProjectPlan(**legacy, layers=[{**title, **change}]))
+            render_project(ws, ProjectPlan(**snapshot, layers=[{**title, **change}]))
     with pytest.raises(FileNotFoundError, match="title.png"):
         render_project(ws, restored, render=True)
     from PIL import Image
