@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
@@ -29,7 +30,24 @@ PROFILES = (*_PUBLISHED, "semantic")  # MiniLM's authors publish its export them
 @lru_cache(maxsize=1)
 def manifest() -> dict:
     """The published repository, its revision, and the size and SHA-256 of every file."""
-    return json.loads(Path(__file__).with_name("onnx_models.json").read_text(encoding="utf-8"))
+    catalog = json.loads(Path(__file__).with_name("onnx_models.json").read_text(encoding="utf-8"))
+    override = os.environ.get("CLIPFLOW_ONNX_SOURCE", "")
+    match = re.fullmatch(r"([\w-][\w.-]*/[\w-][\w.-]*)@([0-9a-f]{40})", override)
+    if match:
+        catalog.update(repository=match[1], revision=match[2], private=True)
+    return catalog
+
+
+def _private_open(request, timeout):
+    """Authenticate only the original Hub request, never the storage redirect."""
+    from urllib.request import urlopen
+
+    from huggingface_hub import get_token
+
+    token = get_token()
+    if token:
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+    return urlopen(request, timeout=timeout)
 
 
 def published() -> bool:
@@ -108,6 +126,8 @@ def fetch(profile: str, workspace=None, opener: Optional[Callable] = None) -> di
     if not published():
         return dict(profile=profile, status="error", error="not_published")
     source = manifest()
+    if source.get("private") and opener is None:
+        opener = _private_open
     folder, files = _folder(profile, workspace), _files(profile)
     wrong = [name for name, (size, _) in files.items()
              if (folder / name).exists() and (folder / name).stat().st_size != size]

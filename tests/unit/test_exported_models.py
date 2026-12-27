@@ -57,6 +57,34 @@ def test_every_local_model_is_in_the_manifest():
     assert all(exported._files(profile) for profile in exported._PUBLISHED)
 
 
+def test_private_source_requires_a_pinned_revision(monkeypatch):
+    monkeypatch.delenv("CLIPFLOW_ONNX_SOURCE", raising=False)
+    default = exported.manifest.__wrapped__()
+    for value in ("owner/models@main", "https://other.example/models@" + "a" * 40):
+        monkeypatch.setenv("CLIPFLOW_ONNX_SOURCE", value)
+        assert exported.manifest.__wrapped__() == default
+    revision = "1" * 40
+    monkeypatch.setenv("CLIPFLOW_ONNX_SOURCE", f"owner/models@{revision}")
+    assert exported.manifest.__wrapped__() == dict(default, repository="owner/models", revision=revision, private=True)
+
+
+def test_private_token_stays_on_hub_request(source, monkeypatch):
+    from urllib.request import HTTPRedirectHandler
+
+    def open_hub(request, timeout):
+        assert request.get_header("Authorization") == "Bearer test-token"
+        redirect = HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://storage.example/object"
+        )
+        assert redirect.get_header("Authorization") is None
+        return source.opener(request, timeout)
+
+    source.catalog["private"] = True
+    monkeypatch.setattr("huggingface_hub.get_token", lambda: "test-token")
+    monkeypatch.setattr("urllib.request.urlopen", open_hub)
+    assert exported.fetch("rife")["status"] == "present"
+
+
 def test_a_missing_model_asks_for_a_download_and_not_for_pytorch(source, monkeypatch):
     monkeypatch.setattr(settings, "_installed", lambda module: module == "onnxruntime")
     assert settings._modules("rife", ("torch",)) == ("onnxruntime",)
