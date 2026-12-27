@@ -144,7 +144,7 @@ def test_resuming_releases_the_stepping_decoder(tmp_path):
     window.show()
     player = window.player
     try:
-        assert _wait(lambda: window.meta is not None)
+        assert _wait(lambda: window.meta is not None and player.opening is None)
         assert window.play.toolTip() == "Play (Space)"
         assert window.mute.accessibleName() == "Mute"
         player.audio.setMuted(True)
@@ -155,9 +155,9 @@ def test_resuming_releases_the_stepping_decoder(tmp_path):
         assert clock._decoder is not None
         player._retire.setInterval(50)
         player.toggle_play()
+        assert _wait(lambda: window.play.toolTip() == "Pause (Space)")
         assert _wait(lambda: player._active_clock is None)
         assert clock._decoder is None
-        assert window.play.toolTip() == "Pause (Space)"
         player.step(1)
         assert _wait(lambda: window.view.still is not None and player.stepping is None)
     finally:

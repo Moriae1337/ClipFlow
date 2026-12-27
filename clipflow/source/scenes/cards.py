@@ -1,4 +1,4 @@
-"""Scene and description contact-sheet card generation for visual models."""
+"""Build contact sheets for scene review and inspect cuts inside a shot."""
 
 from __future__ import annotations
 

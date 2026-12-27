@@ -1,4 +1,4 @@
-"""Optional offline sentence encoder; importing it never loads Torch or a model."""
+"""Encode effect descriptions and search queries offline without loading weights at import."""
 
 import os
 import sys
@@ -11,8 +11,9 @@ from clipflow.core.onnx_runtime import OnnxModel
 
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 REVISION = "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
-
-
+_DIMENSION = 384
+_MAX_LENGTH = 256
+_BATCH_SIZE = 32
 _LOADED: dict = {}
 
 
@@ -40,7 +41,7 @@ class _ExportedEncoder:
 
         self.tokenizer = Tokenizer.from_file(str(tokenizer))
         self.tokenizer.enable_padding(pad_id=0, pad_token="[PAD]")
-        self.tokenizer.enable_truncation(max_length=256)
+        self.tokenizer.enable_truncation(max_length=_MAX_LENGTH)
         # More threads wait for the slow cores of mixed processors: 171 ms instead of 95 ms for 32 sentences.
         self.model = OnnxModel(model, device="cpu", threads=min(4, os.cpu_count() or 1))
 
@@ -48,52 +49,33 @@ class _ExportedEncoder:
         import numpy as np
 
         vectors = []
-        for first in range(0, len(texts), 32):
-            found = self.tokenizer.encode_batch(texts[first : first + 32])
+        for first in range(0, len(texts), _BATCH_SIZE):
+            found = self.tokenizer.encode_batch(texts[first : first + _BATCH_SIZE])
             tokens = np.array([item.ids for item in found], np.int64)
             mask = np.array([item.attention_mask for item in found], np.int64)
             hidden = self.model.run({"input_ids": tokens, "attention_mask": mask,
                                      "token_type_ids": np.zeros_like(tokens)})[0]
             total = (hidden * mask[..., None]).sum(axis=1)
             vectors.append(total / np.linalg.norm(total, axis=1, keepdims=True))  # The norm cancels the token count.
-        return np.concatenate(vectors).astype(np.float32) if vectors else np.zeros((0, 384), np.float32)
+        return np.concatenate(vectors).astype(np.float32) if vectors else np.zeros((0, _DIMENSION), np.float32)
 
 
 class LocalTextEncoder:
     """Encode English descriptions on CPU using a pinned, already cached model."""
 
-    dimension = 384
+    dimension = _DIMENSION
 
     def __init__(self):
         self._files = exported_files()
-        if self._files is not None:
-            self.identity = {
-                "model": MODEL,
-                "revision": REVISION,
-                "dimension": self.dimension,
-                "runtime": "onnxruntime",
-                "device": "cpu",
-                "pooling": "mean",
-                "normalize": True,
-                "max_length": 256,
-            }
-            return
-        try:
-            runtime = version("sentence-transformers")
-        except PackageNotFoundError as error:
-            raise ValueError("Local semantic search requires the optional semantic extra") from error
-        self.identity = {
-            "model": MODEL,
-            "revision": REVISION,
-            "dimension": self.dimension,
-            "runtime": runtime,
-            "transformers": version("transformers"),
-            "torch": version("torch"),
-            "device": "cpu",
-            "pooling": "mean",
-            "normalize": True,
-            "max_length": 256,
-        }
+        runtime = {"runtime": "onnxruntime"}
+        if self._files is None:
+            try:
+                runtime["runtime"] = version("sentence-transformers")
+            except PackageNotFoundError as error:
+                raise ValueError("Local semantic search requires the optional semantic extra") from error
+            runtime.update(transformers=version("transformers"), torch=version("torch"))
+        self.identity = dict(model=MODEL, revision=REVISION, dimension=self.dimension, **runtime,
+                             device="cpu", pooling="mean", normalize=True, max_length=_MAX_LENGTH)
         self._model = None
 
     def encode(self, texts):
@@ -108,20 +90,17 @@ class LocalTextEncoder:
         if self._model is None:
             bundled = Path(getattr(sys, "_MEIPASS", "")) / "semantic-model"
             location = str(bundled) if getattr(sys, "frozen", False) and bundled.is_dir() else MODEL
-            # The lock also covers the import: loading Transformers from two threads at once fails.
+            # Concurrent imports and model construction can leave Torch tensors uninitialized.
             with MODEL_BUILD:
-                from sentence_transformers import SentenceTransformer
+                if location not in _LOADED:
+                    from sentence_transformers import SentenceTransformer
 
-                # Two song chapters loading at once broke Torch ("Cannot copy out of meta tensor");
-                # one shared copy also skips a reload per chapter.
-                model = _LOADED.get(location)
-                if model is None:
                     model = SentenceTransformer(
                         location, revision=REVISION, device="cpu", local_files_only=True, trust_remote_code=False
                     )
-                    model.max_seq_length = 256
+                    model.max_seq_length = _MAX_LENGTH
                     _LOADED[location] = model
-            self._model = model
+                self._model = _LOADED[location]
         return self._model.encode(
-            texts, batch_size=32, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False
+            texts, batch_size=_BATCH_SIZE, normalize_embeddings=True, convert_to_numpy=True, show_progress_bar=False
         )

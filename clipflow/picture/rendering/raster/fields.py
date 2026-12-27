@@ -5,7 +5,7 @@ from functools import wraps
 from threading import Lock
 
 _LIMIT = 64 * 1024 * 1024
-_fields = OrderedDict()
+_fields: OrderedDict[tuple, tuple[object, int]] = OrderedDict()
 _lock = Lock()
 
 

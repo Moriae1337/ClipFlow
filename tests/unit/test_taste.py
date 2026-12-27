@@ -8,6 +8,7 @@ from clipflow.setup import settings, taste
 @pytest.fixture
 def memory(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.delenv("CLIPFLOW_MEMORY", raising=False)
     return tmp_path / "memory.md"
 

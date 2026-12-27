@@ -1,7 +1,9 @@
+import shutil
+
 import pytest
 
 from clipflow.core.workspace import Workspace
-from clipflow.setup.project_skills import PERFORMANCE, SOURCE, install_skills
+from clipflow.setup.project_skills import FOLDERS, PERFORMANCE, SOURCE, install_skills
 
 SKILL = ".agents/skills/clipflow-editing/SKILL.md"
 
@@ -51,9 +53,14 @@ def test_switch_and_own_checkout_write_nothing(ws, source, monkeypatch):
     assert install_skills(ws, source) == []
 
 
-def test_performance_links_in_new_project(ws, monkeypatch):
+def test_performance_links_in_new_project(ws, tmp_path, monkeypatch):
     monkeypatch.delenv("CLIPFLOW_SKILLS", raising=False)
-    install_skills(ws)
+    # Keep the installation separate from the project even with --basetemp inside the checkout.
+    app = tmp_path / "app"
+    for folder in FOLDERS:
+        for skill in (SOURCE / folder).glob("clipflow-*"):
+            shutil.copytree(skill, app / folder / skill.name)
+    install_skills(ws, app)
     assert not (ws.root / ".agents/skills/clipflow-picture/references/performance.md").exists()
     for folder, skill in (
         (".agents", "editing"), (".agents", "motion-design"), (".agents", "picture"),
@@ -64,7 +71,7 @@ def test_performance_links_in_new_project(ws, monkeypatch):
         assert f"]({link})" in path.read_text(encoding="utf8")
         assert (path.parent / link).is_file()
     assert PERFORMANCE in (ws.root / ".claude/skills/clipflow-performance/SKILL.md").read_text(encoding="utf8")
-    assert install_skills(ws) == []
+    assert install_skills(ws, app) == []
 
 
 @pytest.mark.parametrize("state", ["original", "edited", "deleted"])

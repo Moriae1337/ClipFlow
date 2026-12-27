@@ -27,14 +27,20 @@ def _axes(h: int, w: int, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
     return np.arange(w, dtype=dtype)[None, :], np.arange(h, dtype=dtype)[:, None]
 
 
+def _remap(image: np.ndarray, maps: tuple[np.ndarray, np.ndarray] | None, border: int) -> np.ndarray:
+    """Keep the original image when the sampled warp misses the frame."""
+    if maps is None:
+        return image
+    x, y = maps
+    return cv2.remap(image, x, y, cv2.INTER_LINEAR, borderMode=border)
+
+
 def bulge(image: np.ndarray, op: BulgeSample) -> np.ndarray:
     """Draw samples toward the pivot for positive strength and away for negative."""
     if not op.strength or not op.radius_px:
         return image
     maps = _bulge_maps(*image.shape[:2], op)
-    if maps is None:
-        return image
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=_BORDERS[op.edge])
+    return _remap(image, maps, _BORDERS[op.edge])
 
 
 @cached_field
@@ -57,9 +63,7 @@ def twirl(image: np.ndarray, op: TwirlSample) -> np.ndarray:
     if not op.angle_deg or not op.radius_px:
         return image
     maps = _twirl_maps(*image.shape[:2], op)
-    if maps is None:
-        return image
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=_BORDERS[op.edge])
+    return _remap(image, maps, _BORDERS[op.edge])
 
 
 @cached_field
@@ -83,9 +87,7 @@ def ripple(image: np.ndarray, op: RippleSample) -> np.ndarray:
     if not op.amplitude_px or not op.radius_px:
         return image
     maps = _ripple_maps(*image.shape[:2], op)
-    if maps is None:
-        return image
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=_BORDERS[op.edge])
+    return _remap(image, maps, _BORDERS[op.edge])
 
 
 @cached_field
@@ -112,13 +114,13 @@ def mirror(image: np.ndarray, op: MirrorSample) -> np.ndarray:
         return image
     angle = radians(op.angle_deg % 360)
     nx, ny = round(cos(angle), 15), round(sin(angle), 15)
-    x, y = _axes(*image.shape[:2], np.float64)
+    x, y = _axes(image.shape[0], image.shape[1], np.float64)
     distance = (x - op.x_px) * nx + (y - op.y_px) * ny
     # Ignore roundoff on the mirror line so those pixels stay bit-exact.
     shift = np.where(distance > 1e-9, 2 * distance, 0)
     mx = (x - shift * nx).astype(np.float32)
     my = (y - shift * ny).astype(np.float32)
-    reflected = cv2.remap(image, mx, my, cv2.INTER_LINEAR, borderMode=_BORDERS[op.edge])
+    reflected = _remap(image, (mx, my), _BORDERS[op.edge])
     if op.amount == 1:
         return reflected
     return image + op.amount * (reflected - image)
@@ -132,7 +134,7 @@ def polar_coordinates(image: np.ndarray, op: PolarSample) -> np.ndarray:
     if op.mode == "wrap":
         # Wrap angular samples even when the radial edge is transparent.
         image = cv2.copyMakeBorder(image, 0, 0, 1, 1, cv2.BORDER_WRAP)
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=_BORDERS[op.edge])
+    return _remap(image, maps, _BORDERS[op.edge])
 
 
 @cached_field
@@ -173,7 +175,7 @@ def optics_compensation(image: np.ndarray, op: OpticsSample) -> np.ndarray:
     gain = np.divide(mapped, r, out=np.ones_like(r), where=r > 0)
     mx = (op.x_px + x * gain).astype(np.float32)
     my = (op.y_px + y * gain).astype(np.float32)
-    return cv2.remap(image, mx, my, cv2.INTER_LINEAR, borderMode=_BORDERS[op.edge])
+    return _remap(image, (mx, my), _BORDERS[op.edge])
 
 
 def corner_pin(image: np.ndarray, op: CornerPinSample) -> np.ndarray:
@@ -216,7 +218,7 @@ def bezier_warp(image: np.ndarray, op: BezierWarpSample) -> np.ndarray:
     if not any(x or y for pair in (op.top, op.bottom, op.left, op.right) for x, y in pair):
         return image
     maps = _bezier_warp_maps(*image.shape[:2], op)
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    return _remap(image, maps, cv2.BORDER_CONSTANT)
 
 
 @cached_field
@@ -286,7 +288,7 @@ def _inverse_strip(offsets, x, y, sx, sy):
 def smooth_mesh(image: np.ndarray, op: MeshSample) -> np.ndarray:
     """Interpolate offsets with zero normal derivative at each cell boundary."""
     maps = _smooth_mesh_maps(*image.shape[:2], op)
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return _remap(image, maps, cv2.BORDER_REPLICATE)
 
 
 @cached_field
@@ -340,7 +342,7 @@ def mesh_warp(image: np.ndarray, op: MeshSample) -> np.ndarray:
     if op.interpolation == "smooth":
         return smooth_mesh(image, op)
     maps = _mesh_warp_maps(*image.shape[:2], op)
-    return cv2.remap(image, *maps, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    return _remap(image, maps, cv2.BORDER_REPLICATE)
 
 
 @cached_field

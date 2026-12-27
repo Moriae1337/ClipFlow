@@ -631,8 +631,8 @@ def _keyless_features() -> list[dict]:
                    "Cleans music and noise off the lines you keep, so you hear them over the song.", ("torch", "demucs"), "demucs", "demucs")
     film = model("film", "FILM", "slow motion for large movement",
                  "Like RIFE, but slower and often cleaner on big, fast moves.", ("torch",), "interpolation", "film")
-    search = model("semantic", "MiniLM", "find scenes by description",
-                   "Finds scenes by description, like 'rain fight at night'. Works offline.",
+    search = model("semantic", "MiniLM", "find visual effects by description",
+                   "Ranks effects and overlays by the meaning of an English search, like 'soft golden glow'. Works offline.",
                    ("transformers", "sentence_transformers"), "semantic", "semantic")
     upscale = [model(f"upscale_{key}", title, line, purpose, ("torch",), "enhancement", f"upscale_{key}")
                for key, title, line, purpose in UPSCALE_MODELS]

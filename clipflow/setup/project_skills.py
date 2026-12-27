@@ -24,7 +24,7 @@ def bundled_file(name: str) -> Path:
     suffix = ("share", "clipflow", *Path(name).parts)
     for entry in distribution("clipflow").files or ():
         if Path(entry).parts[-len(suffix):] == suffix:
-            return entry.locate()
+            return Path(entry.locate())
     raise FileNotFoundError(f"Missing ClipFlow resource: {name}.")
 
 

@@ -687,6 +687,15 @@ def apply_pixel_code(layer: np.ndarray, op, space: BlendSpace, *, time: float, f
     return np.concatenate((encode_rgb(mixed, space) * alpha, alpha), axis=2)
 
 
+def _as_yuva(engine, picture: Picture) -> Picture:
+    """Expand packed I420 using the full-opacity pass before filtering or output."""
+    if picture.kind != "i420":
+        return picture
+    opaque = translate_sample(1.0, picture.width, picture.height)
+    assert opaque is not None
+    return apply_call(engine, opaque, picture, 0.0, 0)
+
+
 def _render(engine, source, width, height, passes, frame, frame_count, fallback, as_layer):
     kind = "i420" if source.dtype == np.uint8 else "yuva"
     total = _styled(engine, engine.send(source, width, height, kind), source, passes, frame, frame_count, fallback)
@@ -694,8 +703,7 @@ def _render(engine, source, width, height, passes, frame, frame_count, fallback,
         if as_layer:
             return lambda: total
         total = engine.send(total, width, height, "yuva")
-    if total.kind == "i420":
-        total = apply_call(engine, translate_sample(1.0, width, height), total, 0.0, 0)
+    total = _as_yuva(engine, total)
     return engine.layer(total) if as_layer else engine.pack(total)
 
 
@@ -728,8 +736,7 @@ def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, fra
             elif isinstance(call, SpinBlurSample):
                 picture = engine.spin(picture, call)
             else:
-                if picture.kind == "i420":
-                    picture = apply_call(engine, translate_sample(1.0, width, height), picture, 0.0, 0)
+                picture = _as_yuva(engine, picture)
                 picture = Picture(filters.filter_layer(engine, picture, call), width, height, "yuva")
         if len(passes) == 1 and layer is not None:
             return layer

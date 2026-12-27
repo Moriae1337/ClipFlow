@@ -19,7 +19,7 @@ MODELS = {
     "upscale_anime": ("CLIPFLOW_ENHANCEMENT_DIR", "enhancement", "Anime gets plain upscaling."),
     "upscale_general": ("CLIPFLOW_ENHANCEMENT_DIR", "enhancement", "Live action gets plain upscaling."),
     "upscale_realbasicvsr": ("CLIPFLOW_ENHANCEMENT_DIR", "enhancement", "Compressed video won't be cleaned up."),
-    "semantic": (None, None, "The agent won't find scenes by description."),
+    "semantic": (None, None, "Visual effect search will use keywords only."),
 }
 _LEGACY_DEMUCS = "955717e8-8726e21a.th"  # Older ClipFlow versions downloaded this copy into torch's cache.
 
