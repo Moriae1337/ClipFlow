@@ -67,20 +67,19 @@ def test_trusted_render_rechecks_staged_files(request_data, monkeypatch):
         graphics_revisions.render_graphics_revision(**request_data, approved_fingerprint=fingerprint)
 
 
-@pytest.mark.parametrize("failures", [4])
-def test_locked_browser_cleanup_preserves_publication(request_data, monkeypatch, failures, caplog):
+def test_locked_browser_cleanup_preserves_publication(request_data, monkeypatch, caplog):
     from unittest.mock import Mock
 
     error = PermissionError("Directory in use")
     error.winerror = 32
-    cleanup = Mock(side_effect=[error] * failures + [None])
+    cleanup = Mock(side_effect=error)
     monkeypatch.setattr(graphics_revisions.StagingDirectory, "cleanup", cleanup)
     monkeypatch.setattr(graphics_revisions.time, "sleep", lambda delay: None)
     monkeypatch.setattr(graphics_revisions, "validate_graphics_render", lambda *a, **kw: {})
     result = graphics_revisions.render_graphics_revision(**request_data)
     assert (request_data["ws"].root / result["media"]).is_file()
-    assert cleanup.call_count == min(failures + 1, 4)
-    assert ("still in use" in caplog.text) == (failures == 4)
+    assert cleanup.call_count == 4
+    assert "still in use" in caplog.text
 
 
 def test_reject_untrusted_or_incomplete_revision(request_data, monkeypatch):

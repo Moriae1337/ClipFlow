@@ -90,34 +90,36 @@ def _fast(raw, stack, frame=3, **options):
 
 
 @pytest.mark.parametrize("mode", MODES)
-@pytest.mark.parametrize("name", STACKS)
-def test_fast_effects_stay_within_one_level(name, mode, raw, monkeypatch):
+def test_fast_effects_stay_within_one_level(mode, raw, monkeypatch, subtests):
     monkeypatch.setenv("CLIPFLOW_EFFECTS", mode)
-    stack = EffectStack(effects=STACKS[name])
-    expected = _pack(render_stack(_layer(raw, WIDTH, HEIGHT), stack, 3, frame_count=FRAMES, yuv=True))
-    difference = np.abs(_fast(raw, stack).astype(int) - expected)
-    assert difference.max() <= TOLERANCE.get(name, 1)
-    assert difference.mean() < 0.5
+    for name in STACKS:
+        with subtests.test(name=name):
+            stack = EffectStack(effects=STACKS[name])
+            expected = _pack(render_stack(_layer(raw, WIDTH, HEIGHT), stack, 3, frame_count=FRAMES, yuv=True))
+            difference = np.abs(_fast(raw, stack).astype(int) - expected)
+            assert difference.max() <= TOLERANCE.get(name, 1)
+            assert difference.mean() < 0.5
 
 
 @pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
-@pytest.mark.parametrize("name", [
-    "cartoon_small", "edge_glow", "emboss", "find_edges", "pixel_sort", "vertical_sort",
-    "mask", "checkerboard", "gradient", "turbulence", "pin", "polar", "unwrap", "polar_mirror",
-    "sweep", "hard_sweep", "flare",
-])
-def test_device_filters_match_partial_coverage(name, raw, monkeypatch):
+def test_device_filters_match_partial_coverage(raw, monkeypatch, subtests):
     monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
     layer = _layer(raw, WIDTH, HEIGHT)
     layer *= np.linspace(0, 1, WIDTH, dtype=np.float32)[None, :, None]
     layer[:, :20] = layer[:, 90:92] = layer[50:52] = 0
-    stack = EffectStack(effects=STACKS[name])
-    expected = render_stack(layer.copy(), stack, 3, frame_count=FRAMES, yuv=True)
-    wait = engine.render_picture(layer, WIDTH, HEIGHT, stack, 3, FRAMES, as_layer=True,
-                                 fallback=lambda *_: pytest.fail("Unexpected CPU fallback"))
-    result = wait()
-    np.testing.assert_allclose(result[..., 3], expected[..., 3], atol=1e-6)
-    np.testing.assert_allclose(result, expected, atol=0.002)
+    for name in (
+        "cartoon_small", "edge_glow", "emboss", "find_edges", "pixel_sort", "vertical_sort",
+        "mask", "checkerboard", "gradient", "turbulence", "pin", "polar", "unwrap", "polar_mirror",
+        "sweep", "hard_sweep", "flare",
+    ):
+        with subtests.test(name=name):
+            stack = EffectStack(effects=STACKS[name])
+            expected = render_stack(layer.copy(), stack, 3, frame_count=FRAMES, yuv=True)
+            wait = engine.render_picture(layer.copy(), WIDTH, HEIGHT, stack, 3, FRAMES, as_layer=True,
+                                         fallback=lambda *_: pytest.fail("Unexpected CPU fallback"))
+            result = wait()
+            np.testing.assert_allclose(result[..., 3], expected[..., 3], atol=1e-6)
+            np.testing.assert_allclose(result, expected, atol=0.002)
 
 
 @pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
@@ -228,17 +230,17 @@ def effect(src):
     np.testing.assert_allclose(result[5, 5], (0.5, 0.8**2 % 0.3, 1, 1), atol=1e-5)
 
 
-@pytest.mark.parametrize("code,message", [
-    ("import os", "Line 1"),
-    ("def p(x, y, src):\n    r, g, b = src(x, y)\n    return open(r), g, b\ndef effect(src):\n    return p(src)", "Line 3: open"),
-    ("def p(x, y, src):\n    while 1:\n        r = 1\n    return r, r, r\ndef effect(src):\n    return p(src)", "Line 2"),
-    ("def p(x, y, src):\n    return src.a, 0, 0\ndef effect(src):\n    return p(src)", "Line 2"),
-    ("def p(x, y, src):\n    r, g, b = src(x, y)\n    for i in range(999):\n        r += 1\n    return r, g, b\n"
-     "def effect(src):\n    return p(src)", "Line 3"),
-])
-def test_unsafe_or_unknown_code_names_its_line(code, message):
-    with pytest.raises(PixelCodeError, match=message):
-        parse_effect(code)
+def test_unsafe_or_unknown_code_names_its_line(subtests):
+    for code, message in (
+        ("import os", "Line 1"),
+        ("def p(x, y, src):\n    r, g, b = src(x, y)\n    return open(r), g, b\ndef effect(src):\n    return p(src)", "Line 3: open"),
+        ("def p(x, y, src):\n    while 1:\n        r = 1\n    return r, r, r\ndef effect(src):\n    return p(src)", "Line 2"),
+        ("def p(x, y, src):\n    return src.a, 0, 0\ndef effect(src):\n    return p(src)", "Line 2"),
+        ("def p(x, y, src):\n    r, g, b = src(x, y)\n    for i in range(999):\n        r += 1\n    return r, g, b\n"
+         "def effect(src):\n    return p(src)", "Line 3"),
+    ):
+        with subtests.test(code=code), pytest.raises(PixelCodeError, match=message):
+            parse_effect(code)
 
 
 def test_controls_reject_unknown_names_and_overshoot():

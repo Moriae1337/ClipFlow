@@ -301,16 +301,14 @@ def test_apply_cut_keeps_the_video_when_effects_fail(monkeypatch, tmp_path):
     assert result["scene_audio"]["warning"]
 
 
-@pytest.mark.parametrize("enabled, status", [(False, "disabled")])
-def test_apply_cut_distinguishes_empty_and_disabled_scene_audio(monkeypatch, tmp_path, enabled, status):
-    def empty(*args):
-        assert enabled
-        return None
+def test_disabled_scene_audio_skips_extraction(monkeypatch, tmp_path):
+    def unexpected(*args):
+        pytest.fail("Scene audio is disabled")
 
-    plan, _ = apply_fixture(monkeypatch, tmp_path, empty)
-    result = agent_cut.apply_cut(plan, catalog=tmp_path / "c.sqlite3", source_effects=enabled)
+    plan, _ = apply_fixture(monkeypatch, tmp_path, unexpected)
+    result = agent_cut.apply_cut(plan, catalog=tmp_path / "c.sqlite3", source_effects=False)
     assert result["source_effects"] is False
-    assert result["scene_audio"] == {"status": status, "path": None, "warning": None}
+    assert result["scene_audio"] == {"status": "disabled", "path": None, "warning": None}
 
 
 def _render_fixture(output_dir):
@@ -331,8 +329,7 @@ def _wait_for_cut(jobs, plan, **options):
     pytest.fail("apply_cut did not publish its result")
 
 
-@pytest.mark.parametrize("change", ["missing"])
-def test_cut_scene_audio_reuse(monkeypatch, tmp_path, change):
+def test_missing_scene_audio_keeps_preview_unverified(monkeypatch, tmp_path):
     from clipflow.agent.jobs import EditJobs
     from clipflow.core.workspace import Workspace
 
@@ -351,16 +348,7 @@ def test_cut_scene_audio_reuse(monkeypatch, tmp_path, change):
     original = _wait_for_cut(jobs, plan)
     assert original["scene_audio"]["status"] == "included"
     assert jobs.apply_cut(str(plan)) == original
-    if change == "changed":
-        bed.write_bytes(b"modified")
-    elif change == "missing":
-        bed.rename(tmp_path / "moved.wav")
-    else:
-        receipt = jobs._cut_result_file([plan.resolve()])
-        data = json.loads(receipt.read_bytes())
-        del data["scene_digest"]
-        del data["result"]["scene_audio"]
-        receipt.write_text(json.dumps(data))
+    bed.rename(tmp_path / "moved.wav")
     restored = EditJobs(Workspace(tmp_path)).apply_cut(str(plan))
     assert restored["state"] == "done"
     assert restored["preview"] == original["preview"]
@@ -369,8 +357,7 @@ def test_cut_scene_audio_reuse(monkeypatch, tmp_path, change):
     assert restored["scene_audio"]["warning"]
 
 
-@pytest.mark.parametrize("restart", [False])
-def test_cut_reuse_checks_inputs_options_and_outputs(monkeypatch, tmp_path, restart):
+def test_cut_reuse_checks_inputs_options_and_outputs(monkeypatch, tmp_path):
     from pathlib import Path
 
     from clipflow.agent.jobs import EditJobs
@@ -385,8 +372,6 @@ def test_cut_reuse_checks_inputs_options_and_outputs(monkeypatch, tmp_path, rest
     first = _wait_for_cut(jobs, plan)
     assert first.pop("sound_defaults") == "dip"  # dropped below, where the same dip is asked for
     assert first["state"] == "done"
-    if restart:
-        jobs = EditJobs(Workspace(tmp_path))
     assert _wait_for_cut(jobs, plan, duck_db=-4) == first
     previous = first
     for opts in (dict(duck_db=-8), dict(duck_db=-8, source_effects=False)):
@@ -410,8 +395,7 @@ def test_cut_reuse_checks_inputs_options_and_outputs(monkeypatch, tmp_path, rest
     assert jobs.apply_cut(plan.name, **opts)["state"] == "open"
 
 
-@pytest.mark.parametrize("change", ["plan"])
-def test_changed_render_cannot_be_reviewed_or_sent_to_ae(monkeypatch, tmp_path, change):
+def test_changed_plan_invalidates_review_after_restart(monkeypatch, tmp_path):
     from pathlib import Path
 
     from clipflow.agent.jobs import EditJobs
@@ -425,18 +409,9 @@ def test_changed_render_cannot_be_reviewed_or_sent_to_ae(monkeypatch, tmp_path, 
     jobs = EditJobs(Workspace(tmp_path))
     first = _wait_for_cut(jobs, plan)
     assert first["state"] == "done"
-    if change == "missing_identity":
-        receipt = jobs._cut_result_file([plan])
-        record = json.loads(receipt.read_text(encoding="utf8"))
-        record.pop("output_identity", None)
-        receipt.write_text(json.dumps(record), encoding="utf8")
-    elif change != "none":
-        Path(first[change]).write_bytes(b"changed")
+    Path(first["plan"]).write_bytes(b"changed")
     jobs.close()
     jobs = EditJobs(Workspace(tmp_path))
-    if change == "none":
-        assert _wait_for_cut(jobs, plan) == first
-        return
     with pytest.raises(ValueError, match="has not finished"):
         jobs.look_final(**first["look_final_args"])
     second = _wait_for_cut(jobs, plan)

@@ -31,15 +31,15 @@ def scoped(tmp_path, monkeypatch):
         jobs.close()
 
 
-@pytest.mark.parametrize("path", [
-    "../x.mp4", "input/../x.mp4", "/input/x.mp4", "C:/x.mp4", "//host/input/x.mp4",
-    "https://example.org/x.mp4", "input/x.mp4:stream", "shared:sfx/file.wav",
-    "input/CON.mp4", "input\\x.mp4", "settings.json",
-])
-def test_reject_nonlocal_and_unscoped_paths(scoped, path):
+def test_reject_nonlocal_and_unscoped_paths(scoped):
     server, _ = scoped
-    with pytest.raises(ToolError, match="Use input"):
-        call(server, "inspect_media", path=path, action="frames", options={"timestamps": [0]})
+    for path in (
+        "../x.mp4", "input/../x.mp4", "/input/x.mp4", "C:/x.mp4", "//host/input/x.mp4",
+        "https://example.org/x.mp4", "input/x.mp4:stream", "shared:sfx/file.wav",
+        "input/CON.mp4", "input\\x.mp4", "settings.json",
+    ):
+        with pytest.raises(ToolError, match="Use input"):
+            call(server, "inspect_media", path=path, action="frames", options={"timestamps": [0]})
 
 
 def test_absolute_workspace_paths_keep_every_check(scoped, tmp_path):

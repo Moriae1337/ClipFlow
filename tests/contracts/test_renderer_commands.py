@@ -223,40 +223,21 @@ def test_pure_command_matches_saved_renderer(case, tmp_path, monkeypatch):
     assert not Path(output).parent.exists()
 
 
-@pytest.mark.parametrize("problem,message", [
-        ("dimensions", "dimensions must be positive"),
-        ("fps", "fps must be positive"),
-        ("music", "Music window must contain"),
-        ("before", "starts before"),
-        ("after", "ends after"),
-        ("overlap", "Overlapping"),
-        ("short", "shorter than one preview frame"),
-    ])
-def test_pure_builder_preserves_validation(problem, message):
+def test_pure_builder_preserves_validation(subtests):
     plan = plan_case("single")
-    options = {}
-    if problem == "empty":
-        plan.clips = []
-    elif problem == "dimensions":
-        options["scale_width"] = 0
-    elif problem == "fps":
-        options["fps"] = 0
-    elif problem == "music":
-        plan.music_end = 2
-    elif problem == "before":
-        plan.clips = [clip(start=1.9)]
-    elif problem == "after":
-        plan.clips = [clip(start=2.1)]
-    elif problem == "overlap":
-        plan.clips = [clip(duration=.6), clip(start=2.5, duration=.4)]
-    elif problem == "short":
-        plan.clips = [clip(duration=.001)]
-    builder = getattr(commands, "build_preview_command", None)
-    assert callable(builder), "Command builder must expose timeline validation"
-    clocks = {"video.mp4": SourceVideoClock(Fraction(0)),
-              "second.mp4": SourceVideoClock(Fraction(0))}
-    with pytest.raises(ValueError, match=message):
-        builder(plan, "preview.mp4", clocks, **options)
+    clocks = {"video.mp4": SourceVideoClock(Fraction(0)), "second.mp4": SourceVideoClock(Fraction(0))}
+    for message, changes, options in (
+        ("dimensions must be positive", {}, dict(scale_width=0)),
+        ("fps must be positive", {}, dict(fps=0)),
+        ("Music window must contain", dict(music_end=2), {}),
+        ("starts before", dict(clips=[clip(start=1.9)]), {}),
+        ("ends after", dict(clips=[clip(start=2.1)]), {}),
+        ("Overlapping", dict(clips=[clip(duration=.6), clip(start=2.5, duration=.4)]), {}),
+        ("shorter than one preview frame", dict(clips=[clip(duration=.001)]), {}),
+    ):
+        invalid = plan.model_copy(update=changes)
+        with subtests.test(problem=message), pytest.raises(ValueError, match=message):
+            commands.build_preview_command(invalid, "preview.mp4", clocks, **options)
 
 
 @pytest.mark.parametrize("returncode,stderr", [(0, "\n warning detail\n"), (7, "decode failed\n")])

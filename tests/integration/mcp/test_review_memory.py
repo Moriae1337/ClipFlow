@@ -90,16 +90,17 @@ def test_stale_or_missing_renders_do_not_inherit_decisions(tmp_path, scene):
         call(editor(other), "record", comparison=key, choice="tie", observation="Same")
 
 
-@pytest.mark.parametrize("override", [
+def test_invalid_comparison_leaves_no_trial(tmp_path, scene):
+    server = editor(tmp_path)
+    for override in (
         {"timestamps": [0.2, 0.1]},
         {"timestamps": [0.1, 0.101]},
         {"timestamps": [0.1, 9]},
         {"candidate": "base.mp4"},
-    ])
-def test_invalid_comparison_leaves_no_trial(tmp_path, scene, override):
-    with pytest.raises(ToolError):
-        call(editor(tmp_path), "compare", **dict(scene, **override))
-    assert not (tmp_path / "output").exists()
+    ):
+        with pytest.raises(ToolError):
+            call(server, "compare", **(scene | override))
+        assert not (tmp_path / "output").exists()
 
 
 def test_mutation_during_sampling_is_rejected(tmp_path, scene, monkeypatch):

@@ -40,15 +40,13 @@ def graphics(tmp_path):
     return ws, source
 
 
-@pytest.mark.parametrize("extension", ["png"])
-def test_graphics_revision_is_portable_and_write_once(graphics, tmp_path, extension):
+def test_graphics_revision_is_portable_and_write_once(graphics, tmp_path):
     ws, source = graphics
-    media = f"graphics/title.{extension}"
-    if extension == "png":
-        Image.new("RGBA", (64, 36), (255, 0, 0, 128)).save(ws.root / media)
-        source = source.model_copy(
-            update={"output_sha256": hashlib.sha256((ws.root / media).read_bytes()).hexdigest()}
-        )
+    media = "graphics/title.png"
+    Image.new("RGBA", (64, 36), (255, 0, 0, 128)).save(ws.root / media)
+    source = source.model_copy(
+        update={"output_sha256": hashlib.sha256((ws.root / media).read_bytes()).hexdigest()}
+    )
     saved = save_graphics_source(ws, media, source)
     assert saved == media + ".graphics.json"
     with pytest.raises(FileExistsError):
@@ -57,7 +55,7 @@ def test_graphics_revision_is_portable_and_write_once(graphics, tmp_path, extens
 
     shutil.copytree(ws.root / "graphics", tmp_path / "relocated")
     relocated = Workspace(tmp_path / "relocated")
-    assert load_graphics_source(relocated, f"title.{extension}") == source
+    assert load_graphics_source(relocated, "title.png") == source
 
 
 def test_graphics_rechecks_media_and_dependencies(graphics):
@@ -80,12 +78,12 @@ def test_graphics_rechecks_media_and_dependencies(graphics):
         load_graphics_source(ws, media)
 
 
-@pytest.mark.parametrize("name", ["../other.js", r"C:\other.js", "/other.js", "scene/file:stream"])
-def test_graphics_rejects_nonlocal_dependencies(graphics, name):
+def test_graphics_rejects_nonlocal_dependencies(graphics):
     ws, source = graphics
-    with pytest.raises(ValueError, match="relative graphics path"):
-        save_graphics_source(ws, "graphics/title.mov", source.model_copy(update={"assets": (name,)}))
-    assert not (ws.root / "graphics/title.mov.graphics.json").exists()
+    for name in ("../other.js", r"C:\other.js", "/other.js", "scene/file:stream"):
+        with pytest.raises(ValueError, match="relative graphics path"):
+            save_graphics_source(ws, "graphics/title.mov", source.model_copy(update={"assets": (name,)}))
+        assert not (ws.root / "graphics/title.mov.graphics.json").exists()
 
 
 def test_mcp_inspects_graphics_without_writing(graphics):

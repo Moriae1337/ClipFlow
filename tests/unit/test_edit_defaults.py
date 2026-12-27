@@ -161,13 +161,16 @@ def test_a_size_picked_before_the_first_version_goes_to_the_edit_that_starts(tmp
     assert edit_format.chosen(folder) is None and projects.title(folder) == "First edit"
 
 
-@pytest.mark.parametrize("size, large", [((1920, 1080), (3840, 2160)), ((1920, 804), (3840, 1608)),
-                                         ((1080, 1920), (2160, 3840)), ((1080, 1080), (2160, 2160))])
-def test_offered_sizes_keep_the_shape(size, large):
-    same, others = edit_format.offers(size)
-    assert same[1][0] == size and same[3] == (large, "4K")
-    assert all(edit_format.same_shape(size, other) for other, _ in same)
-    assert not any(edit_format.same_shape(size, other) for other, _ in others)
+def test_offered_sizes_keep_the_shape(subtests):
+    for size, large in (
+        ((1920, 1080), (3840, 2160)), ((1920, 804), (3840, 1608)),
+        ((1080, 1920), (2160, 3840)), ((1080, 1080), (2160, 2160)),
+    ):
+        with subtests.test(size=size):
+            same, others = edit_format.offers(size)
+            assert same[1][0] == size and same[3] == (large, "4K")
+            assert all(edit_format.same_shape(size, other) for other, _ in same)
+            assert not any(edit_format.same_shape(size, other) for other, _ in others)
 
 
 def test_settings_fill_quality_and_rounds():

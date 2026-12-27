@@ -12,6 +12,7 @@ from clipflow.cli import main
 
 @pytest.fixture
 def review(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("clipflow.cli.api_keys.apply", lambda: None)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLIPFLOW_BLENDER_EXE", sys.executable)
     scene = tmp_path / "orbit"
@@ -41,30 +42,25 @@ def review(tmp_path, monkeypatch, capsys):
     return invoke, scene, calls
 
 
-@pytest.mark.parametrize("action", ["render"])
-def test_only_reviewed_request_runs(review, action):
+def test_only_reviewed_render_runs(review):
     invoke, _, calls = review
-    code, report = invoke(action)
+    code, report = invoke("render")
     assert code == 2 and report["reason"] == "missing_approval" and not calls
     digest = report["sha256"]
     assert len(digest) == 64
-    code, result = invoke(action, digest)
-    assert code == 0 and result["status"] == ("preview" if action == "preview" else "rendered")
+    code, result = invoke("render", digest)
+    assert code == 0 and result["status"] == "rendered"
     (request, options), = calls
     assert options == {"approved_fingerprint": digest, "trusted": True}
-    if action == "render":
-        assert request["fps"] == Fraction(30000, 1001)
-    else:
-        assert request["frames"] == (1, 60, 120)
+    assert request["fps"] == Fraction(30000, 1001)
 
 
-@pytest.mark.parametrize("file", ["scene.py"])
-def test_changed_inputs_require_new_approval(review, file):
+def test_changed_inputs_require_new_approval(review):
     invoke, scene, calls = review
     digest = invoke()[1]["sha256"]
     for changes in (dict(frames=[1]), dict(parameters={"zoom": 2}), dict(action="render")):
         assert invoke(approval=digest, **changes)[1]["reason"] == "digest_mismatch"
-    (scene / file).write_bytes(b"changed")
+    (scene / "scene.py").write_bytes(b"changed")
     code, report = invoke(approval=digest)
     assert code == 2 and report["reason"] == "digest_mismatch" and not calls
 

@@ -66,17 +66,11 @@ def test_cut_audio_plan_mcp(cut, monkeypatch):
     assert handoff["edit"]["music_start"] == 40
 
 
-@pytest.mark.parametrize("status", ["failed"])
-def test_scene_status(cut, status):
+def test_failed_scene_audio_blocks_handoff(cut):
     ws, result = cut
-    result.update(scene_audio=dict(status=status), source_effects=False)
-    if status in {"failed", "unverified"}:
-        with pytest.raises(ValueError, match="unverified"):
-            cut_audio_plan(ws, result)
-    else:
-        handoff = cut_audio_plan(ws, result)
-        assert [t["role"] for t in handoff["plan"]["tracks"]] == ["music", "voice"]
-        assert status in handoff["warnings"][-1]
+    result.update(scene_audio=dict(status="failed"), source_effects=False)
+    with pytest.raises(ValueError, match="unverified"):
+        cut_audio_plan(ws, result)
 
 
 def test_gain_siblings_and_parent_version(tmp_path):

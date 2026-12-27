@@ -16,6 +16,7 @@ from clipflow.setup import taste
 
 @pytest.fixture
 def server(tmp_path, monkeypatch):
+    monkeypatch.setattr("clipflow.setup.api_keys.refresh", dict)
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("CLIPFLOW_MEMORY", raising=False)
     taste.remember("Grade every shot.")
@@ -28,10 +29,15 @@ def reply(server, name, **arguments):
     return parts[0].text
 
 
+def hint(route):
+    return next(text for routes, text in advice.ADVICE if route in routes)
+
+
 def test_the_session_starts_with_rules_and_steps_whatever_is_called_first(server):
     text = reply(server, "project_context", guide_for="mix_audio")
     # Up to 20 rules come last, so they never push the steps out of what an agent prints.
-    assert text.startswith('{"start_here":{"steps":"1 Look')
+    assert text.startswith('{"start_here":{"steps":')
+    assert json.loads(text)["start_here"]["steps"] == advice.STEPS
     assert text.index('"about_rules"') < text.index('"user_rules":["Grade every shot."]')
     assert "render" in json.loads(text)["actions"]
     assert "start_here" not in reply(server, "project_context", guide_for="mix_audio")
@@ -43,7 +49,8 @@ def test_advice_opens_the_first_reply_of_a_step_only(server):
     remember = dict(action="workflow", options=dict(op="remember"))
     reply(server, "review_edit", **remember)
     first = reply(server, "compose_layers", action="catalog", options=dict(intent="impact", images=False, fast=True))
-    assert first.startswith('{"advice":"Omit types, category')
+    assert first.startswith('{"advice":')
+    assert json.loads(first)["advice"] == hint("compose_layers.catalog")
     assert "advice" not in json.loads(reply(server, "compose_layers", action="catalog", options=dict(intent="impact", images=False, fast=True)))
     assert "advice" not in json.loads(reply(server, "review_edit", **remember))
 
@@ -112,9 +119,9 @@ def test_comment_advice_waits_for_a_comment():
 
     given, connection = advice.Advice(), type("Connection", (), {})()
     assert "advice" not in sent("feedback", feedback={"items": []})
-    assert "Leave resolution to the user" in sent("status", feedback={"items": [{"id": 1}]})["advice"]
+    assert sent("status", feedback={"items": [{"id": 1}]})["advice"] == hint("review_edit.workflow.feedback")
     assert "advice" not in sent("feedback", feedback={"items": [{"id": 1}]})
-    assert sent("start", stage="refine")["advice"].startswith("Follow next.")
+    assert sent("start", stage="refine")["advice"] == hint("review_edit.workflow.start")
 
 
 def test_sound_work_does_not_trigger_picture_instructions():

@@ -28,8 +28,7 @@ def verdict(plan, speech):
     return cut.check_cut(plan, dict(first="face", last="face", bad="none", speech=speech, isolation={"0": "clean"}))
 
 
-@pytest.mark.parametrize("report", [True])
-def test_isolation_retry_and_saved_comparison(chapter, report):
+def test_isolation_retry_and_saved_comparison(chapter):
     from clipflow.agent.jobs import EditJobs
     from clipflow.core.workspace import Workspace
 
@@ -37,14 +36,10 @@ def test_isolation_retry_and_saved_comparison(chapter, report):
     try:
         shown = jobs.check_cut(chapter.name)
         assert 'isolation={"0":"clean"}' in shown["ask"]
-        answer = dict(first="face", last="face", bad="none", speech="none")
-        if report is not None:
-            answer["isolation"] = report
+        answer = dict(first="face", last="face", bad="none", speech="none", isolation=True)
         retry = jobs.check_cut(chapter.name, answer)
         assert retry["status"] == "look" and retry["clip"] == 0
         assert "line 0" in retry["problems"][0]
-        if report == {"0": "noisy"}:
-            assert "compare the original and isolated" in retry["problems"][0]
         assert speech_review.blockers(chapter)
         answer["isolation"] = {"0": "compared"}
         assert jobs.check_cut(chapter.name, answer)["status"] == "ok"
@@ -128,17 +123,17 @@ def test_final_verdict(chapter, speech, allowed):
         assert cut.look_final(chapter, "preview.mp4", dict(speech=speech), expected_speech=flipped)["status"] == "rejected"
 
 
-@pytest.mark.parametrize("params", [
+def test_invalid_audio_options(subtests):
+    analysis = SpeechAnalysis(file_path="v", duration=3, segments=[])
+    for params in (
         dict(duck_db=1),
         dict(unknown=1),
         dict(offset=.1),
         dict(source=[0, 2], segments=[0]),
         dict(source=[0, 8]),
-    ])
-def test_invalid_audio_options(params):
-    analysis = SpeechAnalysis(file_path="v", duration=3, segments=[])
-    with pytest.raises(ValueError, match="line 0"):
-        line_placement.line_spans(analysis, [dict({"source": [0, 1], "at_music": 2}, **params)])
+    ):
+        with subtests.test(params=params), pytest.raises(ValueError, match="line 0"):
+            line_placement.line_spans(analysis, [dict({"source": [0, 1], "at_music": 2}, **params)])
 
 
 def test_explicit_mix_survives_quiet_voice(monkeypatch):

@@ -24,22 +24,17 @@ def excerpt(tmp_path, monkeypatch):
         assert duration == pytest.approx(0.01)
         return audio.copy()
 
-    def bandit(x):
-        calls.append("bandit")
-        return dict(speech=x * 2, music=x / 2, effects=x / 4)
-
     def demucs(x):
         calls.append("demucs")
         return x * 3
 
     monkeypatch.setattr(effects, "read_audio", decode)
-    monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: SimpleNamespace(stems=bandit))
+    monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: pytest.fail("Unexpected BandIt call"))
     monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
     return Workspace(tmp_path), audio, calls
 
 
-@pytest.mark.parametrize("mode", ["demucs"])
-def test_separation_modes(excerpt, mode):
+def test_demucs_preserves_excerpt_timing_and_samples(excerpt):
     pytest.importorskip("mcp")
     import anyio
 
@@ -49,22 +44,13 @@ def test_separation_modes(excerpt, mode):
 
     async def run():
         server = create_server(SimpleNamespace(workspace=workspace))
-        args = dict(path="input.wav", start=1.5, end=1.51)
-        if mode:
-            args["model"] = mode
+        args = dict(path="input.wav", start=1.5, end=1.51, model="demucs")
         result = await server.call_tool("separate_audio", args)
         return result[1] if isinstance(result, tuple) else json.loads(result[0].text)
 
     report = anyio.run(run)
-    expected = {"original": 1}
-    models = ["decode"]
-    if mode != "demucs":
-        models.append("bandit")
-        expected.update(speech=2, music=0.5, effects=0.25)
-    if mode in ("demucs", "both"):
-        models.append("demucs")
-        expected["demucs_vocals"] = 3
-    assert calls == models
+    expected = {"original": 1, "demucs_vocals": 3}
+    assert calls == ["decode", "demucs"]
     assert report["stem_origin"] == 1.5
     assert report["samples"] == len(audio)
     assert report["stems"].keys() == expected.keys()

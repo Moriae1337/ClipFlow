@@ -81,34 +81,21 @@ def test_new_and_duplicate_saves_are_searchable_without_duplicate_rows(database,
     assert len(index_rows(database)) == 2
 
 
-@pytest.mark.parametrize("change", ["segment_index"])
-def test_triggers_follow_segment_changes_and_rollback(database, analysis, change):
+def test_index_tracks_segment_renumbering_and_rollback(database, analysis):
     transcript_id = save_transcript(database, "source", analysis)
-    other = analysis.model_copy(update={"segments": []})
-    other_id = save_transcript(database, "other", other)
     before = index_rows(database)
 
     database.execute("BEGIN")
-    if change == "delete":
-        database.execute(
-            "DELETE FROM speech_segments WHERE transcript_id=? AND segment_index=0", (transcript_id,)
-        )
-    else:
-        value = {"text": "Still alive.", "segment_index": 8, "transcript_id": other_id}[change]
-        database.execute(
-            f"UPDATE speech_segments SET {change}=? WHERE transcript_id=? AND segment_index=0",
-            (value, transcript_id),
-        )
+    database.execute(
+        "UPDATE speech_segments SET segment_index=8 WHERE transcript_id=? AND segment_index=0",
+        (transcript_id,),
+    )
     assert (
         index_rows(database)
         == database.execute(
             "SELECT transcript_id,segment_index,text FROM speech_segments ORDER BY transcript_id,segment_index"
         ).fetchall()
     )
-    if change in ("text", "delete"):
-        assert hits(database, "dead") == []
-    if change == "text":
-        assert hits(database, "alive") == [(transcript_id, 0, "Still alive.", 1.0, 2.5)]
     database.rollback()
 
     assert index_rows(database) == before

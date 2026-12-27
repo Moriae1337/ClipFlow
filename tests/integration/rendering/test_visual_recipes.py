@@ -72,10 +72,15 @@ def probe(step, w, f, read, yuv):
     return stack(out, step.post) if step.post and step.post.effects else out
 
 
-@pytest.mark.parametrize("key", list(BASELINE)[1::4])
-def test_visual_recipe_parity(key, monkeypatch):
+def test_visual_recipe_parity(monkeypatch, subtests):
     # Exact equality covers the order of composition. The fast engine rounds differently and has its own tests.
     monkeypatch.setenv("CLIPFLOW_EFFECTS", "off")
+    for key in list(BASELINE)[1::4]:
+        with subtests.test(key=key):
+            _compare_recipe(key)
+
+
+def _compare_recipe(key):
     original = BASELINE[key]
     lengths = [1, 2, 3, 7, original["catalog"]["frames"]]
     expanded = [visual_recipe(key, n, original["catalog"]["revision"], after_clip=0) for n in lengths]

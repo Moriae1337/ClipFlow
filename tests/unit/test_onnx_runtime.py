@@ -110,15 +110,16 @@ def test_sam_export_counts_only_when_complete(tmp_path, monkeypatch):
     assert onnx_folder("quality") is None
 
 
-@pytest.mark.parametrize("length", [100, 368, 369, 640, 1080, 1920])
-def test_spans_cover_a_side_once_and_keep_margins(length):
-    tiles = spans(length, 368, 24)
-    assert tiles[0][1] == 0 and tiles[-1][2] == length
-    assert all(a[2] == b[1] for a, b in zip(tiles, tiles[1:]))
-    for start, first, last in tiles:
-        assert start >= 0 and (length <= 368 or start + 368 <= length)
-        assert first == 0 or first - start >= 24
-        assert last == length or start + 368 - last >= 24
+def test_spans_cover_a_side_once_and_keep_margins(subtests):
+    for length in [100, 368, 369, 640, 1080, 1920]:
+        with subtests.test(length=length):
+            tiles = spans(length, 368, 24)
+            assert tiles[0][1] == 0 and tiles[-1][2] == length
+            assert all(a[2] == b[1] for a, b in zip(tiles, tiles[1:]))
+            for start, first, last in tiles:
+                assert start >= 0 and (length <= 368 or start + 368 <= length)
+                assert first == 0 or first - start >= 24
+                assert last == length or start + 368 - last >= 24
 
 
 def test_model_steps_down_to_the_processor(monkeypatch, tmp_path):

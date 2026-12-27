@@ -2,8 +2,6 @@
 
 import json
 
-import pytest
-
 from clipflow.core.workspace import Workspace
 from clipflow.picture.graphics.graphics_revisions import (
     graphics_approval,
@@ -13,8 +11,8 @@ from clipflow.picture.graphics.graphics_revisions import (
 )
 
 
-@pytest.mark.parametrize("entry", ["scene.py"])
-def test_grant_only_allows_reviewed_controls_and_files(tmp_path, entry):
+def test_grant_only_allows_reviewed_controls_and_files(tmp_path):
+    entry = "scene.py"
     ws = Workspace(tmp_path)
     scene = tmp_path / "input"
     scene.mkdir()
@@ -42,6 +40,6 @@ def test_grant_only_allows_reviewed_controls_and_files(tmp_path, entry):
     assert not check()[1]
 
 
-@pytest.mark.parametrize("raw", ["*", '[{"digest":"*","controls":null}]'])
-def test_invalid_configuration_never_grants_access(raw):
-    assert load_grants(raw) == ()
+def test_invalid_configuration_never_grants_access():
+    for raw in ("*", '[{"digest":"*","controls":null}]'):
+        assert load_grants(raw) == ()

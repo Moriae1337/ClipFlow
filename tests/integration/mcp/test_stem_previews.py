@@ -57,11 +57,11 @@ def test_dry_audio_order_gain_and_reuse(tmp_path, monkeypatch):
     assert calls == ["demucs", "bandit", "bandit"]
 
 
-@pytest.mark.parametrize("options", [
-    dict(stems=[]), dict(stems=["effects", "effects"]), dict(stems=["unknown"]),
-    *(dict(stems=["speech"], **{key: value}) for key, value in
-      dict(model="both", environment=False, bed="bed.wav", bed_start=0).items()),
-])
-def test_invalid_dry_comparison(options):
-    with pytest.raises(ValueError):
-        SourceComparison(path="input.wav", start=0, end=1, **options)
+def test_invalid_dry_comparison(subtests):
+    for options in (
+        dict(stems=[]), dict(stems=["effects", "effects"]), dict(stems=["unknown"]),
+        *(dict(stems=["speech"], **{key: value}) for key, value in
+          dict(model="both", environment=False, bed="bed.wav", bed_start=0).items()),
+    ):
+        with subtests.test(options=options), pytest.raises(ValueError):
+            SourceComparison(path="input.wav", start=0, end=1, **options)

@@ -18,10 +18,9 @@ def _plan(events, effects, duration=2):
     ])
 
 
-@pytest.mark.parametrize("mix,delta", [(.35, 0)])
-def test_track_timing_preserves_samples_and_anchor(mix, delta):
+def test_track_timing_preserves_samples_and_anchor():
     plan = _plan([dict(path="x", at=.8, duration=1, anchor="peak")],
-                 [dict(id="d", kind="delay", delay_ms=180, repeats=1, mix=mix)])
+                 [dict(id="d", kind="delay", delay_ms=180, repeats=1, mix=.35)])
     x = np.zeros((48000, 2), np.float32)
     x[4000] = .5
     report = {}
@@ -31,12 +30,17 @@ def test_track_timing_preserves_samples_and_anchor(mix, delta):
     assert rows == old_rows
     timing = report["timing"]
     assert timing["before"]["sample"] == rows[0]["timeline_anchor"] == 38400
-    assert timing["after"]["sample"] == 38400 + delta
-    assert timing["delta_samples"] == delta and timing["uncertainty"] == []
+    assert timing["after"]["sample"] == timing["before"]["sample"]
+    assert timing["delta_samples"] == 0 and timing["uncertainty"] == []
 
 
-@pytest.mark.parametrize("reason", ["multiple_events", "blended_stem", "before_tied_peaks", "after_silent"])
-def test_ambiguous_track_peak_is_not_an_event_offset(reason):
+def test_ambiguous_track_peak_is_not_an_event_offset(subtests):
+    for reason in ["multiple_events", "blended_stem", "before_tied_peaks", "after_silent"]:
+        with subtests.test(reason=reason):
+            _check_uncertainty(reason)
+
+
+def _check_uncertainty(reason):
     event = dict(path="x", at=.8, duration=.1)
     if reason == "blended_stem":
         event.update(stem="v", blend=.5)
@@ -52,12 +56,11 @@ def test_ambiguous_track_peak_is_not_an_event_offset(reason):
     assert report["timing"]["delta_ms"] is None
 
 
-@pytest.mark.parametrize("change", [dict(track="missing")])
-def test_invalid_timing_rejected_before_decode(change):
+def test_invalid_timing_rejected_before_decode():
     plan = _plan([dict(path="x", at=.8, duration=.1)], [])
     with pytest.raises(ValueError):
         mix_timeline(plan, lambda *_: pytest.fail("unexpected decode"),
-                     timing={**WINDOW, **change}, diagnostics={})
+                     timing=dict(WINDOW, track="missing"), diagnostics={})
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")

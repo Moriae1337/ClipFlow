@@ -100,25 +100,26 @@ def test_project_context_keeps_missing_and_unchecked_distinct(monkeypatch):
     discover = Mock(return_value=dict(features=dict(features, segmentation={}),
                                       executables={"ffmpeg": True}, shared_sfx_folder=None))
     monkeypatch.setattr(capabilities, "get_capabilities", discover)
+    providers = {"fish": {"state": "missing"}}
+    monkeypatch.setattr("clipflow.setup.api_keys.refresh", lambda: providers)
     server = create_server(jobs)
     response = asyncio.run(server.call_tool("project_context", {}))
     context = json.loads(response[0].text)
     discover.assert_called_once_with(jobs.workspace, False)
     vfx, services = context.pop("vfx"), context.pop("services")
-    assert all("state" in service for service in services.values())
+    assert services == providers
     assert "compose_layers.catalog" in vfx and "audition" in vfx
     assert context == dict(features=features, executables={"ffmpeg": True}, shared_sfx=None, inference_tested=False)
 
 
-@pytest.mark.parametrize("bounds", [{}])
-def test_inspect_music_forwards_song_seconds(bounds):
-    result = {"beats": [], "onsets": [], "activity": {}} if bounds else {"duration": 40, "chapters": []}
+def test_inspect_music_without_bounds_requests_overview():
+    result = {"duration": 40, "chapters": []}
     jobs = Mock()
     jobs.look_song.return_value = result
     server = create_server(jobs)
-    response = asyncio.run(server.call_tool("inspect_music", dict(audio="clip.wav", **bounds)))
+    response = asyncio.run(server.call_tool("inspect_music", dict(audio="clip.wav")))
     data = json.loads(response[0].text)
-    jobs.look_song.assert_called_once_with("clip.wav", bounds.get("start"), bounds.get("end"))
+    jobs.look_song.assert_called_once_with("clip.wav", None, None)
     assert data == result
 
 

@@ -53,11 +53,12 @@ def test_single_frame_flash_does_not_split_a_source_span(monkeypatch):
     assert fake_inspector(monkeypatch, frames).safe_spans(0) == [(1, 2)]
 
 
-@pytest.mark.parametrize("fps", [0, -1, float("nan"), float("inf")])
-def test_invalid_decoded_frame_rate_keeps_thirty_fps_fallback(monkeypatch, fps):
+def test_invalid_decoded_frame_rate_keeps_thirty_fps_fallback(monkeypatch, subtests):
     frames = {i: np.zeros((2, 2)) for i in range(70)}
-    result = fake_inspector(monkeypatch, frames, fps=fps)
-    assert result.safe_spans(0) == [(1, 2)]
+    for fps in [0, -1, float("nan"), float("inf")]:
+        with subtests.test(fps=fps):
+            result = fake_inspector(monkeypatch, frames, fps=fps)
+            assert result.safe_spans(0) == [(1, 2)]
 
 
 def test_incomplete_decode_is_rejected(monkeypatch):

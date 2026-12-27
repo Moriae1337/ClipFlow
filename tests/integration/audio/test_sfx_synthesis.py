@@ -10,8 +10,13 @@ from clipflow.sound.sfx.sfx_synthesis import render_sfx
 LIMITS = {"whoosh": 4, "impact": 1, "glitch": 2, "wind": 10, "crackle": 10, "ui_click": 0.2}
 
 
-@pytest.mark.parametrize("kind,limit", LIMITS.items())
-def test_signal_and_bounds(kind, limit):
+def test_signal_and_bounds(subtests):
+    for kind, limit in LIMITS.items():
+        with subtests.test(kind=kind):
+            _check_signal(kind, limit)
+
+
+def _check_signal(kind, limit):
     for duration, brightness, db in [(0.01, 0, -60), (limit, 1, -3)]:
         recipe = SfxRecipe(kind=kind, duration=duration, brightness=brightness, peak_db=db)
         pcm = render_sfx(recipe)

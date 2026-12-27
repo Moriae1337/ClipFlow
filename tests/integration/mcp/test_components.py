@@ -93,10 +93,10 @@ def test_direct_publish_and_grade_by_ref(projects):
     assert call(second, "component", ref=ref)["grade"]["exposure"] == -0.3
 
 
-@pytest.mark.parametrize("preset", [
-    dict(kind="color", name="No grade"), dict(kind="color", name="Bad", contrast=5),
-    dict(kind="motion", name="Empty"), dict(kind="motion", name="Bad", effects=[dict(kind="python")]),
-])
-def test_reject_invalid_preset(projects, preset):
-    with pytest.raises(ToolError):
-        call(projects[0][1], "save_component", preset=preset)
+def test_reject_invalid_preset(projects):
+    for preset in (
+        dict(kind="color", name="No grade"), dict(kind="color", name="Bad", contrast=5),
+        dict(kind="motion", name="Empty"), dict(kind="motion", name="Bad", effects=[dict(kind="python")]),
+    ):
+        with pytest.raises(ToolError):
+            call(projects[0][1], "save_component", preset=preset)

@@ -318,14 +318,13 @@ def test_music_batch_checks_all_windows_and_preserves_song_seconds():
     assert json.loads(batch[0].text)["windows"] == expected
 
 
-@pytest.mark.parametrize("table", [True])
-def test_pictures_come_before_the_transcript_and_say_so(table):
+def test_pictures_come_before_the_transcript_and_say_so():
     jobs = Mock()
     jobs.prepare_source.return_value = {"state": "preparing", "shots": 3}
     jobs.look_source.return_value = {"shots": [{"shot": "abc", "speech": None}], "sheets": [b"sheet"]}
     jobs.look_shot.side_effect = lambda *args, **kwargs: {"shot": "abc", "speech": None, "lines": [], "sheets": []}
     server = create_server(jobs)
-    result = call(server, "inspect_scene", video="clip.mp4", start=0, end=3, table=table, wait_seconds=1)
+    result = call(server, "inspect_scene", video="clip.mp4", start=0, end=3, table=True, wait_seconds=1)
     assert json.loads(result[0].text)["transcript"] == "preparing" and result[-1].mimeType == "image/jpeg"
     jobs.prepare_source.assert_called_with("clip.mp4", wait_seconds=1, until_shots=True)
     close = json.loads(call(server, "inspect_scene", video="clip.mp4", shot="abc")[0].text)

@@ -243,14 +243,7 @@ def test_only_tools_without_network_or_destructive_actions_are_labelled_local(tm
     assert not operations.pending
 
 
-@pytest.mark.parametrize("tool, action, options", [
-    ("compose_layers", "overlays", dict(query="rain", provider="pixabay")),
-    ("compose_layers", "overlay", dict(asset_id="pixabay:7")),
-    ("compose_layers", "import", dict(asset_id="pixabay:7", quality="tiny")),
-    ("compose_layers", "compare_enhancement", dict(video="v.mp4", download=True)),
-    ("export_edit", "enhance", dict(video="v.mp4", enhancement=dict(model="general", download=True))),
-])
-def test_local_tools_refuse_network_arguments(tmp_path, monkeypatch, tool, action, options):
+def test_local_tools_refuse_network_arguments(tmp_path, monkeypatch):
     from clipflow.agent.mcp.routes import RoutedActions
 
     reached = []
@@ -260,9 +253,17 @@ def test_local_tools_refuse_network_arguments(tmp_path, monkeypatch, tool, actio
         return {}
 
     monkeypatch.setattr(RoutedActions, "invoke", call)
+    monkeypatch.setattr("clipflow.setup.api_keys.refresh", dict)
     server = create_server(Mock(workspace=Workspace(tmp_path)))
-    with pytest.raises(ToolError, match="search_online"):
-        asyncio.run(server.call_tool(tool, dict(action=action, options=options)))
+    for tool, action, options in (
+        ("compose_layers", "overlays", dict(query="rain", provider="pixabay")),
+        ("compose_layers", "overlay", dict(asset_id="pixabay:7")),
+        ("compose_layers", "import", dict(asset_id="pixabay:7", quality="tiny")),
+        ("compose_layers", "compare_enhancement", dict(video="v.mp4", download=True)),
+        ("export_edit", "enhance", dict(video="v.mp4", enhancement=dict(model="general", download=True))),
+    ):
+        with pytest.raises(ToolError, match="search_online"):
+            asyncio.run(server.call_tool(tool, dict(action=action, options=options)))
     assert not reached
     for name in ("provider", "openverse", "search_provider", "inspect_provider", "import_provider"):
         with pytest.raises(ToolError, match="Unknown|Input should"):

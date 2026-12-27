@@ -29,24 +29,24 @@ def test_tracked_mask_intersects_geometry_and_mix():
     np.testing.assert_allclose(result[0, :, 0], [.5, 64 / 255, 0, 0])
 
 
-@pytest.mark.parametrize("kind", list(catalog())[::4])
-def test_operation(kind):
+def test_operation(subtests):
     params = {"opacity": {"value": .5}, "transform": {"rotation_deg": 10}, "grade": {"exposure": -1},
               "hue": {"degrees": 90}, "rgb_split": {"offset_x": .03}, "sharpen": {"radius": .03},
               "selective": {"hue_shift": 120}}
-    e = Effect(id="hit", kind=kind, params=params.get(kind, {}))
-    plan = Animation(video="source.mp4", frames=6, effects=(e,))
-    bypass = revise(plan, [Change(op="update", id="hit", fields={"enabled": False})])
-    image = chart()
-    baseline = apply_animation(image, bypass, 2)
-    active = apply_animation(image, plan, 2)
-    assert active.dtype == np.float32 and active.shape == image.shape
-    assert active.min() >= 0 and active.max() <= 1
-    assert np.array_equal(baseline, chart())
-    assert np.array_equal(active, apply_animation(image, plan, 2))
-    change = float(abs(active - baseline).max())
-    print(kind, change)
-    assert change > 1 / 255
+    for kind in list(catalog())[::4]:
+        with subtests.test(kind=kind):
+            e = Effect(id="hit", kind=kind, params=params.get(kind, {}))
+            plan = Animation(video="source.mp4", frames=6, effects=(e,))
+            bypass = revise(plan, [Change(op="update", id="hit", fields={"enabled": False})])
+            image = chart()
+            baseline = apply_animation(image, bypass, 2)
+            active = apply_animation(image, plan, 2)
+            assert active.dtype == np.float32 and active.shape == image.shape
+            assert active.min() >= 0 and active.max() <= 1
+            assert np.array_equal(baseline, chart())
+            assert np.array_equal(active, apply_animation(image, plan, 2))
+            change = float(abs(active - baseline).max())
+            assert change > 1 / 255
 
 
 def test_revision_order_curve_and_reset():
@@ -69,9 +69,8 @@ def test_revision_order_curve_and_reset():
     assert plan.effects[0].id == "a"
 
 
-@pytest.mark.parametrize("rate,divisor", [(30000, 1001)])
-def test_frame_keys(rate, divisor):
-    plan = Animation(video="v.mp4", frames=40, rate={"numerator": rate, "denominator": divisor},
+def test_frame_keys():
+    plan = Animation(video="v.mp4", frames=40, rate={"numerator": 30000, "denominator": 1001},
                      effects=[{"id": "z", "kind": "transform", "start": 5, "end": 35,
                                "mask": {"shape": "ellipse"}, "params": {"rotation_deg": 7}}])
 

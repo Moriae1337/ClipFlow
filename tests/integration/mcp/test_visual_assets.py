@@ -104,17 +104,11 @@ def test_same_ids_filters_and_refresh(project):
     assert not lib.page("overlays", "new.jpeg")["items"]
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "shared:overlays//x.png",
-        "shared:sfx/a.png",
-        "local:../secret.png",
-    ],
-)
-def test_bad_asset_ids(project, name):
-    with pytest.raises(ValueError):
-        media_tools.import_overlay(project[2].workspace, name)
+def test_bad_asset_ids(project):
+    workspace = project[2].workspace
+    for name in ("shared:overlays//x.png", "shared:sfx/a.png", "local:../secret.png"):
+        with pytest.raises(ValueError):
+            media_tools.import_overlay(workspace, name)
 
 
 def test_versioned_import_preserves_previous_content(project):

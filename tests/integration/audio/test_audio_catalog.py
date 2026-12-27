@@ -17,18 +17,21 @@ KINDS = [k for model in get_args(AudioEffect) for k in get_args(model.model_fiel
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-@pytest.mark.parametrize("kind", KINDS)
-def test_example_processes_real_noise(kind):
-    detail = audio_effect_catalog(kind=kind)
-    assert detail["scope"] == "track" and detail["example"]["kind"] == kind
-    assert detail["units"]["mix"] == "fraction"
-    assert detail["parameters"]["properties"]["mix"]
+def test_example_processes_real_noise(subtests):
     x = np.random.default_rng(1504).normal(0, .09, (96000, 2)).astype("float32")
     x[:24000] *= .02
-    plan = AudioTimeline(duration=2, tracks=[dict(name="a", role="sfx", effects=[detail["example"]],
-                                                events=[dict(path="x", at=0, duration=2)])])
-    y, _ = mix_timeline(plan, lambda *_: x)
-    assert y.shape == x.shape and np.isfinite(y).all() and not np.array_equal(x, y)
+    x.flags.writeable = False
+    assert KINDS
+    for kind in KINDS:
+        with subtests.test(kind=kind):
+            detail = audio_effect_catalog(kind=kind)
+            assert detail["scope"] == "track" and detail["example"]["kind"] == kind
+            assert detail["units"]["mix"] == "fraction"
+            assert detail["parameters"]["properties"]["mix"]
+            plan = AudioTimeline(duration=2, tracks=[dict(name="a", role="sfx", effects=[detail["example"]],
+                                                        events=[dict(path="x", at=0, duration=2)])])
+            y, _ = mix_timeline(plan, lambda *_: x)
+            assert y.shape == x.shape and np.isfinite(y).all() and not np.array_equal(x, y)
 
 
 def test_mcp_catalog_and_example():

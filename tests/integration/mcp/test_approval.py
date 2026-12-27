@@ -13,8 +13,7 @@ from mcp.server.elicitation import elicit_with_validation
 from mcp.types import ElicitResult
 
 
-@pytest.mark.parametrize("action,value", [("cancel", None)])
-def test_approval_wire_schema_and_decisions(action, value):
+def test_approval_wire_schema_and_cancellation():
     async def respond(*, message, requestedSchema, related_request_id):
         assert message == "Approve one operation?"
         assert related_request_id == "run"
@@ -22,14 +21,12 @@ def test_approval_wire_schema_and_decisions(action, value):
         assert requestedSchema["type"] == "object"
         assert requestedSchema["required"] == ["approve"]
         assert requestedSchema["properties"]["approve"]["type"] == "boolean"
-        return ElicitResult(action=action, content={"approve": value} if action == "accept" else None)
+        return ElicitResult(action="cancel")
 
     result = asyncio.run(elicit_with_validation(
         SimpleNamespace(elicit_form=respond), "Approve one operation?", Approval, related_request_id="run",
     ))
-    assert result.action == action
-    if action == "accept":
-        assert result.data.approve is value
+    assert result.action == "cancel"
 
 
 def test_missing_client_cannot_approve(monkeypatch):

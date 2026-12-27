@@ -62,19 +62,18 @@ def call(ws, action, **options):
     return json.loads(reply[0].text)
 
 
-@pytest.mark.parametrize("engine", ["hyperframes"])
-def test_cross_project_roundtrip(projects, engine):
+def test_hyperframes_cross_project_roundtrip(projects):
     a, b = projects
-    root = scene(a, engine)
+    root = scene(a)
     graphics_bundle.record_render(root)
     ref = call(a, "save_graphics", **OPTIONS)["path"]
     assert ref == sdk.save_graphics_overlay(a.root, **dict(OPTIONS, title="Other"))
     assert ref.startswith("shared:overlays/custom/logo/")
     assert Library(b.root).page("overlays", "Signal")["items"][0]["reference"] == ref
     item, = call(b, "catalog", types=["overlay"], images=False)["items"]
-    assert (item["path"], item["editable"], item["blend_mode"]) == (ref, engine, "screen")
+    assert (item["path"], item["editable"], item["blend_mode"]) == (ref, "hyperframes", "screen")
     assert audition_controls(b, ref) == dict(
-        editable=engine, controls={"size": 42}, duration_frames=30, fps=24000 / 1001, action="overlay_source",
+        editable="hyperframes", controls={"size": 42}, duration_frames=30, fps=24000 / 1001, action="overlay_source",
     )
     assert not (b.root / "output").exists()
     first = call(b, "overlay_source", path=ref)
@@ -84,8 +83,6 @@ def test_cross_project_roundtrip(projects, engine):
     copy = (b.root / first["media"]).parent
     assert not (copy / "scene/unused.jpg").exists()
     assert (copy / "scene/logo.png").read_bytes() == b"original"
-    if engine == "blender":
-        assert (copy / "render/scene.blend").read_bytes() == b"native checkpoint"
     (b.root / first["entrypoint"]).write_text("local edit")
     assert (b.root / second["entrypoint"]).read_text().startswith("raise")
     request = prepare_graphics_rerender(b, media=second["media"], parameters={"size": 24})

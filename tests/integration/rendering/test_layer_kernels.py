@@ -58,10 +58,11 @@ def _compare(plan, frame=4, *, blocks=1, limit=1):
     assert np.any(actual != rgb)
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_blend_modes_match_the_general_compositor(mode):
-    strength = {} if mode == "normal" else {"blend_strength": 0.7}
-    _compare(_plan(_overlay(blend_mode=mode, opacity={"value": 0.8}, **strength)))
+def test_blend_modes_match_the_general_compositor(subtests):
+    for mode in sorted(MODES):
+        with subtests.test(mode=mode):
+            strength = {} if mode == "normal" else {"blend_strength": 0.7}
+            _compare(_plan(_overlay(blend_mode=mode, opacity={"value": 0.8}, **strength)))
 
 
 def test_masks_and_grades_match_in_stacking_order():
@@ -90,6 +91,7 @@ def test_inactive_layers_return_the_original_bytes():
     assert render_fast(data, plan, 0, fast_layers(plan, 0), None, None) is data
 
 
+BACKENDS = ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not devices(), reason="No OpenCL card"))]
 EFFECTS = {
     "transform": [dict(kind="transform", scale=1.1, rotation_deg=2)],
     "shake": [dict(kind="camera_shake", amplitude=0.03)],
@@ -103,10 +105,15 @@ EFFECTS = {
 }
 
 
-@pytest.mark.parametrize("mode", ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not devices(), reason="No OpenCL card"))])
-@pytest.mark.parametrize("name", EFFECTS)
-def test_effects_over_the_whole_picture_match_the_general_compositor(name, mode, monkeypatch):
+@pytest.mark.parametrize("mode", BACKENDS)
+def test_effects_over_the_whole_picture_match_the_general_compositor(mode, monkeypatch, subtests):
     monkeypatch.setenv("CLIPFLOW_EFFECTS", mode)
+    for name in EFFECTS:
+        with subtests.test(name=name):
+            _compare_adjustment(name)
+
+
+def _compare_adjustment(name):
     layer = dict(id="fx", source_id="@adjustment", duration_frames=10, adjustment=True, effects={"effects": EFFECTS[name]})
     _compare(_plan(layer), blocks=6, limit=2)
     # Layers on both sides, a grade, a mask and opacity keep their order. Each finished picture is rounded once.
@@ -138,47 +145,50 @@ def test_untranslated_effects_and_the_off_switch_keep_the_general_path(monkeypat
     assert layers("bloom") is None
 
 
-@pytest.mark.parametrize("mode", ["cpu", pytest.param("gpu", marks=pytest.mark.skipif(not devices(), reason="No OpenCL card"))])
-@pytest.mark.parametrize("name", ["bloom", "mirror"])
-def test_effects_on_titles_match_the_general_compositor(name, mode, monkeypatch):
+@pytest.mark.parametrize("mode", BACKENDS)
+def test_effects_on_titles_match_the_general_compositor(mode, monkeypatch, subtests):
     monkeypatch.setenv("CLIPFLOW_EFFECTS", mode)
-    styled = _overlay(effects={"effects": EFFECTS[name]}, opacity={"value": 0.8}, mask={"mask_id": "a"})
-    _compare(_plan(styled), blocks=6, limit=2)
-    _compare(_plan({**styled, "mask_space": "layer", "blend_mode": "screen"}), blocks=6, limit=2)
+    for name in ["bloom", "mirror"]:
+        with subtests.test(name=name):
+            styled = _overlay(effects={"effects": EFFECTS[name]}, opacity={"value": 0.8}, mask={"mask_id": "a"})
+            _compare(_plan(styled), blocks=6, limit=2)
+            _compare(_plan({**styled, "mask_space": "layer", "blend_mode": "screen"}), blocks=6, limit=2)
 
 
 MATTES = ("alpha", "alpha_inverted", "luma", "luma_inverted")
 
 
-@pytest.mark.parametrize("mode", MATTES)
-@pytest.mark.parametrize("strength", [0.6])
-def test_mattes_match_the_general_compositor(mode, strength):
-    matte = {"layer_id": "shape", "mode": mode, "strength": strength}
-    shape = _overlay("shape", opacity={"value": 0.9}, mask={"mask_id": "a"})
-    cut = _overlay("cut", track_matte=matte, mask={"mask_id": "a", "invert": True})
-    _compare(_plan({**shape, "matte_only": True}, cut))
-    _compare(_plan(cut, shape))  # The matte is also visible, above the layer that it cuts.
-    grade = dict(id="grade", source_id="@adjustment", duration_frames=10, adjustment=True, grade=GRADE, track_matte=matte)
-    _compare(_plan(shape, grade))
+def test_mattes_match_the_general_compositor(subtests):
+    for mode in MATTES:
+        with subtests.test(mode=mode):
+            matte = {"layer_id": "shape", "mode": mode, "strength": 0.6}
+            shape = _overlay("shape", opacity={"value": 0.9}, mask={"mask_id": "a"})
+            cut = _overlay("cut", track_matte=matte, mask={"mask_id": "a", "invert": True})
+            _compare(_plan({**shape, "matte_only": True}, cut))
+            _compare(_plan(cut, shape))  # The matte is also visible, above the layer that it cuts.
+            grade = dict(id="grade", source_id="@adjustment", duration_frames=10, adjustment=True, grade=GRADE, track_matte=matte)
+            _compare(_plan(shape, grade))
 
 
-@pytest.mark.parametrize("mode", MATTES)
-@pytest.mark.parametrize("strength", [0.6])
 @pytest.mark.parametrize("hidden", [dict(opacity={"value": 0}), dict(start_frame=6, duration_frames=4)])
-def test_hidden_mattes_match_the_general_compositor(mode, strength, hidden):
-    matte = {"layer_id": "shape", "mode": mode, "strength": strength}
-    _compare(_plan({**_overlay("shape"), **hidden}, _overlay("cut", track_matte=matte), _overlay("other", opacity={"value": 0.3})))
+def test_hidden_mattes_match_the_general_compositor(hidden, subtests):
+    for mode in MATTES:
+        with subtests.test(mode=mode):
+            matte = {"layer_id": "shape", "mode": mode, "strength": 0.6}
+            shape = {**_overlay("shape"), **hidden}
+            _compare(_plan(shape, _overlay("cut", track_matte=matte), _overlay("other", opacity={"value": 0.3})))
 
 
-@pytest.mark.parametrize("space", ["canvas", "layer"])
 @pytest.mark.parametrize("spill", [
     dict(screen="green", scope="global"),
     dict(screen="blue", scope="edge", edge_width_px=2, strength=0.7),
     dict(screen="green", scope="global", protection_mask={"mask_id": "p", "invert": True}),
 ])
-def test_spill_removal_matches_the_general_compositor(spill, space):
+def test_spill_removal_matches_the_general_compositor(spill, subtests):
     _compare(_plan(_overlay(despill=spill, opacity={"value": 0.8})))
-    _compare(_plan(_overlay(despill=spill, mask={"mask_id": "a"}, mask_space=space)))
+    for space in ("canvas", "layer"):
+        with subtests.test(space=space):
+            _compare(_plan(_overlay(despill=spill, mask={"mask_id": "a"}, mask_space=space)))
     _compare(_plan(_overlay("shape", matte_only=True), _overlay(despill=spill, track_matte={"layer_id": "shape"})))
 
 

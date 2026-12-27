@@ -35,8 +35,8 @@ def test_refinement_preserves_ranking():
     sam.predictor.set_image.assert_called_once()
 
 
-@pytest.mark.parametrize("band,dem,choice", [(2, 15, "bandit")])
-def test_adaptive_voice_gaps(tmp_path, monkeypatch, band, dem, choice):
+def test_adaptive_voice_prefers_fewer_gaps(tmp_path, monkeypatch):
+    band, dem = 2, 15
     (tmp_path / "source.mp4").touch()
     rate = AUDIO_SAMPLE_RATE
     monkeypatch.setattr(effects, "read_audio", lambda *args: np.full((rate, 2), 0.1, np.float32))
@@ -47,7 +47,7 @@ def test_adaptive_voice_gaps(tmp_path, monkeypatch, band, dem, choice):
 
     monkeypatch.setattr(audio_timeline, "_infer", infer)
     result = audio_timeline.separate_audio(Workspace(tmp_path), "source.mp4", 0, 1, "adaptive")
-    assert result["selected_model"] == choice
+    assert result["selected_model"] == "bandit"
     assert result["weak_blocks_50ms"] == {"speech": band, "demucs_vocals": dem}
 
 
@@ -124,12 +124,11 @@ def test_sdk_preserves_media_and_reports_errors():
         asyncio.run(sdk.call_edit(session, "review_edit"))
 
 
-@pytest.mark.parametrize("space", ["bt709"])
-def test_sparse_blend_matches_dense_crop(space):
+def test_sparse_blend_matches_dense_crop():
     base = np.full((130, 12, 4), 0.25, np.float32)
     base[..., 3] = 1
     top = base.copy()
     top[:, :3] = top[:, 9:] = 0
-    expected = blend_source(base, base, "screen", 0.8, space)
+    expected = blend_source(base, base, "screen", 0.8, "bt709")
     expected[:, :3] = expected[:, 9:] = 0
-    np.testing.assert_array_equal(blend_source(base, top, "screen", 0.8, space), expected)
+    np.testing.assert_array_equal(blend_source(base, top, "screen", 0.8, "bt709"), expected)

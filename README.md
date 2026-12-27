@@ -2,9 +2,35 @@
   <img src="clipflow/live/window/clipflow.svg" width="80" alt="">
 </p>
 <h1 align="center">ClipFlow</h1>
-<p align="center"><strong>Edit local video with an AI agent. Give feedback right on the frame.</strong></p>
+<p align="center"><strong>A video editing harness for AI agents</strong></p>
 
-ClipFlow connects an AI agent to local footage, audio and an editable timeline through MCP. Use ClipFlow Live to review cuts frame by frame, compare versions and mark changes directly on the picture.
+Bring your own agent. ClipFlow gives it tools to inspect local footage, edit a timeline, mix sound and check the rendered result through the [Model Context Protocol (MCP)](#connect-an-agent). Your agent makes the editing decisions. You review the cut and decide what to keep.
+
+## From a prompt to a reviewed cut
+
+After you [connect ClipFlow](#connect-an-agent), open your footage folder in Codex or Claude Code. Try a short request with a moving shot and a music track.
+
+> Use ClipFlow to cut an eight-second race. Fix the freeze, add a position counter and show me a preview in Live.
+
+The agent can inspect frames, locate beats and build a timeline. In **ClipFlow Live**, pause on a frame, press **M**, mark the change and save with **Enter**. Back in the same agent conversation, ask for a revision.
+
+> Read my Live note. Move the engine sound to the marked frame, add light trails on each pass and keep the first version for comparison.
+
+Press **C** in Live to compare both cuts in sync. A model without native audio can use transcripts, beat times and level measurements. A client that supports audio can also pass a clip to the model for listening.
+
+## How the agent checks a fix
+
+> Fix that hitch in the turn. Keep the headlight glow.
+
+1. **Inspect the shot.** In our 30 fps driving demo, we inserted a one-second freeze. ClipFlow's render check found 31 still frames starting at 1.40 seconds.
+2. **Make the edit.** The agent kept the first frame and trimmed the 30 repeats. An intentional pause could stay in place.
+3. **Check the result.** The agent ran the same check on the revised shot. The freeze was gone. You can compare both versions in sync in **ClipFlow Live**, draw on a frame and attach a sound to your note.
+
+### What carries over
+
+- **Reuse renders.** In one 84-second cut, ClipFlow reused eight unchanged sections and rebuilt two.
+- **Save effects.** Keep a [custom effect](docs/custom-vfx.md) with its code, settings and preview. In the race demo, the agent saves Slipstream once and applies it to both overtakes.
+- **Build a library.** Share footage, graphics and sounds across projects. Agent Memory can carry forward editing preferences you approve.
 
 ## Install and run
 
@@ -48,8 +74,8 @@ Open that workspace in your client and ask for a first cut. To review the same p
 
 ## Working with local media
 
-- Preview a short passage before exporting. When render reuse is enabled, ClipFlow can keep unchanged sections. Transitions can link adjacent shots.
-- Keep shared sounds, graphics and model weights across projects. Check what your agent sends to its provider and only run scripts you trust.
+- Preview a short passage before exporting. Transitions can link adjacent shots, so changing one shot can require rendering its neighbors again.
+- Check what your agent sends to its provider and only run scripts you trust.
 - Ask the agent for `project_context(guide_for="docs")` to list the built-in rendering topics.
 
 ## Development
