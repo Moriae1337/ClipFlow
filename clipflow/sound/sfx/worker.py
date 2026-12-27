@@ -235,7 +235,7 @@ def _request_run(db, scope, folders, report):
 
 def control(ws, scope, folders, action, status):
     """Serialize requests, reporting stale workers independently of persisted coverage."""
-    from clipflow.sound.sfx.index_store import open_index
+    from clipflow.sound.sfx.indexing.index_store import open_index
 
     with open_index(ws) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -280,7 +280,7 @@ def _command(db, scope):
 def _pass(ws, scope, local, db):
     """Allow only the originally resolved model and folders to publish a generation."""
     os.environ.setdefault("OMP_NUM_THREADS", "2")
-    from clipflow.sound.sfx.background import BackgroundIndex, index_scope
+    from clipflow.sound.sfx.indexing.background import BackgroundIndex, index_scope
     from clipflow.sound.sfx.sound_search import ClapBackend
 
     backend = ClapBackend(ws)

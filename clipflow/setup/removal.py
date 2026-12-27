@@ -27,7 +27,7 @@ _LEGACY_DEMUCS = "955717e8-8726e21a.th"  # Older ClipFlow versions downloaded th
 def _names(profile: str) -> list[str]:
     if profile == "clap":
         from clipflow.setup.clap import SHA256
-        from clipflow.sound.sfx.clap_onnx import FILES as exports
+        from clipflow.sound.sfx.indexing.clap_audio import FILES as exports
 
         return [*SHA256, *exports]
     if profile in ("sam", "bandit"):

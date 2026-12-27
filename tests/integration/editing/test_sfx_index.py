@@ -9,16 +9,16 @@ import pytest
 
 from clipflow.core.workspace import Workspace
 from clipflow.sound.mix.accents import RATE
-from clipflow.sound.sfx import clap_windows as win
-from clipflow.sound.sfx.index_store import (
+from clipflow.sound.sfx.indexing import clap_audio as win
+from clipflow.sound.sfx.indexing.index_store import (
     open_index,
     publish,
     read_entries,
     version,
 )
+from clipflow.sound.sfx.indexing.retrieval import Snapshot, hybrid_top
 from clipflow.sound.sfx.metadata import credits
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.sound.sfx.retrieval import Snapshot, hybrid_top
 
 
 @pytest.fixture

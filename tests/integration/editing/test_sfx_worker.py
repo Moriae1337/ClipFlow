@@ -8,8 +8,8 @@ import pytest
 
 from clipflow.core.workspace import Workspace
 from clipflow.sound.sfx import worker as sfx_worker
-from clipflow.sound.sfx.background import _status
-from clipflow.sound.sfx.index_store import open_index
+from clipflow.sound.sfx.indexing.background import _status
+from clipflow.sound.sfx.indexing.index_store import open_index
 from clipflow.sound.sfx.registry import LocalSFX
 from clipflow.sound.sfx.worker import inventory, notifications, writable_by_others
 from clipflow.source.catalog.catalog_cache import catalog_lock
