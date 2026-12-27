@@ -1,4 +1,4 @@
-"""Content-addressed source/image assets and a process-scoped writer lock."""
+"""Cache source fingerprints and lock concurrent writers."""
 
 import os
 from contextlib import contextmanager
@@ -92,7 +92,7 @@ def fingerprint_source(path: Union[str, Path]) -> str:
     """Hash complete source bytes, rejecting detectable mutation during reading.
 
     A file whose `source_signature` fields are unchanged reuses its digest from earlier in this
-    process. Preparation and every source look re-read a whole episode.
+    process so repeated reviews avoid reading a whole episode.
     """
     path = Path(path)
     before = path.stat()
