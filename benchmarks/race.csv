@@ -1,0 +1,11 @@
+run,path,seconds,draw_calls
+1,direct,0.7648,270
+2,sdk,0.5351,84
+3,sdk,0.518,84
+4,direct,0.7689,270
+5,direct,0.8023,270
+6,sdk,0.541,84
+7,sdk,0.5486,84
+8,direct,0.8509,270
+9,direct,0.807,270
+10,sdk,0.5459,84

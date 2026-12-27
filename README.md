@@ -28,9 +28,54 @@ Press **C** in Live to compare both cuts in sync. A model without native audio c
 
 ### What carries over
 
-- **Reuse renders.** In one 84-second cut, ClipFlow reused eight unchanged sections and rebuilt two.
+- **Reuse renders.** Tell ClipFlow which ranges changed. It can keep the other sections from the previous render.
 - **Save effects.** Keep a [custom effect](.agents/skills/clipflow-performance/references/python-rendering.md#custom-effect-packages) with its code, settings and preview. In the race demo, the agent saves Slipstream once and applies it to both overtakes.
 - **Build a library.** Share footage, graphics and sounds across projects. Agent Memory can carry forward editing preferences you approve.
+
+## What changes for an agent using ClipFlow?
+
+> Boost the light trails on both passes. Leave the rest of the race alone.
+
+We timed the same revision on a nine-second race. Both versions ran the same Python effect on the same footage. Without ClipFlow, the agent's script sent every frame to FFmpeg. With ClipFlow, it passed the previous render and the two changed ranges to `EditSources.render`.
+
+| Agent workflow | Work on the second render | Median time |
+| --- | --- | ---: |
+| Standalone Python and FFmpeg | Redrew and encoded all 270 frames | 0.802 s |
+| Python with ClipFlow | Rebuilt 76 frames and reused 194 across eight sections | 0.541 s |
+
+ClipFlow also checked one frame in each reused section. All eight section files matched the originals byte for byte. A standalone agent could implement its own cache. This test measures the render step only. It tells us nothing about model speed, token use or creative quality.
+
+<details>
+<summary>Reproduce the race test</summary>
+
+After installation, run the [benchmark](benchmarks/revision.py) with a clip of at least 270 frames. Choose footage with bright highlights during both passes so the trails are visible.
+
+```sh
+uv run --no-sync python -m benchmarks.revision path/to/race.mp4
+```
+
+The script prepares the first 270 frames at 640 × 360 and plays them at 30 fps. It changes frames 67–107 and 150–184, counting from zero. The first render, source decoding and audio are outside the timer. Both paths use x264 at CRF 14 with the veryfast preset. Our test used 16 threads and alternated run order over [five runs per path](benchmarks/race.csv). Results depend on the footage and hardware. Separate encodes can differ at section boundaries.
+
+</details>
+
+<details>
+<summary>Archived comparison with After Effects 2025</summary>
+
+These are **full 1080p exports** on the same RTX 3050 Ti laptop. The table shows median seconds, with the faster time in bold. After Effects used GPU acceleration. ClipFlow used its NVIDIA path.
+
+| Scene | Duration | After Effects 2025 | ClipFlow |
+| --- | ---: | ---: | ---: |
+| Zoom, glow and blur | 9 s | 9.3 | **3.9** |
+| RGB split and vignette | 9 s | 10.0 | **4.5** |
+| Gaussian blur | 9 s | **8.2** | 16.5 |
+| Shake and motion blur | 9 s | 7.1 | **5.2** |
+| Three layers | 9 s | 24.1 | **16.7** |
+| Plain cuts | 30 s | 21.9 | **13.2** |
+| Mixed edit | 30 s | 25.9 | **14.6** |
+
+The [archived measurements](benchmarks/exports.csv) include ranges and run counts. We excluded warmups and a later blur test recorded under load. The effects were matched by eye and checked for image differences. Their implementations and outputs differ, so these timings apply only to the tested scenes and versions.
+
+</details>
 
 ## Install and run
 
