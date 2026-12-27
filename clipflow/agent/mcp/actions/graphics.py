@@ -1,6 +1,5 @@
 """MCP handlers for Blender and HyperFrames graphics: scene sources, live sessions and renders."""
 
-import base64
 import json
 import logging
 import os
@@ -8,8 +7,11 @@ from contextlib import suppress
 from fractions import Fraction
 from typing import List, Literal, Optional
 
+import anyio
+from anyio.to_thread import run_sync
 from pydantic import BaseModel, StrictBool, StrictInt
 
+from clipflow.agent.mcp.replies import image_content
 from clipflow.agent.mcp.routes import tool_meta
 from clipflow.core import graphics_trust
 
@@ -66,14 +68,13 @@ async def _confirm_render(
 
 async def _native_scene(ws, ctx, **options) -> dict:
     """Check profile or per-operation consent before opening a Blender file."""
-    import anyio
 
     from clipflow.picture.blender.executable import blender_path
     from clipflow.picture.blender.scenes import execute_scene, prepare_scene, scene_fingerprint
 
-    request = await anyio.to_thread.run_sync(lambda: prepare_scene(ws, **options))
-    executable = await anyio.to_thread.run_sync(blender_path)
-    fingerprint = await anyio.to_thread.run_sync(scene_fingerprint, ws, request)
+    request = await run_sync(lambda: prepare_scene(ws, **options))
+    executable = await run_sync(blender_path)
+    fingerprint = await run_sync(scene_fingerprint, ws, request)
     action = "Inspect"
     if "changes" in request:
         action = f"Copy and edit ({len(request['changes'])} changes, {len(request['imports'])} imports)"
@@ -82,11 +83,11 @@ async def _native_scene(ws, ctx, **options) -> dict:
         f"Input SHA-256 {fingerprint}. Blender runs ClipFlow's Python helper with automatic "
         "scripts disabled. Files can reference external resources. Open only trusted inputs."
     )
-    trusted = await anyio.to_thread.run_sync(graphics_trust.allowed, ws.root)
+    trusted = await run_sync(graphics_trust.allowed, ws.root)
     decision = "approved" if trusted else await confirm_graphics(ctx, message)
     if decision != "approved":
         return {"status": "cancelled", "reason": decision}
-    return await anyio.to_thread.run_sync(execute_scene, ws, executable, request, fingerprint)
+    return await run_sync(execute_scene, ws, executable, request, fingerprint)
 
 
 class _Renders:
@@ -102,17 +103,16 @@ class _Renders:
 
     async def blender(self, ctx, prepared: dict, use_cache: bool = False) -> dict:
         """Confirm one preview or render before starting Blender."""
-        import anyio
 
         from clipflow.picture.blender.blender_revisions import blender_approval, run_blender_revision
         from clipflow.picture.blender.executable import blender_path
 
-        executable = await anyio.to_thread.run_sync(blender_path)
-        fingerprint, trusted = await anyio.to_thread.run_sync(blender_approval, self.jobs.workspace, prepared, self.grants)
+        executable = await run_sync(blender_path)
+        fingerprint, trusted = await run_sync(blender_approval, self.jobs.workspace, prepared, self.grants)
         action = "final MOV"
         if "frames" in prepared:
             action = f"preview frames {prepared['frames']} at {prepared['scale_percent']}%"
-        trusted = trusted or await anyio.to_thread.run_sync(graphics_trust.allowed, self.jobs.workspace.root)
+        trusted = trusted or await run_sync(graphics_trust.allowed, self.jobs.workspace.root)
         decision = "approved" if trusted else await _confirm_render(
             ctx, prepared["scene"], prepared.get("revision", 1), action, fingerprint, blender=True,
         )
@@ -131,7 +131,7 @@ class _Renders:
             with suppress(ValueError):  # Direct in-process tool calls have no transport request context.
                 anyio.from_thread.run(ctx.report_progress, min(count, total), total, "Blender PNG frames")
 
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             lambda: run_blender_revision(
                 self.jobs.workspace, executable, prepared, approved_fingerprint=fingerprint, trusted=True, progress=progress,
                 cache=self.cache if use_cache else None,
@@ -140,7 +140,6 @@ class _Renders:
 
     async def revision(self, ctx, prepared: dict, profile: Literal["lossless", "prores"], use_cache: bool) -> dict:
         """Confirm and publish one new or revised graphics scene."""
-        import anyio
 
         from clipflow.core.paths import hyperframes_paths
         from clipflow.picture.graphics.graphics_revisions import (
@@ -155,19 +154,19 @@ class _Renders:
         if use_cache:
             raise ValueError("Only Blender renders support use_cache")
 
-        node, cli = await anyio.to_thread.run_sync(hyperframes_paths)
-        fingerprint, trusted = await anyio.to_thread.run_sync(
+        node, cli = await run_sync(hyperframes_paths)
+        fingerprint, trusted = await run_sync(
             graphics_approval, self.jobs.workspace, prepared["scene"], prepared["assets"], prepared["parameters"],
             "index.html", self.grants,
         )
-        trusted = trusted or await anyio.to_thread.run_sync(graphics_trust.allowed, self.jobs.workspace.root)
+        trusted = trusted or await run_sync(graphics_trust.allowed, self.jobs.workspace.root)
         decision = "approved" if trusted else await _confirm_render(
             ctx, prepared["scene"], prepared["revision"], profile, fingerprint,
         )
         if decision != "approved":
             return {"status": "cancelled", "reason": decision}
 
-        result = await anyio.to_thread.run_sync(
+        result = await run_sync(
             lambda: render_graphics_revision(
                 self.jobs.workspace, node=node, cli=cli, profile=profile, trusted=True,
                 approved_fingerprint=fingerprint, **prepared,
@@ -178,7 +177,6 @@ class _Renders:
 
 def register_graphics(server, jobs, live, read, write):
     """Bind Blender and HyperFrames graphics: scene sources, live sessions and renders."""
-    import anyio
     from mcp.server.fastmcp import Context
     from mcp.types import ImageContent, TextContent
 
@@ -188,17 +186,12 @@ def register_graphics(server, jobs, live, read, write):
     external_write = write.model_copy(update={"openWorldHint": True})
 
     @server.tool(annotations=read,
-                 meta=tool_meta("editing",
-                                ["inspect_overlay", "inspect_composition", "replace_layer_source"],
+                 meta=tool_meta("editing", ["inspect_overlay", "inspect_composition", "replace_layer_source"],
                                 {"media": "graphics/title_v1.mov"},
                                 {"composition": "edit.composition.json", "layer_id": "impact_title"},
                                 {"plan": "project.json", "layer_id": "impact_title"}))
-    async def inspect_graphics_source(
-        media: Optional[str] = None,
-        composition: Optional[str] = None,
-        plan: Optional[str] = None,
-        layer_id: Optional[str] = None,
-    ) -> dict:
+    async def inspect_graphics_source(media: Optional[str] = None, composition: Optional[str] = None,
+                                      plan: Optional[str] = None, layer_id: Optional[str] = None) -> dict:
         """Inspect editable graphics by media path or layer ID.
 
         Supply media alone or one composition or project JSON path with layer_id.
@@ -207,18 +200,16 @@ def register_graphics(server, jobs, live, read, write):
         """
         from clipflow.picture.graphics.sources import inspect_graphics_source as inspect_source
 
-        return await anyio.to_thread.run_sync(inspect_source, jobs.workspace, media, composition, plan, layer_id)
+        return await run_sync(inspect_source, jobs.workspace, media, composition, plan, layer_id)
 
     @server.tool(annotations=read.model_copy(update={"openWorldHint": True}),
-                 meta=tool_meta("editing",
-                                ["inspect_graphics_source", "edit_blender_scene", "preview_graphics"],
+                 meta=tool_meta("editing", ["inspect_graphics_source", "edit_blender_scene", "preview_graphics"],
                                 {"blend": "graphics/title.blend", "object_type": "FONT", "limit": 5}))
-    async def inspect_blender_scene(
-        ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
-        composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
-        query: str = "", object_type: str = "", frame: Optional[StrictInt] = None,
-        offset: StrictInt = 0, limit: StrictInt = 16,
-    ) -> dict:
+    async def inspect_blender_scene(ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
+                                    composition: Optional[str] = None, plan: Optional[str] = None,
+                                    layer_id: Optional[str] = None, query: str = "", object_type: str = "",
+                                    frame: Optional[StrictInt] = None, offset: StrictInt = 0,
+                                    limit: StrictInt = 16) -> dict:
         """Inspect a trusted .blend, rendered media or plan/composition layer without saving or rendering.
 
         Search object and material names, filter by Blender type,
@@ -231,14 +222,12 @@ def register_graphics(server, jobs, live, read, write):
         )
 
     @server.tool(annotations=external_write,
-                 meta=tool_meta("editing",
-                                ["inspect_blender_scene", "preview_graphics", "render_graphics"],
+                 meta=tool_meta("editing", ["inspect_blender_scene", "preview_graphics", "render_graphics"],
                                 {"blend": "graphics/title.blend", "changes": [{"object": "Title", "extrusion": 0.2}]}))
-    async def edit_blender_scene(
-        ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
-        composition: Optional[str] = None, plan: Optional[str] = None, layer_id: Optional[str] = None,
-        changes: Optional[List[BlenderChange]] = None, imports: Optional[List[BlenderAsset]] = None,
-    ) -> dict:
+    async def edit_blender_scene(ctx: Context, blend: Optional[str] = None, media: Optional[str] = None,
+                                 composition: Optional[str] = None, plan: Optional[str] = None,
+                                 layer_id: Optional[str] = None, changes: Optional[List[BlenderChange]] = None,
+                                 imports: Optional[List[BlenderAsset]] = None) -> dict:
         """Save a separate editable Blender draft. The original and edit stay unchanged.
 
         Supply a .blend, media or a composition/plan plus layer_id. Import workspace models,
@@ -251,8 +240,7 @@ def register_graphics(server, jobs, live, read, write):
         )
 
     @server.tool(annotations=external_write,
-                 meta=tool_meta("editing",
-                                ["blender_session_step", "close_blender_session"],
+                 meta=tool_meta("editing", ["blender_session_step", "close_blender_session"],
                                 {"blend": "graphics/orbit.blend"}))
     async def open_blender_session(ctx: Context, blend: str) -> dict:
         """Open one trusted workspace .blend for live edits and silent drafts.
@@ -262,24 +250,23 @@ def register_graphics(server, jobs, live, read, write):
         from clipflow.picture.blender.scenes import prepare_scene, scene_fingerprint
 
         ws = jobs.workspace
-        request = await anyio.to_thread.run_sync(lambda: prepare_scene(ws, blend=blend))
-        digest = await anyio.to_thread.run_sync(scene_fingerprint, ws, request)
+        request = await run_sync(lambda: prepare_scene(ws, blend=blend))
+        digest = await run_sync(scene_fingerprint, ws, request)
         message = (
             f"Open trusted scene {blend!r} (SHA-256 {digest}) for inspection, object edits "
             "to new copies, PNG frames and silent MP4 drafts until closed or idle for 10 minutes? "
             "Automatic scripts disabled. External dependencies are not covered by this digest."
         )
-        trusted = await anyio.to_thread.run_sync(graphics_trust.allowed, ws.root)
+        trusted = await run_sync(graphics_trust.allowed, ws.root)
         decision = "approved" if trusted else await confirm_graphics(ctx, message)
         if decision != "approved":
             return {"status": "cancelled", "reason": decision}
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             lambda: live.open(request, digest, anyio.from_thread.check_cancelled, require_trust=trusted)
         )
 
     @server.tool(annotations=external_write,
-                 meta=tool_meta("editing",
-                                ["open_blender_session", "close_blender_session", "render_graphics"],
+                 meta=tool_meta("editing", ["open_blender_session", "close_blender_session", "render_graphics"],
                                 {"session_id": "from-open", "step": {"action": "draft", "height": 480, "fps": 12}},
                                 {"session_id": "from-open", "step": {"action": "frame", "frame": 24}}))
     async def blender_session_step(session_id: str, step: LiveStep) -> dict:
@@ -289,12 +276,12 @@ def register_graphics(server, jobs, live, read, write):
         Draft returns a silent MP4, default 480p at up to 12 fps, maximum 360 samples.
         Frame and end_frame are inclusive. Failures in Blender close the session.
         """
-        return await anyio.to_thread.run_sync(live.run, session_id, step, anyio.from_thread.check_cancelled)
+        return await run_sync(live.run, session_id, step, anyio.from_thread.check_cancelled)
 
     @server.tool(annotations=write, meta=tool_meta("editing", ["open_blender_session", "blender_session_step"]))
     async def close_blender_session(session_id: str) -> dict:
         """Release the live Blender process and keep its published copies and previews."""
-        return await anyio.to_thread.run_sync(live.close, session_id)
+        return await run_sync(live.close, session_id)
 
     renders = _Renders(jobs)
 
@@ -323,7 +310,7 @@ def register_graphics(server, jobs, live, read, write):
         """
         from clipflow.picture.blender.blender_revisions import prepare_blender_preview
 
-        prepared = await anyio.to_thread.run_sync(
+        prepared = await run_sync(
             lambda: prepare_blender_preview(
                 jobs.workspace, scene=scene, assets=assets, parameters=parameters, frames=frames,
                 width=width, height=height, duration_frames=duration_frames, scale_percent=scale_percent,
@@ -341,11 +328,11 @@ def register_graphics(server, jobs, live, read, write):
                     path = jobs.workspace.contained(jobs.workspace.root / name)
                     if 4 * ((path.stat().st_size + 2) // 3) > remaining:
                         continue
-                    data = base64.b64encode(await anyio.to_thread.run_sync(path.read_bytes)).decode("ascii")
-                    remaining -= len(data)
+                    image = image_content(await run_sync(path.read_bytes), "image/png")
+                    remaining -= len(image.data)
                     result["inline_frames"].append(index)
                     parts.append(TextContent(type="text", text=f"Blender frame {index}"))
-                    parts.append(ImageContent(type="image", mimeType="image/png", data=data))
+                    parts.append(image)
         return [TextContent(type="text", text=json.dumps(result)), *parts]
 
     @server.tool(annotations=external_write,
@@ -356,22 +343,12 @@ def register_graphics(server, jobs, live, read, write):
                                  "width": 960, "height": 540, "fps_num": 30, "duration_frames": 90},
                                 {"engine": "blender", "scene": "graphics/title/scene", "source_id": "title",
                                  "parameters": {"text": "VLADOS"}, "width": 1920, "height": 1080, "fps_num": 24, "duration_frames": 120, "require_transparency": False}))
-    async def render_graphics(
-        ctx: Context,
-        scene: str,
-        source_id: str,
-        width: StrictInt,
-        height: StrictInt,
-        fps_num: StrictInt,
-        duration_frames: StrictInt,
-        fps_den: StrictInt = 1,
-        assets: Optional[List[str]] = None,
-        parameters: Optional[dict] = None,
-        profile: Literal["lossless", "prores"] = "lossless",
-        engine: Literal["hyperframes", "blender"] = "hyperframes",
-        require_transparency: StrictBool = True,
-        use_cache: StrictBool = False,
-    ) -> dict:
+    async def render_graphics(ctx: Context, scene: str, source_id: str, width: StrictInt, height: StrictInt,
+                              fps_num: StrictInt, duration_frames: StrictInt, fps_den: StrictInt = 1,
+                              assets: Optional[List[str]] = None, parameters: Optional[dict] = None,
+                              profile: Literal["lossless", "prores"] = "lossless",
+                              engine: Literal["hyperframes", "blender"] = "hyperframes",
+                              require_transparency: StrictBool = True, use_cache: StrictBool = False) -> dict:
         """Render a trusted HyperFrames or Blender scene as a new editable MOV revision.
 
         Supply a workspace directory with index.html or Blender scene.py and list other files relative to it.
@@ -388,11 +365,9 @@ def register_graphics(server, jobs, live, read, write):
         fps = Fraction(fps_num, fps_den)
         if not 1 <= fps <= 240:
             raise ValueError("Expected a frame rate from 1 to 240")
-        prepared = dict(
-            scene=scene, source_id=source_id, revision=1, assets=tuple(assets or ()),
-            parameters=parameters or {}, width=width, height=height, fps=fps, duration_frames=duration_frames,
-            require_transparency=require_transparency,
-        )
+        prepared = dict(scene=scene, source_id=source_id, revision=1, assets=tuple(assets or ()),
+                        parameters=parameters or {}, width=width, height=height, fps=fps,
+                        duration_frames=duration_frames, require_transparency=require_transparency)
         if engine == "blender":
             prepared["engine"] = engine
         return await renders.revision(ctx, prepared, profile, use_cache)
@@ -403,16 +378,10 @@ def register_graphics(server, jobs, live, read, write):
                                 {"media": "v001/title.mov",
                                  "parameters": {"title": "VECTOR"}},
                                 {"plan": "project.json", "layer_id": "impact_title", "parameters": {"delay": 0.9}}))
-    async def rerender_graphics(
-        parameters: dict,
-        ctx: Context,
-        media: Optional[str] = None,
-        composition: Optional[str] = None,
-        plan: Optional[str] = None,
-        layer_id: Optional[str] = None,
-        profile: Literal["lossless", "prores"] = "lossless",
-        use_cache: StrictBool = False,
-    ) -> dict:
+    async def rerender_graphics(parameters: dict, ctx: Context, media: Optional[str] = None,
+                                composition: Optional[str] = None, plan: Optional[str] = None,
+                                layer_id: Optional[str] = None, profile: Literal["lossless", "prores"] = "lossless",
+                                use_cache: StrictBool = False) -> dict:
         """Render a HyperFrames or Blender revision with host or client approval.
 
         Supply media alone or a composition or plan path with layer_id.
@@ -425,7 +394,7 @@ def register_graphics(server, jobs, live, read, write):
         from clipflow.picture.graphics.graphics_revisions import prepare_graphics_rerender
 
         ws = jobs.workspace
-        prepared = await anyio.to_thread.run_sync(
+        prepared = await run_sync(
             lambda: prepare_graphics_rerender(
                 ws, parameters=parameters, media=media, composition=composition, plan=plan, layer_id=layer_id,
             )

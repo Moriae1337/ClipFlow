@@ -9,7 +9,7 @@ from clipflow.agent.mcp.routes import tool_meta
 
 def register_project(server, jobs, read, write):
     """Bind cues, spoken lines and project renders."""
-    import anyio
+    from anyio.to_thread import run_sync
 
     from clipflow.core.contracts.plan import EditPlan
     from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
@@ -52,15 +52,13 @@ def register_project(server, jobs, read, write):
         """
         from clipflow.sound.sfx.sound_cues import music_cues as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, audio, start, end, adaptive,
-                                              view, window_seconds, pulse_tolerance_ms,
-                                              jobs.look_song if pulse_tolerance_ms is not None else None,
-                                              music_interpretation_path, picture)
+        return await run_sync(inspect, jobs.workspace, audio, start, end, adaptive, view, window_seconds,
+                              pulse_tolerance_ms, jobs.look_song if pulse_tolerance_ms is not None else None,
+                              music_interpretation_path, picture)
 
     @server.tool(annotations=read)
-    async def shot_cues(
-        video: str, start: float, end: float, mouth: Optional[list[float]] = None, adaptive: bool = False
-    ) -> dict:
+    async def shot_cues(video: str, start: float, end: float, mouth: Optional[list[float]] = None,
+                        adaptive: bool = False) -> dict:
         """Inspect up to 10 source seconds for motion, possible impacts and interpolation risk.
 
         For a fleeting action, check its boundaries in inspect_frames before trying render_time_map.
@@ -70,13 +68,11 @@ def register_project(server, jobs, read, write):
         """
         from clipflow.sound.sfx.sound_cues import shot_cues as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
+        return await run_sync(inspect, jobs.workspace, video, start, end, mouth, adaptive)
 
     @server.tool(annotations=write, structured_output=False,
-                 meta=tool_meta("dialogue",
-                                ["prepare_source", "find_lines", "separate_audio", "mix_audio"],
-                                {"video": "scene.mkv"},
-                                {"video": "scene.mkv", "audio_index": 1}))
+                 meta=tool_meta("dialogue", ["prepare_source", "find_lines", "separate_audio", "mix_audio"],
+                                {"video": "scene.mkv"}, {"video": "scene.mkv", "audio_index": 1}))
     async def select_source_audio(video: str, audio_index: Optional[StrictInt] = None,
                                   language: Optional[str] = None, source_id: Optional[str] = None) -> dict:
         """List audio streams before preparation, or create a single-track working video.
@@ -88,9 +84,7 @@ def register_project(server, jobs, read, write):
         """
         from clipflow.source.inventory import select_source_audio as select_audio
 
-        return await anyio.to_thread.run_sync(
-            lambda: select_audio(jobs.workspace, video, audio_index, language, source_id)
-        )
+        return await run_sync(select_audio, jobs.workspace, video, audio_index, language, source_id)
 
     @server.tool(annotations=read, structured_output=False)
     async def find_lines(video: str, start: float = 0, end: float = 1e9, catalog_path: Optional[str] = None,
@@ -111,7 +105,7 @@ def register_project(server, jobs, read, write):
         shot of the speaker when that shows them better, best from the same scene and with no one else
         talking there.
         """
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             lambda: jobs.find_lines(video, start, end, catalog_path, include_details=include_details,
                                     selections=selections, inspect_audio=inspect_audio)
         )
@@ -127,7 +121,7 @@ def register_project(server, jobs, read, write):
         [{"segments":[0],"at_clip":1,"offset":-0.21,"gain":1.2,"duck_db":-8}].
         Returns the new plan, exact placements and review diagnostics. Run check_cut again.
         """
-        return await anyio.to_thread.run_sync(lambda: jobs.revise_dialogue(plan, lines, catalog_path, include_words))
+        return await run_sync(jobs.revise_dialogue, plan, lines, catalog_path, include_words)
 
     @server.tool(annotations=read)
     async def align_dialogue(plan: EditPlan, bindings: list[DialogueBinding], fps: int,
@@ -140,18 +134,13 @@ def register_project(server, jobs, read, write):
         """
         from clipflow.editing.dialogue.sync import align_dialogue as align
 
-        return await anyio.to_thread.run_sync(align, jobs.workspace, plan, bindings, fps, apply)
+        return await run_sync(align, jobs.workspace, plan, bindings, fps, apply)
 
     @server.tool(annotations=write)
-    async def render_project(
-        plan: Union[ProjectPlan, str],
-        render: bool = False,
-        start: int = 0,
-        end: Optional[int] = None,
-        reuse: bool = True,
-        qa_policy: Optional[ReviewPolicy] = None,
-        audio_lock: Optional[AudioLock] = None,
-    ) -> dict:
+    async def render_project(plan: Union[ProjectPlan, str], render: bool = False, start: int = 0,
+                             end: Optional[int] = None, reuse: bool = True,
+                             qa_policy: Optional[ReviewPolicy] = None,
+                             audio_lock: Optional[AudioLock] = None) -> dict:
         """Preflight an editable project. Inspect compatibility before setting render=true.
 
         Pass an object or workspace JSON path. Start and end are output frames, end exclusive.
@@ -165,20 +154,16 @@ def register_project(server, jobs, read, write):
         from clipflow.agent import edit_defaults
         from clipflow.editing.project.project_render import render_project as make
 
-        plan, notes = await anyio.to_thread.run_sync(edit_defaults.fill_project, jobs.workspace, plan)
+        plan, notes = await run_sync(edit_defaults.fill_project, jobs.workspace, plan)
         start, end = edit_defaults.output_range(notes, start, end)
-        report = await anyio.to_thread.run_sync(
-            make, jobs.workspace, plan, render, start, end, reuse, qa_policy, audio_lock
-        )
+        report = await run_sync(make, jobs.workspace, plan, render, start, end, reuse, qa_policy, audio_lock)
         return dict(report, **notes)
 
     @server.tool(annotations=write,
                  meta=tool_meta("review",
                                 ["inspect_frames"],
                                 {"ranges": [{"video": "media/a.mp4", "start": 1, "end": 2.5}, {"video": "media/b.mp4", "start": 0, "end": 1.5}]}))
-    async def review_reel(
-        ranges: list[ReviewRange], height: int = 360, fps: int = 24, reuse: bool = True
-    ) -> dict:
+    async def review_reel(ranges: list[ReviewRange], height: int = 360, fps: int = 24, reuse: bool = True) -> dict:
         """Create a cached MP4 of ordered video ranges with original audio when present.
 
         Give video, start, end in source seconds and optional label per range. Use one range for
@@ -187,12 +172,11 @@ def register_project(server, jobs, read, write):
         """
         from clipflow.editing.review.review_reel import review_reel as make
 
-        return await anyio.to_thread.run_sync(make, jobs.workspace, ranges, height, fps, reuse)
+        return await run_sync(make, jobs.workspace, ranges, height, fps, reuse)
 
     @server.tool(annotations=write)
-    async def separate_audio(
-        path: str, start: float, end: float, model: Literal["bandit", "demucs", "both"] = "bandit"
-    ) -> dict:
+    async def separate_audio(path: str, start: float, end: float,
+                             model: Literal["bandit", "demucs", "both"] = "bandit") -> dict:
         """Separate source seconds into aligned stereo WAVs using local weights.
 
         BandIt returns speech, effects and music. Demucs returns demucs_vocals.
@@ -202,4 +186,4 @@ def register_project(server, jobs, read, write):
         """
         from clipflow.sound.sound_timeline import separate_audio as separate
 
-        return await anyio.to_thread.run_sync(separate, jobs.workspace, path, start, end, model)
+        return await run_sync(separate, jobs.workspace, path, start, end, model)

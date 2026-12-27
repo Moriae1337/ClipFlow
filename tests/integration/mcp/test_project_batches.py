@@ -12,9 +12,8 @@ import pytest
 from clipflow.agent.jobs import EditJobs
 from clipflow.core.hardware import available_memory
 from clipflow.core.workspace import Workspace
-from clipflow.editing.project import schedule as project_schedule
-from clipflow.editing.project.project_render import load_project_plan
-from clipflow.editing.project.schedule import render_blocks
+from clipflow.editing.project import project_render
+from clipflow.editing.project.project_render import load_project_plan, render_blocks
 from clipflow.picture.rendering.enhance import interpolation
 
 pytest.importorskip("mcp")
@@ -119,15 +118,15 @@ def test_project_weights_are_scoped_and_reset_even_on_failure(monkeypatch):
 
 @pytest.fixture
 def roomy(monkeypatch):
-    monkeypatch.setattr(project_schedule, "available_memory", lambda: 64_000_000_000)
-    monkeypatch.setattr(project_schedule.os, "cpu_count", lambda: 16)
+    monkeypatch.setattr(project_render, "available_memory", lambda: 64_000_000_000)
+    monkeypatch.setattr(project_render.os, "cpu_count", lambda: 16)
 
 
 def test_low_memory_and_small_cpus_render_fewer_shots(monkeypatch):
     for free, cpus, expected in [(None, 16, 3), (8e9, 16, 3), (2.7e9, 16, 2), (0.5e9, 16, 1), (8e9, 4, 2)]:
-        monkeypatch.setattr(project_schedule, "available_memory", Mock(return_value=free and int(free)))
-        monkeypatch.setattr(project_schedule.os, "cpu_count", Mock(return_value=cpus))
-        assert project_schedule.shot_limit(3) == expected
+        monkeypatch.setattr(project_render, "available_memory", Mock(return_value=free and int(free)))
+        monkeypatch.setattr(project_render.os, "cpu_count", Mock(return_value=cpus))
+        assert project_render.shot_limit(3) == expected
     assert available_memory() is None or available_memory() > 0
 
 

@@ -8,7 +8,6 @@ it was published, so a render changed since then is not matched.
 import json
 import re
 import sqlite3
-import time
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Optional
@@ -170,19 +169,14 @@ def _run_steps(state: dict, number: int, workspace: Path, folder: Path, intents:
 
 
 def _published_step(folder: Path, key: str, path: Path, why: Optional[str], replies: list[str]) -> dict:
-    """A step for a published version: its description, or what ClipFlow saw when nothing describes it."""
-    name = path.stem.rsplit("-tmp", 1)[0]
-    try:
-        when = time.strftime("%d.%m %H:%M", time.localtime(path.stat().st_mtime))
-    except OSError:
-        when = "earlier"
-    named = "" if name == "preview" else f" {name}"
-    text = why or f"Published{named} at {when} with no description; the agent journaled no step for this version."
+    """Keep every published version navigable, even without a description."""
+    text = why or ""
     seconds = []
     try:
         cue = json.loads((folder / f".agent-{key}.json").read_text(encoding="utf8"))
         if cue.get("note") and not why:
-            text += f" The agent last looked at {cue['seconds']:.2f}s ({cue.get('action') or 'review'}): {cue['note']}"
+            name = path.stem.rsplit("-tmp", 1)[0]
+            text = (f"{name}: " if name != "preview" else "") + str(cue["note"])
             seconds = [float(cue["seconds"])]
     except (OSError, ValueError, TypeError, KeyError):
         pass

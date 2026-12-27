@@ -57,9 +57,11 @@ from clipflow.live.window.widgets import (
     FONT,
     GREEN,
     MENU,
+    SOFT,
     STYLE,
     Background,
     HelpPanel,
+    PlaybackButton,
     icon,
     label,
 )
@@ -296,8 +298,7 @@ class LiveWindow(QWidget):
         """Make the playback row."""
         bottom = QHBoxLayout()
         bottom.setContentsMargins(12, 0, 12, 8)
-        self.play = QPushButton("play")
-        self.play.setStyleSheet(f"color: {GREEN};")
+        self.play = PlaybackButton("play", "pause", ("Play", "Pause"), "Space", (GREEN, GREEN))
         self.play.clicked.connect(self.player.toggle_play)
         self.restart = QPushButton("|<")
         self.restart.setToolTip("Play from the beginning (Home)")
@@ -319,8 +320,7 @@ class LiveWindow(QWidget):
         self.changes_button = QPushButton("changes")
         self.changes_button.setToolTip("What changed in each version, and what the agent did for it (D)")
         self.changes_button.clicked.connect(self.change_panel.toggle)
-        self.loop = QPushButton("loop")
-        self.loop.setToolTip("Loop the [ ] range (L)")
+        self.loop = PlaybackButton("loop", "loop", ("Loop the [ ] range", "Stop looping"), "L")
         self.loop.clicked.connect(self.player.toggle_loop)
         self.cuts_button = QPushButton("cuts")
         self.cuts_button.setCheckable(True)
@@ -339,7 +339,8 @@ class LiveWindow(QWidget):
         self.full_button.setIcon(icon("fullscreen"))
         self.full_button.setIconSize(QSize(15, 15))
         self.full_button.setToolTip("Full screen (F)")
-        self.mute = QPushButton("mute")
+        self.mute = PlaybackButton("sound", "muted", ("Mute", "Unmute"), colors=(SOFT, AMBER))
+        self.player.audio.mutedChanged.connect(self.mute.set_active)
         self.mute.clicked.connect(self.player.toggle_mute)
         self.speed = SpeedButton()
         self.volume = QSlider(Qt.Orientation.Horizontal)

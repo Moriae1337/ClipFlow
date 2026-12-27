@@ -49,12 +49,12 @@ Larger folders are divided by topic:
 | Running exported ONNX models, choice of card | `core/onnx_runtime.py`; which are installed, `setup/exported.py` |
 | Volume, ducking, sound processing | `sound/mix/` |
 | Sound search and library | `sound/sfx/` |
-| Review rounds, comments and drawings the agent gets | `agent/edit_workflow.py`, `agent/workflow_live.py` |
+| Review rounds, comments and drawings the agent gets | `agent/edit_workflow.py` |
 | What the agent is told: at the start and at each step | `agent/mcp/instructions.py`, `agent/mcp/advice.py` |
-| Size and frame rate of an edit | `agent/edit_defaults.py`; what the user picks in the player is in `live/edit_format.py`, moving a project to another rate in `editing/project/project_rate.py` |
+| Size and frame rate of an edit | `agent/edit_defaults.py`; what the user picks in the player is in `live/edit_format.py`, moving a project to another rate in `editing/project/project_revision.py` |
 | Agent Memory: the user's rules for every edit | `setup/taste.py` |
-| The player window | `live/window/main.py` lays it out and opens versions; `player.py`, `comments.py`, `changes.py`, `formats.py`, `files.py`, `fullscreen.py` and `keyboard.py` beside it do the rest, side panels are in `live/window/panels/` |
+| The player window | `live/window/main.py` owns versions, files and format. Playback, full screen and keys live beside it. For review see `panels/notes.py` and `panels/changes_panel.py` |
 | Loudness on the seek rail | `live/soundtrack.py`; drawn in `live/window/panels/notes.py` |
-| Projects: the list, deleting one | `live/projects.py`; which working files go with it is in `live/project_files.py` |
+| Projects: the list, deleting one | `live/projects.py` includes the working files that belong to each edit |
 
 `sdk.py` is for edit scripts, and `moved.py` keeps former module names working.

@@ -9,7 +9,6 @@ from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from clipflow.live.window.panels.media_preview import SystemAudioOutput
 from clipflow.live.window.playback import VideoFeed
 from clipflow.live.window.screen import bgr_image, picture_box
-from clipflow.live.window.widgets import AMBER, TEXT
 
 
 def _elapsed(seconds: float) -> str:
@@ -144,7 +143,7 @@ class Player(QObject):
         self.window.show_message(f"IN F{self.range[0]}  OUT F{self.range[1]}")
         if looping:
             self.looping = True
-            self.window.loop.setText("looping")
+            self.window.loop.set_active(True)
             self.loops.start()
 
     def show_opened(self):
@@ -337,8 +336,6 @@ class Player(QObject):
 
     def toggle_mute(self):
         self.audio.setMuted(not self.audio.isMuted())
-        self.window.mute.setStyleSheet(f"color: {AMBER if self.audio.isMuted() else TEXT};")
-        self.window.mute.setText("muted" if self.audio.isMuted() else "mute")
         self.window.seek.show_muted(self.audio.isMuted())
 
     def set_range(self, edge: int):
@@ -357,7 +354,7 @@ class Player(QObject):
         self.loops.stop()
         self.range = [None, None]
         self.looping = False
-        self.window.loop.setText("loop")
+        self.window.loop.set_active(False)
         if not keep_carry:
             self.carry = None
         self.window.draw_rail()
@@ -367,14 +364,14 @@ class Player(QObject):
             return
         if self.looping:
             self.looping = False
-            self.window.loop.setText("loop")
+            self.window.loop.set_active(False)
             self.loops.stop()
             return
         if None in self.range:
             self.window.show_message("Set a range with [ and ] first.")
             return
         self.looping = True
-        self.window.loop.setText("looping")
+        self.window.loop.set_active(True)
         self.loops.start()
         self._restart_loop()
 
@@ -394,7 +391,7 @@ class Player(QObject):
     def _state(self, state):
         if state == QMediaPlayer.PlaybackState.PlayingState:
             self._retire.start()
-        self.window.play.setText("pause" if state == QMediaPlayer.PlaybackState.PlayingState else "play")
+        self.window.play.set_active(state == QMediaPlayer.PlaybackState.PlayingState)
         if state != QMediaPlayer.PlaybackState.StoppedState:
             self.window.comparison.sync()
 

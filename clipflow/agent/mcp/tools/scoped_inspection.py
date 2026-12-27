@@ -4,7 +4,7 @@ import stat
 from pathlib import PureWindowsPath
 from typing import Literal, Optional
 
-import anyio
+from anyio.to_thread import run_sync
 from pydantic import BaseModel, Field
 from pydantic_core import to_json
 
@@ -192,7 +192,7 @@ def register_inspection(server, jobs, review_edit):
         """
         path, options = _path(path, options)
         path = _relative(jobs.workspace, path)
-        await anyio.to_thread.run_sync(_audible if action == "listen" else _local, jobs.workspace, path)
+        await run_sync(_audible if action == "listen" else _local, jobs.workspace, path)
         # Agents pass the review run key here as they do in review_edit. Measurements earn no review credit.
         run = options.pop("run", None)
         if action == "measure" and "ranges" in options:
@@ -201,13 +201,13 @@ def register_inspection(server, jobs, review_edit):
             from clipflow.sound.sound_review import inspect_audio_ranges
 
             spans = Windows.model_validate(options).ranges
-            reports = await anyio.to_thread.run_sync(inspect_audio_ranges, jobs.workspace, path, spans)
+            reports = await run_sync(inspect_audio_ranges, jobs.workspace, path, spans)
             return [TextContent(type="text", text=to_json(report).decode()) for report in reports]
         if action == "measure":
             options = _window(options or dict(start=0, end=30), 30, Measure)
             if "reference" in options:
                 name = _relative(jobs.workspace, options["reference"])
-                options["reference"] = await anyio.to_thread.run_sync(_local, jobs.workspace, name)
+                options["reference"] = await run_sync(_local, jobs.workspace, name)
             return await review_edit(action=action, options=dict(path=path, **options))
         values = _options(action, path, options)
         if run is not None and action != "measure":
@@ -225,5 +225,5 @@ def register_inspection(server, jobs, review_edit):
         May update local inspection logs. Check speech_known before relying on speech labels.
         """
         path, options = _path(path, options or {})
-        result = await anyio.to_thread.run_sync(_catalog, jobs, action, path, options)
+        result = await run_sync(_catalog, jobs, action, path, options)
         return to_json(result, fallback=str).decode()

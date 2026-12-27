@@ -5,7 +5,7 @@ import math
 from pathlib import PurePath
 from typing import Literal
 
-import anyio
+from anyio.to_thread import run_sync
 
 from clipflow.agent import edit_defaults, edit_workflow
 from clipflow.agent.mcp.render_review import TaskScope, review_windows
@@ -59,7 +59,7 @@ async def _review_samples(jobs, actions, reviews, action, options):
     parts, pending = await review_windows(windows, listen, limit=3)
     # A failure in a later excerpt must not credit undelivered audio.
     for evidence in pending:
-        await anyio.to_thread.run_sync(edit_workflow.record_samples, *evidence)
+        await run_sync(edit_workflow.record_samples, *evidence)
     return parts
 
 
@@ -82,9 +82,9 @@ async def _review_file(jobs, actions, reviews, action, options):
     if action == "sync":
         return await reviews.sync(jobs, actions, Sync.model_validate(options))
     if action == "timeline":
-        return await anyio.to_thread.run_sync(timeline, workspace, Timeline.model_validate(options))
+        return await run_sync(timeline, workspace, Timeline.model_validate(options))
     if action == "workflow":
-        result = await anyio.to_thread.run_sync(reviews.workflow, workspace, options)
+        result = await run_sync(reviews.workflow, workspace, options)
         if options.get("op") == "event":
             reviews.event(options, result)
         if "sheets" in result:
@@ -93,7 +93,7 @@ async def _review_file(jobs, actions, reviews, action, options):
     if action in ("frames", "listen"):
         return await _review_samples(jobs, actions, reviews, action, options)
     if action in review_memory.ACTIONS:
-        result = await anyio.to_thread.run_sync(review_memory.review_iteration, workspace, action, options)
+        result = await run_sync(review_memory.review_iteration, workspace, action, options)
         if action == "compare":
             return with_sheets(result, "comparison", "1 baseline, 2 candidate, video seconds")
         return result
@@ -107,7 +107,7 @@ async def _changed_ranges(jobs, reviews, task_scope, options):
     from clipflow.editing.project.iteration import Changes, changed_ranges
 
     turn = reviews.capture()
-    result = await anyio.to_thread.run_sync(changed_ranges, jobs.workspace, Changes.model_validate(options))
+    result = await run_sync(changed_ranges, jobs.workspace, Changes.model_validate(options))
     for item in result["previews"]:
         if item["start"] == 0 and item["end"] == result["total"]:
             item.update(await reviews.attach(jobs, turn, task_scope, "export_edit.project",
@@ -128,28 +128,25 @@ async def _project_plan(jobs, options):
     size, rate = options.pop("user_size", None), options.pop("user_fps", None)
     if options.get("save_plan") is True:
         # The snapshot stores every field, so fill the omitted ones before it is written.
-        options["plan"], notes = await anyio.to_thread.run_sync(
+        options["plan"], notes = await run_sync(
             edit_defaults.fill_project, jobs.workspace, options.get("plan"))
     if "save_plan" in options or "adjustments" in options:
-        options, save_plan = await anyio.to_thread.run_sync(prepare_revision, jobs.workspace, options)
+        options, save_plan = await run_sync(prepare_revision, jobs.workspace, options)
     if "clip_updates" in options:
         options = dict(options)
-        plan = await anyio.to_thread.run_sync(
-            revise_clips, jobs.workspace, options.get("plan"), options.pop("clip_updates"))
+        plan = await run_sync(revise_clips, jobs.workspace, options.get("plan"), options.pop("clip_updates"))
         options["plan"] = plan.model_dump(mode="json")
     if "cut" in options or "cuts" in options:
         if "plan" in options:
             raise ValueError("Give plan or cut/cuts, not both")
         options = dict(options)
-        source = await anyio.to_thread.run_sync(
-            jobs.cut_audio_plan, options.pop("cut", None), options.pop("cuts", None))
+        source = await run_sync(jobs.cut_audio_plan, options.pop("cut", None), options.pop("cuts", None))
         options["plan"] = {"edit": source["edit"]}
         if not options.get("audio_lock"):
             options["plan"]["audio"] = source["plan"]
         warnings = source["warnings"]
     if size or rate:
-        plan, spoken = await anyio.to_thread.run_sync(
-            edit_defaults.user_format, jobs.workspace, options.get("plan"), size, rate)
+        plan, spoken = await run_sync(edit_defaults.user_format, jobs.workspace, options.get("plan"), size, rate)
         start, end = edit_defaults.output_range(spoken, options.get("start", 0), options.get("end"))
         options, notes = dict(options, plan=plan, start=start, end=end), {**notes, **spoken}
     return options, save_plan, notes, warnings
@@ -173,7 +170,7 @@ async def _export_project(jobs, actions, render, options, task_scope, summary):
         from clipflow.editing.project.project_revision import save_preflight
 
         report = _as_dict(result)
-        report["plan"] = await anyio.to_thread.run_sync(save_preflight, jobs.workspace, options["plan"])
+        report["plan"] = await run_sync(save_preflight, jobs.workspace, options["plan"])
         result = report
     if notes:
         result = dict(_as_dict(result), **notes)
@@ -194,11 +191,9 @@ def register_delivery(server, jobs, actions, reviews, render, local):
         The review handler, which scoped inspection also offers.
     """
     @server.tool(structured_output=False, annotations=local)
-    async def preview_edit(
-        plan: str | None = None, plans: list[str] | None = None, source_effects: bool = False,
-        keep: list[dict] | None = None, duck_db: float | None = None,
-        task_scope: TaskScope | None = None, wait_seconds: WaitSeconds = 0,
-    ):
+    async def preview_edit(plan: str | None = None, plans: list[str] | None = None, source_effects: bool = False,
+                           keep: list[dict] | None = None, duck_db: float | None = None,
+                           task_scope: TaskScope | None = None, wait_seconds: WaitSeconds = 0):
         """Render checked trial plan or ordered plans. Use wait_seconds=90 while rendering, then review_edit.
 
         Music dips under lines by duck_db (default -4, 0 for none). No closing fade or scene sound: use mix_audio.
@@ -208,10 +203,10 @@ def register_delivery(server, jobs, actions, reviews, render, local):
         def preview():
             return jobs.apply_cut(plan, source_effects, plans=plans, keep=keep, duck_db=duck_db)
 
-        result = await anyio.to_thread.run_sync(preview)
+        result = await run_sync(preview)
         if wait_seconds and result.get("state") == "rendering":
-            if await anyio.to_thread.run_sync(jobs.wait_for_cut, result["plans"], wait_seconds):
-                result = await anyio.to_thread.run_sync(preview)
+            if await run_sync(jobs.wait_for_cut, result["plans"], wait_seconds):
+                result = await run_sync(preview)
         result = agent_words(result)
         if "look_final_args" in result:
             result["review_args"] = result.pop("look_final_args")
@@ -253,7 +248,7 @@ def register_delivery(server, jobs, actions, reviews, render, local):
             return await _review_file(jobs, actions, reviews, action, options or {})
         if options is not None:
             raise ValueError("Use plan or plans for cut review")
-        result = agent_words(await anyio.to_thread.run_sync(lambda: jobs.look_final(plan, plans, answer)))
+        result = agent_words(await run_sync(lambda: jobs.look_final(plan, plans, answer)))
         return with_sheets(result, "final", "frames of the rendered edit") if "sheets" in result else result
 
     @server.tool(structured_output=False, annotations=local)
@@ -278,7 +273,7 @@ def register_delivery(server, jobs, actions, reviews, render, local):
         if action == "deliver":
             from clipflow.editing.project.iteration import Delivery, deliver
 
-            return await anyio.to_thread.run_sync(deliver, jobs.workspace, Delivery.model_validate(options))
+            return await run_sync(deliver, jobs.workspace, Delivery.model_validate(options))
         if action in ("timeline", "enhance") and options.get("preview") is None:
             return await render("export_edit", action, options, task_scope)
         return await actions.call("export_edit", action, options)

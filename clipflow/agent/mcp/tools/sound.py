@@ -3,7 +3,7 @@
 import json
 from typing import Literal
 
-import anyio
+from anyio.to_thread import run_sync
 
 from clipflow.agent.mcp.render_review import TaskScope
 from clipflow.agent.mcp.replies import compact_report
@@ -50,9 +50,8 @@ async def _separate_ranges(jobs, options):
     takes = []
     for start, end in ranges:
         try:
-            takes.append(await anyio.to_thread.run_sync(
-                separate_audio, jobs.workspace, options["path"], start, end, options.get("model", "bandit")
-            ))
+            takes.append(await run_sync(separate_audio, jobs.workspace, options["path"], start, end,
+                                        options.get("model", "bandit")))
         except (ValueError, OSError, RuntimeError, ImportError) as error:
             takes.append({"range": [start, end], "error": str(error)})
     if all("error" in take for take in takes):
@@ -71,9 +70,8 @@ async def _separate(jobs, actions, options):
     if (set(options) != {"path", "start", "end", "model"} or not isinstance(options["path"], str)
             or any(type(options[key]) not in (int, float) for key in ("start", "end"))):
         raise ValueError("Use path, start, end and model")
-    return await anyio.to_thread.run_sync(
-        separate_audio, jobs.workspace, options["path"], options["start"], options["end"], options["model"]
-    )
+    return await run_sync(separate_audio, jobs.workspace, options["path"], options["start"], options["end"],
+                          options["model"])
 
 
 def register_sound(server, jobs, actions, render, local):
@@ -101,7 +99,7 @@ def register_sound(server, jobs, actions, render, local):
         from clipflow.editing.review.compact_candidates import SourceComparison, compare_source
 
         request = SourceComparison.model_validate(options)
-        report = await anyio.to_thread.run_sync(compare_source, jobs.workspace, request)
+        report = await run_sync(compare_source, jobs.workspace, request)
         return await _listening_copies(actions, report)
 
     @server.tool(structured_output=False, annotations=ToolAnnotations(
@@ -116,7 +114,7 @@ def register_sound(server, jobs, actions, render, local):
         """
         from clipflow.setup import api_keys
 
-        await anyio.to_thread.run_sync(api_keys.refresh)
+        await run_sync(api_keys.refresh)
         return await actions.call("search_online", action, options)
 
     @server.tool(structured_output=False, annotations=local)
@@ -159,11 +157,11 @@ def register_sound(server, jobs, actions, render, local):
         if action == "place":
             from clipflow.editing.review.compact_candidates import PlaceTake, place_take
 
-            return await anyio.to_thread.run_sync(place_take, jobs.workspace, PlaceTake.model_validate(options))
+            return await run_sync(place_take, jobs.workspace, PlaceTake.model_validate(options))
         if action == "render" and isinstance(options.get("plan"), str):
             from clipflow.sound.mix_revision import inspect_audio_plan
 
-            snapshot = await anyio.to_thread.run_sync(inspect_audio_plan, jobs.workspace, options["plan"], True)
+            snapshot = await run_sync(inspect_audio_plan, jobs.workspace, options["plan"], True)
             options = dict(options, plan=snapshot["plan"])
         if action == "render" and options.get("video"):
             return compact_report(await render("mix_audio", action, options, task_scope))

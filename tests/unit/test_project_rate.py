@@ -5,7 +5,7 @@ import pytest
 from pydantic import BaseModel
 
 from clipflow.core.contracts.project import ProjectPlan
-from clipflow.editing.project.project_rate import change_rate
+from clipflow.editing.project.project_revision import change_rate
 
 
 def plan(fps=24, **fields):

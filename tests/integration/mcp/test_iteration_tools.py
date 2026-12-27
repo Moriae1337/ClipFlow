@@ -229,7 +229,7 @@ def test_only_tools_without_network_or_destructive_actions_are_labelled_local(tm
     from clipflow.agent.mcp.routes import ACTIONS, RoutedActions
 
     jobs = Mock(workspace=Workspace(tmp_path))
-    operations = RoutedActions(jobs).operations
+    operations = RoutedActions(jobs)
     tools = {tool.name: tool.annotations for tool in asyncio.run(create_server(jobs).list_tools())}
     # These reach the network only with arguments that local tools refuse.
     guarded = {"search_overlays", "inspect_overlay", "import_overlay", "compare_enhancement", "enhance_video"}
@@ -251,7 +251,7 @@ def test_only_tools_without_network_or_destructive_actions_are_labelled_local(tm
     ("export_edit", "enhance", dict(video="v.mp4", enhancement=dict(model="general", download=True))),
 ])
 def test_local_tools_refuse_network_arguments(tmp_path, monkeypatch, tool, action, options):
-    from clipflow.agent.mcp.routes import OperationRegistry
+    from clipflow.agent.mcp.routes import RoutedActions
 
     reached = []
 
@@ -259,7 +259,7 @@ def test_local_tools_refuse_network_arguments(tmp_path, monkeypatch, tool, actio
         reached.append(name)
         return {}
 
-    monkeypatch.setattr(OperationRegistry, "call", call)
+    monkeypatch.setattr(RoutedActions, "invoke", call)
     server = create_server(Mock(workspace=Workspace(tmp_path)))
     with pytest.raises(ToolError, match="search_online"):
         asyncio.run(server.call_tool(tool, dict(action=action, options=options)))

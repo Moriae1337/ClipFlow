@@ -10,7 +10,6 @@ from clipflow.agent.mcp.instructions import SERVER_INSTRUCTIONS
 from clipflow.agent.mcp.render_review import RenderReview
 from clipflow.agent.mcp.replies import plain_error
 from clipflow.agent.mcp.routes import RoutedActions
-from clipflow.agent.mcp.tools.cut import register_cut
 from clipflow.agent.mcp.tools.delivery import register_delivery
 from clipflow.agent.mcp.tools.sound import register_sound
 from clipflow.agent.mcp.tools.sources import register_sources
@@ -71,7 +70,7 @@ def create_server(jobs):
         ) + rest
     server = LiveServer("ClipFlow", lifespan=actions.lifespan, instructions=instructions)
 
-    actions.operations.get_context = server.get_context
+    actions.get_context = server.get_context
     reviews = RenderReview(server)
     advice = Advice()
 
@@ -81,7 +80,6 @@ def create_server(jobs):
         return await reviews.attach(jobs, turn, task_scope, f"{group}.{action}", result)
 
     register_sources(server, jobs, actions, local, scoped=scoped)
-    register_cut(server, jobs, local)
     register_sound(server, jobs, actions, render, local)
     register_visuals(server, jobs, actions, reviews, render, local)
     review_edit = register_delivery(server, jobs, actions, reviews, render, local)

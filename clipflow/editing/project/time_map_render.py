@@ -24,40 +24,27 @@ def _effect_review(plan: EditPlan, fps: int) -> dict:
         return {}
     transitions = []
     for step, window in zip(plan.transitions, plan.transition_windows()):
-        transitions.append(
-            {
-                "after_clip": step.after_clip,
-                "mode": step.mode,
-                **({"post": [op.kind for op in step.post.effects]} if step.post else {}),
-                **({"surface": step.surface.kind} if step.surface else {}),
-                **({"slide_mode": step.surface.mode} if isinstance(step.surface, Slide) else {}),
-                **({"wipe": step.wipe.kind} if step.wipe else {}),
-                **({"light_wrap": step.light_wrap.model_dump(mode="json")} if step.light_wrap else {}),
-                **(
-                    {"blend_mode": step.blend_mode, "blend_matrix": step.blend_matrix}
-                    if step.blend_mode != "normal"
-                    else {}
-                ),
-                **(
-                    {"matte_mode": step.track_matte.mode, "matte_start_frame": step.track_matte.start_frame}
-                    if step.track_matte is not None
-                    else {}
-                ),
-                "start_frame": window.start,
-                "cut_frame": window.cut,
-                "end_frame_exclusive": window.end,
-                "beat_frame": (
-                    preview_frame(step.beat_time, plan.music_start, fps)
-                    if step.beat_time is not None
-                    else None
-                ),
-                "held_tail": window.held_tail,
-                "held_head": window.held_head,
-                "review_seconds": [
-                    i / fps for i in sorted({window.start, min(window.cut, window.end - 1), window.end - 1})
-                ],
-            }
-        )
+        row: dict[str, object] = dict(after_clip=step.after_clip, mode=step.mode)
+        if step.post:
+            row["post"] = [op.kind for op in step.post.effects]
+        if step.surface:
+            row["surface"] = step.surface.kind
+            if isinstance(step.surface, Slide):
+                row["slide_mode"] = step.surface.mode
+        if step.wipe:
+            row["wipe"] = step.wipe.kind
+        if step.light_wrap:
+            row["light_wrap"] = step.light_wrap.model_dump(mode="json")
+        if step.blend_mode != "normal":
+            row.update(blend_mode=step.blend_mode, blend_matrix=step.blend_matrix)
+        if (matte := step.track_matte) is not None:
+            row.update(matte_mode=matte.mode, matte_start_frame=matte.start_frame)
+        beat = preview_frame(step.beat_time, plan.music_start, fps) if step.beat_time is not None else None
+        frames = {window.start, min(window.cut, window.end - 1), window.end - 1}
+        row.update(start_frame=window.start, cut_frame=window.cut, end_frame_exclusive=window.end,
+                   beat_frame=beat, held_tail=window.held_tail, held_head=window.held_head,
+                   review_seconds=[i / fps for i in sorted(frames)])
+        transitions.append(row)
     return {"effect_review": {"clips": clips, "transitions": transitions}}
 
 

@@ -14,15 +14,15 @@ import soundfile as sf
 
 def test_synthesis_operation_annotations(tmp_path):
     pytest.importorskip("mcp")
-    from clipflow.agent.mcp.routes import create_operations
+    from clipflow.agent.mcp.routes import RoutedActions
     from clipflow.core.workspace import Workspace
 
-    registry = create_operations(SimpleNamespace(workspace=Workspace(tmp_path)), {"synthesize_sfx"})
+    registry = RoutedActions(SimpleNamespace(workspace=Workspace(tmp_path)))
     try:
         hints = registry.get("synthesize_sfx").annotations
         assert not hints.readOnlyHint and not hints.openWorldHint and not hints.destructiveHint
     finally:
-        registry.close()
+        registry.live.close()
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg for mix_audio")

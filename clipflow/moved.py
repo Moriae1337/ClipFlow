@@ -11,10 +11,9 @@ from importlib.util import find_spec
 
 # Current module: its former names directly under clipflow.rendering.
 _CURRENT = {
-    "editing.project.project_join": "project_join",
-    "editing.project.project_layers": "project_layers",
+    "editing.project.project_join": "project_join project_layers",
     "editing.project.qa": "project_qa project_trace",
-    "editing.project.schedule": "project_schedule",
+    "editing.project.project_render": "project_schedule",
     "picture.blender.blender_process": "blender_live",
     "picture.blender.blender_render": "blender",
     "picture.blender.executable": "blender_scene",
@@ -117,6 +116,11 @@ _MOVES = {
 }
 # Current module: modules merged into it later. A name without a dot was its neighbour in the same folder.
 _MERGED = {
+    "agent.edit_workflow": "workflow_live",
+    "editing.project.project_join": "project_layers",
+    "editing.project.project_render": "schedule",
+    "editing.project.project_revision": "project_rate",
+    "live.projects": "project_files",
     "core.contracts.effects.effect_stack": "effect_window",
     "core.contracts.layer": "graphics_source",
     "core.contracts.sound.music": "source.music.music_models",
