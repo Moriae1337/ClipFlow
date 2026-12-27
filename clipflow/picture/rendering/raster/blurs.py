@@ -171,6 +171,11 @@ def zoom_blur(image: np.ndarray, amount: float, center_x: float, center_y: float
     return total / samples
 
 
+def reduced_size(w: int, h: int, sigma: float) -> tuple[int, int]:
+    """Scale broad halos to a working sigma of about 12 pixels on either backend."""
+    return max(1, round(w * 12 / sigma)), max(1, round(h * 12 / sigma))
+
+
 def soften(image: np.ndarray, sigma: float) -> np.ndarray:
     """Blur float channels using a reduced working size for broad kernels."""
     if sigma < .1:
@@ -178,7 +183,7 @@ def soften(image: np.ndarray, sigma: float) -> np.ndarray:
     # Keep broad halos affordable on high resolution footage.
     h, w = image.shape[:2]
     if sigma > 12:
-        size = (max(1, round(w * 12 / sigma)), max(1, round(h * 12 / sigma)))
+        size = reduced_size(w, h, sigma)
         small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
         soft = cv2.GaussianBlur(small, (0, 0), sigma * size[0] / w, sigmaY=sigma * size[1] / h)
         return cv2.resize(soft, (w, h))

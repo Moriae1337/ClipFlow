@@ -24,6 +24,12 @@ STACKS = {
     "box": [dict(kind="box_blur", radius_x=0.015, radius_y=0.035, passes=2)],
     "lens": [dict(kind="camera_lens_blur", blades=5, radius=0.04, rotation_deg=45)],
     "compound": [dict(kind="compound_blur", max_sigma=0.035, blur_map="inverted_luma")],
+    "cartoon": [dict(kind="cartoon", smooth=0.02, levels=8, tint="#503222")],
+    "cartoon_small": [dict(kind="cartoon")],
+    "edge_glow": [dict(kind="edge_glow", radius=0.08, tint="#88EE00")],
+    "edge_broad": [dict(kind="edge_glow", radius=0.19, intensity=3.4)],
+    "edge_sharp": [dict(kind="edge_glow", radius=0, smooth=0)],
+    "contours": [dict(kind="opacity", value=0.6), dict(kind="cartoon"), dict(kind="edge_glow")],
     "mask": [dict(kind="mask", shape="ellipse", feather=0.03)],
     "scanlines": [dict(kind="scanlines", angle_deg=37, period=5)],
     "transform": [dict(kind="transform", scale=1.1, rotation_deg=3, offset_x=0.02)],
@@ -78,6 +84,53 @@ def test_fast_effects_stay_within_one_level(name, mode, raw, monkeypatch):
     difference = np.abs(_fast(raw, stack).astype(int) - expected)
     assert difference.max() <= TOLERANCE.get(name, 1)
     assert difference.mean() < 0.5
+
+
+@pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
+@pytest.mark.parametrize("kind", ["cartoon", "edge_glow"])
+def test_contours_keep_coverage_on_device(kind, raw, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
+    layer = _layer(raw, WIDTH, HEIGHT)
+    layer *= np.linspace(0, 1, WIDTH, dtype=np.float32)[None, :, None]
+    layer[:, :20] = 0
+    stack = EffectStack(effects=[dict(kind=kind)])
+    expected = render_stack(layer.copy(), stack, 3, frame_count=FRAMES, yuv=True)
+    wait = engine.render_picture(layer, WIDTH, HEIGHT, stack, 3, FRAMES, as_layer=True,
+                                 fallback=lambda *_: pytest.fail("Unexpected CPU fallback"))
+    result = wait()
+    np.testing.assert_array_equal(result[..., 3], layer[..., 3])
+    np.testing.assert_allclose(result, expected, atol=0.002)
+
+
+@pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
+def test_cartoon_palette_rounding_on_detailed_frames(monkeypatch):
+    # Tiny color errors near a half step can move the result by a whole palette level.
+    stack = EffectStack(effects=[dict(kind="cartoon")])
+    rng = np.random.default_rng(28)
+    for frame in range(3):
+        raw = rng.integers(16, 236, (1080, 1280), np.uint8)
+        monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
+        wait = engine.render_picture(raw, 1280, 720, stack, frame, 3,
+                                     fallback=lambda *_: pytest.fail("Unexpected CPU fallback"))
+        actual = wait()
+        expected = _pack(render_stack(_layer(raw, 1280, 720), stack, frame, frame_count=3, yuv=True))
+        assert np.abs(actual.astype(np.int16) - expected).max() <= 1
+
+
+@pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
+def test_edge_glow_preserves_empty_and_disabled_frames(raw, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
+    stack = EffectStack(effects=[dict(kind="edge_glow")])
+    assert engine.adjusts(stack, WIDTH, HEIGHT, 3, FRAMES)
+    assert not np.array_equal(_fast(raw, stack), raw)
+    # Converting this flat frame to clipped RGB and back would change its bytes.
+    flat = np.full_like(raw, 16)
+    np.testing.assert_array_equal(_fast(flat, stack), flat)
+    disabled = EffectStack(effects=[dict(kind="edge_glow", intensity=0)])
+    np.testing.assert_array_equal(_fast(raw, disabled), raw)
+    assert engine.adjusts(stack, 1920, 1080, 3, FRAMES)
+    wide = EffectStack(effects=[dict(kind="edge_glow", smooth=0.02)])
+    assert not engine.adjusts(wide, 1920, 1080, 3, FRAMES)
 
 
 @pytest.mark.parametrize("mode", MODES)

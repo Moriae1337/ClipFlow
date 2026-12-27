@@ -562,7 +562,7 @@ def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int
         for op in _sequence(samples, width, height):
             if is_identity(op):
                 continue
-            if isinstance(engine, GraphicsCard) and filters.supported(op):
+            if isinstance(engine, GraphicsCard) and filters.supported(op, min(width, height)):
                 call = op
             elif isinstance(engine, Processor) and isinstance(op, slow):
                 call = None
