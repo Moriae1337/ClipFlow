@@ -123,7 +123,7 @@ def register_sound(server, jobs, actions, render, local):
 
         Compare needs base, start, end, at and variants or paths (1–2 hits with path and best_window,
         bare paths use the first 10 s). Index shows status for the last folders.
-        Copy with source(path). See docs/custom-sfx.md. Publish drafts with check_only for duplicates
+        Copy with source(path). Publish drafts with check_only for duplicates
         or personal=true on request. Also browse, synthesize (impact up to 1 s), save, recipes and apply.
         """
         nonlocal last_sound_folders

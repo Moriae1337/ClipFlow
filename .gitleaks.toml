@@ -46,10 +46,3 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^tests/fixtures/application_refactor_contract\.json$''']
 regexes = ['''^[0-9a-f]{16,64}$''']
-
-[[allowlists]]
-description = "Plain words after 'tokens' in an experiment note"
-targetRules = ["generic-api-key"]
-condition = "AND"
-paths = ['''^article/experiments/2026-12-14-transitions-wiggle\.md$''']
-regexes = ['''^shutter/ordinary$''']

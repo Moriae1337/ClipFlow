@@ -14,9 +14,29 @@ build/
 .clipflow-cache/
 .clipflow-library/
 .clipflow-models/
+.clipflow-recipes/
 output/
 
+# Private working material and retired tools
+/docs/
+/article/
+/examples/
+/extensions/
+/scripts/generate_mcp_docs.py
+/scripts/benchmark_*.py
+/packaging/size-audit.md
+/.codex-attachments/
+*.bundle
+
 # Temporary Artifacts
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+*.tmp
+*.bak
+Thumbs.db
 .tmp/
 .superpowers/
 .pytest-review-*/
@@ -48,7 +68,6 @@ output/
 !clipflow/picture/effects/visual_recipes.json
 !clipflow/setup/onnx_models.json
 !/.codex/hooks.json
-!pyproject.toml
 !tests/fixtures/**
 
 # Local project media
@@ -56,6 +75,12 @@ output/
 
 # IDE & Environment
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
 .vscode/
 .idea/
 .DS_Store

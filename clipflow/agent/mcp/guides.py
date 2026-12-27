@@ -197,7 +197,7 @@ def _render_docs(action: str | None) -> dict:
         return dict(actions=topics, usage="Use project_context(guide_for='docs', action='<topic>').")
     if action not in topics:
         raise ValueError(f"Unknown rendering guide. Choose from {', '.join(topics)}.")
-    path = bundled_file(PERFORMANCE if action == "performance" else f"docs/{action}.md")
+    path = bundled_file(PERFORMANCE if action == "performance" else f"templates/editor/{action}.md")
     return dict(topic=action, markdown=path.read_text(encoding="utf8"))
 
 

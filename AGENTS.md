@@ -15,12 +15,12 @@
 
 # Architecture
 
-- For editing, MCP or media review work, read [the agent editing architecture](docs/agent-editing-architecture.md). Extend existing operations incrementally, preserve clients without native video, and keep editorial control independent of media support.
+- For editing, MCP or media review work, extend existing operations incrementally, preserve clients without native video, and keep editorial control independent of media support.
 - Layout: eight folders, `agent`, `source`, `editing`, `picture`, `sound`, `live`, `setup` and `core`; [the map](clipflow/README.md) says what each holds and where to change what, so update it when a module it names moves. Put new code in the feature it serves, not in a folder for its technical kind. Give a topic its own folder when it has several modules, not one or two. Join a small helper to its only user; split a module when it mixes topics. Import the defining module; there are no re-export facades.
 - Shared contracts (`core.contracts`) stay independent of features. Packages import only lower layers, and never the model and decoder modules of another source feature; `agent` owns composition. Only entry points import `agent.mcp`. `clipflow/moved.py` maps former module names for saved Python effects and installed launchers only; add a line there when a module they import moves.
 - `tests/contracts/test_feature_architecture.py` enforces the layer order and these boundaries, a 1500-line module limit and that every module is reachable from an entry point: delete code nothing uses instead of keeping it.
 - Preserve schema JSON, prompt literals, cache keys/versions, time axes and failure ordering during refactors. Prefer prepared evidence and pure decision/command helpers to hidden I/O.
-- See README.md for offline checks and supported-import policy, and [docs/README.md](docs/README.md) for the docs by topic.
+- See README.md for offline checks and supported-import policy.
 
 # ClipFlow services
 
@@ -28,9 +28,9 @@
 
 # ClipFlow skills
 
-- For editing work use the `clipflow-*` skills, starting with `clipflow-editing`. Open each when you reach that work. For custom Python effects, check the [VFX import map](docs/python-vfx.md).
+- For editing work use the `clipflow-*` skills, starting with `clipflow-editing`. Open each when you reach that work. For custom Python effects, call `project_context(guide_for="docs", action="python-vfx")`.
 
-- For any new or revised skill, follow the [skill authoring and evaluation guide](docs/skill-authoring.md). Identify a decision the agent misses or handles inconsistently without the skill. State how to recognize a better result.
+- For any new or revised skill, identify a decision the agent misses or handles inconsistently without the skill. State how to recognize a better result.
 - Prefer concrete observations, techniques, trade-offs and exceptions. Cut generic advice and duplicated MCP schemas. Keep the entry point short and load detailed references only when relevant.
 - Test creative changes against a no-skill baseline on the same brief and inputs. Compare with the previous version when revising. Record blind preferences separately from technical checks, including ties, losses and missing evidence. Treat a single preference as a hypothesis to retest.
 

@@ -105,8 +105,14 @@ include = ["clipflow*"]
 clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
 [tool.setuptools.data-files]
-"share/clipflow/docs" = ["docs/fast-effects.md", "docs/effect-benchmarks.md", "docs/python-vfx.md", "docs/edit-sources.md", "docs/custom-vfx.md"]
-"share/clipflow/templates/editor" = ["templates/editor/AGENTS.md"]
+"share/clipflow/templates/editor" = [
+    "templates/editor/AGENTS.md",
+    "templates/editor/custom-vfx.md",
+    "templates/editor/edit-sources.md",
+    "templates/editor/effect-benchmarks.md",
+    "templates/editor/fast-effects.md",
+    "templates/editor/python-vfx.md",
+]
 "share/clipflow/.agents/skills/clipflow-editing" = [".agents/skills/clipflow-editing/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-motion-design" = [".agents/skills/clipflow-motion-design/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-performance" = [".agents/skills/clipflow-performance/SKILL.md"]
