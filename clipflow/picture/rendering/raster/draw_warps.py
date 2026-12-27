@@ -130,7 +130,7 @@ def polar_coordinates(image: np.ndarray, op: PolarSample) -> np.ndarray:
     """Interpolate sampling coordinates, joining the two ends of the angular axis."""
     if not op.amount:
         return image
-    maps = _polar_coordinates_maps(*image.shape[:2], op)
+    maps = polar_coordinates_maps(*image.shape[:2], op)
     if op.mode == "wrap":
         # Wrap angular samples even when the radial edge is transparent.
         image = cv2.copyMakeBorder(image, 0, 0, 1, 1, cv2.BORDER_WRAP)
@@ -138,7 +138,7 @@ def polar_coordinates(image: np.ndarray, op: PolarSample) -> np.ndarray:
 
 
 @cached_field
-def _polar_coordinates_maps(h: int, w: int, op: PolarSample):
+def polar_coordinates_maps(h: int, w: int, op: PolarSample):
     x, y = _axes(h, w, np.float64)
     if op.mode == "wrap":
         dx, dy = x - op.x_px, y - op.y_px
@@ -178,22 +178,29 @@ def optics_compensation(image: np.ndarray, op: OpticsSample) -> np.ndarray:
     return _remap(image, (mx, my), _BORDERS[op.edge])
 
 
+def corner_matrix(op: CornerPinSample, w: int, h: int) -> np.ndarray | None:
+    """Map pixel boundaries to the destination quad, skipping identity pins."""
+    source = ((-0.5, -0.5), (w - 0.5, -0.5), (w - 0.5, h - 0.5), (-0.5, h - 0.5))
+    if op.corners == source:
+        return None
+    return cv2.getPerspectiveTransform(np.array(source, np.float32), np.array(op.corners, np.float32))
+
+
 def corner_pin(image: np.ndarray, op: CornerPinSample) -> np.ndarray:
     """Resample one homography and clip coverage to the four destination edges."""
     h, w = image.shape[:2]
-    source = ((-0.5, -0.5), (w - 0.5, -0.5), (w - 0.5, h - 0.5), (-0.5, h - 0.5))
-    if op.corners == source:
+    matrix = corner_matrix(op, w, h)
+    if matrix is None:
         return image
-    matrix = cv2.getPerspectiveTransform(np.array(source, np.float32), np.array(op.corners, np.float32))
     result = cv2.warpPerspective(
         image, matrix, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE
     )
-    result *= _corner_coverage(op, w, h)[..., None]
+    result *= corner_coverage(op, w, h)[..., None]
     return result
 
 
 @cached_field
-def _corner_coverage(op: CornerPinSample, w: int, h: int) -> np.ndarray:
+def corner_coverage(op: CornerPinSample, w: int, h: int) -> np.ndarray:
     # Pixel-wide edge coverage prevents back-projection beyond the vanishing line.
     x, y = _axes(h, w)
     alpha = np.ones((h, w), np.float32)

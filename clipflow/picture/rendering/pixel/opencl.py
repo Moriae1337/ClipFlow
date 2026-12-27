@@ -190,7 +190,7 @@ class Queue:
         _check(code.value, "Loading an effect")
         return kernel
 
-    def run(self, kernel: c_void_p, arguments, size: tuple[int, int]) -> None:
+    def run(self, kernel: c_void_p, arguments, size: tuple[int, int], local_size: tuple[int, int] | None = None) -> None:
         for index, value in enumerate(arguments):
             if isinstance(value, Buffer):
                 value = c_void_p(value.handle)
@@ -198,7 +198,8 @@ class Queue:
                 value = c_int(value)
             _check(self.library.clSetKernelArg(kernel, index, c_size_t(ctypes.sizeof(value)), byref(value)), "Starting an effect")
         area = (c_size_t * 2)(*size)
-        _check(self.library.clEnqueueNDRangeKernel(self.queue, kernel, 2, None, area, None, 0, None, None), "Starting an effect")
+        local = (c_size_t * 2)(*local_size) if local_size else None
+        _check(self.library.clEnqueueNDRangeKernel(self.queue, kernel, 2, None, area, local, 0, None, None), "Starting an effect")
 
 
 def choose(preference: Optional[str] = None) -> Optional[Device]:

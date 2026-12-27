@@ -63,7 +63,7 @@ def generate(layer: np.ndarray, op: GeneratorSample, space: BlendSpace) -> np.nd
     h, w = layer.shape[:2]
     if op.kind == "grid" and not op.params["line_width"]:
         return layer
-    field = _pattern(w, h, op.kind, tuple(op.params.items()), op.colors, op.radial, space)
+    field = pattern(w, h, op.kind, tuple(op.params.items()), op.colors, op.radial, space)
     alpha = layer[..., 3:]
     if op.kind == "grid":
         color = encode_rgb(hex_color(op.colors[0]), space)
@@ -79,7 +79,7 @@ def generate(layer: np.ndarray, op: GeneratorSample, space: BlendSpace) -> np.nd
 
 
 @cached_field
-def _pattern(w, h, kind, params, palette, radial, space):
+def pattern(w, h, kind, params, palette, radial, space):
     p = dict(params)
     x = np.arange(w)[None, :] + 0.5
     y = np.arange(h)[:, None] + 0.5

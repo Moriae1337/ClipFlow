@@ -20,7 +20,7 @@ import numpy as np
 from clipflow.core.contracts.effects.blur import DirectionalBlurSample, SpinBlurSample, ZoomBlurSample
 from clipflow.core.contracts.effects.effect_stack import ApplyNode, GraphSample, sample_leaf
 from clipflow.core.contracts.effects.lights import RaySample
-from clipflow.picture.rendering.pixel import filters
+from clipflow.picture.rendering.pixel import filters, spatial
 from clipflow.picture.rendering.pixel.builtin_effects import AVERAGE, Call, is_identity, translate_sample
 from clipflow.picture.rendering.pixel.opencl import Buffer, OpenCLError, Queue, choose
 from clipflow.picture.rendering.pixel.translate import NUMBA, OPENCL, kernel, spin_kernel
@@ -265,6 +265,8 @@ class GraphicsCard:
         self.lock = self.queue.lock
         self._kernels: dict = {}
         self._tables: dict = {}
+        self.fields = spatial.Fields()
+        self.packed_fill = None
         self._sent: list[np.ndarray] = []
 
     def _kernel(self, key, source: Callable[[], str]):
@@ -562,7 +564,7 @@ def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int
         for op in _sequence(samples, width, height):
             if is_identity(op):
                 continue
-            if isinstance(engine, GraphicsCard) and filters.supported(op, min(width, height)):
+            if isinstance(engine, GraphicsCard) and filters.supported(op, width, height):
                 call = op
             elif isinstance(engine, Processor) and isinstance(op, slow):
                 call = None
@@ -733,13 +735,32 @@ def _as_yuva(engine, picture: Picture) -> Picture:
 
 def _render(engine, source, width, height, passes, frame, frame_count, fallback, as_layer):
     kind = "i420" if source.dtype == np.uint8 else "yuva"
+    # A single fill on opaque I420 is independent of source pixels. Keep one packed result.
+    fill = None
+    if isinstance(engine, GraphicsCard) and kind == "i420" and not as_layer and len(passes) == len(passes[0]) == 1:
+        call = passes[0][0][1]
+        if spatial.fills_frame(call):
+            fill = width, height, call
+            cached = engine.packed_fill
+            if cached is not None and cached[0] == fill:
+                return cached[1].copy
     total = _styled(engine, engine.send(source, width, height, kind), source, passes, frame, frame_count, fallback)
     if isinstance(total, np.ndarray):
         if as_layer:
             return lambda: total
         total = engine.send(total, width, height, "yuva")
     total = _as_yuva(engine, total)
-    return engine.layer(total) if as_layer else engine.pack(total)
+    wait = engine.layer(total) if as_layer else engine.pack(total)
+    if fill is None:
+        return wait
+
+    def finish_fill():
+        pixels = wait()
+        with engine.lock:
+            engine.packed_fill = fill, pixels
+        return pixels.copy()
+
+    return finish_fill
 
 
 def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, frame, frame_count, fallback):

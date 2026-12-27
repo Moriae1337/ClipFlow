@@ -12,7 +12,7 @@ from clipflow.core.contracts.effects.blur import (
     SpinBlurSample,
 )
 from clipflow.core.contracts.effects.stylization import StyleSample
-from clipflow.picture.rendering.pixel import contours
+from clipflow.picture.rendering.pixel import contours, sort_pixels, spatial
 from clipflow.picture.rendering.pixel.translate import OPENCL
 from clipflow.picture.rendering.raster.blurs import COMPOUND_LEVELS, aperture
 
@@ -46,9 +46,14 @@ __kernel void run(__global float4* out, int W, int H, __global const float4* ori
 """
 
 
-def supported(op, short_side: int) -> bool:
+def supported(op, width: int, height: int) -> bool:
     """Keep wide kernels on OpenCV's running-sum or frequency-domain paths."""
-    if isinstance(op, StyleSample) and op.kind in ("cartoon", "edge_glow"):
+    if spatial.supported(op):
+        return True
+    if isinstance(op, StyleSample) and op.kind == "pixel_sort":
+        return (width if op.axis == "x" else height) <= sort_pixels.MAX_LENGTH
+    if isinstance(op, StyleSample) and op.kind in ("cartoon", "edge_glow", "emboss", "find_edges"):
+        short_side = min(width, height)
         return op.params["smooth"] * short_side <= 12
     if isinstance(op, SpinBlurSample):
         return bool(op.angle_deg)
@@ -66,8 +71,12 @@ def _box(radius: float) -> np.ndarray:
 
 
 def filter_layer(card, picture, op):
-    """Queue full-size convolutions, retaining each host table through readback."""
+    """Queue full-size filters, retaining each host table through readback."""
+    if spatial.supported(op):
+        return spatial.render(card, picture, op)
     if isinstance(op, StyleSample):
+        if op.kind == "pixel_sort":
+            return sort_pixels.render(card, picture, op)
         return contours.render(card, picture, op)
     w, h = picture.width, picture.height
     code = card._kernel("convolve", lambda: _CONVOLVE)

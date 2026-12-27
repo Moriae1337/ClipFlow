@@ -215,20 +215,26 @@ def light_rays(layer: np.ndarray, op: RaySample, space: BlendSpace) -> np.ndarra
     return out
 
 
+def sweep_gain(op: SweepSample, distance: np.ndarray) -> np.ndarray:
+    """Smooth the falloff inside a feathered light band."""
+    half = op.width_px / 2
+    t = np.clip((half - distance) / (half * op.softness), 0, 1).astype(np.float32)
+    return t * t * (3 - 2 * t)
+
+
 def light_sweep(layer: np.ndarray, op: SweepSample, space: BlendSpace) -> np.ndarray:
     """Preserve alpha and copy pixels outside the finite band without color conversion."""
     if not op.intensity or not op.width_px or op.tint == "#000000":
         return layer
     h, w = layer.shape[:2]
-    distance = _sweep_distance(op, w, h)
+    distance = sweep_distance(op, w, h)
     half = op.width_px / 2
     inside = (distance < half) & (layer[..., 3] > 0)
     if not inside.any():
         return layer
     strength = op.intensity
     if op.softness:
-        t = np.clip((half - distance[inside]) / (half * op.softness), 0, 1).astype(np.float32)
-        strength = (t * t * (3 - 2 * t) * op.intensity)[:, None]
+        strength = (sweep_gain(op, distance[inside]) * op.intensity)[:, None]
     pixels = layer[inside]
     rgb = straight_rgb(pixels, space)
     tint = hex_color(op.tint)
@@ -239,7 +245,7 @@ def light_sweep(layer: np.ndarray, op: SweepSample, space: BlendSpace) -> np.nda
 
 
 @cached_field
-def _sweep_distance(op: SweepSample, w: int, h: int) -> np.ndarray:
+def sweep_distance(op: SweepSample, w: int, h: int) -> np.ndarray:
     angle = radians(op.angle_deg % 360)
     nx, ny = round(cos(angle), 15), round(sin(angle), 15)
     span = abs(nx) * w + abs(ny) * h

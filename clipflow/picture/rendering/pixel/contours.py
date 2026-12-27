@@ -1,6 +1,7 @@
-"""Keep Cartoon and Edge Glow in device memory through smoothing, Sobel and painting."""
+"""Smooth and paint signed or unsigned Sobel contours in device memory."""
 
 from ctypes import c_float
+from math import cos, radians, sin
 
 import cv2
 import numpy as np
@@ -12,7 +13,7 @@ from clipflow.picture.rendering.raster.blurs import reduced_size
 _, _KG, _, _RED, _BLUE = color_coefficients("bt601")
 
 # Correct approximate GPU division before quantization can amplify a one-ulp error.
-_COLOR = OPENCL + f"""
+COLOR = OPENCL + f"""
 #pragma OPENCL FP_CONTRACT OFF
 #define KG {_KG:.9g}f
 #define RED_SCALE {_RED:.9g}f
@@ -39,7 +40,7 @@ static float4 encode(float3 c, float a) {
 }
 """
 
-_DECODE = _COLOR + """
+_DECODE = COLOR + """
 __kernel void run(__global float4* out, int W, int H, __global const float4* p) {
     int i = get_global_id(1) * W + get_global_id(0);
     out[i] = (float4)(decode(p[i]) * p[i].w, p[i].w);
@@ -81,14 +82,37 @@ __kernel void run(__global Pixel* out, int W, int H, __global const Pixel* p,
 _COLOR_BLUR = "#define COLOR\n#define Pixel float4\n" + _BLUR
 _HALO_BLUR = "#define Pixel float\n" + _BLUR
 
-_SOBEL = _COLOR + """
-static float strength(__global const float4* p, int W, int H, float threshold, float gain) {
+_SOBEL = COLOR + """
+static float2 gradient(__global const float4* p, int W, int H) {
     int x = get_global_id(0), y = get_global_id(1);
     int l = max(0, x-1), r = min(W-1, x+1), t = max(0, y-1)*W, b = min(H-1, y+1)*W;
     float tl = p[t+l].w, tr = p[t+r].w, bl = p[b+l].w, br = p[b+r].w;
     float dx = (tr-tl) + 2.0f*(p[y*W+r].w - p[y*W+l].w) + (br-bl);
     float dy = (bl + 2.0f*p[b+x].w + br) - (tl + 2.0f*p[t+x].w + tr);
-    return clamp((0.25f*hypot(dx, dy) - threshold)*gain, 0.0f, 1.0f);
+    return (float2)(dx, dy) * 0.25f;
+}
+static float strength(__global const float4* p, int W, int H, float threshold, float gain) {
+    float2 g = gradient(p, W, H);
+    return clamp((hypot(g.x, g.y) - threshold)*gain, 0.0f, 1.0f);
+}
+"""
+
+_RELIEF = _SOBEL + """
+__kernel void run(__global float4* out, int W, int H, __global const float4* p, __global const float4* src,
+                  float dx, float dy, float depth, float color) {
+    int i = get_global_id(1) * W + get_global_id(0);
+    float relief = dot(gradient(p, W, H), (float2)(dx, dy)) * depth;
+    float3 c = 0.5f + (decode(src[i]) - 0.5f) * color + relief;
+    out[i] = encode(clamp(c, 0.0f, 1.0f), src[i].w);
+}
+"""
+
+_EDGES = _SOBEL + """
+__kernel void run(__global float4* out, int W, int H, __global const float4* p, __global const float4* src,
+                  float threshold, float gain, int invert) {
+    int i = get_global_id(1) * W + get_global_id(0);
+    float edge = strength(p, W, H, threshold, gain);
+    out[i] = encode((float3)(invert ? 1.0f - edge : edge), src[i].w);
 }
 """
 
@@ -132,7 +156,7 @@ __kernel void run(__global float* out, int W, int H, __global const float* p, in
 }
 """
 
-_GLOW = _COLOR + """
+_GLOW = COLOR + """
 static float expand(__global const float* p, int w, int h, int W, int H) {
     float x = ((float)get_global_id(0) + 0.5f) * w / W - 0.5f;
     float y = ((float)get_global_id(1) + 0.5f) * h / H - 0.5f;
@@ -189,7 +213,13 @@ def render(card, picture, op):
 
     src = picture.data
     soft = blur(run(_DECODE, src), p["smooth"] * min(w, h), (w, h), True)
+    if op.kind == "emboss":
+        angle = radians(p["angle_deg"] % 360)
+        args = cos(angle), sin(angle), p["depth"], p["color_mix"]
+        return run(_RELIEF, soft, src, *map(c_float, args))
     edges = soft, src, c_float(p["threshold"]), c_float(p["gain"])
+    if op.kind == "find_edges":
+        return run(_EDGES, *edges, int(op.invert))
     tint = tuple(map(c_float, hex_color(op.tint)))
     if op.kind == "cartoon":
         return run(_CARTOON, *edges, c_float(round(p["levels"]) - 1), c_float(p["ink"]), *tint)

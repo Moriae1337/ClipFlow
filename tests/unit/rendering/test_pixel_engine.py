@@ -31,6 +31,20 @@ STACKS = {
     "edge_sharp": [dict(kind="edge_glow", radius=0, smooth=0)],
     "contours": [dict(kind="opacity", value=0.6), dict(kind="cartoon"), dict(kind="edge_glow")],
     "mask": [dict(kind="mask", shape="ellipse", feather=0.03)],
+    "emboss": [dict(kind="emboss", color_mix=0.4, angle_deg=20, smooth=0.01)],
+    "find_edges": [dict(kind="find_edges", invert=True, smooth=0)],
+    "pixel_sort": [dict(kind="pixel_sort", threshold=0, mix=0.6)],
+    "vertical_sort": [dict(kind="pixel_sort", threshold=0.4, axis="y", invert=True)],
+    "checkerboard": [dict(kind="checkerboard")],
+    "gradient": [dict(kind="gradient_ramp", shape="radial")],
+    "turbulence": [dict(kind="turbulent_noise", seed=72, evolution=0.3)],
+    "pin": [dict(kind="corner_pin", top_left=dict(x=0.12, y=0.03))],
+    "polar": [dict(kind="polar_coordinates", rotation_deg=14)],
+    "unwrap": [dict(kind="polar_coordinates", mode="unwrap", radius=1.2, edge="repeat")],
+    "polar_mirror": [dict(kind="polar_coordinates", radius=0.2, edge="mirror")],
+    "sweep": [dict(kind="light_sweep", tint="#809030", angle_deg=-15)],
+    "hard_sweep": [dict(kind="light_sweep", softness=0, angle_deg=90)],
+    "flare": [dict(kind="lens_flare", tint="#E08146")],
     "scanlines": [dict(kind="scanlines", angle_deg=37, period=5)],
     "transform": [dict(kind="transform", scale=1.1, rotation_deg=3, offset_x=0.02)],
     "small": [dict(kind="transform", scale=0.6), dict(kind="opacity", value=0.5)],
@@ -87,19 +101,56 @@ def test_fast_effects_stay_within_one_level(name, mode, raw, monkeypatch):
 
 
 @pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
-@pytest.mark.parametrize("kind", ["cartoon", "edge_glow"])
-def test_contours_keep_coverage_on_device(kind, raw, monkeypatch):
+@pytest.mark.parametrize("name", [
+    "cartoon_small", "edge_glow", "emboss", "find_edges", "pixel_sort", "vertical_sort",
+    "mask", "checkerboard", "gradient", "turbulence", "pin", "polar", "unwrap", "polar_mirror",
+    "sweep", "hard_sweep", "flare",
+])
+def test_device_filters_match_partial_coverage(name, raw, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
     layer = _layer(raw, WIDTH, HEIGHT)
     layer *= np.linspace(0, 1, WIDTH, dtype=np.float32)[None, :, None]
-    layer[:, :20] = 0
-    stack = EffectStack(effects=[dict(kind=kind)])
+    layer[:, :20] = layer[:, 90:92] = layer[50:52] = 0
+    stack = EffectStack(effects=STACKS[name])
     expected = render_stack(layer.copy(), stack, 3, frame_count=FRAMES, yuv=True)
     wait = engine.render_picture(layer, WIDTH, HEIGHT, stack, 3, FRAMES, as_layer=True,
                                  fallback=lambda *_: pytest.fail("Unexpected CPU fallback"))
     result = wait()
-    np.testing.assert_array_equal(result[..., 3], layer[..., 3])
+    np.testing.assert_allclose(result[..., 3], expected[..., 3], atol=1e-6)
     np.testing.assert_allclose(result, expected, atol=0.002)
+
+
+@pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
+def test_device_fields_follow_parameters_and_source(raw, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
+    for position, frame in [(0.25, raw), (0.75, raw), (0.25, 255 - raw)]:
+        stack = EffectStack(effects=[dict(kind="light_sweep", position=position, width=0.3)])
+        expected = render_stack(_layer(frame, WIDTH, HEIGHT), stack, 3, frame_count=FRAMES, yuv=True)
+        np.testing.assert_allclose(_fast(frame, stack, as_layer=True), expected, atol=0.002)
+
+
+@pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
+def test_packed_fill_cache_owns_its_pixels(raw, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
+    for shape in ("linear", "radial", "linear"):
+        stack = EffectStack(effects=[dict(kind="gradient_ramp", shape=shape)])
+        expected = _pack(render_stack(_layer(raw, WIDTH, HEIGHT), stack, 3, frame_count=FRAMES, yuv=True))
+        first = _fast(raw, stack)
+        first.fill(0)
+        np.testing.assert_allclose(_fast(255 - raw, stack), expected, atol=1)
+
+
+@pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
+def test_sort_line_limit_uses_the_selected_axis(monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_EFFECTS", "gpu")
+    for axis, supported in (("x", False), ("y", True)):
+        stack = EffectStack(effects=[dict(kind="pixel_sort", axis=axis)])
+        layer = np.ones((32, 2050, 4), dtype=np.float32)
+        wait = engine.render_picture(layer, 2050, 32, stack, 3, FRAMES, as_layer=True,
+                                     fallback=lambda *_: pytest.fail("Unexpected fallback"))
+        assert callable(wait) == supported
+        if wait:
+            np.testing.assert_array_equal(wait(), layer)
 
 
 @pytest.mark.skipif(not devices(), reason="No OpenCL graphics card")
