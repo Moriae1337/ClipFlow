@@ -1,17 +1,14 @@
 """Verify editable sound publication, comparison and cross-project transfer."""
 
 import asyncio
-import importlib.util
 import json
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-import soundfile as sf
 
 from clipflow import sdk
 from clipflow.core.contracts.sound.sfx import SoundControls
-from clipflow.core.workspace import Workspace
 from clipflow.sound.sfx.custom import enrich_sounds, render_pcm
 from clipflow.sound.sfx.metadata import credits
 from clipflow.sound.sfx.registry import LocalSFX
@@ -21,33 +18,9 @@ from clipflow.sound.sfx.sfx_recipes import (
     list_sfx_recipes,
     save_sfx_recipe,
 )
+from tests.helpers.library import draft, load, sfx_projects
 
-
-@pytest.fixture
-def projects(tmp_path, monkeypatch):
-    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
-    for name in ("first", "second"):
-        (tmp_path / name).mkdir()
-        sf.write(tmp_path / name / "base.wav", np.zeros((96000, 2)), 48000)
-    return Workspace(tmp_path / "first"), Workspace(tmp_path / "second")
-
-
-def load(path):
-    spec = importlib.util.spec_from_file_location("strike", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.render
-
-
-def draft(ws, pitch=125, **kwargs):
-    src = ws.root / "strike.py"
-    src.write_text("""import numpy as np
-def render(sample_rate, seed, pitch):
-    t = np.arange(9600) / sample_rate
-    return np.sin(2 * np.pi * pitch * t) * np.exp(-40 * (t - .08)**2)
-""")
-    return sdk.render_sfx_draft(ws.root, load(src), {"pitch": pitch}, title="Low bell",
-                                description="Rounded strike", tags=["metal", "bell"], **kwargs)
+projects = pytest.fixture(sfx_projects)
 
 
 def test_stereo_and_repeatability(projects):

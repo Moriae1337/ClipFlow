@@ -10,31 +10,9 @@ import pytest
 
 from clipflow.core.contracts.effects.custom_vfx import VFXParams
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
+from tests.helpers.library import save, vfx_project
 
-
-@pytest.fixture
-def project(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
-    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
-    root = tmp_path / "first"
-    root.mkdir()
-    (root / "sample.py").write_text(
-        "raise RuntimeError('Do not import this module')\ndef render(frame, ctx, params): return frame\n"
-    )
-    with av.open(str(root / "demo.mp4"), "w") as movie:
-        stream = movie.add_stream("libx264", rate=30)
-        stream.width, stream.height = 64, 32
-        image = av.VideoFrame.from_ndarray(np.zeros((32, 64, 3), np.uint8), format="rgb24")
-        movie.mux(stream.encode(image))
-        movie.mux(stream.encode())
-    return CustomVFXLibrary(root)
-
-
-def save(library, slug="wave", **overrides):
-    args = dict(
-        source="sample.py", preview="demo.mp4", name=" Wave ", description="Grid ripple", tags=["grid"]
-    )
-    return library.save(slug, **(args | overrides))
+project = pytest.fixture(vfx_project)
 
 
 def test_publish_and_recover_without_importing(project, tmp_path):

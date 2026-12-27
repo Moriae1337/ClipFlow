@@ -1,7 +1,5 @@
 """Exercise portable components through two independent MCP projects."""
 
-import asyncio
-import json
 import subprocess
 
 import numpy as np
@@ -11,13 +9,10 @@ from mcp.server.fastmcp.exceptions import ToolError
 
 from clipflow.core.contracts.plan import TimelineClip
 from clipflow.core.paths import library_root
+from tests.helpers.library import TEXT, call, style_projects
 from tests.integration.mcp.test_codex_workflow import call as workflow
-from tests.integration.mcp.test_styles import TEXT, call, projects
 
-
-def mix(server, action, **options):
-    reply = asyncio.run(server.call_tool("mix_audio", dict(action=action, options=options)))
-    return json.loads(reply[0].text)
+projects = pytest.fixture(style_projects)
 
 
 def create(server):
@@ -26,8 +21,8 @@ def create(server):
         motion_blur=dict(samples=4), time_map=dict(keyframes=[
             dict(at=0, source=0, outgoing=dict(speed=0.5)), dict(at=1, source=1)])))
     color = call(server, "save_component", preset=dict(kind="color", name="Night", exposure=-0.3))
-    dsp = mix(server, "save_dsp", recipe={"format": "clipflow.audio-dsp/1",
-                                         "nodes": [dict(op="scale", source=0, factor=0.5)]})
+    recipe = {"format": "clipflow.audio-dsp/1", "nodes": [dict(op="scale", source=0, factor=0.5)]}
+    dsp = call(server, "save_dsp", tool="mix_audio", recipe=recipe)
     return [item["ref"] for item in (motion, color, dsp)]
 
 
@@ -53,7 +48,7 @@ def test_chat_then_reuse(projects):
     assert clip.effect_stack.motion_blur.samples == 4
     assert call(second, "component", ref=refs[1])["grade"]["exposure"] == -0.3
     sf.write(other / "hit.wav", np.full(400, 0.5), 8000, subtype="PCM_16")
-    processed = mix(second, "process", recipe_id=refs[2].split(":")[1], audio="hit.wav", measure_only=True)
+    processed = call(second, "process", tool="mix_audio", recipe_id=refs[2].split(":")[1], audio="hit.wav", measure_only=True)
     assert processed["output_levels"]["peak"] == 0.25
 
 
