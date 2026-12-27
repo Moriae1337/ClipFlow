@@ -2,8 +2,7 @@
 
 import time
 from html import escape
-from pathlib import Path
-from typing import Callable, Optional
+from typing import Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor
@@ -17,7 +16,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from clipflow.live import journal
+from clipflow.live import activity, journal
+from clipflow.live.feedback import answered
+from clipflow.live.reasons import reasons
+from clipflow.live.version_changes import changes_between
 from clipflow.live.window.panels.notes import (
     AMBER,
     CHANGE,
@@ -33,13 +35,11 @@ AGENT = "#AFA9EC"  # The agent's own words: a different colour from ClipFlow's f
 # How an agent action ended: colour and word. Successful ones need no word.
 ENDS = dict(done=(DIM, ""), working=(AMBER, "working"), unfinished=(DIM, "no result"), cancelled=(DIM, "cancelled"))
 BROAD = frozenset(("grade", "look", "sound"))  # Usually long: drawn faint on the rail.
-AREA_NAMES = dict(picture="picture", shot="shot", speed="speed", effect="effect", transition="transition",
-                  grade="grade", layer="layer", voice="voice", sound="sound", look="look")
 
 
 def change_row(change: dict) -> str:
     """One list line: start time, area and ClipFlow's description."""
-    return f"{change['start']:6.2f}s   {AREA_NAMES.get(change['area'], change['area']):<10}  {change['text']}"
+    return f"{change['start']:6.2f}s   {change['area']:<10}  {change['text']}"
 
 
 def answer_row(answer: dict) -> str:
@@ -79,17 +79,20 @@ class ChangePanel(QFrame):
     belong to the version published after them and stay folded until their line is clicked.
     """
 
-    picked = Signal(float)
     opened = Signal(int, object)  # A version's index, and seconds on it or None.
     wanted = Signal(str, str, str)  # A search result's Library tab, title and id.
-    dismissed = Signal()
 
-    def __init__(self):
+    def __init__(self, viewer=None):
         super().__init__()
+        self.viewer = viewer
+        self.delay = QTimer(self)
+        self.delay.setSingleShot(True)
+        self.delay.timeout.connect(self._compare)
+        self.answered_in: dict[str, str] = {}
         self.setStyleSheet(f"ChangePanel {{ border-left: 2px solid {CHANGE}; }}"
                            f" QListWidget {{ background: #15181A; border: none; color: {TEXT}; }}"
                            f" QListWidget::item:selected {{ background: #1F3A33; color: white; }}")
-        self.changes: list[dict] = []
+        self.changes: Optional[list[dict]] = None
         self.answers: list[dict] = []
         self.version: Optional[int] = None  # The version on screen, which the changes and answers are of.
         self.entries: list[dict] = []
@@ -108,7 +111,7 @@ class ChangePanel(QFrame):
         self.title.setWordWrap(True)
         close = QPushButton("close")
         close.setToolTip("D or Esc")
-        close.clicked.connect(self.dismissed.emit)
+        close.clicked.connect(self.toggle)
         header.addWidget(self.title, 1)
         header.addWidget(close)
         column.addLayout(header)
@@ -143,43 +146,105 @@ class ChangePanel(QFrame):
         self.reasons.setText("<br>".join(lines))
         self.reasons.setVisible(bool(lines))
 
-    def comparing(self, version: int):
-        """Mark `version` as the one on screen while its changes are still being found."""
-        self.changes, self.answers, self.version = [], [], version
-        self.title.setText(f"{version_label(version)}: comparing with the previous version...")
+    def show_answered(self, found: dict):
+        self.answered_in = found
+        self.show_answers()
+        if self.answers:
+            self.viewer.changes_button.setStyleSheet(f"color: {CHANGE};")
+
+    def load(self):
+        """Compare the shown version's saved plan with the previous version's, off the UI thread."""
+        if self.viewer.current is None:
+            return
+        index = self.viewer.version_index(self.viewer.current["id"])
+        if index is None:
+            return
+        self.changes, self.answers, self.version = None, [], index
+        self.title.setText(f"{version_label(index)}: comparing with the previous version...")
         self.show_reasons([])
         self._fill()
-
-    def show_changes(self, changes: Optional[list[dict]], version: int, previous: Optional[int],
-                     method: Optional[str] = "plan"):
-        """Fill the list; `method` says how it was found: "plan", "pictures" or None (could not compare)."""
-        self.changes, self.version = changes or [], version
-        if previous is None:
-            self.title.setText(f"{version_label(version)} is the first version: nothing to compare with.")
-        elif changes is None:
-            self.title.setText(f"{version_label(version)} vs {version_label(previous)}: could not compare these versions.")
-        elif method == "pictures":
-            # No plan was saved, so only the pictures were compared: where, not what or why; no sound.
-            found = f"{len(changes)} places where the picture differs" if changes else "the pictures look the same"
-            self.title.setText(f"{version_label(version)} vs {version_label(previous)}: {found}. Compared by picture only "
-                               "(no project saved): what changed and the sound are not known.")
-        elif not changes:
-            self.title.setText(f"{version_label(version)} vs {version_label(previous)}: the plans are the same.")
+        if index > 0 and self.isHidden():
+            # Skip full video comparisons for versions the viewer just passes through.
+            self.delay.start(350)
         else:
-            self.title.setText(f"{version_label(version)} vs {version_label(previous)}: {len(changes)} changes, found by ClipFlow")
-        self._fill()
+            self._compare()
 
-    def show_answers(self, answers: list[dict]):
-        """List the user notes this version answers: dicts with seconds (or None), text, status and reply."""
-        self.answers = answers
-        self._fill()
+    def _compare(self):
+        if self.viewer.current is None:
+            return
+        paths = [item["path"] for item in self.viewer.items]
+        path = self.viewer.current["path"]
+        if path not in paths:
+            return
+        index = paths.index(path)
+        folder, viewed = self.viewer.session.folder, self.viewer.session.viewed
 
-    def follow(self, folder: Path, session: Optional[str], versions: dict[str, int], run: Callable):
-        """Read the journal again, through `run(channel, work, then)`, only when it or the versions changed."""
+        def work():
+            said = reasons(folder, viewed).get(activity.revision_key(path), [])
+            return index, changes_between(paths, index), said, answered(folder, viewed)
+
+        self.viewer.run_job("changes", work, self._loaded)
+
+    def load_history(self):
+        if self.isHidden():
+            return
+        folder, session = self.viewer.session.folder, self.viewer.session.viewed
+        versions = self.viewer.version_keys()
         read = (journal.stamp(folder), session, tuple(versions))
         if read != self.read:
             self.read = read
-            run("history", lambda: journal.entries(folder, session), lambda found: self.show_history(found, versions))
+            self.viewer.run_job("history", lambda: journal.entries(folder, session),
+                                lambda found: self.show_history(found, versions))
+
+    def _loaded(self, result):
+        index, found, said, self.answered_in = result
+        changes = self.changes = found["changes"]
+        self.version = index
+        title = version_label(index)
+        if index == 0:
+            text = f"{title} is the first version: nothing to compare with."
+        else:
+            prefix = f"{title} vs {version_label(index - 1)}: "
+            if changes is None:
+                text = prefix + "could not compare these versions."
+            elif found["method"] == "pictures":
+                count = f"{len(changes)} places where the picture differs" if changes else "the pictures look the same"
+                text = prefix + count + ". Compared by picture only (no project saved): what changed and the sound are not known."
+            elif changes:
+                text = prefix + f"{len(changes)} changes, found by ClipFlow"
+            else:
+                text = prefix + "the plans are the same."
+        self.title.setText(text)
+        self.show_reasons(said)
+        self.show_answers()
+        self.viewer.changes_button.setStyleSheet(f"color: {CHANGE};" if changes or said or self.answers else "")
+        self.viewer.draw_rail()
+
+    def show_answers(self):
+        """List the notes this version answered, at their spot in this version when it can be found."""
+        if self.viewer.current is None:
+            return
+        times = self.viewer.player.frame_times()
+        answers = []
+        for note in self.viewer.note_panel.every:
+            if self.answered_in.get(note["id"]) != self.viewer.current["id"]:
+                continue
+            frame = self.viewer.note_panel.note_frame(note)
+            seconds = times[frame] if frame is not None and 0 <= frame < len(times) else None
+            answers.append(dict(seconds=seconds, text=note["text"], status=note["status"], reply=note["reply"]))
+        self.answers = answers
+        self._fill()
+
+    def toggle(self):
+        if self.isHidden():
+            if not self.viewer.close_strips(self):
+                return
+            self.show()
+            self.load_history()
+        else:
+            self.hide()
+            self.viewer.setFocus()
+        self.viewer.draw_rail()
 
     def show_history(self, entries: list[dict], versions: dict[str, int]):
         """Show the journal (`clipflow.live.journal.entries`) under `versions`: snapshot key to index."""
@@ -279,14 +344,15 @@ class ChangePanel(QFrame):
             self._row("    " + answer_row(answer), STATUS_COLORS.get(answer["status"], TEXT), ("seek", answer.get("seconds")),
                       "The agent's reply to your note" if answer.get("seconds") is not None
                       else "The agent's reply to your note; the spot is not found in this version")
-        for change in self.changes:
+        for change in self.changes or ():
             self._row("    " + change_row(change), DIM if change["action"] == "removed" else TEXT, ("seek", change["start"]),
                       f"{change['start']:.2f}-{change['end']:.2f}s  {change['action']}")
 
     def _clicked(self, item: QListWidgetItem):
         verb, *values = self.rows[self.list.row(item)] or ("",)
         if verb == "seek" and values[0] is not None:
-            self.picked.emit(values[0])
+            if self.viewer.meta:
+                self.viewer.player.go_to_time(values[0])
         elif verb == "open":
             self.opened.emit(*values)
         elif verb == "show":

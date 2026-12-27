@@ -21,7 +21,7 @@ from clipflow.live import activity as live_activity
 from clipflow.live.versions import file_name, publish, revisions
 from clipflow.live.window.main import LiveWindow
 from clipflow.live.window.panels.media_preview import SystemAudioOutput
-from clipflow.live.window.panels.settings_cards import card_id
+from clipflow.live.window.panels.settings_panel import card_id
 
 
 def _movie(path: Path, color: str, seconds: float = 2) -> Path:
@@ -50,24 +50,25 @@ def test_comparing_versions_does_not_block_or_retain_replaced_steps(tmp_path):
     app = QApplication.instance() or QApplication([])
     window = LiveWindow(tmp_path, tmp_path / "tmp", base=tmp_path)
     unblock = threading.Event()
-    answers = []
+    started = threading.Event()
+    answers, decoded = [], []
+
+    def block():
+        started.set()
+        unblock.wait(10)
+
     try:
-        window.run_job("changes", lambda: unblock.wait(10), lambda _: None)
-        window.run_job("frame", lambda: unblock.wait(10), answers.append)
+        window.run_job("frame", block, answers.append)
+        assert _wait(started.is_set)
         for number in range(20):
-            window.run_job("frame", lambda n=number: n, answers.append)
-        assert len([key for key, _ in window.pending.values() if key == "frame"]) == 1
+            window.run_job("frame", lambda n=number: decoded.append(n), answers.append)
         window.run_job("frame", lambda: 42, answers.append)
         unblock.set()
         assert _wait(lambda: answers == [42])
+        assert not decoded
         unblock.clear()
-        started = threading.Event()
-
-        def compare():
-            started.set()
-            unblock.wait(10)
-
-        window.run_job("changes", compare, lambda _: None)
+        started.clear()
+        window.run_job("changes", block, lambda _: None)
         assert _wait(started.is_set)
         window.run_job("frame", lambda: 43, answers.append)
         assert _wait(lambda: answers == [42, 43], 2)
@@ -499,8 +500,8 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         words = panel.words()
         assert words.startswith("Softer [Use this sound here: hit (project:") and words.endswith("sfxs/hit.wav)]")
         panel.save_button.click()
-        assert _wait(lambda: [note["text"] for note in window.comments.rows] == [words]) and not panel.attached
-        window.comments.close_notes()
+        assert _wait(lambda: [note["text"] for note in window.note_panel.every] == [words]) and not panel.attached
+        window.note_panel.close_notes()
 
         native = window.winId()
         for on in (True, False):
@@ -542,7 +543,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         assert window.player.media.playbackState() != window.player.media.PlaybackState.PlayingState
         window.note_panel.comment.setText("Hold the blue frame longer")
         window.note_panel.comment.returnPressed.emit()
-        assert _wait(lambda: window.note_panel.isHidden() and len(window.comments.rows) == 1)
+        assert _wait(lambda: window.note_panel.isHidden() and len(window.note_panel.every) == 1)
         assert window.notes.text() == "notes 1" and window.seek.notes
 
         # Up/Down jump between notes and open the list; resolve only by the user.
@@ -552,7 +553,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         assert _wait(lambda: window.player.frame == 10) and not window.note_panel.isHidden()
         assert window.note_panel.title.text() == "pending  /  original"
         window.note_panel.decision.click()
-        assert _wait(lambda: window.comments.rows[0]["status"] == "resolved")
+        assert _wait(lambda: window.note_panel.every[0]["status"] == "resolved")
         # A resolved note leaves the list and the rail; "resolved 1" brings it back to reopen it.
         panel = window.note_panel
         assert window.notes.text() == "notes 0" and panel.list.count() == 0 and not window.seek.notes
@@ -587,7 +588,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         _key(window, Qt.Key.Key_Escape)
 
         # Ctrl+O and drag and drop open a video as a new V01.
-        window.files.open(str(_movie(tmp_path / "c.mp4", "green")), confirm=False)
+        window.open_video(str(_movie(tmp_path / "c.mp4", "green")), confirm=False)
         assert _wait(lambda: window.versions.count() == 1 and window.meta is not None, 30)
     finally:
         window.close()
@@ -609,17 +610,17 @@ def test_qt_save_copies_the_version_on_screen(tmp_path, monkeypatch):
         _key(window, Qt.Key.Key_PageUp)
         assert _wait(lambda: window.meta is not None and window.current["path"] == first)
 
-        monkeypatch.setattr(window.files, "ask_target", lambda name: asked.append(name) or "")
+        monkeypatch.setattr(window, "ask_target", lambda name: asked.append(name) or "")
         _key(window, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
         assert asked == ["Night 10s V01.mp4"] and not list(target.parent.iterdir())
 
         # A copy among the versions would appear as a new one.
-        monkeypatch.setattr(window.files, "ask_target", lambda name: str(folder / name))
+        monkeypatch.setattr(window, "ask_target", lambda name: str(folder / name))
         window.buttons["save"].click()
         assert _wait(lambda: window.status.text().startswith("Choose another folder")) and window.versions.count() == 2
 
         target.write_bytes(b"older file")
-        monkeypatch.setattr(window.files, "ask_target", lambda name: str(target))
+        monkeypatch.setattr(window, "ask_target", lambda name: str(target))
         window.buttons["save"].click()
         assert _wait(lambda: window.status.text().startswith("Saved") and "mine.mp4" in window.status.text())
         assert target.read_bytes() == first.read_bytes() and list(target.parent.iterdir()) == [target]
@@ -636,15 +637,15 @@ def test_qt_a_picked_size_waits_for_the_next_version(tmp_path):
     window.show()
     try:
         assert _wait(lambda: window.meta is not None)
-        actions = {action.text(): action for action in window.formats.menu().actions() if action.text()}
+        actions = {action.text(): action for action in window.format_menu().actions() if action.text()}
         assert "3840\u00d72160  4K" in actions and "1080\u00d71920  vertical" in actions
         actions["1280\u00d7720  720p"].trigger()
         assert _wait(lambda: window.format.text() == "160\u00d790 \u2192 1280\u00d7720 24fps")
         assert "Ask the agent to continue" in window.status.text() and window.notes.text() == "notes 0"
 
-        window.formats.pick(size=(1080, 1920))  # Another shape is work for the agent, so it shows among the notes.
+        window.pick_format(size=(1080, 1920))  # Another shape is work for the agent, so it shows among the notes.
         assert _wait(lambda: window.notes.text() == "notes 1")
-        assert "Reframe every shot" in window.comments.rows[0]["text"]
+        assert "Reframe every shot" in window.note_panel.every[0]["text"]
 
         # New edit defaults are independent of this version.
         panel = window.panels["settings"]
@@ -657,18 +658,18 @@ def test_qt_a_picked_size_waits_for_the_next_version(tmp_path):
         assert panel.selected_id() == "CLIPFLOW_FPS"
         window.toggle_panel("settings")
         assert "1080\u00d71920" in window.format.text()
-        window.formats.pick(size=(1280, 720))
+        window.pick_format(size=(1280, 720))
         assert _wait(lambda: window.format.text() == "160\u00d790 \u2192 1280\u00d7720 24fps")
         assert _wait(lambda: window.notes.text() == "notes 0")
-        window.formats.pick(size=(160, 90))
+        window.pick_format(size=(160, 90))
         assert _wait(lambda: window.format.text() == "160\u00d790 24fps")
-        window.formats.pick(fps=60)
+        window.pick_format(fps=60)
         assert _wait(lambda: window.format.text() == "160\u00d790 24 \u2192 60fps")
         assert "60fps" in window.status.text()
-        window.formats.pick(fps=24)
+        window.pick_format(fps=24)
         assert _wait(lambda: window.format.text() == "160\u00d790 24fps")
 
-        window.formats.pick(size=(160, 90))  # What the edit already is needs no new version.
+        window.pick_format(size=(160, 90))  # What the edit already is needs no new version.
         assert _wait(lambda: window.format.text() == "160\u00d790 24fps" and window.notes.text() == "notes 0")
     finally:
         window.close()
@@ -706,6 +707,9 @@ def test_qt_tab_walks_versions_round(tmp_path):
             pictures.append(image.cacheKey() if image is not None else None)
 
         window.view.changed.connect(record_picture)
+        # A pending note read belongs to V03 even if its reply arrives after Tab.
+        late = []
+        window.request(dict(action="notes", revision=window.current["id"]), late.append)
         for expected in (0, 1, 2, 0):  # From V03, Tab wraps to V01 and keeps going.
             previous = window.view.shown_image().cacheKey()
             pictures.clear()
@@ -717,6 +721,7 @@ def test_qt_tab_walks_versions_round(tmp_path):
                          and window.view.still.cacheKey() != previous)
             assert set(pictures) == {previous, window.view.still.cacheKey()}
         window.view.changed.disconnect(record_picture)
+        assert not late
         window.event(back)
         assert _wait(lambda: window.current["path"] == paths[2] and window.meta is not None)
         # Nothing jumped back to the start on the way: the handle stayed on the moment (0.5 s).
@@ -909,7 +914,7 @@ def test_compare_in_notes_puts_the_noted_version_beside_the_newest(tmp_path, mon
         _key(window, Qt.Key.Key_M)
         panel.comment.setText("Make it blue")
         panel.comment.returnPressed.emit()
-        assert _wait(lambda: len(window.comments.rows) == 1)
+        assert _wait(lambda: len(window.note_panel.every) == 1)
         window.latest.setChecked(True)
         new = publish(_movie(tmp_path / "b.mp4", "blue"), folder, why="A test version for the Live replay.")
         assert _wait(lambda: window.meta is not None and window.current["path"] == new)
@@ -917,7 +922,7 @@ def test_compare_in_notes_puts_the_noted_version_beside_the_newest(tmp_path, mon
             window.versions.setCurrentIndex(start)
             window.versions.activated.emit(start)
             assert _wait(lambda start=start: window.meta is not None and window.versions.currentIndex() == start)
-            window.comments.show_notes()
+            window.note_panel.show_notes()
             assert _wait(panel.compare_button.isEnabled)
             panel.compare_button.click()
             assert _wait(lambda: window.meta is not None and window.player.frame == 10)
@@ -979,7 +984,7 @@ def test_qt_viewing_speed_is_shared_by_compared_versions_and_kept_between_them(t
 
 
 def test_qt_letter_keys_are_shortcuts_that_qt_matches_on_any_layout(tmp_path):
-    from clipflow.live.window.shortcuts import SHORTCUTS
+    from clipflow.live.window.keyboard import SHORTCUTS
 
     app = QApplication.instance() or QApplication([])
     window = LiveWindow(tmp_path / "output/live", tmp_path / "tmp", base=tmp_path, poll_ms=100)
@@ -1003,7 +1008,7 @@ def test_qt_letter_keys_are_shortcuts_that_qt_matches_on_any_layout(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks Windows for the Latin layout")
 def test_qt_punctuation_keys_are_read_in_the_users_latin_layout():
-    from clipflow.live.window import shortcuts as keys
+    from clipflow.live.window import keyboard as keys
 
     if keys._latin_layout() is None:
         pytest.skip("no Latin keyboard layout installed")
@@ -1054,7 +1059,7 @@ def test_qt_d_lists_what_changed_and_marks_the_rail(tmp_path):
     window.show()
     try:
         assert _wait(lambda: window.meta is not None and window.current["path"] == latest)
-        assert _wait(lambda: window.changes.rows is not None)
+        assert _wait(lambda: window.change_panel.changes is not None)
         assert window.seek.changes == []  # Marks appear only while the list is shown.
         _key(window, Qt.Key.Key_D)
         assert not window.change_panel.isHidden()
@@ -1065,7 +1070,7 @@ def test_qt_d_lists_what_changed_and_marks_the_rail(tmp_path):
         assert _wait(lambda: abs(window.player.frame_times()[window.player.frame] - 1.0) < 0.05)
         # The first version has nothing before it.
         window.select(0)
-        assert _wait(lambda: window.meta is not None and window.changes.rows is None and window.seek.changes == [])
+        assert _wait(lambda: window.meta is not None and window.change_panel.changes is None and window.seek.changes == [])
         assert _wait(lambda: "first version" in window.change_panel.title.text())
         _key(window, Qt.Key.Key_Escape)
         assert window.change_panel.isHidden()
@@ -1172,14 +1177,14 @@ def test_qt_r_replays_the_agents_decisions_across_versions(tmp_path):
         assert _wait(lambda: window.meta is not None and window.current["path"] == latest)
         _key(window, Qt.Key.Key_R)
         # Opens on the first step about the shown version and goes to the time it names.
-        assert _wait(lambda: window.replay.steps and "Replay 2/3" in window.replay.panel.title.text())
+        assert _wait(lambda: window.replay.steps and "Replay 2/3" in window.replay.title.text())
         assert _wait(lambda: window.meta is not None and abs(window.player.frame_times()[window.player.frame] - 1.25) < 0.05)
         assert abs(window.seek.value() - 1250) < 50
-        assert "V02" in window.replay.panel.title.text() and "made this version" in window.replay.panel.title.text()
-        assert "Warmer faces" in window.replay.panel.body.text()
+        assert "V02" in window.replay.title.text() and "made this version" in window.replay.title.text()
+        assert "Warmer faces" in window.replay.body.text()
         # The left arrow steps back a decision: the player opens its version at the time it names.
         _key(window, Qt.Key.Key_Left)
-        assert "Replay 1/3" in window.replay.panel.title.text()
+        assert "Replay 1/3" in window.replay.title.text()
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 0
                      and abs(window.player.frame_times()[window.player.frame] - 0.5) < 0.05)
         # Stepping onto the newest version keeps the step's time; "latest" must not open it first.
@@ -1188,14 +1193,14 @@ def test_qt_r_replays_the_agents_decisions_across_versions(tmp_path):
                      and abs(window.player.frame_times()[window.player.frame] - 1.25) < 0.05)
         assert window.latest.isChecked()
         _key(window, Qt.Key.Key_Right)
-        assert "Replay 3/3" in window.replay.panel.title.text() and "no time named" in window.replay.panel.times.text()
+        assert "Replay 3/3" in window.replay.title.text() and "no time named" in window.replay.times.text()
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 1)
         # A named time is a link on its version.
         _key(window, Qt.Key.Key_Left)
-        window.replay.panel.picked.emit(1.25)
+        window.replay.times.linkActivated.emit("1.25")
         assert _wait(lambda: window.meta is not None and abs(window.player.frame_times()[window.player.frame] - 1.25) < 0.05)
         _key(window, Qt.Key.Key_Escape)
-        assert window.replay.panel.isHidden()
+        assert window.replay.isHidden()
         # Closed, the arrows step frames again.
         frame = window.player.frame
         _key(window, Qt.Key.Key_Right)
@@ -1228,7 +1233,7 @@ def test_qt_settings_download_runs_detached_and_reports_through_status_files(tmp
         panel = window.panels["settings"]
         assert _wait(lambda: panel.list.count() > 0)
         panel.nav.setCurrentRow(3)  # Models
-        panel.downloads.start("upscale_anime")
+        panel.start_download("upscale_anime")
         assert _wait(lambda: panel.detail.message.text() == "AnimeVideo v3 downloaded.", 60), panel.detail.message.text()
         assert download_status.read_all() == {}  # Shown once, then forgotten.
 
@@ -1258,15 +1263,15 @@ def test_qt_settings_download_runs_detached_and_reports_through_status_files(tmp
             profile="upscale_anime", state="running", done=42, total=100, updated=time.time()))
         panel.result["features"] = [dict(f, state="download", profile="upscale_anime") if f["id"] == "upscale_anime" else f
                                      for f in panel.result["features"]]
-        panel.downloads.check()
+        panel.check_downloads()
         cards = [panel.list.itemWidget(panel.list.item(i)) for i in range(panel.list.count())]
         assert any("42%" in child.text() for card in cards if card for child in card.findChildren(QLabel))
         panel.hide()
-        panel.downloads.check()
+        panel.check_downloads()
         assert window.status.text() == "Downloading AnimeVideo v3 42%"
         download_status._write(download_status._file("upscale_anime"), dict(
             profile="upscale_anime", state="failed", reason="network", updated=time.time()))
-        panel.downloads.check()
+        panel.check_downloads()
         assert window.status.text() == "AnimeVideo v3 download failed: network."
     finally:
         window.close()
@@ -1597,7 +1602,7 @@ def test_full_screen_shows_only_the_picture_until_it_is_left(tmp_path, monkeypat
         assert not full.active and window.note_panel.writing and not window.transport.isHidden()
         window.full_button.click()
         assert not full.active and window.note_panel.writing  # The text being written is not lost.
-        window.comments.close_notes()
+        window.note_panel.close_notes()
         middle = window.view.rect().center()
         assert _wait(lambda: window.view.shown_image() is not None)
         window.view.set_zoom(2.0)
@@ -1665,7 +1670,7 @@ def test_qt_review_strips_take_turns_and_survive_panels(tmp_path):
     window.show()
     try:
         assert _wait(lambda: window.meta is not None)
-        notes, replay, changes = window.note_panel, window.replay.panel, window.change_panel
+        notes, replay, changes = window.note_panel, window.replay, window.change_panel
         window.notes.click()
         assert notes.isVisible()
         _key(window, Qt.Key.Key_R)
@@ -1750,14 +1755,14 @@ def test_qt_note_keeps_what_the_user_drew_on_its_frame(tmp_path):
         assert _wait(lambda: window.sketch._shown() == 5) and len(window.sketch.marks) == 1 and pink()
         QTest.keyClicks(window.note_panel.comment, "Remove this glow")
         QTest.keyClick(window.note_panel.comment, Qt.Key.Key_Return)
-        assert _wait(lambda: window.comments.rows)
-        note = window.comments.rows[0]
+        assert _wait(lambda: window.note_panel.every)
+        note = window.note_panel.every[0]
         assert note["sketch"]["frame"] == 5 and note["sketch"]["marks"][0]["points"][0] == pytest.approx([0.3, 0.25], abs=0.01)
         assert not window.sketch.marks and not pink()
         _key(window, Qt.Key.Key_M)
         window.sketch.shortcut.activated.emit()  # The next note never brings back the previous text.
         assert not window.note_panel.comment.text()
-        window.comments.close_notes()
+        window.note_panel.close_notes()
         _key(window, Qt.Key.Key_N)
         assert _wait(pink)  # The open note shows its drawing again.
         window.player.step(1)

@@ -116,18 +116,19 @@ def copy_pieces(pieces: list[Path], output: Path, fps: int | Fraction) -> bool:
             order = [round((packet.pts - origin) * packet.time_base * fps) for packet in found]
             return header, found, order
 
-    first, *_ = packets(pieces[0])
-
     def check(path):
-        """Return how far decoding runs ahead of display, or `None` when the piece cannot be copied."""
+        """Return the codec header and decode delay for a copyable piece."""
         header, found, order = packets(path)
-        if header != first or not header[0] or sorted(order) != list(range(len(order))) or not found[0].is_keyframe:
+        if not header[0] or sorted(order) != list(range(len(order))) or not found[0].is_keyframe:
             return None
-        return max(position - shown for position, shown in enumerate(order))
+        return header, max(position - shown for position, shown in enumerate(order))
 
     with ThreadPoolExecutor(6, thread_name_prefix="join") as pool:
-        delays = list(pool.map(check, dict.fromkeys(pieces)))
-    if None in delays:
+        checked = list(pool.map(check, dict.fromkeys(pieces)))
+    if not checked or None in checked:
+        return False
+    headers, delays = zip(*checked)
+    if len(set(headers)) != 1:
         return False
     delay = max(0, *delays)
     unit = Fraction(1, fps)
@@ -159,15 +160,16 @@ def project_inputs(folder: Path, pieces: list[Path]):
 
     import av
 
-    formats = {}
+    expected = None
     for piece in dict.fromkeys(pieces):
         with av.open(str(piece)) as source:
             video = source.streams.video[0]
             if not video.frames:
                 raise ValueError(f"Empty project picture in {piece.name}")
-            formats[piece] = video.width, video.height, video.pix_fmt
-            if formats[piece] != formats[pieces[0]]:
+            current = video.width, video.height, video.pix_fmt
+            if expected is not None and current != expected:
                 raise ValueError(f"Inconsistent project picture format in {piece.name}")
+            expected = current
     with StagingDirectory(dir=folder) as tmp:
         path = Path(tmp) / "joined.ffconcat"
         quoted = (piece.resolve().as_posix().replace("'", r"'\''") for piece in pieces)

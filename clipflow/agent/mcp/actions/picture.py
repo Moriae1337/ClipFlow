@@ -7,12 +7,17 @@ from uuid import uuid4
 from clipflow.agent import media_tools
 from clipflow.agent.mcp.replies import with_sheets
 
+Model = Literal["lanczos", "general", "anime", "realbasicvsr"]
 
-def _register_picture(server, jobs, read, write):
-    """Bind grading, color measurement, retiming and frame inspection."""
+
+def register_picture(server, jobs, read, write):
+    """Bind titles, color, frame samples and enlargement."""
     import anyio
 
     from clipflow.core.contracts.plan import EditPlan
+    from clipflow.picture.rendering.enhance import enhancement as sr
+    from clipflow.picture.rendering.enhance import enhancement_models as registry
+    from clipflow.picture.rendering.enhance.enhancement import Enhancement
     from clipflow.picture.rendering.grade import (
         Bloom,
         ColorMask,
@@ -273,20 +278,7 @@ def _register_picture(server, jobs, read, write):
         result = await anyio.to_thread.run_sync(media_tools.inspect_frames, jobs.workspace, video, timestamps)
         return with_sheets(result, "frames", "frame number and sampled video time")
 
-
-Model = Literal["lanczos", "general", "anime", "realbasicvsr"]
-
-
-def _register_enhancement(server, jobs, read):
-    """Bind video enlargement and its comparisons."""
-    import anyio
-    from mcp.types import ToolAnnotations
-
-    from clipflow.picture.rendering.enhance import enhancement as sr
-    from clipflow.picture.rendering.enhance import enhancement_models as registry
-    from clipflow.picture.rendering.enhance.enhancement import Enhancement
-
-    write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True)
+    external_write = write.model_copy(update={"openWorldHint": True})
 
     @server.tool(annotations=read)
     def list_enhancement_models() -> dict:
@@ -303,7 +295,7 @@ def _register_enhancement(server, jobs, read):
                 result[key] = Path(result[key]).relative_to(ws.root).as_posix()
         return result
 
-    @server.tool(annotations=write)
+    @server.tool(annotations=external_write)
     async def compare_enhancement(
         video: str,
         models: Optional[list[Model]] = None,
@@ -337,7 +329,7 @@ def _register_enhancement(server, jobs, read):
             )
         )
 
-    @server.tool(annotations=write)
+    @server.tool(annotations=external_write)
     async def enhance_video(video: str, enhancement: Enhancement) -> dict:
         """Export a new 2x, 3x or 4x MP4 with copied audio. Requires zero-start CFR 8-bit SDR.
 
@@ -345,9 +337,3 @@ def _register_enhancement(server, jobs, read):
         Enable download only with permission for missing weights. Inspect output for invented detail.
         """
         return await anyio.to_thread.run_sync(lambda: run(video, sr.enhance_video, enhancement=enhancement))
-
-
-def register_picture(server, jobs, read, write):
-    """Bind titles, color, frame samples and enlargement."""
-    _register_picture(server, jobs, read, write)
-    _register_enhancement(server, jobs, read)

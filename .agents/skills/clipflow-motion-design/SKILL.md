@@ -33,6 +33,8 @@ Place the graphic with `compose_layers.add`, behind an object with a mask or wit
 
 Look at its entrance, middle and exit in the video with `review_edit.frames`.
 
+If a draft renders slowly, [time the busiest frames](../clipflow-picture/references/performance.md) before reducing detail or samples.
+
 ## Pitfalls
 
 - A render asks for confirmation. If it is cancelled, tell the user.

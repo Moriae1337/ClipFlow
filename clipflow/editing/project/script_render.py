@@ -79,9 +79,13 @@ def _draw_part(draw, span: Span, ordered: bool, path: Path, fps: str, crf: int, 
     cv2.setNumThreads(threads)
     first, last = span
     sample = first if ordered else (first + last) // 2
-    if known is not None and zlib.crc32(_frame(draw, sample)) == known["sample"]:
-        return dict(known, kept=True)
-    image = _frame(draw, first)
+    if known is not None:
+        image = _frame(draw, sample)
+        if zlib.crc32(image) == known["sample"]:
+            return dict(known, kept=True)
+    # Replaying the first frame would advance a stateful drawing twice.
+    if known is None or sample != first:
+        image = _frame(draw, first)
     shape, digest = image.shape, 0
     process: Any = processes.popen(_encoder(path, shape, fps, crf, threads), stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
@@ -131,16 +135,20 @@ def _name(span: Span) -> str:
     return f"{span[0]:07}-{span[1]:07}.mp4"
 
 
-def _previous(video: Path, settings: dict) -> dict[Span, dict]:
+def _previous(folder: Path, settings: dict) -> dict[Span, dict]:
     """Read the parts of an earlier version made with the same settings."""
     try:
-        saved = json.loads((_folder(video) / "parts.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        saved = json.loads((folder / "parts.json").read_text(encoding="utf-8"))
+        if saved["settings"] != settings:
+            return {}
+        parts = {}
+        for row in saved["parts"]:
+            span = row["first"], row["last"]
+            if {"sample", "shape", "notes"} <= row.keys() and (folder / _name(span)).is_file():
+                parts[span] = row
+        return parts
+    except (OSError, ValueError, KeyError, TypeError):
         return {}
-    if saved.get("settings") != settings:
-        return {}
-    return {(row["first"], row["last"]): row for row in saved["parts"]
-            if (_folder(video) / _name((row["first"], row["last"]))).is_file()}
 
 
 def _clear(folder: Path) -> None:
@@ -243,8 +251,8 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
     if audio and not Path(audio).is_file():
         raise ValueError(f"No sound file at {audio}.")
     settings = dict(fps=str(rate), crf=crf)
-    known = {} if changed is None else _previous(Path(base).resolve() if base else video, settings)
     source = _folder(Path(base).resolve() if base else video)
+    known = {} if changed is None else _previous(source, settings)
     touched = [(int(a), int(b)) for a, b in changed or ()]
     if any(not 0 <= a < b <= frame_count for a, b in touched):
         raise ValueError("Give changed as [start, end) ranges inside the film.")

@@ -3,7 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from clipflow.live.library_data import VIDEO, Library
 from clipflow.live.soundtrack import decoded
@@ -148,15 +148,17 @@ def preview(library: Library, category: str, key: str, folder: Path) -> dict:
 SAMPLE_FRAMES = 72  # Three seconds at 24 fps: long enough to see motion, quick to render.
 
 
-def sample_source() -> tuple[list, int, float]:
+def sample_source(compact: bool = False) -> tuple[list, int, float]:
     """Return RGBA float frames, the cut frame and the fps of the built-in clip: `01` then `02`."""
     from clipflow.picture.effects.preview import sample
 
     half = SAMPLE_FRAMES // 2
-    return [sample(int(i >= half), i) for i in range(SAMPLE_FRAMES)], half, 24.0
+    size = (320, 180) if compact else (480, 270)
+    return [sample(int(i >= half), i, *size) for i in range(SAMPLE_FRAMES)], half, 24.0
 
 
-def motion(base: Path, key: str, source: list, cut: int, *, shot: bool = False) -> tuple[list, list]:
+def motion(base: Path, key: str, source: list, cut: int, *, shot: bool = False,
+           cancelled: Optional[Callable[[], bool]] = None) -> tuple[list, list]:
     """Render `key` over the preview clip; returns plain and treated RGB uint8 frames of equal length."""
     from clipflow.core.workspace import Workspace
     from clipflow.picture.effects.preview import rgb
@@ -165,6 +167,8 @@ def motion(base: Path, key: str, source: list, cut: int, *, shot: bool = False) 
     plain = [rgb(frame) for frame in source]
     treated = list(plain)
     for index, image in vfx.motion(Workspace(base), key, source, cut, shot=shot):
+        if cancelled and cancelled():
+            raise InterruptedError("Preview cancelled.")
         if 0 <= index < len(treated):
             treated[index] = image
     return plain, treated
@@ -242,16 +246,17 @@ def recipe_audio(base: Path, recipe: Path, folder: Path) -> Path:
     Raises:
         ValueError: When a layer's sound is missing or the recipe is malformed.
     """
+    data = json.loads(recipe.read_text(encoding="utf8"))
+    target = folder / f"{_name('recipe', recipe.resolve(), recipe.stat().st_mtime_ns)}.wav"
+    if target.is_file():
+        return target
+
     from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
     from clipflow.core.workspace import Workspace
     from clipflow.sound.mix.mix_render import render_mix
     from clipflow.sound.sfx.sfx_recipes import shift_tracks
     from clipflow.sound.sound_timeline import audio_media
 
-    data = json.loads(recipe.read_text(encoding="utf8"))
-    target = folder / f"{_name('recipe', recipe.resolve(), recipe.stat().st_mtime_ns)}.wav"
-    if target.is_file():
-        return target
     events = [event for track in data.get("tracks", []) for event in track.get("events", [])]
     if not events:
         raise ValueError("This recipe has no sounds.")

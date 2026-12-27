@@ -208,7 +208,8 @@ def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
         def execute(self, request):
             if request["action"] == "library_item":
                 return dict(kind="sound", key=request["key"], image=str(wave), play="audio", media=str(sound))
-            items = [dict(kind="sound", key=key, title=key, meta="", source="sounds") for key in ("hit", "[other")]
+            items = [dict(kind="sound", key=key, title=key, meta="", source="sounds", path=str(sound))
+                     for key in ("hit", "[other")]
             return dict(category=request["category"], items=items, total=2, offset=0, limit=300, groups=[])
 
     window, background = QWidget(), Background()
@@ -259,9 +260,15 @@ def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
         assert preview.part() is None and preview.unmark.isHidden()
         press(panel, Qt.Key.Key_BracketLeft, "[", 1000)
         assert preview.part() == (1.0, preview.player.duration() / 1000)
+        wait(lambda: preview.wave is not None)
+        previous = preview.picture.pixmap().cacheKey()
         panel.list.setCurrentRow(1)
+        assert preview.picture.pixmap().cacheKey() == previous
+        assert preview.mode == "audio" and preview.play.isVisible()
+        assert preview.wave is None and preview.loading.isActive()
         assert preview.part() is None
-        assert not preview.mark(0)  # Still loading.
+        wait(lambda: preview.wave is not None)
+        assert not preview.loading.isActive()
     finally:
         panel.hide()
         panel.stop()

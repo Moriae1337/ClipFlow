@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from clipflow.live.feedback import answered
 from clipflow.live.soundtrack import STEP
 from clipflow.live.window.widgets import JumpSlider, icon, swatch
 
@@ -172,18 +173,15 @@ class NotePanel(QFrame):
     Resolved notes leave the list; the "resolved" button brings them back, for example to reopen one.
     """
 
-    save = Signal(str)
-    decide = Signal(dict)
-    original = Signal(dict)
-    compare = Signal(dict)
     selected = Signal(dict)
     changed = Signal()  # Opened, closed or describing another note, so its drawing can follow.
     tool_picked = Signal(str)  # "pen", "arrow", or empty when drawing is switched off.
-    browse = Signal()  # Open the Library to attach something.
-    dismissed = Signal()
 
-    def __init__(self):
+    def __init__(self, viewer=None):
         super().__init__()
+        self.viewer = viewer
+        self.stamp: Optional[int] = None
+        self.target: Optional[tuple[dict, int, int]] = None
         self.setStyleSheet(f"NotePanel {{ border-left: 2px solid {GREEN}; }}"
                            f" QLineEdit {{ background: #181B1E; border: 1px solid #464D50; padding: 5px; color: white; }}"
                            f" QLineEdit:focus {{ border-color: {GREEN}; }}")
@@ -201,15 +199,15 @@ class NotePanel(QFrame):
         self.list.setMinimumContentsLength(20)
         self.list.view().setTextElideMode(Qt.TextElideMode.ElideRight)
         self.list.currentIndexChanged.connect(self._picked)
-        self.compare_button = self._button("compare", TEXT, lambda: self._emit(self.compare))
-        self.original_button = self._button("original", TEXT, lambda: self._emit(self.original))
+        self.compare_button = self._button("compare", TEXT, self.compare_note)
+        self.original_button = self._button("original", TEXT, self.open_original)
         self.original_button.setToolTip("Go to the version and frame the note was written on")
-        self.decision = self._button("resolve", GREEN, lambda: self._emit(self.decide))
+        self.decision = self._button("resolve", GREEN, self.decide)
         self.finished = QPushButton()
         self.finished.setCheckable(True)
         self.finished.setToolTip("Show or hide resolved notes")
         self.finished.toggled.connect(lambda _: self._list(self.note()))
-        self.close_button = self._button("close", TEXT, self.dismissed.emit)
+        self.close_button = self._button("close", TEXT, self.close_notes)
         self.close_button.setToolTip("Esc")
         controls.addWidget(self.list, 1)
         for widget in (self.compare_button, self.original_button, self.decision, self.finished, self.close_button):
@@ -228,8 +226,8 @@ class NotePanel(QFrame):
         self.comment = QLineEdit()
         self.comment.setMaxLength(2000)
         self.comment.setPlaceholderText("What should change here?")
-        self.comment.returnPressed.connect(lambda: self.save.emit(self.words()))
-        self.save_button = self._button("save", GREEN, lambda: self.save.emit(self.words()))
+        self.comment.returnPressed.connect(self.save_comment)
+        self.save_button = self._button("save", GREEN, self.save_comment)
         self.save_button.setToolTip("Enter")
         self.tools = {}
         for tool, tip in (("pen", "Draw on this frame; click again to move the zoomed picture"),
@@ -243,7 +241,7 @@ class NotePanel(QFrame):
         self.undo = self._button("", TEXT, lambda: None)
         self.undo.setIcon(icon("undo"))
         self.undo.setToolTip("Remove the last stroke (Ctrl+Z)")
-        self.library = self._button("", TEXT, self.browse.emit)
+        self.library = self._button("", TEXT, lambda: self.viewer.toggle_panel("library"))
         self.library.setIcon(icon("library"))
         self.library.setToolTip("Attach a shot, a song, an effect or a sound (Ctrl+L)")
         for widget in (*self.tools.values(), self.color, self.undo, self.library):
@@ -280,11 +278,6 @@ class NotePanel(QFrame):
     def note(self) -> Optional[dict]:
         index = self.list.currentIndex()
         return self.notes[index] if 0 <= index < len(self.notes) else None
-
-    def _emit(self, signal):
-        note = self.note()
-        if note:
-            signal.emit(note)
 
     def open_list(self):
         self.writing = False
@@ -326,13 +319,15 @@ class NotePanel(QFrame):
         """The comment as the agent reads it, with every attached item named."""
         return " ".join(filter(None, [self.comment.text().strip(), *(f"[{text}]" for _, text in self.attached)]))
 
-    def close_panel(self):
+    def close_notes(self):
         self.writing = False
         self.comment.setText("")
         for chip, _ in self.attached:
             self._detach(chip)
         self.hide()
         self.changed.emit()
+        self.viewer.versions.setEnabled(True)
+        self.viewer.setFocus()
 
     def update_notes(self, notes: list[dict], versions: dict[str, int], select: Optional[int] = None):
         chosen = {"id": select} if select is not None else self.note()
@@ -400,3 +395,166 @@ class NotePanel(QFrame):
         self.title.setText(f"{note['status']}  /  {where}")
         body = note["text"] + (f"  [drawing on F{note['sketch']['frame']}]" if note.get("sketch") else "") + (f"\nagent > {note['reply']}" if note.get("reply") else "")
         self.body.setText(body)
+
+    def store_stamp(self) -> Optional[int]:
+        try:
+            return (self.viewer.session.folder / ".feedback.sqlite3").stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def show_rows(self, notes: list, select: Optional[int] = None):
+        waiting = sum(1 for note in notes if note.get("status") != "resolved")
+        self.viewer.notes.setText(f"notes {waiting}")
+        self.viewer.notes.setStyleSheet(f"color: {TEXT if waiting else '#464D50'};")
+        self.current_revision = self.viewer.current and self.viewer.current["id"]
+        versions = {item["id"]: index for index, item in enumerate(self.viewer.items)}
+        self.update_notes(notes, versions, select)
+        self.viewer.change_panel.show_answers()
+        self.viewer.draw_rail()
+
+    def sync(self):
+        """Reload notes when the store changes, for example after an agent reply."""
+        if not self.viewer.meta or self.viewer.current is None:
+            return
+        stamp = self.store_stamp()
+        if stamp == self.stamp:
+            return
+        self.stamp = stamp
+        revision = self.viewer.current["id"]
+        request = dict(action="notes", revision=revision)
+        self.viewer.request(request, lambda result: self.show_rows(result["notes"]))
+        folder, viewed = self.viewer.session.folder, self.viewer.session.viewed
+        self.viewer.run_job("answered", lambda: answered(folder, viewed), self.viewer.change_panel.show_answered)
+
+    def note_frame(self, note: dict) -> Optional[int]:
+        if self.viewer.current and note["revision"] == self.viewer.current["id"]:
+            return note["frame"]
+        if note.get("suggestion"):
+            return note["suggestion"]["frame"]
+        return None
+
+    def toggle_notes(self):
+        for name, panel in self.viewer.panels.items():
+            if not panel.isHidden():
+                self.viewer.toggle_panel(name)
+                if not self.isHidden():
+                    return
+                break
+        if not self.isHidden() and not self.writing:
+            self.close_notes()
+        else:
+            self.show_notes()
+
+    def show_notes(self):
+        if not self.viewer.meta or self.writing:
+            return
+        self.viewer.latest.setChecked(False)
+        self.current_revision = self.viewer.current["id"]
+        self.viewer.close_strips(self)
+        self.open_list()
+
+    def write_note(self):
+        if not self.viewer.meta or self.writing:
+            return
+        self.viewer.latest.setChecked(False)
+        self.viewer.player.step(0)
+        first = last = self.viewer.player.frame
+        if None not in self.viewer.player.range:
+            first, last = self.viewer.player.range
+        self.target = (self.viewer.current, first, last)
+        self.viewer.versions.setEnabled(False)
+        self.viewer.close_strips(self)
+        self.open_editor(f"{version_label(self.viewer.versions.currentIndex())}  F{first}-{last}")
+
+    def moment(self) -> str:
+        """Where a note started now would go, such as "F12" or "F12-30"; empty without a video or inside a note."""
+        if not self.viewer.meta or self.writing:
+            return ""
+        first, last = self.viewer.player.range
+        return f"F{self.viewer.player.frame}" if None in (first, last) else f"F{first}-{last}"
+
+    def attach_item(self, title: str, request: str):
+        """Attach a Library item to the note being written, or to a new one on this frame."""
+        if not self.viewer.meta:
+            self.viewer.show_message("Open a version first.")
+            return
+        self.viewer.toggle_panel("library")
+        self.write_note()
+        self.attach(title, request)
+
+    def save_comment(self):
+        text = self.words()
+        if not self.target:
+            return
+        if not text:
+            self.body.setText("Enter a comment before saving.")
+            return
+        item, first, last = self.target
+        if item is not self.viewer.current:
+            self.body.setText("Version changed. Recheck the spot.")
+            return
+        request = dict(action="add", revision=item["id"], frame=first, end=last, text=text,
+                       sketch=self.viewer.sketch.result())
+
+        def saved(result):
+            self.close_notes()
+            self.show_rows(result["notes"])
+            here = self.viewer.session.agent_elsewhere() is None
+            self.viewer.show_message("Saved. The agent reads it at its next review." if here else
+                                     "Saved. The agent works in another edit; it reads this once it works here again.")
+
+        self.viewer.request(request, saved, self.body.setText)
+
+    def decide(self):
+        note = self.note()
+        if not note:
+            return
+        status = "pending" if note["status"] == "resolved" else "resolved"
+        request = dict(action="decision", revision=self.viewer.current["id"], id=note["id"], version=note["version"],
+                       status=status)
+        self.viewer.request(request, lambda result: self.show_rows(result["notes"], note["id"]))
+
+    def open_original(self):
+        note = self.note()
+        if not note:
+            return
+        index = self.viewer.version_index(note["revision"])
+        if index is not None:
+            self.viewer.player.media.pause()
+            if self.viewer.comparison.followers:
+                self.viewer.comparison.end()
+            self.viewer.latest.setChecked(False)
+            self.viewer.select(index, (note.get("sketch") or note)["seconds"])
+
+    def compare_note(self):
+        """Put the version a note was written on beside the newest one, at the note's moment; again to go back."""
+        note = self.note()
+        if not note:
+            return
+        window, last = self.viewer, len(self.viewer.items) - 1
+        index = window.version_index(note["revision"])
+        if index is None:
+            window.show_message("The version of this note is gone.")
+            return
+        if index == last:
+            return  # The panel says so and disables the button.
+        if window.comparison.shows(window.items[index], window.items[last]):
+            window.comparison.end()
+            return
+        window.player.media.pause()
+        if window.comparison.followers:
+            window.comparison.end()
+        window.select(last, note["seconds"])
+        window.comparison.beside(window.items[index])
+
+    def move_note(self, direction: int):
+        here = self.viewer.player.frame
+        options = [(abs(at - here), at, note["id"]) for note in self.notes
+                   if (at := self.note_frame(note)) is not None and (at - here) * direction > 0]
+        if not options:
+            self.viewer.show_message("No more notes this way. N lists all.")
+            return
+        _, at, key = min(options)
+        self.viewer.player.step(at - here)
+        self.show_notes()
+        self.select_id(key)

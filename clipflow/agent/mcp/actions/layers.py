@@ -6,16 +6,24 @@ from pydantic import StrictBool
 
 from clipflow.agent import media_tools
 from clipflow.agent.mcp.replies import with_sheets
+from clipflow.agent.mcp.routes import tool_meta
 
 
-def _register_overlay_library(server, jobs):
-    """Bind overlay search, inspection and import."""
+def register_layers(server, jobs, read, write):
+    """Bind the overlay library and layered compositions."""
     import anyio
-    from mcp.types import ToolAnnotations
+    from pydantic import BaseModel
 
-    @server.tool(annotations=ToolAnnotations(
-        readOnlyHint=True, destructiveHint=False, openWorldHint=True
-    ))
+    from clipflow.core.contracts.effects.compositing import BlendMode, Despill, LayerMask, LayerMatte
+    from clipflow.core.contracts.effects.effect_stack import EffectStack
+    from clipflow.core.contracts.layer import LayerGrade
+    from clipflow.core.contracts.scalar_curve import ScalarCurve
+    from clipflow.picture.rendering.alpha_overlays import CompositeLayer
+
+    external_read = read.model_copy(update={"openWorldHint": True})
+    external_write = write.model_copy(update={"openWorldHint": True})
+
+    @server.tool(annotations=external_read)
     async def search_overlays(
         query: str = "",
         folders: Optional[list[str]] = None,
@@ -44,7 +52,7 @@ def _register_overlay_library(server, jobs):
             page, limit, providers
         )
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    @server.tool(annotations=external_read)
     async def search_provider_overlays(provider: str, query: str, page: int = 1, limit: int = 5) -> dict:
         """Search Pixabay videos only on explicit user request. Use provider pixabay and limit 3-10.
 
@@ -56,8 +64,7 @@ def _register_overlay_library(server, jobs):
 
         return await anyio.to_thread.run_sync(search_online, jobs.workspace, provider, query, page, limit)
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
-                 structured_output=False)
+    @server.tool(annotations=external_write, structured_output=False)
     async def inspect_provider_overlay(asset_id: str, frames: int = 6):
         """Cache the smallest Pixabay variant and sample 1-16 frames on explicit online request.
 
@@ -66,7 +73,7 @@ def _register_overlay_library(server, jobs):
         result = await anyio.to_thread.run_sync(media_tools.inspect_provider_overlay, jobs.workspace, asset_id, frames)
         return with_sheets(result, "Pixabay", "sampled frames")
 
-    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True))
+    @server.tool(annotations=external_write)
     async def import_provider_overlay(asset_id: str, quality: str) -> dict:
         """Import one selected Pixabay video on explicit request. Choose tiny, small, medium or large.
 
@@ -75,14 +82,7 @@ def _register_overlay_library(server, jobs):
         """
         return await anyio.to_thread.run_sync(media_tools.import_provider_overlay, jobs.workspace, asset_id, quality)
 
-    @server.tool(
-        annotations=ToolAnnotations(
-            readOnlyHint=False,
-            destructiveHint=False,
-            openWorldHint=True,
-        ),
-        structured_output=False,
-    )
+    @server.tool(annotations=external_write, structured_output=False)
     async def inspect_overlay(path: Optional[str] = None, frames: int = 6, asset_id: Optional[str] = None):
         """Inspect a local overlay or cache a Pixabay preview on explicit online request.
 
@@ -98,9 +98,7 @@ def _register_overlay_library(server, jobs):
         result = await anyio.to_thread.run_sync(media_tools.inspect_overlay, jobs.workspace, path, frames, asset_id)
         return with_sheets(result, "overlay", "sampled frames")
 
-    @server.tool(annotations=ToolAnnotations(
-        readOnlyHint=False, destructiveHint=False, openWorldHint=True
-    ))
+    @server.tool(annotations=external_write)
     async def import_overlay(
         asset_id: str,
         quality: Optional[Literal[
@@ -124,18 +122,6 @@ def _register_overlay_library(server, jobs):
         return await anyio.to_thread.run_sync(
             media_tools.import_overlay, jobs.workspace, asset_id
         )
-
-
-def _register_layers(server, jobs, read, write):
-    """Bind composition layers: add, change, group and render them."""
-    import anyio
-    from pydantic import BaseModel
-
-    from clipflow.core.contracts.effects.compositing import BlendMode, Despill, LayerMask, LayerMatte
-    from clipflow.core.contracts.effects.effect_stack import EffectStack
-    from clipflow.core.contracts.layer import LayerGrade
-    from clipflow.core.contracts.scalar_curve import ScalarCurve
-    from clipflow.picture.rendering.alpha_overlays import CompositeLayer
 
     @server.tool(annotations=write)
     async def add_overlay(
@@ -184,30 +170,11 @@ def _register_layers(server, jobs, read, write):
             blend_mode=blend_mode, opacity=opacity, effects=effects, mask=mask,
             track_matte=track_matte, matte_only=matte_only))
 
-    @server.tool(
-        annotations=write,
-        meta={
-            "clipflow/category": "editing",
-            "clipflow/related": [
-                "update_layer",
-                "inspect_composition",
-                "render_project",
-                "preview_composition",
-            ],
-            "clipflow/examples": [
-                {
-                    "plan": "project.json",
-                    "layer_id": "impact_title",
-                    "source": "graphics/title_v2.mov",
-                },
-                {
-                    "composition": "edit.composition.json",
-                    "layer_id": "logo",
-                    "source": "graphics/logo_v2.png",
-                },
-            ],
-        },
-    )
+    @server.tool(annotations=write,
+                 meta=tool_meta("editing",
+                                ["update_layer", "inspect_composition", "render_project", "preview_composition"],
+                                {"plan": "project.json", "layer_id": "impact_title", "source": "graphics/title_v2.mov"},
+                                {"composition": "edit.composition.json", "layer_id": "logo", "source": "graphics/logo_v2.png"}))
     async def replace_layer_source(
         layer_id: str,
         source: str,
@@ -371,9 +338,3 @@ def _register_layers(server, jobs, read, write):
         Use inspect_frames on output to review the result.
         """
         return await anyio.to_thread.run_sync(media_tools.composite_layers, jobs.workspace, video, layers)
-
-
-def register_layers(server, jobs, read, write):
-    """Bind the overlay library and layered compositions."""
-    _register_overlay_library(server, jobs)
-    _register_layers(server, jobs, read, write)

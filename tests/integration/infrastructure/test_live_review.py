@@ -44,8 +44,7 @@ def test_keyframe_decode_and_project_reopen(movie, tmp_path, monkeypatch):
     with av.open(str(movie)) as container:
         expected = [f.to_ndarray(format="bgr24") for f in container.decode(video=0)]
     for i in (47, 11, 10, 0):
-        clock.image(i, tmp_path / "image.png")
-        assert (cv2.imread(str(tmp_path / "image.png")) == expected[i]).all()
+        assert (clock.pixels(i) == expected[i]).all()
 
 
 def test_interrupted_seek_can_continue_or_go_back(movie):
@@ -126,7 +125,7 @@ def test_variable_rate_frame_clock_uses_presentation_times(movie, tmp_path):
     clock = FrameIndex(output)
     assert clock.metadata()["times"][25] == pytest.approx(26 / 24)
     assert len(clock.pts) == 36
-    clock.image(25, tmp_path / "vfr.png")
+    assert clock.pixels(25).shape == (90, 160, 3)
 
 
 def test_nested_live_project_and_non_mp4_input(movie, tmp_path):
@@ -591,7 +590,7 @@ def test_library_lists_and_previews_local_assets(movie, tmp_path, monkeypatch, c
     assert "No typography scenes" in lib.page("hyperframes")["empty"]
     assert lib.page("sounds", "punch")["total"] == 1 and lib.page("sounds", "nothing")["empty"]
     blender, = lib.page("blender")["items"]
-    assert (blender["title"], blender["meta"]) == ("title", "2 versions  workspace")
+    assert (blender["title"], blender["meta"]) == ("Blender Scene", "2 versions  workspace")
     previews = tmp_path / "previews"
     for category in ("effects", "transitions", "blender", "overlays"):
         item = lib.page(category)["items"][0]
@@ -626,6 +625,20 @@ def test_library_motion_plays_effects_on_the_built_in_clip(tmp_path, monkeypatch
     cut = ui.execute(dict(action="library_motion", category="transitions", key=key))
     changed = [i for i, (a, b) in enumerate(zip(cut["plain"], cut["treated"])) if not np.array_equal(a, b)]
     assert changed and changed[0] < 36 <= changed[-1] and (0 not in changed or 71 not in changed)
+
+
+def test_library_fast_previews_do_not_wait_for_a_tile_or_cache_cancelled_frames(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
+    ui = ReviewSession(tmp_path / "output/live", tmp_path / "tmp", base=tmp_path)
+    shot = dict(kind="shot", path="pending.mp4", start=2, end=4)
+    card = ui.execute(dict(action="library_item", category="footage", item=shot, use_tile=True))
+    assert card["play"] == "video" and card["span"] == (2, 4) and card["image"] is None
+
+    request = dict(action="library_motion", key="bezier_warp", compact=True)
+    with pytest.raises(InterruptedError):
+        ui.execute(dict(request, cancelled=lambda: True))
+    clip = ui.execute(request)
+    assert len(clip["treated"]) == 72 and clip["treated"][0].shape == (180, 320, 3)
 
 
 def test_library_plays_every_kind(movie, tmp_path, monkeypatch):
@@ -673,7 +686,7 @@ def test_library_plays_every_kind(movie, tmp_path, monkeypatch):
     assert lost["play"] is None and "missing" in lost["problem"]
 
     # Videos play as they are; overlays play over the preview clip.
-    assert item("hyperframes", "title")["play"] == "video"
+    assert item("hyperframes", "HyperFrames Scene")["play"] == "video"
     for title in ("glow", "leak"):
         shown = item("overlays", title)
         assert shown["motion"] and shown["play"] is None

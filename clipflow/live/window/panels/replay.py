@@ -3,7 +3,7 @@
 from html import escape
 from typing import Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from clipflow.live import activity as live_activity
@@ -37,12 +37,11 @@ def step_html(step: dict) -> str:
 class ReplayPanel(QFrame):
     """Show one journaled step; arrows or buttons move through them and times are links."""
 
-    moved = Signal(int)  # -1 or +1
-    picked = Signal(float)  # Seconds named by the step, on its version.
-    dismissed = Signal()
-
-    def __init__(self):
+    def __init__(self, viewer):
         super().__init__()
+        self.viewer = viewer
+        self.steps: list[dict] = []
+        self.index = 0
         self.setStyleSheet(f"ReplayPanel {{ border-left: 2px solid {AGENT}; }}")
         column = QVBoxLayout(self)
         column.setContentsMargins(10, 4, 4, 4)
@@ -53,13 +52,13 @@ class ReplayPanel(QFrame):
         self.title.setWordWrap(True)
         self.back = QPushButton("\u25c0")
         self.back.setToolTip("Previous step (\u2190)")
-        self.back.clicked.connect(lambda: self.moved.emit(-1))
+        self.back.clicked.connect(lambda: self.advance(-1))
         self.forward = QPushButton("\u25b6")
         self.forward.setToolTip("Next step (\u2192)")
-        self.forward.clicked.connect(lambda: self.moved.emit(1))
+        self.forward.clicked.connect(lambda: self.advance(1))
         close = QPushButton("close")
         close.setToolTip("R or Esc")
-        close.clicked.connect(self.dismissed.emit)
+        close.clicked.connect(self.toggle)
         header.addWidget(self.title, 1)
         for widget in (self.back, self.forward, close):
             widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # The player keeps the arrows.
@@ -74,7 +73,7 @@ class ReplayPanel(QFrame):
         self.times = QLabel()
         self.times.setTextFormat(Qt.TextFormat.RichText)
         self.times.setStyleSheet(f"color: {DIM};")
-        self.times.linkActivated.connect(lambda link: self.picked.emit(float(link)))
+        self.times.linkActivated.connect(lambda link: self.go_to_time(float(link)))
         column.addWidget(self.times)
         self.hide()
 
@@ -92,74 +91,61 @@ class ReplayPanel(QFrame):
         self.body.setText(step_html(step))
         links = "  ".join(f'<a href="{t}" style="color: {AGENT};">{t:.2f}s</a>' for t in seconds)
         self.times.setText(f"named times: {links}" if links else "no time named in this step")
-
-
-class Replay:
-    """Walk the window through the agent's journaled steps, opening each step's version at its named time."""
-
-    def __init__(self, window):
-        self.window, self.panel = window, ReplayPanel()
-        self.steps: list[dict] = []
-        self.index = 0
-        self.panel.moved.connect(self.move)
-        self.panel.picked.connect(self.go_to_time)
-        self.panel.dismissed.connect(self.toggle)
-
     def toggle(self):
         """Open the agent's journaled steps at the first one on the shown version and go to it, or close them."""
-        if not self.panel.isHidden():
-            self.panel.hide()
-            self.window.setFocus()
+        if not self.isHidden():
+            self.hide()
+            self.viewer.setFocus()
             return
-        if self.window.session is None or not self.window.close_strips(self.panel):
+        if self.viewer.session is None or not self.viewer.close_strips(self):
             return
-        folder, viewed = self.window.session.folder, self.window.session.viewed
-        self.panel.show()
-        self.window.run_job("replay", lambda: journal_steps(folder, viewed), self._loaded)
+        folder, viewed = self.viewer.session.folder, self.viewer.session.viewed
+        self.show()
+        self.viewer.run_job("replay", lambda: journal_steps(folder, viewed), self._loaded)
 
     def _loaded(self, found: list):
-        if self.panel.isHidden():
+        if self.isHidden():
             return
         self.steps = found
-        here = self.window.current and live_activity.revision_key(self.window.current["path"])
+        here = self.viewer.current and live_activity.revision_key(self.viewer.current["path"])
         self.index = next((i for i, step in enumerate(found) if step["version"] == here), 0)
-        self._show(jump=True)
+        self._show()
 
-    def move(self, direction: int):
+    def advance(self, direction: int):
         if not self.steps:
             return
         target = max(0, min(len(self.steps) - 1, self.index + direction))
         if target != self.index:
             self.index = target
-            self._show(jump=True)
+            self._show()
 
     def _seconds(self, step: dict) -> list[float]:
         """The step's named times, then its critique frames at this player's frame rate."""
-        fps = (self.window.meta or {}).get("fps") or 0
+        fps = (self.viewer.meta or {}).get("fps") or 0
         frames = [frame / fps for frame in step.get("frames", [])] if fps else []
         return step["seconds"] + [t for t in frames if t not in step["seconds"]]
 
-    def _show(self, jump: bool):
+    def _show(self):
         if not self.steps:
-            self.panel.show_step(None, 0, 0, None, [])
+            self.show_step(None, 0, 0, None, [])
             return
         step = self.steps[self.index]
-        version = self.window.version_keys().get(step["version"])
+        version = self.viewer.version_keys().get(step["version"])
         seconds = self._seconds(step)
-        self.panel.show_step(step, self.index + 1, len(self.steps), version, seconds)
-        if jump and version is not None:
+        self.show_step(step, self.index + 1, len(self.steps), version, seconds)
+        if version is not None:
             self.go(version, seconds[0] if seconds else None)
 
     def go(self, version: int, seconds: Optional[float]):
-        self.window.player.media.pause()
+        self.viewer.player.media.pause()
         # Checking "latest" would open the newest version itself, before the step's time is known.
-        self.window.latest.blockSignals(True)
-        self.window.latest.setChecked(version == len(self.window.items) - 1)
-        self.window.latest.blockSignals(False)
-        self.window.select(version, seconds)
+        self.viewer.latest.blockSignals(True)
+        self.viewer.latest.setChecked(version == len(self.viewer.items) - 1)
+        self.viewer.latest.blockSignals(False)
+        self.viewer.select(version, seconds)
 
     def go_to_time(self, seconds: float):
         if self.steps:
-            version = self.window.version_keys().get(self.steps[self.index]["version"])
+            version = self.viewer.version_keys().get(self.steps[self.index]["version"])
             if version is not None:
                 self.go(version, seconds)

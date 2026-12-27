@@ -297,15 +297,6 @@ class FrameIndex:
         except Exception:
             pass
 
-    def image(self, index, target):
-        import cv2
-
-        ok, data = cv2.imencode(".png", self.pixels(index), [cv2.IMWRITE_PNG_COMPRESSION, 1])
-        if not ok:
-            raise ValueError("Frame could not be decoded.")
-        target.write_bytes(data.tobytes())
-
-
 def _navigation(folder, path, clock):
     info = live_feedback.read_navigation(path)
     if not info and folder.name == "live" and folder.parent.name == "output":
@@ -325,6 +316,10 @@ def _trash(path: Path) -> bool:
     from PySide6.QtCore import QFile
 
     return QFile(str(path)).moveToTrash()
+
+
+def _working(seen: Optional[float]) -> bool:
+    return bool(seen and time.time() - seen < live_projects.AGENT_ACTIVE)
 
 
 class ReviewSession:
@@ -349,24 +344,21 @@ class ReviewSession:
 
     def _projects(self):
         with self.listing:  # A second reader waits for the pictures instead of making them again.
-            return self._list_projects()
-
-    def _list_projects(self):
-        rows = live_projects.scan(self.base)
-        current = str(self.folder)
-        for row in rows:
-            row["current"] = row["live"] == current and (
-                row["active"] if self.viewed is None else row["session"] == self.viewed)
-            row["thumb"] = self._thumb(row)
-        if not any(r["current"] for r in rows):
-            # The open folder has no finished version yet, or lies outside this workspace.
-            name = live_projects.title(self.folder, self.viewed) or self.folder.parent.parent.name or str(self.folder)
-            rows.insert(0, dict(name=name, live=current, root=str(self.folder.parent.parent), place=current, kind="live",
-                                session=None, active=True, current=True, modified=0, size=0,
-                                versions=len(session_files(self.folder, self.viewed)) if self.folder.is_dir() else 0,
-                                to_check=0, waiting=0, agent=None, latest=None))
-        self.listed = {(row["live"], row["session"]): row for row in rows}
-        return dict(projects=rows, requirements=requirements())
+            rows = live_projects.scan(self.base)
+            current = str(self.folder)
+            for row in rows:
+                row["current"] = row["live"] == current and (
+                    row["active"] if self.viewed is None else row["session"] == self.viewed)
+                row["thumb"] = self._thumb(row)
+            if not any(r["current"] for r in rows):
+                # The open folder has no finished version yet, or lies outside this workspace.
+                name = self.title() or current
+                rows.insert(0, dict(name=name, live=current, root=str(self.folder.parent.parent), place=current, kind="live",
+                                    session=None, active=True, current=True, modified=0, size=0,
+                                    versions=len(session_files(self.folder, self.viewed)) if self.folder.is_dir() else 0,
+                                    to_check=0, waiting=0, agent=None, latest=None))
+            self.listed = {(row["live"], row["session"]): row for row in rows}
+            return dict(projects=rows, requirements=requirements())
 
     def _project_details(self, request) -> dict:
         """Tell where one listed edit stands: its last version and the answered notes, newest first."""
@@ -431,7 +423,7 @@ class ReviewSession:
             return None if self.viewed == current_session(self.folder) else self.folder
         shared = self.base.resolve() / "output/live"
         seen = live_projects.agent_seen(shared) if shared != self.folder.resolve() else None
-        return shared if seen and time.time() - seen < live_projects.AGENT_ACTIVE else None
+        return shared if _working(seen) else None
 
     def _show(self, folder: Path, session: Optional[str]) -> dict:
         self.folder, self.viewed = folder, session
@@ -441,24 +433,19 @@ class ReviewSession:
         return dict(session=str(folder / ".session.json"), name=self.title())
 
     def _switch(self, request):
-        """Show another project. What the agent works in stays as it is. Only listed projects can be opened."""
+        """Open a listed edit. Resume redirects new renders only when the agent is idle."""
         row = self._listed(request)
         folder = Path(row["live"])
-        if row["kind"] == "previews":
-            live_projects.seed(Path(row["root"]))
-        return dict(self._show(folder, None if row["active"] else row["session"]), name=row["name"])
-
-    def _resume(self, request):
-        """Show a saved edit and send new versions to it, unless the agent is working in another edit there."""
-        row = self._listed(request)
-        folder = Path(row["live"])
-        if not row["session"] or row["active"]:
-            return dict(self._show(folder, None), name=row["name"])
-        seen = live_projects.agent_seen(folder)
-        if seen and time.time() - seen < live_projects.AGENT_ACTIVE:
-            return dict(self._show(folder, row["session"]), name=row["name"], destination=False)
-        live_projects.restore(folder, row["session"])
-        return dict(self._show(folder, None), name=row["name"], destination=True)
+        session = None if row["active"] else row["session"]
+        if request["action"] == "switch":
+            if row["kind"] == "previews":
+                live_projects.seed(Path(row["root"]))
+        elif session:
+            if _working(live_projects.agent_seen(folder)):
+                return dict(self._show(folder, session), name=row["name"], destination=False)
+            live_projects.restore(folder, session)
+            return dict(self._show(folder, None), name=row["name"], destination=True)
+        return dict(self._show(folder, session), name=row["name"])
 
     def _continue_here(self, request):
         """Send new versions to the edit on screen, even while the agent works in another one."""
@@ -466,11 +453,14 @@ class ReviewSession:
             live_projects.restore(self.folder, self.viewed)
         return dict(self._show(self.folder, None), destination=True)
 
-    def _motion(self, category: str, key: str, shot: bool = False) -> dict:
+    def _motion(self, category: str, key: str, shot: bool = False, *, compact: bool = False,
+                cancelled: Optional[Callable[[], bool]] = None) -> dict:
         """Play an effect, transition or overlay on the built-in clip: plain and treated frames, kept for the last few."""
-        if ("sample",) not in self.clips:
-            self.clips[("sample",)] = library_previews.sample_source()
-        frames, cut, fps = self.clips[("sample",)]
+        sample = ("sample", compact)
+        if sample not in self.clips:
+            self.clips.clear()
+            self.clips[sample] = library_previews.sample_source(compact)
+        frames, cut, fps = self.clips[sample]
         item = self.library.find(category, key)
         cache_key: tuple = (category, key, shot)
         if category == "overlays":
@@ -480,10 +470,10 @@ class ReviewSession:
             if category == "overlays":
                 made = library_previews.overlay_motion(Path(item["path"]), frames)
             else:
-                made = library_previews.motion(self.base, key, frames, cut, shot=shot)
+                made = library_previews.motion(self.base, key, frames, cut, shot=shot, cancelled=cancelled)
             self.clips[cache_key] = made
             while len(self.clips) > 5:  # The sample and four effects, about 30 MB each.
-                oldest = next(k for k in self.clips if k != ("sample",))
+                oldest = next(k for k in self.clips if k != sample)
                 self.clips.pop(oldest)
         self.clips.move_to_end(cache_key)
         plain, treated = self.clips[cache_key]
@@ -508,12 +498,12 @@ class ReviewSession:
         page = self.library.page(category, query, offset=int(request.get("offset", 0)), group=group, closest=closest)
         return dict(page, category=category, note=note)
 
-    def _footage_item(self, item: dict) -> dict:
+    def _footage_item(self, item: dict, *, use_tile: bool = False) -> dict:
         """Prepare one listed shot or song for playing."""
         path = Path(item["path"])
         if item["kind"] == "music":
             return dict(item, image=str(library_previews.waveform(path, self.tmp / "library")), play="audio", media=str(path))
-        image = self.execute(dict(action="shot_image", path=item["path"], start=item["start"], end=item["end"]))
+        image = item.get("thumb") if use_tile else self._shot_image(item)
         return dict(item, image=image, play="video", media=str(path),
                     span=(item["start"], item["end"]) if item["end"] else None)
 
@@ -531,7 +521,7 @@ class ReviewSession:
 
     def _settings(self):
         rows = settings.describe()
-        size, rate = self._newest()[:2] if self._has_versions() else (None, None)
+        size, rate, _ = self._newest()
         rows += [edit_format.setting(edit_format.chosen(self.folder, self.viewed), size),
                  edit_format.rate_setting(edit_format.chosen_rate(self.folder, self.viewed), rate)]
         return dict(settings=rows, features=settings.features(rows), agent=settings.agent_status(),
@@ -539,9 +529,17 @@ class ReviewSession:
                     keys=api_keys.describe(), key_store=api_keys.store_name(), memory=taste.describe(),
                     file=str(settings_file()), requirements=requirements())
 
+    def _warm_library(self, request):
+        """Return the first layered sound for optional background rendering."""
+        self.library.warm()
+        sounds = self.library.listing("sounds")
+        if sounds and sounds[0]["kind"] == "recipe":
+            return sounds[0]["key"]
+        return None
+
     def _library_item(self, request):
         if request["category"] == "footage":
-            return self._footage_item(request["item"])
+            return self._footage_item(request["item"], use_tile=bool(request.get("use_tile")))
         return library_previews.preview(self.library, request["category"], request["key"], self.tmp / "library")
 
     def _shot_image(self, request):
@@ -595,7 +593,7 @@ class ReviewSession:
         row = self._listed(request)
         if row["current"] or not row["session"]:
             raise ValueError("Open another project before deleting this one.")
-        if row["agent"] and time.time() - row["agent"] < live_projects.AGENT_ACTIVE:
+        if _working(row["agent"]):
             raise ValueError("The agent is working on this project.")
         folder = Path(row["live"])
         plan = self._deletion_plan(row, request.get("files", False))
@@ -609,12 +607,12 @@ class ReviewSession:
             live_projects.delete(folder, row["session"], _trash, folders, plan)
         return self._projects()
 
-    def _has_versions(self) -> bool:
-        return self.folder.is_dir() and bool(session_files(self.folder, self.viewed))
-
     def _newest(self):
-        """Return the size, whole frame rate and navigation of the newest version."""
-        revision, path = next(reversed(session_files(self.folder, self.viewed).items()))
+        """Return size, rounded frame rate and navigation from one snapshot of the listing."""
+        versions = session_files(self.folder, self.viewed) if self.folder.is_dir() else {}
+        if not versions:
+            return None, None, {}
+        revision, path = next(reversed(versions.items()))
         clock, info = self.load(revision, path)
         return clock.size, round(clock.fps), info
 
@@ -622,9 +620,9 @@ class ReviewSession:
         """The picked size and frame rate, each None once the newest version has it."""
         size = edit_format.chosen(self.folder, self.viewed)
         rate = edit_format.chosen_rate(self.folder, self.viewed)
-        if (size or rate) and self._has_versions():
-            now = self._newest()
-            size, rate = size if size != now[0] else None, rate if rate != now[1] else None
+        if size or rate:
+            current, fps, _ = self._newest()
+            size, rate = size if size != current else None, rate if rate != fps else None
         return dict(size=size, fps=rate)
 
     def _format(self, request):
@@ -634,18 +632,21 @@ class ReviewSession:
             edit_format.choose_rate(self.folder, request["fps"], self.viewed)
         elif request["size"] is None:
             edit_format.clear(self.folder, self.viewed)
-        elif self._has_versions():
-            now, _, info = self._newest()
-            reframe = edit_format.choose(self.folder, tuple(request["size"]), now, self.viewed, info)
         else:
-            edit_format.record(self.folder, tuple(request["size"]))
+            now, _, info = self._newest()
+            size = tuple(request["size"])
+            if now is None:
+                edit_format.record(self.folder, size)
+            else:
+                reframe = edit_format.choose(self.folder, size, now, self.viewed, info)
         seen = live_projects.agent_seen(self.folder)
-        return dict(wanted=self._wanted(), reframe=reframe,
-                    working=bool(seen and time.time() - seen < live_projects.AGENT_ACTIVE))
+        return dict(wanted=self._wanted(), reframe=reframe, working=_working(seen))
 
     def _add_note(self, request, clock, info):
         """Save a note on one frame or a range, with an optional drawing."""
         start, end = request["frame"], request.get("end", request["frame"])
+        if not 0 <= start <= end < len(clock.pts):
+            raise ValueError("Frame outside this cut.")
         sketch = request.get("sketch")
         if sketch:
             if not 0 <= sketch["frame"] < len(clock.pts):
@@ -655,19 +656,12 @@ class ReviewSession:
                           clock.times[start], clock.times[end], info, session=self.viewed, sketch=sketch)
 
     def _review(self, request):
-        """Load a version, show one frame of it, or read and change its notes."""
+        """Load a version or read and change its notes."""
         action, revision = request["action"], request["revision"]
         path = session_files(self.folder, self.viewed).get(revision)
         if not path:
             raise ValueError("This revision is no longer active.")
         clock, info = self.load(revision, path)
-        if action in ("frame", "add"):
-            start = request["frame"]
-            if not 0 <= start <= request.get("end", start) < len(clock.pts):
-                raise ValueError("Frame outside this cut.")
-        if action == "frame":
-            clock.image(start, self.tmp / f"{request['seq']}.png")
-            return dict(frame=start)
         if action == "add":
             self._add_note(request, clock, info)
         elif action == "decision":
@@ -685,10 +679,11 @@ class ReviewSession:
     _ACTIONS = {
         "library": _library,
         "library_card": lambda self, request: self._card_image(request["item"]),
-        "library_warm": lambda self, request: self.library.warm(),
+        "library_warm": _warm_library,
         "library_stamp": lambda self, request: self.library.visual_stamp(request.get("category")),
         "library_motion": lambda self, request: self._motion(
-            request.get("category") or "effects", request["key"], bool(request.get("shot"))),
+            request.get("category") or "effects", request["key"], bool(request.get("shot")),
+            compact=bool(request.get("compact")), cancelled=request.get("cancelled")),
         "library_item": _library_item,
         "shot_image": _shot_image,
         "settings": lambda self, request: self._settings(),
@@ -706,7 +701,7 @@ class ReviewSession:
         "delete_project": _delete_project,
         "project_files": _project_files,
         "switch": _switch,
-        "resume": _resume,
+        "resume": _switch,
         "continue_here": _continue_here,
         "follow_agent": lambda self, request: self._show(self.agent_elsewhere() or self.folder, None),
     }
