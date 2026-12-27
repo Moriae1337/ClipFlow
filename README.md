@@ -29,7 +29,7 @@ Press **C** in Live to compare both cuts in sync. A model without native audio c
 ### What carries over
 
 - **Reuse renders.** In one 84-second cut, ClipFlow reused eight unchanged sections and rebuilt two.
-- **Save effects.** Keep a [custom effect](docs/custom-vfx.md) with its code, settings and preview. In the race demo, the agent saves Slipstream once and applies it to both overtakes.
+- **Save effects.** Keep a [custom effect](.agents/skills/clipflow-performance/references/python-rendering.md#custom-effect-packages) with its code, settings and preview. In the race demo, the agent saves Slipstream once and applies it to both overtakes.
 - **Build a library.** Share footage, graphics and sounds across projects. Agent Memory can carry forward editing preferences you approve.
 
 ## Install and run

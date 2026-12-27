@@ -10,7 +10,7 @@ from clipflow.core.workspace import Workspace
 SOURCE = Path(__file__).resolve().parents[2]
 RECORD = Path(".agents/skills/.clipflow.json")
 FOLDERS = (".agents/skills", ".claude/skills")
-INSTRUCTIONS = "templates/editor/AGENTS.md"
+INSTRUCTIONS = Path(__file__).with_name("project-agents.md")
 PERFORMANCE = ".agents/skills/clipflow-performance/SKILL.md"
 _OLD_PERFORMANCE = ".agents/skills/clipflow-picture/references/performance.md"
 
@@ -38,8 +38,8 @@ def _files(source: Path) -> dict[str, Path]:
         path.relative_to(source).as_posix(): path
         for folder in FOLDERS for path in sorted((source / folder).glob("clipflow-*/**/*")) if path.is_file()
     }
-    if files and (source / INSTRUCTIONS).is_file():
-        files["AGENTS.md"] = source / INSTRUCTIONS
+    if files:
+        files["AGENTS.md"] = INSTRUCTIONS
     return files
 
 
@@ -59,7 +59,7 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
         return []  # Folders inside the ClipFlow checkout already see its own skills.
     if source == SOURCE and not (source / "pyproject.toml").is_file():
         try:
-            source = bundled_file(INSTRUCTIONS).parents[2]
+            source = bundled_file(PERFORMANCE).parents[len(Path(PERFORMANCE).parts) - 1]
         except FileNotFoundError:
             return []
     record = ws.contained(ws.root / RECORD)

@@ -102,20 +102,16 @@ clipflow-mcp = "clipflow.agent.mcp_server:main"
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
+clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "setup/project-agents.md", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
 [tool.setuptools.data-files]
-"share/clipflow/templates/editor" = [
-    "templates/editor/AGENTS.md",
-    "templates/editor/custom-vfx.md",
-    "templates/editor/edit-sources.md",
-    "templates/editor/effect-benchmarks.md",
-    "templates/editor/fast-effects.md",
-    "templates/editor/python-vfx.md",
-]
 "share/clipflow/.agents/skills/clipflow-editing" = [".agents/skills/clipflow-editing/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-motion-design" = [".agents/skills/clipflow-motion-design/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-performance" = [".agents/skills/clipflow-performance/SKILL.md"]
+"share/clipflow/.agents/skills/clipflow-performance/references" = [
+    ".agents/skills/clipflow-performance/references/python-rendering.md",
+    ".agents/skills/clipflow-performance/references/effect-performance.md",
+]
 "share/clipflow/.agents/skills/clipflow-picture" = [".agents/skills/clipflow-picture/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-sound-design" = [".agents/skills/clipflow-sound-design/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-styles" = [".agents/skills/clipflow-styles/SKILL.md"]

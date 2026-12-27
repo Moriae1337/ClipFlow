@@ -25,6 +25,7 @@ BUNDLE_ONNX = os.environ.get("CLIPFLOW_BUNDLE_ONNX", "1") != "0"
 # Non-Python assets listed in pyproject.toml [tool.setuptools.package-data].
 ASSET_FILES = (
     ("clipflow/setup/onnx_models.json", "clipflow/setup"),
+    ("clipflow/setup/project-agents.md", "clipflow/setup"),
     # Blender opens these scripts as files, so a copy inside the Python archive is not enough.
     ("clipflow/picture/blender/device_runtime.py", "clipflow/picture/blender"),
     ("clipflow/picture/blender/kept_runtime.py", "clipflow/picture/blender"),

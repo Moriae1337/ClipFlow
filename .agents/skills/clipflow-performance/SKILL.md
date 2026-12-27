@@ -12,4 +12,7 @@ Time the same busy passage before and after one change. Keep the engine, output 
 - **Motion graphics.** Reuse DOM nodes in HyperFrames and instance repeated Blender geometry. Check motion and frame timing in a draft.
 - **Revisions.** With `EditSources.render`, include every affected frame range and transition tail in `changed`. Use `changed=[]` for audio-only revisions. Omit it for global changes. Check `redrawn`.
 
-Load only the guide you need with `project_context(guide_for="docs", action="fast-effects")`. Choose `fast-effects` for CPU/GPU paths, `effect-benchmarks` for timings, `python-vfx` for imports, `custom-vfx` for reusable packages or `edit-sources` for parallel rendering and revisions.
+- [Python rendering](references/python-rendering.md) covers SDK imports, custom effect packages, parallel rendering and revisions.
+- [Effect performance](references/effect-performance.md) covers CPU and GPU limits, frame timing and measurement.
+
+If the files are unavailable, call `project_context(guide_for="docs", action="python-rendering")` or use `action="effect-performance"`.

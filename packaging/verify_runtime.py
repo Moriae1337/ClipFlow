@@ -59,8 +59,14 @@ def verify_mcp(server: Path, workspace: Path, env: dict[str, str]) -> None:
     )
     if "result" not in json.loads(result.stdout):
         raise RuntimeError("MCP initialization failed.")
-    if not (workspace / ".agents/skills/clipflow-editing/SKILL.md").is_file():
-        raise RuntimeError("MCP did not install the editing skill.")
+    for resource in (
+        "AGENTS.md",
+        ".agents/skills/clipflow-editing/SKILL.md",
+        ".agents/skills/clipflow-performance/references/python-rendering.md",
+        ".agents/skills/clipflow-performance/references/effect-performance.md",
+    ):
+        if not (workspace / resource).is_file():
+            raise RuntimeError(f"MCP did not install {resource}.")
 
 
 def verify_media(tools: Path, suffix: str, workspace: Path, env: dict[str, str]) -> None:

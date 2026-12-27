@@ -3,7 +3,7 @@ import shutil
 import pytest
 
 from clipflow.core.workspace import Workspace
-from clipflow.setup.project_skills import FOLDERS, PERFORMANCE, SOURCE, install_skills
+from clipflow.setup.project_skills import FOLDERS, INSTRUCTIONS, PERFORMANCE, SOURCE, install_skills
 
 SKILL = ".agents/skills/clipflow-editing/SKILL.md"
 
@@ -12,8 +12,7 @@ SKILL = ".agents/skills/clipflow-editing/SKILL.md"
 def source(tmp_path, monkeypatch):
     monkeypatch.delenv("CLIPFLOW_SKILLS", raising=False)
     root = tmp_path / "app"
-    for name in (SKILL, ".claude/skills/clipflow-editing/SKILL.md", ".agents/skills/private/SKILL.md",
-                 "templates/editor/AGENTS.md"):
+    for name in (SKILL, ".claude/skills/clipflow-editing/SKILL.md", ".agents/skills/private/SKILL.md"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("first", encoding="utf8")
     return root
@@ -61,6 +60,12 @@ def test_performance_links_in_new_project(ws, tmp_path, monkeypatch):
         for skill in (SOURCE / folder).glob("clipflow-*"):
             shutil.copytree(skill, app / folder / skill.name)
     install_skills(ws, app)
+    assert (ws.root / "AGENTS.md").read_bytes() == INSTRUCTIONS.read_bytes()
+    performance = ws.root / PERFORMANCE
+    for name in ("python-rendering", "effect-performance"):
+        link = f"references/{name}.md"
+        assert f"]({link})" in performance.read_text(encoding="utf8")
+        assert (performance.parent / link).read_bytes() == (SOURCE / PERFORMANCE).parent.joinpath(link).read_bytes()
     assert not (ws.root / ".agents/skills/clipflow-picture/references/performance.md").exists()
     for folder, skill in (
         (".agents", "editing"), (".agents", "motion-design"), (".agents", "picture"),
@@ -105,6 +110,6 @@ def test_performance_upgrade_preserves_local_choices(ws, source, state):
 
 
 def test_every_named_skill_is_shipped():
-    text = (SOURCE / "templates/editor/AGENTS.md").read_text(encoding="utf8")
+    text = INSTRUCTIONS.read_text(encoding="utf8")
     names = {path.parent.name for path in (SOURCE / ".agents/skills").glob("clipflow-*/SKILL.md")}
     assert names and all(f"`{name}`" in text for name in names)

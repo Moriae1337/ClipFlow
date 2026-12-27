@@ -192,12 +192,22 @@ def _render_docs(action: str | None) -> dict:
     """Read only published rendering guides from the MCP installation."""
     from clipflow.setup.project_skills import PERFORMANCE, bundled_file
 
-    topics = ("performance", "fast-effects", "effect-benchmarks", "python-vfx", "edit-sources", "custom-vfx")
+    topics = ("performance", "python-rendering", "effect-performance")
     if action is None:
         return dict(actions=topics, usage="Use project_context(guide_for='docs', action='<topic>').")
-    if action not in topics:
+    # Older projects may still have locally edited skills with the original topic names.
+    topic = {
+        "python-vfx": "python-rendering",
+        "edit-sources": "python-rendering",
+        "custom-vfx": "python-rendering",
+        "fast-effects": "effect-performance",
+        "effect-benchmarks": "effect-performance",
+    }.get(action, action)
+    if topic not in topics:
         raise ValueError(f"Unknown rendering guide. Choose from {', '.join(topics)}.")
-    path = bundled_file(PERFORMANCE if action == "performance" else f"templates/editor/{action}.md")
+    path = bundled_file(PERFORMANCE)
+    if topic != "performance":
+        path = path.parent / "references" / f"{topic}.md"
     return dict(topic=action, markdown=path.read_text(encoding="utf8"))
 
 

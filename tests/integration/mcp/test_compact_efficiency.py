@@ -122,30 +122,31 @@ def test_render_guide_from_wheel_record(tmp_path, monkeypatch):
     from clipflow.agent.mcp import guides
 
     monkeypatch.setattr("clipflow.setup.project_skills.SOURCE", tmp_path / "site")
-    entry = metadata.PackagePath(str(Path("../../../share/clipflow/templates/editor/fast-effects.md")))
+    entry = metadata.PackagePath(str(Path("../../../share/clipflow/.agents/skills/clipflow-performance/SKILL.md")))
     entry.dist = Mock()
-    doc = tmp_path / "fast-effects.md"
+    doc = tmp_path / "references/effect-performance.md"
+    doc.parent.mkdir()
     doc.write_text("Installed guide", encoding="utf8")
-    entry.dist.locate_file.return_value = doc
+    entry.dist.locate_file.return_value = tmp_path / "SKILL.md"
     monkeypatch.setattr(metadata, "distribution", lambda name: Mock(files=[entry]))
-    assert guides._render_docs("fast-effects")["markdown"] == "Installed guide"
+    assert guides._render_docs("effect-performance")["markdown"] == "Installed guide"
 
 
 def test_render_guides_come_from_the_host(tmp_path, monkeypatch):
     root = Path(__file__).resolve().parents[3]
-    guides = root / "templates/editor"
+    skill = Path(".agents/skills/clipflow-performance")
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "templates/editor").mkdir(parents=True)
-    (tmp_path / "templates/editor/python-vfx.md").write_text("Project text")
+    (tmp_path / skill / "references").mkdir(parents=True)
+    (tmp_path / skill / "references/python-rendering.md").write_text("Project text")
     server = create_server(Mock())
     index = json.loads(call(server, "project_context", guide_for="docs")[0].text)
-    assert set(index["actions"]) == {
-        "performance", "python-vfx", "fast-effects", "effect-benchmarks", "edit-sources", "custom-vfx",
-    }
+    assert set(index["actions"]) == {"performance", "python-rendering", "effect-performance"}
     for topic in index["actions"]:
         reply = call(server, "project_context", guide_for="docs", action=topic)
-        source = guides / f"{topic}.md" if topic != "performance" else root / ".agents/skills/clipflow-performance/SKILL.md"
+        source = root / skill / ("SKILL.md" if topic == "performance" else f"references/{topic}.md")
         assert json.loads(reply[0].text)["markdown"] == source.read_text(encoding="utf8")
+    reply = call(server, "project_context", guide_for="docs", action="python-vfx")
+    assert json.loads(reply[0].text)["markdown"] == (root / skill / "references/python-rendering.md").read_text("utf8")
     with pytest.raises(ToolError, match="Unknown rendering guide"):
         call(server, "project_context", guide_for="docs", action="../README")
 
