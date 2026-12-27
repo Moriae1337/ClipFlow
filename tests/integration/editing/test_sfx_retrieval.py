@@ -2,20 +2,25 @@
 
 import os
 import subprocess
+from contextlib import ExitStack
 from pathlib import Path
-from threading import Event
-from time import monotonic, sleep
+from time import monotonic
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
 from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx import sound_search
+from clipflow.sound.sfx import worker as monitor
 from clipflow.sound.sfx.indexing import background as sfx_background
 from clipflow.sound.sfx.indexing.background import BackgroundIndex
 from clipflow.sound.sfx.indexing.clap_audio import Windows
 from clipflow.sound.sfx.indexing.index_store import open_index
 from clipflow.sound.sfx.indexing.retrieval import Snapshot, hybrid_top
 from clipflow.sound.sfx.registry import LocalSFX
+from clipflow.source.catalog.catalog_cache import catalog_lock
 
 
 @pytest.fixture
@@ -35,9 +40,7 @@ class Backend:
 
     def __init__(self):
         self.calls = []
-        self.block = None
-        self.entered = Event()
-        self.release = Event()
+        self.before_second = None
         self.valid = True
 
     def current(self):
@@ -45,10 +48,9 @@ class Backend:
 
     def audio(self, path, check):
         self.calls.append(path.name)
-        if path.name == self.block:
-            self.entered.set()
-            while not self.release.wait(0.01):
-                check()
+        if path.name == "b.wav" and self.before_second:
+            self.before_second()
+            check()
         if path.read_bytes() == b"bad":
             raise ValueError("bad recording")
         return feature([1, 0]), False
@@ -62,31 +64,38 @@ def feature(v):
 
 
 @pytest.fixture
-def worker(library):
-    index = BackgroundIndex(library.workspace)
-    try:
-        yield index
-    finally:
-        index.close()
+def worker(library, monkeypatch):
+    """Hold each monitor lock until teardown and advance its passes explicitly."""
+    with ExitStack() as locks:
+        def watch(ws, scope, mode):
+            assert mode == "watch"
+            process = locks.enter_context(ExitStack())
+            process.enter_context(catalog_lock(ws.cache_path("clap", "index-v1"), "monitor-" + scope))
+            return SimpleNamespace(poll=lambda: None, terminate=process.close)
 
-
-def wait(worker, library, backend, state="ready", timeout=15):
-    deadline = monotonic() + timeout
-    while monotonic() < deadline:
-        status = worker.control(library, backend, "status")
-        if status["state"] == state:
-            return status
-        assert status["state"] != "failed", status
-        sleep(0.01)
-    pytest.fail(str(status))
+        monkeypatch.setattr(monitor, "_spawn", watch)
+        monkeypatch.setattr(monitor, "_MONITORS", {})
+        yield BackgroundIndex(library.workspace)
 
 
 def build(worker, library, backend, action="start"):
-    worker.control(library, backend, action)
-    return wait(worker, library, backend)
+    """Run the requested pass with the test backend and publish its completion."""
+    if action:
+        worker.control(library, backend, action)
+    ws = library.workspace
+    scope, _ = sfx_background.index_scope(library, backend)
+    with open_index(ws) as db:
+        watch = monitor._Monitor(ws, scope, library, db)
+        watch.beat(monotonic())
+        _, watch.started = monitor._command(db, scope)
+        with patch.object(sound_search, "ClapBackend", return_value=backend):
+            monitor._pass(ws, scope, library, db)
+        watch.child = SimpleNamespace(returncode=0)
+        watch.finish_pass(monotonic(), monitor._command(db, scope)[0])
+    return worker.control(library, backend, "status")
 
 
-def test_expiry_and_deletion_of_selected_file(worker, library, monkeypatch):
+def test_refresh_and_deletion_of_selected_file(worker, library):
     backend = Backend()
     build(worker, library, backend)
     args = (library, backend, "air", 1)
@@ -94,13 +103,29 @@ def test_expiry_and_deletion_of_selected_file(worker, library, monkeypatch):
     (library.workspace.root / "sfxs/A.wav").unlink()
     report = worker.search(*args)
     assert report["partial"] and not report["results"]
-    wait(worker, library, backend)
+    build(worker, library, backend, None)
     assert worker.search(*args)["results"][0]["path"] == "sfxs/b.wav"
     (library.workspace.root / "sfxs/c.wav").touch()
-    monkeypatch.setattr(sfx_background, "MAX_AGE_SECONDS", 0)
-    worker.search(*args)
-    assert wait(worker, library, backend)["catalog_total"] == 2
+    assert build(worker, library, backend, "refresh")["catalog_total"] == 2
     assert backend.calls == ["A.wav", "b.wav", "c.wav"]
+
+
+def test_live_search_uses_only_current_files_without_requesting_work(library, worker, monkeypatch):
+    backend = Backend()
+    ws = library.workspace
+    monkeypatch.setattr(sound_search, "default_libraries", lambda _: [library])
+    monkeypatch.setattr(sound_search, "ClapBackend", lambda _: backend)
+
+    with patch.object(BackgroundIndex, "control", side_effect=AssertionError):
+        assert sound_search.ready_sounds(ws, "air") == []
+    build(worker, library, backend)
+    expected = [row["path"] for row in worker.search(library, backend, "air", 10)["results"]]
+    with patch.object(BackgroundIndex, "control", side_effect=AssertionError):
+        assert sound_search.ready_sounds(ws, "air") == expected
+        (ws.root / "sfxs/A.wav").unlink()
+        assert sound_search.ready_sounds(ws, "air") == ["sfxs/b.wav"]
+        (ws.root / "sfxs/b.wav").write_bytes(b"replaced")
+        assert sound_search.ready_sounds(ws, "air") == []
 
 
 def test_corrupt_vector_and_skipped_file_retry(library, worker):
@@ -113,7 +138,7 @@ def test_corrupt_vector_and_skipped_file_retry(library, worker):
         db.commit()
     report = worker.search(library, backend, "air", 2)
     assert report["partial"] and not report["results"]
-    assert wait(worker, library, backend)["indexed"] == 1
+    assert build(worker, library, backend, None)["indexed"] == 1
     assert backend.calls == ["A.wav", "b.wav"]
     backend.calls.clear()
     report = worker.search(library, backend, "air", 2)
@@ -133,8 +158,8 @@ def test_failed_scan_and_mid_refresh_change_preserve_valid_files(library, worker
             onerror(PermissionError("denied"))
 
         patch.setattr(os, "walk", fail)
-        worker.control(library, backend, "refresh")
-        failed = wait(worker, library, backend, "failed")
+        failed = build(worker, library, backend, "refresh")
+        assert failed["state"] == "failed"
         assert "PermissionError" in failed["error"] and failed["generation"] == first["generation"]
     (library.workspace.root / "sfxs/c.wav").touch()
 
@@ -143,8 +168,7 @@ def test_failed_scan_and_mid_refresh_change_preserve_valid_files(library, worker
         return feature([1, 0]), False
 
     monkeypatch.setattr(backend, "audio", change)
-    worker.control(library, backend, "refresh")
-    assert "changed" in wait(worker, library, backend, "failed")["error"]
+    assert "changed" in build(worker, library, backend, "refresh")["error"]
     report = worker.search(library, backend, "air", 5)
     assert report["matched"] == 2 and report["partial"]
 
@@ -161,25 +185,22 @@ def test_shared_vectors_follow_source_and_model_across_projects(library, worker,
     other.mkdir()
     local = LocalSFX(Workspace(other), ["shared:sfx"])
     second = BackgroundIndex(local.workspace)
-    try:
-        backend.calls.clear()
-        (folder / "b.wav").write_bytes(b"changed")
-        assert build(second, local, backend)["reused"] == 1
-        assert backend.calls == ["b.wav"]
-        # Neither a project folder nor a moved library recomputes the shared sounds.
-        (other / "sfxs").mkdir()
-        (other / "sfxs/own.wav").write_bytes(b"own")
-        backend.calls.clear()
-        both = LocalSFX(local.workspace, ["sfxs", "shared:sfx"])
-        assert build(second, both, backend)["indexed"] == 3
-        assert backend.calls == ["own.wav"]
-        folder = folder.rename(tmp_path / "moved")
-        backend.calls.clear()
-        assert build(second, local, backend)["reused"] == 2 and not backend.calls
-        backend.revision = "different"
-        assert build(second, local, backend)["reused"] == 0
-    finally:
-        second.close()
+    backend.calls.clear()
+    (folder / "b.wav").write_bytes(b"changed")
+    assert build(second, local, backend)["reused"] == 1
+    assert backend.calls == ["b.wav"]
+    # Neither a project folder nor a moved library recomputes the shared sounds.
+    (other / "sfxs").mkdir()
+    (other / "sfxs/own.wav").write_bytes(b"own")
+    backend.calls.clear()
+    both = LocalSFX(local.workspace, ["sfxs", "shared:sfx"])
+    assert build(second, both, backend)["indexed"] == 3
+    assert backend.calls == ["own.wav"]
+    folder = folder.rename(tmp_path / "moved")
+    backend.calls.clear()
+    assert build(second, local, backend)["reused"] == 2 and not backend.calls
+    backend.revision = "different"
+    assert build(second, local, backend)["reused"] == 0
 
 
 def test_repeated_decoder_failure_stops_and_refresh_recovers(worker, library, monkeypatch):
@@ -194,8 +215,8 @@ def test_repeated_decoder_failure_stops_and_refresh_recovers(worker, library, mo
 
     with monkeypatch.context() as patch:
         patch.setattr(backend, "audio", broken)
-        worker.control(library, backend, "start")
-        status = wait(worker, library, backend, "failed")
+        status = build(worker, library, backend)
+        assert status["state"] == "failed"
         assert status["partial"] and status["indexed"] == 1
         assert status["processed"] < status["catalog_total"]
         assert "CalledProcessError" in status["error"]
@@ -234,111 +255,66 @@ def test_complete_inventory_past_10000(library, worker, monkeypatch):
     assert report["cache_hits"] == 10231
 
 
-def test_search_before_first_file_and_while_second_is_blocked(worker, library):
+def test_many_readers_share_only_completed_files(worker, library):
+    from concurrent.futures import ThreadPoolExecutor
+
     backend = Backend()
-    backend.block = "b.wav"
-    args = (library, backend, "click", 3)
-    first = worker.search(*args)
-    assert first["partial"]
-    assert backend.entered.wait(5)
-    partial = worker.search(*args)
-    assert partial["partial"] and partial["indexed"] == 1 and partial["progress_percent"] == 50
-    assert partial["results"][0]["path"] == "sfxs/A.wav"
-    assert worker.control(library, backend, "refresh")["state"] == "indexing"
-    backend.release.set()
-    assert wait(worker, library, backend)["indexed"] == 2
-    assert not worker.search(*args)["partial"]
+    args = (library, backend, "tap", 3)
+    assert worker.search(*args)["partial"]
+
+    def inspect():
+        other = BackgroundIndex(library.workspace)
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            reports = list(pool.map(lambda _: other.search(*args), range(25)))
+        assert all(r["indexed"] == r["indexed_windows"] == 1 and r["partial"] for r in reports)
+        assert all(r["progress_bar"] == "[##########----------] 1/2" for r in reports)
+        assert all(r["results"][0]["path"] == "sfxs/A.wav" for r in reports)
+        assert other.control(library, backend, "status")["writer_active"]
+
+    backend.before_second = inspect
+    assert build(worker, library, backend, None)["progress_percent"] == 100
     assert backend.calls == ["A.wav", "b.wav"]
+    assert not worker.search(*args)["partial"]
 
 
 def test_pause_resume_and_reuse(worker, library):
     backend = Backend()
-    backend.block = "b.wav"
-    worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    assert worker.control(library, backend, "pause")["state"] == "pausing"
-    assert wait(worker, library, backend, "paused")["indexed"] == 1
+
+    def pause():
+        assert worker.control(library, backend, "pause")["state"] == "pausing"
+
+    backend.before_second = pause
+    status = build(worker, library, backend)
+    assert status["state"] == "paused" and status["indexed"] == 1
     assert worker.search(library, backend, "click", 3)["state"] == "paused"
     worker.resume(lambda _: pytest.fail("manual pause must be respected"))
-    backend.release.set()
+    backend.before_second = None
     assert build(worker, library, backend, "resume")["reused"] == 1
     assert backend.calls.count("A.wav") == 1
-
-
-def test_resume_after_shutdown_and_single_writer(worker, library):
-    backend = Backend()
-    backend.block = "b.wav"
-    worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    other = BackgroundIndex(library.workspace)
-    try:
-        assert other.control(library, backend, "start")["external_worker"]
-        assert other.search(library, backend, "tap", 1)["indexed"] == 1
-        worker.close()
-        with pytest.raises(RuntimeError, match="closing"):
-            worker.control(library, backend, "start")
-        assert other.control(library, backend, "status")["state"] == "interrupted"
-        backend.release.set()
-        other.resume(lambda folders: (LocalSFX(library.workspace, folders), backend))
-        assert wait(other, library, backend)["reused"] == 1
-        assert backend.calls.count("A.wav") == 1
-    finally:
-        other.close()
 
 
 def test_model_changes_mid_job(worker, library):
     backend = Backend()
     backend.valid = False
-    worker.control(library, backend, "start")
-    assert "CLAP model changed" in wait(worker, library, backend, "failed")["error"]
+    assert "CLAP model changed" in build(worker, library, backend)["error"]
 
 
-def test_queue_pause_does_not_wait_for_other_library(worker, library):
-    first = Backend()
-    first.block = "A.wav"
-    worker.control(library, first, "start")
-    assert first.entered.wait(5)
-    second = Backend()
-    second.revision = "other"
-    assert worker.control(library, second, "start")["state"] == "queued"
-    assert worker.control(library, second, "pause")["state"] == "paused"
-    first.release.set()
-    wait(worker, library, first)
-    assert not second.calls
-    assert build(worker, library, second, "resume")["indexed"] == 2
-
-
-def test_never_auto_resume_after_binding_change(worker, library):
+def test_resume_only_original_binding_after_interruption(worker, library):
     backend = Backend()
-    backend.block = "b.wav"
     worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    worker.close()
+    scope, _ = sfx_background.index_scope(library, backend)
+    monitor._MONITORS.pop((library.workspace.root, scope)).terminate()
+    assert worker.control(library, backend, "status")["state"] == "interrupted"
     newer = Backend()
     newer.revision = "new"
     fresh = BackgroundIndex(library.workspace)
-    try:
-        fresh.resume(lambda folders: (library, newer))
-        assert fresh.control(library, newer, "status")["state"] == "idle"
-        assert not newer.calls
-    finally:
-        fresh.close()
-
-
-def test_many_readers_share_one_writer(worker, library):
-    from concurrent.futures import ThreadPoolExecutor
-
-    backend = Backend()
-    backend.block = "b.wav"
-    worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        reports = list(pool.map(lambda _: worker.search(library, backend, "tap", 1), range(25)))
-    assert all(r["indexed"] == 1 and r["partial"] and len(r["results"]) == 1 for r in reports)
-    assert all(r["progress_bar"] == "[##########----------] 1/2" for r in reports)
-    assert backend.calls == ["A.wav", "b.wav"]
-    backend.release.set()
-    assert wait(worker, library, backend)["progress_percent"] == 100
+    fresh.resume(lambda folders: (library, newer))
+    assert fresh.control(library, newer, "status")["state"] == "idle"
+    with open_index(library.workspace) as db:
+        assert monitor._command(db, scope) == ("running", 1)
+        fresh.resume(lambda folders: (LocalSFX(library.workspace, folders), backend))
+        assert monitor._command(db, scope) == ("running", 2)
+    assert build(fresh, library, backend, None)["indexed"] == 2
 
 
 def test_skips_never_count_as_searchable(worker, library):
@@ -363,17 +339,3 @@ def test_incomplete_model_diagnostic(library, monkeypatch, payload):
         (model / "config.json").write_bytes(payload)
     with pytest.raises(ValueError, match="CLAP"):
         ClapBackend(library.workspace)
-
-
-def test_only_complete_files_are_visible(worker, library):
-    backend = Backend()
-    backend.block = "b.wav"
-    worker.control(library, backend, "start")
-    assert backend.entered.wait(5)
-    for _ in range(3):
-        result = worker.search(library, backend, "tap", 10)
-        assert result["processed"] == result["indexed_windows"] == len(result["results"]) == 1
-        assert result["catalog_total"] == 2
-    backend.release.set()
-    wait(worker, library, backend)
-    assert worker.search(library, backend, "tap", 10)["indexed_windows"] == 2

@@ -203,7 +203,7 @@ class ClapBackend:
 
 
 def service(ws):
-    """Create one lazy index worker per workspace session."""
+    """Share search snapshots within the workspace session."""
     with _SERVICES:
         if ws.sfx_index is None:
             ws.sfx_index = BackgroundIndex(ws)
@@ -248,20 +248,16 @@ def warm_up(ws):
     Thread(target=load, name="sfx-warm-up", daemon=True).start()
 
 
-def ready_paths(local, query, limit):
-    """Rank only the sounds indexed so far, without starting or refreshing an index."""
-    from clipflow.sound.sfx.indexing.background import index_scope
-    from clipflow.sound.sfx.indexing.index_store import open_index
-    from clipflow.sound.sfx.indexing.retrieval import hybrid_top, load_snapshot
-    from clipflow.sound.sfx.metadata import credits
-
-    backend = ClapBackend(local.workspace)
-    with open_index(local.workspace) as db:
-        snapshot, _ = load_snapshot(db, index_scope(local, backend)[0], backend.dim)
-    if not snapshot.paths:
-        return []
-    ranked = hybrid_top(snapshot, backend.text(query), query, limit, credits(local, snapshot.paths))
-    return [row["path"] for row, _ in ranked]
+def ready_sounds(ws, query):
+    """Return up to ten current matches per indexed library, project first."""
+    libraries = default_libraries(ws)
+    backend = ClapBackend(ws)
+    index = service(ws)
+    return [
+        row["path"]
+        for local in libraries
+        for row in index.search(local, backend, query, 10, ready_only=True)["results"]
+    ]
 
 
 def search_index(local, query, limit, refresh, tags=None):

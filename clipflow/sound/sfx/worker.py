@@ -239,24 +239,20 @@ def control(ws, scope, folders, action, status):
                 return dict(report, state="queued")
         if action == "status":
             return report
+        if writer and not row:
+            raise RuntimeError("SFX writer lock held without a matching monitor record.")
         if action in ("pause", "stop"):
-            if writer and not alive and not row:
-                raise RuntimeError("Pause the legacy index in the MCP process that started it.")
             if state == "idle":
                 return report
             return _request_end(db, scope, "paused" if action == "pause" else "stopped", report)
         if action not in ("start", "search", "resume", "refresh"):
             raise ValueError("Unknown SFX indexing action.")
-        if action in ("search", "refresh") and (
-            desired in ("paused", "stopped") or (not desired and state == "paused")
-        ):
+        if action in ("search", "refresh") and desired in ("paused", "stopped"):
             return report
         if action == "search" and state == "failed":
             return report
         if alive and desired == "running" and action != "refresh" and state != "failed":
             return report
-        if writer and not row:
-            return dict(report, external_worker=True)
         _request_run(db, scope, folders, report)
         if not held:
             _MONITORS[ws.root, scope] = _spawn(ws, scope, "watch")
@@ -270,30 +266,11 @@ def _command(db, scope):
 def _pass(ws, scope, local, db):
     """Allow only the originally resolved model and folders to publish a generation."""
     os.environ.setdefault("OMP_NUM_THREADS", "2")
-    from clipflow.sound.sfx.indexing.background import BackgroundIndex, index_scope
+    from clipflow.sound.sfx.indexing.background import index_library
     from clipflow.sound.sfx.sound_search import ClapBackend
 
-    backend = ClapBackend(ws)
-    if index_scope(local, backend)[0] != scope:
-        raise ValueError("Library or model binding changed.")
-    index = BackgroundIndex(ws)
-    try:
-        if _command(db, scope)[0] != "running":
-            return
-        state = index.control(local, backend, "refresh")
-        if state.get("external_worker"):
-            return
-        while db.execute("SELECT state FROM sfx_progress WHERE scope=?", (scope,)).fetchone()[0] in (
-            "scanning",
-            "indexing",
-            "queued",
-        ):
-            if _command(db, scope)[0] != "running":
-                index.control(local, backend, "pause")
-                break
-            sleep(0.4)
-    finally:
-        index.close()
+    with catalog_lock(ws.cache_path("clap", "index-v1"), "sfx-" + scope):
+        index_library(db, scope, local, ClapBackend(ws), lambda: _command(db, scope)[0])
 
 
 class _Monitor:

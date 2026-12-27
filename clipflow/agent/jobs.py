@@ -620,6 +620,5 @@ class EditJobs:
             completed(result)
 
     def close(self) -> None:
-        """Stop background SFX indexing for this workspace."""
-        if self.workspace.sfx_index is not None:
-            self.workspace.sfx_index.close()
+        """Release cached search snapshots while the folder monitor stays independent."""
+        self.workspace.sfx_index = None

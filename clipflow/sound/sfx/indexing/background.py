@@ -3,11 +3,9 @@
 import json
 import logging
 import subprocess
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from dataclasses import dataclass
-from threading import Condition, Event, Lock
-from time import monotonic, time_ns
+from threading import Lock
+from time import monotonic
 from typing import Mapping
 
 from clipflow.core.files import digest_json, source_signature
@@ -21,9 +19,9 @@ from clipflow.sound.sfx.indexing.index_store import (
     shared_vectors,
     version,
 )
-from clipflow.sound.sfx.indexing.retrieval import MAX_AGE_SECONDS, hybrid_top, load_snapshot
+from clipflow.sound.sfx.indexing.retrieval import hybrid_top, load_snapshot
 from clipflow.sound.sfx.metadata import credits
-from clipflow.source.catalog.catalog_cache import catalog_lock
+from clipflow.sound.sfx.worker import RECONCILE, control
 
 
 @dataclass(frozen=True)
@@ -62,7 +60,6 @@ def plan_index_changes(
 
 
 _SHARED = SHARED_SFX + "/"
-_ACTIVE = ("queued", "scanning", "indexing", "interrupted")
 _LOG = logging.getLogger(__name__)
 _FAILURE_LIMIT = 8
 
@@ -115,10 +112,26 @@ def _state(db, scope, state, error=None):
         db.execute("UPDATE sfx_progress SET state=?, error=? WHERE scope=?", (state, error, scope))
 
 
-def _build(db, scope, local, roots, backend, check):
-    """Checkpoint complete files, never treating a partial folder scan as a deletion."""
-    with shared_vectors(any(prefix == SHARED_SFX for prefix, _, _ in roots)) as cache:
-        _IndexRun(db, scope, local, roots, backend, check, cache).run()
+def index_library(db, scope, local, backend, desired):
+    """Publish one pass under the writer lock, checking durable requests between files."""
+    current, roots = index_scope(local, backend)
+    if current != scope:
+        raise ValueError("Library or model binding changed.")
+
+    def check():
+        if desired() != "running":
+            raise _Stopped()
+
+    try:
+        check()
+        _state(db, scope, "scanning")
+        with shared_vectors(any(prefix == SHARED_SFX for prefix, _, _ in roots)) as cache:
+            _IndexRun(db, scope, local, roots, backend, check, cache).run()
+    except _Stopped:
+        _state(db, scope, "interrupted")
+    except Exception as exc:
+        _LOG.exception("SFX indexing failed")
+        _state(db, scope, "failed", f"{type(exc).__name__}: {exc}"[:500])
 
 
 class _IndexRun:
@@ -282,127 +295,17 @@ def index_scope(local, backend):
 
 
 class BackgroundIndex:
-    """Serialize background jobs per workspace without holding the CLAP lock during scans."""
+    """Control the folder monitor and cache searchable snapshots for one workspace."""
 
     def __init__(self, workspace):
         self.workspace = workspace
-        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clipflow-sfx")
-        self._closing = Event()
-        self._guard = Condition()
-        self._running = {}
         self._snapshot_lock = Lock()
-        self._cached = {}  # The project folder and the shared library are searched in turn.
-
-    def close(self):
-        """Leave unfinished jobs resumable and join before torch shuts down."""
-        with self._guard:
-            self._closing.set()
-        self._pool.shutdown(wait=True)
-
-    def _run(self, scope, roots, local, backend, pause, owner):
-        def check():
-            if self._closing.is_set() or pause.is_set():
-                raise _Stopped()
-
-        try:
-            with open_index(self.workspace) as db:
-                try:
-                    check()
-                    _state(db, scope, "scanning")
-                    _build(db, scope, local, roots, backend, check)
-                except _Stopped:
-                    _state(db, scope, "paused" if pause.is_set() else "interrupted")
-                except Exception as exc:
-                    _LOG.exception("SFX indexing failed")
-                    _state(db, scope, "failed", f"{type(exc).__name__}: {exc}"[:500])
-        finally:
-            with self._guard:
-                try:
-                    owner.close()
-                finally:
-                    self._running.pop(scope, None)
-                    self._guard.notify_all()
+        self._cached = {}
 
     def control(self, local, backend, action):
         """Start, poll or pause a scope without waiting for audio inference."""
-        scope, roots = index_scope(local, backend)
-        if self.workspace.detached_sfx:
-            from clipflow.sound.sfx.worker import control
-
-            return control(self.workspace, scope, local.folders, action, _status)
-        with self._guard, open_index(self.workspace) as db:
-            status = self._settled_status(db, scope)
-            state = status["state"]
-            if action == "status":
-                if scope in self._running and self._running[scope][0].is_set() and state in _ACTIVE:
-                    return dict(status, state="pausing")
-                return status
-            if action == "pause":
-                return self._pause(db, scope, status)
-            if action not in ("start", "refresh", "resume", "search"):
-                raise ValueError("Unknown SFX indexing action.")
-            if scope in self._running:
-                return status
-            if action == "search" and state in ("paused", "stopped", "failed"):
-                return status
-            if action != "refresh" and state == "ready":
-                age = time_ns() / 1e9 - status["indexed_at_unix_s"]
-                if 0 <= age < MAX_AGE_SECONDS:
-                    return status
-            return self._launch(db, scope, roots, local, backend, status)
-
-    def _settled_status(self, db, scope):
-        """Read the status once no finished job still holds the scope. Requires the guard."""
-        while True:
-            if self._closing.is_set():
-                raise RuntimeError("SFX index service is closing.")
-            with atomic_write(db):
-                status = _status(db, scope)
-            if scope not in self._running or status["state"] in ("queued", "scanning", "indexing"):
-                return status
-            # A final commit can precede release of the writer lock. Do not
-            # coalesce an immediate refresh with a job that has already ended.
-            self._guard.wait()
-
-    def _pause(self, db, scope, status):
-        """Ask a running job to pause, or drop it if it has not started. Requires the guard."""
-        if status["state"] not in _ACTIVE:
-            return status
-        if scope not in self._running:
-            raise RuntimeError("Pause this SFX job in the MCP process that started it.")
-        pause, future, owner = self._running[scope]
-        pause.set()
-        if not future.cancel():
-            return dict(status, state="pausing", partial=True)
-        try:
-            _state(db, scope, "paused")
-        finally:
-            self._running.pop(scope)
-            owner.close()
-        return dict(status, state="paused", partial=True)
-
-    def _launch(self, db, scope, roots, local, backend, status):
-        """Queue a job that owns the scope's writer lock until it ends. Requires the guard."""
-        owner = ExitStack()
-        try:
-            owner.enter_context(catalog_lock(self.workspace.cache_path("clap", "index-v1"), "sfx-" + scope))
-        except RuntimeError:
-            return dict(status, external_worker=True)
-        try:
-            with atomic_write(db):
-                db.execute(
-                    "INSERT INTO sfx_progress VALUES (?,?,'queued',NULL,0,0,0,0,NULL) "
-                    "ON CONFLICT(scope) DO UPDATE SET state='queued',error=NULL",
-                    (scope, json.dumps(local.folders)),
-                )
-            pause = Event()
-            future = self._pool.submit(self._run, scope, roots, local, backend, pause, owner)
-            self._running[scope] = pause, future, owner
-        except BaseException:
-            self._running.pop(scope, None)
-            owner.close()
-            raise
-        return dict(status, state="queued", partial=True, error=None)
+        scope, _ = index_scope(local, backend)
+        return control(self.workspace, scope, local.folders, action, _status)
 
     def resume(self, resolve):
         """Resume work from a previous MCP session only with the original authorized roots."""
@@ -410,24 +313,23 @@ class BackgroundIndex:
             return
         with open_index(self.workspace) as db:
             rows = db.execute(
-                "SELECT scope,folders,state,desired FROM sfx_progress LEFT JOIN sfx_workers USING(scope)"
+                "SELECT scope,folders FROM sfx_progress JOIN sfx_workers USING(scope) WHERE desired='running'"
             ).fetchall()
-        for scope, folders, state, desired in rows:
-            if desired == "running" or (desired is None and state in _ACTIVE):
-                try:
-                    local, backend = resolve(json.loads(folders))
-                    if index_scope(local, backend)[0] == scope:
-                        self.control(local, backend, "search" if desired else "resume")
-                except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
-                    _LOG.warning("Cannot resume SFX index. Check the original library and CLAP settings.")
+        for scope, folders in rows:
+            try:
+                local, backend = resolve(json.loads(folders))
+                if index_scope(local, backend)[0] == scope:
+                    self.control(local, backend, "search")
+            except (AttributeError, OSError, TypeError, ValueError, RuntimeError):
+                _LOG.warning("Cannot resume SFX index. Check the original library and CLAP settings.")
 
-    def search(self, local, backend, query, limit, refresh=False, tags=None):
-        """Expose committed coverage while the worker prepares the next files."""
+    def search(self, local, backend, query, limit, refresh=False, tags=None, *, ready_only=False):
+        """Rank committed files without starting or refreshing a worker in `ready_only` mode."""
         scope, _ = index_scope(local, backend)
-        control = self.control(local, backend, "refresh" if refresh else "search")
+        control = None if ready_only else self.control(local, backend, "refresh" if refresh else "search")
         with self._snapshot_lock, open_index(self.workspace) as db, atomic_write(db):
             status = _status(db, scope)
-            if self.workspace.detached_sfx and control["partial"]:
+            if control and control["partial"]:
                 status.update(state=control["state"], partial=True)
             snapshot, source = load_snapshot(db, scope, backend.dim, self._cached.pop(scope, None))
             self._cached = dict([*self._cached.items()][-1:] + [(scope, snapshot)])
@@ -444,7 +346,7 @@ class BackgroundIndex:
                     pass
                 stale = True
         if stale or any(reason == "InvalidVector" for _, reason in snapshot.skipped):
-            if status["state"] == "ready":
+            if not ready_only and status["state"] == "ready":
                 status = self.control(local, backend, "refresh")
             status["partial"] = True
         return dict(
@@ -456,7 +358,7 @@ class BackgroundIndex:
             skipped=[dict(path=p, reason=e) for p, e in snapshot.skipped],
             cache_hits=len(snapshot.paths),
             index_status=source,
-            refresh_after_s=MAX_AGE_SECONDS,
+            refresh_after_s=RECONCILE,
             window_seconds=10.0,
             long_window_seconds=2.0,
             hop_seconds=1.0,

@@ -64,7 +64,7 @@ class Workspace:
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError("Workspace root must be a directory")
-        self.sfx_index = None  # Started by the first sound search; the session closes it.
+        self.sfx_index = None  # Search snapshots belong to this session.
 
     def contained(self, path: Path) -> Path:
         """Resolve a path and reject traversal, symlinks, or junctions outside root."""

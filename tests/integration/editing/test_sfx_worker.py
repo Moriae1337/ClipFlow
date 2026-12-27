@@ -57,15 +57,14 @@ def test_search_reuses_monitor_before_its_first_heartbeat(workspace, monkeypatch
     assert len(starts) == 1
 
 
-def test_legacy_writer_is_not_replaced(workspace, monkeypatch):
+def test_orphan_writer_is_not_replaced(workspace, monkeypatch):
     monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: pytest.fail("duplicate worker"))
     with open_index(workspace) as db, db:
         db.execute("INSERT INTO sfx_progress VALUES('abc','[]','indexing',3,2,0,5,0,NULL)")
     with catalog_lock(workspace.cache_path("clap", "index-v1"), "sfx-abc"):
-        result = sfx_worker.control(workspace, "abc", ["sounds"], "start", _status)
-        assert result["writer_active"] and result["external_worker"]
-        with pytest.raises(RuntimeError, match="legacy"):
-            sfx_worker.control(workspace, "abc", ["sounds"], "pause", _status)
+        for action in ("start", "pause"):
+            with pytest.raises(RuntimeError, match="writer lock"):
+                sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
 
 
 def test_inventory_only_audio(tmp_path):

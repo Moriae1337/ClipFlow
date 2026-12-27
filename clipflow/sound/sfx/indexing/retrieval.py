@@ -12,8 +12,6 @@ from clipflow.sound.sfx.indexing.clap_audio import unpack
 from clipflow.sound.sfx.indexing.index_store import read_entries, version
 from clipflow.sound.sfx.metadata import evidence
 
-MAX_AGE_SECONDS = 300
-
 
 @dataclass(frozen=True)
 class Snapshot:

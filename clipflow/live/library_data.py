@@ -30,7 +30,7 @@ def rank(base: Path, category: str, query: str) -> list[str]:
 
     workspace = Workspace(base)
     if category == "audio":
-        from clipflow.sound.sfx.sound_cues import ready_sounds
+        from clipflow.sound.sfx.sound_search import ready_sounds
 
         return ready_sounds(workspace, query)
     from clipflow.picture.trials.visual_audition import catalog

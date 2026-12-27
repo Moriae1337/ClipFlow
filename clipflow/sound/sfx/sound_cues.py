@@ -299,13 +299,6 @@ def rank_sfx(ws, query, folders, limit=5, refresh=False, tags=None):
                 matched=sum(r["matched"] for r in reports), skipped=[row for r in reports for row in r["skipped"]])
 
 
-def ready_sounds(ws, query):
-    """Return references of the ten closest indexed sounds per library, the project folder's first. Never starts indexing."""
-    from clipflow.sound.sfx.sound_search import ready_paths
-
-    return [path for local in default_libraries(ws) for path in ready_paths(local, query, 10)]
-
-
 def _motion(samples, mouth, adaptive=False):
     import cv2
 
