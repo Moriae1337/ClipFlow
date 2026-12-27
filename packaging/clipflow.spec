@@ -3,6 +3,7 @@
 
 import importlib.util
 import os
+import runpy
 import sys
 from pathlib import Path
 
@@ -14,6 +15,7 @@ except ModuleNotFoundError:  # Python < 3.11
     import tomli as tomllib  # type: ignore[no-redef]
 
 SPEC_DIR = Path(SPECPATH).resolve()  # type: ignore[name-defined]
+runtime_files = runpy.run_path(str(SPEC_DIR / "bundle_files.py"))["runtime_files"]
 ROOT = SPEC_DIR.parent
 PYPROJECT = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 APP_VERSION = PYPROJECT["project"]["version"]
@@ -23,6 +25,11 @@ BUNDLE_ONNX = os.environ.get("CLIPFLOW_BUNDLE_ONNX", "1") != "0"
 # Non-Python assets listed in pyproject.toml [tool.setuptools.package-data].
 ASSET_FILES = (
     ("clipflow/setup/onnx_models.json", "clipflow/setup"),
+    # Blender opens these scripts as files, so a copy inside the Python archive is not enough.
+    ("clipflow/picture/blender/device_runtime.py", "clipflow/picture/blender"),
+    ("clipflow/picture/blender/kept_runtime.py", "clipflow/picture/blender"),
+    ("clipflow/picture/blender/live_runtime.py", "clipflow/picture/blender"),
+    ("clipflow/picture/blender/scene_runtime.py", "clipflow/picture/blender"),
     ("clipflow/sound/bandit_model/LICENSE", "clipflow/sound/bandit_model"),
     ("clipflow/picture/effects/visual_recipes.json", "clipflow/picture/effects"),
     ("clipflow/live/window/clipflow.svg", "clipflow/live/window"),
@@ -231,8 +238,7 @@ coll = COLLECT(  # type: ignore[name-defined]
     exe_live,
     exe_cli,
     exe_mcp,
-    all_binaries,
-    all_datas,
+    runtime_files([*all_binaries, *all_datas]),
     strip=False,
     upx=False,
     name="ClipFlow",

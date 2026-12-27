@@ -91,13 +91,15 @@ def inspect_repeated_frames(path: str, start: float, end: float, *, observe=None
     """
     import cv2
 
+    from clipflow.source.scenes.video_reader import VideoReader
+
     if not 0 <= start < end or end - start > 30:
         raise ValueError("Choose up to 30 source seconds to inspect repeats")
-    cap = cv2.VideoCapture(str(Path(path)))
+    cap = VideoReader(str(Path(path)))
     try:
-        if not cap.isOpened():
+        if not cap.opened:
             raise ValueError("Cannot open source for repeat inspection")
-        if start > 0.25 and not cap.set(cv2.CAP_PROP_POS_MSEC, (start - 0.25) * 1000):
+        if start > 0.25 and not cap.seek_time(start - 0.25):
             raise ValueError("Cannot seek to repeat inspection range")
 
         from clipflow.source.scenes.motion_analysis import capture_rate
@@ -109,11 +111,10 @@ def inspect_repeated_frames(path: str, start: float, end: float, *, observe=None
             for _ in range(4096):
                 ok, frame = cap.read()
                 if not ok:
-                    total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
-                    if total <= 0 or cap.get(cv2.CAP_PROP_POS_FRAMES) < total:
+                    if not cap.complete:
                         raise ValueError("Incomplete repeat inspection")
                     return
-                timestamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                timestamp = cap.timestamp
                 if not math.isfinite(timestamp) or (previous is not None and timestamp <= previous):
                     raise ValueError("Cannot verify source frame timestamps")
                 if previous is None and start > 0.25 and timestamp > start:

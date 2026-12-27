@@ -85,20 +85,21 @@ def test_mcp_returns_ordered_jpeg_without_indexing(video, tmp_path, generated):
     np.testing.assert_allclose(centers, [[225, 0], [100, 100]], atol=4)
 
 
-def test_sheet_decoder_falls_back_when_thread_limit_is_unsupported(monkeypatch):
-    from unittest.mock import Mock
+def test_sheet_decoder_limits_threads_without_opencv(video, monkeypatch):
+    from clipflow.source.scenes import cards
 
-    from clipflow.source.scenes.cards import _sheet_capture
+    monkeypatch.setattr(cv2, "VideoCapture", lambda *args: pytest.fail("OpenCV video backend used"))
+    counts = []
+    read = cards.VideoReader.read
 
-    rejected = Mock()
-    rejected.isOpened.return_value = False
-    fallback = Mock()
-    open_video = Mock(side_effect=[rejected, fallback])
-    monkeypatch.setattr(cv2, "CAP_PROP_N_THREADS", 70, raising=False)
-    monkeypatch.setattr(cv2, "VideoCapture", open_video)
-    assert _sheet_capture("sample.mp4", 4) is fallback
-    rejected.release.assert_called_once()
-    open_video.assert_called_with("sample.mp4")
+    def check_threads(reader):
+        counts.append(reader._stream.codec_context.thread_count)
+        return read(reader)
+
+    monkeypatch.setattr(cards.VideoReader, "read", check_threads)
+    assert cards.create_timed_frame_sheets(str(video), [0.1, 0.3], decoder_threads=2)
+    # MJPEG may reduce the requested decoder count to one.
+    assert len(counts) == 2 and all(1 <= count <= 2 for count in counts)
 
 
 def test_many_times_make_one_small_overview(video):

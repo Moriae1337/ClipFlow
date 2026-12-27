@@ -35,25 +35,12 @@ def test_candidate_summary_matches_its_motion_profile(video):
 
 
 def test_partial_decode_cannot_produce_an_analysis(video, monkeypatch):
-    native = shot_windows.cv2.VideoCapture
-
-    class ShortCapture:
-        def __init__(self, *args):
-            self.capture = native(*args)
-            self.count = 0
-
-        def read(self, image=None):
-            self.count += 1
-            if self.count > 4:
-                return False, None
-            return self.capture.read() if image is None else self.capture.read(image)
-
-        def __getattr__(self, name):
-            return getattr(self.capture, name)
+    class ShortReader(shot_windows.VideoReader):
+        def next_frame(self):
+            return None if self.position >= 4 else super().next_frame()
 
     with monkeypatch.context() as patch:
-        patch.setattr(shot_windows, "_plane_frames", lambda *_: (None for _ in range(1)))  # As for a source OpenCV must read.
-        patch.setattr(shot_windows.cv2, "VideoCapture", ShortCapture)
+        patch.setattr(shot_windows, "VideoReader", ShortReader)
         with pytest.raises(ValueError, match="Incomplete window decode"):
             analyze_source_windows(video, "source")
     with pytest.raises(ValueError, match="Incomplete window decode"):
@@ -62,7 +49,7 @@ def test_partial_decode_cannot_produce_an_analysis(video, monkeypatch):
 
 
 @pytest.mark.parametrize("window", [1])
-def test_both_readers_measure_the_same_picture(tmp_path, monkeypatch, window):
+def test_both_resize_paths_measure_the_same_picture(tmp_path, monkeypatch, window):
     video = tmp_path / "pan.mp4"
     texture = cv2.GaussianBlur(np.random.default_rng(5).integers(0, 256, (360, 800, 3), np.uint8), (0, 0), 9)
     texture = cv2.normalize(texture, None, 20, 235, cv2.NORM_MINMAX)
@@ -71,7 +58,7 @@ def test_both_readers_measure_the_same_picture(tmp_path, monkeypatch, window):
         writer.write((texture if index < 20 else 255 - texture)[:, 3 * index:3 * index + 640].copy())
     writer.release()
     planes = analyze_source_windows(video, "source", window_seconds=window)
-    monkeypatch.setattr(shot_windows, "_plane_frames", lambda *_: (None for _ in range(1)))
+    monkeypatch.setattr(shot_windows, "_can_shrink_planes", lambda frame: False)
     capture = analyze_source_windows(video, "source", window_seconds=window)
     assert len(planes.candidates) == 2
     assert [(c.source_start, c.source_end) for c in planes.candidates] == [

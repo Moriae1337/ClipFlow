@@ -11,9 +11,10 @@ import cv2
 import numpy as np
 
 from clipflow.source.scenes.shot_bounds import OPTICAL_FLOW_BASE_SPEED, SHARPNESS_PROXY_SCALE_FACTOR
+from clipflow.source.scenes.video_reader import VideoReader
 
 
-def release_capture(capture: cv2.VideoCapture) -> None:
+def release_capture(capture: VideoReader) -> None:
     """Release once, preserving any exception already propagating to cleanup."""
     active_error = sys.exc_info()[0] is not None
     try:
@@ -30,14 +31,14 @@ class VideoTiming(NamedTuple):
     fps: float
 
 
-def capture_rate(capture: cv2.VideoCapture) -> float:
+def capture_rate(capture: VideoReader) -> float:
     """Use the nominal rate or the scene decoder's 30 fps fallback for invalid metadata."""
-    fps = float(capture.get(cv2.CAP_PROP_FPS))
+    fps = capture.fps
     return fps if math.isfinite(fps) and fps > 0 else 30.0
 
 
 def read_video_timing(file_path: str) -> VideoTiming:
-    """Read frame rate and duration with OpenCV; a missing frame rate counts as 30 fps.
+    """Read frame rate and duration with PyAV; a missing frame rate counts as 30 fps.
 
     Raises:
         ValueError: If the video cannot be opened.
@@ -46,12 +47,12 @@ def read_video_timing(file_path: str) -> VideoTiming:
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"Video file '{file_path}' not found.")
 
-    capture = cv2.VideoCapture(file_path)
+    capture = VideoReader(file_path)
     try:
-        if not capture.isOpened():
+        if not capture.opened:
             raise ValueError(f"Failed to open video file '{file_path}'.")
         fps = capture_rate(capture)
-        total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        total_frames = capture.frame_count
     finally:
         release_capture(capture)
 

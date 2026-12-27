@@ -51,8 +51,8 @@ def test_decoder_uses_real_timestamps_and_releases_on_failure(monkeypatch, times
         pos = 0
         released = False
 
-        def isOpened(self):
-            return True
+        opened = True
+        complete = False
 
         def read(self):
             if self.pos == len(timestamps):
@@ -60,18 +60,15 @@ def test_decoder_uses_real_timestamps_and_releases_on_failure(monkeypatch, times
             self.pos += 1
             return True, frame()
 
-        def get(self, prop):
-            return {
-                cv2.CAP_PROP_POS_MSEC: timestamps[self.pos - 1],
-                cv2.CAP_PROP_FRAME_COUNT: 4,
-                cv2.CAP_PROP_POS_FRAMES: self.pos,
-            }[prop]
+        @property
+        def timestamp(self):
+            return timestamps[self.pos - 1] / 1000
 
         def release(self):
             self.released = True
 
     cap = Capture()
-    monkeypatch.setattr(cv2, "VideoCapture", lambda path: cap)
+    monkeypatch.setattr("clipflow.source.scenes.video_reader.VideoReader", lambda path: cap)
     with pytest.raises(ValueError, match="timestamps|Incomplete"):
         inspect_repeated_frames("v.mp4", 0, 0.2)
     assert cap.released

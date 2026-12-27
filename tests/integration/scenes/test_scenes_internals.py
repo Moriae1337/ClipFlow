@@ -20,11 +20,13 @@ def fake_inspector(monkeypatch, frames, fps=30, frame_count=70):
     class Capture:
         position = 0
 
-        def get(self, key):
-            return fps if key == inspector.cv2.CAP_PROP_FPS else frame_count
+        def __init__(self):
+            self.fps = fps
+            self.frame_count = frame_count
 
-        def set(self, key, value):
+        def seek_frame(self, value):
             self.position = value
+            return True
 
         def read(self):
             value = frames.get(self.position)
@@ -74,9 +76,9 @@ def test_failed_inspector_open_preserves_value_error_when_release_fails(monkeypa
     from unittest.mock import Mock
 
     capture = Mock()
-    capture.isOpened.return_value = False
+    capture.opened = False
     capture.release.side_effect = RuntimeError("cleanup failed")
-    monkeypatch.setattr(inspector.cv2, "VideoCapture", lambda path: capture)
+    monkeypatch.setattr(inspector, "VideoReader", lambda path: capture)
     with pytest.raises(ValueError, match="Cannot inspect"):
         inspector.SelectedSceneInspector([candidate()]).capture("fake")
     capture.release.assert_called_once_with()

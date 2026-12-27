@@ -742,8 +742,8 @@ def test_cut_sheets_sample_start_middle_and_end_of_each_clip(monkeypatch):
     from clipflow.source.scenes import cards
 
     capture = Mock()
-    capture.get.return_value = 25.0
-    monkeypatch.setattr(cards.cv2, "VideoCapture", lambda path: capture)
+    capture.fps = 25.0
+    monkeypatch.setattr(cards, "VideoReader", lambda path: capture)
     times, labels = [], []
 
     def read_frame(capture, timestamp, fps):

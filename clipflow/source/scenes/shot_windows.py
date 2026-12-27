@@ -13,7 +13,6 @@ from pathlib import Path
 from statistics import fmean
 from typing import Optional, Tuple
 
-import av
 import cv2
 import numpy as np
 import scenedetect
@@ -45,6 +44,7 @@ from clipflow.source.scenes.shot_bounds import (
     MOTION_STRIDE,
     motion_frames,
 )
+from clipflow.source.scenes.video_reader import VideoReader, display_bgr
 
 
 def probe_frame_rates(path) -> Tuple[Fraction, Optional[Fraction]]:
@@ -133,11 +133,11 @@ def inspect_frames(path, metadata):
         VariableFrameRateError: If the frame clock does not match the duration.
         ValueError: If the video cannot be opened or has no frame clock.
     """
-    cap = cv2.VideoCapture(str(path))
+    cap = VideoReader(str(path))
     try:
-        if not cap.isOpened():
+        if not cap.opened:
             raise ValueError("Cannot open source for window planning")
-        count, fps = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)), float(cap.get(cv2.CAP_PROP_FPS))
+        count, fps = cap.frame_count, cap.fps
         if count < 1 or not math.isfinite(fps) or fps <= 0:
             raise ValueError("Missing frame clock")
         if abs(count / fps - metadata["duration_seconds"]) > 1 / fps + .001:
@@ -153,8 +153,7 @@ _YUV_TO_BGR = np.array([[1.1644, 2.0172, 0, -276.4], [1.1644, -0.3918, -0.813, 1
 def _shrink(frame, size):
     """Return a limited-range YUV 4:2:0 frame as small BGR, resizing before the colour conversion.
 
-    The matrix is BT.601 with the rounding bias of FFmpeg's converter, which OpenCV applies to every
-    source, so both readers measure the same picture within a rounding step.
+    The BT.601 matrix includes FFmpeg's rounding bias to match full-size BGR conversion.
     """
     planes = []
     for index, plane in enumerate(frame.planes):
@@ -164,71 +163,31 @@ def _shrink(frame, size):
     return cv2.transform(cv2.merge(planes), _YUV_TO_BGR)
 
 
-def _plane_frames(path, start, end, fps, threads):
-    """Yield (index, shrink) for a plain 8-bit 4:2:0 source, or None first when OpenCV must read it."""
-    with av.open(str(path)) as container:
-        stream = container.streams.video[0]
-        codec = stream.codec_context
-        codec.thread_count = threads
-        origin = (stream.start_time or 0) * stream.time_base
-        container.seek(int((max(0, start / fps - .01) + float(origin)) / stream.time_base), stream=stream)
-        expected = start
-        for frame in container.decode(stream):
-            if frame.pts is None:
-                raise VariableFrameRateError("Unavailable frame clock; normalize the source first")
-            timestamp = float(frame.pts * stream.time_base - origin)
-            index = round(timestamp * fps)
-            if index < start and expected == start:
-                continue
-            if expected == start and (frame.format.name != "yuv420p" or frame.color_range == 2 or frame.rotation
-                                      or frame.width % 2 or frame.height % 2):
-                yield None
-                return
-            if abs(timestamp - index / fps) > .001:
-                raise VariableFrameRateError("Non-CFR frame clock; normalize the source first")
-            if index != expected:
-                raise ValueError("Incomplete window decode")
-            yield index, partial(_shrink, frame)
-            expected += 1
-            if expected == end:
-                return
-    raise ValueError("Incomplete window decode")
-
-
-def _capture_frames(path, start, end, fps):
-    """Yield (index, shrink) through OpenCV, which converts every full-size frame."""
-    cap = cv2.VideoCapture(str(path))
-    try:
-        if not cap.isOpened():
-            raise ValueError("Cannot open window source")
-        if start:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, start)
-        if round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != start:
-            raise ValueError("Decoder could not seek to window context")
-        # Only resized copies survive an iteration, so OpenCV can reuse the full-size buffer.
-        frame = None
-        for index in range(start, end):
-            ok, frame = cap.read() if frame is None else cap.read(frame)
-            if not ok:
-                raise ValueError("Incomplete window decode")
-            timestamp = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if not math.isfinite(timestamp) or abs(timestamp - index / fps) > .001:
-                raise VariableFrameRateError("Non-CFR or unavailable frame clock; normalize the source first")
-            yield index, partial(cv2.resize, frame)
-    finally:
-        release_capture(cap)
+def _can_shrink_planes(frame):
+    return (frame.format.name == "yuv420p" and frame.color_range != 2 and not frame.rotation
+            and not frame.width % 2 and not frame.height % 2)
 
 
 def _window_frames(path, start, end, fps, threads):
-    frames = _plane_frames(path, start, end, fps, threads)
-    with closing(frames):
-        for item in frames:
-            if item is None:
-                break
-            yield item
-        else:
-            return
-    yield from _capture_frames(path, start, end, fps)
+    """Yield resize functions on a verified frame clock, converting to BGR only when needed."""
+    reader = VideoReader(str(path), threads)
+    try:
+        if not reader.opened:
+            raise ValueError("Cannot open window source")
+        if not reader.seek_frame(start):
+            raise ValueError("Decoder could not seek to window context")
+        for index in range(start, end):
+            frame = reader.next_frame()
+            if frame is None:
+                raise ValueError("Incomplete window decode")
+            if not math.isfinite(reader.timestamp) or abs(reader.timestamp - index / fps) > .001:
+                raise VariableFrameRateError("Non-CFR or unavailable frame clock; normalize the source first")
+            if _can_shrink_planes(frame):
+                yield index, partial(_shrink, frame)
+            else:
+                yield index, partial(cv2.resize, display_bgr(frame))
+    finally:
+        release_capture(reader)
 
 
 def analyze_window(start, *, path, size, fps, frame_count, signature, threads):
@@ -309,7 +268,7 @@ def analyze_source_windows(
     """Detect shots in parallel CFR windows and stitch them on the original frame clock.
 
     Args:
-        metadata: Probed media metadata with `duration_seconds`; OpenCV duration when omitted.
+        metadata: Probed media metadata with `duration_seconds`; stream duration when omitted.
 
     Raises:
         ValueError: Variable frame rate, incomplete decode or a source changed during analysis.

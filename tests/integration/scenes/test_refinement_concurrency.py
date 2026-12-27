@@ -27,17 +27,19 @@ def captures(monkeypatch, barrier=None, failure=None, frame_count=90):
             self.releases = 0
             instances.append(self)
 
-        def isOpened(self):
-            return True
+        opened = True
+        fps = 30
 
-        def get(self, key):
+        @property
+        def frame_count(self):
             assert self.owner == get_ident()
-            return 30 if key == inspector.cv2.CAP_PROP_FPS else frame_count
+            return frame_count
 
-        def set(self, key, position):
+        def seek_frame(self, position):
             assert self.owner == get_ident()
             self.position = position
             self.decode_first = position
+            return True
 
         def read(self):
             assert self.owner == get_ident()
@@ -53,7 +55,7 @@ def captures(monkeypatch, barrier=None, failure=None, frame_count=90):
             assert self.owner == get_ident()
             self.releases += 1
 
-    monkeypatch.setattr(inspector.cv2, "VideoCapture", Capture)
+    monkeypatch.setattr(inspector, "VideoReader", Capture)
     return instances
 
 
@@ -125,7 +127,7 @@ def test_interruption_closes_both_workers_and_stops_pending_scenes(monkeypatch):
 @pytest.mark.parametrize("workers", [2])
 def test_cleanup_error_without_inspection_failure_propagates(monkeypatch, workers):
     instances = captures(monkeypatch)
-    original_capture = inspector.cv2.VideoCapture
+    original_capture = inspector.VideoReader
 
     def capture_with_failed_release(path):
         capture = original_capture(path)
@@ -138,7 +140,7 @@ def test_cleanup_error_without_inspection_failure_propagates(monkeypatch, worker
         capture.release = release
         return capture
 
-    monkeypatch.setattr(inspector.cv2, "VideoCapture", capture_with_failed_release)
+    monkeypatch.setattr(inspector, "VideoReader", capture_with_failed_release)
     with pytest.raises(ValueError, match="release failed"):
         scene_inspection.inspect_visual_sources([0, 1, 2], candidates(), scene_workers=workers)
     assert all(capture.releases == 1 for capture in instances)

@@ -21,11 +21,13 @@ from clipflow.source.scenes.shot_bounds import (
     SCENE_CARD_JPEG_QUALITY,
     card_times,
 )
+from clipflow.source.scenes.video_reader import VideoReader
 
 
-def _read_frame(capture: cv2.VideoCapture, timestamp: float, fps: float) -> np.ndarray:
+def _read_frame(capture: VideoReader, timestamp: float, fps: float) -> np.ndarray:
     """Decode a frame at the nearest nominal source timestamp or raise ValueError."""
-    capture.set(cv2.CAP_PROP_POS_FRAMES, round(timestamp * fps))
+    if not capture.seek_frame(round(timestamp * fps)):
+        raise ValueError(f"Could not extract frame at {timestamp:.3f}s.")
     ok, frame = capture.read()
     if not ok or frame is None:
         raise ValueError(f"Could not extract frame at {timestamp:.3f}s.")
@@ -134,14 +136,14 @@ def _draw_rows(rows: list[CandidateSegment], first: int, middle_only: bool) -> l
     size = FRAME_CARD_SIZE if middle_only else CUT_CARD_SIZE
     labels = ("",) if middle_only else ("START", "MIDDLE", "END")
     cards: list[bytes] = []
-    captures: dict[str, tuple[cv2.VideoCapture, Optional[tuple]]] = {}
+    captures: dict[str, tuple[VideoReader, Optional[tuple]]] = {}
     try:
         for index, candidate in enumerate(rows, first):
             path = candidate.file_path
             if path not in captures:
                 version = _file_version(path)
-                capture = cv2.VideoCapture(path)
-                if not capture.isOpened():
+                capture = VideoReader(path)
+                if not capture.opened:
                     raise ValueError(f"Could not open video '{path}'.")
                 captures[path] = capture, version
             capture, version = captures[path]
@@ -171,20 +173,6 @@ def _draw_rows(rows: list[CandidateSegment], first: int, middle_only: bool) -> l
     return cards
 
 
-def _sheet_capture(file_path, decoder_threads):
-    """Limit concurrent FFmpeg decoders where supported, retaining the default backend as fallback."""
-    if decoder_threads and hasattr(cv2, "CAP_PROP_N_THREADS"):
-        try:
-            capture = cv2.VideoCapture(file_path, cv2.CAP_FFMPEG, [cv2.CAP_PROP_N_THREADS, decoder_threads])
-        except cv2.error:
-            pass
-        else:
-            if capture.isOpened():
-                return capture
-            capture.release()
-    return cv2.VideoCapture(file_path)
-
-
 def create_timed_frame_sheets(
     file_path: str,
     times: Sequence[float],
@@ -212,30 +200,17 @@ def create_timed_frame_sheets(
     Raises:
         ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
     """
-    capture = _sheet_capture(file_path, decoder_threads)
-    if not capture.isOpened():
+    capture = VideoReader(file_path, decoder_threads)
+    if not capture.opened:
         raise ValueError(f"Could not open video '{file_path}'.")
     tiles = []
     previous = None
     try:
         fps = capture_rate(capture)
-        cursor = None
         for number, timestamp in enumerate(times):
             target = round(timestamp * fps)
             ready = decoded.get(target) if decoded else None
-            # Nearby samples share a GOP. Avoid seeking back to its keyframe for each tile.
-            if ready is not None:
-                frame = ready
-            elif cursor is not None and 0 <= target - cursor <= 24 and all(
-                capture.grab() for _ in range(target - cursor)
-            ):
-                ok, frame = capture.read()
-                if not ok or frame is None:
-                    frame = _read_frame(capture, timestamp, fps)
-            else:
-                frame = _read_frame(capture, timestamp, fps)
-            if ready is None:
-                cursor = target + 1 if capture.get(cv2.CAP_PROP_POS_FRAMES) == target + 1 else None
+            frame = ready if ready is not None else _read_frame(capture, timestamp, fps)
             if crop:
                 h, w = frame.shape[:2]
                 frame = frame[round(crop[1] * h):round(crop[3] * h), round(crop[0] * w):round(crop[2] * w)]
@@ -319,17 +294,18 @@ class InnerCutScan:
 def _inner_cuts(file_path: str, version: Optional[tuple], start: float, end: float,
                 edge: float) -> tuple[float, ...]:
     """Decode the range once per file `version`."""
-    capture = cv2.VideoCapture(file_path)
-    if not capture.isOpened():
+    capture = VideoReader(file_path)
+    if not capture.opened:
         raise ValueError(f"Could not open video '{file_path}'.")
     scan = InnerCutScan()
     try:
-        capture.set(cv2.CAP_PROP_POS_MSEC, start * 1000)
+        if not capture.seek_time(start):
+            raise ValueError("Cannot seek to cut inspection range")
         while True:
             ok, frame = capture.read()
             # Read after decoding: before it, the position is the previous frame's time.
-            timestamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
-            if not ok or timestamp >= end:
+            timestamp = capture.timestamp
+            if not ok or frame is None or timestamp >= end:
                 break
             scan.add(timestamp, frame)
     finally:

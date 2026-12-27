@@ -26,6 +26,7 @@ from clipflow.source.scenes.shot_bounds import (
     is_persistent_cut,
     trimmed_source_spans,
 )
+from clipflow.source.scenes.video_reader import VideoReader
 
 
 class SceneEdgeRefiner:
@@ -126,7 +127,7 @@ class SelectedSceneInspector:
 
     def __init__(self, candidates: Sequence[CandidateSegment]) -> None:
         self.candidates = candidates
-        self.captures: dict[str, cv2.VideoCapture] = {}
+        self.captures: dict[str, VideoReader] = {}
         self.cleanup_errors: list[Exception] = []
         self._edge_refiner = SceneEdgeRefiner()
 
@@ -145,7 +146,7 @@ class SelectedSceneInspector:
         if first_error is not None and sys.exc_info()[0] is None:
             raise first_error
 
-    def capture(self, path: str) -> cv2.VideoCapture:
+    def capture(self, path: str) -> VideoReader:
         """Reuse the current decoder; retain at most one open source per worker."""
         capture = self.captures.get(path)
         if capture is None:
@@ -154,9 +155,9 @@ class SelectedSceneInspector:
             except Exception as error:
                 # Defer release failures so the next source still gets inspected.
                 self.cleanup_errors.append(error)
-            capture = cv2.VideoCapture(path)
+            capture = VideoReader(path)
             try:
-                if not capture.isOpened():
+                if not capture.opened:
                     raise ValueError(f"Cannot inspect selected video source: {path}")
             except BaseException:
                 release_capture(capture)
@@ -167,7 +168,7 @@ class SelectedSceneInspector:
     def _scan_shot_frames(
         self,
         candidate: CandidateSegment,
-        capture: cv2.VideoCapture,
+        capture: VideoReader,
         fps: float,
     ) -> tuple[
         int,
@@ -182,9 +183,10 @@ class SelectedSceneInspector:
         context = max(CUT_SIDE_FRAMES, round(EDGE_CONTEXT_SECONDS * fps))
         edge_length = context + CUT_SIDE_FRAMES
         decode_first = max(0, first - context)
-        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        frame_count = capture.frame_count
         decode_last = min(frame_count, last + context) if frame_count > 0 else last
-        capture.set(cv2.CAP_PROP_POS_FRAMES, decode_first)
+        if not capture.seek_frame(decode_first):
+            raise ValueError("Cannot seek to selected scene")
 
         context_before: list[np.ndarray] = []
         head: list[np.ndarray] = []
@@ -196,7 +198,7 @@ class SelectedSceneInspector:
 
         for frame_index in range(decode_first, decode_last):
             ok, frame = capture.read()
-            if not ok:
+            if not ok or frame is None:
                 break
             thumbnail = cv2.resize(frame, EDGE_THUMBNAIL_SIZE)
             if frame_index < first:
