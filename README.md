@@ -10,39 +10,45 @@
   <a href="docs/README.md">Documentation</a>
 </p>
 
-[![Watch From brief to liftoff. The 3D rocket from the film floats against a star field.](docs/assets/clipflow-flight.jpg)](docs/assets/clipflow-in-action.mp4)
+[![Watch ClipFlow turn a dancer's spin into two trails of color behind a moving title.](docs/assets/clipflow-motion.jpg)](docs/assets/clipflow-in-action.mp4)
 
-**[▶ Watch the launch trailer come together](https://github.com/Moriae1337/ClipFlow/raw/refs/heads/main/docs/assets/clipflow-in-action.mp4)** · English audio · [Captions](docs/assets/clipflow-in-action.vtt) · [Footage courtesy of NASA](https://science.nasa.gov/svs/artemis-ii-launch-live/)
+**[▶ Watch the film · 89 seconds](https://github.com/Moriae1337/ClipFlow/raw/refs/heads/main/docs/assets/clipflow-in-action.mp4)** · English audio · [English captions](docs/assets/clipflow-in-action.vtt)
 
-Give your agent a folder of footage and a brief. It can find a spoken line, cut shots to music, isolate a sound and build a 3D sequence. Then it can check its own work against the previous cut and fix a mistake without rendering every shot again.
+Give your agent a folder of footage and a brief. It can pick a shot, build an effect for that shot, check the result and revise the cut. In this film, it tracks a dancer across 96 frames and turns her earlier poses into two trails of color.
 
 Open **ClipFlow Live** to draw on a frame, attach a sound to a note or compare up to four revisions in sync. You can also review a video without an agent.
 
 ## Try an edit
 
-> Cut a 15-second launch trailer. Start with the quietest shot. Put ignition on the first downbeat and keep the engine roar when the music drops out. Show me two versions of the sky grade.
+> Find the turn in the road. Slow it down to quarter speed and show me both versions in sync, with and without interpolation. Check the guardrail for warping before you choose.
 
-| In the demo | What you can do |
+| Jump to | What to look for |
 | --- | --- |
-| **00:04** · Find the moment | Start with a brief, browse shots and search by filename, time or transcribed dialogue. Loop a selection and step through it one frame at a time. |
-| **00:16** · Hear the difference | Listen to a music and engine mix, then to the effects track [BandIt](docs/dialogue-controls.md) pulled from it. |
-| **00:22** · Review audio two ways | A model with audio input can listen through a compatible client. A model without it can still check levels and locate pauses. Watch the playhead cross a 310 ms gap. |
-| **00:30** · Shape motion and color | See [RIFE](docs/onnx.md) create 41 frames for a half-speed shot, then compare the original sky with the grade. |
-| **00:38** · Direct a revision | Draw on a frame. See how the agent fixes an early cut under a title, then zoom into four versions in sync. |
-| **00:54** · Build a personal library | Attach just the useful part of a sound to a note. Preview [effects](docs/vfx-discovery.md) and [add assets you can reuse](docs/guide.md#shared-asset-directories). |
-| **01:02** · See what changed | Follow the render log to see which two sections needed work and which eight came straight from the cache. |
-| **01:07** · Build the finale | Assemble a rocket in [Blender](docs/blender.md), animate type in [HyperFrames](docs/hyperframes.md) and see how long a repeat request took. |
-| **01:17** · Watch the result | See the finished launch sequence cut to the score. |
+| **00:04** · Pick a shot | The agent looks through six shots and finds the skater dropping in. |
+| **00:11** · Fix a freeze | Watch the skater stop mid-ramp. The agent removes 24 repeated frames and checks the join. |
+| **00:16** · Isolate a sound | Hear music and engines together, then the engine track [BandIt](docs/dialogue-controls.md) pulled from the mix. |
+| **00:22** · Review with or without audio input | A model that accepts audio can listen through a compatible client. A model without audio input can still read levels and locate a 310 ms pause. |
+| **00:30** · Compare slow motion | Follow the guardrail. The top view repeats frames. The bottom uses [RIFE](docs/time-map-interpolation.md) to fill in motion at the same speed. |
+| **00:35** · Create an effect | A [tracked mask](docs/effect-reference.md) puts the dancer in front of the type. The agent writes an effect that brings back her poses from four and eight frames ago. |
+| **00:43** · Check a revision | Compare two exports at the same instant. In the second, the agent holds the shot until the title fades. |
+| **00:49** · Build the soundtrack | Hear wheels, a shutter, air and an impact enter one at a time. |
+| **00:54** · Direct the next cut | Compare four versions, draw a note and browse [effects](docs/vfx-discovery.md). [Add your own assets](docs/guide.md#shared-asset-directories) to use again. |
+| **00:58** · Build a library | The agent saves Deep Glow with its source, settings and a moving preview. [Save your own effects](docs/custom-vfx.md#save-a-project-package) or add sounds and style references. |
+| **01:02** · Keep a preference | [Agent Memory](docs/guide.md#agent-memory) carries approved rules across projects. See how the rule about animating the Moriae logo shaped the end card. |
+| **01:06** · Reuse finished work | See which eight sections were reused, then watch a rocket come together in [Blender](docs/blender.md) with titles in [HyperFrames](docs/hyperframes.md). |
 
 <details>
-<summary>How we made the demo</summary>
+<summary>How we made the film, what we measured and footage credits</summary>
 
-We recorded ClipFlow Live in a sample project with four versions of the same launch. ClipFlow cut and mixed the film. We built the 3D rocket in Blender and animated the graphics in HyperFrames. The two English voices, score and engine effect were created for this demo.
+ClipFlow cut and mixed the film. We combined recorded Live sessions with graphics that illustrate the agent’s decisions. The score, English narration and sound effects were created for this demo. SoundGen supplied the transition sounds.
 
-- **Sound.** At 00:16, BandIt separates a mix we made from the music and engine effect. At 00:22, the waveform shows the isolated eight-second voice clip. Its peak was −6.2 dBFS. ClipFlow found a quiet interval from 4.40 to 4.71 seconds at a −42 dBFS threshold. Measurements help with timing and levels. They can’t tell you whether the voice sounds natural.
-- **Agent review.** The comparison at 00:43 uses frames from two real exports of the previous 84-second cut. At 01:14.74 in the first export, the camera had already changed while the title was fading. The agent extended the shot and compared the same instant again.
+- **Freeze test.** We inserted a one-second hold into a 24 fps skate shot. ClipFlow flagged 25 still frames, including the original. The agent kept one, removed 24 and ran the check again. No still interval remained. A deliberate hold can also trigger a flag.
+- **Deep Glow.** The moving wipe at 00:39 reveals a custom Python effect. It spreads light from the colored silhouettes at five different scales. We corrected the arm mask during the turn and composited the dancer above the glow to keep her face sharp.
+- **Slow motion.** Both views use the same 1.25 seconds of footage over five seconds at 30 fps. The interpolation log records 145 synthesized frames, one original and four boundary frames. RIFE, SAM 2 and BandIt are third-party models used by ClipFlow.
+- **Sound.** The graph shows the isolated eight-second voice clip. Its peak was −6.2 dBFS. ClipFlow found a quiet interval from 4.40 to 4.71 seconds at a −42 dBFS threshold. Measurements help with timing and levels. They can’t tell you whether the voice sounds natural.
+- **Agent review.** The comparison at 00:43 uses frames from two exports of an earlier 84-second edit. At 01:14.74 in the first export, the camera had already changed while the title was fading. The agent extended the shot and compared the same instant again.
 
-We cropped, retimed and graded excerpts of [NASA’s Artemis II launch footage](https://science.nasa.gov/svs/artemis-ii-launch-live/). Mark Malanoski of Global Science and Technology, Inc. edited the source compilation. NASA does not endorse ClipFlow.
+**Footage** · Mixkit supplied the [dance](https://mixkit.co/free-stock-video/ballerina-dancing-on-a-dark-background-40934/), [half-pipe](https://mixkit.co/free-stock-video/skater-doing-skate-tricks-on-a-half-pipe-track-1370/), [skate bowl](https://mixkit.co/free-stock-video/a-skater-in-a-skate-bowl-1362/), [sports car](https://mixkit.co/free-stock-video/a-red-sports-car-traveling-along-a-curvy-asphalt-road-52427/), [surf](https://mixkit.co/free-stock-video/surfer-catching-a-wave-form-above-1075/) and [mountain](https://mixkit.co/free-stock-video/aerial-view-around-a-snowy-mountain-51673/) shots under its [Free License](https://mixkit.co/license/). We cropped, retimed and graded excerpts of [NASA’s Artemis II launch footage](https://science.nasa.gov/svs/artemis-ii-launch-live/). Mark Malanoski of Global Science and Technology, Inc. edited the source compilation. NASA does not endorse ClipFlow.
 
 </details>
 

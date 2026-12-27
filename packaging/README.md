@@ -22,6 +22,9 @@ into the user's ClipFlow data/cache folders. When `onnxruntime` is installed in
 the build environment, `clipflow.spec` bundles it automatically unless
 `CLIPFLOW_BUNDLE_ONNX=0` is set.
 
+See the [Windows size audit](size-audit.md) for measured installer sizes,
+codec removal tests and the checks needed before replacing a video reader.
+
 ## Layout
 
 - `clipflow.spec`: Unified PyInstaller 6 `--onedir` spec (also creates
