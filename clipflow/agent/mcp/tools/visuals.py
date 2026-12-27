@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-import anyio
+from anyio.to_thread import run_sync
 
 from clipflow.agent.mcp.guides import EFFECT_ACTIONS
 from clipflow.agent.mcp.render_review import TaskScope
@@ -31,7 +31,7 @@ def register_visuals(server, jobs, actions, reviews, render, local):
         from clipflow.editing.review.compact_candidates import MotionComparison, compare_motion
 
         request = MotionComparison.model_validate(options)
-        return await anyio.to_thread.run_sync(compare_motion, jobs.workspace, request)
+        return await run_sync(compare_motion, jobs.workspace, request)
 
     @server.tool(structured_output=False, annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True))
     async def design_graphics(action: str, options: dict):
@@ -65,27 +65,27 @@ def register_visuals(server, jobs, actions, reviews, render, local):
             request = components.Component(ref=options["ref"])
             if not request.ref.startswith("color:"):
                 raise ValueError("Expected a color preset.")
-            preset = await anyio.to_thread.run_sync(components.open_component, jobs.workspace, request)
+            preset = await run_sync(components.open_component, jobs.workspace, request)
             options = {**preset["grade"], **options}
             del options["ref"]
         if action == "adjust" and "plan" in options:
             from clipflow.editing.project.batch_effects import BatchAdjustment, apply_batch
 
-            return await anyio.to_thread.run_sync(apply_batch, jobs.workspace, BatchAdjustment.model_validate(options))
+            return await run_sync(apply_batch, jobs.workspace, BatchAdjustment.model_validate(options))
         if action in EFFECT_ACTIONS:
             request = EFFECT_ACTIONS[action].model_validate(options)
-            return await anyio.to_thread.run_sync(project_effects, jobs.workspace, request)
+            return await run_sync(project_effects, jobs.workspace, request)
         if action in STYLE_ACTIONS:
             model, run = STYLE_ACTIONS[action]
-            return await anyio.to_thread.run_sync(run, jobs.workspace, model.model_validate(options))
+            return await run_sync(run, jobs.workspace, model.model_validate(options))
         if action == "pixel_code":
             from clipflow.picture.effects.pixel_lab import check_pixel_code
 
-            return await anyio.to_thread.run_sync(check_pixel_code, options)
+            return await run_sync(check_pixel_code, options)
         if action == "publish_recipe":
             from clipflow.picture.effects.custom_recipes import publish_visual
 
-            return await anyio.to_thread.run_sync(publish_visual, jobs.workspace, options)
+            return await run_sync(publish_visual, jobs.workspace, options)
         if (action in ("render", "stack", "encode") and options.get("preview") is None
                 and not options.get("transparent")):
             return await render("compose_layers", action, options, task_scope)

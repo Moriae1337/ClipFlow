@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from clipflow.agent import edit_defaults, edit_workflow
 from clipflow.agent.mcp.routes import ACTIONS
-from clipflow.agent.mcp.tools.cut import TrialTiming
+from clipflow.agent.mcp.tools.sources import TrialTiming
 from clipflow.editing.project.project_effects import EffectsAt, ExtractRecipe
 from clipflow.editing.review import review_memory
 from clipflow.editing.styles import STYLE_ACTIONS

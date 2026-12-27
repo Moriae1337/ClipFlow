@@ -12,32 +12,34 @@ Model = Literal["lanczos", "general", "anime", "realbasicvsr"]
 
 def register_picture(server, jobs, read, write):
     """Bind titles, color, frame samples and enlargement."""
-    import anyio
+    from anyio.to_thread import run_sync
 
     from clipflow.core.contracts.plan import EditPlan
     from clipflow.picture.rendering.enhance import enhancement as sr
     from clipflow.picture.rendering.enhance import enhancement_models as registry
     from clipflow.picture.rendering.enhance.enhancement import Enhancement
     from clipflow.picture.rendering.grade import (
+        NEUTRAL,
         Bloom,
         ColorMask,
         FilmGrain,
         Glow,
         LumaMask,
+        PrimaryGrade,
         SelectiveColor,
         Vignette,
+        render_grade_preview,
+        validate_grade,
     )
 
     @server.tool(annotations=write)
-    async def preview_grade(
-        video: str, start: float, end: float, gradient: Optional[list[str]] = None, mix: float = 0.65,
-        curves: Optional[dict[str, list[list[float]]]] = None,
-        exposure: float = 0.0, contrast: float = 1.0, saturation: float = 1.0,
-        selective: Optional[list[SelectiveColor]] = None, luma_mask: Optional[LumaMask] = None,
-        color_mask: Optional[ColorMask] = None, bloom: Optional[Bloom] = None,
-        glow: Optional[Glow] = None, grain: Optional[FilmGrain] = None,
-        vignette: Optional[Vignette] = None,
-    ) -> dict:
+    async def preview_grade(video: str, start: float, end: float, gradient: Optional[list[str]] = None,
+                            mix: float = 0.65, curves: Optional[dict[str, list[list[float]]]] = None,
+                            exposure: float = 0.0, contrast: float = 1.0, saturation: float = 1.0,
+                            selective: Optional[list[SelectiveColor]] = None, luma_mask: Optional[LumaMask] = None,
+                            color_mask: Optional[ColorMask] = None, bloom: Optional[Bloom] = None,
+                            glow: Optional[Glow] = None, grain: Optional[FilmGrain] = None,
+                            vignette: Optional[Vignette] = None) -> dict:
         """Preview color corrections on tagged SDR BT.709 video from start to end in seconds.
 
         Apply exposure (-3 to 3 stops), contrast (0–2 around 0.5) and saturation (0–2)
@@ -77,15 +79,40 @@ def register_picture(server, jobs, read, write):
         a given preview start, frame size and local FFmpeg setup.
         Use the original source for revisions and inspect_frames on the preview to compare.
         """
-        return await anyio.to_thread.run_sync(
-            media_tools.preview_grade, jobs.workspace, video, start, end, gradient, mix, curves, exposure, contrast, saturation,
-            selective, luma_mask.model_dump() if luma_mask is not None else None,
-            color_mask.model_dump() if color_mask is not None else None,
-            bloom.model_dump() if bloom is not None else None,
-            glow.model_dump() if glow is not None else None,
-            grain.model_dump() if grain is not None else None,
-            vignette.model_dump() if vignette is not None else None,
-        )
+        def render():
+            from clipflow.source.inventory import probe_color_metadata, probe_video
+
+            primary = PrimaryGrade(exposure, contrast, saturation)
+            rules = selective or []
+            validate_grade(gradient, mix, curves, primary, rules, bloom, glow, grain, vignette)
+            source = jobs.workspace.video(video, allow_generated=True)
+            if not 0 <= start < end <= probe_video(source)["duration_seconds"]:
+                raise ValueError("Preview range outside video duration")
+            tags = probe_color_metadata(source)
+            if tags["pixel_format"] not in ("yuv420p", "yuv420p10le") or tags["color_range"] not in ("tv", "pc"):
+                raise ValueError("Expected yuv420p or yuv420p10le with known range")
+            if any(tags[k] != "bt709" for k in ("color_space", "color_primaries", "color_transfer")):
+                raise ValueError("Grade previews require tagged SDR BT.709")
+            output = jobs.workspace.create_run("grade-" + uuid4().hex) / "preview.mp4"
+            render_grade_preview(
+                source, output, stream_index=tags["stream_index"], color_range=tags["color_range"],
+                start=start, end=end, gradient=gradient, mix=mix, curves=curves, primary=primary,
+                selective=rules, luma_mask=luma_mask, color_mask=color_mask, bloom=bloom, glow=glow,
+                grain=grain, vignette=vignette,
+            )
+            effects = dict(vignette=vignette, grain=grain, glow=glow, bloom=bloom, color_mask=color_mask,
+                           luma_mask=luma_mask)
+            return {
+                "preview": output.relative_to(jobs.workspace.root).as_posix(),
+                "source_start": start, "source_end": end, "gradient": gradient, "mix": mix,
+                **({"curves": curves} if curves else {}),
+                **{key: effect.model_dump() for key, effect in effects.items() if effect is not None},
+                **({"selective": [rule.model_dump() for rule in rules]} if rules else {}),
+                **({"exposure": exposure, "contrast": contrast, "saturation": saturation} if primary != NEUTRAL else {}),
+                **probe_video(output),
+            }
+
+        return await run_sync(render)
 
     @server.tool(annotations=read)
     async def analyze_color(video: str, timestamps: list[float], colors: int = 5) -> dict:
@@ -96,7 +123,7 @@ def register_picture(server, jobs, read, write):
         Tagged SDR BT.709 with known range also gives RGB endpoints and 1–8 palette colors.
         Endpoint counts alone cannot establish clipping. Use inspect_frames for visual review.
         """
-        return await anyio.to_thread.run_sync(media_tools.analyze_color, jobs.workspace, video, timestamps, colors)
+        return await run_sync(media_tools.analyze_color, jobs.workspace, video, timestamps, colors)
 
     @server.tool(annotations=write)
     async def render_time_map(plan: EditPlan, width: int = 1280, height: int = 720, fps: int = 30) -> dict:
@@ -266,7 +293,7 @@ def register_picture(server, jobs, read, write):
         """
         from clipflow.editing.project.time_map_render import render_time_map as render
 
-        return await anyio.to_thread.run_sync(render, jobs.workspace, plan, width, height, fps)
+        return await run_sync(render, jobs.workspace, plan, width, height, fps)
 
     @server.tool(annotations=read, structured_output=False)
     async def inspect_frames(video: str, timestamps: list[float]):
@@ -275,7 +302,7 @@ def register_picture(server, jobs, read, write):
         Accepts source footage and rendered videos without indexing.
         Returns labelled JPEG sheets in the requested order.
         """
-        result = await anyio.to_thread.run_sync(media_tools.inspect_frames, jobs.workspace, video, timestamps)
+        result = await run_sync(media_tools.inspect_frames, jobs.workspace, video, timestamps)
         return with_sheets(result, "frames", "frame number and sampled video time")
 
     external_write = write.model_copy(update={"openWorldHint": True})
@@ -296,24 +323,16 @@ def register_picture(server, jobs, read, write):
         return result
 
     @server.tool(annotations=external_write)
-    async def compare_enhancement(
-        video: str,
-        models: Optional[list[Model]] = None,
-        seconds: float = 0,
-        duration: float = 1,
-        x: float = 0.5,
-        y: float = 0.5,
-        scale: Literal[2, 3, 4] = 2,
-        strength: float = 0.65,
-        device: Literal["auto", "cpu", "cuda"] = "auto",
-        download: bool = False,
-    ) -> dict:
+    async def compare_enhancement(video: str, models: Optional[list[Model]] = None, seconds: float = 0,
+                                  duration: float = 1, x: float = 0.5, y: float = 0.5, scale: Literal[2, 3, 4] = 2,
+                                  strength: float = 0.65, device: Literal["auto", "cpu", "cuda"] = "auto",
+                                  download: bool = False) -> dict:
         """Compare 1-4 models on the same crop, returning a silent MP4 and PNG. Defaults to all four.
 
         Choose the center x,y in 0-1, start seconds and up to 3 seconds (96 frames max).
         Download only with permission to fetch missing pinned weights. No video leaves this computer.
         """
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             lambda: run(
                 video,
                 sr.compare_enhancement,
@@ -336,4 +355,4 @@ def register_picture(server, jobs, read, write):
         Set enhancement.model, scale, strength (0 = Lanczos, 1 = full model), device, and download.
         Enable download only with permission for missing weights. Inspect output for invented detail.
         """
-        return await anyio.to_thread.run_sync(lambda: run(video, sr.enhance_video, enhancement=enhancement))
+        return await run_sync(lambda: run(video, sr.enhance_video, enhancement=enhancement))

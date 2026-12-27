@@ -13,13 +13,10 @@ from clipflow.live.window.panels.notes import DIM, TEXT, version_label
 
 
 def step_title(step: dict, number: int, total: int, version: Optional[int]) -> str:
-    """The header line: position in the replay, version, stage and what the step did."""
+    """Show the replay position, run when available, and version."""
     where = version_label(version) if version is not None else "version not published"
-    if step["kind"] == "published":
-        title = f"Replay {number}/{total}  \u00b7  {where}"
-        return title if step.get("outcome") == "described" else f"{title}  \u00b7  published, not described"
-    did = "made this version" if step["kind"] == "made" else f"checked ({step.get('outcome') or 'note'})"
-    return f"Replay {number}/{total}  \u00b7  run {step['run']}  \u00b7  {where}  \u00b7  {step.get('stage') or ''}: {did}"
+    run = f"  \u00b7  run {step['run']}" if step.get("run") is not None else ""
+    return f"Replay {number}/{total}{run}  \u00b7  {where}"
 
 
 def step_html(step: dict) -> str:
@@ -29,7 +26,8 @@ def step_html(step: dict) -> str:
         lines.append(f"<b>why:</b> {escape(step['intent'])}")
     if step.get("focus"):
         lines.append(f"<b>focus:</b> {escape(step['focus'])}")
-    lines.append(escape(step.get("text") or ""))
+    if step.get("text"):
+        lines.append(escape(step["text"]))
     lines.extend(f"&nbsp;&nbsp;&middot; {escape(note)}" for note in step.get("notes", []))
     return "<br>".join(lines)
 
@@ -82,15 +80,14 @@ class ReplayPanel(QFrame):
         """Fill the panel; `seconds` are the step's times on its version, shown as links."""
         self.back.setEnabled(number > 1)
         self.forward.setEnabled(number < total)
-        if step is None:
-            self.title.setText("Replay: the agent has not journaled any workflow step in this project yet.")
-            self.body.setText("")
-            self.times.setText("")
-            return
-        self.title.setText(step_title(step, number, total, version))
-        self.body.setText(step_html(step))
+        self.title.setText(step_title(step, number, total, version) if step else "No versions yet")
+        body = step_html(step) if step else ""
+        self.body.setText(body)
+        self.body.setVisible(bool(body))
         links = "  ".join(f'<a href="{t}" style="color: {AGENT};">{t:.2f}s</a>' for t in seconds)
-        self.times.setText(f"named times: {links}" if links else "no time named in this step")
+        self.times.setText(f"named times: {links}" if links else "")
+        self.times.setVisible(bool(links))
+
     def toggle(self):
         """Open the agent's journaled steps at the first one on the shown version and go to it, or close them."""
         if not self.isHidden():

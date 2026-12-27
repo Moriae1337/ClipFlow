@@ -188,8 +188,8 @@ def _convert(workspace: Workspace, plan, project: ProjectPlan, size, rate: Optio
 
 def _change_rate(workspace: Workspace, project: ProjectPlan, rate: int) -> ProjectPlan:
     """Change the rate only when the result passes the same check as a render."""
-    from clipflow.editing.project.project_rate import change_rate
     from clipflow.editing.project.project_render import render_project
+    from clipflow.editing.project.project_revision import change_rate
 
     made = change_rate(project, rate)
     render_project(workspace, made)

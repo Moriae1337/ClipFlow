@@ -19,7 +19,7 @@ def _by_format(path: str, program, animation):
 
 def register_animation(server, jobs, read, write):
     """Bind visual recipes and animation snapshots."""
-    import anyio
+    from anyio.to_thread import run_sync
 
     from clipflow.picture.animation import snapshots as api
     from clipflow.picture.effects.programs import program_store as programs
@@ -37,11 +37,10 @@ def register_animation(server, jobs, read, write):
                     {"id": "hit", "kind": "invert", "start": 15, "end": 16}]}}
 
     @server.tool(annotations=write)
-    async def save_visual_recipe(
-        name: str, fps: int, transition: Optional[dict] = None, stack: Optional[dict] = None,
-        frames: Optional[int] = None, parent: Optional[str] = None, follow_wipe: bool = False,
-        recipe: Optional[dict] = None, keep_variant: bool = False,
-    ) -> dict[str, Any]:
+    async def save_visual_recipe(name: str, fps: int, transition: Optional[dict] = None,
+                                 stack: Optional[dict] = None, frames: Optional[int] = None,
+                                 parent: Optional[str] = None, follow_wipe: bool = False,
+                                 recipe: Optional[dict] = None, keep_variant: bool = False) -> dict[str, Any]:
         """Save a self-contained transition or stack plus frames as a new immutable custom ID.
 
         Reuse identical local settings unless keep_variant requests a named copy. Check duplicate_check.
@@ -52,26 +51,18 @@ def register_animation(server, jobs, read, write):
         Set parent to a prior custom ID to record lineage. Copy the returned file under the
         same relative path to reuse in another workspace. Use save_effect_preset for programs.
         """
-        return await anyio.to_thread.run_sync(
-            save_custom, jobs.workspace, name, fps, transition, stack, frames, parent, follow_wipe, recipe, keep_variant
-        )
+        return await run_sync(save_custom, jobs.workspace, name, fps, transition, stack, frames, parent,
+                              follow_wipe, recipe, keep_variant)
 
     @server.tool(annotations=read)
     async def list_visual_recipes() -> dict[str, Any]:
         """List saved custom IDs and parent revisions. Built-ins are in animation_catalog.unified.recipes."""
-        return await anyio.to_thread.run_sync(list_custom, jobs.workspace)
+        return await run_sync(list_custom, jobs.workspace)
 
     @server.tool(annotations=read)
-    async def visual_recipe(
-        frames: int,
-        recipe_id: str = "",
-        revision: str = "",
-        after_clip: Optional[int] = None,
-        as_stack: bool = False,
-        path: str = "",
-        start: int = 0,
-        prefix: str = "",
-    ) -> dict[str, Any]:
+    async def visual_recipe(frames: int, recipe_id: str = "", revision: str = "", after_clip: Optional[int] = None,
+                            as_stack: bool = False, path: str = "", start: int = 0,
+                            prefix: str = "") -> dict[str, Any]:
         """Expand a saved custom ID or animation_catalog.unified.recipes ID to editable JSON without rendering.
 
         Supply either recipe_id or a workspace .animation.json path.
@@ -113,9 +104,7 @@ def register_animation(server, jobs, read, write):
             return {**result, **fitted}
 
         if recipe_id.startswith("custom:"):
-            return await anyio.to_thread.run_sync(
-                load_custom, jobs.workspace, recipe_id, frames, revision, after_clip, as_stack
-            )
+            return await run_sync(load_custom, jobs.workspace, recipe_id, frames, revision, after_clip, as_stack)
         return expand_visual_recipe(recipe_id, frames, revision, after_clip=after_clip, as_stack=as_stack)
 
     @server.tool(annotations=read)
@@ -126,12 +115,10 @@ def register_animation(server, jobs, read, write):
         Use effects in create_animation or animate_cut, or changes in revise_animation. Prefix IDs
         when stacking repeats. Whole single-frame events remain one frame. Curves retain normalized time.
         """
-        return await anyio.to_thread.run_sync(api.recipe, jobs.workspace, frames, preset, path, start, prefix)
+        return await run_sync(api.recipe, jobs.workspace, frames, preset, path, start, prefix)
 
     @server.tool(annotations=write)
-    async def save_effect_program(
-        plan: ProgramSource, path: str = "", revision: str = ""
-    ) -> dict[str, Any]:
+    async def save_effect_program(plan: ProgramSource, path: str = "", revision: str = "") -> dict[str, Any]:
         """Create or revise a mixed editable .effects.json without rendering.
 
         Supply video, source_start in seconds and program with frames, rate and ordered steps.
@@ -149,23 +136,20 @@ def register_animation(server, jobs, read, write):
         Use review_animation or render_animation with profile="preview".
         Final output is opaque over black with first audio if available.
         """
-        return await anyio.to_thread.run_sync(save, jobs.workspace, plan, path, revision)
+        return await run_sync(save, jobs.workspace, plan, path, revision)
 
     @server.tool(annotations=write)
-    async def save_effect_preset(
-        path: str, revision: str, name: str, include_maps: bool = False
-    ) -> dict[str, Any]:
+    async def save_effect_preset(path: str, revision: str, name: str, include_maps: bool = False) -> dict[str, Any]:
         """Save a full .effects.json revision as reusable .preset.json without the source video.
 
         Set include_maps=True to copy complete PNG or video displacement files alongside JSON.
         Move the entire folder together. Keep the returned revision and use the new JSON path.
         """
-        return await anyio.to_thread.run_sync(save_preset, jobs.workspace, path, revision, name, include_maps)
+        return await run_sync(save_preset, jobs.workspace, path, revision, name, include_maps)
 
     @server.tool(annotations=write)
-    async def apply_effect_preset(
-        path: str, revision: str, preset: str, preset_revision: str, start: int, frames: int, prefix: str = ""
-    ) -> dict[str, Any]:
+    async def apply_effect_preset(path: str, revision: str, preset: str, preset_revision: str, start: int,
+                                  frames: int, prefix: str = "") -> dict[str, Any]:
         """Append a preset to a destination .effects.json in [start,start+frames).
 
         For built-ins take preset and preset_revision from each key and value in
@@ -174,9 +158,8 @@ def register_animation(server, jobs, read, write):
         Keep map files in place after applying. Single-frame events stay one frame.
         Inspect the new revision to edit each component.
         """
-        return await anyio.to_thread.run_sync(
-            apply_preset, jobs.workspace, path, revision, preset, preset_revision, start, frames, prefix
-        )
+        return await run_sync(apply_preset, jobs.workspace, path, revision, preset, preset_revision, start, frames,
+                              prefix)
 
     @server.tool(annotations=write)
     async def create_animation(plan: Animation) -> dict[str, Any]:
@@ -185,14 +168,14 @@ def register_animation(server, jobs, read, write):
         Source trim starts in seconds. Use rate numerator/denominator for output FPS.
         List effects in processing order. Stable IDs allow later revision. No pixels are rendered.
         """
-        return await anyio.to_thread.run_sync(api.save_animation, jobs.workspace, plan)
+        return await run_sync(api.save_animation, jobs.workspace, plan)
 
     @server.tool(annotations=read)
     async def inspect_animation(path: str, frames: Optional[list[int]] = None) -> dict[str, Any]:
         """Read .animation.json or .effects.json and inspect up to 64 zero-based frames.
 
         Mixed programs return active operation IDs. Use order for revision-local stack IDs."""
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             _by_format(path, programs.inspect, api.inspect_animation), jobs.workspace, path, frames or [])
 
     @server.tool(annotations=write)
@@ -203,7 +186,7 @@ def register_animation(server, jobs, read, write):
         Omit end to span the rest of each shot and omit clips for global effects. Shot IDs gain a cN_
         prefix. Checks rate and frame count, not picture identity. Keeps the original cut unchanged.
         """
-        return await anyio.to_thread.run_sync(api.animate_cut, jobs.workspace, video, edit_plan, placements, fps)
+        return await run_sync(api.animate_cut, jobs.workspace, video, edit_plan, placements, fps)
 
     @server.tool(annotations=write)
     async def revise_animation(path: str, revision: str, changes: list[Change]) -> dict[str, Any]:
@@ -225,14 +208,11 @@ def register_animation(server, jobs, read, write):
         Frames are local to the effect and allow its end boundary. Ease applies toward the next
         key. Use mix or mask.center_x as parameter too. Unkey deletes an interior key.
         """
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             _by_format(path, programs.update, api.update_animation), jobs.workspace, path, changes, revision)
 
     @server.tool(annotations=write)
-    async def render_animation(
-        path: str,
-        profile: Literal["preview", "prores", "ffv1"],
-    ) -> dict[str, Any]:
+    async def render_animation(path: str, profile: Literal["preview", "prores", "ffv1"]) -> dict[str, Any]:
         """Render an animation or effect program with an editable snapshot.
 
         Use preview for a compact H.264 MP4 with optional AAC audio.
@@ -240,9 +220,8 @@ def register_animation(server, jobs, read, write):
         16-bit RGB after processing. Masters use PCM audio.
         SDR BT.709. Alpha is flattened over black.
         """
-        return await anyio.to_thread.run_sync(
-            _by_format(path, programs.render, api.preview_animation), jobs.workspace, path, profile
-        )
+        return await run_sync(_by_format(path, programs.render, api.preview_animation), jobs.workspace, path,
+                              profile)
 
     @server.tool(annotations=write)
     async def preview_animation(path: str) -> dict[str, Any]:
@@ -251,7 +230,7 @@ def register_animation(server, jobs, read, write):
         Uses the first video and optional audio, assumes BT.709 for untagged footage.
         Opacity previews over black. Inspect frames and revise mixed plans with save_effect_program.
         """
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             _by_format(path, programs.render, api.preview_animation), jobs.workspace, path, "preview")
 
     @server.tool(annotations=read)
@@ -263,7 +242,7 @@ def register_animation(server, jobs, read, write):
         Each omission is evaluated independently. Positive white_delta_pp means more white pixels
         with that operation, in percentage points. Inspect visual intent before revising.
         """
-        return await anyio.to_thread.run_sync(
+        return await run_sync(
             _by_format(path, programs.review, api.review_animation), jobs.workspace, path, frames, omit or [])
 
     @server.tool(annotations=read)
@@ -272,5 +251,4 @@ def register_animation(server, jobs, read, write):
 
         Mixed programs report path validation and local profiles only. No media is rendered.
         """
-        return await anyio.to_thread.run_sync(
-            _by_format(path, programs.check, api.check_animation), jobs.workspace, path)
+        return await run_sync(_by_format(path, programs.check, api.check_animation), jobs.workspace, path)

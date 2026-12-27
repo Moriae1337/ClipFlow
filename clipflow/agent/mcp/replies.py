@@ -32,15 +32,22 @@ def compact_report(report):
     return report
 
 
+def image_content(data: bytes, mime: str = "image/jpeg"):
+    """Encode one image for an MCP response."""
+    from mcp.types import ImageContent
+
+    return ImageContent(type="image", mimeType=mime, data=base64.b64encode(data).decode("ascii"))
+
+
 def with_sheets(result: dict, title: str, caption: str = "each SCENE header is a scene above") -> list:
     """Return a tool result as JSON text followed by its labelled JPEG sheets."""
-    from mcp.types import ImageContent, TextContent
+    from mcp.types import TextContent
 
     sheets = result.pop("sheets")
     parts: list = [TextContent(type="text", text=json.dumps(result, separators=(",", ":")))]
     for number, sheet in enumerate(sheets, 1):
         parts.append(TextContent(type="text", text=f"{title} sheet {number}: {caption}"))
-        parts.append(ImageContent(type="image", mimeType="image/jpeg", data=base64.b64encode(sheet).decode("ascii")))
+        parts.append(image_content(sheet))
     return parts
 
 

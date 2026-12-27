@@ -6,15 +6,14 @@ def register_mix(server, jobs, read, write):
     """Bind the mix, its effect catalog and voice-over."""
     from typing import Optional
 
-    import anyio
+    from anyio.to_thread import run_sync
     from pydantic import StrictFloat, StrictInt
 
     from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
     from clipflow.core.contracts.sound.speech import Narration
 
     @server.tool(annotations=read,
-                 meta=tool_meta("audio",
-                                ["apply_cut", "mix_audio", "render_project"],
+                 meta=tool_meta("audio", ["apply_cut", "mix_audio", "render_project"],
                                 {"plan": "output/mcp/cut-example/cut.edit_plan.json"}))
     async def cut_audio_plan(plan: Optional[str] = None, plans: Optional[list[str]] = None) -> dict:
         """Build an approximate editable mix from the latest matching completed apply_cut.
@@ -22,11 +21,10 @@ def register_mix(server, jobs, read, write):
         Supply the original chapter plan or plans. Review warnings and scene_status.
         Pass the full returned plan to mix_audio and edit to the project edit field.
         """
-        return await anyio.to_thread.run_sync(jobs.cut_audio_plan, plan, plans)
+        return await run_sync(jobs.cut_audio_plan, plan, plans)
 
     @server.tool(annotations=read,
-                 meta=tool_meta("audio",
-                                ["mix_audio", "revise_audio_effect"],
+                 meta=tool_meta("audio", ["mix_audio", "revise_audio_effect"],
                                 {"path": "output/mcp/audio-example/audio.json"}))
     async def inspect_audio_plan(path: str, include_plan: bool = False) -> dict:
         """Read the audio.json path returned as mix_audio.plan or revise_audio_effect.path.
@@ -36,7 +34,7 @@ def register_mix(server, jobs, read, write):
         """
         from clipflow.sound.mix_revision import inspect_audio_plan as inspect
 
-        return await anyio.to_thread.run_sync(inspect, jobs.workspace, path, include_plan)
+        return await run_sync(inspect, jobs.workspace, path, include_plan)
 
     @server.tool(annotations=write, meta=tool_meta("audio", ["inspect_audio_plan", "mix_audio"]))
     async def revise_audio_gain(path: str, expected_version: str, track: str,
@@ -48,9 +46,7 @@ def register_mix(server, jobs, read, write):
         """
         from clipflow.sound.mix_revision import revise_audio_gain as revise
 
-        return await anyio.to_thread.run_sync(
-            revise, jobs.workspace, path, expected_version, track, gain_db, event
-        )
+        return await run_sync(revise, jobs.workspace, path, expected_version, track, gain_db, event)
 
     @server.tool(annotations=write,
                  meta=tool_meta("audio", ["inspect_audio_plan", "audio_effect_catalog", "mix_audio"]))
@@ -64,13 +60,10 @@ def register_mix(server, jobs, read, write):
         """
         from clipflow.sound.mix_revision import revise_audio_effect as revise
 
-        return await anyio.to_thread.run_sync(
-            revise, jobs.workspace, path, expected_version, track, effect_id, changes, position
-        )
+        return await run_sync(revise, jobs.workspace, path, expected_version, track, effect_id, changes, position)
 
     @server.tool(annotations=read, structured_output=False,
-                 meta=tool_meta("audio",
-                                ["inspect_audio", "mix_audio"],
+                 meta=tool_meta("audio", ["inspect_audio", "mix_audio"],
                                 {"path": "remix.mp4", "start": 0.5, "end": 1.5}))
     async def listen_audio(path: str, start: float, end: float):
         """Return up to five seconds of the first audio stream as stereo PCM16 WAV.
@@ -84,13 +77,12 @@ def register_mix(server, jobs, read, write):
 
         from clipflow.sound.sound_review import listen_audio as listen
 
-        data = await anyio.to_thread.run_sync(listen, jobs.workspace, path, start, end)
+        data = await run_sync(listen, jobs.workspace, path, start, end)
         return [AudioContent.model_validate(dict(type="audio", mimeType="audio/wav", data=base64.b64encode(data).decode("ascii"),
                                                  _meta={"clipflow/start": start}))]
 
     @server.tool(annotations=read,
-                 meta=tool_meta("audio",
-                                ["listen_audio", "mix_audio", "inspect_frames"],
+                 meta=tool_meta("audio", ["listen_audio", "mix_audio", "inspect_frames"],
                                 {"path": "remix.mp4", "start": 0, "end": 4, "reference": "master.wav"}))
     async def inspect_audio(path: str, start: float, end: float, reference: Optional[str] = None,
                             marks: Optional[list[dict]] = None, quiet_dbfs: float = -70) -> dict:
@@ -102,9 +94,7 @@ def register_mix(server, jobs, read, write):
         """
         from clipflow.sound.sound_review import inspect_audio as inspect
 
-        return await anyio.to_thread.run_sync(
-            inspect, jobs.workspace, path, start, end, reference, marks, quiet_dbfs
-        )
+        return await run_sync(inspect, jobs.workspace, path, start, end, reference, marks, quiet_dbfs)
 
     @server.tool(annotations=write)
     async def mix_audio(plan: AudioTimeline, video: Optional[str] = None,
@@ -138,7 +128,7 @@ def register_mix(server, jobs, read, write):
         """
         from clipflow.sound.sound_timeline import mix_audio as mix
 
-        return await anyio.to_thread.run_sync(mix, jobs.workspace, plan, video, timing, replacement_reason)
+        return await run_sync(mix, jobs.workspace, plan, video, timing, replacement_reason)
 
     @server.tool(annotations=read,
                  meta=tool_meta("audio", ["mix_audio"], {"query": "sibilance"}, {"kind": "delay"}))
@@ -157,15 +147,15 @@ def register_mix(server, jobs, read, write):
         from clipflow.setup import api_keys
         from clipflow.sound.narration import capabilities
 
-        services = await anyio.to_thread.run_sync(api_keys.refresh)
-        return dict(await anyio.to_thread.run_sync(capabilities), services=services)
+        services = await run_sync(api_keys.refresh)
+        return dict(await run_sync(capabilities), services=services)
 
     @server.tool(annotations=read.model_copy(update={"openWorldHint": True}))
     async def fish_status() -> dict:
         """Check Fish Audio account access without synthesis or returning account details."""
         from clipflow.sound.cloud_voices import check_fish
 
-        return await anyio.to_thread.run_sync(check_fish)
+        return await run_sync(check_fish)
 
     @server.tool(annotations=write)
     async def narrate_local(request: Narration) -> dict:
@@ -178,9 +168,7 @@ def register_mix(server, jobs, read, write):
         if request.provider not in ("wav", "windows"):
             raise ValueError("Use search_online(action='narrate') for cloud voices, after the user approves "
                              "that service.")
-        from clipflow.sound.narration import narrate as make
-
-        return await anyio.to_thread.run_sync(make, jobs.workspace, request)
+        return await narrate(request)
 
     @server.tool(annotations=write.model_copy(update={"openWorldHint": True}))
     async def narrate(request: Narration) -> dict:
@@ -194,11 +182,11 @@ def register_mix(server, jobs, read, write):
         """
         from clipflow.sound.narration import narrate as make
 
-        return await anyio.to_thread.run_sync(make, jobs.workspace, request)
+        return await run_sync(make, jobs.workspace, request)
 
     @server.tool(annotations=read.model_copy(update={"openWorldHint": True}))
     async def list_elevenlabs_voices() -> dict:
         """Query the first 100 ElevenLabs voices online with the server key. No synthesis."""
         from clipflow.sound.cloud_voices import eleven_voices
 
-        return await anyio.to_thread.run_sync(eleven_voices)
+        return await run_sync(eleven_voices)

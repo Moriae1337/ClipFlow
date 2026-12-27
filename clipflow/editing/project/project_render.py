@@ -5,10 +5,12 @@ import os
 import shutil
 import time
 import wave
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
 from pathlib import Path
+from threading import Lock
 from typing import Optional, Union
 from uuid import uuid4
 
@@ -18,9 +20,16 @@ from clipflow.core.contracts.layer import VisualLayer
 from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
 from clipflow.core.contracts.sound.audio_timeline import AudioLock
 from clipflow.core.files import digest_json, source_signature, write_json_atomic
+from clipflow.core.hardware import available_memory
 from clipflow.core.processes import timed_operation
 from clipflow.core.workspace import Workspace
-from clipflow.editing.project.project_join import copy_pieces, input_args, project_inputs, tagged_bt709
+from clipflow.editing.project.project_join import (
+    copy_pieces,
+    input_args,
+    project_inputs,
+    render_project_layers,
+    tagged_bt709,
+)
 from clipflow.editing.project.qa import inspect_output, trace_block
 from clipflow.picture.rendering.commands import (
     BT709_TAGS,
@@ -94,7 +103,7 @@ def _prepare(ws, p, total):
         for line in edit.dialogue_overlays:
             line.asset_path = str(audio_media(ws, line.asset_path))
         validate_dialogue(edit)
-    if getattr(edit, "transitions", ()) and edit.transition_fps != p.fps:
+    if edit.transitions and edit.transition_fps != p.fps:
         raise ValueError("Transition fps mismatch.")
     if any(m.frame >= total for m in p.markers) or any(
         not a.start < (a.end or total) <= total for a in p.adjustments
@@ -136,6 +145,83 @@ def _blocks(edit, spans):
         else:
             blocks.append((start, index, end - start))
     return blocks
+
+
+MAX_WORKERS = 3
+# A 1080p effect shot with its encoder takes up to 0.8 GB. With 2.7 GB free, three shots left 0.7 GB for the
+# whole computer and rendered slower than fewer would, so plan for more than the shots themselves need.
+MEMORY_PER_SHOT = 1_300_000_000
+
+
+def shot_limit(workers: int) -> int:
+    """Limit simultaneous shots by CPU and by the memory free right now."""
+    memory = available_memory()
+    fitting = workers if memory is None else max(1, memory // MEMORY_PER_SHOT)
+    return min(workers, max(2, (os.cpu_count() or 1) // 4), fitting)
+
+
+def render_blocks(blocks, edit, build, *, workers=MAX_WORKERS):
+    """Render independent shots together and return results in timeline order.
+
+    Retimed shots stay on the calling thread, one at a time. Repeated cuts from one source position also
+    run in order, because they may share a cache entry.
+
+    Args:
+        blocks: Offset, clip index, clip indices joined by transitions or `None` for a gap, and frame count.
+        workers: Most shots rendered at once, including the calling thread. Small CPUs or low memory use
+            fewer.
+
+    Raises:
+        Exception: The failure of the earliest failing block, as in a sequential render.
+    """
+    lanes = {}
+    for position, (_, index, _) in enumerate(blocks):
+        members = () if index is None else index if isinstance(index, tuple) else (index,)
+        clip = edit.clips[members[0]] if members else None
+        if clip is None:
+            key = "gap"
+        elif any(edit.clips[i].time_map is not None for i in members):
+            key = "retimed"
+        else:
+            key = (clip.asset_path, clip.source_start)
+        lanes.setdefault(key, []).append(position)
+    retimed = lanes.pop("retimed", [])
+    waiting = deque(lanes.values())
+    results, failures, lock = [None] * len(blocks), {}, Lock()
+
+    def run(lane):
+        for position in lane:
+            with lock:
+                # Earlier blocks still run, so the reported failure does not depend on thread timing.
+                if failures and position > min(failures):
+                    return
+            try:
+                results[position] = build(blocks[position])
+            except BaseException as exc:
+                with lock:
+                    failures[position] = exc
+                    if not isinstance(exc, Exception):
+                        failures[-1] = exc
+                return
+
+    def drain():
+        while True:
+            try:
+                lane = waiting.popleft()
+            except IndexError:  # Another worker took the last lane.
+                break
+            run(lane)
+
+    helpers = min(shot_limit(workers) - 1, len(waiting) - (not retimed))
+    with ThreadPoolExecutor(helpers, thread_name_prefix="clipflow-picture") if helpers > 0 else nullcontext() as pool:
+        if pool:
+            for _ in range(helpers):
+                pool.submit(copy_context().run, drain)
+        run(retimed)
+        drain()
+    if failures:
+        raise failures[min(failures)]
+    return results
 
 
 def _plain(clip):
@@ -318,7 +404,7 @@ class _ProjectJob:
             start=self.start,
             end=self.end,
             total=self.total,
-            linked_picture=bool(getattr(self.edit, "transitions", ())),
+            linked_picture=bool(self.edit.transitions),
             sound="AudioTimeline replaces legacy music and overlays" if p.audio else "legacy",
             compatibility=[
                 "H.264 preview is lossy with flattened layers. picture_encodes counts its lossy passes.",
@@ -400,12 +486,8 @@ class _ProjectJob:
 
         path = self.ws.create_run("project-" + uuid4().hex) / "project.json"
         write_json_atomic(path, payload, overwrite=False)
-        return {
-            **self.report,
-            "plan": path.relative_to(self.ws.root).as_posix(),
-            "revision": digest_json(payload),
-            "layer_id": layer_id,
-        }
+        return dict(self.report, plan=path.relative_to(self.ws.root).as_posix(),
+                    revision=digest_json(payload), layer_id=layer_id)
 
     def render(self, reuse: bool) -> dict:
         """Render the range, inspect it and save the plan and report beside the video."""
@@ -427,14 +509,8 @@ class _ProjectJob:
                 state="rendered", path=mix["plan"], version=mix["audio_lock"]["version"],
                 roles=[t.role for t in p.audio.tracks], warnings=mix.get("warnings", []),
             )
-        report.update(
-            output=output.relative_to(ws.root).as_posix(),
-            blocks=rows,
-            mix=mix,
-            plan=(folder / "project.json").relative_to(ws.root).as_posix(),
-            qa=qa,
-            stage_seconds=self.seconds,
-        )
+        report.update(output=output.relative_to(ws.root).as_posix(), blocks=rows, mix=mix,
+                      plan=(folder / "project.json").relative_to(ws.root).as_posix(), qa=qa, stage_seconds=self.seconds)
         write_json_atomic(folder / "report.json", report, overwrite=False)
         return report
 
@@ -446,14 +522,11 @@ class _ProjectJob:
 
     def _choose_blocks(self):
         """Return the blocks this range needs, and the plain clips whose source frames QA can match."""
-        whole_picture = self.plan.animation
         anchors, blocks = {}, []
         for cursor, index, length in _blocks(self.edit, self.spans):
-            if isinstance(index, int):
-                clip = self.edit.clips[index]
-                if _plain(clip):
-                    anchors[cursor] = (index, clip)
-            if (cursor < self.end and cursor + length > self.start) or whole_picture:
+            if isinstance(index, int) and _plain(clip := self.edit.clips[index]):
+                anchors[cursor] = (index, clip)
+            if (cursor < self.end and cursor + length > self.start) or self.plan.animation:
                 blocks.append((cursor, index, length))
         return blocks, anchors
 
@@ -463,7 +536,6 @@ class _ProjectJob:
         Returns:
             Piece files, their report rows, the sound future and whether pieces can be copied unchanged.
         """
-        from clipflow.editing.project.schedule import render_blocks
         from clipflow.picture.rendering.enhance.interpolation import project_models
 
         ws, folder, p, edit = self.ws, self.folder, self.plan, self.edit
@@ -512,7 +584,7 @@ class _ProjectJob:
         """
         folder, p = self.folder, self.plan
         copied = folder / "picture.mp4" if once else None
-        if once and not copy_pieces(pieces, copied, p.fps):
+        if copied and not copy_pieces(pieces, copied, p.fps):
             copied = None
         # A copied picture is final, so its pieces are not opened again.
         with nullcontext(pieces) if copied else project_inputs(folder, pieces) as inputs:
@@ -576,8 +648,6 @@ class _ProjectJob:
             if not self.binding:
                 _run(folder, [*output, "preview.mp4"])
                 return []
-            from clipflow.editing.project.project_layers import render_project_layers
-
             output += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
             return render_project_layers(folder, self.binding, start, end, picture_inputs, graded, output)
 

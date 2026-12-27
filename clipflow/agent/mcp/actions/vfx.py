@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-import anyio
+from anyio.to_thread import run_sync
 from mcp.types import ToolAnnotations
 from pydantic import Field, StrictInt
 
@@ -32,14 +32,12 @@ def register_vfx(registry, jobs):
     local = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 
     @registry.tool(structured_output=False, annotations=local)
-    async def save_graphics(
-        media: str, slug: str, title: str, description: str, tags: list[str],
-        blend_mode: BlendMode = "normal", personal: bool = False,
-    ):
+    async def save_graphics(media: str, slug: str, title: str, description: str, tags: list[str],
+                            blend_mode: BlendMode = "normal", personal: bool = False):
         """Save a Blender or HyperFrames title.mov and declared inputs. Use personal only on request."""
         from clipflow.picture.overlays.packages import save_graphics_overlay
 
-        path = await anyio.to_thread.run_sync(lambda: save_graphics_overlay(
+        path = await run_sync(lambda: save_graphics_overlay(
             jobs.workspace.root, slug, media=media, title=title, description=description,
             tags=tags, blend_mode=blend_mode, personal=personal,
         ))
@@ -50,19 +48,17 @@ def register_vfx(registry, jobs):
         """Copy verified generator code and settings for a catalog path without running it."""
         from clipflow.picture.overlays.packages import checkout_overlay
 
-        return await anyio.to_thread.run_sync(checkout_overlay, jobs.workspace, path)
+        return await run_sync(checkout_overlay, jobs.workspace, path)
 
     @registry.tool(structured_output=False, annotations=local)
-    async def index_assets(
-        op: Literal["status", "next", "save"] = "next",
-        items: Annotated[list[Submission], Field(min_length=1, max_length=10)] | None = None,
-        limit: Annotated[StrictInt, Field(ge=1, le=10)] = 10,
-        scope: Literal["project", "shared"] | None = None,
-    ):
+    async def index_assets(op: Literal["status", "next", "save"] = "next",
+                           items: Annotated[list[Submission], Field(min_length=1, max_length=10)] | None = None,
+                           limit: Annotated[StrictInt, Field(ge=1, le=10)] = 10,
+                           scope: Literal["project", "shared"] | None = None):
         """Index visual files by content. Request next, describe the sheets, then save items."""
         from clipflow.picture.overlays.index import index_assets as index
 
-        result = await anyio.to_thread.run_sync(index, jobs.workspace, op, items, limit, scope)
+        result = await run_sync(index, jobs.workspace, op, items, limit, scope)
         return with_sheets(result, "Asset", "one file per sheet, in items order")
 
     @registry.tool(structured_output=False, annotations=local)
@@ -92,31 +88,18 @@ def register_vfx(registry, jobs):
         last_trial = None
         key = session_key()
         if key:
-            await anyio.to_thread.run_sync(publish_trial, jobs.workspace, key, None)
+            await run_sync(publish_trial, jobs.workspace, key, None)
         if query is not None and intent.strip():
             raise ValueError("Supply one of intent or query.")
         request = query if query is not None else intent
-        result = await anyio.to_thread.run_sync(
-            catalog,
-            jobs.workspace,
-            request,
-            category,
-            page,
-            limit,
-            used or (),
-            images,
-            placement,
-            types,
-            scope,
-            fast,
-            LOAD_SECONDS,
-        )
+        result = await run_sync(catalog, jobs.workspace, request, category, page, limit, used or (), images,
+                                placement, types, scope, fast, LOAD_SECONDS)
         context = trial_context(result)
         search = search_digest(request, category=category, page=page, limit=limit, used=used,
                                placement=placement, types=types, scope=scope)
         if fast or "semantic" in result:
             search = "bm25:" + search
-        if key != "" and not await anyio.to_thread.run_sync(publish_trial, jobs.workspace, key, context, search):
+        if key != "" and not await run_sync(publish_trial, jobs.workspace, key, context, search):
             last_trial = (key, context)
         caption = "each tile shows bypass left and example right"
         if any(item["route"] == "python" for item in result["items"]):
@@ -186,25 +169,10 @@ def register_vfx(registry, jobs):
             if last_trial and last_trial[0] == key:
                 context = last_trial[1]
             elif key:
-                context = await anyio.to_thread.run_sync(read_trial, jobs.workspace, key)
-        result = await anyio.to_thread.run_sync(
-            audition,
-            jobs.workspace,
-            video,
-            start_frame,
-            duration_frames,
-            candidates,
-            cut_frame,
-            images,
-            movie,
-            overlay,
-            include_draft_settings,
-            combine,
-            context,
-            adapt,
-            grants,
-            intent,
-        )
+                context = await run_sync(read_trial, jobs.workspace, key)
+        result = await run_sync(audition, jobs.workspace, video, start_frame, duration_frames, candidates,
+                                cut_frame, images, movie, overlay, include_draft_settings, combine, context, adapt,
+                                grants, intent)
         caption = "bypass first, then candidates on identical columns"
         if result.get("automatic_layer", {}).get("status") == "compared":
             caption = "Bypass, requested effects, layer, then combination. Compare subject clarity and motion."

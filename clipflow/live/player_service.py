@@ -22,7 +22,6 @@ from clipflow.live.activity import revision_key
 from clipflow.live.footage import footage
 from clipflow.live.library_data import Meaning
 from clipflow.live.library_previews import thumbnail
-from clipflow.live.project_files import working_files
 from clipflow.live.versions import current_session, publish, revisions, session_files
 from clipflow.setup import api_keys, removal, settings, taste
 
@@ -582,7 +581,7 @@ class ReviewSession:
     def _deletion_plan(self, row: dict, files: bool) -> dict:
         folder = Path(row["live"])
         _, videos, metadata = live_projects.deletion_files(folder, row["session"])
-        found = working_files(folder, row["session"], self.base, list(self.listed.values())) if files else None
+        found = live_projects.working_files(folder, row["session"], self.base, list(self.listed.values())) if files else None
         return dict(videos=list(map(str, videos.values())), metadata=list(map(str, metadata)),
                     size=sum(path.stat().st_size for path in [*videos.values(), *metadata]),
                     folders=sorted(map(str, found["paths"])) if found else [],

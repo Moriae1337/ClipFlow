@@ -22,6 +22,13 @@ from clipflow.live.versions import file_name, publish, revisions
 from clipflow.live.window.main import LiveWindow
 from clipflow.live.window.panels.media_preview import SystemAudioOutput
 from clipflow.live.window.panels.settings_panel import card_id
+from clipflow.setup import api_keys
+
+
+@pytest.fixture(autouse=True)
+def _isolate_credentials(monkeypatch):
+    # Hidden panels load settings before the user opens them.
+    monkeypatch.setattr(api_keys, "_keyring", lambda: None)
 
 
 def _movie(path: Path, color: str, seconds: float = 2) -> Path:
@@ -138,7 +145,10 @@ def test_resuming_releases_the_stepping_decoder(tmp_path):
     player = window.player
     try:
         assert _wait(lambda: window.meta is not None)
+        assert window.play.toolTip() == "Play (Space)"
+        assert window.mute.accessibleName() == "Mute"
         player.audio.setMuted(True)
+        assert window.mute.accessibleName() == "Unmute"
         player.step(3)
         assert _wait(lambda: window.view.still is not None)
         clock = player._active_clock
@@ -147,6 +157,7 @@ def test_resuming_releases_the_stepping_decoder(tmp_path):
         player.toggle_play()
         assert _wait(lambda: player._active_clock is None)
         assert clock._decoder is None
+        assert window.play.toolTip() == "Pause (Space)"
         player.step(1)
         assert _wait(lambda: window.view.still is not None and player.stepping is None)
     finally:
@@ -278,7 +289,6 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         settings_panel = window.panels["settings"]
         assert projects.isHidden() and not settings_panel.isHidden()
         # General opens first, then Editing, Models and Services; a program keeps its path behind "Change location".
-        from clipflow.setup import api_keys
 
         def shown():
             return [settings_panel.list.item(i).data(Qt.ItemDataRole.UserRole)
@@ -352,27 +362,22 @@ def test_qt_panels_switch_projects_save_settings_and_browse_library(tmp_path, mo
         assert settings_panel.selected_id() == "CLIPFLOW_DATA_DIR"
 
         # Online services keep API keys out of settings.json and never show them back.
-        real = api_keys._keyring
-        api_keys._keyring = lambda: None  # No credential store: the separate owner-only file.
-        try:
-            settings_panel.nav.setCurrentRow(4)
-            settings_panel.list.setCurrentRow(next(i for i, c in enumerate(shown()) if c and c["kind"] == "api_key"))
-            assert settings_panel.selected_id() == "PIXABAY_API_KEY" and not settings_panel.detail.secret.isHidden()
-            settings_panel.detail.secret.setText("pixabay-test-7777")
-            settings_panel.save_key()
-            assert _wait(lambda: settings_panel.detail.message.text().startswith("Saved."))
-            assert settings_panel.detail.secret.text() == "" and "\u20267777" in settings_panel.detail.state.text()
-            assert not settings_panel.detail.test.isHidden()
-            from clipflow.setup import connection
-            monkeypatch.setattr(connection, "check", lambda key: "Verified" if key == "PIXABAY_API_KEY" else "Unexpected")
-            settings_panel.detail.test.click()
-            assert _wait(lambda: settings_panel.detail.message.text() == "Pixabay - Verified")
-            assert "pixabay-test" not in (tmp_path / "settings.json").read_text()
-            settings_panel.save_key(remove=True)
-            assert _wait(lambda: settings_panel.detail.message.text() == "Removed.")
-            assert not (tmp_path / "secrets.json").exists()
-        finally:
-            api_keys._keyring = real
+        settings_panel.nav.setCurrentRow(4)
+        settings_panel.list.setCurrentRow(next(i for i, c in enumerate(shown()) if c and c["kind"] == "api_key"))
+        assert settings_panel.selected_id() == "PIXABAY_API_KEY" and not settings_panel.detail.secret.isHidden()
+        settings_panel.detail.secret.setText("pixabay-test-7777")
+        settings_panel.save_key()
+        assert _wait(lambda: settings_panel.detail.message.text().startswith("Saved."))
+        assert settings_panel.detail.secret.text() == "" and "\u20267777" in settings_panel.detail.state.text()
+        assert not settings_panel.detail.test.isHidden()
+        from clipflow.setup import connection
+        monkeypatch.setattr(connection, "check", lambda key: "Verified" if key == "PIXABAY_API_KEY" else "Unexpected")
+        settings_panel.detail.test.click()
+        assert _wait(lambda: settings_panel.detail.message.text() == "Pixabay - Verified")
+        assert "pixabay-test" not in (tmp_path / "settings.json").read_text()
+        settings_panel.save_key(remove=True)
+        assert _wait(lambda: settings_panel.detail.message.text() == "Removed.")
+        assert not (tmp_path / "secrets.json").exists()
         assert json.loads((tmp_path / "settings.json").read_text())["CLIPFLOW_DATA_DIR"] == str(tmp_path / "data")
 
         settings_panel.nav.setCurrentRow(0)
@@ -567,7 +572,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
 
         # L loops the range; Tab walks the versions round (V02 -> V01 -> V02) and carries the range.
         _key(window, Qt.Key.Key_L)
-        assert window.player.looping and window.loop.text() == "looping"
+        assert window.player.looping and window.loop.accessibleName() == "Stop looping"
         window.event(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Tab, Qt.KeyboardModifier.NoModifier))
         assert _wait(lambda: window.current["path"] == first and window.meta is not None)
         assert window.player.range == [10, 20] and window.player.looping
@@ -577,6 +582,7 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         assert _wait(lambda: window.current["path"] == first and window.meta is not None)
         _key(window, Qt.Key.Key_Escape)
         assert window.player.range == [None, None] and not window.player.looping
+        assert window.loop.toolTip() == "Loop the [ ] range (L)"
 
         # The other note was written on V02; from V01 it shows only as a mapped or missing match.
         _key(window, Qt.Key.Key_N)
@@ -1180,11 +1186,11 @@ def test_qt_r_replays_the_agents_decisions_across_versions(tmp_path):
         assert _wait(lambda: window.replay.steps and "Replay 2/3" in window.replay.title.text())
         assert _wait(lambda: window.meta is not None and abs(window.player.frame_times()[window.player.frame] - 1.25) < 0.05)
         assert abs(window.seek.value() - 1250) < 50
-        assert "V02" in window.replay.title.text() and "made this version" in window.replay.title.text()
+        assert window.replay.title.text() == "Replay 2/3  \u00b7  run 1  \u00b7  V02"
         assert "Warmer faces" in window.replay.body.text()
         # The left arrow steps back a decision: the player opens its version at the time it names.
         _key(window, Qt.Key.Key_Left)
-        assert "Replay 1/3" in window.replay.title.text()
+        assert window.replay.title.text() == "Replay 1/3  \u00b7  run 1  \u00b7  V01"
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 0
                      and abs(window.player.frame_times()[window.player.frame] - 0.5) < 0.05)
         # Stepping onto the newest version keeps the step's time; "latest" must not open it first.
@@ -1193,14 +1199,18 @@ def test_qt_r_replays_the_agents_decisions_across_versions(tmp_path):
                      and abs(window.player.frame_times()[window.player.frame] - 1.25) < 0.05)
         assert window.latest.isChecked()
         _key(window, Qt.Key.Key_Right)
-        assert "Replay 3/3" in window.replay.title.text() and "no time named" in window.replay.times.text()
+        assert "Replay 3/3" in window.replay.title.text() and window.replay.times.isHidden()
         assert _wait(lambda: window.meta is not None and window.versions.currentIndex() == 1)
         # A named time is a link on its version.
         _key(window, Qt.Key.Key_Left)
+        assert window.replay.times.isVisible()
         window.replay.times.linkActivated.emit("1.25")
         assert _wait(lambda: window.meta is not None and abs(window.player.frame_times()[window.player.frame] - 1.25) < 0.05)
         _key(window, Qt.Key.Key_Escape)
         assert window.replay.isHidden()
+        window.replay.show_step(dict(kind="published", run=None, outcome=None, text=""), 7, 10, 6, [])
+        assert window.replay.title.text() == "Replay 7/10  \u00b7  V07"
+        assert window.replay.body.isHidden() and window.replay.times.isHidden()
         # Closed, the arrows step frames again.
         frame = window.player.frame
         _key(window, Qt.Key.Key_Right)

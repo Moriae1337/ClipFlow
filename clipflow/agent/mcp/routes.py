@@ -15,45 +15,6 @@ def tool_meta(category: str, related: list[str], *examples: dict) -> dict:
     return meta
 
 
-class OperationRegistry:
-    """Expose only handlers addressed by the routes."""
-
-    def __init__(self, names, live):
-        from mcp.server.fastmcp.tools import ToolManager
-
-        self.manager = ToolManager()
-        self.names = names
-        self.pending = {}
-        self.live = live
-        self.get_context = None
-
-    def tool(self, **settings):
-        """Keep reachable handlers. Their input and result contracts compile on first use."""
-        def register(fn):
-            name = settings.get("name", fn.__name__)
-            if name in self.names:
-                self.pending[name] = fn, settings
-            return fn
-
-        return register
-
-    def get(self, name):
-        if name in self.pending:
-            fn, settings = self.pending[name]
-            self.manager.add_tool(fn, **settings)
-            self.pending.pop(name, None)
-        return self.manager.get_tool(name)
-
-    async def call(self, name, arguments):
-        """Forward the active request context for approvals and progress."""
-        self.get(name)
-        context = self.get_context() if self.get_context else None
-        return await self.manager.call_tool(name, arguments, context=context, convert_result=True)
-
-    def close(self):
-        self.live.close()
-
-
 def register_operations(server, jobs, live):
     """Bind every operation to a registry sharing the caller's graphics session."""
     from mcp.types import ToolAnnotations
@@ -73,21 +34,6 @@ def register_operations(server, jobs, live):
                      register_masks, register_animation):
         register(server, jobs, read, write)
     register_graphics(server, jobs, live, read, write)
-
-
-def create_operations(jobs, names):
-    """Bind the named operations to one workspace."""
-    from clipflow.agent.mcp.actions.vfx import register_vfx
-    from clipflow.picture.blender.session import LiveSession
-
-    live = LiveSession(getattr(jobs, "workspace", None))
-    registry = OperationRegistry(names, live)
-    register_operations(registry, jobs, live)
-    register_vfx(registry, jobs)
-    missing = names.difference(registry.pending)
-    if missing:
-        raise RuntimeError(f"Missing ClipFlow operations: {sorted(missing)}")
-    return registry
 
 
 # Only these operations can be addressed by an action name.
@@ -167,8 +113,37 @@ class RoutedActions:
     """Own a private registry for this editing session."""
 
     def __init__(self, jobs):
-        names = {name for group in ACTIONS.values() for name in group.values()}
-        self.operations = create_operations(jobs, names)
+        from mcp.server.fastmcp.tools import ToolManager
+
+        from clipflow.agent.mcp.actions.vfx import register_vfx
+        from clipflow.picture.blender.session import LiveSession
+
+        self.live = LiveSession(getattr(jobs, "workspace", None))
+        self.manager = ToolManager()
+        self.get_context = None
+        self.names = {name for group in ACTIONS.values() for name in group.values()}
+        self.pending = {}
+        register_operations(self, jobs, self.live)
+        register_vfx(self, jobs)
+        if missing := self.names.difference(self.pending):
+            raise RuntimeError(f"Missing ClipFlow operations: {sorted(missing)}")
+
+    def tool(self, **settings):
+        """Keep reachable handlers. Their input and result contracts compile on first use."""
+        def register(fn):
+            name = settings.get("name", fn.__name__)
+            if name in self.names:
+                self.pending[name] = fn, settings
+            return fn
+
+        return register
+
+    def get(self, name):
+        if name in self.pending:
+            fn, settings = self.pending[name]
+            self.manager.add_tool(fn, **settings)
+            self.pending.pop(name, None)
+        return self.manager.get_tool(name)
 
     @asynccontextmanager
     async def lifespan(self, server):
@@ -176,7 +151,7 @@ class RoutedActions:
         try:
             yield {}
         finally:
-            self.operations.close()
+            self.live.close()
 
     async def describe(self, group, action=None):
         """List actions by default and expand one input schema on request."""
@@ -199,7 +174,7 @@ class RoutedActions:
             return dict(group=group, action=action, options=model.model_json_schema())
         if action not in ACTIONS[group]:
             raise ValueError(f"Choose a {group} action: {', '.join(ACTIONS[group])}")
-        tool = self.operations.get(ACTIONS[group][action])
+        tool = self.get(ACTIONS[group][action])
         return dict(group=group, action=action, description=tool.description, options=tool.parameters)
 
     async def call(self, group, action, options):
@@ -207,7 +182,7 @@ class RoutedActions:
         if action not in ACTIONS[group]:
             raise ValueError(f"Unknown {group} action. Use project_context(guide_for='{group}').")
         name = ACTIONS[group][action]
-        schema = self.operations.get(name).parameters
+        schema = self.get(name).parameters
         unknown = options.keys() - schema.get("properties", {}).keys()
         missing = set(schema.get("required", ())) - options.keys()
         if unknown or missing:
@@ -215,11 +190,14 @@ class RoutedActions:
                              "Use project_context(guide_for=..., action=...) for fields.")
         if group != "search_online":
             require_local(options)
+        return await self.invoke(name, options)
+
+    async def invoke(self, name, options):
+        """Forward the active request context for approvals and progress."""
         try:
-            result = await self.operations.call(name, options)
+            context = self.get_context() if self.get_context else None
+            result = await self.manager.call_tool(name, options, context=context, convert_result=True)
         except ToolError as error:
             # The shared operations name tools this server does not offer.
             raise ToolError(agent_names(str(error))) from error
-        if isinstance(result, tuple):
-            return result[1]
-        return result
+        return result[1] if isinstance(result, tuple) else result
