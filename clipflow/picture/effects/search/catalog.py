@@ -14,9 +14,14 @@ from clipflow.core.contracts.effects.lights import (
     SWEEP_CONTROLS,
 )
 from clipflow.core.contracts.effects.stylization import STYLE_CONTROLS
-from clipflow.core.contracts.effects.surfaces import SURFACE_CONTROLS, SURFACE_TYPES, SlideMode
 from clipflow.core.contracts.effects.temporal import FIXED, TEMPORAL_CONTROLS
-from clipflow.core.contracts.effects.wipes import WIPE_CONTROLS, WIPE_TYPES
+from clipflow.core.contracts.effects.transition_effects import (
+    SURFACE_CONTROLS,
+    SURFACE_TYPES,
+    WIPE_CONTROLS,
+    WIPE_TYPES,
+    SlideMode,
+)
 from clipflow.picture.effects.effect_recipes import recipe_catalog
 from clipflow.picture.effects.programs.style_presets import builtin_catalog
 

@@ -1,5 +1,6 @@
 """Shared numeric rules for normalized visual effects."""
 
+from dataclasses import dataclass
 from hashlib import sha256
 from math import floor, isfinite
 from typing import Any, ClassVar, Mapping, Tuple, Union
@@ -65,6 +66,30 @@ def within(name: str, value: float, low: float, high: float) -> float:
     if not isfinite(value) or not low - 1e-12 <= value <= high + 1e-12:
         raise ValueError(f"{name} must stay within [{low}, {high}], received {value}.")
     return float(min(high, max(low, value)))
+
+
+@dataclass(frozen=True)
+class Control:
+    """Store scalar bounds in editorial units, independent of adapters."""
+
+    default: float
+    low: float
+    high: float
+    unit: str = "fraction"
+
+
+strength = Control(1, 0, 1)
+center = Control(0.5, 0, 1)
+
+
+def check(name: str, value: float, spec: Control) -> float:
+    """Clamp a value to a control's bounds, rejecting it past rounding error."""
+    return within(name, value, spec.low, spec.high)
+
+
+def bounds(controls: dict[str, Control]) -> dict[str, tuple[float, float]]:
+    """Give the lowest and highest value of each control."""
+    return {name: (spec.low, spec.high) for name, spec in controls.items()}
 
 
 class Bounded(BaseModel):

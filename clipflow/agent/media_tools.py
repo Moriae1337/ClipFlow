@@ -15,18 +15,16 @@ from clipflow.core.workspace import Workspace
 def search_overlays(workspace: Workspace, query: str, folders: Optional[list[str]], page: int, limit: int,
                     providers: Optional[list[str]] = None) -> dict:
     """Browse local overlay candidates without opening media."""
-    from clipflow.picture.overlays.providers import registry
+    from clipflow.picture.overlays.local_overlays import LocalOverlays
 
-    libraries = registry(workspace, folders)
-    selected = ["local"] if providers is None else providers
-    if len(selected) != 1 or selected[0] not in libraries:
+    if providers is not None and (len(providers) != 1 or providers[0] != "local"):
         raise ValueError("Select one registered overlay provider: local")
-    return libraries[selected[0]].search(query, page, limit)
+    return LocalOverlays(workspace, folders).search(query, page, limit)
 
 
 def inspect_provider_overlay(workspace: Workspace, asset_id: str, frames: int = 6) -> dict:
     """Preview a single online candidate."""
-    from clipflow.picture.overlays.providers import online_asset
+    from clipflow.picture.overlays.pixabay import online_asset
 
     provider, key = online_asset(workspace, asset_id)
     return provider.inspect(key, frames)
@@ -34,7 +32,7 @@ def inspect_provider_overlay(workspace: Workspace, asset_id: str, frames: int = 
 
 def import_provider_overlay(workspace: Workspace, asset_id: str, quality: str) -> dict:
     """Acquire the chosen size and return a workspace path."""
-    from clipflow.picture.overlays.providers import online_asset
+    from clipflow.picture.overlays.pixabay import online_asset
 
     provider, key = online_asset(workspace, asset_id)
     return provider.import_asset(key, quality)
@@ -42,23 +40,20 @@ def import_provider_overlay(workspace: Workspace, asset_id: str, quality: str) -
 
 def inspect_overlay(workspace: Workspace, path: Optional[str] = None, frames: int = 6, asset_id: Optional[str] = None) -> dict:
     """Sample a local overlay independently of its placement."""
-    from clipflow.picture.overlays.local_overlays import inspect_overlay
-    from clipflow.picture.overlays.providers import registry, resolve
+    from clipflow.picture.overlays.local_overlays import LocalOverlays, inspect_overlay
 
     if path is not None and asset_id is None:
         return inspect_overlay(workspace, path, frames)
     if path is None and asset_id is not None:
-        provider, key = resolve(registry(workspace), asset_id)
-        return provider.inspect(key, frames)
+        return LocalOverlays(workspace).inspect(asset_id, frames)
     raise ValueError("Supply exactly one of path or asset_id")
 
 
 def import_overlay(workspace: Workspace, asset_id: str) -> dict:
     """Return a workspace path and the provider's provenance record."""
-    from clipflow.picture.overlays.providers import registry, resolve
+    from clipflow.picture.overlays.local_overlays import LocalOverlays
 
-    provider, key = resolve(registry(workspace), asset_id)
-    return provider.import_asset(key)
+    return LocalOverlays(workspace).import_asset(asset_id)
 
 
 def composite_layers(workspace: Workspace, video: str, layers: list) -> dict:

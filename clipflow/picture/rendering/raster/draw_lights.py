@@ -16,7 +16,7 @@ from clipflow.core.contracts.effects.lights import (
 from clipflow.picture.rendering.grade import Bloom
 from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, encode_rgb, hex_color, straight_rgb
 from clipflow.picture.rendering.raster.blurs import offset, soften
-from clipflow.picture.rendering.raster.draw_fractal_noise import noise_field
+from clipflow.picture.rendering.raster.draw_generators import noise_field
 from clipflow.picture.rendering.raster.fields import cached_field
 from clipflow.picture.rendering.raster.rows import by_rows
 

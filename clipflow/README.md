@@ -40,7 +40,9 @@ Larger folders are divided by topic:
 | How cuts land on the music | `editing/cut/sequence_timing.py` |
 | Notes the agent gets after a cut | `editing/cut/cut_notes.py` |
 | Which line is spoken and when | `editing/dialogue/` |
-| How an effect looks | `picture/rendering/raster/draw_lights.py`, its settings in `core/contracts/effects/lights.py`; the same pair for the others |
+| How an effect looks | [Effect settings and drawing](#effect-settings-and-drawing) |
+| Inspect, extract or batch-apply project effects | [project_effects.py](editing/project/project_effects.py) |
+| Apply animation to frames or render a video | [animation_video.py](picture/rendering/animation_video.py) |
 | The list of effects and their search | `picture/effects/search/` |
 | Effects written in Python | `picture/effects/python/` |
 | Saved edit styles | `editing/styles.py` |
@@ -48,9 +50,9 @@ Larger folders are divided by topic:
 | Masks | `picture/segmentation/` |
 | Running exported ONNX models, choice of card | `core/onnx_runtime.py`; which are installed, `setup/exported.py` |
 | Volume, ducking, sound processing | `sound/mix/` |
-| Sound search and library | `sound/sfx/` |
+| Sound search and library | [sound_search.py](sound/sfx/sound_search.py) for queries, [indexing/](sound/sfx/indexing/) for audio analysis, storage and ranking |
 | Review rounds, comments and drawings the agent gets | `agent/edit_workflow.py` |
-| What the agent is told: at the start and at each step | `agent/mcp/instructions.py`, `agent/mcp/advice.py` |
+| What the agent is told: at the start and at each step | `agent/mcp/advice.py` |
 | Size and frame rate of an edit | `agent/edit_defaults.py`; what the user picks in the player is in `live/edit_format.py`, moving a project to another rate in `editing/project/project_revision.py` |
 | Agent Memory: the user's rules for every edit | `setup/taste.py` |
 | The player window | `live/window/main.py` owns versions, files and format. Playback, full screen and keys live beside it. For review see `panels/notes.py` and `panels/changes_panel.py` |
@@ -58,3 +60,16 @@ Larger folders are divided by topic:
 | Projects: the list, deleting one | `live/projects.py` includes the working files that belong to each edit |
 
 `sdk.py` is for edit scripts, and `moved.py` keeps former module names working.
+
+## Effect settings and drawing
+
+| Effect | Settings | Drawing |
+|---|---|---|
+| Gradients, patterns and noise | [generators.py](core/contracts/effects/generators.py) | [draw_generators.py](picture/rendering/raster/draw_generators.py) |
+| Wipes and surface transitions | [transition_effects.py](core/contracts/effects/transition_effects.py) | [draw_transitions.py](picture/rendering/raster/draw_transitions.py) |
+| Warps and meshes | [warps.py](core/contracts/effects/warps.py) | [draw_warps.py](picture/rendering/raster/draw_warps.py) |
+| Lights | [lights.py](core/contracts/effects/lights.py) | [draw_lights.py](picture/rendering/raster/draw_lights.py) |
+| Layer blending | [compositing.py](core/contracts/effects/compositing.py) | [blend.py](picture/rendering/raster/blend.py) |
+
+[effect_sampling.py](core/contracts/effects/effect_sampling.py) handles shared parameter bounds and animation curves.
+[stack_cpu.py](picture/rendering/raster/stack_cpu.py) runs the effects in order.

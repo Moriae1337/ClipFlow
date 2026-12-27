@@ -5,8 +5,7 @@ from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
-from clipflow.core.contracts.effects.effect_sampling import Animated, Bounded, check_canvas
-from clipflow.core.contracts.effects.lights import Control, bounds
+from clipflow.core.contracts.effects.effect_sampling import Animated, Bounded, Control, bounds, check_canvas
 
 _EDGE = {
     "smooth": Control(0.001, 0, 0.025, "sigma in short sides"),

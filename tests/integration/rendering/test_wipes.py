@@ -3,7 +3,7 @@
 import numpy as np
 
 from clipflow.core.contracts.effects.transition import Transition
-from clipflow.picture.rendering.raster.draw_wipes import reveal
+from clipflow.picture.rendering.raster.draw_transitions import reveal
 
 
 def test_linear_and_radial_order():

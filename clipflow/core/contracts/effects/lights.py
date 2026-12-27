@@ -5,23 +5,20 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from clipflow.core.contracts.effects.effect_sampling import Animated, Bounded, check_canvas, resolve, within
-from clipflow.core.contracts.effects.fractal_noise import NoiseSample
+from clipflow.core.contracts.effects.effect_sampling import (
+    Animated,
+    Bounded,
+    Control,
+    bounds,
+    center,
+    check,
+    check_canvas,
+    resolve,
+    strength,
+)
+from clipflow.core.contracts.effects.generators import NoiseSample
 from clipflow.core.contracts.scalar_curve import key_values
 
-
-@dataclass(frozen=True)
-class Control:
-    """Store scalar bounds in editorial units, independent of adapters."""
-
-    default: float
-    low: float
-    high: float
-    unit: str = "fraction"
-
-
-strength = Control(1, 0, 1)
-center = Control(0.5, 0, 1)
 radius = Control(0.015, 0.0001, 0.25, "fraction of short side")
 light = {"radius": radius, "intensity": Control(0.35, 0, 1)}
 LIGHT_CONTROLS = {
@@ -48,16 +45,6 @@ LIGHT_CONTROLS = {
     "halation": {**light, "threshold": Control(0.6, 0, 0.999), "softness": Control(0.2, 0.001, 1)},
 }
 TINTED = {"bloom", "glow", "flash", "halation"}
-
-
-def check(name: str, value: float, spec: Control) -> float:
-    """Clamp a value to a control's bounds, rejecting it past rounding error."""
-    return within(name, value, spec.low, spec.high)
-
-
-def bounds(controls: dict[str, Control]) -> dict[str, tuple[float, float]]:
-    """Give the lowest and highest value of each control."""
-    return {name: (spec.low, spec.high) for name, spec in controls.items()}
 
 
 LightKind = Literal["flash", "bloom", "glow", "vignette", "halation", "rgb_split"]

@@ -7,8 +7,8 @@ from pydantic import BaseModel
 from clipflow.core.contracts.effects.effect_stack import ApplyNode, EffectGraph, EffectStack
 from clipflow.core.contracts.effects.lights import LightSweepEffect
 from clipflow.core.contracts.effects.transform import CameraShakeEffect, MotionTileEffect, TransformEffect
+from clipflow.core.contracts.effects.transition_effects import LinearWipe
 from clipflow.core.contracts.effects.visual_recipe import TimedRecipe, VisualRecipe
-from clipflow.core.contracts.effects.wipes import LinearWipe
 from clipflow.core.contracts.plan import PlanTransition
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarKey
 

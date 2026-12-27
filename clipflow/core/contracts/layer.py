@@ -18,11 +18,11 @@ from clipflow.core.contracts.effects.compositing import (
     Despill,
     LayerMask,
     LayerMatte,
+    Opacity,
     Strength,
     validate_curves,
 )
 from clipflow.core.contracts.effects.effect_stack import EffectStack
-from clipflow.core.contracts.effects.layer_effects import Opacity
 
 
 class GraphicsSource(BaseModel):

@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from clipflow.core.contracts.effects.blur import BlurEffect
+from clipflow.core.contracts.effects.compositing import MotionBlur
 from clipflow.core.contracts.effects.effect_stack import EffectStack, MaskEffect, OpacityEffect
-from clipflow.core.contracts.effects.layer_effects import MotionBlur
 from clipflow.core.contracts.effects.transform import TransformEffect
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarKey
 from clipflow.picture.rendering.raster.stack_cpu import render_stack

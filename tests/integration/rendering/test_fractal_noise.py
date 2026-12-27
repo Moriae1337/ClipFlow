@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from clipflow.core.contracts.effects.effect_stack import EffectStack
-from clipflow.core.contracts.effects.fractal_noise import FractalNoise
+from clipflow.core.contracts.effects.generators import FractalNoise
 from clipflow.core.contracts.effects.visual_recipe import TrackMatte
 from clipflow.picture.rendering.raster.matte import matte_frames
 from clipflow.picture.rendering.raster.stack_cpu import render_stack

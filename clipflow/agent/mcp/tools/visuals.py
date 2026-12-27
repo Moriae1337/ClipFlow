@@ -8,7 +8,7 @@ from clipflow.agent.mcp.guides import EFFECT_ACTIONS
 from clipflow.agent.mcp.render_review import TaskScope
 from clipflow.agent.mcp.replies import compact_report
 from clipflow.editing import components
-from clipflow.editing.project.project_effects import project_effects
+from clipflow.editing.project.project_effects import BatchAdjustment, apply_batch, project_effects
 from clipflow.editing.styles import STYLE_ACTIONS
 
 
@@ -69,12 +69,10 @@ def register_visuals(server, jobs, actions, reviews, render, local):
             options = {**preset["grade"], **options}
             del options["ref"]
         if action == "adjust" and "plan" in options:
-            from clipflow.editing.project.batch_effects import BatchAdjustment, apply_batch
-
             return await run_sync(apply_batch, jobs.workspace, BatchAdjustment.model_validate(options))
         if action in EFFECT_ACTIONS:
-            request = EFFECT_ACTIONS[action].model_validate(options)
-            return await run_sync(project_effects, jobs.workspace, request)
+            effect = EFFECT_ACTIONS[action].model_validate(options)
+            return await run_sync(project_effects, jobs.workspace, effect)
         if action in STYLE_ACTIONS:
             model, run = STYLE_ACTIONS[action]
             return await run_sync(run, jobs.workspace, model.model_validate(options))

@@ -1,6 +1,6 @@
 import pytest
 
-from clipflow.core.contracts.effects.layer_effects import Opacity
+from clipflow.core.contracts.effects.compositing import Opacity
 
 
 @pytest.mark.parametrize("bad", [2])

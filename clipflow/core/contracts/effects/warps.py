@@ -13,7 +13,7 @@ from clipflow.core.contracts.effects.effect_sampling import (
     check_progress,
     resolve,
 )
-from clipflow.core.contracts.effects.fractal_noise import FractalNoise, NoiseSample
+from clipflow.core.contracts.effects.generators import FractalNoise, NoiseSample
 from clipflow.core.contracts.effects.transform import TileMode
 
 Point = Tuple[float, float]

@@ -13,9 +13,8 @@ from uuid import uuid4
 import numpy as np
 
 from clipflow.core.contracts.composition import Composition
-from clipflow.core.contracts.effects.compositing import BlendMode, Despill, LayerMask, LayerMatte
+from clipflow.core.contracts.effects.compositing import BlendMode, Despill, LayerMask, LayerMatte, Opacity
 from clipflow.core.contracts.effects.effect_stack import EffectStack
-from clipflow.core.contracts.effects.layer_effects import Opacity
 from clipflow.core.contracts.layer import LayerGrade, VisualLayer
 from clipflow.core.contracts.mask import MaskRegistry
 from clipflow.core.contracts.scalar_curve import ScalarCurve

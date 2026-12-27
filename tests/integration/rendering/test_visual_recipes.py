@@ -10,8 +10,7 @@ from clipflow.core.contracts.plan import PlanTransition
 from clipflow.core.files import digest_json
 from clipflow.picture.effects.effect_recipes import visual_recipe
 from clipflow.picture.rendering.compositor import composite_frame, render_transition_frame
-from clipflow.picture.rendering.raster.draw_surfaces import render_surface
-from clipflow.picture.rendering.raster.draw_wipes import reveal
+from clipflow.picture.rendering.raster.draw_transitions import render_surface, reveal
 from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
 BASELINE = json.loads((Path(__file__).parents[2] / "fixtures/visual_recipes.json").read_bytes())

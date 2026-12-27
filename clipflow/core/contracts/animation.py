@@ -9,14 +9,8 @@ from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
-from clipflow.core.contracts.effects.lights import (
-    LIGHT_CONTROLS,
-    TINTED,
-    Control,
-    center,
-    check,
-    strength,
-)
+from clipflow.core.contracts.effects.effect_sampling import Control, center, check, strength
+from clipflow.core.contracts.effects.lights import LIGHT_CONTROLS, TINTED
 from clipflow.core.contracts.mask import Mask, MaskReference
 from clipflow.core.contracts.scalar_curve import ScalarCurve
 
