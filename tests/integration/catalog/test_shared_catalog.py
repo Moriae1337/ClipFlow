@@ -10,21 +10,21 @@ import pytest
 from clipflow.core.contracts.media import CandidateSegment
 from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
 from clipflow.source import preparation
-from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
 from clipflow.source.dialogue.transcript_store import (
     SpeechCache,
     get_transcript,
     latest_transcript_id,
     save_transcript,
 )
-from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
 
 def _index(catalog, video):
     shots = [CandidateSegment(asset_id="x", file_path=str(video), source_start=a, source_end=a + 2, scene_id=i)
              for i, a in enumerate((0.0, 2.0))]
     with SourceCatalog(catalog) as database:
-        return database.import_source(video, shots, analysis_version=SOURCE_ANALYSIS_VERSION)
+        source_id = database.import_source(video, shots, analysis_version=LEGACY_ANALYSIS_VERSION)
+        return database.get_analysis(source_id)
 
 
 @pytest.fixture
@@ -47,10 +47,13 @@ def test_earlier_workspace_analysis_is_reused_without_changing_it(tmp_path, vide
     (tmp_path / "library/workspaces/broken").mkdir()
     (tmp_path / "library/workspaces/broken/catalog.sqlite3").write_bytes(b"not a database")
     before = hashlib.sha256(earlier.read_bytes()).hexdigest()
-    monkeypatch.setattr(preparation, "index_source", lambda *args: pytest.fail("analysed again"))
+    monkeypatch.setattr(preparation, "_recognize_early", lambda *_: None)
+    monkeypatch.setattr(preparation, "analyze_source_any_rate", lambda *args: pytest.fail("analysed again"))
     shared = tmp_path / "library/catalog.sqlite3"
 
-    found = preparation.ensure_shots(video, shared)
+    assert preparation._prepare_shots(video.resolve(), shared) == (2, None)
+    with SourceCatalog(shared) as database:
+        found = database.get_analysis(first["source_id"])
 
     assert [s["shot_id"] for s in found["shots"]] == [s["shot_id"] for s in first["shots"]]
     assert (shared.parent / "speech-cache/cf-speech-1.json").is_file()

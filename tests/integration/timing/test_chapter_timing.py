@@ -4,7 +4,6 @@
 import pytest
 
 from clipflow.core.contracts.sound.music import BeatPoint, MusicAnalysis
-from tests.helpers.catalog_fixtures import library as library
 
 
 def test_forty_seconds_preserves_twenty_shots_and_four_chapters():

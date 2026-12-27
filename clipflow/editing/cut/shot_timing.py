@@ -16,7 +16,6 @@ from clipflow.editing.review.inspection_cache import cached_safe_spans
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 from clipflow.source.catalog.catalog_store import SourceCatalog
 from clipflow.source.scenes.scene_inspection import inspect_visual_sources
-from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
 
 def analyze_music_with_activity(*args, **kwargs):
@@ -88,7 +87,7 @@ def _cut_locks(times, count: int, start: float, duration: float):
 def _indexed_shots(database: Path, report: dict, video) -> tuple[Path, list[CandidateSegment]]:
     """Match an assembly to the catalog: its source file and shots in order."""
     with SourceCatalog(database) as catalog:
-        snapshot = catalog.get_source_analysis(report["source_id"], SOURCE_ANALYSIS_VERSION)
+        snapshot = catalog.get_analysis(report["source_id"])
         if snapshot is None or snapshot["analysis_id"] != report["analysis_id"]:
             raise ValueError("Sequence does not match the current indexed source")
         source = Path(video or snapshot["source_path"]).resolve()

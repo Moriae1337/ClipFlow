@@ -7,9 +7,9 @@ import math
 import platform
 from pathlib import Path
 
+from clipflow.core.files import digest_json as payload_identity
 from clipflow.core.files import write_json_atomic
 from clipflow.source.catalog.catalog_cache import source_signature
-from clipflow.source.catalog.catalog_store import payload_identity
 from clipflow.source.scenes.scene_inspection import resolve_scene_workers
 
 

@@ -84,7 +84,6 @@ def _read_evidence(cut: "CutAttempt") -> _Evidence:
     from clipflow.editing.cut.free_cut import resolve_shot_ids, trim_range
     from clipflow.source.catalog.catalog_cache import fingerprint_source
     from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     shots, lines, trims = cut.shots or [], cut.lines, cut.trims
     source_id = fingerprint_source(cut.video)
@@ -106,7 +105,7 @@ def _read_evidence(cut: "CutAttempt") -> _Evidence:
                 raise ValueError("transcript_id changed; refresh find_lines before selecting dialogue")
             transcript = shared["transcript"]
             speech = spoken_spans(transcript.model_dump(mode="json")) if transcript is not None else None
-        snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
+        snapshot = database.get_analysis(source_id)
     if lines and transcript is None:
         transcript = manual_audio(cut.video, lines)
     spans = line_spans(transcript, lines) if lines else []

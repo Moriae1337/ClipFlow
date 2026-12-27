@@ -306,10 +306,9 @@ def plan_song(video: PathLike, chapters: List[dict], *, catalog: PathLike, song:
     """
     from clipflow.source.catalog.catalog_cache import fingerprint_source
     from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
     with SourceCatalog(Path(catalog)) as database:
-        snapshot = database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+        snapshot = database.get_analysis(fingerprint_source(video))
     if snapshot is None:
         raise ValueError(f"{Path(video).name} has no analysed shots; call prepare_source first")
     planned: List[Dict[str, Any]] = []

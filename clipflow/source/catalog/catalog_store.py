@@ -1,4 +1,4 @@
-"""Store and search the shared catalog of videos, shots and descriptions."""
+"""Store and reuse source shots, motion profiles and earlier workspace analyses."""
 
 from __future__ import annotations
 
@@ -20,15 +20,8 @@ from clipflow.core.sqlite import (
 )
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 
-
-def encode_json(value: Any) -> str:
-    """Serialize canonical catalog JSON without accepting nonfinite values."""
-    return canonical_json_dumps(value)
-
-
-def payload_identity(value: Any) -> str:
-    """Hash the exact canonical JSON bytes used by durable catalog identities."""
-    return digest_json(value)
+# Saved cuts can still reference shots from before the windowed detector.
+LEGACY_ANALYSIS_VERSION = "source-v1-content-verified-farneback-160x120-step4"
 
 
 def _finite(value: Any) -> bool:
@@ -38,7 +31,7 @@ def _finite(value: Any) -> bool:
 
 def prepare_motion_profiles(
     profiles: Optional[Iterable[dict[str, Any]]], bounds: Container[tuple[float, float]]
-) -> dict[tuple[float, float], dict[str, Any]]:
+) -> dict[tuple[float, float], str]:
     """Validate measured source-time samples without filling missing evidence."""
     result = {}
     for profile in profiles or []:
@@ -67,14 +60,13 @@ def prepare_motion_profiles(
             ):
                 raise ValueError("Motion samples must be finite, ordered and within source bounds")
             previous = time
-        encode_json(profile)
-        result[key] = profile
+        result[key] = canonical_json_dumps(profile)
     return result
 
 
 def prepare_candidates(
     path: Path, candidates: Iterable[CandidateSegment], analysis_version: str
-) -> dict[tuple[float, float], dict[str, Any]]:
+) -> dict[tuple[float, float], str]:
     """Validate source intervals and JSON before hashing or opening a write transaction.
 
     Args:
@@ -96,35 +88,8 @@ def prepare_candidates(
             not _finite(candidate.peak_motion_time) or not key[0] <= candidate.peak_motion_time < key[1]
         ):
             raise ValueError("Motion peak must lie within the source candidate")
-        prepared[key] = candidate.model_dump(exclude={"asset_id", "file_path"})
-        encode_json(prepared[key])
+        prepared[key] = canonical_json_dumps(candidate.model_dump(exclude={"asset_id", "file_path"}))
     return prepared
-
-
-# One published analysis per source. A direct import has no queue manifest.
-_SCOPE = """WITH scope AS (
- SELECT a.analysis_id,a.source_id,a.version,p.path FROM sources p
- JOIN analyses a ON a.source_id=p.source_id AND a.version=COALESCE(
-   (SELECT v.version FROM analyses v WHERE v.source_id=p.source_id AND v.version=?),
-   (SELECT j.analysis_version FROM indexing_jobs j JOIN window_manifests USING(job_id)
-    WHERE j.source_id=p.source_id AND j.status='succeeded' ORDER BY j.job_id LIMIT 1),
-   (SELECT w.version FROM analyses w WHERE w.source_id=p.source_id AND w.version LIKE ?
-    ORDER BY w.rowid LIMIT 1)
- )
-)"""
-
-
-def _scope_params(preferred_version):
-    return preferred_version, WINDOW_ANALYSIS_ALGORITHM + "-%"
-
-
-def preferred_analysis_version(connection, source_id, preferred_version):
-    """Select the same published version used for coverage and library search."""
-    row = connection.execute(
-        _SCOPE + " SELECT version FROM scope WHERE source_id=?",
-        (*_scope_params(preferred_version), source_id),
-    ).fetchone()
-    return row[0] if row else None
 
 
 # Parents come before the rows that reference them.
@@ -137,38 +102,13 @@ _ADOPTED = {
 }
 
 
-def adopt_earlier(source_id: str, catalog: Union[str, Path]) -> bool:
-    """Reuse an analysis made when each workspace kept its own catalog under `workspaces`.
-
-    Speech results are copied too, so Whisper does not run again. Earlier folders stay unchanged.
-    """
-    catalog = Path(catalog).resolve()
-    earlier_catalogs = sorted(catalog.parent.glob("workspaces/*/catalog.sqlite3"))
-    if not earlier_catalogs:
-        return False
-    adopted, speech = False, catalog.parent / "speech-cache"
-    with SourceCatalog(catalog) as database:
-        for earlier in earlier_catalogs:
-            try:
-                if not database.adopt(source_id, earlier):
-                    continue
-                adopted = True
-                for entry in earlier.parent.glob("speech-cache/*.json"):
-                    if not (speech / entry.name).exists():
-                        speech.mkdir(exist_ok=True)
-                        shutil.copy2(entry, speech / entry.name)
-            except (sqlite3.Error, OSError):
-                continue  # an unreadable earlier catalog only means a new analysis
-    return adopted
-
-
 class SourceCatalog:
     """Keep durable analyses in a versioned SQLite file outside cache eviction."""
 
     def __init__(self, path: Union[str, Path]):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self.connection = connect_sqlite(path)
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.connection = connect_sqlite(self.path)
         try:
             migrate(self.connection)
         except BaseException:
@@ -181,7 +121,24 @@ class SourceCatalog:
     def __exit__(self, *args):
         self.connection.close()
 
-    def adopt(self, source_id: str, earlier: Path) -> bool:
+    def adopt_earlier(self, source_id: str) -> bool:
+        """Reuse shots and cached speech from earlier read-only workspace catalogs."""
+        root = self.path.resolve().parent
+        adopted, speech = False, root / "speech-cache"
+        for earlier in sorted(root.glob("workspaces/*/catalog.sqlite3")):
+            try:
+                if not self._adopt(source_id, earlier):
+                    continue
+                adopted = True
+                for entry in earlier.parent.glob("speech-cache/*.json"):
+                    if not (speech / entry.name).exists():
+                        speech.mkdir(exist_ok=True)
+                        shutil.copy2(entry, speech / entry.name)
+            except (sqlite3.Error, OSError):
+                continue  # An unreadable earlier catalog only means a new analysis.
+        return adopted
+
+    def _adopt(self, source_id: str, earlier: Path) -> bool:
         """Copy one source's shots and transcripts from an earlier catalog, which is only read.
 
         Shot and transcript ids depend on content, so saved edits keep pointing at the same rows.
@@ -204,25 +161,35 @@ class SourceCatalog:
                     self.connection.executemany(f"INSERT OR IGNORE INTO {table} VALUES ({marks})", found)
         return True
 
-    def get_source_analysis(self, source_id: str, legacy_version: str):
-        """Read the preferred published snapshot using the library's selection order.
-
-        `file_path` is where the source was last indexed. The same video may lie in several folders,
-        so callers read frames from the file they were given instead.
-        """
-        version = preferred_analysis_version(self.connection, source_id, legacy_version)
-        return self.get_analysis(source_id, version) if version is not None else None
-
-    def get_analysis(self, source_id: str, analysis_version: str):
-        """Read a complete published snapshot in chronological source order."""
-        row = self.connection.execute(
-            """SELECT a.analysis_id, s.path FROM analyses a
-            JOIN sources s ON s.source_id=a.source_id WHERE a.source_id=? AND a.version=?""",
-            (source_id, analysis_version),
+    def _analysis(self, source_id: str, version: str | None = None):
+        """Prefer the requested version, otherwise legacy, published job, then direct import."""
+        return self.connection.execute(
+            """SELECT a.analysis_id, s.path, a.version FROM analyses a JOIN sources s USING(source_id)
+            WHERE a.source_id=:source AND a.version=COALESCE(
+                :version,
+                (SELECT version FROM analyses WHERE source_id=:source AND version=:legacy),
+                (SELECT analysis_version FROM indexing_jobs JOIN window_manifests USING(job_id)
+                 WHERE source_id=:source AND status='succeeded' ORDER BY job_id LIMIT 1),
+                (SELECT version FROM analyses WHERE source_id=:source AND version LIKE :pattern
+                 ORDER BY rowid LIMIT 1)
+            )""",
+            dict(source=source_id, version=version, legacy=LEGACY_ANALYSIS_VERSION,
+                 pattern=WINDOW_ANALYSIS_ALGORITHM + "-%"),
         ).fetchone()
+
+    def shot_count(self, source_id: str) -> int | None:
+        """Count stored shots without loading a video's motion samples."""
+        row = self._analysis(source_id)
         if row is None:
             return None
-        analysis_id, path = row
+        return self.connection.execute("SELECT count(*) FROM shots WHERE analysis_id=?", (row[0],)).fetchone()[0]
+
+    def get_analysis(self, source_id: str, analysis_version: str | None = None):
+        """Return shots in source order. The stored path may point to another copy of the video."""
+        row = self._analysis(source_id, analysis_version)
+        if row is None:
+            return None
+        analysis_id, path, analysis_version = row
         shots = self.connection.execute(
             """SELECT shot_id, candidate_json, motion_json FROM shots
             WHERE analysis_id=? ORDER BY source_start, source_end, shot_id""",
@@ -245,8 +212,8 @@ class SourceCatalog:
 
     def import_source(
         self, path: Path, candidates, *, analysis_version: str, motion_profiles=None, expected_digest=None
-    ):
-        """Atomically publish prepared candidates and optional source-time motion.
+    ) -> str:
+        """Publish candidates and optional motion atomically and return the source ID.
 
         Raises:
             ValueError: Invalid evidence, changed content or conflicting snapshot coverage.
@@ -257,7 +224,7 @@ class SourceCatalog:
         source_id = fingerprint_source(path)
         if expected_digest is not None and source_id != expected_digest:
             raise ValueError("Source changed since analysis started")
-        analysis_id = payload_identity([source_id, analysis_version])
+        analysis_id = digest_json([source_id, analysis_version])
         with atomic_write(self.connection):
             existing = self.connection.execute(
                 "SELECT source_start, source_end FROM shots WHERE analysis_id=?", (analysis_id,)
@@ -271,17 +238,11 @@ class SourceCatalog:
             self.connection.execute(
                 "INSERT OR IGNORE INTO analyses VALUES (?, ?, ?)", (analysis_id, source_id, analysis_version)
             )
-            for key, candidate in prepared.items():
-                self.connection.execute(
-                    """INSERT INTO shots VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(shot_id) DO UPDATE SET candidate_json=excluded.candidate_json,
-                        motion_json=COALESCE(excluded.motion_json, shots.motion_json)""",
-                    (
-                        payload_identity([analysis_id, *key]),
-                        analysis_id,
-                        *key,
-                        encode_json(candidate),
-                        encode_json(profiles[key]) if key in profiles else None,
-                    ),
-                )
-        return self.get_analysis(source_id, analysis_version)
+            self.connection.executemany(
+                """INSERT INTO shots VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(shot_id) DO UPDATE SET candidate_json=excluded.candidate_json,
+                    motion_json=COALESCE(excluded.motion_json, shots.motion_json)""",
+                ((digest_json([analysis_id, *key]), analysis_id, *key, candidate, profiles.get(key))
+                 for key, candidate in prepared.items()),
+            )
+        return source_id

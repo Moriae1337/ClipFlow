@@ -8,18 +8,16 @@ from contextvars import ContextVar, copy_context
 from dataclasses import asdict
 from pathlib import Path
 from threading import Thread
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Union
 from uuid import uuid4
 
-from clipflow.core.contracts.media import CandidateSegment
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
 from clipflow.core.files import file_digest
 from clipflow.core.processes import record_operation
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_store import SpeechCache
+from clipflow.source.dialogue.transcript_store import SpeechCache, save_transcript
 from clipflow.source.inventory import probe_video
-from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 from clipflow.source.scenes.shot_windows import analyze_source_any_rate, window_version
 
 logger = logging.getLogger(__name__)
@@ -27,7 +25,7 @@ logger = logging.getLogger(__name__)
 PathLike = Union[str, Path]
 
 
-def transcribe_document(video, *, cache_dir):
+def transcribe_document(video, *, cache_dir) -> SpeechAnalysis:
     """Return the transcript document of a source, recognizing it once per cache.
 
     Raises:
@@ -44,7 +42,7 @@ def transcribe_document(video, *, cache_dir):
         raise ValueError("Source has no readable dialogue audio")
     if Path(analysis.file_path).resolve() != Path(video).resolve():
         raise ValueError("Transcript belongs to a different source")
-    return analysis.model_dump()
+    return analysis
 
 
 def isolate_verified_dialogue_stems(options, directory):
@@ -114,108 +112,48 @@ def validate_transcript(analysis: SpeechAnalysis) -> None:
             word_end = word.end
 
 
-def index_source(video_path: PathLike, catalog_path: PathLike, *, workers=8):
-    """Persist one source, reusing any complete catalog analysis of the same content.
-
-    New sources are cut by parallel constant-frame-rate windows; variable-frame-rate sources are
-    cut from a cached CFR proxy next to the catalog, keeping original identity and seconds.
-
-    Args:
-        workers: Concurrent decode windows for a new analysis (1–16).
-
-    Raises:
-        ValueError: Changed or variable-frame-rate source, incomplete evidence or unsafe destination.
-    """
-    source = Path(video_path).resolve()
-    if source == Path(catalog_path).resolve():
-        raise ValueError("Catalog destination must differ from the source video")
-    digest = fingerprint_source(source)
-    with SourceCatalog(catalog_path) as catalog:
-        # Legacy and windowed analyses are both reusable; library upgrades must not re-cut a source.
-        existing = catalog.get_source_analysis(digest, SOURCE_ANALYSIS_VERSION)
-        profiles = None
-        if existing:
-            candidates = [
-                CandidateSegment.model_validate({**shot["candidate"], "file_path": str(source)})
-                for shot in existing["shots"]
-            ]
-            version, origin = existing["analysis_version"], "catalog"
-        else:
-            proxies = Path(catalog_path).resolve().parent / "proxies"
-            measured = analyze_source_any_rate(source, digest, probe_video(source), proxies, workers=workers)
-            if fingerprint_source(source) != digest:
-                raise ValueError("Source changed during analysis")
-            if not measured.complete or len(measured.motion_profiles) != len(measured.candidates):
-                raise ValueError("Incomplete source motion evidence or scene detection")
-            candidates = measured.candidates
-            profiles = [asdict(profile) for profile in measured.motion_profiles]
-            version, origin = window_version(), "analysis"
-        snapshot = catalog.import_source(
-            source,
-            candidates,
-            analysis_version=version,
-            motion_profiles=profiles,
-            expected_digest=digest,
-        )
-    return {**snapshot, "indexing_origin": origin}
-
-
 shots_ready: ContextVar[Optional[Callable[[int, float], None]]] = ContextVar("shots_ready", default=None)
 
 
-def known_shots(video: PathLike, catalog: PathLike) -> dict | None:
-    """Return the stored shot analysis of a source, or `None` when the catalog has none."""
-    from clipflow.source.catalog.catalog_cache import fingerprint_source
-    from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
-
-    if not Path(catalog).is_file():
-        return None
+def _prepare_shots(video: Path, catalog: Path) -> tuple[int, Thread | None]:
+    """Reuse published shots or start speech recognition alongside a new analysis."""
+    if video == catalog:
+        raise ValueError("Catalog destination must differ from the source video")
+    digest = fingerprint_source(video)
     with SourceCatalog(catalog) as database:
-        return database.get_source_analysis(fingerprint_source(video), SOURCE_ANALYSIS_VERSION)
+        count = database.shot_count(digest)
+        if count is not None:
+            return count, None
+
+        early = _recognize_early(video, catalog)
+        if database.adopt_earlier(digest):
+            count = database.shot_count(digest)
+            if count is not None:
+                return count, early
+
+        measured = analyze_source_any_rate(video, digest, probe_video(video), catalog.parent / "proxies")
+        if fingerprint_source(video) != digest:
+            raise ValueError("Source changed during analysis")
+        if not measured.complete or len(measured.motion_profiles) != len(measured.candidates):
+            raise ValueError("Incomplete source motion evidence or scene detection")
+        database.import_source(
+            video,
+            measured.candidates,
+            analysis_version=window_version(),
+            motion_profiles=[asdict(profile) for profile in measured.motion_profiles],
+            expected_digest=digest,
+        )
+        return len(measured.candidates), early
 
 
-def speech_cache(catalog: PathLike) -> Path:
-    """Return the transcript cache beside a catalog, so a new run does not recognize the same source again."""
-    return Path(catalog).resolve().parent / "speech-cache"
-
-
-def ensure_shots(video: PathLike, catalog: PathLike) -> dict:
-    """Return the source's shot analysis, cutting and storing it first when the catalog has none."""
-    from clipflow.source.catalog.catalog_cache import fingerprint_source
-    from clipflow.source.catalog.catalog_store import SourceCatalog, adopt_earlier
-    from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
-
-    snapshot = known_shots(video, catalog)
-    if snapshot is None:
-        source_id = fingerprint_source(video)
-        if not adopt_earlier(source_id, catalog):
-            index_source(video, catalog)
-        with SourceCatalog(catalog) as database:
-            snapshot = database.get_source_analysis(source_id, SOURCE_ANALYSIS_VERSION)
-    return snapshot
-
-
-def ensure_transcript(video: PathLike, catalog: PathLike) -> Tuple[dict, str]:
-    """Return the source's transcript document and stored id; Whisper runs once, cached beside the catalog.
-
-    Raises:
-        ValueError: The source has no readable dialogue audio or its transcript is invalid.
-    """
-    from clipflow.core.contracts.sound.speech import SpeechAnalysis
-    from clipflow.source.catalog.catalog_cache import fingerprint_source
-    from clipflow.source.catalog.catalog_store import SourceCatalog
-    from clipflow.source.dialogue.transcript_store import save_transcript
-
-    # The transcription service keys its results by the resolved path.
-    video = Path(video).resolve()
+def ensure_transcript(video: Path, catalog: Path) -> int:
+    """Store validated speech and count nonempty lines."""
     source_id = fingerprint_source(video)
-    document = transcribe_document(video, cache_dir=speech_cache(catalog))
-    analysis = SpeechAnalysis.model_validate(document)
+    analysis = transcribe_document(video, cache_dir=catalog.parent / "speech-cache")
     validate_transcript(analysis)
     with SourceCatalog(catalog) as database:
-        transcript_id = save_transcript(database.connection, source_id, analysis)
-    return document, transcript_id
+        save_transcript(database.connection, source_id, analysis)
+    return sum(1 for segment in analysis.segments if segment.text.strip())
 
 
 def _recognize_early(video: Path, catalog: Path) -> Thread | None:
@@ -231,7 +169,7 @@ def _recognize_early(video: Path, catalog: Path) -> Thread | None:
 
     def recognize():
         try:
-            transcribe_document(video, cache_dir=speech_cache(catalog))
+            transcribe_document(video, cache_dir=catalog.parent / "speech-cache")
         except Exception as error:
             logger.info("Early speech recognition stopped: %s", error)
 
@@ -248,21 +186,20 @@ def prepare_source(video: PathLike, catalog: PathLike) -> Dict[str, Any]:
         shots; `transcript` explains a source without usable speech, which still gets its shots.
     """
     clock = time.monotonic()
-    early = None if known_shots(video, catalog) else _recognize_early(Path(video).resolve(), Path(catalog))
-    snapshot = ensure_shots(video, catalog)
+    video, catalog = Path(video).resolve(), Path(catalog).resolve()
+    count, early = _prepare_shots(video, catalog)
     seconds = dict(shots=round(time.monotonic() - clock, 1))
-    record_operation("source.shots", time.monotonic() - clock, count=len(snapshot["shots"]))
+    record_operation("source.shots", time.monotonic() - clock, count=count)
     notify = shots_ready.get()
     if notify is not None:
-        notify(len(snapshot["shots"]), seconds["shots"])
+        notify(count, seconds["shots"])
     clock = time.monotonic()
     if early is not None:
         early.join()
     try:
-        document, _ = ensure_transcript(video, catalog)
-        lines, note = sum(1 for s in document.get("segments", []) if str(s.get("text", "")).strip()), "ready"
+        lines, note = ensure_transcript(video, catalog), "ready"
     except ValueError as error:  # no speech is a usable music-only source, not a failure
         lines, note = 0, str(error)
     seconds["transcript"] = round(time.monotonic() - clock, 1)
     record_operation("source.transcript", time.monotonic() - clock, count=lines)
-    return dict(shots=len(snapshot["shots"]), lines=lines, transcript=note, seconds=seconds)
+    return dict(shots=count, lines=lines, transcript=note, seconds=seconds)

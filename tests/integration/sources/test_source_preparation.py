@@ -2,82 +2,52 @@ import threading
 
 import pytest
 
-# Imported before any test patches clipflow.source.catalog: these modules bind SourceCatalog at import time.
+from clipflow.core.contracts.media import CandidateSegment
+from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
 from clipflow.source import preparation
+from clipflow.source.catalog.catalog_store import LEGACY_ANALYSIS_VERSION, SourceCatalog
 from clipflow.source.dialogue import whisper
-
-
-class FakeCatalog:
-    snapshots: dict = {}
-    saved: list = []
-
-    def __init__(self, path):
-        self.connection = object()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def get_source_analysis(self, source_id, version):
-        return self.snapshots.get(source_id)
+from clipflow.source.dialogue.transcript_store import get_transcript, latest_transcript_id
 
 
 @pytest.fixture
-def catalog(monkeypatch, tmp_path):
-    FakeCatalog.snapshots, FakeCatalog.saved = {}, []
-    monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", FakeCatalog)
-    monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda path: "src")
-    path = tmp_path / "catalog.sqlite3"
-    path.write_bytes(b"")
-    return path
+def indexed(tmp_path):
+    video, catalog = tmp_path / "v.mp4", tmp_path / "catalog.sqlite3"
+    video.write_bytes(b"video")
+    shots = [CandidateSegment(asset_id="v", file_path=str(video), source_start=i, source_end=i + 1)
+             for i in range(3)]
+    with SourceCatalog(catalog) as database:
+        source_id = database.import_source(video, shots, analysis_version=LEGACY_ANALYSIS_VERSION)
+    return video, catalog, source_id
 
 
-def test_ensure_shots_reuses_the_catalog_and_indexes_only_a_new_source(monkeypatch, catalog):
-    from clipflow.source import preparation as indexing
-
-    calls = []
-
-    def index(video, path):
-        calls.append(video)
-        FakeCatalog.snapshots["src"] = dict(shots=[1, 2])
-
-    monkeypatch.setattr(indexing, "index_source", index)
-    assert preparation.ensure_shots("v.mp4", catalog) == dict(shots=[1, 2]) and calls == ["v.mp4"]
-    assert preparation.ensure_shots("v.mp4", catalog) == dict(shots=[1, 2]) and calls == ["v.mp4"]
-
-
-def test_prepare_source_keeps_shots_of_a_source_without_speech(monkeypatch, catalog):
-    from clipflow.source import preparation as dialogue_generation
-
-    FakeCatalog.snapshots["src"] = dict(shots=[1, 2, 3])
+def test_prepare_source_keeps_shots_of_a_source_without_speech(monkeypatch, indexed):
+    video, catalog, _ = indexed
 
     def silent(*args, **kwargs):
         raise ValueError("Source has no readable dialogue audio")
 
-    monkeypatch.setattr(dialogue_generation, "transcribe_document", silent)
-    result = preparation.prepare_source("v.mp4", catalog)
+    monkeypatch.setattr(preparation, "transcribe_document", silent)
+    result = preparation.prepare_source(video, catalog)
     assert (result["shots"], result["lines"], result["transcript"]) == (3, 0, "Source has no readable dialogue audio")
     assert set(result["seconds"]) == {"shots", "transcript"}
 
 
-def test_ensure_transcript_caches_beside_the_catalog_and_stores_it(monkeypatch, catalog):
-    from clipflow.source import preparation as dialogue_generation
+def test_prepare_source_caches_beside_the_catalog_and_stores_speech(monkeypatch, indexed):
+    video, catalog, source_id = indexed
+    analysis = SpeechAnalysis(file_path=str(video), duration=3, segments=[
+        SpeechSegment(start=0, end=1, text="Hi."), SpeechSegment(start=1, end=2, text=" ")
+    ])
 
-    seen = {}
-    document = dict(segments=[dict(start=0.0, end=1.0, text="hi", words=[])], language="uk", duration=5.0)
+    def transcribe(path, *, cache_dir):
+        assert cache_dir == catalog.parent / "speech-cache"
+        return analysis
 
-    def transcribe(video, *, cache_dir):
-        seen.update(cache_dir=cache_dir)
-        return document
-
-    monkeypatch.setattr(dialogue_generation, "transcribe_document", transcribe)
-    monkeypatch.setattr("clipflow.core.contracts.sound.speech.SpeechAnalysis.model_validate", lambda doc: doc)
-    monkeypatch.setattr("clipflow.source.preparation.validate_transcript", lambda analysis: None)
-    monkeypatch.setattr("clipflow.source.dialogue.transcript_store.save_transcript", lambda connection, source_id, analysis: "src:t")
-    assert preparation.ensure_transcript("v.mp4", catalog) == (document, "src:t")
-    assert seen == dict(cache_dir=catalog.resolve().parent / "speech-cache")
+    monkeypatch.setattr(preparation, "transcribe_document", transcribe)
+    assert preparation.prepare_source(video, catalog)["lines"] == 1
+    with SourceCatalog(catalog) as database:
+        revision = latest_transcript_id(database.connection, source_id)
+        assert get_transcript(database.connection, revision) == analysis
 
 
 def test_lines_report_a_preparing_transcript_instead_of_failing(monkeypatch, tmp_path):
@@ -151,16 +121,23 @@ def test_speech_is_recognized_beside_the_shots_only_on_a_card(tmp_path, monkeypa
         heard.set()
         raise RuntimeError("an early problem must not stop the shots")
 
-    def shots(path, catalog):
+    def shots(path):
         if card:
             assert heard.wait(10)
         order.append("shots")
-        return {"shots": [1, 2]}
+        return {"duration_seconds": 2.0}
 
     monkeypatch.setattr(whisper.FasterWhisperEngine, "has_cuda", lambda self: card)
     monkeypatch.setattr(preparation, "transcribe_document", transcribe)
-    monkeypatch.setattr(preparation, "ensure_shots", shots)
-    monkeypatch.setattr(preparation, "ensure_transcript", lambda *_: ({"segments": [{"text": "Go."}]}, "id"))
+    monkeypatch.setattr(preparation, "probe_video", shots)
+    from clipflow.core.contracts.media import SourceAnalysis, SourceMotionProfile
+
+    measured = SourceAnalysis(
+        [CandidateSegment(asset_id="v", file_path=str(video), source_start=i, source_end=i + 1) for i in range(2)],
+        [SourceMotionProfile(i, i + 1, 30, (), True) for i in range(2)], complete=True,
+    )
+    monkeypatch.setattr(preparation, "analyze_source_any_rate", lambda *_: measured)
+    monkeypatch.setattr(preparation, "ensure_transcript", lambda *_: 1)
 
     result = preparation.prepare_source(video, tmp_path / "catalog.sqlite")
     assert (result["shots"], result["lines"]) == (2, 1)
