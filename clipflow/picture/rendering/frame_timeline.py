@@ -119,7 +119,7 @@ def timeline_video_parts(edit_plan: EditPlan, fps: int) -> tuple[list[VideoPart]
 def has_effects(plan: EditPlan) -> bool:
     """Return whether preview needs the editable effect frame pipe."""
     return bool(plan.transitions) or any(
-        clip.effect_stack and clip.effect_stack.effects for clip in plan.clips
+        clip.framing or (clip.effect_stack and clip.effect_stack.effects) for clip in plan.clips
     )
 
 

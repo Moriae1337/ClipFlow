@@ -1,4 +1,4 @@
-"""Evaluate forward playback across time-remapping keyframes."""
+"""Evaluate forward, held and reversed playback across time-remapping keyframes."""
 
 from bisect import bisect_right
 from dataclasses import dataclass
@@ -32,7 +32,7 @@ def reaches_frame(target: float, timestamp: float) -> bool:
 class TimeHandle:
     """Control playback speed and temporal influence.
 
-    :ivar speed: Source seconds per second of playback.
+    :ivar speed: Source seconds per second of playback in the segment's own direction. 0 eases to a stop.
     :ivar influence: Percentage of the segment's timeline duration.
     """
 
@@ -40,8 +40,8 @@ class TimeHandle:
     influence: float = 100.0 / 3.0
 
     def __post_init__(self) -> None:
-        if not _finite(self.speed) or self.speed <= 0:
-            raise ValueError("Handle speed must be finite and positive.")
+        if not _finite(self.speed) or self.speed < 0:
+            raise ValueError("Handle speed must be finite and nonnegative. Reverse with a lower source at the next key.")
         if not _finite(self.influence) or not 0.1 <= self.influence <= 100:
             raise ValueError("Handle influence must be between 0.1 and 100 percent.")
 
@@ -64,7 +64,7 @@ class TimeKeyframe:
 
 
 def _reach(handle: Optional[TimeHandle], average_speed: float) -> Tuple[float, float]:
-    """Return positive handle lengths as fractions of each axis."""
+    """Return nonnegative handle lengths as fractions of each axis."""
     if handle is None:
         return 1 / 3, 1 / 3
     x = handle.influence / 100
@@ -72,13 +72,17 @@ def _reach(handle: Optional[TimeHandle], average_speed: float) -> Tuple[float, f
 
 
 def _check_forward(a: float, b: float) -> None:
-    """Require a positive derivative everywhere on a normalized axis."""
+    """Require a positive derivative inside a normalized axis. It may be zero at the keys."""
     # With r = u / (1 - u), the derivative has the sign of
     # a + 2*(1 - a - b)*r + b*r**2. Crossing handles alone are safe.
-    if not (isfinite(a) and isfinite(b) and a > 0 and b > 0):
+    if not (isfinite(a) and isfinite(b) and a >= 0 and b >= 0):
         raise ValueError("Invalid handle length.")
-    if a + b >= 2 or 1 - a - b <= -sqrt(a * b):
-        raise ValueError("Time map must not stop or reverse within a segment.")
+    if min(a, b) == 0:
+        if max(a, b) <= 1:
+            return
+    elif a + b < 2 and 1 - a - b > -sqrt(a * b):
+        return
+    raise ValueError("Time map must not stop or turn between two keys. Put a key where it stops or turns.")
 
 
 def _controls(left: TimeKeyframe, right: TimeKeyframe, speed: float) -> Tuple[float, float, float, float]:
@@ -96,20 +100,26 @@ def source_at(left: TimeKeyframe, right: TimeKeyframe, at: float) -> float:
     """Return source seconds at a clip-local time between two keyframes.
 
     A missing handle follows the segment's average speed at one-third influence.
+    A lower source at the right key plays backward, an equal one holds the frame.
 
     Raises:
-        ValueError: If the segment is not forward or the time lies outside it.
+        ValueError: If playback time does not increase or the time lies outside the segment.
     """
     duration = right.at - left.at
     span = right.source - left.source
-    if duration <= 0 or span <= 0:
-        raise ValueError("Timeline and source times must both increase.")
+    if duration <= 0:
+        raise ValueError("Keyframe playback times must increase.")
     if not _finite(at) or not left.at <= at <= right.at:
         raise ValueError("Sample time must be inside the segment.")
 
+    if span == 0:
+        if any(handle is not None and handle.speed for handle in (left.outgoing, right.incoming)):
+            raise ValueError("Handles of a held segment need speed 0.")
+        return left.source
+
     position = (at - left.at) / duration
     if left.outgoing is not None or right.incoming is not None:
-        x1, x2, y1, y2 = _controls(left, right, span / duration)
+        x1, x2, y1, y2 = _controls(left, right, abs(span) / duration)
         # Influence changes timeline coordinates, so u is not elapsed time.
         u = _solve_bezier(x1, x2, position)
         position = _bezier(0, y1, 1 - y2, 1, u)
@@ -134,6 +144,17 @@ class TimeMap:
         for left, right in zip(self.keyframes, self.keyframes[1:]):
             source_at(left, right, left.at)
 
+    @property
+    def source_range(self) -> Tuple[float, float]:
+        """Return the lowest and highest source seconds. Keys are the extremes of every segment."""
+        sources = [key.source for key in self.keyframes]
+        return min(sources), max(sources)
+
+    @property
+    def forward(self) -> bool:
+        """Whether source time never decreases."""
+        return all(a.source <= b.source for a, b in zip(self.keyframes, self.keyframes[1:]))
+
     def _segment(self, times: Tuple[float, ...], value: float) -> Tuple[TimeKeyframe, TimeKeyframe]:
         """Return the keys around a value: the segment after a key, or before the last one."""
         if not _finite(value) or not times[0] <= value <= times[-1]:
@@ -148,8 +169,12 @@ class TimeMap:
         return source_at(left, right, at)
 
     def timeline_at(self, source: float) -> float:
-        """Return clip-local playback seconds for a source time in seconds."""
-        left, right = self._segment(tuple(k.source for k in self.keyframes), source)
+        """Return the first clip-local playback second that shows a source time in seconds."""
+        low, high = self.source_range
+        if not _finite(source) or not low <= source <= high:
+            raise ValueError("Sample time must be inside the segment.")
+        left, right = next((a, b) for a, b in zip(self.keyframes, self.keyframes[1:])
+                           if min(a.source, b.source) <= source <= max(a.source, b.source))
         if source == left.source:
             return left.at
         if source == right.source:
@@ -158,7 +183,7 @@ class TimeMap:
         span = right.source - left.source
         position = (source - left.source) / span
         if left.outgoing is not None or right.incoming is not None:
-            x1, x2, y1, y2 = _controls(left, right, span / duration)
+            x1, x2, y1, y2 = _controls(left, right, abs(span) / duration)
             u = _solve_bezier(y1, y2, position)
             position = _bezier(0, x1, 1 - x2, 1, u)
         return left.at + position * duration

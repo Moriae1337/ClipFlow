@@ -14,6 +14,42 @@ from clipflow.picture.rendering.enhance.interpolation import InterpolationSessio
 from clipflow.picture.rendering.frame_decoder import DecodedFrame, decode_frames, write_frames
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock, VideoPart
 
+REVERSE_WINDOW = 0.5  # Source seconds held decoded, which bounds memory on large frames.
+
+
+def _forward_pairs(path, targets, start, end, clock):
+    """Yield the frame on screen and the next one for targets that never go back, decoding once."""
+    with closing(decode_frames(path, start, end, clock)) as frames:
+        current = next(frames, None)
+        if current is None:
+            raise ValueError("No source frames available.")
+        following = next(frames, None)
+        for target in targets:
+            while following is not None and following.timestamp < end and reaches_frame(target, following.timestamp):
+                current = following
+                following = next(frames, None)
+            yield target, current, following
+
+
+def _turning_pairs(path, targets, start, end, clock):
+    """Yield the same pairs for targets that also go back, decoding short windows in the travel direction."""
+    low, high, held = 0.0, -1.0, []
+    for i, target in enumerate(targets):
+        if not low <= target <= high:
+            ahead = next((t for t in targets[i + 1:] if t != target), target)
+            if ahead > target and target < end:
+                low, high = target, min(end, target + REVERSE_WINDOW)
+            else:
+                low, high = max(start, min(target, end) - REVERSE_WINDOW), min(end, target + 1e-6)
+            with closing(decode_frames(path, low, high, clock)) as frames:
+                held = list(frames)
+            if not held:
+                raise ValueError("No source frames available.")
+        k = 0
+        while k + 1 < len(held) and held[k + 1].timestamp < end and reaches_frame(target, held[k + 1].timestamp):
+            k += 1
+        yield target, held[k], held[k + 1] if k + 1 < len(held) else None
+
 
 def select_mapped_frames(
     path: str,
@@ -24,45 +60,21 @@ def select_mapped_frames(
     interpolation: str = "off",
     session: Optional[InterpolationSession] = None,
 ) -> Generator[DecodedFrame, None, None]:
-    """Stream source frames selected by a forward time map."""
+    """Stream source frames selected by a time map that may hold or reverse."""
     targets = time_map.sample_frames(frame_count)
     if interpolation != "off" and session is None:
         session = InterpolationSession()
 
-    with closing(
-        decode_frames(
-            path,
-            time_map.keyframes[0].source,
-            time_map.keyframes[-1].source,
-            clock,
-        )
-    ) as frames:
-        current = next(frames, None)
-        if current is None:
-            raise ValueError("No source frames available.")
-
-        following = next(frames, None)
-
-        for target in targets:
-            while (
-                following is not None
-                and following.timestamp < time_map.keyframes[-1].source
-                and reaches_frame(target, following.timestamp)
-            ):
-                current = following
-                following = next(frames, None)
-
+    start, end = time_map.source_range
+    if start == end:
+        end = start + 1e-3  # A held frame still needs an interval to decode.
+    pairs = _forward_pairs if time_map.forward else _turning_pairs
+    with closing(pairs(path, targets, start, end, clock)) as selected:
+        for target, current, following in selected:
             if session is None:
                 yield current
             else:
-                yield session.select(
-                    interpolation,
-                    current,
-                    following,
-                    target,
-                    time_map.keyframes[0].source,
-                    time_map.keyframes[-1].source,
-                )
+                yield session.select(interpolation, current, following, target, start, end)
 
 
 def has_unit_speed(clip: TimelineClip) -> bool:

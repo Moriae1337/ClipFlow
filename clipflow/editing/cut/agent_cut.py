@@ -114,7 +114,7 @@ def clip_sheet(clip: dict, k: int) -> List[bytes]:
 
         item = TimelineClip.model_validate(clip)
         assert item.time_map is not None
-        frames = item.time_map.sample_frames(max(1, round(item.clip_duration * 30)))
+        frames = [t if t < b else b - edge for t in item.time_map.sample_frames(max(1, round(item.clip_duration * 30)))]
         marks = (("START", frames[0]), ("MIDDLE", frames[len(frames) // 2]), ("END", frames[-1]))
     return create_timed_frame_sheets(clip["asset_path"], [t for _, t in marks], column_width=512, columns=3,
                                      per_sheet=3, labels=[f"clip {k} {name}" for name, _ in marks])

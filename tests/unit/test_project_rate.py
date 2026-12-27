@@ -9,7 +9,8 @@ from clipflow.editing.project.project_revision import change_rate
 
 
 def plan(fps=24, **fields):
-    clips = [dict(asset_path=f"{i}.mp4", source_start=0, source_end=2, timeline_start=i * 2, timeline_end=i * 2 + 2)
+    clips = [dict(asset_path=f"{i}.mp4", source_start=0, source_end=2, timeline_start=i * 2, timeline_end=i * 2 + 2,
+                  framing=dict(x=0.3, zoom=1.5))
              for i in range(3)]
     edit = dict(clips=clips, music_path="song.wav", music_start=0, music_end=6, **fields.pop("edit", {}))
     return ProjectPlan.model_validate(dict(edit=edit, fps=fps, **fields))
@@ -50,21 +51,24 @@ def test_parts_that_follow_their_media_frame_by_frame_are_left_to_the_agent(fiel
 def test_every_field_counted_in_frames_is_known():
     """A new frame-counted field must be handled in `change_rate` before it is added here."""
     found = set()
+    seen = set()
 
-    def visit(kind, seen):
+    def visit(kind):
         for part in typing.get_args(kind):
-            visit(part, seen)
+            visit(part)
         if inspect.isclass(kind) and issubclass(kind, BaseModel) and kind not in seen:
+            seen.add(kind)
             for name, field in kind.model_fields.items():
                 if kind is ProjectPlan and name in ("layers", "audio", "audio_lock"):
                     continue  # Layers are refused; sound is timed in seconds.
                 if any(word in f"{name} {field.description or ''}".lower() for word in ("frame", "fps", "tail", "head")):
                     found.add((kind.__name__, name))
-                visit(field.annotation, seen | {kind})
+                visit(field.annotation)
         elif isinstance(kind, typing.TypeVar):
-            visit(kind.__bound__, seen)
+            visit(kind.__bound__)
 
-    visit(ProjectPlan, frozenset())
+    visit(ProjectPlan)
+    found.discard(("TimelineClip", "framing"))  # Spatial crop, unchanged by a rate conversion.
     assert found == {
         ("ProjectPlan", "fps"), ("ProjectPlan", "animation"), ("Marker", "frame"), ("EditPlan", "transition_fps"),
         ("PlanTransition", "duration_frames"), ("PlanTransition", "left_tail"), ("PlanTransition", "right_head"),

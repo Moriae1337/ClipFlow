@@ -53,11 +53,11 @@ def render_time_map(workspace: Workspace, plan: EditPlan, width: int, height: in
     if not (
         plan.transitions
         or any(
-            clip.time_map is not None or (clip.effect_stack and clip.effect_stack.effects)
+            clip.time_map is not None or clip.framing or (clip.effect_stack and clip.effect_stack.effects)
             for clip in plan.clips
         )
     ):
-        raise ValueError("Provide a time_map, nonempty effect_stack or transition.")
+        raise ValueError("Provide a time_map, framing, nonempty effect_stack or transition.")
     if min(width, height, fps) <= 0 or width % 2 or height % 2:
         raise ValueError("Expected positive even dimensions and a positive FPS.")
     if plan.transitions and fps != plan.transition_fps:

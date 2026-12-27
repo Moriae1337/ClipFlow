@@ -3,12 +3,25 @@
 from math import isfinite
 from typing import List, Literal, Optional, Tuple
 
-from pydantic import BaseModel, Field, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.effects.transition import Transition, TransitionWindow, validate_windows
 from clipflow.core.contracts.retiming import playback_duration
 from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
+
+
+class Framing(BaseModel):
+    """Fill the output frame with a crop taken from the source at full resolution.
+
+    x and y are the crop center as fractions of the source picture, kept inside it. zoom above 1 crops tighter.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
+
+    x: float = Field(default=0.5, ge=0, le=1)
+    y: float = Field(default=0.5, ge=0, le=1)
+    zoom: float = Field(default=1.0, ge=1, le=20)
 
 
 class TimelineClip(BaseModel):
@@ -46,6 +59,11 @@ class TimelineClip(BaseModel):
         description="Ordered layer effects over clip-local playback progress, before transitions.",
     )
 
+    framing: Optional[Framing] = Field(
+        default=None,
+        description="Crop that fills the output frame, before effects. Null fits the whole picture inside it.",
+    )
+
     @model_serializer(mode="wrap")
     def serialize_clip(self, handler):
         """Preserve the serialized shape of constant-speed clips."""
@@ -56,6 +74,8 @@ class TimelineClip(BaseModel):
             data.pop("interpolation", None)
         if self.effect_stack is None:
             data.pop("effect_stack", None)
+        if self.framing is None:
+            data.pop("framing", None)
         return data
 
     @property
@@ -85,13 +105,15 @@ class TimelineClip(BaseModel):
 
             first = self.time_map.keyframes[0]
             last = self.time_map.keyframes[-1]
-            if (
-                abs(first.at) > 1e-3
-                or abs(last.at - self.clip_duration) > 1e-3
-                or abs(first.source - self.source_start) > 1e-3
-                or abs(last.source - self.source_end) > 1e-3
-            ):
-                raise ValueError("Time map must match clip boundaries.")
+            low, high = self.time_map.source_range
+            if low == high:  # One held frame only has to lie inside the interval.
+                matches = self.source_start <= low < self.source_end
+            else:
+                matches = abs(low - self.source_start) <= 1e-3 and abs(high - self.source_end) <= 1e-3
+            if abs(first.at) > 1e-3 or abs(last.at - self.clip_duration) > 1e-3 or not matches:
+                raise ValueError(
+                    "Time map must match clip boundaries: source_start is its lowest source, source_end the highest."
+                )
             return self
 
         if self.interpolation != "off" and self.speed == 1.0:

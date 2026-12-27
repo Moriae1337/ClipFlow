@@ -22,7 +22,7 @@ def test_invalid_coordinates_and_handles(value):
             TimeHandle(*args)
 
 
-@pytest.mark.parametrize("speed,influence", [(0, 50), (1, 0.09), (1, 100.01)])
+@pytest.mark.parametrize("speed,influence", [(-1, 50), (1, 0.09), (1, 100.01)])
 def test_handle_limits(speed, influence):
     with pytest.raises(ValueError):
         TimeHandle(speed, influence)
@@ -46,3 +46,27 @@ def test_frame_sampling_follows_curve_through_internal_keys():
     assert all(a < b for a, b in zip(frames, frames[1:]))
     for i, source in enumerate(frames):
         assert curve.timeline_at(source) == pytest.approx(i / 60, abs=1e-9)
+
+
+def test_curve_eases_to_a_stop_holds_and_returns():
+    stop = TimeHandle(0, 60)
+    curve = TimeMap((TimeKeyframe(0, 12), TimeKeyframe(1, 13, incoming=stop),
+                     TimeKeyframe(1.5, 13, outgoing=stop), TimeKeyframe(2.5, 12.5)))
+    frames = curve.sample_frames(150)
+    assert curve.source_range == (12, 13) and not curve.forward
+    assert all(a < b for a, b in zip(frames[:60], frames[1:61]))
+    assert set(frames[60:91]) == {13}
+    assert all(a > b for a, b in zip(frames[90:], frames[91:]))
+    assert frames[60] - frames[59] < 1e-3  # The stop is gradual.
+    assert curve.timeline_at(12.75) < 1  # The first pass answers for a repeated source time.
+    assert curve.timeline_at(13) == 1
+
+
+@pytest.mark.parametrize("keys", [
+    (TimeKeyframe(1, 2), TimeKeyframe(1, 3)),
+    (TimeKeyframe(0, 2, outgoing=TimeHandle(1)), TimeKeyframe(1, 2)),
+    (TimeKeyframe(0, 2, outgoing=TimeHandle(4, 100)), TimeKeyframe(1, 3)),
+])
+def test_unusable_segments_are_rejected(keys):
+    with pytest.raises(ValueError):
+        TimeMap(keys)

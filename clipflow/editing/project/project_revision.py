@@ -8,7 +8,7 @@ from clipflow.core.workspace import Workspace
 from clipflow.editing.project.project_render import load_project_plan
 from clipflow.picture.rendering.frame_timeline import timeline_video_parts
 
-_FIELDS = {"source_start", "source_end", "speed", "time_map", "interpolation", "effect_stack"}
+_FIELDS = {"source_start", "source_end", "speed", "time_map", "interpolation", "effect_stack", "framing"}
 
 
 def revise_clips(workspace: Workspace, plan: Union[str, ProjectPlan], changes: list[dict]) -> ProjectPlan:

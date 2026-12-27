@@ -127,11 +127,13 @@ def register_picture(server, jobs, read, write):
 
     @server.tool(annotations=write)
     async def render_time_map(plan: EditPlan, width: int = 1280, height: int = 720, fps: int = 30) -> dict:
-        """Render slow motion, clip effects, transitions or forward time maps to an MP4 and editable plan.
+        """Render slow motion, reverse, clip effects, transitions or time maps to an MP4 and editable plan.
 
         For smooth slow motion within one shot, pair clip.time_map with clip.interpolation="rife"
         when available. Check mapped_decisions.rife for emitted frames and motion_review for warnings.
         Use workspace video paths and a separate audio file for music_path. A time_map is optional.
+        For another output shape set clip.framing (x, y center and zoom), which crops the original pixels.
+        Scaling a letterboxed picture with transform blurs it.
         Set clip.effect_stack.effects in order (transform, motion_tile, camera_shake, mask, blur,
         directional_blur, zoom_blur, spin_blur, sharpen, camera_lens_blur, compound_blur, box_blur,
         displacement_map, turbulent_displace, wave_warp, twirl, bulge, ripple, optics_compensation,
@@ -286,7 +288,8 @@ def register_picture(server, jobs, read, write):
         Local limited-range SDR only, no native AE, Fusion or CapCut transition export.
 
         Use look_song and inspect_frames first. Set clip time_map.keyframes with clip-local
-        at and video-relative source seconds. Place clips on the original music clock.
+        at and video-relative source seconds. A lower source at the next key plays backward, an equal
+        one holds. source_start and source_end stay the lowest and highest source. Place clips on the original music clock.
         Split shots at hard cuts. Keep dialogue at 1x. Per mapped clip choose interpolation
         off (default), rife (continuous), film (nearest eighth), or auto (prefer RIFE).
         Use matching SDR YUV420P source sizes. Inspect output and mapped_decisions.

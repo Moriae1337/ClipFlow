@@ -247,6 +247,8 @@ def _clip_changes(other: dict, clip: dict, zero_old: float, start: float, end: f
         found.append(_change(start, end, "speed", "changed", text))
     if other.get("interpolation", "off") != clip.get("interpolation", "off"):
         found.append(_change(start, end, "speed", "changed", f"interpolation {clip.get('interpolation', 'off')}"))
+    if other.get("framing") != clip.get("framing"):
+        found.append(_change(start, end, "effect", "changed", "framing"))
     if other.get("effect_stack") != clip.get("effect_stack"):
         found.append(_change(start, end, "effect", "changed",
                              "effects " + _difference(_kinds(other.get("effect_stack")),

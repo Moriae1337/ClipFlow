@@ -128,3 +128,27 @@ def test_video_matte_offset_shortage_and_opaque_alpha(media):
         list(matte_frames(matte, 1000, 4, 4))
     with pytest.raises(ValueError, match="alpha"):
         next(matte_frames(TrackMatte(asset_path=source, mode="alpha"), 1, 4, 4))
+
+
+def test_framing_crops_source_pixels(media, tmp_path):
+    source = tmp_path / "columns.mkv"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+         "nullsrc=size=320x180:rate=20:duration=1,geq=lum='16+200*mod(floor(X/2)\\,2)*gt(X\\,159)':cb=128:cr=128",
+         "-pix_fmt", "yuv420p", "-c:v", "ffv1", str(source)],
+        check=True, timeout=15,
+    )
+    base = dict(asset_path=str(source), source_start=0, source_end=0.5, timeline_start=1, timeline_end=1.5)
+    assert "framing" not in TimelineClip(**base).model_dump(mode="json")
+    seen = {}
+    for x in (0, 1):
+        plan = EditPlan(music_path=media[1], music_start=1, music_end=1.5,
+                        clips=[TimelineClip(**base, framing=dict(x=x, y=0.5))])
+        output = tmp_path / f"{x}.mp4"
+        render_preview(plan, str(output), 90, 160, 20)
+        import av
+
+        with av.open(str(output)) as container:
+            seen[x] = next(container.decode(video=0)).to_ndarray()[:160]
+    assert seen[0].shape == (160, 90) and seen[0].max() < 20  # The dark left side, without bars or a squeeze.
+    assert seen[1].std() > 40  # Two-pixel columns survive only when the crop comes from the source.

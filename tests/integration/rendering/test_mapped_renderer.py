@@ -170,3 +170,22 @@ def test_failure_preserves_destination_and_removes_scratch(media, tmp_path, monk
         render_preview(plan, str(output), 160, 90, 20)
     assert output.read_bytes() == b"old"
     assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("keys", [
+    ((0, 0.25), (0.5, 1.5), (0.8, 1.5), (2, 0.1)),
+    ((0, 1.9), (1, 0)),
+    ((0, 0.5), (1, 0.5)),
+])
+def test_reverse_and_hold_show_the_requested_frames(media, tmp_path, keys):
+    video, music, _ = media
+    curve = TimeMap(tuple(TimeKeyframe(at, source) for at, source in keys))
+    low, high = curve.source_range
+    end = high if high > low else low + 0.1
+    shot = TimelineClip(asset_path=video, source_start=low, source_end=end, timeline_start=1,
+                        timeline_end=1 + keys[-1][0], time_map=curve)
+    plan = EditPlan(music_path=music, music_start=1, music_end=1 + keys[-1][0], clips=[shot])
+    output = tmp_path / "reverse.mp4"
+    render_preview(plan, str(output), 160, 90, 20)
+    last = round(high * 20) - (high > low)  # The highest source time is an exclusive end.
+    assert_video(output, [min(frame, last) for frame in expected_frames(shot)])
