@@ -227,13 +227,13 @@ def apply_fixture(monkeypatch, tmp_path, effects):
         return output
 
     monkeypatch.setattr("clipflow.source.preparation.isolate_verified_dialogue_stems", isolate)
-    monkeypatch.setattr("clipflow.picture.rendering.renderer.render_preview", render)
+    monkeypatch.setattr("clipflow.editing.project.preview.render_preview", render)
     monkeypatch.setattr("clipflow.sound.mix.voice_levels.fit_voice_mix", lambda edit, duck_db=None: None)
     monkeypatch.setattr("clipflow.source.catalog.catalog_cache.fingerprint_source", lambda path: "f" * 64)
     monkeypatch.setattr("clipflow.source.catalog.catalog_store.SourceCatalog", lambda path: contextlib.nullcontext(None))
     monkeypatch.setattr(agent_cut, "transcript_snapshot", lambda *_: (None, None))
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: None)
-    monkeypatch.setattr("clipflow.sound.source_effects.add_source_effects", effects)
+    monkeypatch.setattr("clipflow.sound.source_effects.prepare_source_effects", effects)
     reviewed(plan)
     return plan, rendered
 
@@ -241,6 +241,7 @@ def apply_fixture(monkeypatch, tmp_path, effects):
 def test_apply_cut_places_voices_and_keeps_open_problems(monkeypatch, tmp_path):
     plan, rendered = apply_fixture(monkeypatch, tmp_path, lambda *args: tmp_path / "bed.wav")
     result = agent_cut.apply_cut(plan, catalog=tmp_path / "c.sqlite3")
+    assert rendered[1]["scene_path"] == str(tmp_path / "bed.wav")
     overlay = rendered[0].dialogue_overlays[0]
     assert (overlay.timeline_start, overlay.asset_path) == (40.5, "stem.wav")
     assert result["source_effects"] is True and result["voices"] == ["hi"]

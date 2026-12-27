@@ -146,7 +146,7 @@ def register_project(server, jobs, read, write):
         Pass an object or workspace JSON path. Start and end are output frames, end exclusive.
         Optional layers stack above the implicit base in project frames. Preflight checks
         sources and masks. Render pins mask versions and ignores layer audio.
-        Audio replaces legacy audio. Optional qa_policy changes advisory image thresholds only.
+        Audio defaults to the edit's music and dialogue. Optional qa_policy changes advisory image thresholds only.
         Pass mix_audio.audio_lock to pin the checked plan and verify the WAV before encoding.
         Repeat it for render=true. The rendered project JSON retains this lock on reopen.
         Order: edit, animation effects, LUT, adjustments, layers, ASS. Reuse independent picture segments.

@@ -1,6 +1,6 @@
 import json
-import os
 import subprocess
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -8,7 +8,7 @@ import pytest
 import soundfile as sf
 
 from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
-from clipflow.picture.rendering.renderer import render_preview
+from clipflow.editing.project.preview import render_preview
 
 
 @pytest.fixture
@@ -90,9 +90,9 @@ def test_render_playback_speed(
 
 def test_a_whole_song_of_clips_renders_past_the_windows_command_limit(synthetic_render_assets, tmp_path):
     # Live 9e3bbd47: 173 clips gave a 40k-character graph and "The filename or extension is too long".
+    from clipflow.editing.project.preview import _resolve_seek_timestamps
     from clipflow.picture.rendering.commands import assemble_preview_command
     from clipflow.picture.rendering.frame_timeline import preview_video_parts
-    from clipflow.picture.rendering.renderer import _resolve_seek_timestamps
 
     video, _, output = synthetic_render_assets
     music = str(tmp_path / "song.wav")
@@ -117,35 +117,30 @@ def test_render_preview_empty_clips_error(tmp_path):
         render_preview(edit_plan, output_path)
 
 
-def test_dialogue_mix_limits_peaks_without_normalizing_music(synthetic_render_assets, monkeypatch):
-    from fractions import Fraction
-    from types import SimpleNamespace
-
-    import clipflow.picture.rendering.renderer as renderer
-    from clipflow.picture.rendering.frame_timeline import SourceVideoClock
+def test_preview_replays_the_timeline_master(synthetic_render_assets, tmp_path):
+    from clipflow.sound.mix.mix_render import render_mix, replace_sound
+    from clipflow.sound.sound_timeline import build_edit_audio
 
     video, audio, output = synthetic_render_assets
-    commands, graphs = [], []
-    monkeypatch.setattr(renderer.SourceVideoClock, "from_source", lambda _: SourceVideoClock(Fraction(0)))
+    plan = EditPlan(music_path=audio, music_start=1, music_end=3, clips=[
+        TimelineClip(asset_path=video, source_start=0, source_end=2, timeline_start=1, timeline_end=3)
+    ], dialogue_overlays=[DialogueOverlay(asset_path=audio, source_start=.25, source_end=1.25,
+                                         timeline_start=1.5, gain=2)])
+    render_preview(plan, output, 320, 240, 30)
+    assert not list(tmp_path.glob(".clipflow-preview-*"))
+    timeline = build_edit_audio(plan)
+    master, replay = tmp_path / "master.wav", tmp_path / "replay.mp4"
+    report = render_mix(timeline, {audio: Path(audio)}, master)
+    assert report["events"][1]["first_sample"] == 24000
+    samples, rate = sf.read(master)
+    assert len(samples) == 2 * rate
+    assert 0.5 < np.max(np.abs(samples)) <= 10 ** (timeline.ceiling_db / 20) + 1e-6
+    replace_sound(Path(output), master, replay)
 
-    def run(command, **kwargs):
-        commands.append(command)
-        with open(command[command.index("-/filter_complex") + 1], encoding="utf-8") as script:
-            graphs.append(script.read())
-        with open(command[-1], "wb") as staged:
-            staged.write(b"rendered")
-        return SimpleNamespace(returncode=0, stderr="")
-    monkeypatch.setattr(renderer.subprocess, "run", run)
-    plan = EditPlan(music_path=audio, music_start=0, music_end=1, clips=[
-        TimelineClip(asset_path=video, source_start=0, source_end=1, timeline_start=0, timeline_end=1)
-    ], dialogue_overlays=[DialogueOverlay(asset_path=audio, source_start=0, source_end=.5, timeline_start=.1)])
-    render_preview(plan, output)
-    # The graph travels in a file: a whole-song graph exceeds the Windows command-line limit.
-    assert "-filter_complex" not in commands[0]
-    assert not os.path.exists(commands[0][commands[0].index("-/filter_complex") + 1])
-    graph = graphs[0]
-    assert "dynaudnorm=f=150:g=9" in graph
-    assert "normalize=0,alimiter=limit=0.95:level=false:latency=1[outa]" in graph
+    def decoded(path):
+        return subprocess.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "s16le", "-"])
+
+    assert decoded(output) == decoded(replay)
 
 
 def test_music_dips_softly_under_dialogue(synthetic_render_assets, tmp_path):

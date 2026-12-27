@@ -4,11 +4,13 @@ import logging
 import os
 import subprocess
 import tempfile
+from pathlib import Path
 from typing import Optional, Sequence
 
 from clipflow.core import processes
 from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.core.contracts.plan import EditPlan
+from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
 from clipflow.picture.rendering.commands import (
     DRAFT_ENCODER,
     assemble_preview_command,
@@ -19,6 +21,8 @@ from clipflow.picture.rendering.mapped_renderer import (
     render_mapped_preview,
     validate_dialogue,
 )
+from clipflow.sound.mix.mix_render import write_master
+from clipflow.sound.sound_timeline import build_edit_audio
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +58,7 @@ def render_preview(
     fps: int = 30,
     *,
     enhancement: Optional[dict] = None,
-    encoder: Sequence[str] = DRAFT_ENCODER,
+    scene_path: Optional[str] = None,
 ) -> str:
     """Render a preview with frame-quantized cuts and black timeline gaps.
 
@@ -62,7 +66,7 @@ def render_preview(
         scale_width: Output width in pixels.
         scale_height: Output height in pixels.
         fps: Output frame rate in frames per second.
-        encoder: FFmpeg video codec arguments.
+        scene_path: Prepared, full-length scene WAV.
 
     Returns:
         Absolute output path.
@@ -71,16 +75,19 @@ def render_preview(
         ValueError: If dimensions, timeline, timestamps, or output/input paths are invalid.
         RuntimeError: If timestamp probing or rendering fails.
     """
-    return _render(edit_plan, output_path, scale_width, scale_height, fps, (), enhancement, encoder)
+    return render_picture(edit_plan, output_path, scale_width, scale_height, fps, enhancement=enhancement,
+                          audio=build_edit_audio(edit_plan, scene_path))
 
 
 def render_reviewed_preview(edit_plan: EditPlan, output_path: str, observations: list, *,
-                            scale_width: int = 1280, scale_height: int = 720, fps: int = 30) -> str:
+                            scale_width: int = 1280, scale_height: int = 720, fps: int = 30,
+                            scene_path: Optional[str] = None) -> str:
     """Render a mapped cut after the application verifies every visible speech interval."""
     if len(observations) != len(edit_plan.clips):
         raise ValueError("Missing speech review for mapped preview")
     offscreen = {i for i, speech in enumerate(observations) if speech == "none"}
-    return _render(edit_plan, output_path, scale_width, scale_height, fps, offscreen)
+    return render_picture(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips=offscreen,
+                          audio=build_edit_audio(edit_plan, scene_path))
 
 
 def _input_paths(edit_plan: EditPlan) -> list[str]:
@@ -92,8 +99,6 @@ def _input_paths(edit_plan: EditPlan) -> list[str]:
         *(clip.asset_path for clip in edit_plan.clips),
         *(step.track_matte.asset_path for step in steps if step.track_matte is not None and step.track_matte.asset_path),
         *(op.asset_path for stack in stacks for op in stack.effects if isinstance(op, DisplacementEffect) and op.asset_path),
-        edit_plan.music_path,
-        *(overlay.asset_path for overlay in edit_plan.dialogue_overlays),
     ]
 
 
@@ -113,8 +118,27 @@ def _check_result(result: subprocess.CompletedProcess, output: str) -> None:
         logger.debug("FFmpeg diagnostics:\n%s", result.stderr)
 
 
-def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips, enhancement=None, encoder=DRAFT_ENCODER):
-    """Use the same preview and audio pipeline for both review modes."""
+def _encode_files(cmd: list[str], folder: str) -> subprocess.CompletedProcess:
+    """Keep repeated media paths within the Windows command line limit."""
+    cwd = None
+    if os.name == "nt" and len(subprocess.list2cmdline(cmd).encode("utf-16-le")) >= 2 * 32767:
+        # The filter script and output already have absolute paths. Only shorten file inputs.
+        cwd = folder
+        for index, arg in enumerate(cmd):
+            if arg == "-i":
+                path = os.path.abspath(cmd[index + 1])
+                try:
+                    relative = os.path.join(".", os.path.relpath(path, folder))
+                except ValueError:  # Different drives.
+                    relative = path
+                cmd[index + 1] = min(path, relative, key=len)
+    return processes.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scale_height: int, fps: int, *,
+                   reviewed_clips=(), enhancement=None, encoder: Sequence[str] = DRAFT_ENCODER,
+                   audio: Optional[AudioTimeline] = None) -> str:
+    """Render silent project pieces or a draft with one resolved stereo master."""
     if enhancement is not None:
         from clipflow.picture.rendering.enhance.enhancement import Enhancement, enhance_video
 
@@ -126,10 +150,12 @@ def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_cli
     )
     if mapped or effects:
         validate_dialogue(edit_plan, reviewed_clips)
+    sources = {name: Path(name) for track in audio.tracks for event in track.events
+               for name in (event.path, event.stem) if name} if audio else {}
     destination = os.path.abspath(output_path)
     if any(
         os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(destination))
-        for path in _input_paths(edit_plan)
+        for path in [*_input_paths(edit_plan), *sources]
     ):
         raise ValueError("Preview output must not overwrite an input asset")
 
@@ -148,10 +174,16 @@ def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_cli
     )
     os.close(descriptor)
     script = temporary + ".filtergraph.txt"
+    master = temporary + ".wav" if audio else None
     try:
+        if audio:
+            try:
+                write_master(audio, sources, Path(master))
+            except subprocess.CalledProcessError as error:
+                raise RuntimeError(f"Preview audio failed: {error.stderr.decode(errors='replace')[-1500:]}") from error
         cmd = assemble_preview_command(
             edit_plan, temporary, scale_width, scale_height, fps, video_parts, total_frames, seek_timestamps,
-            pipe_size=pipe_size, encoder=encoder,
+            pipe_size=pipe_size, encoder=encoder, master=master,
         )
         # Windows caps a command line at ~32k characters; a 173-clip song needs a 40k-character graph.
         graph = cmd.index("-filter_complex")
@@ -166,14 +198,16 @@ def _render(edit_plan, output_path, scale_width, scale_height, fps, reviewed_cli
         elif pipe_size:
             result = render_mapped_preview(cmd, edit_plan, video_parts, clocks, pipe_size)
         else:
-            result = processes.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            result = _encode_files(cmd, out_dir)
         _check_result(result, temporary)
         if enhancement is None:
             os.replace(temporary, destination)
         else:
             enhance_video(temporary, destination, enhancement)
     finally:
-        for leftover in (temporary, script):
+        for leftover in (temporary, script, master):
+            if not leftover:
+                continue
             try:
                 os.unlink(leftover)
             except FileNotFoundError:

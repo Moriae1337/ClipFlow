@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from clipflow.core.onnx_runtime import OnnxModel
-from clipflow.sound.mix.accents import RATE, decode_excerpt
+from clipflow.sound.mix.pcm import RATE, decode_excerpt
 
 SHORT = 10 * RATE
 WIDTH = 2 * RATE

@@ -12,9 +12,9 @@ import numpy as np
 import pytest
 
 from clipflow.core.contracts.plan import EditPlan, TimelineClip
+from clipflow.editing.project.preview import render_preview
 from clipflow.picture.rendering.enhance import enhancement as sr
 from clipflow.picture.rendering.enhance import enhancement_models as registry
-from clipflow.picture.rendering.renderer import render_preview
 
 
 @pytest.fixture

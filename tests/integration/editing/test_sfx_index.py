@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from clipflow.core.workspace import Workspace
-from clipflow.sound.mix.accents import RATE
+from clipflow.sound.mix.pcm import RATE
 from clipflow.sound.sfx.indexing import clap_audio as win
 from clipflow.sound.sfx.indexing.index_store import (
     open_index,

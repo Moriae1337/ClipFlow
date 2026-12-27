@@ -8,8 +8,8 @@ from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.workspace import Workspace
+from clipflow.editing.project.preview import render_preview
 from clipflow.editing.review.video_inspection import motion_review
-from clipflow.picture.rendering.renderer import render_preview
 from clipflow.sound.sound_timeline import save_edit_audio
 
 

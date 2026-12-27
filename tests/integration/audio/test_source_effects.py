@@ -71,35 +71,39 @@ def ffmpeg(*args):
     subprocess.run(["ffmpeg", "-v", "error", "-y", *args], check=True)
 
 
-def test_the_song_audio_is_replaced_by_song_plus_bed(tmp_path):
+def test_scene_bed_is_audible_in_the_preview(tmp_path):
     import soundfile as sf
 
     from clipflow.core.contracts.plan import EditPlan, TimelineClip
-    from clipflow.sound.source_effects import add_source_effects
+    from clipflow.editing.project.preview import render_preview
+    from clipflow.sound.source_effects import prepare_source_effects, read_audio
 
     source, song = tmp_path / "source.mp4", tmp_path / "song.mp4"
     ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=64x64:d=8", "-f", "lavfi", "-i", "anoisesrc=d=8:a=0.3",
            "-shortest", "-c:a", "aac", str(source))
     ffmpeg("-f", "lavfi", "-i", "color=c=black:s=64x64:d=4", "-f", "lavfi", "-i", "sine=f=220:d=4",
            "-shortest", "-c:a", "aac", str(song))
-    plan = EditPlan(music_path="m.mp3", music_end=4.0, clips=[
+    plan = EditPlan(music_path=str(song), music_end=4.0, clips=[
         TimelineClip(asset_path=str(source), source_start=2.0, source_end=3.5, timeline_start=0.0, timeline_end=1.5),
         TimelineClip(asset_path=str(source), source_start=5.0, source_end=6.0, timeline_start=1.5, timeline_end=2.5),
     ])
     separator = HalfLevel()
-    bed_path = add_source_effects(plan, song, tmp_path / "effects", separator)
+    bed_path = prepare_source_effects(plan, tmp_path / "effects", separator)
     assert separator.spans == pytest.approx([6.0 + 0.5], abs=0.05)  # [1, 7] merged, one pass with its gap
     bed, _ = sf.read(bed_path)
     assert np.abs(bed[: int(2.5 * 44100)]).max() > 0 and np.abs(bed[int(2.6 * 44100):]).max() == 0
-    streams = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0",
-                              str(song)], capture_output=True, text=True).stdout.split()
-    assert streams == ["video", "audio"] and not list(tmp_path.glob(".clipflow-effects-*"))
+    preview = tmp_path / "preview.mp4"
+    render_preview(plan, str(preview), 64, 64, 25, scene_path=str(bed_path))
+    audio = read_audio(str(preview), 44100, 0, 4)
+    delta = audio - read_audio(str(song), 44100, 0, 4)
+    assert np.std(delta[:44100]) > 5 * np.std(delta[-44100:])
 
 
 def test_spans_are_separated_in_one_pass_and_cut_back_to_their_own_clips(tmp_path, monkeypatch):
     import clipflow.sound.source_effects as effects
 
     reads = {("a", 0.0): np.full((44100, 2), 0.1, np.float32), ("b", 0.0): np.full((88200, 2), 0.2, np.float32)}
+    monkeypatch.setattr(effects, "_reference_mix", lambda plan, sr: np.full((4 * sr, 2), 0.5, np.float32))
     monkeypatch.setattr(effects, "read_audio", lambda path, sr, start=None, duration=None:
                         reads.get((path, start), np.zeros((4 * 44100, 2), np.float32) + 0.5))
     seen = {}
@@ -110,7 +114,7 @@ def test_spans_are_separated_in_one_pass_and_cut_back_to_their_own_clips(tmp_pat
         clip(asset_path="a", source_start=0.0, source_end=0.5, timeline_start=0.0, timeline_end=0.5),
         clip(asset_path="b", source_start=0.0, source_end=1.0, timeline_start=0.5, timeline_end=1.5)])
     separator = HalfLevel()
-    assert effects.add_source_effects(plan, tmp_path / "song.mp4", tmp_path, separator) is None
+    assert effects.prepare_source_effects(plan, tmp_path, separator) is None
     assert separator.spans == pytest.approx([1.0 + 0.5 + 2.0 + 0.5])
     assert [p[0, 0] for p in seen["pieces"]] == pytest.approx([0.05, 0.1])
 
@@ -120,13 +124,12 @@ def test_the_effects_bed_keeps_its_level_to_the_end(tmp_path, monkeypatch):
 
     import clipflow.sound.source_effects as effects
 
+    monkeypatch.setattr(effects, "_reference_mix", lambda plan, sr: np.full((4 * sr, 2), 0.5, np.float32))
     monkeypatch.setattr(effects, "read_audio", lambda path, sr, start=None, duration=None:
                         np.full((4 * 44100, 2), 0.1, np.float32))
     monkeypatch.setattr(effects, "build_bed", lambda song, pieces, starts, sr: np.full_like(song, 0.2))
-    monkeypatch.setattr(effects.subprocess, "run", lambda *args, **kwargs: None)
-    monkeypatch.setattr(effects.os, "replace", lambda *args: None)
     clip = SimpleNamespace(asset_path="a", source_start=0.0, source_end=4.0, timeline_start=0.0, timeline_end=4.0)
-    bed_path = effects.add_source_effects(SimpleNamespace(music_start=0.0, clips=[clip]), tmp_path / "song.mp4",
-                                          tmp_path, HalfLevel())
+    plan = SimpleNamespace(music_start=0.0, clips=[clip])
+    bed_path = effects.prepare_source_effects(plan, tmp_path, HalfLevel())
     bed, sr = sf.read(bed_path)
     assert sr == 44100 and np.abs(bed).min() == pytest.approx(0.2, abs=1e-3)

@@ -524,11 +524,12 @@ def _mix_voices(edit, voices: List[dict], duck_db: float) -> Tuple[Any, List[str
         for o, g, d in zip(edit.dialogue_overlays, mix["gains"], mix["ducks"])]}), mix["notes"]
 
 
-def _render_cut(edit, plans: List[Path], voiced, final: Path, video: Optional[dict]) -> Tuple[Path, dict]:
+def _render_cut(edit, plans: List[Path], voiced, final: Path, video: Optional[dict],
+                effects: Optional[Path]) -> Tuple[Path, dict]:
     """Render the preview and review its motion against the events the chapters aimed at."""
     from clipflow.core.contracts.project import ProjectPlan
+    from clipflow.editing.project.preview import render_preview, render_reviewed_preview
     from clipflow.editing.review.video_inspection import motion_review
-    from clipflow.picture.rendering.renderer import render_preview, render_reviewed_preview
 
     mapped = any(getattr(c, "time_map", None) is not None for c in edit.clips)
     targets = {}
@@ -542,6 +543,8 @@ def _render_cut(edit, plans: List[Path], voiced, final: Path, video: Optional[di
     frame = {names[name]: value for name, value in (video or {}).items()}
     # The project default: another rate repeats frames and stops a draft from being compared with its export.
     frame["fps"] = edit.transition_fps or frame.get("fps") or ProjectPlan.model_fields["fps"].default
+    if effects:
+        frame["scene_path"] = str(effects)
     with motion_review(edit, frame["fps"], targets=targets) as review_data:
         if mapped:
             preview = render_reviewed_preview(edit, str(final), speech_review.observations(plans), **frame)
@@ -550,16 +553,16 @@ def _render_cut(edit, plans: List[Path], voiced, final: Path, video: Optional[di
     return Path(preview), review_data
 
 
-def _add_scene_sound(edit, preview: Path, folder: Path) -> Tuple[Optional[Path], str]:
-    """Mix the source's own effects into the preview. A failure keeps the music and voices."""
+def _prepare_scene_sound(edit, folder: Path) -> Tuple[Optional[Path], str]:
+    """Prepare an optional scene track without blocking the cut on separation failure."""
     import logging
     import subprocess
 
     from clipflow.sound.bandit import BanditEffectsSeparator
-    from clipflow.sound.source_effects import add_source_effects
+    from clipflow.sound.source_effects import prepare_source_effects
 
     try:
-        effects = add_source_effects(edit, preview, folder, BanditEffectsSeparator())
+        effects = prepare_source_effects(edit, folder, BanditEffectsSeparator())
     except (RuntimeError, OSError, ValueError, subprocess.CalledProcessError) as error:
         logging.getLogger(__name__).warning("Source effects skipped: %s", error)
         return None, "failed"
@@ -591,7 +594,8 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
     import logging
     import time
 
-    from clipflow.sound.mix.voice_levels import DEFAULT_DUCK_DB, duck_gain
+    from clipflow.sound.mix.voice_levels import duck_gain
+    from clipflow.sound.sound_timeline import DEFAULT_DUCK_DB
 
     duck_db = DEFAULT_DUCK_DB if duck_db is None else float(duck_db)
     duck_gain(duck_db)  # refuse a bad dip before any work
@@ -615,11 +619,10 @@ def apply_cut(plan: Union[PathLike, List[PathLike]], *, catalog: PathLike, sourc
 
     final.parent.mkdir(parents=True, exist_ok=True)
     write_json_atomic(final_plan, edit.model_dump(mode="json"), ensure_ascii=False, overwrite=False)
-    preview, review_data = _render_cut(edit, plans, voiced, final, video)
-    seconds["render"], clock = round(time.monotonic() - clock, 1), time.monotonic()
-
-    effects, scene_status = _add_scene_sound(edit, preview, effects_dir) if source_effects else (None, "disabled")
-    seconds["effects"] = round(time.monotonic() - clock, 1)
+    effects, scene_status = _prepare_scene_sound(edit, effects_dir) if source_effects else (None, "disabled")
+    seconds["effects"], clock = round(time.monotonic() - clock, 1), time.monotonic()
+    preview, review_data = _render_cut(edit, plans, voiced, final, video, effects)
+    seconds["render"] = round(time.monotonic() - clock, 1)
     logging.getLogger(__name__).info("apply_cut seconds: %s", seconds)
     usual = [str(i) for i, v in enumerate(voices) if "duck_db" not in v] if duck_db == DEFAULT_DUCK_DB else []
     if usual:

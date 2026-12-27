@@ -6,8 +6,8 @@ import pytest
 
 from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
 from clipflow.core.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap
+from clipflow.editing.project.preview import render_preview
 from clipflow.picture.rendering import mapped_renderer
-from clipflow.picture.rendering.renderer import render_preview
 from tests.helpers.evidence import select_frame
 
 

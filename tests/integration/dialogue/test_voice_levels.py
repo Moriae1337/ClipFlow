@@ -49,7 +49,9 @@ def test_an_unmixable_plan_keeps_its_gains(tmp_path):
 
 
 def test_music_dips_softly_and_holds_through_short_pauses():
-    from clipflow.picture.rendering.commands import _duck_spans, _music_duck_filter
+    from clipflow.sound.mix.mix_render import mix_timeline
+    from clipflow.sound.mix.pcm import RATE
+    from clipflow.sound.sound_timeline import build_edit_audio
 
     def overlay(start, length, duck=None):
         return DialogueOverlay(asset_path="a.wav", source_start=0, source_end=length,
@@ -57,15 +59,18 @@ def test_music_dips_softly_and_holds_through_short_pauses():
     clip = [TimelineClip(asset_path="v.mp4", source_start=0, source_end=20, timeline_start=0, timeline_end=20)]
     plan = EditPlan(music_path="m.wav", music_start=0, music_end=20, clips=clip,
                     dialogue_overlays=[overlay(5, 1), overlay(0, 2), overlay(3, 1, 0.5), overlay(10, 1)])
-    # Live ichimaru 2026-12-10: five dips under close lines pumped; a pause under 2 s keeps one dip.
-    assert _duck_spans(plan) == [(0.0, 6.0, 0.5), (10.0, 11.0, 0.631)]
-    music = _music_duck_filter(plan)
-    assert music.startswith("volume='1-max(0.500*(0.5-0.5*cos(PI*min(clip((t+0.400)/0.4,0,1),clip((7.200-t)/1.2")
-    assert "acrossover=split=300 4000[duck_low][duck_voice][duck_high];[duck_voice]volume='1-max(" in music
-    assert music.endswith("[duck_low][duck_band][duck_high]amix=inputs=3:normalize=0,")
-    flat = plan.model_copy(update={"dialogue_overlays": [o.model_copy(update={"music_duck": 1.0})
-                                                         for o in plan.dialogue_overlays]})
-    assert _music_duck_filter(flat) == ""  # duck_db=0 leaves the music as it is
+    def read(path, offset, seconds):
+        return np.full((round(seconds * RATE), 2), float(path == "m.wav"), np.float32)
+
+    music, _ = mix_timeline(build_edit_audio(plan), read)
+    times = [2.5, 4.5, 6.6, 8, 9.8, 10.5]
+    assert music[np.rint(np.array(times) * RATE).astype(int), 0] == pytest.approx(
+        [.5, .5, .75, 1, .8155, .631], abs=.001
+    )
+    for line in plan.dialogue_overlays:
+        line.music_duck = 1
+    flat, _ = mix_timeline(build_edit_audio(plan), read)
+    assert np.all(flat == 1)
 
 
 def test_duck_db_is_bounded_and_quiet_lines_get_a_note_not_a_deeper_dip():

@@ -6,32 +6,17 @@ from typing import Optional
 
 import numpy as np
 
-from clipflow.core import processes
 from clipflow.core.contracts.plan import EditPlan
-from clipflow.picture.rendering.commands import VOICE_BAND_HZ, build_audio_filtergraph
+from clipflow.sound.mix.mix_render import VOICE_BAND_HZ, limit_master, mix_timeline
+from clipflow.sound.mix.pcm import RATE, decode_excerpt
+from clipflow.sound.sound_timeline import DEFAULT_DUCK_DB, build_edit_audio
 
 logger = logging.getLogger(__name__)
 
-RATE = 44100
 # 2 dB above the eval pass mark, so a line still clears it after the limiter.
 TARGET_VOICE_OVER_MUSIC_DB = 8.0
 # About +8.5 dB over the 0.75 base; more would lean on the limiter and distort.
 MAX_VOICE_GAIN = 2.0
-
-
-def _render_audio(plan: EditPlan) -> np.ndarray:
-    """Mix the plan's audio exactly as the preview render does; returns mono samples."""
-    inputs = ["-i", plan.music_path]
-    for overlay in plan.dialogue_overlays:
-        inputs += ["-i", overlay.asset_path]
-    graph = "".join(build_audio_filtergraph(plan, 0, 1))
-    # Raw samples on stdout: soundfile and librosa hung inside the MCP server process.
-    done = processes.run(
-        ["ffmpeg", "-nostdin", "-v", "error", "-y", *inputs, "-filter_complex", graph,
-         "-map", "[outa]", "-ar", str(RATE), "-ac", "1", "-f", "f32le", "-"],
-        check=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=300,
-    )
-    return np.frombuffer(done.stdout, dtype="<f4").astype(np.float64)
 
 
 def _rms_db(samples: np.ndarray) -> float:
@@ -55,11 +40,12 @@ def measure_voice_levels(plan: EditPlan) -> Optional[list[dict]]:
         values keep only 300-4000 Hz.
     """
     try:
-        mix = _render_audio(plan)
-        silent = plan.model_copy(update={"dialogue_overlays": [
-            o.model_copy(update={"gain": 0.0}) for o in plan.dialogue_overlays]})
-        music = _render_audio(silent)
-    except (OSError, subprocess.SubprocessError) as error:
+        audio = build_edit_audio(plan)
+        music = np.empty((round(audio.duration * RATE), 2), dtype=np.float32)
+        pcm, _ = mix_timeline(audio, decode_excerpt, music_reference=music)
+        mix = limit_master(audio, pcm).mean(axis=1, dtype=np.float64)
+        music = limit_master(audio, music).mean(axis=1, dtype=np.float64)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
         logger.warning("Voice levels not measured; keeping base voice gains: %s", error)
         return None
     levels = []
@@ -83,7 +69,6 @@ def fitted_gains(gains, levels) -> list[float]:
     return fitted
 
 
-DEFAULT_DUCK_DB = -4.0
 MAX_DUCK_DB = 12.0  # the deepest dip a person may ask for, in dB
 # A line this close to the music in the voice band gets a note; the agent decides whether to dip deeper.
 QUIET_VOICE_OVER_MUSIC_DB = 3.0

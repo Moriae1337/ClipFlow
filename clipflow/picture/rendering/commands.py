@@ -88,25 +88,18 @@ def build_preview_command(
     )
 
 
-def _build_source_and_audio_inputs(
+def _video_inputs(
     edit_plan: EditPlan,
     seek_timestamps: list[str],
     pipe_input: Optional[list[str]] = None,
-) -> tuple[list[str], int, int]:
-    """Assemble FFmpeg input flags for video sources, music, and dialogue.
-
-    Returns:
-        Input arguments, music input index, dialogue start index.
-    """
+) -> list[str]:
+    """Open picture sources in filter input order."""
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostats", "-y"]
-    music_idx = 0
     if pipe_input:
         cmd.extend(["-nostdin", *pipe_input])
-        music_idx += 1
     for clip, seek_timestamp in zip(edit_plan.clips, seek_timestamps):
         if clip.time_map is not None:
             continue
-        music_idx += 1
         cmd.extend(
             [
                 "-seek_timestamp",
@@ -120,11 +113,7 @@ def _build_source_and_audio_inputs(
             ]
         )
 
-    cmd.extend(["-i", edit_plan.music_path])
-    dialogue_input_start = music_idx + 1
-    for overlay in edit_plan.dialogue_overlays:
-        cmd.extend(["-i", overlay.asset_path])
-    return cmd, music_idx, dialogue_input_start
+    return cmd
 
 
 def _playback_filter(speed: float) -> str:
@@ -212,99 +201,6 @@ def _build_video_filtergraph(
     return filter_parts
 
 
-# A 13-16 dB dip pumping under five close lines sounded artificial; the user wanted
-# it barely heard. The music dips 4 dB, and 4 dB more in the voice band, so bass and rhythm stay put.
-MUSIC_DUCK_GAIN = 0.631  # about -4 dB
-MUSIC_DUCK_ATTACK_SECONDS = 0.4
-MUSIC_DUCK_RELEASE_SECONDS = 1.2
-MUSIC_DUCK_HOLD_SECONDS = 2.0  # a pause shorter than this keeps the music down instead of pumping
-VOICE_BAND_HZ = (300, 4000)
-
-
-def _duck_spans(edit_plan: EditPlan) -> list[tuple[float, float, float]]:
-    """Return edit-relative `(start, end, gain)` dips, joining lines closer than the hold; the deeper gain wins."""
-    spans: list[list[float]] = []
-    lines = sorted(
-        (max(0.0, o.timeline_start - edit_plan.music_start), o.source_end - o.source_start,
-         o.music_duck if o.music_duck is not None else MUSIC_DUCK_GAIN)
-        for o in edit_plan.dialogue_overlays)
-    for start, length, gain in lines:
-        end = start + length
-        if spans and start - spans[-1][1] < MUSIC_DUCK_HOLD_SECONDS:
-            spans[-1][1], spans[-1][2] = max(spans[-1][1], end), min(spans[-1][2], gain)
-        else:
-            spans.append([start, end, gain])
-    return [(a, b, g) for a, b, g in spans]
-
-
-def _music_duck_filter(edit_plan: EditPlan) -> str:
-    """Return music filters that dip the music softly under dialogue, and the voice band once more.
-
-    Each dip eases in over 0.4 s before a line and out over 1.2 s after it on a cosine curve; lines
-    closer than 2 s share one dip. Times are edit-relative seconds.
-
-    Returns:
-        Filters with a trailing comma, or an empty string without dialogue or with no dip.
-    """
-    spans = [s for s in _duck_spans(edit_plan) if s[2] < 1.0]
-    if not spans:
-        return ""
-    attack, release = MUSIC_DUCK_ATTACK_SECONDS, MUSIC_DUCK_RELEASE_SECONDS
-    depths = []
-    for start, end, gain in spans:
-        ramp = f"min(clip((t{attack - start:+.3f})/{attack},0,1),clip(({end + release:.3f}-t)/{release},0,1))"
-        depths.append(f"{1 - gain:.3f}*(0.5-0.5*cos(PI*{ramp}))")
-    # FFmpeg's max() is binary, so nest it for several dips.
-    depth = depths[0]
-    for other in depths[1:]:
-        depth = f"max({depth},{other})"
-    low, high = VOICE_BAND_HZ
-    # Quotes keep the expression's commas from splitting the filter chain.
-    dip = f"volume='1-{depth}':eval=frame"
-    return (f"{dip},acrossover=split={low} {high}[duck_low][duck_voice][duck_high];[duck_voice]{dip}[duck_band];"
-            "[duck_low][duck_band][duck_high]amix=inputs=3:normalize=0,")
-
-
-def build_audio_filtergraph(
-    edit_plan: EditPlan,
-    music_idx: int,
-    dialogue_input_start: int,
-) -> list[str]:
-    """Construct audio filters for music windowing, dialogue and mixing."""
-    filter_parts: list[str] = []
-    m_start = edit_plan.music_start
-    m_end = edit_plan.music_end
-    filter_parts.append(
-        f"[{music_idx}:a]atrim=start={m_start:.6f}:end={m_end:.6f},"
-        f"asetpts=PTS-STARTPTS,{_music_duck_filter(edit_plan)}"
-        "aresample=44100,aformat=channel_layouts=stereo[music]" + ";"
-    )
-    audio_labels = ["[music]"]
-    for index, overlay in enumerate(edit_plan.dialogue_overlays):
-        input_index = dialogue_input_start + index
-        duration = overlay.source_end - overlay.source_start
-        relative_start = max(0.0, overlay.timeline_start - edit_plan.music_start)
-        delay_ms = round(relative_start * 1000)
-        fade_out_start = max(0.0, duration - 0.06)
-        filter_parts.append(
-            f"[{input_index}:a]atrim=start={overlay.source_start:.3f}:end={overlay.source_end:.3f},"
-            "asetpts=PTS-STARTPTS,highpass=f=90,lowpass=f=10000,dynaudnorm=f=150:g=9,"
-            f"volume={overlay.gain:.3f},afade=t=in:st=0:d=0.035,"
-            f"afade=t=out:st={fade_out_start:.3f}:d=0.06,"
-            f"adelay={delay_ms}|{delay_ms},aresample=44100,aformat=channel_layouts=stereo[dialogue{index}];"
-        )
-        audio_labels.append(f"[dialogue{index}]")
-    if edit_plan.dialogue_overlays:
-        filter_parts.append(
-            f"{''.join(audio_labels)}amix=inputs={len(audio_labels)}:duration=first:"
-            "dropout_transition=0:normalize=0,"
-            "alimiter=limit=0.95:level=false:latency=1[outa]"
-        )
-    else:
-        filter_parts.append("[music]anull[outa]")
-    return filter_parts
-
-
 def assemble_preview_command(
     edit_plan: EditPlan,
     output_path: str,
@@ -317,16 +213,17 @@ def assemble_preview_command(
     pipe_size: Optional[tuple[int, int]] = None,
     *,
     encoder: Sequence[str] = DRAFT_ENCODER,
+    master: Optional[str] = None,
 ) -> list[str]:
     """Assemble inputs and filters from a validated timeline and source seeks."""
     pipe_input = raw_video_input(*pipe_size, fps) if pipe_size else None
     if has_effects(edit_plan):
         if not pipe_input:
             raise ValueError("Missing effect frame pipe.")
-        cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, [], pipe_input)
+        cmd = _video_inputs(edit_plan, [], pipe_input)
         prefix, video_filters = [], ["[0:v]setsar=1[outv];"]
     else:
-        cmd, music_idx, dialogue_start = _build_source_and_audio_inputs(edit_plan, seek_timestamps, pipe_input)
+        cmd = _video_inputs(edit_plan, seek_timestamps, pipe_input)
         prefix, inputs = _mapped_inputs(edit_plan, video_parts) if pipe_size else ([], None)
         video_filters = _build_video_filtergraph(
             video_parts,
@@ -337,35 +234,30 @@ def assemble_preview_command(
             speeds=[clip.speed for clip in edit_plan.clips],
             inputs=inputs,
         )
-    audio_filters = build_audio_filtergraph(edit_plan, music_idx, dialogue_start)
-    filtergraph = "".join(prefix + video_filters + audio_filters)
-
+    filtergraph = "".join(prefix + video_filters).removesuffix(";")
+    if master:
+        audio_index = 1 if has_effects(edit_plan) else int(bool(pipe_size)) + sum(
+            clip.time_map is None for clip in edit_plan.clips
+        )
+        cmd.extend(["-i", master])
     cmd.extend(
         [
             "-filter_complex",
             filtergraph,
             "-map",
             "[outv]",
-            "-map",
-            "[outa]",
+            *(["-map", f"{audio_index}:a:0"] if master else ["-an"]),
             # concat uses a microsecond time base; declare the encoder cadence
             # so MP4 keeps the final frame instead of inferring its duration.
             "-r",
             str(fps),
-            "-frames:v",
-            str(total_frames),
+            # A frame limit also stops the audio encoder before the master ends.
+            *([] if master else ["-frames:v", str(total_frames)]),
             *encoder[:2],
             "-pix_fmt",
             "yuv420p",  # Crucial for Telegram iOS / Android / Desktop compatibility!
             *encoder[2:],
-            "-c:a",
-            "aac",
-            "-ar",
-            "44100",
-            "-ac",
-            "2",
-            "-b:a",
-            "192k",
+            *(["-c:a", "aac", "-b:a", "320k"] if master else []),
             "-movflags",
             "+faststart",  # Instant streaming & thumbnail preview in Telegram chats!
             output_path,

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from clipflow.core import processes
 from clipflow.core.contracts.scalar_curve import ScalarCurve
-from clipflow.sound.mix.accents import RATE
+from clipflow.sound.mix.pcm import RATE
 
 
 class TimingWindow(BaseModel):

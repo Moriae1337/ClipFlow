@@ -30,7 +30,7 @@ def compare_renders(folder, noise):
     from clipflow.agent.jobs import EditJobs
     from clipflow.core.contracts.plan import EditPlan, TimelineClip
     from clipflow.core.workspace import Workspace
-    from clipflow.picture.rendering.renderer import render_preview
+    from clipflow.editing.project.preview import render_preview
     from tests.helpers.operations_server import create_server
 
     video = folder / "marker.mp4"

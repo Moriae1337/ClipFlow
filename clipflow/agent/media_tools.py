@@ -1,4 +1,4 @@
-"""Single-step media operations on workspace paths: overlays, layers, color, frames and sound accents.
+"""Single-step media operations on workspace paths: overlays, layers, color and frames.
 
 Each call resolves its paths, writes only into a fresh run folder and keeps no state; `clipflow.agent.jobs`
 runs the operations that do.
@@ -118,20 +118,3 @@ def inspect_frames(workspace: Workspace, video: str, timestamps: list[float]) ->
 
     path = workspace.video(video, allow_generated=True)
     return inspect_frames(path, timestamps)
-
-
-def mix_sfx(workspace: Workspace, video: str, cues: list, dry_run: bool = False) -> dict:
-    """Validate media paths and render into a fresh workspace run."""
-    from clipflow.sound.mix.accents import mix_sfx
-    from clipflow.source.inventory import probe_video
-
-    source = workspace.video(video, allow_generated=True)
-    sounds = [(cue, workspace.sound_effect(cue.path)) for cue in cues]
-    meta = probe_video(source)
-    if not meta["has_audio"]:
-        raise ValueError("Expected a finished video with audio")
-    output = None if dry_run else workspace.create_run("sfx-" + uuid4().hex) / "mix.mp4"
-    result = mix_sfx(source, sounds, meta["duration_seconds"], output)
-    if output is not None:
-        result["output"] = output.relative_to(workspace.root).as_posix()
-    return result

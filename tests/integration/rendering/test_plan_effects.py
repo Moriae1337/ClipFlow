@@ -6,9 +6,9 @@ from pydantic import ValidationError
 
 from clipflow.core.contracts.effects.effect_stack import EffectStack, OpacityEffect
 from clipflow.core.contracts.plan import EditPlan, PlanTransition, TimelineClip
+from clipflow.editing.project.preview import render_preview
 from clipflow.editing.project.project_join import join_edit_plans
 from clipflow.picture.rendering.commands import build_preview_command
-from clipflow.picture.rendering.renderer import render_preview
 
 
 def clip(start, end, **options):

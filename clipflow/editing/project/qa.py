@@ -6,10 +6,10 @@ from fractions import Fraction
 
 from clipflow.core import processes
 from clipflow.core.contracts.project import ReviewPolicy
+from clipflow.editing.project.preview import render_picture
 from clipflow.picture.rendering.commands import DRAFT_ENCODER, build_preview_command
 from clipflow.picture.rendering.frame_decoder import decode_frames
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock
-from clipflow.picture.rendering.renderer import render_preview
 from clipflow.sound.mix.mix_render import measure_mix
 
 
@@ -50,7 +50,7 @@ def trace_block(cut, picture, width, height, fps, encoder=DRAFT_ENCODER):
     if proc.returncode:
         if b"stats_enc_pre" not in proc.stderr:
             raise RuntimeError(proc.stderr.decode(errors="replace")[-1500:])
-        render_preview(cut, str(picture), width, height, fps, encoder=encoder)
+        render_picture(cut, str(picture), width, height, fps, encoder=encoder)
         return {"status": "unavailable"}
     return _first(stats, clock, clip.source_start)
 

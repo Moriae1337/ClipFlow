@@ -16,7 +16,7 @@ def register_mix(server, jobs, read, write):
                  meta=tool_meta("audio", ["apply_cut", "mix_audio", "render_project"],
                                 {"plan": "output/mcp/cut-example/cut.edit_plan.json"}))
     async def cut_audio_plan(plan: Optional[str] = None, plans: Optional[list[str]] = None) -> dict:
-        """Build an approximate editable mix from the latest matching completed apply_cut.
+        """Build the editable mix from the latest matching completed apply_cut.
 
         Supply the original chapter plan or plans. Review warnings and scene_status.
         Pass the full returned plan to mix_audio and edit to the project edit field.

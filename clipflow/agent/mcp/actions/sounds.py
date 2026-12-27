@@ -2,7 +2,6 @@
 
 from typing import Literal, Optional
 
-from clipflow.agent import media_tools
 from clipflow.agent.mcp.routes import tool_meta
 
 
@@ -13,7 +12,7 @@ def register_sounds(server, jobs, read, write):
 
     from clipflow.core.contracts.sound.audio_effects import AudioDSP
     from clipflow.core.contracts.sound.sfx import SfxMatch, SfxRecipe, SfxVariant, SpeechRange
-    from clipflow.sound.mix.accents import SoundCue
+    from clipflow.sound.mix.accents import SoundCue, overlay_sounds
 
     external_read = read.model_copy(update={"openWorldHint": True})
 
@@ -72,7 +71,7 @@ def register_sounds(server, jobs, read, write):
         Dry_run reports timing without export. Otherwise return a new stereo
         MP4 with copied video. Cue tails outside the video are trimmed.
         """
-        return await run_sync(media_tools.mix_sfx, jobs.workspace, video, cues, dry_run)
+        return await run_sync(overlay_sounds, jobs.workspace, video, cues, dry_run)
 
     @server.tool(annotations=write,
                  meta=tool_meta("audio", ["mix_audio", "search_sfx"],

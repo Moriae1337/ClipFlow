@@ -147,12 +147,11 @@ def register_sound(server, jobs, actions, render, local):
 
     @server.tool(structured_output=False, annotations=local)
     async def mix_audio(options: dict, action: str = "render", task_scope: TaskScope | None = None):
-        """Use from_cut with plan or plans from preview_edit, then render with the returned audio plan.
+        """from_cut returns the preview AudioTimeline for preview_edit plan or plans.
 
-        Render options: plan (object or audio.json path), optional video and replacement_reason.
-        Inspect or revise with inspect, gain, effect and apply. Place inserts a prepare_audio take
-        using path, expected_version, take (audio_lock), at and optional prefix. Render the new path.
-        Keep the rendered audio_lock for export_edit.
+        render takes plan (object or audio.json), optional video and replacement_reason.
+        Use inspect, gain, effect or apply. place takes path, expected_version, take (audio_lock),
+        at and optional prefix. Render revisions and keep audio_lock for export_edit.
         """
         if action == "place":
             from clipflow.editing.review.compact_candidates import PlaceTake, place_take

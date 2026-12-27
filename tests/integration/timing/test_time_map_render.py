@@ -74,7 +74,7 @@ def test_sdk_render_report_and_replayable_snapshot(media, monkeypatch):
         assert report["frame_count"] == 40
         candidate = report["editable_audio"]
         audio = json.loads((workspace.root / candidate["path"]).read_bytes())
-        assert candidate["state"] == "candidate" and candidate["roles"] == ["music"]
+        assert candidate["state"] == "rendered" and candidate["roles"] == ["music"]
         assert audio["tracks"][0]["events"][0]["path"] == "music.wav"
         assert report["mapped_decisions"]["rife"] == 19
         assert report["mapped_decisions"]["boundary"] == 1

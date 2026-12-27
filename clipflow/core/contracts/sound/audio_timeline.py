@@ -97,8 +97,18 @@ class AudioTrack(GainStage):
     name: str = Field(min_length=1)
     role: Literal["music", "voice", "scene", "sfx", "ambience"]
     muted: bool = False
+    dialogue_processing: bool = Field(
+        default=False, exclude_if=lambda value: not value,
+        description="Level isolated speech and group music dips across short pauses on a voice track.",
+    )
     events: list[AudioEvent] = Field(min_length=1)
     effects: list[AudioEffect] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def voice_only(self):
+        if self.dialogue_processing and self.role != "voice":
+            raise ValueError("Dialogue processing requires a voice track.")
+        return self
 
     def sidechains(self) -> set[str]:
         """Return the distinct control tracks required by active compressors."""

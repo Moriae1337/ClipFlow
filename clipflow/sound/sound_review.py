@@ -5,9 +5,9 @@ import math
 
 from clipflow.core.contracts.media import EXCERPT_SECONDS, MAX_MEASURE_MARKS, MEASURE_SECONDS
 from clipflow.core.workspace import Workspace
-from clipflow.sound.mix.accents import RATE
 from clipflow.sound.mix.mix_measure import compare_windows, decode_window, levels, quiet_intervals
 from clipflow.sound.mix.mix_render import measure_mix
+from clipflow.sound.mix.pcm import RATE
 from clipflow.sound.sound_timeline import audio_media
 
 _QUIET_DBFS = -70.0

@@ -15,7 +15,7 @@ from clipflow.editing.dialogue import speech_review
 from clipflow.live import activity as live_activity
 
 MAX_BRIEF_CHARS = 2000
-_DIALOGUE_VERSION = 2
+_DIALOGUE_VERSION = 3
 
 
 def _check_wait(seconds: float) -> None:
@@ -470,7 +470,8 @@ class EditJobs:
             result, or "failed" with `error`.
         """
         from clipflow.editing.cut.agent_cut import unresolved
-        from clipflow.sound.mix.voice_levels import DEFAULT_DUCK_DB, duck_gain
+        from clipflow.sound.mix.voice_levels import duck_gain
+        from clipflow.sound.sound_timeline import DEFAULT_DUCK_DB
 
         chosen_duck = duck_db is not None
         duck_db = DEFAULT_DUCK_DB if duck_db is None else float(duck_db)

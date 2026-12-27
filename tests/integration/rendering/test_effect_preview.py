@@ -6,7 +6,7 @@ import pytest
 
 from clipflow.core.contracts.plan import EditPlan, TimelineClip
 from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
-from clipflow.picture.rendering.renderer import render_preview
+from clipflow.editing.project.preview import render_preview
 from tests.integration.rendering import test_mapped_renderer as fixtures
 
 media = fixtures.media

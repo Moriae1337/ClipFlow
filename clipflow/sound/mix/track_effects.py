@@ -42,7 +42,7 @@ from clipflow.core.contracts.sound.audio_effects import (
     Vibrato,
     delay_seconds,
 )
-from clipflow.sound.mix.accents import RATE
+from clipflow.sound.mix.pcm import RATE
 
 
 def _pitch_commands(curve: ScalarCurve, size: int, guard: int) -> list[str]:

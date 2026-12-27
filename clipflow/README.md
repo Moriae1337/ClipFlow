@@ -26,10 +26,12 @@ Larger folders are divided by topic:
 
 1. `agent/mcp_server.py` starts the server. `agent/mcp/server.py` puts together the tools the agent sees.
 2. `agent/jobs.py` runs the commands of one edit and remembers what the agent looked at. `agent/media_tools.py`
-   holds the separate ones for overlays, color, frames and sound accents.
+   holds the separate ones for overlays, color and frames.
 3. `source/preparation.py` finds the shots and the speech once per video.
 4. `editing/cut/song_plan.py` checks the chapters, `editing/cut/agent_cut.py` makes and checks the cut (timing in `cut_attempt.py`, the answer in `cut_report.py`).
-5. `picture/rendering/renderer.py` renders the draft, `editing/project/project_render.py` the full project.
+5. `editing/project/preview.py` renders the draft, `editing/project/project_render.py` the full project.
+   Sound accents on finished video use the same path via `sound/mix/accents.py`.
+   All three mix an `AudioTimeline` in `sound/mix/mix_render.py`. `sound/sound_timeline.py` builds the default tracks from the cut.
 6. `live/versions.py` publishes the finished version to the player.
 
 ## I want to change...

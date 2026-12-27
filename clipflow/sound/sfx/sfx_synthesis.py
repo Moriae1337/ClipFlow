@@ -11,7 +11,7 @@ from scipy.signal import butter, sosfilt
 from clipflow.core.contracts.sound.sfx import SfxRecipe
 from clipflow.core.files import write_json_atomic
 from clipflow.core.workspace import Workspace
-from clipflow.sound.mix.accents import RATE
+from clipflow.sound.mix.pcm import RATE
 
 
 def render_sfx(recipe: SfxRecipe) -> np.ndarray:

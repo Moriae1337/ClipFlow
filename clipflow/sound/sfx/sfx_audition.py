@@ -9,8 +9,8 @@ from scipy.signal import butter, sosfilt
 from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
 from clipflow.core.contracts.sound.sfx import SfxMatch, SfxVariant, SpeechRange
 from clipflow.core.files import write_json_atomic
-from clipflow.sound.mix.accents import RATE
 from clipflow.sound.mix.mix_measure import decode_window
+from clipflow.sound.mix.pcm import RATE, decode_excerpt, energy_anchor
 from clipflow.sound.sfx.sfx_recipes import check_portable, source_record
 from clipflow.sound.sound_review import sample_bounds
 from clipflow.sound.sound_timeline import audio_media, mix_audio
@@ -62,8 +62,6 @@ def _risks(original, mix, report, first, anchor, speech):
 
 def _adapt(ws, excerpts, pcm, anchor, speech_at_cue):
     """Fit up to two sounds to the cue and retain the dry take for comparison."""
-    from clipflow.sound.mix.accents import decode_excerpt
-
     bed = pcm[max(0, anchor - RATE // 5):anchor + RATE // 5]
     rms = 10 * np.log10(float(np.mean(bed ** 2)) + 1e-10)
     target = float(np.clip(rms + 5, -26, -10)) - (6 if speech_at_cue else 0)
@@ -72,9 +70,7 @@ def _adapt(ws, excerpts, pcm, anchor, speech_at_cue):
         samples = decode_excerpt(ws.sound_effect(path), start, duration)
         if np.max(np.abs(samples)) <= 1e-7:
             raise ValueError("Cannot align silence.")
-        energy = np.cumsum(np.r_[0, np.sum(samples ** 2, axis=1)], dtype=np.float64)
-        width = min(RATE // 100, len(samples))
-        peak = int(np.argmax(energy[width:] - energy[:-width])) + width // 2
+        peak = energy_anchor(samples)
         left, right = max(0, peak - anchor), min(len(samples), peak + len(pcm) - anchor)
         event = dict(path=path, offset=start + left / RATE, duration=(right - left) / RATE,
                      at=(left - peak) / RATE, fade_in=.002 if start or left else 0,

@@ -13,7 +13,7 @@ from clipflow.core.files import digest_json, direct, source_signature, write_jso
 from clipflow.core.hardware import MODEL_BUILD, available_memory
 from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory as resolve_model_directory
-from clipflow.sound.mix.accents import RATE
+from clipflow.sound.mix.pcm import RATE
 from clipflow.sound.sfx.indexing.background import BackgroundIndex
 from clipflow.sound.sfx.indexing.clap_audio import FILES, SHORT, ClapOnnx, analyse
 from clipflow.sound.sfx.registry import default_libraries

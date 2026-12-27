@@ -12,7 +12,7 @@ from scipy.signal import find_peaks
 
 from clipflow.picture.rendering.frame_decoder import decode_frames
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock
-from clipflow.sound.mix.accents import RATE, decode_excerpt
+from clipflow.sound.mix.pcm import RATE, decode_excerpt
 from clipflow.sound.sfx.registry import LocalSFX, default_libraries
 
 

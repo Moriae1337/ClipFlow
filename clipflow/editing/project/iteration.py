@@ -11,7 +11,6 @@ from pydantic import BaseModel, Field, model_validator
 from clipflow.core import processes
 from clipflow.core.contracts.media import EXCERPT_SECONDS, MAX_REVIEW_WINDOWS
 from clipflow.core.contracts.project import Adjustment, WaitSeconds
-from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project.project_render import (
@@ -173,26 +172,17 @@ def timeline(ws, request: Timeline, *, _all_events=False):
         if beats or file.suffix.lower() != ".json" or file.stat().st_size > 32 * 1024 * 1024:
             raise ValueError("Choose either song beats or a music analysis JSON up to 32 MiB")
         beats = [b.time for b in load_music(file, ws.audio(edit.music_path)).beats]
-    if audio:
-        for track, event in [(row, event) for row in audio.tracks for event in row.events]:
-            # Peak and energy anchors and tempo processing can shift actual bounds.
-            plain = event.rate == 1 and event.tempo == 1 and event.anchor == "start"
-            add(round(event.at * fps), track.role, round((event.at + event.duration) * fps) if plain else None,
-                track=track.name, muted=track.muted, anchor=event.anchor, at=event.at, source=event.path,
-                offset=event.offset)
-            if beats and track.role == "music" and not track.muted and (
-                ws.contained(ws.root / event.path) == ws.contained(ws.root / edit.music_path)
-            ):
-                for t in _heard_beats(event, beats):
-                    add(round((event.at + (t - event.offset) / event.rate) * fps), "beat", song_time=t)
-    else:
-        for t in beats:
-            add(preview_frame(t, edit.music_start, fps), "beat", song_time=t)
-        add(0, "music", total, source=edit.music_path, offset=edit.music_start)
-        for line in edit.dialogue_overlays:
-            first = line.timeline_start - edit.music_start
-            add(round(first * fps), "voice", round((first + line.source_end - line.source_start) * fps),
-                source=line.asset_path, offset=line.source_start)
+    for track, event in [(row, event) for row in audio.tracks for event in row.events]:
+        # Peak and energy anchors and tempo processing can shift actual bounds.
+        plain = event.rate == 1 and event.tempo == 1 and event.anchor == "start"
+        add(round(event.at * fps), track.role, round((event.at + event.duration) * fps) if plain else None,
+            track=track.name, muted=track.muted, anchor=event.anchor, at=event.at, source=event.path,
+            offset=event.offset)
+        if beats and track.role == "music" and not track.muted and (
+            ws.contained(ws.root / event.path) == ws.contained(ws.root / edit.music_path)
+        ):
+            for t in _heard_beats(event, beats):
+                add(round((event.at + (t - event.offset) / event.rate) * fps), "beat", song_time=t)
     for layer in plan.layers:
         add(layer.start_frame, "layer", layer.start_frame + layer.duration_frames, id=layer.id, enabled=layer.enabled)
     rows.sort(key=lambda row: row["frame"])

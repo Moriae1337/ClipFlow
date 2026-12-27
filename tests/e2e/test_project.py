@@ -131,7 +131,10 @@ def test_project(tmp_path, monkeypatch):
     assert np.flatnonzero(_luma(tmp_path / full["output"]) > 240).tolist() == [23]
     last = render_project(ws, full["plan"], True, start=23, end=24)
     assert full["editable_audio"]["version"] == last["editable_audio"]["version"]
-    assert full["editable_audio"]["state"] == "candidate"
+    assert full["editable_audio"]["state"] == "rendered"
+    assert full["editable_audio"]["path"] == full["mix"]["plan"]
+    assert full["sound"] == "AudioTimeline" and "replaced_audio" not in full
+    assert full["mix"]["audio_lock"]["master_sha256"] == last["mix"]["audio_lock"]["master_sha256"]
     assert (_luma(tmp_path / last["output"]) > 240).tolist() == [True]
     print(result["qa"])
     assert "qa_policy" not in result

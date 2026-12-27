@@ -8,7 +8,7 @@ import textwrap
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[2] / "clipflow"
-# The preview base command is run by renderer.py with stdin=subprocess.DEVNULL.
+# The preview base command is run by preview.py with stdin=subprocess.DEVNULL.
 RUN_WITH_DEVNULL = {"picture/rendering/commands.py"}
 
 

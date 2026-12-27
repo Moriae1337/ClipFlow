@@ -1,7 +1,6 @@
-"""Separate each clip's own source effects and mix them under a rendered song."""
+"""Prepare a scene track from the clips' isolated source effects."""
 
 import logging
-import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -9,9 +8,13 @@ from typing import Dict, List, NamedTuple, Optional, Protocol
 
 import numpy as np
 from scipy.ndimage import minimum_filter1d
+from scipy.signal import resample_poly
 
 from clipflow.core import processes
 from clipflow.core.contracts.plan import EditPlan
+from clipflow.sound.mix.mix_render import mix_timeline
+from clipflow.sound.mix.pcm import RATE, decode_excerpt
+from clipflow.sound.sound_timeline import build_edit_audio
 
 
 class EffectsSeparator(Protocol):
@@ -71,7 +74,7 @@ def build_bed(song: np.ndarray, pieces: List[Optional[np.ndarray]], starts: List
             bed[t:end] += piece[: end - t]
     # Louder beds bury the song, and on a loud song effects 14 dB under it are barely heard; this level was
     # chosen by ear between the two. The music still leads.
-    window = max(1, int(0.2 * sr))
+    window = min(len(song), max(1, int(0.2 * sr)))
     cap = np.minimum(1.0, _level(song, window) * 10 ** (-BELOW_SONG_DB / 20) / _level(bed, window))
     # Smooth only after a wide minimum: at a sudden music drop the loud side's cap must not leak over.
     cap = minimum_filter1d(cap, size=2 * window + 1, mode="nearest")
@@ -171,20 +174,14 @@ def read_audio(path: str, sr: int, start: Optional[float] = None, duration: Opti
     return audio
 
 
-def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
-                       separator: EffectsSeparator) -> Optional[Path]:
-    """Mix each clip's separated source effects under a rendered song, replacing its audio in place.
+def _reference_mix(plan, sr):
+    """Match scene levels to the music and dialogue before mastering."""
+    song, _ = mix_timeline(build_edit_audio(plan), decode_excerpt)
+    return resample_poly(song, sr, RATE, axis=0) if sr != RATE else song
 
-    Args:
-        plan: The joined plan `song_path` was rendered from; its clips give the source ranges.
 
-    Returns:
-        The bed wav (`work_dir/song.effects.wav`), or None when no clip had effects.
-
-    Raises:
-        RuntimeError: Separation fails; the caller keeps the music-only song.
-        subprocess.CalledProcessError: FFmpeg fails; `song_path` is left unchanged.
-    """
+def prepare_source_effects(plan: EditPlan, work_dir: Path, separator: EffectsSeparator) -> Optional[Path]:
+    """Save a scene WAV on the preview clock, or return None for a silent bed."""
     import soundfile as sf
 
     sr = separator.sample_rate
@@ -206,28 +203,12 @@ def add_source_effects(plan: EditPlan, song_path: Path, work_dir: Path,
     for index, clip in enumerate(plan.clips):
         pieces.append(_scene_piece(clip, separated.get(index), sr))
         starts.append(clip.timeline_start - plan.music_start)
-    song = read_audio(str(song_path), sr)
-    bed = build_bed(song, pieces, starts, sr)
+    bed = build_bed(_reference_mix(plan, sr), pieces, starts, sr)
     if not bed.any():
         logger.info("No clip has source effects to mix")
         return None
     work_dir.mkdir(parents=True, exist_ok=True)
     bed_path = work_dir / "song.effects.wav"
     sf.write(bed_path, bed, sr)
-    mixed = song + bed
-    peak = float(np.abs(mixed).max())
-    if peak > 0.99:
-        mixed *= 0.99 / peak
-    mix_path = work_dir / "song.mix.wav"
-    sf.write(mix_path, mixed, sr)
-    temporary = song_path.with_name(".clipflow-effects-" + song_path.name)
-    try:
-        processes.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", str(song_path), "-i", str(mix_path),
-                        "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(temporary)],
-                       check=True, capture_output=True, stdin=subprocess.DEVNULL)
-        os.replace(temporary, song_path)
-    finally:
-        if temporary.exists():
-            temporary.unlink()
-    logger.info("Mixed source effects from %d of %d clips", sum(p is not None for p in pieces), len(plan.clips))
+    logger.info("Prepared source effects from %d of %d clips", sum(p is not None for p in pieces), len(plan.clips))
     return bed_path

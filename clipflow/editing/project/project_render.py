@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import time
-import wave
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
@@ -24,6 +23,7 @@ from clipflow.core.hardware import available_memory
 from clipflow.core.plans import load_project_plan
 from clipflow.core.processes import timed_operation
 from clipflow.core.workspace import Workspace
+from clipflow.editing.project.preview import render_picture
 from clipflow.editing.project.project_join import (
     copy_pieces,
     input_args,
@@ -35,15 +35,13 @@ from clipflow.editing.project.qa import inspect_output, trace_block
 from clipflow.picture.rendering.commands import (
     BT709_TAGS,
     REENCODED_CRF,
-    build_audio_filtergraph,
     final_encoder,
     refuse_hardware,
 )
 from clipflow.picture.rendering.frame_timeline import timeline_video_parts
 from clipflow.picture.rendering.mapped_renderer import validate_dialogue
-from clipflow.picture.rendering.renderer import render_preview
 from clipflow.sound.mix_revision import read_audio_version
-from clipflow.sound.sound_timeline import audio_media, mix_audio, save_edit_audio
+from clipflow.sound.sound_timeline import audio_media, build_edit_audio, mix_audio
 
 
 @contextmanager
@@ -70,9 +68,9 @@ def _audio_warnings(p, total):
         yield "All audio tracks are muted."
     roles = {track.role for track in active}
     if "music" not in roles:
-        yield "Legacy music is replaced and no music track is active. Check any flattened mix."
+        yield "The mix has no music track active. Check any flattened mix."
     if p.edit.dialogue_overlays and "voice" not in roles:
-        yield "Legacy dialogue is replaced and no voice track is active. Check any flattened mix."
+        yield "The mix has no voice track active. Check any flattened mix."
     if p.audio.duration > total / p.fps:
         yield "Audio extends beyond the last picture frame and will be trimmed."
     for track in active:
@@ -91,19 +89,13 @@ def _prepare(ws, p, total):
     prepare_python(ws, edit, p.fps)
     for clip in edit.clips:
         clip.asset_path = str(ws.video(clip.asset_path))
-    if p.audio:
-        if abs(p.audio.duration - total / p.fps) > 1 / p.fps:
-            raise ValueError("Match the audio timeline to picture within one frame.")
-        for track in p.audio.tracks:
-            for event in track.events:
-                audio_media(ws, event.path, sfx=track.role == "sfx")
-                if event.stem:
-                    audio_media(ws, event.stem)
-    else:
-        edit.music_path = str(audio_media(ws, edit.music_path))
-        for line in edit.dialogue_overlays:
-            line.asset_path = str(audio_media(ws, line.asset_path))
-        validate_dialogue(edit)
+    if abs(p.audio.duration - total / p.fps) > 1 / p.fps:
+        raise ValueError("Match the audio timeline to picture within one frame.")
+    for track in p.audio.tracks:
+        for event in track.events:
+            audio_media(ws, event.path, sfx=track.role == "sfx")
+            if event.stem:
+                audio_media(ws, event.stem)
     if edit.transitions and edit.transition_fps != p.fps:
         raise ValueError("Transition fps mismatch.")
     if any(m.frame >= total for m in p.markers) or any(
@@ -234,6 +226,7 @@ def _piece(ws, folder, p, edit, block, reuse, encoder):
     offset, index, length = block
     duration = length / p.fps
     # Copy only this block. Copying the whole edit per shot is quadratic in the number of clips.
+    # A fixed music path keeps picture cache keys independent of the soundtrack.
     cut = edit.model_copy(update=dict(music_start=0, music_end=duration, dialogue_overlays=[],
                                       music_path="silence.wav", transitions=(), clips=[]))
     ordinary = False
@@ -271,11 +264,10 @@ def _piece(ws, folder, p, edit, block, reuse, encoder):
     picture = folder / (uuid4().hex + ".mp4")
     trace = None
     if cut.clips:
-        cut.music_path = str(folder / "silence.wav")
         if ordinary:
             trace = trace_block(cut, picture, p.width, p.height, p.fps, encoder)
         else:
-            render_preview(cut, str(picture), p.width, p.height, p.fps, encoder=encoder)
+            render_picture(cut, str(picture), p.width, p.height, p.fps, encoder=encoder)
     else:
         _run(folder, [
             "-f", "lavfi", "-i", f"color=black:s={p.width}x{p.height}:r={p.fps}",
@@ -303,24 +295,12 @@ def _encode(run, encoder, crf, partial=None):
         return run(fallback)
 
 
-def _sound(ws, folder, p, edit):
-    """Render the full project sound and return its mix report and WAV."""
-    mix = None
-    if p.audio:
-        mix = mix_audio(ws, p.audio)
-        if p.audio_lock and mix["audio_lock"]["master_sha256"] != p.audio_lock.master_sha256:
-            raise ValueError("Rendered WAV differs from the checked master. Review sources and mix again.")
-        master = ws.audio(mix["master"])
-    else:
-        master = folder / "legacy.wav"
-        inputs = ["-i", edit.music_path]
-        for line in edit.dialogue_overlays:
-            inputs += ["-i", line.asset_path]
-        _run(folder, [
-            *inputs, "-filter_complex", "".join(build_audio_filtergraph(edit, 0, 1)),
-            "-map", "[outa]", "-c:a", "pcm_f32le", str(master),
-        ])
-    return mix, master
+def _sound(ws, p):
+    """Render the timeline and verify any pinned master before muxing."""
+    mix = mix_audio(ws, p.audio)
+    if p.audio_lock and mix["audio_lock"]["master_sha256"] != p.audio_lock.master_sha256:
+        raise ValueError("Rendered WAV differs from the checked master. Review sources and mix again.")
+    return mix, ws.audio(mix["master"])
 
 
 def _concat(pieces, fps, origin):
@@ -350,12 +330,15 @@ def _animate(ws, folder, pieces, animation):
 
 
 def with_checked_audio(ws, plan: ProjectPlan, audio_lock: Optional[AudioLock] = None) -> ProjectPlan:
-    """Resolve a pinned mix and reject conflicting inline audio."""
+    """Resolve pinned, inline or cut audio in order and reject conflicting plans."""
     if audio_lock and plan.audio_lock and audio_lock != plan.audio_lock:
         raise ValueError("Project already pins a different audio version.")
     lock = audio_lock or plan.audio_lock
     if not lock:
-        return plan
+        if plan.audio is not None:
+            return plan
+        validate_dialogue(plan.edit)
+        return plan.model_copy(update={"audio": build_edit_audio(plan.edit)})
     _, checked = read_audio_version(ws, lock.path, lock.version)
     if plan.audio is not None and checked != plan.audio:
         raise ValueError("Project audio differs from the checked plan.")
@@ -374,6 +357,7 @@ class _ProjectJob:
         self.ws, self.qa_policy = ws, qa_policy
         if isinstance(plan, str):
             plan = load_project_plan(ws, plan)
+        self.derived_audio = not (plan.audio or plan.audio_lock or audio_lock)
         self.plan = with_checked_audio(ws, plan, audio_lock)
         self.spans, self.total = project_spans(self.plan)
         self.start, self.end = start, self.total if end is None else end
@@ -396,21 +380,21 @@ class _ProjectJob:
             end=self.end,
             total=self.total,
             linked_picture=bool(self.edit.transitions),
-            sound="AudioTimeline replaces legacy music and overlays" if p.audio else "legacy",
+            sound="AudioTimeline",
             compatibility=[
                 "H.264 preview is lossy with flattened layers. picture_encodes counts its lossy passes.",
                 "Full mix and title clocks retained even for ranges. Check speech across retimes manually.",
                 "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
             ],
         )
-        if p.audio:
-            report["audio_tracks"] = [
-                dict(name=t.name, role=t.role, muted=t.muted, events=len(t.events))
-                for t in p.audio.tracks
-            ]
+        report["audio_tracks"] = [
+            dict(name=t.name, role=t.role, muted=t.muted, events=len(t.events))
+            for t in p.audio.tracks
+        ]
+        if not self.derived_audio:
             report["replaced_audio"] = dict(music=p.edit.music_path,
                                             dialogue_events=len(p.edit.dialogue_overlays))
-            report["compatibility"].extend(_audio_warnings(p, self.total))
+        report["compatibility"].extend(_audio_warnings(p, self.total))
         if p.audio_lock:
             report["audio_lock"] = p.audio_lock.model_dump(mode="json")
         if self.qa_policy is not None:
@@ -468,9 +452,14 @@ class _ProjectJob:
         )
         return binding
 
+    def _snapshot(self) -> dict:
+        """Keep default audio linked to the edit when saving a project revision."""
+        plan = self.plan.model_copy(update={"audio": None}) if self.derived_audio else self.plan
+        return plan.model_dump(mode="json")
+
     def save_revision(self, layer_id: str) -> dict:
         """Write the revised plan to a new folder without rendering it."""
-        payload = self.plan.model_dump(mode="json")
+        payload = self._snapshot()
         encoded = json.dumps(payload, indent=2, allow_nan=False).replace("\n", os.linesep).encode("utf-8")
         if len(encoded) > 16 * 1024 * 1024:
             raise ValueError("Project JSON exceeds 16 MiB")
@@ -484,8 +473,7 @@ class _ProjectJob:
         """Render the range, inspect it and save the plan and report beside the video."""
         ws, p, report = self.ws, self.plan, self.report
         self.folder = folder = ws.create_run("project-" + uuid4().hex)
-        write_json_atomic(folder / "project.json", p.model_dump(mode="json"), overwrite=False)
-        self._write_silence()
+        write_json_atomic(folder / "project.json", self._snapshot(), overwrite=False)
         blocks, anchors = self._choose_blocks()
         pieces, rows, sound, once = self._render_pieces(blocks, reuse)
         mix, copied = self._join(pieces, blocks[0][0], sound, once)
@@ -493,23 +481,14 @@ class _ProjectJob:
         output = folder / "preview.mp4"
         with _stage(self.seconds, "qa", frames=self.end - self.start):
             qa = inspect_output(output, self.start, self.end, p.fps, anchors, self.qa_policy or ReviewPolicy())
-        if p.audio is None:
-            report["editable_audio"] = save_edit_audio(ws, p.edit, folder)
-        else:
-            report["editable_audio"] = dict(
-                state="rendered", path=mix["plan"], version=mix["audio_lock"]["version"],
-                roles=[t.role for t in p.audio.tracks], warnings=mix.get("warnings", []),
-            )
+        report["editable_audio"] = dict(
+            state="rendered", path=mix["plan"], version=mix["audio_lock"]["version"],
+            roles=[t.role for t in p.audio.tracks], warnings=mix.get("warnings", []),
+        )
         report.update(output=output.relative_to(ws.root).as_posix(), blocks=rows, mix=mix,
                       plan=(folder / "project.json").relative_to(ws.root).as_posix(), qa=qa, stage_seconds=self.seconds)
         write_json_atomic(folder / "report.json", report, overwrite=False)
         return report
-
-    def _write_silence(self):
-        with wave.open(str(self.folder / "silence.wav"), "wb") as wav:
-            wav.setparams((1, 2, 8000, 0, "NONE", ""))
-            for _ in range(int(self.total / self.plan.fps) + 1):
-                wav.writeframes(bytes(16000))
 
     def _choose_blocks(self):
         """Return the blocks this range needs, and the plain clips whose source frames QA can match."""
@@ -555,7 +534,7 @@ class _ProjectJob:
 
         # Sound does not depend on picture, so it is mixed beside the shots.
         beside = ThreadPoolExecutor(1, thread_name_prefix="clipflow-sound")
-        sound = beside.submit(copy_context().run, _sound, ws, folder, p, edit)
+        sound = beside.submit(copy_context().run, _sound, ws, p)
         beside.shutdown(wait=False)
         with _stage(self.seconds, "pieces", blocks=len(blocks)), project_models():
             # Effect frames are float32 RGBA, so larger canvases keep fewer shots in memory.

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from clipflow.core.contracts.plan import DialogueOverlay, EditPlan, TimelineClip
-from clipflow.picture.rendering import commands, renderer
-from clipflow.picture.rendering import frame_timeline as frame_timeline
+from clipflow.editing.project import preview as renderer
+from clipflow.picture.rendering import commands
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock
 
 
@@ -33,193 +33,29 @@ def plan_case(case):
     return plan
 
 
-# Captured from the pre-extraction renderer using the fake clocks below.
-SAVED_COMMANDS = {'single': ['ffmpeg',
-            '-hide_banner',
-            '-loglevel',
-            'warning',
-            '-nostats',
-            '-y',
-            '-seek_timestamp',
-            '1',
-            '-ss',
-            '2.333333333',
-            '-t',
-            '1.000000',
-            '-i',
-            'video.mp4',
-            '-i',
-            'music.wav',
-            '-filter_complex',
-            '[0:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=1.041667,trim=end_frame=24,setpts=N/(24*TB)[v0];[v0]null[outv];[1:a]atrim=start=2.000000:end=3.000000,asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo[music];[music]anull[outa]',
-            '-map',
-            '[outv]',
-            '-map',
-            '[outa]',
-            '-r',
-            '24',
-            '-frames:v',
-            '24',
-            '-c:v',
-            'libx264',
-            '-pix_fmt',
-            'yuv420p',
-            '-preset',
-            'fast',
-            '-crf',
-            '22',
-            '-c:a',
-            'aac',
-            '-ar',
-            '44100',
-            '-ac',
-            '2',
-            '-b:a',
-            '192k',
-            '-movflags',
-            '+faststart'],
- 'gaps': ['ffmpeg',
-          '-hide_banner',
-          '-loglevel',
-          'warning',
-          '-nostats',
-          '-y',
-          '-seek_timestamp',
-          '1',
-          '-ss',
-          '1.283366667',
-          '-t',
-          '0.750000',
-          '-i',
-          'second.mp4',
-          '-seek_timestamp',
-          '1',
-          '-ss',
-          '2.433333333',
-          '-t',
-          '0.500000',
-          '-i',
-          'video.mp4',
-          '-seek_timestamp',
-          '1',
-          '-ss',
-          '4.333333333',
-          '-t',
-          '0.500000',
-          '-i',
-          'video.mp4',
-          '-i',
-          'music.wav',
-          '-filter_complex',
-          'color=c=black:s=640x360:r=24,trim=end_frame=6,setpts=N/(24*TB)[v0];[1:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=0.541667,trim=end_frame=12,setpts=N/(24*TB)[v1];color=c=black:s=640x360:r=24,trim=end_frame=6,setpts=N/(24*TB)[v2];[2:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=0.541667,trim=end_frame=12,setpts=N/(24*TB)[v3];color=c=black:s=640x360:r=24,trim=end_frame=12,setpts=N/(24*TB)[v4];[0:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=0.791667,trim=end_frame=18,setpts=N/(24*TB)[v5];color=c=black:s=640x360:r=24,trim=end_frame=30,setpts=N/(24*TB)[v6];[v0][v1][v2][v3][v4][v5][v6]concat=n=7:v=1:a=0[joined];[joined]trim=end_frame=96,setpts=N/(24*TB)[outv];[3:a]atrim=start=2.000000:end=6.000000,asetpts=PTS-STARTPTS,aresample=44100,aformat=channel_layouts=stereo[music];[music]anull[outa]',
-          '-map',
-          '[outv]',
-          '-map',
-          '[outa]',
-          '-r',
-          '24',
-          '-frames:v',
-          '96',
-          '-c:v',
-          'libx264',
-          '-pix_fmt',
-          'yuv420p',
-          '-preset',
-          'fast',
-          '-crf',
-          '22',
-          '-c:a',
-          'aac',
-          '-ar',
-          '44100',
-          '-ac',
-          '2',
-          '-b:a',
-          '192k',
-          '-movflags',
-          '+faststart'],
- 'overlays': ['ffmpeg',
-              '-hide_banner',
-              '-loglevel',
-              'warning',
-              '-nostats',
-              '-y',
-              '-seek_timestamp',
-              '1',
-              '-ss',
-              '1.283366667',
-              '-t',
-              '0.750000',
-              '-i',
-              'second.mp4',
-              '-seek_timestamp',
-              '1',
-              '-ss',
-              '2.433333333',
-              '-t',
-              '0.500000',
-              '-i',
-              'video.mp4',
-              '-seek_timestamp',
-              '1',
-              '-ss',
-              '4.333333333',
-              '-t',
-              '0.500000',
-              '-i',
-              'video.mp4',
-              '-i',
-              'music.wav',
-              '-i',
-              'voice.wav',
-              '-i',
-              'voice2.wav',
-              '-filter_complex',
-              'color=c=black:s=640x360:r=24,trim=end_frame=6,setpts=N/(24*TB)[v0];[1:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=0.541667,trim=end_frame=12,setpts=N/(24*TB)[v1];color=c=black:s=640x360:r=24,trim=end_frame=6,setpts=N/(24*TB)[v2];[2:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=0.541667,trim=end_frame=12,setpts=N/(24*TB)[v3];color=c=black:s=640x360:r=24,trim=end_frame=12,setpts=N/(24*TB)[v4];[0:v]setpts=PTS-STARTPTS,scale=640:360:force_original_aspect_ratio=decrease,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=24:start_time=0,tpad=stop_mode=clone:stop_duration=0.791667,trim=end_frame=18,setpts=N/(24*TB)[v5];color=c=black:s=640x360:r=24,trim=end_frame=30,setpts=N/(24*TB)[v6];[v0][v1][v2][v3][v4][v5][v6]concat=n=7:v=1:a=0[joined];[joined]trim=end_frame=96,setpts=N/(24*TB)[outv];[3:a]atrim=start=2.000000:end=6.000000,asetpts=PTS-STARTPTS,volume=\'1-0.369*(0.5-0.5*cos(PI*min(clip((t+0.400)/0.4,0,1),clip((1.823-t)/1.2,0,1))))\':eval=frame,acrossover=split=300 4000[duck_low][duck_voice][duck_high];[duck_voice]volume=\'1-0.369*(0.5-0.5*cos(PI*min(clip((t+0.400)/0.4,0,1),clip((1.823-t)/1.2,0,1))))\':eval=frame[duck_band];[duck_low][duck_band][duck_high]amix=inputs=3:normalize=0,aresample=44100,aformat=channel_layouts=stereo[music];[4:a]atrim=start=0.050:end=0.550,asetpts=PTS-STARTPTS,highpass=f=90,lowpass=f=10000,dynaudnorm=f=150:g=9,volume=1.200,afade=t=in:st=0:d=0.035,afade=t=out:st=0.440:d=0.06,adelay=123|123,aresample=44100,aformat=channel_layouts=stereo[dialogue0];[5:a]atrim=start=0.000:end=0.020,asetpts=PTS-STARTPTS,highpass=f=90,lowpass=f=10000,dynaudnorm=f=150:g=9,volume=0.800,afade=t=in:st=0:d=0.035,afade=t=out:st=0.000:d=0.06,adelay=0|0,aresample=44100,aformat=channel_layouts=stereo[dialogue1];[music][dialogue0][dialogue1]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:level=false:latency=1[outa]',
-              '-map',
-              '[outv]',
-              '-map',
-              '[outa]',
-              '-r',
-              '24',
-              '-frames:v',
-              '96',
-              '-c:v',
-              'libx264',
-              '-pix_fmt',
-              'yuv420p',
-              '-preset',
-              'fast',
-              '-crf',
-              '22',
-              '-c:a',
-              'aac',
-              '-ar',
-              '44100',
-              '-ac',
-              '2',
-              '-b:a',
-              '192k',
-              '-movflags',
-              '+faststart']}
-
-
 @pytest.mark.parametrize("case", ["single", "gaps", "overlays"])
-def test_pure_command_matches_saved_renderer(case, tmp_path, monkeypatch):
+def test_picture_inputs_are_independent_of_the_mix(case, tmp_path, monkeypatch):
     plan = plan_case(case)
     clocks = {"video.mp4": SourceVideoClock(Fraction(7, 3)),
               "second.mp4": SourceVideoClock(Fraction(1001, 30000))}
     output = str(tmp_path / "uncreated" / "preview.mp4")
-    expected = SAVED_COMMANDS[case] + [output]
-    builder = getattr(commands, "build_preview_command", None)
-    assert callable(builder), "Command construction must be available without probing or execution"
 
     def forbidden(*args, **kwargs):
         pytest.fail("Pure command construction performed I/O")
+
     monkeypatch.setattr(renderer.SourceVideoClock, "from_source", forbidden)
     monkeypatch.setattr(renderer.subprocess, "run", forbidden)
     monkeypatch.setattr(renderer.os, "makedirs", forbidden)
-    assert builder(plan, output, clocks, scale_width=640, scale_height=360, fps=24) == expected
+    picture = commands.build_preview_command(plan, output, clocks, 640, 360, 24)
+    parts, frames = commands.preview_video_parts(plan, 640, 360, 24)
+    seeks = [clocks[c.asset_path].seek_timestamp(c.source_start) for c in plan.clips]
+    assert [picture[i+1] for i, arg in enumerate(picture) if arg == "-ss"] == seeks
+    assert [picture[i+1] for i, arg in enumerate(picture) if arg == "-i"] == [c.asset_path for c in plan.clips]
+    assert "-an" in picture and frames == (24 if case == "single" else 96)
+    preview = commands.assemble_preview_command(plan, output, 640, 360, 24, parts, frames, seeks, master="mix.wav")
+    assert preview.count("-i") == len(plan.clips) + 1
+    assert "mix.wav" in preview and f"{len(plan.clips)}:a:0" in preview
+    assert picture[picture.index("-filter_complex")+1] == preview[preview.index("-filter_complex")+1]
     assert not Path(output).parent.exists()
 
 
@@ -253,7 +89,7 @@ def test_render_preserves_execution_diagnostics(returncode, stderr, tmp_path, mo
     output = str(tmp_path / "preview.mp4")
     if returncode:
         with pytest.raises(RuntimeError, match="exit code 7:\\ndecode failed"):
-            renderer.render_preview(plan, output)
+            renderer.render_picture(plan, output, 640, 360, 24)
     else:
-        assert renderer.render_preview(plan, output) == str(Path(output).resolve())
+        assert renderer.render_picture(plan, output, 640, 360, 24) == str(Path(output).resolve())
         assert "FFmpeg completed with 1 diagnostic lines:  warning detail" in caplog.text

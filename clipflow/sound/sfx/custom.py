@@ -16,7 +16,7 @@ from clipflow.core.contracts.sound.sfx import SoundControls, SoundManifest
 from clipflow.core.files import StagingDirectory, digest_json, direct
 from clipflow.core.project_folder import REFERENCE, save_location
 from clipflow.core.workspace import Workspace
-from clipflow.sound.mix.accents import RATE
+from clipflow.sound.mix.pcm import RATE
 
 
 def render_pcm(render, controls: SoundControls) -> np.ndarray:
