@@ -1,10 +1,7 @@
 """Check editable overlay publication across projects and compact MCP sessions."""
 
 import asyncio
-import importlib.util
 import json
-import sys
-from fractions import Fraction
 from types import SimpleNamespace
 
 import pytest
@@ -13,52 +10,10 @@ from clipflow.agent.mcp.server import create_server
 from clipflow.core.workspace import Workspace
 from clipflow.live.library_data import Library
 from clipflow.picture.overlays.assets import entries
-from clipflow.picture.overlays.packages import audition_controls, checkout_overlay, save_overlay_generator
+from clipflow.picture.overlays.packages import audition_controls, checkout_overlay
+from tests.helpers.library import SOURCE, overlay_studio
 
-SOURCE = """
-import numpy as np
-from clipflow.core.contracts.effects.custom_vfx import VFXParams
-
-class Settings(VFXParams):
-    value: float = 0.4
-
-def render(ctx, params):
-    return np.full((ctx.height, ctx.width, 4), params.value, np.float32)
-"""
-
-
-@pytest.fixture
-def studio(tmp_path, monkeypatch):
-    data = tmp_path / "data"
-    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(data))
-    root = tmp_path / "project"
-    root.mkdir()
-    source = root / "custom.py"
-    source.write_text(SOURCE)
-    spec = importlib.util.spec_from_file_location("sample_overlay", source)
-    mod = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, spec.name, mod)
-    spec.loader.exec_module(mod)
-
-    def save(value=0.4, personal=True, slug="simple"):
-        return save_overlay_generator(
-            root,
-            slug,
-            source=source,
-            render=mod.render,
-            params=mod.Settings(value=value),
-            width=32,
-            height=16,
-            fps=Fraction(24000, 1001),
-            frame_count=3,
-            title="Warm light",
-            description="A rising wash",
-            tags=["warm"],
-            blend_mode="screen",
-            personal=personal,
-        )
-
-    return Workspace(root), save
+studio = pytest.fixture(overlay_studio)
 
 
 def test_publication_and_compact_checkout(studio, tmp_path):

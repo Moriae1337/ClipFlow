@@ -30,13 +30,13 @@ def test_shared_registry_previews_and_integrity(tmp_path, monkeypatch):
 
     api, local = make_package(tmp_path, monkeypatch)
     library = Library(tmp_path)
-    assert not library.page("effects", "hotspots")["items"]
+    assert not library.page("effects", "s_hotspots")["items"]
     receipt = api.publish(local["slug"], revision=local["revision"])
     row, = library.page("effects", "S_Hotspots colored")["items"]
     assert row["key"] == "python:" + receipt["revision"]
     assert row["scope"] == "personal"
     assert row["key"] in {card.key for card in cards(Workspace(tmp_path))}
-    assert Library(api.root).page("effects", "hotspots")["total"] == 1
+    assert Library(api.root).page("effects", "s_hotspots")["total"] == 1
     view = preview(library, "effects", row["key"], tmp_path / "previews")
     assert Path(view["image"]).is_file() and view["play"] == "video" and not view["motion"]
     assert Path(view["media"]) == Path(receipt["path"]) / "preview.mp4"
@@ -63,10 +63,10 @@ def test_rows_never_carry_the_stamp_of_a_later_publication(tmp_path, monkeypatch
         return rows
 
     library.listing = publish_meanwhile
-    page = library.page("visual", "hotspots")
+    page = library.page("visual", "s_hotspots")
     readers[0].join()
     assert not page["items"] and page["stamp"] != library.visual_stamp("visual")
-    assert library.page("visual", "hotspots")["total"] == 1
+    assert library.page("visual", "s_hotspots")["total"] == 1
 
 
 def test_open_qt_panel_detects_publication(tmp_path, monkeypatch):

@@ -9,10 +9,10 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QHBoxLayout,
-    QPlainTextEdit,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QPlainTextEdit,
     QScrollArea,
     QVBoxLayout,
     QWidget,
@@ -436,12 +436,13 @@ class _DeletionReview(QDialog):
         self.warning = label("", AMBER, wrap=True)
         self.warning.setMinimumHeight(3 * self.warning.fontMetrics().lineSpacing())
         self.check = button("Check for additional folders", SOFT)
+        self.retry_extra = False
         self.check.clicked.connect(lambda: self.scan(self.retry_extra))
         self.include = QCheckBox()
         self.include.toggled.connect(self.describe)
-        for widget in (self.title, self.summary, self.warning):
-            widget.setTextFormat(Qt.TextFormat.PlainText)
-            layout.addWidget(widget)
+        for caption in (self.title, self.summary, self.warning):
+            caption.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addWidget(caption)
         layout.addWidget(self.toggle, 0, Qt.AlignmentFlag.AlignLeft)
         for widget in (self.paths, self.check, self.include):
             details.addWidget(widget)
@@ -452,11 +453,11 @@ class _DeletionReview(QDialog):
         self.confirm = button("Delete project", RED)
         self.confirm.clicked.connect(self.remove)
         actions.addStretch()
-        for widget in (self.keep, self.confirm):
-            actions.addWidget(widget)
+        actions.addWidget(self.keep)
+        actions.addWidget(self.confirm)
         layout.addLayout(actions)
-        for widget in (self.keep, self.confirm, self.check, self.toggle):
-            widget.setAutoDefault(False)
+        for control in (self.keep, self.confirm, self.check, self.toggle):
+            control.setAutoDefault(False)
 
     def _expand(self, expanded: bool):
         if not expanded:

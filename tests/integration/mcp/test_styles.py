@@ -1,42 +1,14 @@
 """Save an edit style in one project and reuse it in another."""
 
-import asyncio
-import json
-import subprocess
-from types import SimpleNamespace
-
 import pytest
 
-from clipflow.agent.mcp.server import create_server
-from clipflow.core.workspace import Workspace
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
+from tests.helpers.library import TEXT, call, style_projects
 
 pytest.importorskip("mcp")
 from mcp.server.fastmcp.exceptions import ToolError
 
-TEXT = "# Night drive\n\nA calm road turns into a rush.\n\n## Traits\n"
-
-
-@pytest.fixture
-def projects(tmp_path, monkeypatch):
-    """Open two projects that share one library."""
-    monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
-    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "data/library"))
-    monkeypatch.setenv("CLIPFLOW_CACHE_DIR", str(tmp_path / "cache"))
-    sound = tmp_path / "data/sfxs/hits/deep hit 2.wav"
-    sound.parent.mkdir(parents=True)
-    sound.write_bytes(b"sound")
-    roots = [tmp_path / name for name in ("first", "second")]
-    for root in roots:
-        root.mkdir()
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=24:d=0.25",
-                    "-pix_fmt", "yuv420p", str(roots[0] / "preview.mp4")], check=True)
-    return [(root, create_server(SimpleNamespace(workspace=Workspace(root)))) for root in roots]
-
-
-def call(server, action, **options):
-    reply = asyncio.run(server.call_tool("compose_layers", dict(action=action, options=options)))
-    return json.loads(reply[0].text)
+projects = pytest.fixture(style_projects)
 
 
 def test_style_reaches_another_project_with_its_effects(projects):

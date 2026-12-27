@@ -12,11 +12,13 @@ from clipflow.core.paths import asset_directory
 from clipflow.picture.effects import custom_recipes, personal
 from clipflow.picture.overlays.packages import checkout_overlay
 from clipflow.sound.sfx.sfx_recipes import inspect_sfx_recipe, save_sfx_recipe
-from tests.integration.audio.test_custom_sfx import draft, projects
+from tests.helpers.library import draft, overlay_studio, save, sfx_projects, vfx_project
 from tests.integration.mcp.test_codex_workflow import call, client, frames, key, render, respond
 from tests.integration.mcp.test_live_events import make_movie
-from tests.integration.mcp.test_overlay_packages import studio
-from tests.integration.rendering.test_custom_vfx_library import project, save
+
+project = pytest.fixture(vfx_project)
+projects = pytest.fixture(sfx_projects)
+studio = pytest.fixture(overlay_studio)
 
 
 def pixabay(root, number):
