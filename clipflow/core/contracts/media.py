@@ -48,15 +48,6 @@ class CandidateSegment(BaseModel):
         return self
 
 
-@dataclass(frozen=True)
-class SceneCard:
-    """Compact visual summary of one candidate segment."""
-
-    candidate_index: int
-    image_bytes: bytes
-    mime_type: str
-
-
 WINDOW_ANALYSIS_ALGORITHM = "source-window-v1"
 
 

@@ -25,6 +25,7 @@ def video(tmp_path):
 
 def test_candidate_summary_matches_its_motion_profile(video):
     measured = analyze_source_windows(video, "source")
+    assert measured == analyze_source_windows(video, "source", window_seconds=0.75)
     assert measured.complete is True
     assert len(measured.candidates) == len(measured.motion_profiles) == 1
     (candidate,), (profile,) = measured.candidates, measured.motion_profiles
@@ -55,10 +56,9 @@ def test_partial_decode_cannot_produce_an_analysis(video, monkeypatch):
         patch.setattr(shot_windows.cv2, "VideoCapture", ShortCapture)
         with pytest.raises(ValueError, match="Incomplete window decode"):
             analyze_source_windows(video, "source")
-    job = dict(path=str(video), start_frame=0, end_frame=400, fps=12.0, frame_count=400,
-               signature=shot_windows.source_signature(video))
     with pytest.raises(ValueError, match="Incomplete window decode"):
-        shot_windows.analyze_window(job)
+        shot_windows.analyze_window(0, path=str(video), size=400, fps=12.0, frame_count=400,
+                                    signature=shot_windows.source_signature(video), threads=1)
 
 
 @pytest.mark.parametrize("window", [1])

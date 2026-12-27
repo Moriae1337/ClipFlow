@@ -11,7 +11,6 @@ from fractions import Fraction
 from functools import partial
 from pathlib import Path
 from statistics import fmean
-from time import perf_counter
 from typing import Optional, Tuple
 
 import av
@@ -28,15 +27,24 @@ from clipflow.core.contracts.media import (
     SourceAnalysis,
     SourceMotionProfile,
 )
+from clipflow.core.files import digest_json
 from clipflow.source.catalog.catalog_cache import source_signature
-from clipflow.source.catalog.catalog_store import payload_identity
 from clipflow.source.scenes.motion_analysis import (
     calculate_frame_motion,
     calculate_frame_sharpness,
     read_video_timing,
     release_capture,
 )
-from clipflow.source.scenes.shot_bounds import DEFAULT_ADAPTIVE_THRESHOLD, MIN_CANDIDATE_DURATION
+from clipflow.source.scenes.shot_bounds import (
+    CONTEXT_FRAMES_MIN,
+    CONTEXT_SECONDS,
+    DEFAULT_ADAPTIVE_THRESHOLD,
+    DETECTOR_SIZE,
+    MIN_CANDIDATE_DURATION,
+    MOTION_PROXY_SIZE,
+    MOTION_STRIDE,
+    motion_frames,
+)
 
 
 def probe_frame_rates(path) -> Tuple[Fraction, Optional[Fraction]]:
@@ -106,15 +114,16 @@ class VariableFrameRateError(ValueError):
 
 def window_recipe():
     """Return every setting and library version that affects shot analysis."""
-    return {"algorithm": WINDOW_ANALYSIS_ALGORITHM, "stride": 4, "context_frames_min": 8,
-            "context_seconds": 1, "detector_size": [320, 180], "motion_size": [160, 120],
+    return {"algorithm": WINDOW_ANALYSIS_ALGORITHM, "stride": MOTION_STRIDE,
+            "context_frames_min": CONTEXT_FRAMES_MIN, "context_seconds": CONTEXT_SECONDS,
+            "detector_size": list(DETECTOR_SIZE), "motion_size": list(MOTION_PROXY_SIZE),
             "yuv420p": "planes-v1", "threshold": DEFAULT_ADAPTIVE_THRESHOLD, "opencv": cv2.__version__,
             "numpy": np.__version__, "scenedetect": scenedetect.__version__}
 
 
 def window_version():
     """Return the cache version of shot analysis."""
-    return WINDOW_ANALYSIS_ALGORITHM + "-" + payload_identity(window_recipe())[:16]
+    return WINDOW_ANALYSIS_ALGORITHM + "-" + digest_json(window_recipe())[:16]
 
 
 def inspect_frames(path, metadata):
@@ -210,8 +219,8 @@ def _capture_frames(path, start, end, fps):
         release_capture(cap)
 
 
-def _window_frames(job, start, end):
-    frames = _plane_frames(job["path"], start, end, job["fps"], job.get("plane_threads", 1))
+def _window_frames(path, start, end, fps, threads):
+    frames = _plane_frames(path, start, end, fps, threads)
     with closing(frames):
         for item in frames:
             if item is None:
@@ -219,57 +228,42 @@ def _window_frames(job, start, end):
             yield item
         else:
             return
-    yield from _capture_frames(job["path"], start, end, job["fps"])
+    yield from _capture_frames(path, start, end, fps)
 
 
-def analyze_window(job):
-    """Find cuts and sample motion in one range of frames."""
-    started = perf_counter()
-    path, start, end, fps = job["path"], job["start_frame"], job["end_frame"], job["fps"]
-    if source_signature(path) != job["signature"]:
+def analyze_window(start, *, path, size, fps, frame_count, signature, threads):
+    """Find cuts and sample motion in one range, reading context across both edges."""
+    if source_signature(path) != signature:
         raise ValueError("Source changed before window analysis")
-    context = max(8, math.ceil(fps))
-    read_start, read_end = max(0, start - context), min(job["frame_count"], end + context)
+    end = min(start + size, frame_count)
+    context = max(CONTEXT_FRAMES_MIN, math.ceil(fps * CONTEXT_SECONDS))
+    read_start, read_end = max(0, start - context), min(frame_count, end + context)
     detector = AdaptiveDetector(adaptive_threshold=DEFAULT_ADAPTIVE_THRESHOLD,
                                 min_scene_len=1, window_width=2, min_content_val=15)
     modern_clock = not scenedetect.__version__.startswith("0.6.")
     cuts, samples, previous = [], [], None
-    with closing(_window_frames(job, read_start, read_end)) as frames:
+    with closing(_window_frames(path, read_start, read_end, fps, threads)) as frames:
         for frame_index, shrink in frames:
             stamp = FrameTimecode(frame_index, fps) if modern_clock else frame_index
-            found = detector.process_frame(stamp, shrink((320, 180)))
+            found = detector.process_frame(stamp, shrink(DETECTOR_SIZE))
             for cut in found:
                 cut_frame = int(getattr(cut, "frame_num", cut))
                 if max(1, start) <= cut_frame < end:
                     cuts.append(cut_frame)
-            if frame_index % 4 == 0:
-                gray = cv2.cvtColor(shrink((160, 120)), cv2.COLOR_BGR2GRAY)
+            if frame_index % MOTION_STRIDE == 0:
+                gray = cv2.cvtColor(shrink(MOTION_PROXY_SIZE), cv2.COLOR_BGR2GRAY)
                 motion = calculate_frame_motion(previous, gray) if previous is not None else None
                 if start <= frame_index < end:
                     samples.append([frame_index, motion, calculate_frame_sharpness(gray)])
                 previous = gray
-    if source_signature(path) != job["signature"]:
+    if source_signature(path) != signature:
         raise ValueError("Source changed during window analysis")
-    return {"start_frame": start, "end_frame": end, "fps": fps, "frame_count": job["frame_count"],
-            "cuts": sorted(set(cuts)), "samples": samples, "complete": True,
-            "decoded_frames": read_end - read_start, "wall_seconds": perf_counter() - started}
+    return cuts, samples
 
 
-def validate_window(job, result):
-    """Check that a result covers its whole planned range.
-
-    Raises:
-        ValueError: If cuts, samples or the range are invalid.
-    """
-    if result.get("complete") is not True or any(result.get(k) != job[k] for k in (
-        "start_frame", "end_frame", "fps", "frame_count"
-    )):
-        raise ValueError("Window result does not cover its planned range")
-    start, end = job["start_frame"], job["end_frame"]
-    cuts, samples = result["cuts"], result["samples"]
-    if cuts != sorted(set(cuts)) or any(type(c) is not int or not max(1, start) <= c < end for c in cuts):
-        raise ValueError("Invalid window cuts")
-    if [s[0] for s in samples] != list(range(((start + 3) // 4) * 4, end, 4)):
+def _validate_samples(start, end, samples):
+    """Reject missing or invalid evidence before reporting any shots."""
+    if [s[0] for s in samples] != list(motion_frames(start, end)):
         raise ValueError("Incomplete window samples")
     for frame, motion, sharpness in samples:
         values = [sharpness] + ([motion] if motion is not None else [])
@@ -279,28 +273,22 @@ def validate_window(job, result):
             raise ValueError("Invalid window measurements")
 
 
-def assemble_windows(path, source_id, results):
-    """Stitch owned evidence on the original clock; window edges do not become cuts."""
-    expected, cuts, samples = 0, [], []
-    fps, count = results[0]["fps"], results[0]["frame_count"]
-    for result in results:
-        if result["start_frame"] != expected or result["fps"] != fps or result["frame_count"] != count:
-            raise ValueError("Window coverage has gaps, overlaps or inconsistent clocks")
-        validate_window(result, result)
-        expected = result["end_frame"]
-        cuts.extend(result["cuts"])
-        samples.extend(result["samples"])
-    if expected != count:
-        raise ValueError("Source window coverage is incomplete")
+def assemble_windows(path, source_id, fps, count, size, results):
+    """Stitch owned evidence on the original clock. Window edges do not become cuts."""
+    cuts, samples = set(), []
+    for start, (found, measured) in zip(range(0, count, size), results, strict=True):
+        _validate_samples(start, min(start + size, count), measured)
+        cuts.update(found)
+        samples.extend(measured)
     candidates, profiles = [], []
-    boundaries = [0, *sorted(set(cuts)), count]
+    boundaries = [0, *sorted(cuts), count]
     sample_frames = [s[0] for s in samples]
     for start, end in zip(boundaries, boundaries[1:]):
         if (end - start) / fps < MIN_CANDIDATE_DURATION:
             continue
         owned = samples[bisect_left(sample_frames, start):bisect_left(sample_frames, end)]
         # Drop motion across a real shot boundary, while retaining its sharpness observation.
-        motion = [s for s in owned if s[1] is not None and s[0] - 4 >= start]
+        motion = [s for s in owned if s[1] is not None and s[0] - MOTION_STRIDE >= start]
         peak = max(motion, key=lambda s: s[1])[0] / fps if motion else (start + end) / (2 * fps)
         candidates.append(CandidateSegment(
             asset_id=source_id, file_path=str(path), source_start=start / fps, source_end=end / fps,
@@ -334,19 +322,13 @@ def analyze_source_windows(
         metadata = {"duration_seconds": read_video_timing(str(path)).duration}
     frame_count, fps = inspect_frames(path, metadata)
     size, signature = max(1, round(window_seconds * fps)), source_signature(path)
-    jobs = [
-        dict(window_id=i, path=str(path), start_frame=start, end_frame=min(frame_count, start + size),
-             fps=fps, frame_count=frame_count, signature=signature)
-        for i, start in enumerate(range(0, frame_count, size))
-    ]
-    active = min(workers, len(jobs))
-    for job in jobs:
-        job["plane_threads"] = max(1, (os.cpu_count() or 1) // active)
+    starts = range(0, frame_count, size)
+    active = min(workers, len(starts))
+    analyze = partial(analyze_window, path=str(path), size=size, fps=fps, frame_count=frame_count,
+                      signature=signature, threads=max(1, (os.cpu_count() or 1) // active))
     with ThreadPoolExecutor(max_workers=active, thread_name_prefix="clipflow-window") as pool:
-        results = list(pool.map(analyze_window, jobs))
-    for job, result in zip(jobs, results):
-        validate_window(job, result)
-    return assemble_windows(path, source_id, results)
+        results = list(pool.map(analyze, starts))
+    return assemble_windows(path, source_id, fps, frame_count, size, results)
 
 
 # Proxies above this rate only cost decode time; detection needs no finer clock.

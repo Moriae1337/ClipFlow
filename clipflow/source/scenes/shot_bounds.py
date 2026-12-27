@@ -12,15 +12,16 @@ from clipflow.core.contracts.media import CandidateSegment
 SOURCE_ANALYSIS_VERSION = "source-v1-content-verified-farneback-160x120-step4"
 
 
-# Scene-card image defaults shared by decoding and cache identity.
-SCENE_CARD_WIDTH = 768
-SCENE_CARD_HEIGHT = 256
+CUT_CARD_SIZE = (768, 256)
+FRAME_CARD_SIZE = (384, 216)
 SCENE_CARD_JPEG_QUALITY = 82
-
-
-# Frame tolerances and candidate anchors
 FRAME_TICK_TOLERANCE = 1e-6
-SCENE_ANCHOR_MARGIN_SECONDS = 0.12
+
+# Window context belongs to the detector. Only samples inside the window are retained.
+DETECTOR_SIZE = (320, 180)
+CONTEXT_FRAMES_MIN = 8
+CONTEXT_SECONDS = 1
+MOTION_STRIDE = 4
 
 # Cut detection and persistent shot boundary thresholds
 CUT_SIDE_FRAMES = 3
@@ -58,32 +59,31 @@ def inclusive_frame_bounds(candidate: CandidateSegment, fps: float) -> tuple[int
     return first, last
 
 
-def scene_peak_time(candidate: CandidateSegment) -> float:
-    """Return a valid source-clock peak time, falling back to candidate midpoint.
+def card_times(candidate: CandidateSegment, fps: float, *, middle_only: bool) -> tuple[float, ...]:
+    """Choose source times in seconds for an overview frame or a three-panel cut.
 
-    Args:
-        candidate: Candidate segment with optional peak motion time.
+    Overviews use the earlier middle frame of the inclusive frame range. Cut reviews
+    keep the time midpoint and show both edges, even on clips shorter than four frames.
 
-    Returns:
-        Video-relative time in seconds.
+    The cut decoder rounds these times to the nearest source frame.
     """
-    peak = candidate.peak_motion_time
-    if peak is None or not candidate.source_start <= peak <= candidate.source_end:
-        peak = (candidate.source_start + candidate.source_end) / 2.0
-    return peak
+    if middle_only:
+        first, last = inclusive_frame_bounds(candidate, fps)
+        return (((first + last) // 2) / fps,)
+
+    start, end = candidate.source_start, candidate.source_end
+    edge = min(1 / fps, (end - start) / 4)
+    return start + edge, (start + end) / 2, end - edge
 
 
-def scene_anchor_times(candidate: CandidateSegment) -> tuple[float, float, float]:
-    """Return start, peak, and end source timestamps for scene cards.
+def motion_frames(start: int, end: int) -> range:
+    """Return the global motion grid inside a half-open source frame interval.
 
-    Args:
-        candidate: Candidate segment with source bounds.
-
-    Returns:
-        (start, peak, end) timestamps in video-relative seconds.
+    Windows can start between samples. Restarting the grid at each window
+    would change motion scores when the window size changes.
     """
-    margin = min(SCENE_ANCHOR_MARGIN_SECONDS, candidate.duration / 4.0)
-    return candidate.source_start + margin, scene_peak_time(candidate), candidate.source_end - margin
+    first = start + (-start % MOTION_STRIDE)
+    return range(first, end, MOTION_STRIDE)
 
 
 def is_persistent_cut(

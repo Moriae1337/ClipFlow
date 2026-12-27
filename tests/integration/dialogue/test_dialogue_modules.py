@@ -47,7 +47,7 @@ def test_demucs_adapter_preserves_context_offsets_and_skips_failed_phrase(
 
 
 def test_transcription_adapter_uses_warm_cache_without_audio_extraction(tmp_path, monkeypatch):
-    from clipflow.source.dialogue.transcript_cache import SpeechCache
+    from clipflow.source.dialogue.transcript_store import SpeechCache
     from clipflow.source.dialogue.whisper import SourceDialogueTranscriber
 
     source = tmp_path / "source.mp4"

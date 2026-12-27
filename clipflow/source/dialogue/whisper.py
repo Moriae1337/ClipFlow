@@ -5,7 +5,7 @@ import os
 import tempfile
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol, cast
+from typing import Any, Callable, Optional, cast
 
 from clipflow.core.contracts.sound.speech import (
     AUDIO_CHANNELS,
@@ -20,20 +20,7 @@ from clipflow.core.contracts.sound.speech import (
 )
 from clipflow.core.hardware import is_cuda_runtime_failure
 from clipflow.core.processes import run_checked
-
-
-class SpeechAnalysisCache(Protocol):
-    """Reuse recognition results without depending on video cache implementation."""
-
-    def speech_for(
-        self,
-        video_path: Path,
-        settings: dict,
-        transcribe: Callable[[], Optional[SpeechAnalysis]],
-    ) -> Optional[SpeechAnalysis]:
-        """Return retained speech or call recognition once on a cache miss."""
-        ...
-
+from clipflow.source.dialogue.transcript_store import SpeechCache
 
 logger = logging.getLogger(__name__)
 
@@ -215,7 +202,7 @@ class SourceDialogueTranscriber:
 
     def __init__(
         self,
-        cache: Optional[SpeechAnalysisCache] = None,
+        cache: Optional[SpeechCache] = None,
         language: Optional[str] = None,
         *,
         runner: Optional[Callable[[list[str]], None]] = None,

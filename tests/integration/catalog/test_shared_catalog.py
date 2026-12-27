@@ -11,8 +11,12 @@ from clipflow.core.contracts.media import CandidateSegment
 from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
 from clipflow.source import preparation
 from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_cache import SpeechCache
-from clipflow.source.dialogue.transcript_store import get_transcript, latest_transcript_id, save_transcript
+from clipflow.source.dialogue.transcript_store import (
+    SpeechCache,
+    get_transcript,
+    latest_transcript_id,
+    save_transcript,
+)
 from clipflow.source.scenes.shot_bounds import SOURCE_ANALYSIS_VERSION
 
 
@@ -77,10 +81,7 @@ def test_a_cut_uses_the_file_it_was_given_not_the_last_indexed_copy(tmp_path, vi
 
 
 def test_a_moved_video_keeps_its_transcript(tmp_path, video):
-    def identify(path):
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-
-    cache = SpeechCache(tmp_path / "speech", identify=identify)
+    cache = SpeechCache(tmp_path / "speech")
     speech = SpeechAnalysis(file_path="x.wav", duration=4, segments=[])
     cache.speech_for(video, {}, lambda: speech)
     moved = tmp_path / "moved.mp4"
@@ -89,6 +90,22 @@ def test_a_moved_video_keeps_its_transcript(tmp_path, video):
     assert cache.speech_for(moved, {}, lambda: pytest.fail("Whisper ran again")).file_path == str(moved)
     moved.write_bytes(b"another episode")
     assert cache.speech_for(moved, {}, lambda: None) is None
+
+
+def test_speech_cache_reads_earlier_entries_and_prunes_only_transcripts(tmp_path, video):
+    from clipflow.core.files import digest_json, source_signature
+
+    speech = SpeechAnalysis(file_path=str(video), duration=4, segments=[])
+    key = digest_json(dict(format=1, source=source_signature(video), settings={}, schema=SpeechAnalysis.model_json_schema()))
+    earlier = tmp_path / f"cf-speech-{key}.json"
+    earlier.write_text(speech.model_dump_json(), encoding="utf-8")
+    cache = SpeechCache(tmp_path, max_bytes=1)
+    assert cache.speech_for(video, {}, lambda: pytest.fail("Whisper ran again")) == speech
+    other = tmp_path / "cf-descriptions-old.json"
+    other.write_bytes(b"keep")
+    assert cache.speech_for(video, {"language": "en"}, lambda: speech) == speech
+    assert not list(tmp_path.glob("cf-speech-*.json"))
+    assert other.read_bytes() == b"keep"
 
 
 def test_several_agents_can_add_videos_to_one_catalog(tmp_path):

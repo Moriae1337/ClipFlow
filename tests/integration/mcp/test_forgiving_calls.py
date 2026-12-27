@@ -121,6 +121,5 @@ def test_cards_keep_their_order_when_drawn_in_parallel(tmp_path):
     spans = [CandidateSegment(asset_id="c", file_path=path, source_start=i / 12, source_end=i / 12 + 0.25) for i in range(14)]
     together = cards.create_scene_cards(spans)
     cards._CARDS.clear()
-    alone = [cards.create_scene_cards([span])[0].image_bytes for span in spans]
-    assert [card.candidate_index for card in together] == list(range(14))
-    assert [card.image_bytes for card in together] == alone
+    alone = [cards.create_scene_cards([span])[0] for span in spans]
+    assert together == alone
