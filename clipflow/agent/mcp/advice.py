@@ -68,7 +68,7 @@ REPEATED = "Your context was compacted, so this is shown again. Continue the edi
 ADVICE = (
     (("inspect_scene.view", "inspect_scene.prepare", "inspect_scene.reel"),
      "Compare up to 16 candidates in one shots list across approach, action and reaction. "
-     "Prefer a reaction shot when a visible speaker's words would be inaudible or unclear. "
+     "When possible, avoid shots where a character visibly speaks but their words are inaudible or unclear in the mix. "
      "Open single shots only if unsure. For long passages request one overview of up to 96 frames. "
      "Check streams if the language or audio track is unclear."),
     (("inspect_scene.lines",),
@@ -96,7 +96,8 @@ ADVICE = (
      "Voice-over only on the user's request. Preview one phrase first. Use a paid service only after the user approves "
      "it."),
     (("design_sound.search", "design_sound.browse"),
-     "Search by material and action in English. Vary transition sounds to match the motion. "
+     "Search by material and action in English. Try to vary transition sounds while matching the motion. "
+     "Hearing the same effect over and over can tire listeners. "
      "For repeated hits, vary the source but match attack or decay. "
      "Pass path and best_window together in design_sound.compare paths. Keep the original on a tie."),
     (("mix_audio.from_cut", "mix_audio.place", "mix_audio.render"),
