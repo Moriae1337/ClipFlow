@@ -57,9 +57,10 @@ uv run --no-sync --with pyinstaller python packaging/build.py app --ffmpeg-dir /
 uv run --no-sync python packaging/build.py verify
 ```
 
-The Windows workflow bundles FFmpeg and FFprobe. The Linux and macOS jobs
-omit `--ffmpeg-dir` and expect both tools on the user's PATH. Use a clean
-build when changing compression settings or switching environments.
+Windows and macOS release jobs bundle FFmpeg and FFprobe. On macOS use
+`--ffmpeg-dir "$(brew --prefix ffmpeg)/bin"` when building with Homebrew.
+Linux uses the distribution's FFmpeg. Omit `--ffmpeg-dir` for that build.
+Use a clean build when changing compression settings or switching environments.
 
 Then build the platform installer:
 
@@ -75,6 +76,41 @@ Then build the platform installer:
   ```bash
   bash packaging/linux/build_linux.sh
   ```
+
+## macOS and Linux installation
+
+The release workflow builds each package on its target OS. These packages
+contain Python, Live, the CLI and MCP. Model weights are separate downloads.
+
+### macOS on Apple Silicon
+
+Open the DMG and drag ClipFlow into Applications. Open ClipFlow from Finder.
+The default workspace is `~/Library/Application Support/ClipFlow/Workspace`.
+To configure an agent, use `/Applications/ClipFlow.app/Contents/MacOS/clipflow-mcp`
+with `--workspace` and the absolute path to your project. The `clipflow` CLI
+is in the same directory. Local ad-hoc builds lack Developer ID notarization.
+
+### Linux x86-64
+
+The release job targets Ubuntu 24.04. Install the package with
+`sudo apt install ./clipflow_0.0.1_amd64.deb` using the downloaded version.
+This installs FFmpeg and the desktop dependencies. Launch ClipFlow from the
+application menu. The CLI and MCP server are in `/usr/bin`.
+
+For a portable install on a compatible desktop, install the dependencies
+listed in `linux/build_linux.sh` first, including FFmpeg and the Qt XCB
+libraries. Extract the tarball and run `./ClipFlow/ClipFlow`. The CLI and
+MCP server sit beside it. The default workspace is
+`$XDG_DATA_HOME/clipflow/workspace` or `~/.local/share/clipflow/workspace`.
+
+On both platforms, use `clipflow live --project /path/to/project` to open
+an existing workspace. Launches from the agent keep the requested folder.
+The release job checks the mounted DMG, extracted archive and installed
+Debian package with a temporary home. It starts Live, encodes and probes
+one H.264 frame and initializes MCP. To repeat the checks locally, run
+`uv run --no-sync python packaging/verify_runtime.py /path/to/ClipFlow.app`
+on macOS or `xvfb-run -a uv run --no-sync python packaging/verify_runtime.py /opt/clipflow`
+on Linux from the development checkout.
 
 ## Windows installation
 
@@ -92,7 +128,7 @@ to `clipflow.exe` and `clipflow-mcp.exe` in the installation directory.
 The Windows release job installs twice on a disposable runner, checks the
 user PATH, starts Live offscreen, initializes MCP and uninstalls. To rerun
 only the clean-profile launch checks on an existing installation, run
-`uv run --no-sync python packaging/windows/verify_runtime.py "C:\path\to\ClipFlow"`
+`uv run --no-sync python packaging/verify_runtime.py "C:\path\to\ClipFlow"`
 from the development checkout.
 
 ## Package sizes
@@ -159,10 +195,8 @@ separately. A manual workflow run builds artifacts without publishing them.
 
 ## Known follow-ups before shipping v1 installers
 
-- **FFmpeg licensing**: the CI smoke build uses GyanD's `essentials` build on
-  Windows (GPL). Before distributing publicly, switch to an LGPL FFmpeg build
-  or include the required GPL source offer/notices (or download FFmpeg on first
-  launch).
+- **FFmpeg licensing**: review the redistribution terms for GyanD's Windows
+  build, the macOS Homebrew build and their bundled libraries before publication.
 - **Code signing**: Windows SmartScreen requires an Authenticode certificate;
   macOS Gatekeeper requires `APPLE_CODESIGN_IDENTITY` and
   `APPLE_NOTARY_KEYCHAIN_PROFILE` for Developer ID signing and notarization.

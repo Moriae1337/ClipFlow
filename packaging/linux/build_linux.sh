@@ -50,8 +50,8 @@ Section: video
 Priority: optional
 Architecture: ${DEB_ARCH}
 Maintainer: ClipFlow Authors
-Depends: libegl1, libgl1, libglib2.0-0, libpulse0, libxkbcommon0
-Recommends: ffmpeg
+Depends: ffmpeg, libegl1, libgl1, libglib2.0-0, libpulse0, libxkbcommon0,
+ libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libxcb-xinerama0, libxcb-randr0
 Description: Video editing tools and live preview player for AI agents
  ClipFlow combines a local MCP editing server (clipflow-mcp) with the
  ClipFlow Live desktop review player.

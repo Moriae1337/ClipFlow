@@ -51,7 +51,15 @@ def _mark(args: argparse.Namespace) -> None:
 
 
 def _open_player(folder: Path) -> int:
+    plugin_path = "QT_QPA_PLATFORM_PLUGIN_PATH"
+    prior = os.environ.get(plugin_path)
     rows = requirements()
+    # Importing the Linux OpenCV wheel can redirect PySide6 to OpenCV's Qt 5 plugins.
+    if sys.platform == "linux" and "cv2/qt/plugins" in os.environ.get(plugin_path, ""):
+        if prior and "cv2/qt/plugins" not in prior:
+            os.environ[plugin_path] = prior
+        else:
+            os.environ.pop(plugin_path, None)
     if any(r["required"] and not r["ok"] for r in rows):
         print("ClipFlow cannot open the player:\n" + describe(rows), file=sys.stderr)
         return 1

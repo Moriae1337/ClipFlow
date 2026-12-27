@@ -8,6 +8,7 @@ as `process.<program>` when `CLIPFLOW_PROFILE` is set.
 import json
 import os
 import subprocess
+import sys
 import time
 from contextlib import contextmanager
 from threading import Lock
@@ -49,9 +50,19 @@ def record_operation(name, seconds, **metrics):
 
 
 def _isolated(command, options: dict) -> dict:
-    """Isolate stdin and keep background media tools from opening a Windows console."""
-    if HIDDEN and program_name(command) in {"ffprobe", "ffmpeg"}:
-        options.setdefault("creationflags", HIDDEN)
+    """Isolate stdin and keep system media tools independent of the frozen player."""
+    if program_name(command) in {"ffprobe", "ffmpeg"}:
+        if HIDDEN:
+            options.setdefault("creationflags", HIDDEN)
+        if sys.platform == "linux" and getattr(sys, "frozen", False):
+            # The distro's FFmpeg must not load Qt's bundled libav libraries.
+            source = options.get("env")
+            env = dict(os.environ if source is None else source)
+            if "LD_LIBRARY_PATH_ORIG" in env:
+                env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+            else:
+                env.pop("LD_LIBRARY_PATH", None)
+            options["env"] = env
     if "stdin" not in options and "input" not in options:
         options["stdin"] = subprocess.DEVNULL
     return options

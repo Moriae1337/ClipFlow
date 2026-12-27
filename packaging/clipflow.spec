@@ -261,6 +261,9 @@ if sys.platform == "darwin":
         icon=app_icon,
         bundle_identifier="dev.clipflow.app",
         info_plist={
+            # COLLECT also contains console tools. Finder must start the foreground player.
+            "CFBundleExecutable": "ClipFlowLive",
+            "LSBackgroundOnly": False,
             "CFBundleDisplayName": "ClipFlow",
             "CFBundleName": "ClipFlow",
             "CFBundleShortVersionString": APP_VERSION,
