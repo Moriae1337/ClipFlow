@@ -29,9 +29,26 @@ For music-driven edits:
   Subtract the first included chapter's song start for preview time.
 - Resolve `check_cut` issues, then assemble with `preview_edit`.
 
+When you already know every cut time, as when following a reference or a
+style, put all shots into one `explore_motion.render` plan. The picture
+skill has a working example with speed, crop, camera and effects.
+
 For other workflows use the appropriate direct operation.
 
+## Motion and texture accents
+
 Use VFX and SFX. Time accents to the music and action.
+
+Visual accents include:
+
+- slow motion, with interpolated frames where it stutters
+- reverse, or a move that goes forward and returns
+- one-frame inserts and flashes
+- flicker
+- grain or noise
+
+Vary the accents between passages and follow the reference style.
+`clipflow-picture` has the calls.
 
 ## Refine and deliver
 

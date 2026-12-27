@@ -19,6 +19,30 @@ Change the speed inside shots, shape it with curves and make movement smoother.
 - **Bezier curves:** give every speed and effect key `incoming` and `outgoing` handles. Without them the change jumps.
 - **Camera movement:** push in, pull out, pan or follow the action with `transform` keys. Find fast moves in the catalog.
 - **Smoother motion:** set `clip.interpolation` to `rife` or `film` with a `clip.time_map`. At normal speed also render at a higher `fps` than the footage. Check for double outlines.
+- **Slow motion:** slow the action with `clip.time_map` keys around its peak and turn `interpolation` on if the frames stutter.
+- **Reverse:** in fast edits, try a short gesture forward to its peak on a beat, then back. Consider combining it with slow motion and RIFE. Give the next `clip.time_map` key a lower `source`, as in the example below. `source_start` and `source_end` are the lowest and highest `source`. The shot's own sound is left out.
+
+### Many shots in one call
+
+`explore_motion.render` takes the whole sequence as one plan. Each clip carries its own speed, crop, camera and effects, so do not cut and draw shots in a script of your own. It would lose interpolation and the editable plan. Write a script only for a step ClipFlow cannot do, and bring its result back as a clip.
+
+```json
+{"width": 720, "height": 1280, "fps": 30, "plan": {"music_path": "song.wav", "music_end": 0.7, "clips": [{
+  "asset_path": "source.mp4", "source_start": 12.0, "source_end": 12.3, "timeline_start": 0, "timeline_end": 0.7,
+  "time_map": {"keyframes": [{"at": 0, "source": 12.0}, {"at": 0.35, "source": 12.3, "incoming": {"speed": 0}},
+                             {"at": 0.4, "source": 12.3}, {"at": 0.7, "source": 12.0}]},
+  "interpolation": "rife",
+  "framing": {"x": 0.45, "y": 0.5, "zoom": 1.1},
+  "effect_stack": {"effects": [
+    {"kind": "transform", "scale": {"keys": [{"at": 0, "value": 1.3}, {"at": 0.25, "value": 1.0}, {"at": 1, "value": 1.15}]}},
+    {"kind": "directional_blur", "angle_deg": 90, "length": {"keys": [{"at": 0, "value": 0.06}, {"at": 0.2, "value": 0}, {"at": 1, "value": 0}]}},
+    {"kind": "pixel_code", "code": "...", "params": {}}]}}]}}
+```
+
+- `framing` crops the original pixels to the output shape. Do not enlarge a letterboxed picture with `transform`, it turns soft.
+- Effect keys run from 0 to 1 over the clip. Two shots can share one `effect_stack`.
+- For a still picture, make a short video of it with FFmpeg first and use that as the clip.
+- To repeat a passage, repeat its clips at the new times.
 
 ## 3. Color
 
@@ -42,6 +66,12 @@ Add effects. Match their kind, strength and number to the edit.
 3. `compose_layers.adjust`: apply the best, with its peak where the action lands. For a one-frame effect set `duration_frames: 1`.
 
 Use shakes and blur in dynamic edits. Find them in the catalog.
+
+Small accents that are easy to forget:
+
+- **Grain or noise:** `grain` on the finished video, or per shot in `pixel_code`: `n = (noise(x * 0.83 + frame * 37.7, y * 0.83 + frame * 91.3) - 0.5) * amount`, added to all three colors, with `amount` from 0.04 to 0.12. Judge it on an enlarged flat area and in motion. It should change every frame without hiding faces.
+- **Flicker:** `strobe_light`, or uneven brightness keys for a softer one. Keep it to short moments.
+- **One-frame accent:** `flash`, `animation:one_frame_negative`, or a single frame of another shot, placed on a hit.
 
 ## 6. Layers and blending
 
@@ -75,7 +105,7 @@ Look at the changed frames after each change and at the whole exported file befo
 ## Pitfalls
 
 - After changing speed or framing, track the mask again.
-- For a freeze, let `source` advance slightly between two keys.
+- For a freeze, repeat the same `source` in two keys. A handle with `speed: 0` eases into or out of the stop.
 - The default `camera_shake` swings along one line. Set `seed` and `cross_ratio` for a natural one.
 - A transition needs spare frames on both sides of the cut.
 - If the catalog replies `semantic: "loading"`, search again later.
