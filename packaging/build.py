@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
@@ -135,11 +136,46 @@ def verify_bundle(bundle: Path) -> None:
         subprocess.run(command, cwd=run_dir, check=True)
 
 
+def report_size(bundle: Path) -> None:
+    """Report logical file sizes for a frozen directory and its sibling installers."""
+    files = {}
+    groups: Counter[str] = Counter()
+    for path in bundle.rglob("*"):
+        if path.is_symlink() or not path.is_file():
+            continue
+        relative = path.relative_to(bundle)
+        size = path.stat().st_size
+        files[relative] = size
+        parts = relative.parts
+        if parts[0] == "_internal" and len(parts) > 2:
+            group = parts[1]
+        else:
+            group = parts[0]
+        groups[group] += size
+    if not files:
+        raise FileNotFoundError(f"No bundle files in {bundle}")
+
+    print(f"## {bundle.name} size ({len(files):,} files)")
+    print(f"\nUnpacked: **{groups.total() / 1e6:,.2f} MB**\n")
+    for path in sorted((bundle.parent / "installers").glob("*")):
+        if path.is_file():
+            print(f"- `{path.name}` {path.stat().st_size / 1e6:,.3f} MB")
+    for title, entries in (
+        ("Largest components", groups.most_common(15)),
+        ("Largest files", sorted(files.items(), key=lambda item: -item[1])[:15]),
+    ):
+        print(f"\n### {title}\n")
+        for name, size in entries:
+            print(f"- `{name}` {size / 1e6:,.2f} MB")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Build and verify ClipFlow product bundles.")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     subparsers.add_parser("version", help="Print the version from pyproject.toml.")
+    size = subparsers.add_parser("size", help="Measure an unpacked bundle and its installers.")
+    size.add_argument("--bundle", type=Path, default=DIST_DIR / "ClipFlow")
     subparsers.add_parser("icon-macos", help="Generate clipflow.icns on macOS.")
 
     app = subparsers.add_parser("app", help="Freeze ClipFlow with PyInstaller.")
@@ -162,6 +198,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "version":
         print(read_version())
+        return 0
+    if args.command == "size":
+        report_size(args.bundle)
         return 0
     if args.command == "icon-macos":
         print(build_macos_icns())

@@ -67,6 +67,12 @@ Then build the platform installer:
 
 ## Windows online setup
 
+Run `uv run --no-sync python packaging/build.py size` after packaging to see
+the unpacked Windows size, each installer size, and the largest components
+and files in decimal MB. Windows release builds include this report in the job
+summary. The `_internal` entry counts only files directly inside that directory.
+Model downloads and user data outside the bundle are excluded.
+
 The release workflow builds `ClipFlowSetup.exe` after the Inno Setup installer.
 The Rust console downloader uses the Windows system curl with HTTPS, shows
 progress, and checks the exact byte count and SHA-256 before launching Setup.

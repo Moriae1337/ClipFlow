@@ -83,6 +83,11 @@ jobs:
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "v$env:APP_VERSION" }
           ./packaging/windows/build-bootstrap.ps1 -Tag $tag -Repository $env:GITHUB_REPOSITORY -Version $env:APP_VERSION
 
+      - name: Report Windows bundle and installer sizes
+        if: runner.os == 'Windows'
+        shell: bash
+        run: uv run --no-sync python packaging/build.py size | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Build macOS DMG
         if: runner.os == 'macOS'
         shell: bash
