@@ -1,6 +1,6 @@
 {
-  "repository": "",
-  "revision": "",
+  "repository": "Moriae/clipflow-onnx-models",
+  "revision": "993f30701f450fb8937750604bc99684e5623a2b",
   "files": {
     "bandit/model_bandit_plus_dnr_sdr_11.47.onnx": {
       "bytes": 138547381,
