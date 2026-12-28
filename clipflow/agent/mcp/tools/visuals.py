@@ -69,17 +69,12 @@ def register_visuals(server, jobs, actions, reviews, render, local):
 
         After retiming, segment (video,start_frame,duration_frames,seed_frame,
         box=[left,top,right,bottom] in pixels) isolates a subject. Use sheet=true on segment, refine or correct.
-        Catalog VFX, assets and overlays (intent, optional types). fast=true uses keywords,
-        images=false skips previews. For index_assets op=next, describe sheets and save until done.
-        Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Overlay via add (path).
+        Catalog VFX, assets and overlays by intent. fast=true uses keywords, images=false skips previews.
+        Add overlays via add (path). Set layer_id, start_frame (zero-based), duration_frames and effects.effects.
+        Batch adjust: plan, layer_id, effects, target (all_cuts, cuts, clips, beats).
+        Inspect with effects_at (plan, seconds). Test custom effects with pixel_code.
         Approved effects use kind=python, id=python:<revision>, params={}.
-        Batch adjust: plan, layer_id, effects, target (all_cuts, cuts, clips, beats). Fields via project_context.
-        Python: EditSources.audition for JPEGs, EditSources.overlay in a with block for BGR.
-        Try pixel_code for custom effects, compare_enhancement before export_edit enhance.
-        Use effects_at (plan, seconds) then extract_recipe (layer_id or after_clip).
-        Before delivery save reusable motion/color locally via save_component, DSP via mix_audio.save_dsp.
-        Only on request publish_recipe, publish_component or save_style (shares dependencies).
-        Blender/HyperFrames via save_graphics, edit copies via overlay_source. Guide via project_context.
+        Save presets, index assets or publish only on request. Fields and reuse via project_context.
         """
         if action == "grade" and "ref" in options:
             request = components.Component(ref=options["ref"])

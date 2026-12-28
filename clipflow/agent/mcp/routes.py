@@ -1,6 +1,7 @@
 """Route the actions of each tool to checked local operations."""
 
 from contextlib import asynccontextmanager
+from functools import cached_property
 
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -17,10 +18,27 @@ def tool_meta(category: str, related: list[str], *examples: dict) -> dict:
 
 def register_operations(server, jobs, live):
     """Bind every operation to a registry sharing the caller's graphics session."""
+    _register_media(server, jobs)
+    _register_graphics(server, jobs, live)
+
+
+def _annotations():
     from mcp.types import ToolAnnotations
 
-    from clipflow.agent.mcp.actions.animation import register_animation
+    read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
+    write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+    return read, write
+
+
+def _register_graphics(server, jobs, live):
     from clipflow.agent.mcp.actions.graphics import register_graphics
+
+    read, write = _annotations()
+    register_graphics(server, jobs, live, read, write)
+
+
+def _register_media(server, jobs):
+    from clipflow.agent.mcp.actions.animation import register_animation
     from clipflow.agent.mcp.actions.layers import register_layers
     from clipflow.agent.mcp.actions.masks import register_masks
     from clipflow.agent.mcp.actions.mix import register_mix
@@ -28,13 +46,17 @@ def register_operations(server, jobs, live):
     from clipflow.agent.mcp.actions.project import register_project
     from clipflow.agent.mcp.actions.sounds import register_sounds
 
-    read = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
-    write = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+    read, write = _annotations()
     for register in (register_sounds, register_mix, register_layers, register_picture, register_project,
                      register_masks, register_animation):
         register(server, jobs, read, write)
-    register_graphics(server, jobs, live, read, write)
 
+
+_GRAPHICS = {
+    "render": "render_graphics", "preview": "preview_graphics", "inspect": "inspect_graphics_source",
+    "revise": "rerender_graphics", "open": "open_blender_session", "step": "blender_session_step",
+    "close": "close_blender_session", "scene": "inspect_blender_scene", "edit": "edit_blender_scene",
+}
 
 # Only these operations can be addressed by an action name.
 ACTIONS = {
@@ -42,9 +64,7 @@ ACTIONS = {
                       "reel": "review_reel"},
     "inspect_music": {"cues": "music_cues"},
     "design_graphics": {
-        "render": "render_graphics", "preview": "preview_graphics", "inspect": "inspect_graphics_source",
-        "revise": "rerender_graphics", "open": "open_blender_session", "step": "blender_session_step",
-        "close": "close_blender_session", "scene": "inspect_blender_scene", "edit": "edit_blender_scene",
+        **_GRAPHICS,
         "catalog": "animation_catalog",
         "recipe": "animation_recipe", "animate": "create_animation",
         "animation": "inspect_animation", "check": "check_animation", "change": "revise_animation",
@@ -116,17 +136,24 @@ class RoutedActions:
         from mcp.server.fastmcp.tools import ToolManager
 
         from clipflow.agent.mcp.actions.vfx import register_vfx
-        from clipflow.picture.blender.session import LiveSession
 
-        self.live = LiveSession(getattr(jobs, "workspace", None))
+        self.jobs = jobs
         self.manager = ToolManager()
         self.get_context = None
         self.names = {name for group in ACTIONS.values() for name in group.values()}
         self.pending = {}
-        register_operations(self, jobs, self.live)
+        _register_media(self, jobs)
         register_vfx(self, jobs)
-        if missing := self.names.difference(self.pending):
+        self.deferred = set(_GRAPHICS.values())
+        if missing := self.names.difference(self.pending, self.deferred):
             raise RuntimeError(f"Missing ClipFlow operations: {sorted(missing)}")
+
+    @cached_property
+    def live(self):
+        """Create the interactive session only when graphics are requested."""
+        from clipflow.picture.blender.session import LiveSession
+
+        return LiveSession(getattr(self.jobs, "workspace", None))
 
     def tool(self, **settings):
         """Keep reachable handlers. Their input and result contracts compile on first use."""
@@ -139,6 +166,11 @@ class RoutedActions:
         return register
 
     def get(self, name):
+        if name in self.deferred:
+            _register_graphics(self, self.jobs, self.live)
+            if missing := self.deferred.difference(self.pending):
+                raise RuntimeError(f"Missing ClipFlow operations: {sorted(missing)}")
+            self.deferred.clear()
         if name in self.pending:
             fn, settings = self.pending[name]
             self.manager.add_tool(fn, **settings)
@@ -151,7 +183,8 @@ class RoutedActions:
         try:
             yield {}
         finally:
-            self.live.close()
+            if "live" in vars(self):
+                self.live.close()
 
     async def describe(self, group, action=None):
         """List actions by default and expand one input schema on request."""
