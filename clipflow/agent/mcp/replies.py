@@ -10,6 +10,29 @@ _LEADING = ("error", "state", "output", "video", "preview", "plan", "path", "mas
             "peak_dbtp", "warnings", "review_workflow")
 
 
+def compact_blocks(result):
+    """Remove FastMCP indentation without changing structured data, media or numeric literals."""
+    parts = result[0] if isinstance(result, tuple) else result
+    if not isinstance(parts, list):
+        return result
+    updated = None
+    for index, part in enumerate(parts):
+        if getattr(part, "type", None) != "text" or not part.text.startswith(("{\n", "[\n")):
+            continue
+        try:
+            json.loads(part.text)
+        except (ValueError, RecursionError):
+            continue
+        # Only LF is a formatting break. Other Unicode line separators may occur inside strings.
+        text = "".join(line.strip() for line in part.text.split("\n"))
+        if updated is None:
+            updated = parts.copy()
+        updated[index] = part.model_copy(update={"text": text})
+    if updated is None:
+        return result
+    return (updated, *result[1:]) if isinstance(result, tuple) else updated
+
+
 def compact_report(report):
     """Keep plain reports compact, results first, while passing media content through untouched.
 

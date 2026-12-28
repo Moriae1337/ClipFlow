@@ -265,6 +265,29 @@ def test_direct_export_arms_stop_and_follows_final_mix(draft, monkeypatch):
     assert "review_workflow" not in render(server)
 
 
+def test_frames_requested_with_the_render_count_as_its_review(draft, monkeypatch):
+    from clipflow.source.scenes import motion_analysis
+
+    server, run = draft
+    original = RoutedActions.call
+
+    async def export(self, group, action, options):
+        if group != "export_edit":
+            return await original(self, group, action, options)
+        assert "check" not in options
+        return dict(video="base.mp4")
+
+    monkeypatch.setattr(RoutedActions, "call", export)
+    monkeypatch.setattr(motion_analysis, "read_video_timing", lambda path: SimpleNamespace(duration=5, fps=24))
+    refine = dict(op="advance", stage="refine", outcome="keep", observation="The pause reads")
+    render(server)
+    with pytest.raises(ToolError, match="frames"):
+        call(server, **refine)
+    assert render(server, options={"check": {"frames": [0.125, 0.25]}})["review_workflow"]["run"] == run
+    assert call(server, op="status", run=run)["last_frame_indices"] == [3, 6]
+    assert call(server, **refine)["stage"] == "review"
+
+
 def test_review_requires_images_from_the_current_render(draft, monkeypatch):
     server, run = draft
     monkeypatch.setattr(edit_workflow.edit_defaults, "edit_cycles", lambda default: 0)

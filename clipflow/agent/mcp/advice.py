@@ -111,9 +111,9 @@ ADVICE = (
      "with bypass, media layers as a blend with overlay.path. Fit timing and strength to the brief, check "
      "edges. Compare transitions on the cut with cut_frame."),
     (("compose_layers.segment",),
-     "Track any object within one shot, after retiming. Reuse a matching mask from compose_layers.masks. Preview "
-     "the masked grade on one frame and stop if it does not improve the shot. Otherwise check edges and occlusions with sequence and "
-     "mask, correct drift and compare a version-pinned adjustment with the original."),
+     "Reuse matching masks after retiming. Check edges with sheet=true or sequence and suspect frames with mask. "
+     "Gaps may be intentional. For holes use refine with cleanup.fill_holes_px (max area), for drift use correct. "
+     "Use sheet=true to compare the repair before pinning it. Fields via project_context(guides=['@masks'])."),
     (("compose_layers.color", "compose_layers.grade", "compose_layers.adjust"),
      "Grade every full edit. Measure representative shots with color, preview with grade, apply with adjust. Check "
      "both sides of cuts."),
@@ -141,10 +141,10 @@ ADVICE = (
      "For a visual revision use memory on the original baseline, compare the weakest passage and record a concrete "
      "observation. Stop on a tie."),
     (("export_edit.project", "export_edit.timeline", "export_edit.changes"),
-     "Use the latest picture and mix. Check this file, not a preview: format, duration, frames and sound at each "
-     "required component. Look closely at the mouth in every shot with a face: the source may speak there while your mix "
-     "does not. vfx_layers lists scheduled effects only. Before delivery read Live comments with review_edit.workflow "
-     "op=feedback. Finish in output/final: deliver takes files in output/mcp, copy others."),
+     "Use the latest picture and mix. Add options.check to the render. Check this file, not a preview: format, "
+     "duration, frames and sound of each part. Look at the mouth in every face shot: the source may speak "
+     "while your mix does not. vfx_layers lists scheduled effects only. Before delivery read Live comments "
+     "(review_edit.workflow op=feedback). Finish in output/final: deliver takes files in output/mcp, copy others."),
     (("export_edit.deliver",),
      "Report what you saw, heard and measured, with failures and unverified intervals. For a stylized edit give the VFX "
      "name and timestamp or why it was dropped. Say draft only if a requested part is missing, a fault remains or "

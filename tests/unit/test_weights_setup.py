@@ -90,6 +90,10 @@ def test_upscale_profiles_report_and_fetch_pinned_weights(monkeypatch, tmp_path)
     seen = []
     monkeypatch.setattr(downloads, "progress", lambda done, total: seen.append((done, total)))
     monkeypatch.setenv("CLIPFLOW_ENHANCEMENT_DIR", str(tmp_path))
+    # Exercise the pinned PyTorch download even in an ONNX-only build environment.
+    monkeypatch.setattr(model_setup, "find_spec", lambda name: object() if name == "torch" else None)
+    monkeypatch.setattr(model_setup.exported, "published", lambda: False)
+    monkeypatch.setattr(model_setup.exported, "report", lambda profile, workspace: None)
     data = b"anime-weights"
     monkeypatch.setitem(enhancement_models.WEIGHTS, "anime",
                         ("https://example.invalid/anime.pth", len(data), hashlib.sha256(data).hexdigest()))

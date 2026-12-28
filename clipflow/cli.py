@@ -109,8 +109,8 @@ def _doctor(args: argparse.Namespace) -> int:
     try:
         result = asyncio.run(_diagnose(args))
     except Exception as exc:
-        while getattr(exc, "exceptions", None):
-            exc = exc.exceptions[0]
+        while causes := getattr(exc, "exceptions", None):
+            exc = causes[0]
         result = dict(ok=False, error=type(exc).__name__, detail=str(exc)[:300])
     print(json.dumps(result, indent=2))
     return 0 if result["ok"] else 1

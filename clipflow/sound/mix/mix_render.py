@@ -184,7 +184,7 @@ def mix_timeline(plan: AudioTimeline, read, *, timing=None, diagnostics=None, mu
     music = np.zeros((size, 2), dtype=np.float32)
     result = np.zeros_like(music)
     duck = np.ones(size, dtype=np.float32)
-    lines = []
+    lines: list[tuple[int, int, float, int]] = []
     reports: list[dict] = []
     order = plan.render_order()
     uses = Counter(name for track in order if not track.muted for name in track.sidechains())

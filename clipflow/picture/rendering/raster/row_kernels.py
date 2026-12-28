@@ -1,10 +1,20 @@
 """Fuse color conversion and per-pixel work in CPU bands without fast-math rounding."""
 
+from typing import Literal, TypedDict
+
 import numpy as np
 from numba import njit
 
 F = np.float32
-_OPTIONS = dict(nogil=True, cache=True, error_model="numpy")
+
+
+class _KernelOptions(TypedDict):
+    nogil: bool
+    cache: bool
+    error_model: Literal["numpy"]
+
+
+_OPTIONS = _KernelOptions(nogil=True, cache=True, error_model="numpy")
 
 
 @njit(**_OPTIONS)

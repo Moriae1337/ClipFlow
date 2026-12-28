@@ -232,7 +232,7 @@ def light_sweep(layer: np.ndarray, op: SweepSample, space: BlendSpace) -> np.nda
     inside = (distance < half) & (layer[..., 3] > 0)
     if not inside.any():
         return layer
-    strength = op.intensity
+    strength: float | np.ndarray = op.intensity
     if op.softness:
         strength = (sweep_gain(op, distance[inside]) * op.intensity)[:, None]
     pixels = layer[inside]

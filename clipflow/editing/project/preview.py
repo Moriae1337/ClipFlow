@@ -165,6 +165,7 @@ def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scal
 
     clocks: dict[str, SourceVideoClock] = {}
     seek_timestamps = _resolve_seek_timestamps(edit_plan, clocks)
+    pipe_size: tuple[int, int] | None
     if effects:
         pipe_size = (scale_width, scale_height)
     else:
@@ -176,7 +177,7 @@ def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scal
     script = temporary + ".filtergraph.txt"
     master = temporary + ".wav" if audio else None
     try:
-        if audio:
+        if audio and master is not None:
             try:
                 write_master(audio, sources, Path(master))
             except subprocess.CalledProcessError as error:

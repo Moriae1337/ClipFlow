@@ -96,6 +96,8 @@ def mask_coverage(mask: MaskSample, width: int, height: int) -> np.ndarray:
     dx = np.arange(width, dtype=dtype) + 0.5 - mask.x_px
     dy = np.arange(height, dtype=dtype)[:, None] + 0.5 - mask.y_px
     angle = mask.angle_deg % 360
+    c: float
+    s: float
     if angle % 90 == 0:
         c, s = ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle // 90)]
     else:
@@ -112,6 +114,7 @@ def mask_coverage(mask: MaskSample, width: int, height: int) -> np.ndarray:
             distance = (1 - np.hypot(x / a, y / b)) * min(a, b)
         else:
             distance = np.minimum(a - np.abs(x), b - np.abs(y))
+    alpha: np.ndarray
     if mask.feather_px:
         t = np.clip(0.5 + distance / mask.feather_px, 0, 1)
         alpha = t * t * (3 - 2 * t)

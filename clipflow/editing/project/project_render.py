@@ -387,6 +387,7 @@ class _ProjectJob:
                 "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
             ],
         )
+        assert p.audio is not None
         report["audio_tracks"] = [
             dict(name=t.name, role=t.role, muted=t.muted, events=len(t.events))
             for t in p.audio.tracks
@@ -481,6 +482,7 @@ class _ProjectJob:
         output = folder / "preview.mp4"
         with _stage(self.seconds, "qa", frames=self.end - self.start):
             qa = inspect_output(output, self.start, self.end, p.fps, anchors, self.qa_policy or ReviewPolicy())
+        assert p.audio is not None
         report["editable_audio"] = dict(
             state="rendered", path=mix["plan"], version=mix["audio_lock"]["version"],
             roles=[t.role for t in p.audio.tracks], warnings=mix.get("warnings", []),

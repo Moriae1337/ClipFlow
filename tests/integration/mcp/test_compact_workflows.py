@@ -100,6 +100,90 @@ def test_segment_generates_distinct_mask_ids(server, monkeypatch):
     assert all(ids) and ids[0] != ids[1]
 
 
+@pytest.fixture
+def tracked(tmp_path, monkeypatch):
+    """Save a real mask of a moving box without loading SAM."""
+    import subprocess
+    from fractions import Fraction
+
+    import numpy as np
+
+    from clipflow.picture.segmentation import layer_masks
+    from clipflow.picture.segmentation.storage import MaskRevision
+
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=24", "-frames:v", "12",
+                    str(tmp_path / "shot.mp4")], check=True)
+
+    def segment(ws, video, mask_id, start, count, seed, box, positive, negative, model, previous=None, **settings):
+        masks = np.zeros((count, 1080, 1920), np.uint8)
+        for index, mask in enumerate(masks):
+            mask[300:800, 100 * index:100 * index + 400] = 255
+            x = 100 * index + 100
+            mask[400:404, x:x + 4] = 0
+            mask[500:520, x:x + 20] = 0
+        store = layer_masks.registry(ws)
+        track = store.storage.save(MaskRevision(tuple(masks)), source_id=video, start_frame=start, fps=Fraction(24))
+        recipe = {"source_version": previous.version} if previous else {}
+        return {"mask_id": mask_id, **store.register(mask_id, track, "sam2", recipe).model_dump(mode="json")}
+
+    monkeypatch.setattr(layer_masks, "segment", segment)
+    return dict(video="shot.mp4", start_frame=2, duration_frames=8, seed_frame=2, box=[200, 300, 600, 800], mask_id="box")
+
+
+def test_segment_reply_carries_the_sheet_of_a_separate_sequence_call(server, tracked):
+    from PIL import Image
+
+    def compose(action, **options):
+        return asyncio.run(server.call_tool("compose_layers", dict(action=action, options=options)))
+
+    plain = compose("segment", **tracked)
+    assert [part.type for part in plain] == ["text"]
+    later = compose("sequence", mask_id="box")
+    saved, note, picture = compose("segment", **tracked, sheet=True)
+    first, second = json.loads(plain[0].text), json.loads(saved.text)
+    # The first reply of a session also carries the opening guidance.
+    assert {key: first[key] for key in ("mask_id", "track", "generator", "recipe")} == {
+        key: second[key] for key in ("mask_id", "track", "generator", "recipe")}
+    assert (first["version"], second["version"]) == (1, 2)
+    assert json.loads(note.text)["frames"] == json.loads(later[0].text)["frames"]
+    sizes = [Image.open(BytesIO(base64.b64decode(part.data))).size for part in (later[1], picture)]
+    assert sizes == [(1600, 408)] * 2
+    print("Mask sheet bytes", len(base64.b64decode(picture.data)))
+    for frame in json.loads(note.text)["frames"]:
+        assert frame["enclosed_gaps"] == dict(count=2, min_px=16, max_px=400)
+    fixed, delta, comparison = compose("refine", mask_id="box", cleanup={"fill_holes_px": 16}, sheet=True)
+    assert json.loads(fixed.text)["version"] == 3
+    assert json.loads(delta.text)["compare_to"] == 2
+    for frame in json.loads(delta.text)["frames"]:
+        assert frame["added_px"] == 16 and frame["lost_px"] == 0
+        assert frame["enclosed_gaps"] == dict(count=1, min_px=400, max_px=400)
+    assert comparison.data == compose("sequence", mask_id="box", compare_to=2)[1].data
+    corrected, note, picture = compose("correct", mask_id="box", frame=2, box=tracked["box"], version=1, sheet=True)
+    assert json.loads(corrected.text)["version"] == 4
+    assert json.loads(note.text)["compare_to"] == 1
+    assert picture.data == compose("sequence", mask_id="box", compare_to=1)[1].data
+
+
+def test_guides_cover_mask_repair_and_export_checks(server):
+    guides = call(server, "project_context", guides=["@masks"])["guides"]
+    assert len(guides) == 7 and all("error" not in value for value in guides.values())
+    assert "fill_holes_px" in str(guides["compose_layers.refine.MatteCleanup"])
+    for action in ("segment", "correct", "refine"):
+        assert "sheet" in str(guides["compose_layers." + action])
+    for action in ("project", "changes", "timeline", "enhance"):
+        guide = call(server, "project_context", guide_for="export_edit", action=action)
+        assert set(guide["options"]["properties"]["check"]["properties"]) == {"frames", "sync", "measure"}
+
+
+def test_segment_reports_the_saved_mask_when_its_sheet_fails(server, tracked, monkeypatch):
+    from clipflow.picture.segmentation import layer_masks
+
+    monkeypatch.setattr(layer_masks, "inspect_sequence", Mock(side_effect=OSError("decoder")))
+    saved, note = asyncio.run(server.call_tool("compose_layers", dict(action="segment", options=dict(tracked, sheet=True))))
+    assert json.loads(saved.text)["mask_id"] == "box" and "sequence" in note.text
+    assert call(server, "compose_layers", action="masks", options={})["masks"][0]["active_version"] == 1
+
+
 def test_server_instructions_cover_delivery_and_public_tools(server):
     from clipflow.agent.mcp.advice import SERVER_INSTRUCTIONS
 

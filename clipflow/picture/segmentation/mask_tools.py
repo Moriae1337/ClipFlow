@@ -98,13 +98,26 @@ class MatteCleanup(BaseModel):
         return self
 
 
-def _repair(mask: np.ndarray, *, bright: bool, limit: int) -> None:
-    """Replace small eight-connected components away from all four borders in place."""
+def _interior_components(mask: np.ndarray, bright: bool):
+    """Label eight-connected regions away from all four borders."""
     selected = mask >= 128 if bright else mask < 128
     _, labels, stats, _ = cv2.connectedComponentsWithStats(selected.astype(np.uint8), connectivity=8)
     x, y, width, height, area = stats.T
-    replace = (area <= limit) & (x > 0) & (y > 0) & (x + width < mask.shape[1]) & (y + height < mask.shape[0])
-    replace[0] = False
+    inside = (x > 0) & (y > 0) & (x + width < mask.shape[1]) & (y + height < mask.shape[0])
+    inside[0] = False
+    return labels, area, inside
+
+
+def enclosed_areas(mask: np.ndarray) -> np.ndarray:
+    """Measure possible holes with the same threshold and connectivity as cleanup."""
+    _, area, inside = _interior_components(mask, False)
+    return area[inside]
+
+
+def _repair(mask: np.ndarray, *, bright: bool, limit: int) -> None:
+    """Replace interior components up to the requested area in place."""
+    labels, area, inside = _interior_components(mask, bright)
+    replace = inside & (area <= limit)
     if replace.any():
         mask[replace[labels]] = 0 if bright else 255
 

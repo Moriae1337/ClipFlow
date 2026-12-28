@@ -13,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 
 from clipflow.agent.jobs import EditJobs
-from clipflow.agent.mcp.replies import compact_report
+from clipflow.agent.mcp.replies import compact_blocks, compact_report
 from clipflow.agent.mcp.routes import RoutedActions
 from clipflow.agent.mcp.server import create_server
 from clipflow.core.workspace import Workspace
@@ -231,7 +231,9 @@ def test_listen_batch_preserves_order_and_checks_bounds_before_sampling(monkeypa
 
 def test_project_summary_keeps_qa_and_full_report(monkeypatch):
     report = dict(output="output/run/preview.mp4", blocks=[{"cached": True}, {"cached": False}],
-                  qa={"clock_ok": False}, compatibility=["Check timing"])
+                  qa={"clock_ok": False}, compatibility=["Check timing"],
+                  mix={"events": [{"event": i, "trimmed": i == 2, "source_short": i == 6} for i in range(9)],
+                       "lufs": -16})
 
     async def render(self, group, action, options):
         return report
@@ -243,6 +245,10 @@ def test_project_summary_keeps_qa_and_full_report(monkeypatch):
     assert result["report"] == "output/run/report.json"
     assert result["block_count"] == 2 and result["cached_blocks"] == 1
     assert "blocks" not in result and len(report["blocks"]) == 2
+    events = report["mix"]["events"]
+    assert result["mix"] == {"lufs": -16, "event_count": 9, "event_warnings": [events[2], events[6]]}
+    full = json.loads(call(server, "export_edit", **args)[0].text)
+    assert full["mix"] == report["mix"] and len(events) == 9
     assert result["qa"] == report["qa"] and result["compatibility"] == report["compatibility"]
 
 
@@ -362,3 +368,54 @@ def test_several_sound_passages_separate_in_one_call(tmp_path, monkeypatch):
     for wrong in (dict(ranges=[]), dict(ranges=[[1, 2]] * 5), dict(ranges=[[1]]), dict(start=1), dict(ranges=[[5, 6]])):
         with pytest.raises(ToolError):
             call(server, "prepare_audio", action="separate", options=options | wrong)
+
+
+def test_compact_motion_and_layer_guides_match_individual_requests():
+    server = create_server(Mock())
+    result = call(server, "project_context", guides=["@motion", "@layers"])
+    guides = json.loads(result[0].text)["guides"]
+    assert len(guides) == 9
+    for name in ("explore_motion.render.TimelineClip", "compose_layers.add.LayerMask",
+                 "compose_layers.adjust.EffectStack"):
+        direct = call(server, "project_context", guides=[name])
+        assert guides[name] == json.loads(direct[0].text)["guides"][name]
+
+
+def test_compact_blocks_preserve_media_literals_and_structured_result():
+    from mcp.types import ImageContent, TextContent
+
+    image = ImageContent(type="image", data="YQ==", mimeType="image/jpeg")
+    raw = '[\n  1.00000000000000001,\n  "a\u2028b\\nc"\n]'
+    part = TextContent(type="text", text=raw)
+    prose = TextContent(type="text", text="{\n  incomplete")
+    data = {"ok": True}
+    blocks = [image, part, prose]
+    output, structured = compact_blocks((blocks, data))
+    assert structured is data and output[0] is image and output[2] is prose
+    assert output[1].text == '[1.00000000000000001,"a\u2028b\\nc"]'
+    assert blocks[1].text == raw
+    assert compact_blocks(output) is output
+
+
+def test_invalid_action_options_point_to_an_executable_field_index():
+    server = create_server(Mock())
+    with pytest.raises(ToolError) as error:
+        call(server, "compose_layers", action="add", options={"invalid_option": 1})
+    assert "project_context(guides=['compose_layers.add'])" in str(error.value)
+    guide = call(server, "project_context", guides=["compose_layers.add"])
+    assert "path" in json.loads(guide[0].text)["guides"]["compose_layers.add"]["fields"]
+
+
+def test_routed_guide_skips_unrelated_models_and_keeps_batch_options_isolated(monkeypatch):
+    from clipflow.agent.mcp import guides
+
+    server = create_server(Mock())
+    monkeypatch.setattr(guides, "_own_models", Mock(side_effect=AssertionError))
+    picture = call(server, "project_context", guides=["@picture"])
+    assert "export_edit.project.EditPlan" in json.loads(picture[0].text)["guides"]
+    first = guides._adjust_options({"properties": {}})
+    second = guides._adjust_options({"properties": {}})
+    assert first == second
+    first["oneOf"][1]["properties"].clear()
+    assert second["oneOf"][1]["properties"]
+    assert guides._adjust_options({"properties": {}}) == second

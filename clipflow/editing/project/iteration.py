@@ -147,6 +147,7 @@ def timeline(ws, request: Timeline, *, _all_events=False):
         raise ValueError("Use a nonempty project frame interval")
     fps, edit = plan.fps, plan.edit
     audio = with_checked_audio(ws, plan).audio
+    assert audio is not None
     rows = []
 
     def add(first, kind, stop=None, **values):

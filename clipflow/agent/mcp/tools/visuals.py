@@ -1,5 +1,7 @@
 """Motion, graphics and layers."""
 
+import json
+import logging
 from typing import Literal
 
 from anyio.to_thread import run_sync
@@ -10,6 +12,25 @@ from clipflow.agent.mcp.replies import compact_report
 from clipflow.editing import components
 from clipflow.editing.project.project_effects import BatchAdjustment, apply_batch, project_effects
 from clipflow.editing.styles import STYLE_ACTIONS
+
+logger = logging.getLogger(__name__)
+
+
+async def _mask_sheet(actions, result):
+    """Show the saved version even if decoding its review fails."""
+    from mcp.types import TextContent
+
+    saved = result if isinstance(result, list) else [TextContent(type="text", text=compact_report(result))]
+    try:
+        report = json.loads(saved[0].text)
+        options = dict(mask_id=report["mask_id"], version=report["version"])
+        if prior := report.get("recipe", {}).get("source_version"):
+            options["compare_to"] = prior
+        parts = await actions.call("compose_layers", "sequence", options)
+    except Exception as error:
+        logger.warning("No mask sheet: %s", error)
+        return [*saved, TextContent(type="text", text="Mask saved. Retry review with sequence.")]
+    return [*saved, *parts]
 
 
 def register_visuals(server, jobs, actions, reviews, render, local):
@@ -47,14 +68,13 @@ def register_visuals(server, jobs, actions, reviews, render, local):
         """Audition VFX against bypass (video,start_frame,duration_frames,intent or candidates).
 
         After retiming, segment (video,start_frame,duration_frames,seed_frame,
-        box=[left,top,right,bottom] in pixels) isolates a subject. Check edges via sequence (mask_id).
+        box=[left,top,right,bottom] in pixels) isolates a subject. Use sheet=true on segment, refine or correct.
         Catalog VFX, assets and overlays (intent, optional types). fast=true uses keywords,
         images=false skips previews. For index_assets op=next, describe sheets and save until done.
         Set layer_id, start_frame (zero-based), duration_frames and effects.effects. Overlay via add (path).
         Approved effects use kind=python, id=python:<revision>, params={}.
-        Batch adjust accepts plan, layer_id, effects, target (all_cuts, cuts, clips, beats), indices
-        for cuts or clips, beat_times in song seconds for beats, before_frames, after_frames, opacity, blend_mode.
-        Python: EditSources.audition returns JPEG sheets. Use EditSources.overlay in a with block on BGR frames.
+        Batch adjust: plan, layer_id, effects, target (all_cuts, cuts, clips, beats). Fields via project_context.
+        Python: EditSources.audition for JPEGs, EditSources.overlay in a with block for BGR.
         Try pixel_code for custom effects, compare_enhancement before export_edit enhance.
         Use effects_at (plan, seconds) then extract_recipe (layer_id or after_clip).
         Before delivery save reusable motion/color locally via save_component, DSP via mix_audio.save_dsp.
@@ -95,5 +115,13 @@ def register_visuals(server, jobs, actions, reviews, render, local):
                 return await actions.call("compose_layers", action, options)
             finally:
                 hook_session.reset(token)
+        if action in ("segment", "correct", "refine") and "sheet" in options:
+            options = dict(options)
+            sheet = options.pop("sheet")
+            if not isinstance(sheet, bool):
+                raise ValueError("Use sheet=true or false")
+            if sheet:
+                saved = await actions.call("compose_layers", action, options)
+                return await _mask_sheet(actions, saved)
         result = await actions.call("compose_layers", action, options)
         return compact_report(result) if action == "color" else result

@@ -220,10 +220,10 @@ def register_sources(server, jobs, actions, local, *, scoped=False):
         guide_for: str | None = None, action: str | None = None,
         guides: Optional[Annotated[list[str], Field(min_length=1, max_length=16)]] = None,
     ) -> str:
-        """Capabilities or guides=['@picture','@audio'] for plans, ['@effects'] for VFX, ['@audition']
-        for motion, masks, VFX and sound trials. Also tool.action[.Definition] (16 expanded), e.g. plan_cut.timing.
-        Full schema: guide_for and action. Use guide_for='services' for credentials, 'health' for models,
-        'python' for the SDK interpreter, 'docs' for rendering guides.
+        """Capabilities or guides=['@picture','@audio']. Also @motion, @layers, @effects, @masks, @audition
+        and tool.action[.Definition] (16 expanded). Full schema via guide_for and action.
+        Use guide_for='services' for credentials, 'health' for models, 'python' for the SDK interpreter,
+        'docs' for rendering guides.
         """
         from clipflow.agent.mcp.guides import context_report
 

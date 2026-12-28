@@ -1,6 +1,8 @@
 """Answer project_context: which actions exist, which fields they take and what this computer can do."""
 
+from copy import deepcopy
 from difflib import get_close_matches
+from functools import cache
 
 import anyio
 from pydantic import BaseModel
@@ -15,12 +17,19 @@ from clipflow.picture.effects.personal import Publication
 from clipflow.setup import api_keys
 
 GUIDE_SETS = {
+    "@masks": ("compose_layers.segment", "compose_layers.sequence", "compose_layers.mask",
+               "compose_layers.refine", "compose_layers.refine.MatteCleanup", "compose_layers.correct",
+               "compose_layers.activate"),
     "@audition": ("compose_layers.audition", "compose_layers.segment", "compose_layers.sequence",
                   "explore_motion.compare", "design_sound.compare"),
     "@effects": tuple(f"compose_layers.adjust.{name}" for name in (
         "LayerGrade", "EffectStack", "TransformEffect", "ScalarCurve", "LightEffect",
         "OpacityEffect", "CameraShakeEffect", "ZoomBlurEffect", "ScalarKey",
     )),
+    "@motion": ("explore_motion.render", "explore_motion.render.EditPlan",
+                "explore_motion.render.TimelineClip", "explore_motion.render.PlanTransition"),
+    "@layers": ("compose_layers.add", "compose_layers.adjust", "compose_layers.add.LayerMask",
+                "compose_layers.add.LayerMatte", "compose_layers.adjust.EffectStack"),
     "@picture": ("export_edit.project", "export_edit.project.ProjectPlan",
                  "export_edit.project.EditPlan", "export_edit.project.TimelineClip"),
     "@audio": ("mix_audio.render", "mix_audio.render.AudioTimeline", "mix_audio.render.AudioTrack",
@@ -159,6 +168,13 @@ async def describe_context(jobs, actions, guide_for, action):
         result = await _own_guide(jobs, guide_for, action)
         if result is None:
             result = _complete_guide(await actions.describe(guide_for, action), guide_for, action)
+        if guide_for == "export_edit" and action in ("project", "timeline", "changes", "enhance"):
+            from clipflow.agent.mcp.tools.delivery import Check
+
+            result["options"] = _with_properties(result["options"], check=Check.model_json_schema())
+        if guide_for == "compose_layers" and action in ("segment", "refine", "correct"):
+            sheet = dict(type="boolean", default=False, description="Show the saved mask or compare with its source.")
+            result["options"] = _with_properties(result["options"], sheet=sheet)
         return result
     from clipflow.agent.capabilities import get_capabilities
 
@@ -223,6 +239,9 @@ async def _own_guide(jobs, group, action):
         return {"group": group, "actions": ["timing"], "timing": TrialTiming.model_json_schema()}
     if group == "review_edit" and action == "workflow":
         return dict(group=group, action=action, options=edit_workflow.workflow_schema())
+    # Routed actions already have a schema. Loading unrelated models can import the renderer.
+    if action is None or action in ACTIONS.get(group, {}):
+        return None
     model = _own_models(group).get(action)
     if model is None:
         return None
@@ -243,8 +262,14 @@ def _separate_options(schema):
     return _with_properties(schema, model=dict(model, enum=[*model["enum"], "auto", "adaptive"]))
 
 
+@cache
+def _batch_schema():
+    """Build the fixed batch contract once, independently of the current project."""
+    return BatchAdjustment.model_json_schema()
+
+
 def _adjust_options(schema):
-    batch = BatchAdjustment.model_json_schema()
+    batch = deepcopy(_batch_schema())
     definitions = {**schema.get("$defs", {}), **batch.pop("$defs")}
     normal = {key: value for key, value in schema.items() if key != "$defs"}
     return {"$defs": definitions, "type": "object", "required": ["layer_id"], "oneOf": [normal, batch],

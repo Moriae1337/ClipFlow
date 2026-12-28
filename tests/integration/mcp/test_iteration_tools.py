@@ -189,6 +189,102 @@ def test_changed_ranges_only_and_interactive_preview(server, tmp_path):
     assert ProjectPlan.model_validate_json((tmp_path / "project.json").read_bytes()) == original
 
 
+def pictures(parts):
+    return [part.data for part in parts if part.type == "image"]
+
+
+def checked(parts):
+    """Return the export report and the rows that describe its evidence."""
+    rows = [json.loads(part.text)["check"] for part in parts if part.type == "text" and part.text.startswith('{"check"')]
+    return json.loads(parts[0].text), rows[0]
+
+
+def test_render_returns_the_evidence_a_second_call_would(server, tmp_path):
+    make_media(tmp_path)
+    make_plan(tmp_path)
+    check = dict(frames=[0.25, 1.25], sync=[[0.5, 1]], measure=[[0, 1.5]])
+    parts = call(server, "export_edit", "project", plan="project.json", render=True, check=check)
+    report, (row,) = checked(parts)
+    assert row == dict(file=report["output"], project_seconds=[0, 1.5], file_seconds=check)
+    # Keep any existing overview after the requested evidence.
+    plain = call(server, "export_edit", "project", plan="project.json", render=True)
+    video = report["output"]
+    frames = call(server, "review_edit", "frames", video=video, timestamps=check["frames"])
+    sync = call(server, "review_edit", "sync", video=video, ranges=check["sync"])
+    assert pictures(parts) == pictures(frames) + pictures(sync) + pictures(plain)
+    assert [p.data for p in parts if p.type == "audio"] == [p.data for p in sync if p.type == "audio"]
+    levels = json.loads(call(server, "review_edit", "measure", path=video, ranges=check["measure"])[0].text)
+    assert levels in [json.loads(part.text) for part in parts if part.type == "text" and part.text.startswith('{"windows"')]
+
+
+def test_before_and_after_comparison_returns_equal_evidence(tmp_path):
+    """Run the documented comparison. `pytest -rP` prints its numbers."""
+    render_check = pytest.importorskip("benchmarks.render_check")
+    render_check.make_project(tmp_path)
+    result = render_check.compare(tmp_path)
+    print(json.dumps(result))
+    before, after = result["before"], result["after"]
+    assert (before["calls"], after["calls"]) == (4, 1) and before["media"] == after["media"]
+    assert after["text_chars"] < before["text_chars"] * 1.1
+
+
+def test_check_uses_project_seconds_in_a_range(server, tmp_path):
+    make_media(tmp_path)
+    make_plan(tmp_path)
+    check = dict(frames=[0.1, 0.75], sync=[[0.25, 0.75]], measure=[[1.2, 1.5]])
+    parts = call(server, "export_edit", "project", plan="project.json", render=True, start=12, end=24, check=check)
+    report, (row,) = checked(parts)
+    assert row["project_seconds"] == [0.5, 1]
+    # The first frame time and the measured window lie outside the range, and sync keeps the part inside it.
+    assert row["file_seconds"] == dict(frames=[0.25], sync=[[0, 0.25]])
+    head = next(json.loads(part.text) for part in parts if part.type == "text" and part.text.startswith('{"check"'))
+    assert head["outside_the_render"] == dict(frames=[0.1], measure=[[1.2, 1.5]])
+    frames = call(server, "review_edit", "frames", video=report["output"], timestamps=[0.25])
+    assert pictures(parts)[0] == pictures(frames)[0]
+
+
+def test_every_changed_range_shows_its_own_moment(server, tmp_path):
+    make_media(tmp_path)
+    make_plan(tmp_path)
+    updates = [dict(index=i, speed=0.5, source_end=i / 2 + 0.25) for i in (0, 2)]
+    args = dict(plan="project.json", clip_updates=updates, render=True)
+    parts = call(server, "export_edit", "changes", check=dict(frames=[0.25, 1.25]), **args)
+    report, rows = checked(parts)
+    assert [row["file"] for row in rows] == [item["output"] for item in report["previews"]]
+    assert [row["file_seconds"] for row in rows] == [dict(frames=[0.25])] * 2
+    assert len(pictures(parts)) == 2
+
+
+def test_bad_checks_stop_before_rendering_and_failed_ones_keep_the_render(server, tmp_path, monkeypatch):
+    from clipflow.agent.mcp.routes import RoutedActions
+
+    make_media(tmp_path)
+    make_plan(tmp_path)
+    args = dict(plan="project.json", render=True)
+    for bad in ({}, dict(frames=[-1]), dict(frames=[0.1] * 17), dict(sync=[[0, 6]]), dict(sync=[[1, 0]]),
+                dict(measure=[[0, 31]]), dict(measure=[[0, 1]] * 4), dict(native=True), "0.5"):
+        with pytest.raises(ToolError):
+            call(server, "export_edit", "project", check=bad, **args)
+    with pytest.raises(ToolError, match="then deliver"):
+        call(server, "export_edit", "deliver", video="media.mp4", filename="a.mp4", check=dict(frames=[0]))
+    assert not list(tmp_path.glob("output/**/preview.mp4"))
+    preflight = call(server, "export_edit", "project", plan="project.json", check=dict(frames=[0]))
+    assert "output" not in json.loads(preflight[0].text) and "Nothing was rendered" in checked(preflight)[1]
+
+    original = RoutedActions.call
+
+    async def fail(self, group, action, options):
+        if group == "review_edit":
+            raise ValueError("decoder failed")
+        return await original(self, group, action, options)
+
+    monkeypatch.setattr(RoutedActions, "call", fail)
+    parts = call(server, "export_edit", "project", check=dict(frames=[0.5], measure=[[0, 1]]), **args)
+    report, (row,) = checked(parts)
+    assert (tmp_path / report["output"]).is_file()
+    assert row["errors"] == dict(frames="decoder failed", measure="decoder failed")
+
+
 def test_parallel_prep_uses_one_video_and_song(tmp_path):
     jobs = Mock(workspace=Workspace(tmp_path))
     (tmp_path / "v.mp4").touch()

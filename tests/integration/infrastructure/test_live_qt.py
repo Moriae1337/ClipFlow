@@ -1231,7 +1231,7 @@ def test_qt_settings_download_runs_detached_and_reports_through_status_files(tmp
     from clipflow.setup import settings as setup_settings
 
     monkeypatch.setattr(setup_settings, "CHECKOUT_MODELS", tmp_path / "checkout")  # Never a real model folder.
-    cached = tmp_path / "data/models/enhancement/anime.pth"
+    cached = tmp_path / "data/models/enhancement/anime.onnx"
     cached.parent.mkdir(parents=True)
     cached.write_bytes(b"w" * WEIGHTS["anime"][1])  # Present, so no network is needed.
     folder = tmp_path / "output/live"
@@ -1257,7 +1257,7 @@ def test_qt_settings_download_runs_detached_and_reports_through_status_files(tmp
             panel.list.setCurrentRow(ids.index("upscale_anime"))
             return panel.item()
         assert _wait(lambda: select()["state"] != "download")
-        if select()["state"] == "ready":  # Needs PyTorch.
+        if select()["state"] == "ready":
             panel.detail.remove_button.click()
             assert "plain upscaling" in panel.detail.warning.text() and panel.detail.confirm.text() == "Remove 3 MB"
             panel.detail.keep.click()

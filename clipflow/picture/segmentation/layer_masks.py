@@ -15,6 +15,7 @@ import numpy as np
 from clipflow.core.contracts.mask import MaskRegistry
 from clipflow.picture.rendering.overlay_sources import base_composition
 from clipflow.picture.segmentation.mask_registry import MaskRegistryStore
+from clipflow.picture.segmentation.mask_tools import enclosed_areas
 from clipflow.picture.segmentation.storage import MaskRevision
 
 
@@ -349,6 +350,9 @@ def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, co
         mask = store.storage.read_frame(track, i)
         before = store.storage.read_frame(prior, i) if prior else None
         column, info = review_column(image, mask, i, number, before, compare_to)
+        holes = enclosed_areas(mask)
+        if holes.size:
+            info["enclosed_gaps"] = dict(count=int(holes.size), min_px=int(holes.min()), max_px=int(holes.max()))
         columns.append(column)
         stats.append(info)
     ok, encoded = cv2.imencode(".jpg", np.hstack(columns), [cv2.IMWRITE_JPEG_QUALITY, 88])

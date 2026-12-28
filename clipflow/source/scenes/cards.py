@@ -200,41 +200,54 @@ def create_timed_frame_sheets(
     Raises:
         ValueError: The video cannot be opened or a frame cannot be decoded or encoded.
     """
-    capture = VideoReader(file_path, decoder_threads)
-    if not capture.opened:
-        raise ValueError(f"Could not open video '{file_path}'.")
-    tiles = []
-    previous = None
-    try:
-        fps = capture_rate(capture)
-        for number, timestamp in enumerate(times):
-            target = round(timestamp * fps)
-            ready = decoded.get(target) if decoded else None
-            frame = ready if ready is not None else _read_frame(capture, timestamp, fps)
-            if crop:
-                h, w = frame.shape[:2]
-                frame = frame[round(crop[1] * h):round(crop[3] * h), round(crop[0] * w):round(crop[2] * w)]
-            if sample_stats is not None:
-                small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
-                gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-                sample_stats.append({
-                    "mean_luma_255": round(float(gray.mean()), 2),
-                    "fraction_below_32": round(float((gray < 32).mean()), 4),
-                    "change_from_previous_sample_255": (
-                        None if previous is None else round(float(cv2.absdiff(small, previous).mean()), 2)
-                    ),
-                })
-                previous = small
-            height = max(1, round(frame.shape[0] * column_width / frame.shape[1]))
-            image = cv2.resize(frame, (column_width, height), interpolation=cv2.INTER_AREA)
-            band = np.full((header_height, column_width, 3), 255, np.uint8)
-            text = labels[number] if labels is not None else f"#{number}  {timestamp:.2f} s"
-            scale = header_height / SHEET_HEADER_HEIGHT
-            cv2.putText(band, text, (round(10 * scale), round(33 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
-                        scale, (0, 0, 0), 2 if scale == 1 else 1, cv2.LINE_AA)
-            tiles.append(cv2.vconcat([band, image]))
-    finally:
-        capture.release()
+    def draw(start: int, stop: int, threads: int) -> list[np.ndarray]:
+        capture = VideoReader(file_path, threads)
+        if not capture.opened:
+            raise ValueError(f"Could not open video '{file_path}'.")
+        tiles = []
+        previous = None
+        try:
+            fps = capture_rate(capture)
+            for number, timestamp in enumerate(times[start:stop], start):
+                target = round(timestamp * fps)
+                ready = decoded.get(target) if decoded else None
+                frame = ready if ready is not None else _read_frame(capture, timestamp, fps)
+                if crop:
+                    h, w = frame.shape[:2]
+                    frame = frame[round(crop[1] * h):round(crop[3] * h), round(crop[0] * w):round(crop[2] * w)]
+                if sample_stats is not None:
+                    small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+                    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+                    sample_stats.append({
+                        "mean_luma_255": round(float(gray.mean()), 2),
+                        "fraction_below_32": round(float((gray < 32).mean()), 4),
+                        "change_from_previous_sample_255": (
+                            None if previous is None else round(float(cv2.absdiff(small, previous).mean()), 2)
+                        ),
+                    })
+                    previous = small
+                height = max(1, round(frame.shape[0] * column_width / frame.shape[1]))
+                image = cv2.resize(frame, (column_width, height), interpolation=cv2.INTER_AREA)
+                band = np.full((header_height, column_width, 3), 255, np.uint8)
+                text = labels[number] if labels is not None else f"#{number}  {timestamp:.2f} s"
+                scale = header_height / SHEET_HEADER_HEIGHT
+                cv2.putText(band, text, (round(10 * scale), round(33 * scale)), cv2.FONT_HERSHEY_SIMPLEX,
+                            scale, (0, 0, 0), 2 if scale == 1 else 1, cv2.LINE_AA)
+                tiles.append(cv2.vconcat([band, image]))
+        finally:
+            capture.release()
+        return tiles
+
+    # Split sparse overviews only. Nearby samples share preroll, and detailed stats depend on order.
+    if (len(times) > 16 and not decoder_threads and sample_stats is None and decoded is None
+            and sum(abs(b - a) >= 1 for a, b in zip(times, times[1:])) >= len(times) // 2):
+        workers = min(3, os.cpu_count() or 1)
+        chunk = -(-len(times) // workers)
+        with ThreadPoolExecutor(workers, thread_name_prefix="clipflow-overview") as pool:
+            jobs = [pool.submit(draw, start, start + chunk, 2) for start in range(0, len(times), chunk)]
+            tiles = [tile for job in jobs for tile in job.result()]
+    else:
+        tiles = draw(0, len(times), decoder_threads)
     sheets = []
     for first in range(0, len(tiles), per_sheet):
         group = tiles[first:first + per_sheet]

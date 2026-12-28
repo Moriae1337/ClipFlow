@@ -126,6 +126,13 @@ Add `--full` to check local models, GPU availability and output access. Use `--r
 - Check what your agent sends to its provider and only run scripts you trust.
 - Ask the agent for `project_context(guide_for="docs")` to list the built-in rendering topics.
 
+### Looking up fields
+
+Use `project_context(guides=["@motion", "@layers"])` for clip timing, transitions, masks and effects.
+Other sets cover project plans (`@picture`), sound (`@audio`), effect parameters (`@effects`) and
+comparisons (`@audition`). Each index lists fields and types. For exact constraints and descriptions,
+request the full action with `project_context(guide_for="compose_layers", action="add")`.
+
 ## Development
 
 Read the [package map](clipflow/README.md). Import directly from the defining module. Update imports in saved scripts when modules move.
@@ -134,5 +141,17 @@ Read the [package map](clipflow/README.md). Import directly from the defining mo
 uv run --no-sync ruff check .
 uv run --no-sync python -m pytest -q --capture=sys -m core
 ```
+
+Measure local MCP guide latency and response lengths with
+`uv run --no-sync python -m benchmarks.agent_overhead`. The first request for each guide shares a server
+with the earlier requests. Field indexes and full action schemas contain different levels of detail.
+Character counts measure text size. Provider token counts and costs depend on the client and model.
+
+Add `--video path/to/clip.mp4 --starts 0 30 60` for a 90-second or longer clip. The benchmark checks
+that automatic and serial decoding produce identical 18-frame overviews at each start time and
+alternates which mode runs first.
+
+`uv run --no-sync python -m benchmarks.render_check` compares looking at a render in separate calls with asking
+for the same frames, sync and levels through `check` in the `export_edit` call. It requires identical evidence.
 
 [Packaging](packaging/README.md) · [MIT license](LICENSE)

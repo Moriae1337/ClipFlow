@@ -114,3 +114,20 @@ def test_many_times_make_one_small_overview(video):
     assert abs(int(sheet[row + 4 + 20 + 60, 100].mean()) - 150) < 8
     with pytest.raises(ValueError, match="1 to 96"):
         inspect_frames(video, [0.1] * 97)
+
+
+def test_sparse_overview_matches_serial_order_and_labels(tmp_path):
+    from clipflow.source.scenes.cards import create_timed_frame_sheets
+
+    path = str(tmp_path / "sparse.avi")
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"MJPG"), 1, (96, 64))
+    try:
+        assert writer.isOpened()
+        for index in range(24):
+            writer.write(np.full((64, 96, 3), index * 10, dtype=np.uint8))
+    finally:
+        writer.release()
+    times = [float(i * 7 % 17) for i in range(20)]
+    labels = [f"Frame {i}" for i in range(len(times))]
+    serial = create_timed_frame_sheets(path, times, labels=labels, decoder_threads=1)
+    assert create_timed_frame_sheets(path, times, labels=labels) == serial

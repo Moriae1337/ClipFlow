@@ -1,19 +1,24 @@
 """Draft, review and export an edit."""
 
 import json
+import logging
 import math
 from pathlib import PurePath
-from typing import Literal
+from typing import Annotated, Literal
 
 from anyio.to_thread import run_sync
+from pydantic import BaseModel, Field, model_validator
 
 from clipflow.agent import edit_defaults, edit_workflow
-from clipflow.agent.mcp.render_review import TaskScope, review_windows
+from clipflow.agent.mcp.render_review import TaskScope, rendered_files, review_windows
 from clipflow.agent.mcp.replies import agent_words, compact_report, with_sheets
 from clipflow.agent.mcp.tools.sound import rename_option
-from clipflow.core.contracts.media import EXCERPT_SECONDS, LISTEN_SECONDS, MAX_REVIEW_WINDOWS
+from clipflow.core.contracts.media import EXCERPT_SECONDS, LISTEN_SECONDS, MAX_REVIEW_WINDOWS, MEASURE_SECONDS
 from clipflow.core.contracts.project import WaitSeconds
 from clipflow.editing.review import review_memory
+from clipflow.editing.review.video_inspection import REVIEW_FRAMES
+
+logger = logging.getLogger(__name__)
 
 
 def _valid_pairs(ranges):
@@ -161,6 +166,23 @@ def _as_dict(result):
     return dict(result) if isinstance(result, dict) else json.loads(result[0].text)
 
 
+async def _export(jobs, actions, reviews, render, action, options, task_scope, summary):
+    """Run one export action and return its report."""
+    if action == "project":
+        return await _export_project(jobs, actions, render, options, task_scope, summary)
+    if summary:
+        raise ValueError("Summary is available for project exports only")
+    if action == "changes":
+        return await _changed_ranges(jobs, reviews, task_scope, options)
+    if action == "deliver":
+        from clipflow.editing.project.iteration import Delivery, deliver
+
+        return await run_sync(deliver, jobs.workspace, Delivery.model_validate(options))
+    if action in ("timeline", "enhance") and options.get("preview") is None:
+        return await render("export_edit", action, options, task_scope)
+    return await actions.call("export_edit", action, options)
+
+
 async def _export_project(jobs, actions, render, options, task_scope, summary):
     """Check, save or render a project and report it with the result first."""
     options, save_plan, notes, warnings = await _project_plan(jobs, options)
@@ -185,7 +207,105 @@ async def _export_project(jobs, actions, render, options, task_scope, summary):
             result["block_count"] = len(blocks)
             result["cached_blocks"] = sum(bool(block.get("cached")) for block in blocks)
             result["report"] = PurePath(result["output"]).with_name("report.json").as_posix()
+            mix = result.get("mix")
+            if isinstance(mix, dict) and isinstance(mix.get("events"), list) and len(mix["events"]) > 8:
+                details = mix.copy()
+                events = details.pop("events")
+                details["event_count"] = len(events)
+                details["event_warnings"] = [
+                    event for event in events if event.get("trimmed") or event.get("source_short")
+                ]
+                result["mix"] = details
     return compact_report(result)
+
+
+class Check(BaseModel, extra="forbid", strict=True, allow_inf_nan=False):
+    """Evidence of a new render, in project seconds."""
+
+    frames: list[Annotated[float, Field(ge=0)]] = Field(default_factory=list, max_length=REVIEW_FRAMES)
+    sync: list[list[float]] = Field(default_factory=list, max_length=MAX_REVIEW_WINDOWS)
+    measure: list[list[float]] = Field(default_factory=list, max_length=MAX_REVIEW_WINDOWS)
+
+    @model_validator(mode="after")
+    def check_windows(self):
+        for name, limit in (("sync", EXCERPT_SECONDS), ("measure", MEASURE_SECONDS)):
+            if any(len(pair) != 2 or pair[0] < 0 or not 0 < pair[1] - pair[0] <= limit for pair in getattr(self, name)):
+                raise ValueError(f"Use {name} pairs [start, end] of up to {limit} seconds")
+        if not (self.frames or self.sync or self.measure):
+            raise ValueError("Give check frames, sync or measure")
+        return self
+
+    def within(self, start, end):
+        """Move the part of the request inside a file from project seconds to that file's clock."""
+        def cut(windows):
+            pairs = [[max(a, start) - start, min(b, end) - start] for a, b in windows]
+            return [pair for pair in pairs if pair[1] > pair[0]]
+
+        times = [time - start for time in self.frames if start <= time < end]
+        found = dict(frames=times, sync=cut(self.sync), measure=cut(self.measure))
+        return {name: values for name, values in found.items() if values}
+
+    def outside(self, spans):
+        """Return the requested frames and windows that no file covers."""
+        def missing(windows):
+            return [pair for pair in windows if not any(pair[0] < end and pair[1] > start for start, end in spans)]
+
+        times = [time for time in self.frames if not any(start <= time < end for start, end in spans)]
+        missed = dict(frames=times, sync=missing(self.sync), measure=missing(self.measure))
+        return {name: values for name, values in missed.items() if values}
+
+
+def _file_bounds(workspace, video, frame, plan):
+    """Return the project seconds a rendered file covers."""
+    from clipflow.core.plans import load_project_plan
+    from clipflow.source.scenes.motion_analysis import read_video_timing
+
+    start = frame / load_project_plan(workspace, plan).fps if frame else 0
+    return start, start + read_video_timing(str(workspace.video(video, allow_generated=True))).duration
+
+
+async def _with_check(jobs, actions, reviews, route, result, check):
+    """Append the requested evidence to a render's reply, with the same review credit as a separate look.
+
+    A failed look is reported beside the finished render, because raising would lose its path.
+    """
+    from mcp.types import TextContent
+
+    from clipflow.editing.project.iteration import Sync
+
+    if not isinstance(result, list):
+        result = [TextContent(type="text", text=result if isinstance(result, str) else compact_report(result))]
+    rows, media, spans = [], [], []
+    for video, frame, plan in rendered_files(route, _as_dict(result)):
+        row = dict(file=video)
+        rows.append(row)
+        try:
+            start, end = await run_sync(_file_bounds, jobs.workspace, video, frame, plan)
+        except Exception as error:
+            row["error"] = str(error)
+            continue
+        spans.append((start, end))
+        wanted = check.within(start, end)
+        # Every time shown below is on the clock of its file.
+        row.update(project_seconds=[start, end], file_seconds=wanted)
+        for name, values in wanted.items():
+            try:
+                if name == "frames":
+                    parts = await reviews.sample(jobs, actions, name, dict(video=video, timestamps=values))
+                elif name == "sync":
+                    parts = await reviews.sync(jobs, actions, Sync(video=video, ranges=values))
+                else:
+                    report = await _measure_ranges(actions, dict(path=video, ranges=values))
+                    parts = [TextContent(type="text", text=compact_report(report))]
+            except Exception as error:
+                logger.warning("No %s of %s: %s", name, video, error)
+                row.setdefault("errors", {})[name] = str(error)
+            else:
+                media.extend(parts)
+    head = dict(check=rows) if rows else dict(check="Nothing was rendered, so there was nothing to check.")
+    if spans and (missed := check.outside(spans)):
+        head["outside_the_render"] = missed
+    return [*result, TextContent(type="text", text=compact_report(head)), *media]
 
 
 def register_delivery(server, jobs, actions, reviews, render, local):
@@ -262,24 +382,22 @@ def register_delivery(server, jobs, actions, reviews, render, local):
         render=true with the returned path. On saved plans replace adjustments or pass clip_updates
         (index, source_start/end, speed, time_map, interpolation, effect_stack, framing). Keep duration fixed.
         Use changes with plan and clip_updates for local renders and compare=true for A/B.
-        Optional audio_lock pins audio. summary=true keeps block traces in report.json.
-        Use cut or cuts to carry preview_edit picture and mix. Timeline takes composition. Enhance takes
+        audio_lock pins audio. summary=true keeps block and long mix traces in report.json.
+        cut or cuts carry preview_edit picture and mix. Timeline takes composition. Enhance takes
         video and enhancement. Deliver copies output/mcp video to output/final (filename).
         On request user_fps or user_size=[w,h] reformats a plan, keeping its timing.
-        Full renders queue review. For targeted fixes set task_scope="targeted" on the first full render.
+        Full renders queue review. For targeted fixes set task_scope="targeted" on the first one.
+        check={frames:[2],sync:[[2,4]],measure:[[0,9]]} (project seconds) shows the render.
         """
-        if action == "project":
-            return await _export_project(jobs, actions, render, options, task_scope, summary)
-        if summary:
-            raise ValueError("Summary is available for project exports only")
-        if action == "changes":
-            return await _changed_ranges(jobs, reviews, task_scope, options)
-        if action == "deliver":
-            from clipflow.editing.project.iteration import Delivery, deliver
-
-            return await run_sync(deliver, jobs.workspace, Delivery.model_validate(options))
-        if action in ("timeline", "enhance") and options.get("preview") is None:
-            return await render("export_edit", action, options, task_scope)
-        return await actions.call("export_edit", action, options)
+        options = dict(options)
+        check = options.pop("check", None)
+        # A bad request must fail before a long render, not after it.
+        wanted = None if check is None else Check.model_validate(check)
+        if wanted and action == "deliver":
+            raise ValueError("Check a render, then deliver it")
+        result = await _export(jobs, actions, reviews, render, action, options, task_scope, summary)
+        if wanted is None:
+            return result
+        return await _with_check(jobs, actions, reviews, f"export_edit.{action}", result, wanted)
 
     return review_edit

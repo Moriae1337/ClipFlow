@@ -50,6 +50,22 @@ def rendered_video(route, report):
     return None
 
 
+def rendered_files(route, report):
+    """List the finished files of an export, including previews of a range that are no delivery.
+
+    Returns:
+        Path, first project frame and saved plan of each file. The plan is `None` when the file starts at zero.
+    """
+    if route == "export_edit.changes":
+        rows = report.get("previews", [])
+    elif route == "export_edit.project" and "output" in report and "start" in report and not report.get("error"):
+        rows = [report]
+    else:
+        video = rendered_video(route, report)
+        return [(video, 0, None)] if video else []
+    return [(row["output"], row["start"], row.get("plan") if row["start"] else None) for row in rows]
+
+
 async def review_windows(windows, sample, limit):
     """Collect independent windows in request order, including deferred review evidence."""
     import anyio

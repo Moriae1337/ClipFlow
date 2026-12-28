@@ -7,7 +7,7 @@ import anyio
 from clipflow.agent.mcp.advice import Advice, context_window, server_instructions
 from clipflow.agent.mcp.hearing import hears, measure_sound
 from clipflow.agent.mcp.render_review import RenderReview
-from clipflow.agent.mcp.replies import plain_error
+from clipflow.agent.mcp.replies import compact_blocks, plain_error
 from clipflow.agent.mcp.routes import RoutedActions
 from clipflow.agent.mcp.tools.delivery import register_delivery
 from clipflow.agent.mcp.tools.sound import register_sound
@@ -36,7 +36,7 @@ def create_server(jobs):
 
         async def run_tool(self, name, arguments):
             try:
-                result = await super().call_tool(name, arguments)
+                result = compact_blocks(await super().call_tool(name, arguments))
             except ToolError as error:
                 if not str(error).startswith("Error executing tool"):
                     raise

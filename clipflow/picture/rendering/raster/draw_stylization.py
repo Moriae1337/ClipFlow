@@ -123,8 +123,7 @@ def stylize(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.ndarray
     alpha = layer[..., 3:]
     kernels = compiled_rows(layer) if op.kind not in ("chromatic_blur", "scanlines") else None
     opaque = np.all(alpha == 1)
-    fast = kernels is not None and opaque
-    if fast:
+    if kernels is not None and opaque:
         matrix = color_coefficients(space)
         rgb = _decode(layer, kernels, matrix)
     else:
@@ -157,7 +156,7 @@ def stylize(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.ndarray
         soft, gx, gy = _relief(rgb, alpha, p["smooth"] * min(h, w), opaque)
         if op.kind == "emboss":
             relief = (gx * cos(angle) + gy * sin(angle)) * p["depth"]
-            if fast:
+            if kernels is not None and opaque:
                 return finish(rgb, relief, kernels.EMBOSS, p["color_mix"])
             result = np.clip(0.5 + (rgb - 0.5) * p["color_mix"] + relief[..., None], 0, 1)
         else:
@@ -170,7 +169,7 @@ def stylize(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.ndarray
             by_rows(edges, h, 64)
             if op.kind == "find_edges":
                 shade = 1 - edge if op.invert else edge
-                if fast:
+                if kernels is not None and opaque:
                     return finish(rgb, shade, kernels.EDGES)
                 result = np.broadcast_to(shade[..., None], rgb.shape)
             elif op.kind == "edge_glow":
@@ -185,12 +184,12 @@ def stylize(layer: np.ndarray, op: StyleSample, space: BlendSpace) -> np.ndarray
                     light[s] = -np.expm1(-(0.5 * emission[s] + halo[s]) * p["intensity"])
 
                 by_rows(glow, h, 64)
-                if fast:
+                if kernels is not None and opaque:
                     return finish(rgb, light, kernels.GLOW)
                 result = rgb + (1 - rgb) * light[..., None] * hex_color(op.tint)
             elif op.kind == "cartoon":
                 levels = round(p["levels"]) - 1
-                if fast:
+                if kernels is not None and opaque:
                     return finish(soft, edge, kernels.CARTOON, p["ink"], levels)
                 ink = hex_color(op.tint)
                 result = np.empty_like(soft)

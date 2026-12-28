@@ -187,7 +187,7 @@ class RoutedActions:
         missing = set(schema.get("required", ())) - options.keys()
         if unknown or missing:
             raise ValueError(f"{group}.{action}: missing {sorted(missing)}, unknown {sorted(unknown)}. "
-                             "Use project_context(guide_for=..., action=...) for fields.")
+                             f"Use project_context(guides=['{group}.{action}']) for fields.")
         if group != "search_online":
             require_local(options)
         return await self.invoke(name, options)

@@ -1,6 +1,19 @@
 """Frontend parsing and command families retain their observable contracts."""
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def pytorch_downloads(monkeypatch):
+    """Exercise the original weight formats independently of installed runtimes."""
+    from clipflow.setup import models
+
+    monkeypatch.setattr(models, "find_spec", lambda name: object() if name == "torch" else None)
+    monkeypatch.setattr(models.exported, "published", lambda: False)
+    monkeypatch.setattr(models.exported, "report", lambda profile, workspace: None)
+
+
 def test_clap_fetch_publishes_only_verified_files(tmp_path, monkeypatch):
     import hashlib
 
