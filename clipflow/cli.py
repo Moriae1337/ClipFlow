@@ -62,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     vfx.add_argument("--workspace", type=Path, default=Path.cwd())
 
     # Internal commands used by frozen desktop builds instead of `python -m` or `python -c`.
+    setup = subparsers.add_parser("setup-mcp")
+    setup.add_argument("--server", type=Path, required=True)
+    setup.add_argument("--workspace", type=Path, required=True)
+    setup.add_argument("--remove", action="store_true")
     download = subparsers.add_parser("download-model")
     download.add_argument("profile")
     worker = subparsers.add_parser("sfx-worker")
@@ -146,6 +150,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.command:
         parser.print_help()
         return 0
+    if args.command == "setup-mcp":
+        from clipflow.setup.installer import configure
+
+        return configure(args.server, args.workspace, args.remove)
     if args.command == "antigravity-hook":
         from clipflow.agent import antigravity
 
