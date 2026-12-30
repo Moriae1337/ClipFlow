@@ -1,4 +1,4 @@
-"""Persist immutable animation snapshots within the configured MCP workspace."""
+"""Persist immutable animation snapshots for project renders."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import json
 from pathlib import Path
 
 from clipflow.core.contracts.animation import Animation
-from clipflow.core.workspace import Workspace
 
 
 def revision(plan: Animation) -> str:
@@ -15,17 +14,6 @@ def revision(plan: Animation) -> str:
     fields = plan.model_dump(mode="json")
     data = json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(data.encode()).hexdigest()
-
-
-def load_animation(workspace: Workspace, path: str) -> Animation:
-    """Read a workspace animation and check its video.
-
-    Raises:
-        ValueError: If the file is missing or larger than 8 MiB.
-    """
-    plan = Animation.model_validate_json(workspace.document(path, ".animation.json", 8).read_bytes())
-    workspace.video(plan.video, allow_generated=True)
-    return plan
 
 
 def snapshot(directory: Path, plan: Animation) -> dict:

@@ -33,7 +33,7 @@ def _luma(path):
 
 
 def test_project(tmp_path, monkeypatch):
-    pytest.importorskip("av")
+    av = pytest.importorskip("av")
     ws = Workspace(tmp_path)
     subprocess.run(
         [
@@ -152,9 +152,14 @@ def test_project(tmp_path, monkeypatch):
     animated, pixels = run()
     assert abs(pixels[6] - reference[6]) > 50
     assert np.flatnonzero(abs(pixels - reference) > 5).tolist() == [6]
-    from clipflow.picture.animation.snapshots import load_animation
-
-    assert load_animation(ws, animated["animation"]["path"]).effects[0].start == 6
+    animation = json.loads((tmp_path / animated["animation"]["path"]).read_bytes())
+    assert animation["effects"][0]["start"] == 6
+    assert (tmp_path / animation["video"]).is_file()
+    with av.open(str(tmp_path / animated["output"])) as media, av.open(str(tmp_path / result["output"])) as original:
+        audio = np.concatenate([frame.to_ndarray() for frame in media.decode(audio=0)], axis=-1)
+        expected = np.concatenate([frame.to_ndarray() for frame in original.decode(audio=0)], axis=-1)
+        assert np.any(audio)
+        np.testing.assert_array_equal(audio, expected)
     assert not (tmp_path / animated["output"]).with_name("animation.mp4").exists()
     plan.animation = []
     plan.adjustments = [Adjustment(start=6, end=10, brightness=0.15)]

@@ -298,7 +298,7 @@ def compare_enhancement(
                     canvas[b + 36 : b + sh, a + margin : a + margin + pic.shape[1]] = pic
                     cv.putText(
                         canvas,
-                        MODELS[opt.model][0],
+                        MODELS[opt.model],
                         (a + 9, b + 24),
                         cv.FONT_HERSHEY_SIMPLEX,
                         0.55,

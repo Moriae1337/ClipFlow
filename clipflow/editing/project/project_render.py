@@ -374,7 +374,7 @@ def _animate(ws, folder, pieces, animation, output):
     ])
     bound = animation.model_copy(update={"video": base.relative_to(ws.root).as_posix()})
     details = snapshot(folder, bound)
-    render_video(base, output, bound, include_audio=False)
+    render_video(base, output, bound)
     return output, details
 
 

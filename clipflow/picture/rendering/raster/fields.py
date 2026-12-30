@@ -11,9 +11,9 @@ _fields: OrderedDict[tuple, tuple[object, int]] = OrderedDict()
 _lock = Lock()
 
 
-def pixel_axes(h: int, w: int, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
-    """Return broadcastable x and y pixel indices without allocating full grids."""
-    return np.arange(w, dtype=dtype)[None, :], np.arange(h, dtype=dtype)[:, None]
+def pixel_axes(h: int, w: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return broadcastable float32 pixel indices without allocating full grids."""
+    return np.arange(w, dtype=np.float32)[None, :], np.arange(h, dtype=np.float32)[:, None]
 
 
 def smoothstep(t):

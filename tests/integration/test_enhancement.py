@@ -63,7 +63,7 @@ def test_export_and_comparison(video, tmp_path):
     assert video.read_bytes() == before
 
 
-def test_optional_render(video, tmp_path):
+def test_enhance_rendered_preview(video, tmp_path):
     path = tmp_path / "render.mp4"
     plan = EditPlan(
         music_path=str(video),
@@ -75,7 +75,9 @@ def test_optional_render(video, tmp_path):
             )
         ],
     )
-    render_preview(plan, str(path), 160, 90, 10, enhancement=dict(model="lanczos", scale=3))
+    preview = render_preview(plan, str(tmp_path / "draft.mp4"), 160, 90, 10)
+    sr.enhance_video(preview, path, dict(model="lanczos", scale=3))
+    assert audio(preview) == audio(path)
     with av.open(str(path)) as c:
         v = c.streams.video[0]
         assert (v.width, v.height, v.frames) == (480, 270, 4)

@@ -125,8 +125,7 @@ class Effect(Record):
         u = (frame - self.start) / (end - self.start)
         values = {name: check(f"{self.id}.{name}", scalar(self.params.get(name, spec.default), u), spec)
                   for name, spec in CONTROLS[self.kind].items()}
-        return {"id": self.id, "kind": self.kind, "progress": u,
-                "mix": check(f"{self.id}.mix", scalar(self.mix, u), strength), "params": values}
+        return {"progress": u, "mix": check(f"{self.id}.mix", scalar(self.mix, u), strength), "params": values}
 
 
 class Animation(Record):
@@ -149,8 +148,3 @@ class Animation(Record):
             if effect.start >= self.frames or (effect.end or self.frames) > self.frames:
                 raise ValueError(f"{effect.id}: effect lies outside the clip.")
         return self
-
-    def sample(self, frame: int) -> list[dict]:
-        if type(frame) is not int or not 0 <= frame < self.frames:
-            raise ValueError("Frame outside the clip.")
-        return [row for effect in self.effects if (row := effect.sample(frame, self.frames)) is not None]

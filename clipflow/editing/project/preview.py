@@ -55,8 +55,6 @@ def render_preview(
     scale_width: int = 1280,
     scale_height: int = 720,
     fps: int = 30,
-    *,
-    enhancement: Optional[dict] = None,
 ) -> str:
     """Render a preview with frame-quantized cuts and black timeline gaps.
 
@@ -72,8 +70,7 @@ def render_preview(
         ValueError: If dimensions, timeline, timestamps, or output/input paths are invalid.
         RuntimeError: If timestamp probing or rendering fails.
     """
-    return render_picture(edit_plan, output_path, scale_width, scale_height, fps, enhancement=enhancement,
-                          audio=build_edit_audio(edit_plan))
+    return render_picture(edit_plan, output_path, scale_width, scale_height, fps, audio=build_edit_audio(edit_plan))
 
 
 def _input_paths(edit_plan: EditPlan) -> list[str]:
@@ -156,13 +153,9 @@ def _remove_leftovers(*paths: Optional[str]) -> None:
 
 
 def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scale_height: int, fps: int, *,
-                   enhancement=None, encoder: Sequence[str] = DRAFT_ENCODER,
+                   encoder: Sequence[str] = DRAFT_ENCODER,
                    audio: Optional[AudioTimeline] = None) -> str:
     """Render silent project pieces or a draft with one resolved stereo master."""
-    if enhancement is not None:
-        from clipflow.picture.rendering.enhance.enhancement import Enhancement, enhance_video
-
-        enhancement = Enhancement.model_validate(enhancement)
     mapped = any(clip.time_map is not None for clip in edit_plan.clips)
     effects = has_effects(edit_plan)
     video_parts, total_frames = preview_video_parts(
@@ -210,10 +203,7 @@ def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scal
         else:
             result = _encode_files(cmd, out_dir)
         _check_result(result, temporary)
-        if enhancement is None:
-            os.replace(temporary, destination)
-        else:
-            enhance_video(temporary, destination, enhancement)
+        os.replace(temporary, destination)
     finally:
         _remove_leftovers(temporary, script, master)
     return destination

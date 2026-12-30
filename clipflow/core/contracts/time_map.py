@@ -11,15 +11,6 @@ def _finite(value: float) -> bool:
     return type(value) in (int, float) and isfinite(value)
 
 
-@dataclass(frozen=True)
-class FrameSelection:
-    """Identify zero-based source frames and the fraction toward the right frame."""
-
-    left: int
-    right: int
-    alpha: float
-
-
 def reaches_frame(target: float, timestamp: float) -> bool:
     """Allow two floating-point steps of rounding from curve sampling in seconds."""
     return timestamp <= target or timestamp - target <= 2 * ulp(timestamp)

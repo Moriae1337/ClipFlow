@@ -98,7 +98,7 @@ def assert_video(output, expected):
 
 def expected_frames(shot):
     times = [i / 20 for i in range(40)]
-    return [select_frame(times, t).left for t in shot.time_map.sample_frames(round(shot.clip_duration * 20))]
+    return [select_frame(times, t) for t in shot.time_map.sample_frames(round(shot.clip_duration * 20))]
 
 
 @pytest.mark.parametrize("duration,mode", [(1, "ramp")])

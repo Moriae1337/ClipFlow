@@ -14,18 +14,23 @@ def sample(timestamp, value):
 
 
 @pytest.mark.parametrize(
-    "target,start,end,value,reason",
+    "mode,target,start,end,value,reason",
     [
-        (0.5, 0.1, 2, 20, "boundary"),
-        (0.5, 0, 2, 0, "repeat"),
-        (0.08, 0, 2, 20, "native"),
+        ("off", 0.45, 0, 2, 20, "original"),
+        ("auto", 0, 0, 2, 255, "original"),
+        ("auto", 0.99, 0, 2, 255, "cut"),
+        ("auto", 0.5, 0.1, 2, 20, "boundary"),
+        ("auto", 0.5, 0, 2, 0, "repeat"),
+        ("auto", 0.08, 0, 2, 20, "native"),
     ],
 )
-def test_protected_frames_never_load_weights(monkeypatch, target, start, end, value, reason):
+def test_protected_frames_never_load_weights(
+    monkeypatch: pytest.MonkeyPatch, mode: str, target: float, start: float, end: float, value: int, reason: str
+) -> None:
     monkeypatch.setattr(interpolation, "_load", lambda name: pytest.fail(name))
     left = sample(0, 0)
     with interpolation_report() as counts:
-        actual = InterpolationSession().select("auto", left, sample(1, value), target, start, end)
+        actual = InterpolationSession().select(mode, left, sample(1, value), target, start, end)
     assert actual is left
     assert counts == {reason: 1}
 

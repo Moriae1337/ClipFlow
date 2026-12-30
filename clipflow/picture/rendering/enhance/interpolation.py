@@ -5,11 +5,9 @@ from abc import ABC, abstractmethod
 from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Optional, Protocol
+from typing import TYPE_CHECKING, Optional, Protocol
 
-from clipflow.core.contracts.time_map import FrameSelection
 from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory
 from clipflow.picture.rendering.frame_decoder import DecodedFrame
@@ -42,42 +40,6 @@ def looks_repeated(anchor: "np.ndarray", frame: "np.ndarray") -> bool:
     # Slide the window so small changes across block boundaries stay together.
     blocks = cv2.boxFilter(diff, cv2.CV_32F, (5, 5), borderType=cv2.BORDER_CONSTANT)
     return float(np.max(blocks)) <= 2.0
-
-
-@dataclass(frozen=True)
-class InterpolationDecision:
-    """Keep the selected source frames alongside the requested action."""
-
-    action: Literal["original", "interpolate", "repeat", "cut", "native"]
-    frame: FrameSelection
-
-
-def decide_interpolation(
-    frame: FrameSelection,
-    *,
-    enabled: bool,
-    scene_cut: bool = False,
-    repeated: bool = False,
-) -> InterpolationDecision:
-    """Choose how to produce a requested output frame.
-
-    Args:
-        scene_cut: A cut separates the two selected source frames.
-        repeated: The pair is a confirmed repeat, excluding review candidates.
-    """
-    action: Literal["original", "interpolate", "repeat", "cut", "native"]
-    if frame.left == frame.right:
-        action = "original"
-    elif scene_cut:
-        action = "cut"
-    elif not enabled:
-        action = "native"
-    elif repeated:
-        action = "repeat"
-    else:
-        action = "interpolate"
-
-    return InterpolationDecision(action, frame)
 
 
 def choose_backend(mode: str, alpha: float, *, rife_available: bool = True) -> str:
@@ -348,19 +310,15 @@ class InterpolationSession:
         import av
         import cv2
 
-
         alpha = (target - left.timestamp) / (right.timestamp - left.timestamp)
         a, b = (item.frame.to_ndarray(format="bgr24") for item in (left, right))
         small_a, small_b = (cv2.resize(image, REPEAT_SIZE, interpolation=cv2.INTER_AREA) for image in (a, b))
         difference = float(cv2.absdiff(small_a, small_b).mean())
-        decision = decide_interpolation(
-            FrameSelection(0, 1, alpha),
-            enabled=True,
-            scene_cut=difference > 45,
-            repeated=looks_repeated(small_a, small_b),
-        )
-        if decision.action != "interpolate":
-            self.record(decision.action)
+        if difference > 45:
+            self.record("cut")
+            return left
+        if looks_repeated(small_a, small_b):
+            self.record("repeat")
             return left
         backend = choose_backend(mode, alpha, rife_available=self.rife_available)
         if backend == "native":

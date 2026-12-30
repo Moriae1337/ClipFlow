@@ -347,8 +347,7 @@ def _open(mode: str, card: str):
     return Processor()
 
 
-# On a processor OpenCV averages many shifted copies of a picture faster than one long loop per pixel. Adjustment
-# layers still use the loop, because their pixels would need converting to RGB and back for OpenCV.
+# On a processor OpenCV averages shifted copies faster than one long loop per pixel.
 OPENCV_FASTER = (DirectionalBlurSample, ZoomBlurSample)
 _failed: set[str] = set()
 
@@ -362,12 +361,8 @@ def backend():
     return _open("cpu", "") if isinstance(found, GraphicsCard) and found.name in _failed else found
 
 
-def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int, start: int, end: int, slow=()) -> list:
-    """Sample a stack for every shutter pose, with `None` beside each effect that OpenCV should run.
-
-    Args:
-        slow: Effects that a processor should leave to OpenCV.
-    """
+def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int, start: int, end: int) -> list:
+    """Sample a stack for every shutter pose, with `None` beside each effect that OpenCV should run."""
     passes = []
     for pose in stack.motion_blur.sample_frames(frame - start, frame_count=end - start):
         samples = stack.sample(frame / frame_count, width=width, height=height,
@@ -379,7 +374,7 @@ def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int
             call: Call | MaskSample | None
             if isinstance(engine, GraphicsCard) and isinstance(op, MaskSample):
                 call = op
-            elif isinstance(engine, Processor) and isinstance(op, slow):
+            elif isinstance(engine, Processor) and isinstance(op, OPENCV_FASTER):
                 call = None
             else:
                 call = translate_sample(op, width, height)
@@ -412,7 +407,7 @@ def render_picture(
     if engine is None or width % 2 or height % 2:
         return None
     start, end = segment or (0, frame_count)
-    passes = _passes(engine, stack, width, height, frame, frame_count, start, end, OPENCV_FASTER)
+    passes = _passes(engine, stack, width, height, frame, frame_count, start, end)
     # Sending float layers to a card only to pack them costs more than it saves. Memory is shared with Numba.
     supported = any(call is not None for calls in passes for _, call in calls)
     if not supported:
@@ -483,11 +478,11 @@ def _render(engine, source, width, height, passes, frame, frame_count, fallback,
     return engine.layer(total) if as_layer else engine.pack(total)
 
 
-def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, frame, frame_count, fallback):
+def _styled(engine, original: Picture, source: np.ndarray, passes, frame, frame_count, fallback):
     """Run every pass and average the shutter poses.
 
     Args:
-        source: The I420 bytes behind `original`, when it has that kind.
+        source: The original frame in host memory, used for unpacking I420.
 
     Returns:
         A picture, or a float layer when a single pose ended with an OpenCV effect.
@@ -499,7 +494,6 @@ def _styled(engine, original: Picture, source: Optional[np.ndarray], passes, fra
         for op, call in calls:
             if call is None:
                 if layer is None and picture.kind == "i420":
-                    assert source is not None
                     layer = _unpack_for_effects(source, width, height)
                 elif layer is None:
                     layer = engine.layer(picture)()

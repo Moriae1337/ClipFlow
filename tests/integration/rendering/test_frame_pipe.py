@@ -19,7 +19,7 @@ source = test_frame_decoder.source
 def test_ffmpeg_receives_exact_frames_and_output_grid(source, tmp_path):
     path, clock, times, reference = source
     mapping = TimeMap((TimeKeyframe(0, 0.25), TimeKeyframe(2, 1.25)))
-    expected = b"".join(reference[select_frame(times, t).left][1] for t in mapping.sample_frames(60))
+    expected = b"".join(reference[select_frame(times, t)][1] for t in mapping.sample_frames(60))
     output = str(tmp_path / "copy.nut")
     command = [
         "ffmpeg",

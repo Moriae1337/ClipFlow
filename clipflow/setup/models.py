@@ -84,15 +84,14 @@ def _prepare_pytorch(profile: str, *, fetch: bool, workspace=None) -> dict:
     if profile.startswith("upscale_"):  # Player-only profiles for the super-resolution weights.
         from clipflow.picture.rendering.enhance.enhancement_models import (
             WEIGHTS,
-            list_enhancement_models,
+            enhancement_installed,
             verified_weights,
         )
         from clipflow.setup.downloads import read_bounded
 
         key = profile.removeprefix("upscale_")
         report = {"profile": profile, "file": f"{key}.pth"}
-        present = any(m["id"] == key and m["installed"] for m in list_enhancement_models())
-        if present:
+        if enhancement_installed(key):
             return dict(report, status="present", weight_bytes=WEIGHTS[key][1], cache_hit=True)
         if not fetch:
             return dict(report, status="missing", missing_files=[f"{key}.pth"])

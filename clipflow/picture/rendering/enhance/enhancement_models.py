@@ -2,7 +2,6 @@
 
 import hashlib
 import os
-from importlib.util import find_spec
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -29,22 +28,10 @@ WEIGHTS = {
     ),
 }
 MODELS = {
-    "lanczos": (
-        "Lanczos",
-        "Fast CPU scaling. Keeps existing texture and compression noise. No model download.",
-    ),
-    "general": (
-        "Real-ESRGAN General x4v3",
-        "Try on live action, games and CGI. Sharper edges can shimmer or smooth skin.",
-    ),
-    "anime": (
-        "AnimeVideo v3",
-        "Fast neural scaling for drawings and flat colors. Can simplify facial features.",
-    ),
-    "realbasicvsr": (
-        "RealBasicVSR",
-        "Uses neighboring frames to restore compressed footage. Slowest. May invent texture or flicker at window boundaries.",
-    ),
+    "lanczos": "Lanczos",
+    "general": "Real-ESRGAN General x4v3",
+    "anime": "AnimeVideo v3",
+    "realbasicvsr": "RealBasicVSR",
 }
 
 
@@ -57,20 +44,14 @@ def _path(key):
     return model_folder() / (key + ".pth")
 
 
-def list_enhancement_models():
-    """Describe choices and local file presence without loading Torch or downloading."""
-    exported = {k: k != "lanczos" and all(path.is_file() for path in files(k, model_folder())) for k in MODELS}
-    return [
-        dict(
-            id=k,
-            name=n,
-            description=s,
-            bytes=WEIGHTS[k][1] if k in WEIGHTS else 0,
-            installed=k == "lanczos" or exported[k] or (_path(k).is_file() and _path(k).stat().st_size == WEIGHTS[k][1]),
-            runtime=k == "lanczos" or find_spec("onnxruntime" if exported[k] else "torch") is not None,
-        )
-        for k, (n, s) in MODELS.items()
-    ]
+def enhancement_installed(key: str) -> bool:
+    """Check one model for a complete ONNX export or expected PyTorch file size."""
+    if key not in WEIGHTS:
+        return key == "lanczos"
+    if all(path.is_file() for path in files(key, model_folder())):
+        return True
+    path = _path(key)
+    return path.is_file() and path.stat().st_size == WEIGHTS[key][1]
 
 
 def verified_weights(key, fetch=False, *, read_response=None):

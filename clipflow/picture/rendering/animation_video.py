@@ -24,45 +24,11 @@ from clipflow.picture.rendering.grade import PrimaryGrade, SelectiveColor, apply
 from clipflow.picture.rendering.raster.stack_cpu import apply_sample, mask_coverage
 from clipflow.picture.rendering.stream_info import frame_count, preview_stream
 
-PROFILES = {
-    "preview": (".mp4", "8-bit H.264, AAC"),
-    "prores": (".mov", "10-bit ProRes 422 HQ, PCM"),
-    "ffv1": (".mkv", "16-bit RGB FFV1, PCM"),
-}
-
 
 def _stop(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         proc.kill()
     proc.wait()
-
-
-def decode_command(source: Path, plan: Animation, pixel_format: str = "rgb24") -> list[str]:
-    """Decode the animation on its presentation clock."""
-    filters = [f"fps={plan.rate.fps}:start_time=0"]
-    count = plan.frames
-    filters.extend(["scale=in_color_matrix=bt709:out_range=full", "format=" + pixel_format])
-    return ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n",
-            "-ss", str(plan.source_start), "-i", str(source), "-map", "0:V:0", "-vf", ",".join(filters),
-            "-fps_mode", "passthrough", "-frames:v", str(count),
-            "-f", "rawvideo", "pipe:1"]
-
-
-def _codec(profile: str) -> list[str]:
-    rgb = profile == "ffv1"
-    matrix = "gbr" if rgb else "bt709"
-    params = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=" + matrix
-    if rgb:
-        filters = "format=gbrp16le," + params
-        codec = ["-c:v", "ffv1", "-level", "3", "-slicecrc", "1", "-c:a", "pcm_s24le"]
-    else:
-        pix = "yuv422p10le" if profile == "prores" else "yuv420p"
-        filters = "scale=out_color_matrix=bt709:out_range=tv,format=" + pix + "," + params
-        codec = (["-c:v", "prores_ks", "-profile:v", "3", "-c:a", "pcm_s24le"] if profile == "prores" else
-                 ["-c:v", "libx264", "-crf", "16", "-preset", "fast", "-c:a", "aac"])
-        codec.extend(["-movflags", "+faststart"])
-    return ["-vf", filters, "-colorspace", "rgb" if rgb else "bt709", "-color_primaries", "bt709",
-            "-color_trc", "bt709", *codec]
 
 
 def _active_effects(plan: Animation, frame: int) -> Iterator[tuple[Effect, dict]]:
@@ -73,11 +39,9 @@ def _active_effects(plan: Animation, frame: int) -> Iterator[tuple[Effect, dict]
             yield effect, row
 
 
-def _render_frames(source: BinaryIO, target: BinaryIO, plan: Animation, width: int, height: int,
-                   dtype: np.dtype) -> None:
-    """Pass untouched frames straight through and unpack active ones only once."""
-    size = width * height * 3 * dtype.itemsize
-    maximum = np.iinfo(dtype).max
+def _render_frames(source: BinaryIO, target: BinaryIO, plan: Animation, width: int, height: int) -> None:
+    """Pass untouched RGB24 frames straight through and unpack active ones only once."""
+    size = width * height * 3
     for frame in range(plan.frames):
         data = source.read(size)
         if len(data) != size:
@@ -85,18 +49,17 @@ def _render_frames(source: BinaryIO, target: BinaryIO, plan: Animation, width: i
         image = None
         for effect, row in _active_effects(plan, frame):
             if image is None:
-                image = np.frombuffer(data, dtype=dtype).reshape(height, width, 3).astype(np.float32) / maximum
+                image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 3).astype(np.float32) / 255
             image = apply_timed_effect(image, effect, row, frame)
         if image is not None:
-            data = np.rint(image * maximum).clip(0, maximum).astype(dtype).tobytes()
+            data = np.rint(image * 255).clip(0, 255).astype(np.uint8).tobytes()
         target.write(data)
 
 
-def render_video(source: Path, destination: Path, plan: Animation, profile: str = "preview",
-                 *, include_audio: bool = True) -> dict:
-    """Render full-size square-pixel SDR, keeping the first audio track when present."""
-    if profile not in PROFILES or destination.suffix.lower() != PROFILES[profile][0]:
-        raise ValueError("Container does not match the requested animation profile.")
+def render_video(source: Path, destination: Path, plan: Animation) -> None:
+    """Render a silent SDR picture before the project adds its soundtrack."""
+    if destination.suffix.lower() != ".mp4":
+        raise ValueError("Expected an MP4 animation destination.")
     stream = preview_stream(source)
     width, height = stream["width"], stream["height"]
     if destination.exists():
@@ -104,20 +67,26 @@ def render_video(source: Path, destination: Path, plan: Animation, profile: str 
     fps = plan.rate.fps
     duration = float(plan.frames / fps)
     base = ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n"]
-    trim = ["-ss", str(plan.source_start), "-i", str(source)]
-    pixel, dtype = ("rgb24", np.dtype("u1")) if profile == "preview" else ("rgb48le", np.dtype("<u2"))
-    decode = decode_command(source, plan, pixel_format=pixel)
+    decode = [
+        *base, "-ss", str(plan.source_start), "-i", str(source), "-map", "0:V:0",
+        "-vf", f"fps={fps}:start_time=0,scale=in_color_matrix=bt709:out_range=full,format=rgb24",
+        "-fps_mode", "passthrough", "-frames:v", str(plan.frames), "-f", "rawvideo", "pipe:1",
+    ]
     with StagingDirectory(dir=destination.parent) as directory, TemporaryFile() as log:
-        temp = Path(directory) / ("animation" + destination.suffix)
-        streams = [*trim, "-map", "0:v:0", "-map", "1:a:0?"] if include_audio else ["-map", "0:v:0", "-an"]
-        encode = [*base, "-f", "rawvideo", "-pix_fmt", pixel, "-s", f"{width}x{height}",
-                  "-framerate", str(fps), "-i", "pipe:0", *streams,
-                  "-t", f"{duration:.12f}", *_codec(profile), str(temp)]
+        temp = Path(directory) / "animation.mp4"
+        encode = [
+            *base, "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
+            "-framerate", str(fps), "-i", "pipe:0", "-map", "0:v:0", "-an", "-t", f"{duration:.12f}",
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+                   "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-movflags", "+faststart", str(temp),
+        ]
         reader: Any = processes.popen(decode, stdout=subprocess.PIPE, stderr=log)
         try:
             writer: Any = processes.popen(encode, stdin=subprocess.PIPE, stderr=log)
             try:
-                _render_frames(reader.stdout, writer.stdin, plan, width, height, dtype)
+                _render_frames(reader.stdout, writer.stdin, plan, width, height)
                 writer.stdin.close()
                 if reader.wait(timeout=60) or writer.wait(timeout=120):
                     raise RuntimeError("FFmpeg animation failed.")
@@ -137,9 +106,6 @@ def render_video(source: Path, destination: Path, plan: Animation, profile: str 
         if frame_count(temp) != plan.frames:
             raise RuntimeError("Encoded duration differs from the editable plan.")
         temp.rename(destination)
-    return {"video": str(destination), "frames": plan.frames, "fps": str(fps), "duration": duration,
-            "width": width, "height": height, "format": PROFILES[profile][1] + ", SDR BT.709, opacity over black",
-            "assumed_bt709": any(stream.get(k) != "bt709" for k in ("color_space", "color_transfer", "color_primaries"))}
 
 
 def _process(image: np.ndarray, effect: Effect, p: dict, frame: int) -> np.ndarray:

@@ -14,15 +14,15 @@ def chart():
     return img
 
 
-def test_master_preserves_16_bit_samples_and_stops_at_the_first_short_frame():
+def test_rgb24_preserves_inactive_pixels_and_stops_at_the_first_short_frame() -> None:
     dim = Effect(id="dim", kind="opacity", params={"value": .5}, start=1, end=2)
-    plan = Animation(video="master.mkv", frames=3, effects=[dim])
-    pixels = np.array([0, 1, 32767, 32768, 65534, 65535], dtype="<u2")
-    source = BytesIO(pixels.tobytes() * 2 + b"short")
+    plan = Animation(video="picture.mp4", frames=3, effects=[dim])
+    pixels = bytes([0, 1, 127, 128, 254, 255])
+    source = BytesIO(pixels * 2 + b"short")
     output = BytesIO()
     with pytest.raises(ValueError, match="output frame 2 of 3"):
-        _render_frames(source, output, plan, 2, 1, pixels.dtype)
-    assert output.getvalue() == pixels.tobytes() + np.rint(pixels / 2).astype("<u2").tobytes()
+        _render_frames(source, output, plan, 2, 1)
+    assert output.getvalue() == pixels + bytes([0, 0, 64, 64, 127, 128])
 
 
 def test_tracked_mask_intersects_geometry_and_mix():

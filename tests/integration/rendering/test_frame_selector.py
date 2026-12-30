@@ -22,7 +22,7 @@ def test_stream_matches_full_source_selection(source, count):
         )
     )
 
-    indices = [select_frame(times, t).left for t in mapping.sample_frames(count)]
+    indices = [select_frame(times, t) for t in mapping.sample_frames(count)]
     selected = list(select_mapped_frames(path, mapping, count, clock))
     assert len(selected) == count
     assert [item.frame.pts for item in selected] == [reference[i][0] for i in indices]
