@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -59,14 +60,22 @@ def test_the_stop_hook_asks_once_per_turn_for_versions_published_without_a_descr
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows file timestamp granularity")
-def test_stop_includes_a_version_within_one_windows_clock_tick(tmp_path):
+def test_stop_includes_a_version_within_one_windows_clock_tick(tmp_path, monkeypatch):
     folder = tmp_path / "output/live"
     folder.mkdir(parents=True)
-    for name, stamp in (("old.mp4", 99.95), ("fresh.mp4", 99.99)):
-        path = folder / name
-        path.write_bytes(minimal_mp4(name.encode()))
-        os.utime(path, (stamp, stamp))
-    assert live_descriptions.undescribed(tmp_path, since=100) == [folder / "fresh.mp4"]
+    stamp = time.time()
+    old = folder / "old.mp4"
+    old.write_bytes(minimal_mp4(b"old"))
+    os.utime(old, (stamp, stamp))
+    with monkeypatch.context() as clock:
+        clock.setattr(time, "time", lambda: stamp + 0.01)
+        live_descriptions.turn_started(tmp_path, "run")
+    fresh = folder / "fresh.mp4"
+    fresh.write_bytes(minimal_mp4(b"new"))
+    os.utime(fresh, (stamp, stamp))
+    turn = live_descriptions.finish_turn(tmp_path, "run")
+    reason = live_descriptions.stop_reason(tmp_path, turn)["reason"]
+    assert "fresh.mp4" in reason and "old.mp4" not in reason
 
 
 def test_a_broken_turn_file_never_fails_the_hook(tmp_path):

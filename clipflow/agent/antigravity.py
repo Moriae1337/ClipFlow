@@ -28,17 +28,17 @@ def handle(root: Path, data: dict) -> dict:
     if start:
         descriptions.turn_started(root, run, track_components=True)
         return {}
-    since = descriptions.finish_turn(root, run)
-    if since is None:
+    turn = descriptions.finish_turn(root, run)
+    if turn is None:
         return {}
-    reason = descriptions.stop_reason(root, since).get("reason")
+    reason = descriptions.stop_reason(root, turn).get("reason")
     if not reason:
         from clipflow.agent import library_offers
         from clipflow.core.workspace import Workspace
         from clipflow.setup import settings
 
         settings.apply()
-        if library_offers.attach(Workspace(root), int(since * 1e9), check_only=True).get("pending"):
+        if library_offers.attach(Workspace(root), int(turn.started * 1e9), check_only=True).get("pending"):
             reason = library_offers.STOP_REASON
     return dict(decision="continue", reason=reason) if reason else {}
 
