@@ -95,6 +95,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          PYTHONIOENCODING: utf-8
           APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $setup = "dist\installers\ClipFlow-$env:APP_VERSION-windows-x64-setup.exe"

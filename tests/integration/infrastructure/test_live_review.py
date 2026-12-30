@@ -1,9 +1,11 @@
 """Exercise Live navigation, immutable anchors and feedback across MCP turns."""
 
+import io
 import json
 import os
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -511,6 +513,17 @@ def test_sessions_are_archived_and_restored(movie, tmp_path, monkeypatch):
     assert list(session_files(folder).values()) == [agent]
     titles = {s["title"]: s["active"] for s in live_projects.sessions(folder)}
     assert titles == {"Agent cut": True, "two": False}
+
+
+def test_frozen_check_reports_unicode_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = "ClipFlow installed \u0407/bin/ffmpeg.exe"
+    rows = [dict(name="FFmpeg", required=False, ok=True, detail=path)]
+    monkeypatch.setattr(live, "requirements", lambda: rows)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    output = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(output, encoding="cp1252", write_through=True))
+    assert main(["live", "--check"]) == 0
+    assert path in output.getvalue().decode("utf-8")
 
 
 def test_requirements_report_and_check_exit(movie, tmp_path, monkeypatch, capsys):

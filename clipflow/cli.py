@@ -1,6 +1,7 @@
 """Parse CLI arguments and dispatch to the selected command family."""
 
 import argparse
+import io
 import json
 import logging
 import sys
@@ -136,6 +137,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     Returns:
         Command exit status, or zero after showing help without a command.
     """
+    # Redirected Windows streams can default to a code page that cannot represent the install path.
+    if getattr(sys, "frozen", False) and isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     parser = build_parser()
     args = parser.parse_args(argv)
