@@ -3,11 +3,10 @@
 import json
 import logging
 import os
-import tempfile
 import tomllib
 from pathlib import Path
 
-from clipflow.core.files import publish_new, write_json_atomic
+from clipflow.core.files import StagingDirectory, publish_new, write_json_atomic
 from clipflow.setup.agents import _clipflow_server, codex_config
 
 
@@ -46,9 +45,10 @@ def _edit(path: Path, entry: dict, remove: bool) -> bool:
         updated = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+    with StagingDirectory(dir=path.parent) as folder:
         staged = Path(folder) / path.name
-        staged.write_bytes(updated.encode("utf8"))
+        with open(staged, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
+            stream.write(updated.encode("utf8"))
         if original is None:
             publish_new(staged, path)
         else:
