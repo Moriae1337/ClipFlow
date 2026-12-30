@@ -1,8 +1,8 @@
 ; Inno Setup 6 script for the ClipFlow Windows installer.
-; Compile with: iscc /DAppVersion=0.0.1 /DSourceDir=..\..\dist\ClipFlow packaging\windows\clipflow.iss
+; Compile with: iscc /DAppVersion=0.0.2 /DSourceDir=..\..\dist\ClipFlow packaging\windows\clipflow.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.0.1"
+  #define AppVersion "0.0.2"
 #endif
 
 #ifndef SourceDir

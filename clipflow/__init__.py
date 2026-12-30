@@ -6,4 +6,4 @@ import os
 # as fast here. With several processes open Windows then refuses memory. The value is read when NumPy loads.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "4")
 
-__version__ = "0.0.1"
+__version__ = "0.0.2"
