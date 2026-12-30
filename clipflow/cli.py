@@ -9,7 +9,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Optional, cast
 
-from clipflow.setup import api_keys, settings
+from clipflow.setup import agents, api_keys, settings
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -87,9 +87,9 @@ async def _diagnose(args: argparse.Namespace) -> dict:
         info = health_report(ws) if args.full or required else get_capabilities(ws)
         info["services"] = api_keys.refresh()
         info["configured_agents"] = {
-            "codex": settings.agent_status()["connected"],
-            "claude": settings.claude_status(ws.root)["connected"],
-            "gemini": settings.gemini_status(ws.root)["connected"],
+            "codex": agents.codex_status(settings.KEYS)["connected"],
+            "claude": agents.claude_status(ws.root)["connected"],
+            "gemini": agents.gemini_status(ws.root)["connected"],
         }
         if defaults := project.summary():
             info["defaults"] = defaults

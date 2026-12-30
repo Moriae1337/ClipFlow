@@ -207,10 +207,8 @@ all_datas = list(analysis.datas)
 all_datas.append(("clipflow.pyz", shared.name, "DATA"))
 
 # project_skills uses pyproject.toml to locate resources without wheel metadata.
-resources = ["pyproject.toml", "INDEX.md"]
-for folder, files in PYPROJECT["tool"]["setuptools"]["data-files"].items():
-    if folder.startswith("share/clipflow/"):
-        resources.extend(files)
+project_files = runpy.run_path(str(ROOT / "setup.py"))["project_files"]
+resources = ["pyproject.toml", *project_files(ROOT)]
 all_datas.extend((name, str(ROOT / name), "DATA") for name in resources)
 
 coll = COLLECT(  # type: ignore[name-defined]

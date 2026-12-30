@@ -101,27 +101,6 @@ include = ["clipflow*"]
 [tool.setuptools.package-data]
 clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "setup/project-agents.md", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
-[tool.setuptools.data-files]
-"share/clipflow" = ["INDEX.md"]
-"share/clipflow/.agents/skills/clipflow-picture/references" = [".agents/skills/clipflow-picture/references/effect-controls.md"]
-"share/clipflow/.agents/skills/clipflow-editing" = [".agents/skills/clipflow-editing/SKILL.md"]
-"share/clipflow/.agents/skills/clipflow-editing/references" = [".agents/skills/clipflow-editing/references/python.md"]
-"share/clipflow/.agents/skills/clipflow-motion-design" = [".agents/skills/clipflow-motion-design/SKILL.md"]
-"share/clipflow/.agents/skills/clipflow-performance" = [".agents/skills/clipflow-performance/SKILL.md"]
-"share/clipflow/.agents/skills/clipflow-performance/references" = [
-    ".agents/skills/clipflow-performance/references/python-rendering.md",
-    ".agents/skills/clipflow-performance/references/effect-performance.md",
-]
-"share/clipflow/.agents/skills/clipflow-picture" = [".agents/skills/clipflow-picture/SKILL.md"]
-"share/clipflow/.agents/skills/clipflow-sound-design" = [".agents/skills/clipflow-sound-design/SKILL.md"]
-"share/clipflow/.agents/skills/clipflow-styles" = [".agents/skills/clipflow-styles/SKILL.md"]
-"share/clipflow/.claude/skills/clipflow-editing" = [".claude/skills/clipflow-editing/SKILL.md"]
-"share/clipflow/.claude/skills/clipflow-motion-design" = [".claude/skills/clipflow-motion-design/SKILL.md"]
-"share/clipflow/.claude/skills/clipflow-performance" = [".claude/skills/clipflow-performance/SKILL.md"]
-"share/clipflow/.claude/skills/clipflow-picture" = [".claude/skills/clipflow-picture/SKILL.md"]
-"share/clipflow/.claude/skills/clipflow-sound-design" = [".claude/skills/clipflow-sound-design/SKILL.md"]
-"share/clipflow/.claude/skills/clipflow-styles" = [".claude/skills/clipflow-styles/SKILL.md"]
-
 [tool.ruff]
 target-version = "py311"
 line-length = 110

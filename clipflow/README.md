@@ -79,6 +79,7 @@ The next job in that workspace retries abandoned runs over 24 hours old under
 | Visual overlays | `picture/rendering/overlay_sources.py` streams a single overlay for scripts and auditions. `picture/rendering/alpha_overlays.py` checks dimensions, stream format and frame timing of alpha movies. |
 | Size and frame rate of an edit | `agent/project.py`; what the user picks in the player is in `live/edits/edit_format.py`, its menu in `live/window/format_picker.py`, moving a project to another rate in `editing/project/project_revision.py` |
 | Agent Memory: the user's rules for every edit | `setup/taste.py` |
+| MCP client configuration and project skill installation | `setup/agents.py` and `setup/project_skills.py` |
 | The player window | `live/window/main.py` lays it out and follows the versions. Playback, full screen, keys, the open panel (`panel_stack.py`) and opening or saving videos (`video_files.py`) live beside it; colours are in `style.py`, icons in `icons.py`. For review see `panels/notes.py` and `panels/changes_panel.py` |
 | Loudness on the seek rail | `live/soundtrack.py`; drawn in `live/window/panels/notes.py` |
 | A request of the window, from click to answer | `live/session/review_session.py` routes it to the Library, Projects or Settings requests beside it |

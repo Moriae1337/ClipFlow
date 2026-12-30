@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from clipflow.setup import settings
+from clipflow.setup import agents
 from tests.helpers.compact import client as compact_client
 from tests.helpers.paths import PROJECT_ROOT
 
@@ -88,15 +88,15 @@ def test_live_finds_the_server_in_each_claude_scope(tmp_path, monkeypatch):
     folder = tmp_path / "project/edit"
     folder.mkdir(parents=True)
     servers = {"mcpServers": {"clipflow": {"command": "clipflow-mcp"}}}
-    assert settings.claude_status(folder) == {"connected": False}
+    assert agents.claude_status(folder) == {"connected": False}
     config = tmp_path / "home/.claude.json"
     for found, elsewhere in ((servers, True), ({"projects": {(tmp_path / "project").as_posix(): servers}}, False)):
         config.write_text(json.dumps(found), encoding="utf8")
-        assert settings.claude_status(folder)["connected"]
-        assert settings.claude_status(tmp_path)["connected"] is elsewhere
+        assert agents.claude_status(folder)["connected"]
+        assert agents.claude_status(tmp_path)["connected"] is elsewhere
     config.write_text("[]", encoding="utf8")
     (tmp_path / "project/.mcp.json").write_text(json.dumps(servers), encoding="utf8")
-    assert settings.claude_status(folder)["connected"]
+    assert agents.claude_status(folder)["connected"]
 
 
 @pytest.mark.parametrize("config", [
@@ -111,10 +111,10 @@ def test_gemini_status_recognizes_enabled_servers_in_scope(tmp_path, monkeypatch
     for item in (None, {}, {"command": "python", "args": ["-m", "clipflow.interfaces.mcp_server"]},
                  {"command": "clipflow-mcp", "disabled": True}):
         path.write_text(json.dumps({"mcpServers": {"clipflow": item}}))
-        assert not settings.gemini_status(folder)["connected"]
+        assert not agents.gemini_status(folder)["connected"]
     path.write_text(json.dumps({"mcpServers": {"clipflow": {"command": "clipflow-mcp"}}}))
-    assert settings.gemini_status(folder)["connected"]
-    assert settings.gemini_status(tmp_path)["connected"] == config.startswith("home/")
+    assert agents.gemini_status(folder)["connected"]
+    assert agents.gemini_status(tmp_path)["connected"] == config.startswith("home/")
 
 
 def test_claude_skills_point_to_the_shared_ones():

@@ -10,6 +10,7 @@ from typing import Any, Mapping, MutableMapping, Optional
 from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import KEY as PROJECT_DIR
 from clipflow.core.project_folder import settings_file
+from clipflow.setup import agents
 
 RESOLUTIONS = {720: "720p", 1080: "Full HD", 1440: "2K", 2160: "4K"}
 PREVIEW_HEIGHTS = ("1080", "720", "480")
@@ -227,85 +228,6 @@ def refresh() -> None:
     apply()
 
 
-def _codex_config() -> Path:
-    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
-
-
-def _toml(text: str) -> dict:
-    import tomllib
-
-    return tomllib.loads(text)
-
-
-def _clipflow_server(servers: dict) -> Optional[str]:
-    if not isinstance(servers, dict):
-        return None
-    for name, server in servers.items():
-        if isinstance(server, dict) and (name == "clipflow" or "clipflow-mcp" in str(server.get("command", ""))):
-            return name
-    return None
-
-
-def _agent_values(text: str) -> tuple[Optional[str], dict[str, str]]:
-    """Return the MCP server name and the ClipFlow settings Codex passes to it."""
-    servers = _toml(text).get("mcp_servers", {})
-    name = _clipflow_server(servers)
-    env = (servers[name].get("env") or {}) if name else {}
-    return name, {k: str(v) for k, v in env.items() if k in KEYS} if isinstance(env, dict) else {}
-
-
-def _read_agent(config: Path) -> tuple[Optional[str], dict[str, str]]:
-    try:
-        return _agent_values(config.read_text(encoding="utf8"))
-    except (OSError, ValueError):
-        return None, {}
-
-
-def _without_keys(text: str, name: str, keys: set[str]) -> Optional[str]:
-    """The Codex config with `keys` dropped from the server's env, or None when its layout is unfamiliar.
-
-    Handles `env = { ... }` on one line inside `[mcp_servers.<name>]` and an `[mcp_servers.<name>.env]`
-    table. Everything else in the file stays byte for byte.
-    """
-    lines = text.splitlines(keepends=True)
-    section = None
-    out = []
-    for line in lines:
-        stripped = line.strip()
-        if stripped.startswith("[") and not stripped.startswith("[["):
-            section = stripped.strip("[]").strip()
-        if section == f"mcp_servers.{name}" and re.match(r"\s*env\s*=\s*\{", line):
-            try:
-                env = _toml(line)["env"]
-            except ValueError:
-                return None
-            kept = {k: v for k, v in env.items() if k not in keys}
-            if kept:
-                body = ", ".join(f"{k} = {json.dumps(str(v))}" for k, v in kept.items())
-                line = f"env = {{ {body} }}\n"
-            else:
-                continue
-        elif section == f"mcp_servers.{name}.env":
-            match = re.match(r"\s*([A-Za-z0-9_]+)\s*=", line)
-            if match and match.group(1) in keys:
-                continue
-        out.append(line)
-    result = "".join(out)
-    try:  # Only write a file that still parses and differs exactly in the dropped keys.
-        expected, after = _toml(text), _toml(result)
-        if after["mcp_servers"][name].get("env") == {}:
-            after["mcp_servers"][name].pop("env")  # An emptied [..env] table.
-        server = expected["mcp_servers"][name]
-        env = {k: v for k, v in (server.get("env") or {}).items() if k not in keys}
-        if env:
-            server["env"] = env
-        else:
-            server.pop("env", None)
-        return result if after == expected else None
-    except (ValueError, KeyError):
-        return None
-
-
 def move_agent_values() -> dict:
     """Make this file the one place for ClipFlow settings: move values out of the Codex config.
 
@@ -316,9 +238,9 @@ def move_agent_values() -> dict:
     Returns:
         `moved` and `kept` (key to reason) lists, and `backup` path or `""`.
     """
-    config = _codex_config()
+    config = agents.codex_config()
     text = config.read_text(encoding="utf8")
-    name, env = _agent_values(text)
+    name, env = agents.codex_values(text, KEYS)
     saved, moved, kept = load(), [], {}
     for key, value in env.items():
         try:
@@ -332,7 +254,7 @@ def move_agent_values() -> dict:
         moved.append((key, value))
     if name is None or not moved:
         return dict(moved=[], kept=kept, backup="")
-    result = _without_keys(text, name, {key for key, _ in moved})
+    result = agents.without_keys(text, name, {key for key, _ in moved})
     if result is None:
         raise ValueError(f"The agent's config has an unusual layout; move these by hand: {config}")
     for key, value in moved:
@@ -461,7 +383,7 @@ def describe(base: Optional[Path] = None) -> list[dict]:
     saved = load()
     env = outside()
     _fill(env, saved)
-    _, agent = _read_agent(_codex_config())
+    _, agent = agents.read_codex(agents.codex_config(), KEYS)
     agent_env = dict(env, **agent)
     rows = []
     for key, group, label, kind, purpose, impact in FIELDS:
@@ -647,57 +569,3 @@ def _keyless_features() -> list[dict]:
 # Card order in the player: sound, picture, graphics, then search and online sources.
 ORDER = ("whisper", "sound_search", "dialogue", "demucs", "masks", "slow_motion", "film", "upscale_anime",
          "upscale_general", "upscale_realbasicvsr", "titles", "scenes", "semantic", "openverse")
-
-
-def agent_status() -> dict:
-    """Whether Codex starts ClipFlow's MCP server, and the settings its config sets differently from here."""
-    config = _codex_config()
-    name, env = _read_agent(config)
-    return dict(connected=name is not None, config=str(config), values=sorted(env))
-
-
-def _client_config(file: Path) -> dict:
-    """Read an optional JSON client configuration without exposing its contents."""
-    try:
-        data = json.loads(file.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def claude_status(folder: Optional[Path] = None) -> dict:
-    """Whether Claude Code has ClipFlow's MCP server for this folder, a parent folder or every project."""
-    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home()) / ".claude.json"
-    here = Path(folder or Path.cwd()).resolve()
-    places = [here, *here.parents]
-
-    user = _client_config(config)
-    projects = user.get("projects")
-    names = {os.path.normcase(place) for place in places}
-    entries = [user, *(value for key, value in (projects if isinstance(projects, dict) else {}).items()
-                       if isinstance(value, dict) and os.path.normcase(Path(key)) in names),
-               *(_client_config(place / ".mcp.json") for place in places)]
-    servers = [entry["mcpServers"] for entry in entries if isinstance(entry.get("mcpServers"), dict)]
-    return dict(connected=any(_clipflow_server(found) is not None for found in servers))
-
-
-def gemini_status(folder: Optional[Path] = None) -> dict:
-    """Find enabled ClipFlow entries in Antigravity and Gemini CLI configurations."""
-    here = Path(folder or Path.cwd()).resolve()
-    home = Path.home() / ".gemini"
-    paths = [home / "config/mcp_config.json", home / "antigravity/mcp_config.json", home / "settings.json"]
-    for place in (here, *here.parents):
-        paths.extend((place / ".agents/mcp_config.json", place / ".gemini/settings.json"))
-    for path in paths:
-        servers = _client_config(path).get("mcpServers")
-        if not isinstance(servers, dict):
-            continue
-        for name, server in servers.items():
-            if _clipflow_server({name: server}) is None or server.get("disabled"):
-                continue
-            if "clipflow.interfaces.mcp_server" in str(server.get("args")):
-                continue
-            if any(isinstance(server.get(key), str) and server[key].strip()
-                   for key in ("command", "url", "serverUrl", "httpUrl")):
-                return dict(connected=True)
-    return dict(connected=False)

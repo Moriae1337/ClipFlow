@@ -5,7 +5,7 @@ from clipflow.live.edits import edit_format
 from clipflow.live.edits import projects as live_projects
 from clipflow.live.edits.versions import session_files
 from clipflow.live.requirements import requirements
-from clipflow.setup import api_keys, removal, settings, taste
+from clipflow.setup import agents, api_keys, removal, settings, taste
 
 
 class SettingsRequests:
@@ -20,8 +20,8 @@ class SettingsRequests:
         rows += [edit_format.setting(edit_format.chosen(self.session.folder, self.session.viewed), size),
                  edit_format.rate_setting(edit_format.chosen_rate(self.session.folder, self.session.viewed), rate)]
         folder = self.session.folder
-        result = dict(settings=rows, agent=settings.agent_status(), claude=settings.claude_status(folder),
-                      gemini=settings.gemini_status(folder),
+        result = dict(settings=rows, agent=agents.codex_status(settings.KEYS), claude=agents.claude_status(folder),
+                      gemini=agents.gemini_status(folder),
                       memory=taste.describe(), file=str(settings_file()))
         if not defer_checks:
             result.update(self.checks(rows))

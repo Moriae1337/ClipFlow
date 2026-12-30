@@ -26,6 +26,7 @@ output/
 /scripts/
 /packaging/size-audit.md
 /.codex-attachments/
+/.codex/config.toml
 *.bundle
 
 # Temporary Artifacts

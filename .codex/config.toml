@@ -1,2 +1,0 @@
-# Shorten a long conversation earlier. ClipFlow then sends the steps and the user's rules again.
-model_auto_compact_token_limit = 100000

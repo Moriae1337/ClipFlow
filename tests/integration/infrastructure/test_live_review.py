@@ -24,7 +24,7 @@ from clipflow.live.library import library_previews
 from clipflow.live.review import descriptions, feedback, journal
 from clipflow.live.session import project_requests
 from clipflow.live.session.review_session import ReviewSession
-from clipflow.setup import settings
+from clipflow.setup import agents, settings
 
 WHY = "A test version for the Live replay."
 QT_RUN = "clipflow.live.window.main.run"  # The window itself is tested in test_live_qt.
@@ -579,7 +579,7 @@ def test_agent_values_move_into_the_settings_file_and_out_of_the_codex_config(tm
     assert settings.load() == {"CLIPFLOW_BLENDER_EXE": str(blender), "CLIPFLOW_DATA_DIR": str(data)}
     assert config.read_text() == head + 'env = { CLIPFLOW_NODE_EXE = "relative.exe", OTHER = "x" }\n' + tail
     assert (codex / "config.toml.clipflow-backup").read_text().count("CLIPFLOW_BLENDER_EXE") == 1
-    assert settings.agent_status()["values"] == ["CLIPFLOW_NODE_EXE"]
+    assert agents.codex_status(settings.KEYS)["values"] == ["CLIPFLOW_NODE_EXE"]
 
     # A value that disagrees with this file stays in the agent's config; an emptied env table goes away.
     settings.save("CLIPFLOW_CACHE_DIR", str(saved))
