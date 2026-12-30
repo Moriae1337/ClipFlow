@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from PySide6.QtCore import QSettings, QStandardPaths, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -49,10 +49,10 @@ class Updates(QDialog):
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         self.auto = QCheckBox("Check for updates daily")
-        self.auto.setChecked(self.settings.value("automatic", True, type=bool))
+        self.auto.setChecked(cast(bool, self.settings.value("automatic", True, type=bool)))
         self.auto.toggled.connect(self._automatic)
         self.fetch = QCheckBox("Download new versions in the background")
-        self.fetch.setChecked(self.settings.value("download", False, type=bool))
+        self.fetch.setChecked(cast(bool, self.settings.value("download", False, type=bool)))
         self.fetch.setEnabled(self.auto.isChecked())
         self.fetch.toggled.connect(lambda enabled: self.settings.setValue("download", enabled))
         self.notice = QPushButton("Update available")
@@ -83,7 +83,7 @@ class Updates(QDialog):
     def _scheduled(self) -> None:
         if self.stop.is_set() or not self.auto.isChecked() or self.jobs.handlers:
             return
-        elapsed = time.time() - self.settings.value("checked", 0.0, type=float)
+        elapsed = time.time() - cast(float, self.settings.value("checked", 0.0, type=float))
         if not 0 <= elapsed < 86400:
             self._check()
 
@@ -110,7 +110,7 @@ class Updates(QDialog):
         # Recheck pending updates after a restart so the notification isn't lost for a day.
         self.settings.remove("checked")
         self.timer.start(86_400_000)
-        previous = self.settings.value("package", "", type=str)
+        previous = cast(str, self.settings.value("package", "", type=str))
         if previous and self.settings.value("digest") == release.sha256:
             path = Path(previous)
             if path.is_absolute() and path.name == release.name and path.is_file():
