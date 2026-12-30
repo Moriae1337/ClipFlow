@@ -76,6 +76,12 @@ def test_download(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, payload: byte
         assert not list(tmp_path.iterdir())
 
 
+def test_windows_installer_rejects_other_platforms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    with pytest.raises(OSError, match="requires Windows"):
+        updates.install_windows(tmp_path / NAME, RELEASE, Event())
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows file sharing")
 def test_installer_is_verified_and_locked_at_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     package = tmp_path / NAME

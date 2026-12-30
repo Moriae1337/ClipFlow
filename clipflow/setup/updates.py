@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
@@ -120,9 +121,11 @@ def verify_package(package: Path, release: Release, stop: Event) -> Path:
 
 def install_windows(package: Path, release: Release, stop: Event) -> None:
     """Recheck the installer under a read lock and start the interactive upgrade."""
+    if sys.platform != "win32":
+        raise OSError("This installer requires Windows.")
+
     import _winapi
     import msvcrt
-    import sys
 
     # FILE_SHARE_READ only. Keep the handle until Windows has opened the executable.
     handle = _winapi.CreateFile(str(package), _winapi.GENERIC_READ, 1, 0, _winapi.OPEN_EXISTING, 0, 0)
