@@ -13,6 +13,7 @@ SOURCE = Path(__file__).resolve().parents[2]
 RECORD = Path(".agents/skills/.clipflow.json")
 FOLDERS = (".agents/skills", ".claude/skills")
 INSTRUCTIONS = Path(__file__).with_name("project-agents.md")
+INDEX = Path(__file__).with_name("INDEX.md")
 PERFORMANCE = ".agents/skills/clipflow-performance/SKILL.md"
 
 
@@ -41,8 +42,7 @@ def _files(source: Path) -> dict[str, Path]:
     }
     if files:
         files["AGENTS.md"] = INSTRUCTIONS
-        if (source / "INDEX.md").is_file():
-            files["INDEX.md"] = source / "INDEX.md"
+        files["INDEX.md"] = INDEX
     return files
 
 

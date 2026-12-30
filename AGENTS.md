@@ -1,7 +1,7 @@
 # Developing ClipFlow
 
 Codex, Claude Code and Gemini share this file. For instructions installed in video projects,
-edit [the project template](clipflow/setup/project-agents.md).
+edit [the project template](clipflow/setup/project-agents.md) or the [script guide](clipflow/setup/INDEX.md).
 
 ## Architecture
 

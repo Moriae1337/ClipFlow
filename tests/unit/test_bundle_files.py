@@ -9,12 +9,11 @@ from tests.helpers.paths import PROJECT_ROOT
 def test_project_resources_include_new_skills_without_client_settings(tmp_path):
     project_files = runpy.run_path(str(PROJECT_ROOT / "setup.py"))["project_files"]
     expected = [
-        "INDEX.md",
         ".agents/skills/clipflow-example/SKILL.md",
         ".agents/skills/clipflow-example/references/example.md",
         ".claude/skills/clipflow-example/SKILL.md",
     ]
-    local = [".claude/settings.json", ".agents/skills/private/SKILL.md", ".agents/skills/clipflow-example/notes.md"]
+    local = ["INDEX.md", ".claude/settings.json", ".agents/skills/private/SKILL.md", ".agents/skills/clipflow-example/notes.md"]
     for name in expected + local:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)

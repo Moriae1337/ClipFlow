@@ -27,7 +27,8 @@ def ws(tmp_path):
 
 
 def test_new_project_gets_the_skills_once(ws, source):
-    assert set(install_skills(ws, source)) == {SKILL, CLAUDE_SKILL, "AGENTS.md", "CLAUDE.md", "GEMINI.md"}
+    assert set(install_skills(ws, source)) == {SKILL, CLAUDE_SKILL, "AGENTS.md", "INDEX.md", "CLAUDE.md", "GEMINI.md"}
+    assert (ws.root / "INDEX.md").read_bytes() == (SOURCE / "clipflow/setup/INDEX.md").read_bytes()
     for name in ("CLAUDE.md", "GEMINI.md"):
         assert (ws.root / name).read_text().strip() == "@AGENTS.md"
     assert install_skills(ws, source) == []
@@ -36,7 +37,7 @@ def test_new_project_gets_the_skills_once(ws, source):
 def test_concurrent_clients_install_once_and_keep_the_update_record(ws, source):
     with ThreadPoolExecutor(max_workers=3) as clients:
         writes = list(clients.map(lambda _: install_skills(ws, source), range(3)))
-    assert sorted(map(len, writes)) == [0, 0, 5]
+    assert sorted(map(len, writes)) == [0, 0, 6]
     (source / SKILL).write_text("second")
     assert install_skills(ws, source) == [SKILL]
 
@@ -52,8 +53,26 @@ def test_update_keeps_what_the_user_changed_or_deleted(ws, source):
     assert (ws.root / "AGENTS.md").read_text(encoding="utf8") == "mine"
 
 
+@pytest.mark.parametrize("state", ["original", "edited", "deleted"])
+def test_index_upgrade_respects_project_changes(ws, source, monkeypatch, state):
+    template = source / "template.md"
+    template.write_text("first")
+    monkeypatch.setattr("clipflow.setup.project_skills.INDEX", template)
+    install_skills(ws, source)
+    index = ws.root / "INDEX.md"
+    if state == "edited":
+        index.write_text("mine")
+    elif state == "deleted":
+        index.unlink()
+    template.write_text("second")
+    assert install_skills(ws, source) == (["INDEX.md"] if state == "original" else [])
+    if state == "deleted":
+        assert not index.exists()
+    else:
+        assert index.read_text() == ("mine" if state == "edited" else "second")
+
+
 def test_existing_instructions_stay(ws, source):
-    (source / "INDEX.md").write_text("examples", encoding="utf8")
     (ws.root / "INDEX.md").write_text("local", encoding="utf8")
     for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
         (ws.root / name).write_text("mine", encoding="utf8")
@@ -76,9 +95,7 @@ def test_performance_links_in_new_project(ws, tmp_path, monkeypatch):
     for folder in FOLDERS:
         for skill in (SOURCE / folder).glob("clipflow-*"):
             shutil.copytree(skill, app / folder / skill.name)
-    shutil.copyfile(SOURCE / "INDEX.md", app / "INDEX.md")
     install_skills(ws, app)
-    assert (ws.root / "INDEX.md").read_bytes() == (SOURCE / "INDEX.md").read_bytes()
     assert (ws.root / ".agents/skills/clipflow-picture/references/effect-controls.md").is_file()
     examples = ".agents/skills/clipflow-editing/references/python.md"
     assert f"]({examples})" in (ws.root / "INDEX.md").read_text(encoding="utf8")

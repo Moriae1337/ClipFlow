@@ -61,7 +61,9 @@ def verify_mcp(server: Path, workspace: Path, env: dict[str, str]) -> None:
         raise RuntimeError("MCP initialization failed.")
     for resource in (
         "AGENTS.md",
+        "INDEX.md",
         ".agents/skills/clipflow-editing/SKILL.md",
+        ".agents/skills/clipflow-editing/references/python.md",
         ".agents/skills/clipflow-performance/references/python-rendering.md",
         ".agents/skills/clipflow-performance/references/effect-performance.md",
     ):

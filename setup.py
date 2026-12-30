@@ -5,13 +5,13 @@ from pathlib import Path
 
 def project_files(root: Path) -> list[str]:
     """List project resources relative to the checkout, excluding local client settings."""
-    return ["INDEX.md", *sorted(
+    return sorted(
         path.relative_to(root).as_posix()
         for client in (".agents", ".claude")
         for pattern in ("SKILL.md", "references/*.md")
         for path in (root / client / "skills").glob(f"clipflow-*/{pattern}")
         if path.is_file()
-    )]
+    )
 
 
 if __name__ == "__main__":

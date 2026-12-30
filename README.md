@@ -91,7 +91,7 @@ Start a new session after setup. In a separate media project, the first server l
 
 This checkout includes optional end-of-turn reminders for Live descriptions and Library offers in [Codex](.codex/hooks.json), [Claude Code](.claude/settings.json) and [Antigravity](.agents/hooks.json). Antigravity needs `node` and `uv` on PATH. A small Node.js script filters repeated model calls so only the first request of a top-level turn starts the Python tracker. The Stop hook checks for reminders. The installer leaves hook configuration to each project.
 
-**Script-based edits.** Keep scripts and renders in `output/work/<edit-name>/`. Use ClipFlow for segmentation, stem separation and interpolation. Check picture and sound. Publish a Live revision with `review_edit(action="workflow", options={"op":"publish","video":"output/work/edit/v1.mp4","why":"Shortened opening"})`. Deliver the verified MP4 directly or use `clipflow.agent.project.deliver(ws, "output/work/edit/v1.mp4", "edit.mp4")` to copy it safely. See [INDEX.md](INDEX.md) for workspace setup. Keep the script and dependencies for revisions.
+**Script-based edits.** Keep scripts and renders in `output/work/<edit-name>/`. Use ClipFlow for segmentation, stem separation and interpolation. Check picture and sound. Publish a Live revision with `review_edit(action="workflow", options={"op":"publish","video":"output/work/edit/v1.mp4","why":"Shortened opening"})`. Deliver the verified MP4 directly or use `clipflow.agent.project.deliver(ws, "output/work/edit/v1.mp4", "edit.mp4")` to copy it safely. See [INDEX.md](clipflow/setup/INDEX.md) for workspace setup. Keep the script and dependencies for revisions.
 
 **MCP tools.** Use scripts for routine edits and final checks. Use `edit_visuals` for the catalog, masks, retiming and upscaling, and `prepare_audio` for local SFX, dialogue, stems and narration. Use `review_edit` for Live, preferences and Library offers. Online services require a separate `search_online` call.
 
@@ -109,7 +109,7 @@ Add `--full` to check local models, GPU availability and output access. Use `--r
 
 - Preview a short passage before exporting. Transitions can link adjacent shots, so changing one shot can require rendering its neighbors again.
 - Check what your agent sends to its provider and only run scripts you trust.
-- See [INDEX.md](INDEX.md) for examples and rendering references.
+- See [INDEX.md](clipflow/setup/INDEX.md) for examples and rendering references.
 
 ## Development
 
