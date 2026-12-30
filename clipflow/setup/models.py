@@ -1,6 +1,7 @@
 """Prepare only the snapshots used by ClipFlow's existing Hub-backed models."""
 
 import os
+import time
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Optional
@@ -99,8 +100,10 @@ def _prepare_pytorch(profile: str, *, fetch: bool, workspace=None) -> dict:
             verified_weights(key, fetch=True, read_response=read_bounded)
         except ValueError:
             return dict(report, status="error", error="checksum_mismatch")
-        except OSError:
-            return dict(report, status="error", error="network")
+        except OSError as exc:
+            from clipflow.setup.downloads import failure
+
+            return dict(report, status="error", **failure(exc))
         return dict(report, status="present", weight_bytes=WEIGHTS[key][1], cache_hit=False)
     source = "semantic_onnx" if profile == "semantic" and find_spec("sentence_transformers") is None else profile
     files = _FILES[source]
@@ -130,6 +133,10 @@ def model_report(profile: str, *, fetch: bool = False, workspace=None) -> dict:
         return prepare_model(profile, fetch=fetch, workspace=workspace)
     except ImportError as exc:
         return {"status": "error", "extra": profile, "module": exc.name}
+    except OSError as exc:
+        from clipflow.setup.downloads import failure
+
+        return {"status": "error", "profile": profile, **failure(exc)}
     except Exception as exc:
         # Do not print request URLs or credentials from Hub exceptions.
         return {"status": "error", "profile": profile, "error": type(exc).__name__}
@@ -153,7 +160,16 @@ def main(argv: Optional[list] = None) -> int:
     download_status.begin(profile)
     report = {"status": "error", "error": "stopped"}
     try:
-        report = model_report(profile, fetch=True)
+        for delay in (0, 1, 3):
+            if delay:
+                time.sleep(delay)
+                download_status.progress(0, 0)
+            report = model_report(profile, fetch=True)
+            transient = report.get("http_status") in (408, 429, 500, 502, 503, 504)
+            if not transient and report.get("error") not in (
+                "timeout", "connection failed", "DNS lookup failed", "incomplete", "IncompleteRead"
+            ):
+                break
     finally:
         download_status.finish(report)
     if sys.stdout is not None:  # pythonw has no console.

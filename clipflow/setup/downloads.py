@@ -4,12 +4,16 @@ The download runs in its own process and writes `<settings folder>/downloads/<pr
 reads those files to show a percentage, also after it was closed and opened again.
 """
 
+import errno
 import json
 import os
+import socket
+import ssl
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.error import HTTPError, URLError
 
 from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import settings_file
@@ -82,6 +86,27 @@ def read_bounded(response, size: int) -> bytes:
     return b"".join(chunks)
 
 
+def failure(exc: OSError) -> dict:
+    """Report download failures without including URLs, credentials or local paths."""
+    if isinstance(exc, HTTPError):
+        exc.close()
+        return {"http_status": exc.code}
+    cause = exc.reason if isinstance(exc, URLError) else exc
+    if isinstance(cause, TimeoutError):
+        return {"error": "timeout"}
+    if isinstance(cause, ssl.SSLError):
+        return {"error": "TLS error"}
+    if isinstance(cause, socket.gaierror):
+        return {"error": "DNS lookup failed"}
+    if isinstance(exc, URLError) or isinstance(cause, ConnectionError):
+        return {"error": "connection failed"}
+    if isinstance(exc, PermissionError):
+        return {"error": "permission denied"}
+    if exc.errno == errno.ENOSPC:
+        return {"error": "disk full"}
+    return {"error": type(exc).__name__}
+
+
 def finish(report: dict) -> None:
     """Write the final state: `done` when the model is present, otherwise `failed` with a reason."""
     global _active
@@ -92,6 +117,8 @@ def finish(report: dict) -> None:
     download.thread.join()
     ok = report.get("status") == "present"
     reason = "" if ok else str(report.get("error") or report.get("module") or report.get("status") or "unknown")
+    if not ok and report.get("http_status"):
+        reason = f"HTTP {report['http_status']}"
     with _lock:
         download.write_status("done" if ok else "failed", reason=reason)
 
