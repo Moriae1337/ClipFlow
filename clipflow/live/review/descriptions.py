@@ -6,7 +6,9 @@ Stop hook asks for any that are still missing at the end of a turn.
 """
 
 import json
+import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +19,13 @@ from clipflow.live.edits.identity import revision_key
 MIN_CHARS, MAX_CHARS = 15, 600
 HINT = 'what changed, where (seconds) and why, e.g. "Warmer grade on faces at 2.0-4.5s so the eyes read."'
 TURNS_KEPT = 50
+_CLOCK_SLOP = 0.016 if os.name == "nt" else 0
+
+
+@dataclass(frozen=True)
+class Turn:
+    started: float
+    existing: frozenset[str]
 
 
 def check(why: Optional[str]) -> str:
@@ -72,7 +81,21 @@ def turn_started(root: Path, run: str, *, track_components=False) -> None:
         return
     with file_lock(_turns(root), "turns", wait_seconds=1):
         turns = _load(root)
-        turns[run] = dict(started=time.time(), asked=False)
+        started = time.time()
+        existing = []
+        # Windows can give two successive publications the same timestamp.
+        # Keep only revision keys close enough to cross the turn boundary.
+        if _CLOCK_SLOP:
+            for folder in _live_folders(root):
+                try:
+                    with os.scandir(folder) as entries:
+                        for entry in entries:
+                            if (entry.name.lower().endswith(".mp4") and entry.is_file(follow_symlinks=False)
+                                    and entry.stat().st_mtime >= started - _CLOCK_SLOP):
+                                existing.append(revision_key(Path(entry.path)))
+                except OSError:
+                    continue
+        turns[run] = dict(started=started, asked=False, existing=existing)
         kept = sorted(turns.items(), key=lambda item: item[1].get("started", 0))[-TURNS_KEPT:]
         write_json_atomic(_turns(root), dict(kept))
 
@@ -97,8 +120,8 @@ def undescribed(root: Path, since: float) -> list[Path]:
     return found
 
 
-def finish_turn(root: Path, run: str) -> Optional[float]:
-    """Claim the turn once for end-of-turn reminders and return its start in seconds."""
+def finish_turn(root: Path, run: str) -> Optional[Turn]:
+    """Claim the turn once for end-of-turn reminders."""
     if not _turns(root).is_file():
         return None
     with file_lock(_turns(root), "turns", wait_seconds=1):
@@ -107,12 +130,15 @@ def finish_turn(root: Path, run: str) -> Optional[float]:
         if not turn or turn.get("asked"):
             return None
         write_json_atomic(_turns(root), turns)
-        return float(turn["started"])
+        return Turn(float(turn["started"]), frozenset(turn.get("existing", ())))
 
 
-def stop_reason(root: Path, since: Optional[float]) -> dict:
+def stop_reason(root: Path, turn: Optional[Turn]) -> dict:
     """Ask for descriptions still missing from this turn."""
-    missing = undescribed(root, since) if since is not None else []
+    if turn is None:
+        return {}
+    missing = [path for path in undescribed(root, turn.started - _CLOCK_SLOP)
+               if not turn.existing or revision_key(path) not in turn.existing]
     if not missing:
         return {}
     names = ", ".join(path.relative_to(root).as_posix() for path in missing[:8])

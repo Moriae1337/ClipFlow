@@ -1462,6 +1462,7 @@ def test_activity_follows_plain_python_files_without_agent_calls(tmp_path):
     folder.mkdir(parents=True)
     script = tmp_path / "edit.py"
     script.write_text("pass")
+    (tmp_path / "untouched.mp4").write_bytes(b"existing")
     (tmp_path / "output/other/output/live").mkdir(parents=True)
     with _live_window(app, tmp_path, folder) as window:
         panel = window.change_panel
@@ -1482,7 +1483,7 @@ Path('temp.py').unlink()
         window.changes_button.click()
         assert _wait(lambda: panel.list.count() == 2)
         lines = [" ".join(panel.list.item(i).text().split()) for i in range(2)]
-        assert any("SCRIPT modified edit.py" in line for line in lines)
+        assert any("SCRIPT modified edit.py" in line for line in lines), lines
         assert any("AUDIO created output/work/sound/music.wav" in line for line in lines)
         script.unlink()
         (tmp_path / "preview.part").touch()

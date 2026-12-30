@@ -190,9 +190,9 @@ def describe_versions(workspace, event) -> dict:
         if event.event == "UserPromptSubmit":
             live_descriptions.turn_started(workspace.root, event.run)
         elif event.event in ("Stop", "Interrupt"):
-            since = live_descriptions.finish_turn(workspace.root, event.run)
+            turn = live_descriptions.finish_turn(workspace.root, event.run)
             if event.event == "Stop" and not event.stop_hook_active:
-                return live_descriptions.stop_reason(workspace.root, since)
+                return live_descriptions.stop_reason(workspace.root, turn)
     except Exception as error:  # A lifecycle hook must not fail the turn.
         logger.warning("Version descriptions were skipped: %s", error)
     return {}

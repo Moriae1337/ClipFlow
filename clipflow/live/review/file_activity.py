@@ -3,6 +3,7 @@
 import logging
 import os
 import sqlite3
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -191,14 +192,29 @@ def watch(folder: Path):
         yield
         return
     batch = _Batch(folder)
+    started = time.time()
 
     class Handler(FileSystemEventHandler):
         def on_any_event(self, event):
             if event.event_type == "moved":
                 batch.add(os.fsdecode(event.src_path), "deleted")
                 batch.add(os.fsdecode(event.dest_path), "created")
-            else:
-                batch.add(os.fsdecode(event.src_path), event.event_type)
+                return
+            name = os.fsdecode(event.src_path)
+            phase = event.event_type
+            # FSEvents can replay creation and writes from before the watch.
+            # Check only reported files instead of snapshotting the whole project.
+            if sys.platform == "darwin" and phase in {"created", "modified"}:
+                try:
+                    info = os.stat(name, follow_symlinks=False)
+                except OSError:
+                    pass
+                else:
+                    if max(info.st_ctime, info.st_mtime) < started:
+                        return
+                    if getattr(info, "st_birthtime", started) < started:
+                        phase = "modified"
+            batch.add(name, phase)
 
     observer: BaseObserver
     if os.name == "nt":
