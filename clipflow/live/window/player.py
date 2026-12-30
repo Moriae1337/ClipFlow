@@ -347,6 +347,12 @@ class Player(QObject):
 
         self.window.run_job("frame", decode, shown)
 
+    def pause(self) -> None:
+        """Pause playback and cancel any pending resume while media loads."""
+        if self.opening is not None:
+            self.opening = (self.opening[0], False)
+        self.media.pause()
+
     def toggle_play(self):
         if self.window.current is None:
             return
