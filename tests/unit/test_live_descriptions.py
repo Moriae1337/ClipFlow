@@ -58,6 +58,17 @@ def test_the_stop_hook_asks_once_per_turn_for_versions_published_without_a_descr
     assert len(session_files(folder)) == 3
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows file timestamp granularity")
+def test_stop_includes_a_version_within_one_windows_clock_tick(tmp_path):
+    folder = tmp_path / "output/live"
+    folder.mkdir(parents=True)
+    for name, stamp in (("old.mp4", 99.95), ("fresh.mp4", 99.99)):
+        path = folder / name
+        path.write_bytes(minimal_mp4(name.encode()))
+        os.utime(path, (stamp, stamp))
+    assert live_descriptions.undescribed(tmp_path, since=100) == [folder / "fresh.mp4"]
+
+
 def test_a_broken_turn_file_never_fails_the_hook(tmp_path):
     (tmp_path / "output/mcp").mkdir(parents=True)
     (tmp_path / "output/mcp/live-turns.json").write_text("{broken", encoding="utf8")

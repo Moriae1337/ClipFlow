@@ -6,6 +6,7 @@ Stop hook asks for any that are still missing at the end of a turn.
 """
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Optional
@@ -84,14 +85,16 @@ def _live_folders(root: Path) -> list[Path]:
 
 
 def undescribed(root: Path, since: float) -> list[Path]:
-    """Return versions published at or after `since` without a description."""
+    """Return undescribed versions since the turn began, allowing one Windows tick."""
     from clipflow.live.edits.versions import session_files
 
+    # A new file's Windows timestamp can lag the wall clock by one tick.
+    cutoff = since - 0.016 if os.name == "nt" else since
     found: list = []
     for folder in _live_folders(root):
         try:
             found.extend(path for path in session_files(folder).values()
-                         if path.stat().st_mtime >= since and read(path) is None)
+                         if path.stat().st_mtime >= cutoff and read(path) is None)
         except OSError:
             continue
     return found
