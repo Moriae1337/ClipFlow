@@ -103,6 +103,11 @@ class LiveWindow(QWidget):
         self._start_watching(poll_ms)
         self.keyboard.bind()
         self.refresh()
+        self.updates = None
+        if getattr(sys, "frozen", False) and sys.platform in {"win32", "darwin", "linux"}:
+            from clipflow.live.window.updates import Updates
+
+            self.updates = Updates(self)
 
     def set_appearance(self, look: Appearance, source: QPixmap):
         """Keep playback, panels and unsaved notes in place while changing appearance."""
@@ -722,6 +727,8 @@ class LiveWindow(QWidget):
             super().keyPressEvent(event)
 
     def closeEvent(self, event):
+        if self.updates is not None:
+            self.updates.shutdown()
         self.meta = None
         for follower in self.comparison.followers:
             follower.stop()
