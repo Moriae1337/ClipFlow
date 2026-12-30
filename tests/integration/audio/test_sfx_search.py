@@ -1,24 +1,44 @@
 """Check offline and opt-in online sound searches without network access."""
 
+import asyncio
 import io
 import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
-from clipflow.agent.jobs import EditJobs
 from clipflow.core.workspace import Workspace
-from clipflow.sound.sfx import registry as openverse
-from clipflow.sound.sfx.registry import SFXRegistry
+from clipflow.sound.sfx import registry as providers
+from clipflow.sound.sfx.registry import LocalSFX, default_libraries, search_online
 
 
-@pytest.fixture
-def jobs(tmp_path, monkeypatch):
-    instance = EditJobs(Workspace(tmp_path))
-    try:
-        yield instance
-    finally:
-        instance.close()
+def test_online_search_routes_one_explicit_provider_and_keeps_local_search_offline(tmp_path, monkeypatch):
+    pytest.importorskip("mcp")
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    from clipflow.agent.mcp.server import create_server
+    from clipflow.picture.overlays import pixabay
+
+    ws = Workspace(tmp_path)
+    server = create_server(ws)
+    seen = []
+    monkeypatch.setattr("clipflow.setup.api_keys.refresh", dict)
+    monkeypatch.setattr(pixabay, "search_online", lambda *args: seen.append(args) or {"results": []})
+    monkeypatch.setattr(providers, "search_online", lambda *args: seen.append(args) or {"results": []})
+
+    def search(tool, **options):
+        return asyncio.run(server.call_tool(tool, dict(action="search", options=dict(query="wind", **options))))
+
+    search("search_online", provider="pixabay")
+    search("search_online", provider="openverse")
+    search("search_online", provider="freesound", page=2, limit=3)
+    with pytest.raises(ToolError):
+        search("prepare_audio", provider="pixabay")
+    with pytest.raises(ToolError):
+        search("search_online")
+    with pytest.raises(ToolError):
+        search("search_online", provider="local")
+    assert seen == [(ws, "pixabay", "wind", 1, 5), ("openverse", "wind", 1, 10), ("freesound", "wind", 2, 3)]
 
 
 def test_project_folder_leads_the_shared_library(tmp_path, monkeypatch, choose_project_folder):
@@ -29,62 +49,61 @@ def test_project_folder_leads_the_shared_library(tmp_path, monkeypatch, choose_p
     for path in (sound, root / "sfxs" / "click.wav", data / "private.wav", sound.with_suffix(".txt")):
         path.parent.mkdir(exist_ok=True, parents=True)
         path.touch()
-    jobs = EditJobs(Workspace(root))
-    try:
-        found = [row["path"] for row in SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=None)["results"]]
-        assert found == ["shared:sfx/Hits/click.wav"]  # A workspace folder is not picked up on its own.
-        mine = tmp_path / "My SFX"
-        mine.mkdir()
-        (mine / "click.wav").touch()
-        folder = choose_project_folder(mine)
-        found = [row["path"] for row in SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=None)["results"]]
-        assert found == [folder + "/click.wav", "shared:sfx/Hits/click.wav"]
-        for ref in (folder + "/../data/private.wav", "project:00000000/click.wav/x", str(mine / "click.wav")):
-            with pytest.raises(ValueError):
-                jobs.workspace.sound_effect(ref)
-        # An edit keeps its sound after another folder, or none, is chosen; a moved folder is found again.
-        choose_project_folder(root)
-        assert jobs.workspace.sound_effect(found[0]) == mine / "click.wav"
-        choose_project_folder(mine.rename(tmp_path / "Moved"))
-        assert jobs.workspace.sound_effect(found[0]) == tmp_path / "Moved/click.wav"
-        choose_project_folder(None)
-        assert not list(root.glob("over*")) and len(SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=None)["results"]) == 1
-        rows = SFXRegistry(jobs.workspace).search("local", "click", 1, 5, folders=["shared:sfx", "shared:sfx/Hits"])["results"]
-        assert [row["path"] for row in rows] == ["shared:sfx/Hits/click.wav"]
-        assert jobs.workspace.sound_effect(rows[0]["path"]) == sound
-        for ref in ("shared:sfx/../private.wav", "shared:sfx/Hits/click.txt", str(sound)):
-            with pytest.raises(ValueError):
-                jobs.workspace.sound_effect(ref)
-        with pytest.raises((ValueError, OSError)):
-            jobs.workspace.audio(rows[0]["path"])
-        monkeypatch.delenv("CLIPFLOW_DATA_DIR")
-        with pytest.raises(ValueError, match="unavailable"):
-            SFXRegistry(jobs.workspace).search("local", "", 1, 5, folders=["shared:sfx"])
-    finally:
-        jobs.close()
+    ws = Workspace(root)
+
+    def clicks():
+        return [path for lib in default_libraries(ws) for path in lib.paths()]
+
+    found = clicks()
+    assert found == ["shared:sfx/Hits/click.wav"]  # A workspace folder is not picked up on its own.
+    mine = tmp_path / "My SFX"
+    mine.mkdir()
+    (mine / "click.wav").touch()
+    folder = choose_project_folder(mine)
+    found = clicks()
+    assert found == [folder + "/click.wav", "shared:sfx/Hits/click.wav"]
+    for ref in (folder + "/../data/private.wav", "project:00000000/click.wav/x", str(mine / "click.wav")):
+        with pytest.raises(ValueError):
+            ws.sound_effect(ref)
+    # Existing edits keep their sound when the chosen folder changes or moves.
+    choose_project_folder(root)
+    assert ws.sound_effect(found[0]) == mine / "click.wav"
+    choose_project_folder(mine.rename(tmp_path / "Moved"))
+    assert ws.sound_effect(found[0]) == tmp_path / "Moved/click.wav"
+    choose_project_folder(None)
+    assert not list(root.glob("over*")) and len(clicks()) == 1
+    paths = LocalSFX(ws, ["shared:sfx", "shared:sfx/Hits"]).paths()
+    assert paths == ["shared:sfx/Hits/click.wav"]
+    assert ws.sound_effect(paths[0]) == sound
+    for ref in ("shared:sfx/../private.wav", "shared:sfx/Hits/click.txt", str(sound)):
+        with pytest.raises(ValueError):
+            ws.sound_effect(ref)
+    with pytest.raises((ValueError, OSError)):
+        ws.audio(paths[0])
+    monkeypatch.delenv("CLIPFLOW_DATA_DIR")
+    with pytest.raises(ValueError, match="unavailable"):
+        LocalSFX(ws, ["shared:sfx"]).paths()
 
 
-def test_local_library(jobs, tmp_path, monkeypatch):
-    monkeypatch.setattr(openverse, "urlopen", lambda *a, **kw: pytest.fail("unexpected network"))
-    for name in ["sfxs/Whoosh/Deep.WAV", "sfxs/Whoosh/Deep.txt", "pack/Deep Whoosh.ogg"]:
+
+def test_local_library(tmp_path, monkeypatch):
+    ws = Workspace(tmp_path)
+    monkeypatch.setattr(providers, "urlopen", lambda *a, **kw: pytest.fail("unexpected network"))
+    for name in ["sfxs/Whoosh/Deep.WAV", "sfxs/Whoosh/Deep.txt", "pack/Deep Whoosh.ogg", "pack/.sfx-stage-1/temp.wav"]:
         path = tmp_path / name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.touch()
     with pytest.raises(ValueError, match="Settings"):
-        SFXRegistry(jobs.workspace).search("local", "", 1, 10, folders=None)
+        default_libraries(ws)
     folders = ["sfxs", "sfxs/Whoosh", "pack"]
-    first = SFXRegistry(jobs.workspace).search("local", "DEEP whoosh", 1, 1, folders=folders)
-    assert first["results"][0]["path"] == "pack/Deep Whoosh.ogg"
-    assert first["next_page"] == 2
-    second = SFXRegistry(jobs.workspace).search("local", "deep whoosh", 2, 1, folders=folders)
-    assert second["results"][0]["path"] == "sfxs/Whoosh/Deep.WAV"
-    assert second["next_page"] is None
+    paths = LocalSFX(ws, folders).paths()
+    assert paths == ["pack/Deep Whoosh.ogg", "sfxs/Whoosh/Deep.WAV"]
     for invalid in [[".."], ["absent"], [], [""]]:
         with pytest.raises(ValueError):
-            SFXRegistry(jobs.workspace).search("local", "", 1, 10, folders=invalid)
+            LocalSFX(ws, invalid).paths()
 
 
-def test_online_metadata(jobs, monkeypatch):
+def test_online_metadata(monkeypatch):
     def respond(request, timeout):
         assert timeout == 8
         assert urlsplit(request.full_url).hostname == "api.openverse.org"
@@ -96,8 +115,8 @@ def test_online_metadata(jobs, monkeypatch):
         items = [hit, dict(hit, license="by-nc"), dict(hit, category="music")]
         return io.BytesIO(json.dumps({"page_count": 2, "results": items}).encode())
 
-    monkeypatch.setattr(openverse, "urlopen", respond)
-    result = SFXRegistry(jobs.workspace).search("openverse", "whoosh & hit", 1, 3)
+    monkeypatch.setattr(providers, "urlopen", respond)
+    result = search_online("openverse", "whoosh & hit", 1, 3)
     assert result["next_page"] == 2
     item, = result["results"]
     assert item["duration_ms"] == 490
@@ -105,29 +124,23 @@ def test_online_metadata(jobs, monkeypatch):
     assert item["source_url"] == "https://example.org/1"
 
 
-def test_invalid_requests_and_network_errors(jobs, monkeypatch):
+def test_invalid_requests_and_network_errors(monkeypatch):
     def offline(*args, **kwargs):
         raise TimeoutError
 
-    monkeypatch.setattr(openverse, "urlopen", offline)
+    monkeypatch.setattr(providers, "urlopen", offline)
     for query, page, limit in [(" ", 1, 1), ("wind", 0, 1), ("wind", 1, 11)]:
         with pytest.raises(ValueError):
-            SFXRegistry(jobs.workspace).search("openverse", query, page, limit)
+            search_online("openverse", query, page, limit)
     with pytest.raises(RuntimeError, match="Openverse"):
-        SFXRegistry(jobs.workspace).search("openverse", "wind", 1, 1)
+        search_online("openverse", "wind", 1, 1)
 
 
-def test_freesound_sends_its_key_only_in_a_header_and_keeps_licences(jobs, monkeypatch):
-    import io
-
-    from clipflow.sound.sfx import registry as freesound
-
+def test_freesound_sends_its_key_only_in_a_header_and_keeps_licences(monkeypatch):
     monkeypatch.delenv("FREESOUND_API_KEY", raising=False)
-    monkeypatch.setattr(freesound, "urlopen", lambda *a, **kw: pytest.fail("unexpected network"))
-    registry = SFXRegistry(jobs.workspace)
-    assert {p["name"]: p["status"] for p in registry.describe()["providers"]}["freesound"] == "missing_key"
+    monkeypatch.setattr(providers, "urlopen", lambda *a, **kw: pytest.fail("unexpected network"))
     with pytest.raises(ValueError, match="API key"):
-        registry.search("freesound", "rain", 1, 2)
+        search_online("freesound", "rain", 1, 2)
 
     monkeypatch.setenv("FREESOUND_API_KEY", "fs-secret-1234")
     seen = []
@@ -141,8 +154,8 @@ def test_freesound_sends_its_key_only_in_a_header_and_keeps_licences(jobs, monke
              "license": "http://creativecommons.org/publicdomain/zero/1.0/", "url": "https://freesound.org/s/8/"}]}
         return io.BytesIO(json.dumps(body).encode())
 
-    monkeypatch.setattr(freesound, "urlopen", respond)
-    result = SFXRegistry(jobs.workspace).search("freesound", "rain", 1, 2)
+    monkeypatch.setattr(providers, "urlopen", respond)
+    result = search_online("freesound", "rain", 1, 2)
     assert [(r["title"], r["license"], r["duration_ms"]) for r in result["results"]] == [
         ("Rain on tin", "cc-by", 2500), ("Drops", "cc0", 1000)]
     assert result["next_page"] == 2 and result["results"][0]["creator"] == "someone"
@@ -151,14 +164,12 @@ def test_freesound_sends_its_key_only_in_a_header_and_keeps_licences(jobs, monke
     def broken(request, timeout):
         raise OSError("401 for fs-secret-1234")
 
-    monkeypatch.setattr(freesound, "urlopen", broken)
+    monkeypatch.setattr(providers, "urlopen", broken)
     with pytest.raises(RuntimeError) as error:
-        SFXRegistry(jobs.workspace).search("freesound", "rain", 1, 2)
+        search_online("freesound", "rain", 1, 2)
     assert "fs-secret" not in str(error.value) and error.value.__cause__ is None
 
 
-def test_only_named_libraries_are_searched(jobs):
-    names = [row["name"] for row in SFXRegistry(jobs.workspace).describe()["providers"]]
-    assert names == ["local", "openverse", "freesound"]
+def test_only_named_libraries_are_searched():
     with pytest.raises(ValueError, match="Unknown"):
-        SFXRegistry(jobs.workspace).search("studio", "wind", 1, 1)
+        search_online("studio", "wind", 1, 1)

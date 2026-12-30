@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from clipflow.core.files import direct, write_json_atomic
-from clipflow.core.paths import asset_directory
+from clipflow.core.paths import DEFAULTS, asset_directory
 
 KEY = "CLIPFLOW_PROJECT_DIR"
 PREFIX = "project:"
@@ -79,16 +79,24 @@ def resolve(reference: str) -> tuple[Path, Path]:
     raise ValueError(f"Project folder file not found: {reference}. Check Project folder in the Live player's Settings.")
 
 
-def save_location(kind: str, shared: bool = False) -> tuple[Path, str]:
+def local_media(workspace: Path, kind: str) -> tuple[Path, str]:
+    """Use a portable workspace path when no project folder is available."""
+    chosen = current()
+    if chosen:
+        return chosen[1], chosen[0]
+    prefix = ".clipflow-library/" + DEFAULTS[kind]
+    return workspace / prefix, prefix
+
+
+def save_location(workspace: Path, kind: str, shared: bool = False) -> tuple[Path, str]:
     """Return where a new `sfx` or `overlays` file goes and the prefix of its reference.
 
     Args:
         shared: Save to the shared library even when a project folder is chosen.
     """
-    chosen = None if shared else current()
-    if chosen:
-        return chosen[1], chosen[0]
+    if not shared:
+        return local_media(workspace, kind)
     root = asset_directory(kind)
     if root is None or root.resolve() != root:
-        raise ValueError("Set a global folder or a project folder in the Live player's Settings first.")
+        raise ValueError("Set a global folder in the Live player's Settings before sharing.")
     return root, "shared:" + kind

@@ -1,6 +1,7 @@
 """Cache source fingerprints and lock concurrent writers."""
 
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
@@ -57,19 +58,22 @@ def _release(handle):
 
 
 @contextmanager
-def catalog_lock(catalog_path, purpose):
-    """Reject overlapping writers; the operating system releases the lock on exit."""
-    handle = _take(Path(catalog_path).with_suffix(f".{purpose}.lock"), purpose)
+def catalog_lock(catalog_path, purpose, *, wait_seconds=0):
+    """Serialize writers, failing immediately unless a wait limit is given."""
+    path = Path(catalog_path).with_suffix(f".{purpose}.lock")
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        try:
+            handle = _take(path, purpose)
+            break
+        except RuntimeError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
     try:
         yield
     finally:
         _release(handle)
-
-
-def source_signature(path):
-    """Cheap detectable-mutation guard; content identity still comes from full hashing."""
-    stat = Path(path).stat()
-    return {name: getattr(stat, name) for name in ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")}
 
 
 _FINGERPRINTS: dict[tuple, str] = {}
@@ -81,17 +85,10 @@ def _fingerprint_key(path: Path, stat: os.stat_result) -> tuple:
     return (str(path.resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
-def cached_fingerprint(path: Path) -> str | None:
-    """Return a known source identity without hashing an entire file for a short review."""
-    key = _fingerprint_key(path, path.stat())
-    with _FINGERPRINTS_GUARD:
-        return _FINGERPRINTS.get(key)
-
-
 def fingerprint_source(path: Union[str, Path]) -> str:
     """Hash complete source bytes, rejecting detectable mutation during reading.
 
-    A file whose `source_signature` fields are unchanged reuses its digest from earlier in this
+    A file whose metadata fields are unchanged reuses its digest from earlier in this
     process so repeated reviews avoid reading a whole episode.
     """
     path = Path(path)

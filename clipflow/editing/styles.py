@@ -5,7 +5,7 @@ import re
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -16,34 +16,23 @@ from clipflow.editing import components
 from clipflow.picture.effects import personal
 from clipflow.picture.effects.custom_recipes import list_custom, publish_visual
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
-from clipflow.picture.rendering.animation_video import probe_stream
+from clipflow.picture.rendering.stream_info import probe_stream
 
 _NAME = r"[^\W_][\w -]{0,58}[^\W_]"
 _RESERVED = re.compile(r"con|prn|aux|nul|(?:com|lpt)\d", re.IGNORECASE)
 # File names contain spaces, so a reference ends at its closing backtick.
-_REFERENCE = re.compile(r"`((?:custom|python):[0-9a-f]{64}|(?:shared|project|motion|color|dsp):[^`\n]*)`")
+_REFERENCE = re.compile(r"`((?:custom|python):[0-9a-f]{64}|(?:shared|project|motion|color):[^`\n]*)`")
 _STYLE = "style.md"
 # The original keeps its own container, the example is always rendered as MP4.
 _VIDEOS = {"reference": VIDEO_SUFFIXES, "preview": {".mp4"}}
 _PREVIOUS = ".previous"
 
 
-class StyleName(BaseModel):
-    """Open a saved style by name."""
+class SaveStyle(BaseModel):
+    """Save style.md and share referenced local effects. Use backticks for custom:, shared:, motion: and color: IDs."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(pattern=f"^{_NAME}$")
-
-
-class AllStyles(BaseModel):
-    """List every saved style."""
-
-    model_config = ConfigDict(extra="forbid")
-
-
-class SaveStyle(StyleName):
-    """Save style.md and share referenced local effects. Use backticks for custom:, shared:, motion:, color: and dsp: IDs."""
-
     style: str = Field(description="Workspace path of the Markdown instruction.")
     reference: Optional[str] = Field(default=None, description="Workspace path of the original video the style was made "
                                      "from. An update without it keeps the saved one.")
@@ -89,28 +78,34 @@ def _python_effects(ws: Workspace, personal_library: bool) -> dict[str, str]:
     return found
 
 
-def _shared(ws: Workspace, reference: str) -> bool:
-    """Tell whether another project finds this reference in the shared library."""
-    kind, _, key = reference.partition(":")
-    try:
-        if kind in components.FOLDERS:
-            return components.available(ws, reference, True)
-        if kind == "custom":
-            return bool(personal.read(key))
-        if kind == "python":
-            return reference in _python_effects(ws, True)
-        if key.startswith("sfx/"):
-            return shared_sfx_path(reference)[1].is_file()
-        return key.partition("/")[0] in VISUAL_ROOTS and ws.visual_asset(reference).is_file()
-    except (OSError, ValueError):
-        return False
+def _missing_references(ws: Workspace, text: str) -> list[str]:
+    """Find unshared references in first-mention order."""
+    missing = []
+    packages = None
+    for ref in dict.fromkeys(_REFERENCE.findall(text)):
+        kind, _, key = ref.partition(":")
+        try:
+            if kind in components.FOLDERS:
+                components.read(ws, ref, True)
+                continue
+            if kind == "python":
+                if packages is None:
+                    packages = _python_effects(ws, True)
+                found = ref in packages
+            elif kind == "custom":
+                found = bool(personal.read(key))
+            elif key.startswith("sfx/"):
+                found = shared_sfx_path(ref)[1].is_file()
+            else:
+                found = key.partition("/")[0] in VISUAL_ROOTS and ws.visual_asset(ref).is_file()
+        except (OSError, ValueError):
+            found = False
+        if not found:
+            missing.append(ref)
+    return missing
 
 
-def _missing(ws: Workspace, text: str) -> list[str]:
-    return [item for item in dict.fromkeys(_REFERENCE.findall(text)) if not _shared(ws, item)]
-
-
-def _share_effects(ws: Workspace, name: str, missing: list[str]) -> list[str]:
+def _share_effects(ws: Workspace, name: str, missing: list[str]) -> None:
     """Publish the project's own effects a style names, or nothing if any reference stays out of reach."""
     names = {row["id"]: row["name"] for row in list_custom(ws)["recipes"]}
     packages = _python_effects(ws, False)
@@ -126,7 +121,6 @@ def _share_effects(ws: Workspace, name: str, missing: list[str]) -> list[str]:
             publish_visual(ws, dict(recipe_id=item, description=f"{names[item][:300]}, from the {name} style"))
         else:
             CustomVFXLibrary(ws.root).publish(packages[item], revision=item.partition(":")[2])
-    return missing
 
 
 def _summary(text: str) -> str:
@@ -153,7 +147,8 @@ def save_style(ws: Workspace, request: SaveStyle) -> dict:
         raise ValueError(f"Style {existing.name} exists. Pass replace=true to update it or choose another name.")
     if existing and "reference" not in videos and (original := _video(existing, "reference")):
         videos["reference"] = original
-    published = _share_effects(ws, request.name, _missing(ws, text))
+    to_publish = _missing_references(ws, text)
+    _share_effects(ws, request.name, to_publish)
     root = _root()
     root.mkdir(parents=True, exist_ok=True)
     folder = direct(root / request.name)
@@ -173,57 +168,5 @@ def save_style(ws: Workspace, request: SaveStyle) -> dict:
             if existing:
                 move_settled(os.rename, kept, existing)
             raise
-    return dict(name=folder.name, path=str(folder), videos=sorted(videos), shared_effects=published,
+    return dict(name=folder.name, path=str(folder), videos=sorted(videos), shared_effects=to_publish,
                 **({"previous": str(kept)} if existing else {}))
-
-
-def list_styles(ws: Workspace, request: AllStyles) -> dict:
-    """List saved styles with the first line of each instruction."""
-    rows = []
-    for folder in _folders().values():
-        text = (folder / _STYLE).read_text(encoding="utf-8-sig")
-        rows.append(dict(name=folder.name, summary=_summary(text), videos=[kind for kind in _VIDEOS if _video(folder, kind)]))
-    return {"styles": rows}
-
-
-def _working_copy(ws: Workspace, name: str, source: Path) -> str:
-    """Copy a style video into the workspace, where the viewing tools can open it."""
-    copy = ws.direct(ws.root / "output" / "mcp" / "styles" / name / source.name)
-    stat = source.stat()
-    if not copy.is_file() or (copy.stat().st_size, copy.stat().st_mtime_ns) != (stat.st_size, stat.st_mtime_ns):
-        copy.parent.mkdir(parents=True, exist_ok=True)
-        with StagingDirectory(prefix=".pending-", dir=copy.parent) as tmp:
-            staged = shutil.copy2(source, Path(tmp) / source.name)
-            move_settled(os.replace, staged, copy)
-    return copy.relative_to(ws.root).as_posix()
-
-
-def open_style(ws: Workspace, request: StyleName) -> dict:
-    """Return the instruction, its videos copied into the workspace for viewing, and lost references."""
-    folder = _folders().get(request.name.lower())
-    if folder is None:
-        names = ", ".join(f.name for f in _folders().values()) or "none"
-        raise ValueError(f"Style {request.name} not found. Saved styles: {names}")
-    text = (folder / _STYLE).read_text(encoding="utf-8-sig")
-    result: dict[str, Any] = dict(name=folder.name, instruction=text, path=str(folder))
-    for kind in _VIDEOS:
-        if source := _video(folder, kind):
-            result[kind] = _working_copy(ws, folder.name, source)
-    if missing := _missing(ws, text):
-        result["missing"] = missing
-        result["note"] = "Rebuild missing effects from their description and tell the user."
-    for ref in dict.fromkeys(_REFERENCE.findall(text)):
-        if ref.partition(":")[0] in components.FOLDERS and ref not in missing:
-            item = components.open_component(ws, components.Component(ref=ref), shared=True)
-            result.setdefault("components", []).append(item)
-    return result
-
-
-# What each action of the tool expects and runs.
-STYLE_ACTIONS: dict[str, tuple[type[BaseModel], Callable]] = {
-    "styles": (AllStyles, list_styles), "style": (StyleName, open_style), "save_style": (SaveStyle, save_style),
-    "save_component": (components.SaveComponent, components.save_component),
-    "publish_component": (components.PublishComponent, components.publish_component),
-    "components": (components.ListComponents, components.list_components),
-    "component": (components.Component, components.open_component),
-}

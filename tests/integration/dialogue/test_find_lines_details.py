@@ -1,9 +1,14 @@
 """Compare opt-in line evidence with the actual single-line selection policy."""
 
+import asyncio
+import json
+from pathlib import Path
 
 import pytest
 
+from clipflow.agent.project import revise_dialogue
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.core.workspace import Workspace
 from clipflow.editing.dialogue.line_placement import find_lines, line_spans
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 from clipflow.source.catalog.catalog_store import SourceCatalog
@@ -65,3 +70,63 @@ def test_explicit_evidence_matches_placement(source):
         for key, value in row["single_line"].items():
             assert value == pytest.approx(span[key], abs=1e-6)
     assert find_lines(video, 9, 11, catalog=catalog, include_details=True)["lines"] == []
+
+
+def test_python_revision_uses_selected_transcript_and_preserves_picture(source, tmp_path, monkeypatch):
+    video, catalog, _, revision = source
+    monkeypatch.setattr("clipflow.editing.dialogue.source_audio.muted_spans", lambda path: [])
+    clip = dict(asset_path=str(video), source_start=0, source_end=12, timeline_start=0, timeline_end=12)
+    plan = tmp_path / "cut.edit_plan.json"
+    picture = dict(music_path=str(tmp_path / "bed.wav"), music_start=0, music_end=12, clips=[clip])
+    plan.write_text(json.dumps(picture), encoding="utf8")
+    ws = Workspace(tmp_path)
+    line = dict(segments=[4], at_clip=0, transcript_id=revision)
+    result = revise_dialogue(ws, plan.name, [line], catalog.name)
+    next_plan = Path(result["plan"])
+    assert next_plan != plan and next_plan.read_bytes() == plan.read_bytes()
+    assert result["voices"][0]["text"] == "No words"
+    with pytest.raises(ValueError, match="transcript_id changed"):
+        revise_dialogue(ws, plan.name, [dict(line, transcript_id="outdated")], catalog.name)
+
+
+def test_lines_transcribe_once_on_demand(tmp_path, monkeypatch):
+    from clipflow.agent.mcp.server import create_server
+
+    video = tmp_path / "input/clip.mp4"
+    video.parent.mkdir()
+    video.write_bytes(b"source")
+    calls = []
+
+    def transcribe(path, *, cache_dir):
+        calls.append(path)
+        word = dict(word="Hello", start=0.2, end=0.8, probability=0.95)
+        return SpeechAnalysis(file_path=str(path), duration=2,
+                              segments=[dict(text="Hello", start=0.2, end=0.8, words=[word])])
+
+    monkeypatch.setattr("clipflow.source.preparation.transcribe_document", transcribe)
+    server = create_server(Workspace(tmp_path))
+    options = dict(video="input/clip.mp4", include_details=True, catalog_path="test.sqlite3")
+
+    def request():
+        reply = asyncio.run(server.call_tool("prepare_audio", dict(action="lines", options=options)))
+        return json.loads(reply[0].text)
+
+    first = request()
+    second = request()
+    assert first["transcript_id"] == second["transcript_id"]
+    assert first["lines"] == second["lines"]
+    assert first["lines"][0]["words"] == [dict(index=0, word="Hello", start=0.2, end=0.8)]
+    assert calls == [video]
+
+
+def test_transcription_rejects_source_changes(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"original")
+
+    def transcribe(path, *, cache_dir):
+        path.write_bytes(b"changed during transcription")
+        return SpeechAnalysis(file_path=str(path), duration=2, segments=[])
+
+    monkeypatch.setattr("clipflow.source.preparation.transcribe_document", transcribe)
+    with pytest.raises(ValueError, match="Source changed"):
+        find_lines(video, 0, 2, catalog=tmp_path / "catalog.sqlite3")

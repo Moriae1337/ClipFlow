@@ -3,7 +3,7 @@
 | Folder | What it does |
 |---|---|
 | `agent/` | Commands the agent calls. **Start reading here** |
-| `source/` | Understands the video and the song: shots, speech, colors, beats |
+| `source/` | Reads media metadata, speech and colors |
 | `editing/` | Plans, cuts and checks the edit |
 | `picture/` | Everything seen: rendering, effects, masks, titles, overlays, Blender |
 | `sound/` | Everything heard: mix, sound effects, voice-over, separation |
@@ -16,50 +16,76 @@ Larger folders are divided by topic:
 | Folder | Inside |
 |---|---|
 | `agent/` | `mcp/tools/` what the agent sees, `mcp/actions/` what those tools run |
-| `source/` | `scenes/` shots and motion, `dialogue/` speech, `music/` the song, `catalog/` what is already known |
-| `editing/` | `cut/` plan and timing, `dialogue/` spoken lines, `review/` looks at sources and renders, `project/` the full render |
+| `source/` | `dialogue/` speech, `catalog/` what is already known |
+| `editing/` | `dialogue/` spoken lines, `review/` looks at sources and renders, `project/` the full render |
 | `picture/` | `rendering/` frames, `effects/` the effect library, `animation/` effects over time, `segmentation/` masks, `graphics/`, `blender/`, `overlays/`, `trials/` comparisons |
 | `sound/` | `mix/` tracks and levels, `sfx/` sound effects; voice-over is `narration.py`, separation is `bandit.py` |
-| `live/` | `window/` the window itself, `window/panels/` its side panels |
+| `live/` | `window/` the window itself, `window/panels/` its side panels, `session/` answers the window without Qt widgets, `edits/` versions, projects and their files, `review/` notes, reasons and the agent's calls, `library/` what the Library panel lists |
 
 ## How one edit runs
 
 1. `agent/mcp_server.py` starts the server. `agent/mcp/server.py` puts together the tools the agent sees.
-2. `agent/jobs.py` runs the commands of one edit and remembers what the agent looked at. `agent/media_tools.py`
-   holds the separate ones for overlays, color and frames.
-3. `source/preparation.py` finds the shots and the speech once per video.
-4. `editing/cut/song_plan.py` checks the chapters, `editing/cut/agent_cut.py` makes and checks the cut (timing in `cut_attempt.py`, the answer in `cut_report.py`).
-5. `editing/project/preview.py` renders the draft, `editing/project/project_render.py` the full project.
-   Sound accents on finished video use the same path via `sound/mix/accents.py`.
-   All three mix an `AudioTimeline` in `sound/mix/mix_render.py`. `sound/sound_timeline.py` builds the default tracks from the cut.
-6. `live/versions.py` publishes the finished version to the player.
+2. The server passes one workspace to the tools. Scripts use `agent/project.py` for preflight, dialogue
+   revisions, rendering and delivery. `agent/media_tools.py` handles provider assets and color analysis.
+3. `source/preparation.py` recognizes dialogue only when requested through `prepare_audio.lines`.
+4. `editing/project/preview.py` renders the draft, `editing/project/project_render.py` the full project.
+   Both mix an `AudioTimeline` in `sound/mix/mix_render.py`. `sound/sound_timeline.py` builds the default tracks from the cut.
+5. `live/edits/versions.py` publishes the finished version to the player.
+
+## Temporary files
+
+Project renders clear intermediate shots and mux files when the render finishes or fails.
+Use the same lifetime for experiment workspaces and generated frames.
+
+```python
+import os
+import subprocess
+import sys
+
+from clipflow.editing.scratch import temporary_work
+
+with temporary_work() as tmp:
+    env = dict(os.environ, CLIPFLOW_CACHE_DIR=str(tmp / "cache"))
+    subprocess.run([sys.executable, "experiment.py", str(tmp)], env=env, check=True)
+```
+
+Pass a workspace root to `temporary_work` when running elsewhere. Wait for workers and
+save anything needed for review or another edit outside the temporary directory.
+The next job in that workspace retries abandoned runs over 24 hours old under
+`output/.clipflow-tmp`. It skips locked runs and leaves other output directories alone.
 
 ## I want to change...
 
 | What | Where |
 |---|---|
 | A tool, its text or its options | `agent/mcp/tools/`; the operations behind them are in `agent/mcp/actions/`, their list in `agent/mcp/routes.py` |
-| How cuts land on the music | `editing/cut/sequence_timing.py` |
-| Notes the agent gets after a cut | `editing/cut/cut_notes.py` |
 | Which line is spoken and when | `editing/dialogue/` |
 | How an effect looks | [Effect settings and drawing](#effect-settings-and-drawing) |
-| Inspect, extract or batch-apply project effects | [project_effects.py](editing/project/project_effects.py) |
+| Video stream metadata, display size and preview formats | [stream_info.py](picture/rendering/stream_info.py) |
 | Apply animation to frames or render a video | [animation_video.py](picture/rendering/animation_video.py) |
 | The list of effects and their search | `picture/effects/search/` |
 | Effects written in Python | `picture/effects/python/` |
+| Ten fast effects for frame scripts (`clipflow.sdk.fx`) | `picture/effects/basic.py` |
+| One effect on one picture, and the index scripts read | `picture/effects/single_frame.py` |
 | Saved edit styles | `editing/styles.py` |
 | Color | `picture/rendering/grade.py` |
 | Masks | `picture/segmentation/` |
 | Running exported ONNX models, choice of card | `core/onnx_runtime.py`; which are installed, `setup/exported.py` |
 | Volume, ducking, sound processing | `sound/mix/` |
 | Sound search and library | [sound_search.py](sound/sfx/sound_search.py) for queries, [indexing/](sound/sfx/indexing/) for audio analysis, storage and ranking |
-| Review rounds, comments and drawings the agent gets | `agent/edit_workflow.py` |
+| Live publications, comments and drawings | `agent/edit_workflow.py` |
 | What the agent is told: at the start and at each step | `agent/mcp/advice.py` |
-| Size and frame rate of an edit | `agent/edit_defaults.py`; what the user picks in the player is in `live/edit_format.py`, moving a project to another rate in `editing/project/project_revision.py` |
+| Visual treatments | `picture/trials/visual_catalog.py` searches and previews treatments. `picture/trials/visual_audition.py` compares them on a shot or cut. |
+| Visual overlays | `picture/rendering/overlay_sources.py` streams a single overlay for scripts and auditions. `picture/rendering/alpha_overlays.py` checks dimensions, stream format and frame timing of alpha movies. |
+| Size and frame rate of an edit | `agent/project.py`; what the user picks in the player is in `live/edits/edit_format.py`, its menu in `live/window/format_picker.py`, moving a project to another rate in `editing/project/project_revision.py` |
 | Agent Memory: the user's rules for every edit | `setup/taste.py` |
-| The player window | `live/window/main.py` owns versions, files and format. Playback, full screen and keys live beside it. For review see `panels/notes.py` and `panels/changes_panel.py` |
+| The player window | `live/window/main.py` lays it out and follows the versions. Playback, full screen, keys, the open panel (`panel_stack.py`) and opening or saving videos (`video_files.py`) live beside it; colours are in `style.py`, icons in `icons.py`. For review see `panels/notes.py` and `panels/changes_panel.py` |
 | Loudness on the seek rail | `live/soundtrack.py`; drawn in `live/window/panels/notes.py` |
-| Projects: the list, deleting one | `live/projects.py` includes the working files that belong to each edit |
+| A request of the window, from click to answer | `live/session/review_session.py` routes it to the Library, Projects or Settings requests beside it |
+| Which player is open, one writer at a time | `live/presence.py` |
+| Lasting ids of published files | `live/edits/identity.py` |
+| Exact frames of a version | `live/frame_index.py` |
+| Projects: the list, deleting one | `live/edits/projects.py`; the files that belong to an edit and their removal are in `live/edits/project_files.py` |
 
 Use [sdk.py](sdk.py) for edit scripts and `clipflow doctor` in [cli.py](cli.py) for local MCP diagnostics.
 
@@ -67,10 +93,10 @@ Use [sdk.py](sdk.py) for edit scripts and `clipflow doctor` in [cli.py](cli.py) 
 
 | Effect | Settings | Drawing |
 |---|---|---|
-| Gradients, patterns and noise | [generators.py](core/contracts/effects/generators.py) | [draw_generators.py](picture/rendering/raster/draw_generators.py) |
+| Procedural matte noise | [generators.py](core/contracts/effects/generators.py) | [draw_generators.py](picture/rendering/raster/draw_generators.py) |
 | Wipes and surface transitions | [transition_effects.py](core/contracts/effects/transition_effects.py) | [draw_transitions.py](picture/rendering/raster/draw_transitions.py) |
-| Warps and meshes | [warps.py](core/contracts/effects/warps.py) | [draw_warps.py](picture/rendering/raster/draw_warps.py) |
-| Lights | [lights.py](core/contracts/effects/lights.py) | [draw_lights.py](picture/rendering/raster/draw_lights.py) |
+| Transforms and camera shake | [transform.py](core/contracts/effects/transform.py) | [draw_warps.py](picture/rendering/raster/draw_warps.py) |
+| Flash | [lights.py](core/contracts/effects/lights.py) | [draw_lights.py](picture/rendering/raster/draw_lights.py) |
 | Layer blending | [compositing.py](core/contracts/effects/compositing.py) | [blend.py](picture/rendering/raster/blend.py) |
 
 [effect_sampling.py](core/contracts/effects/effect_sampling.py) handles shared parameter bounds and animation curves.

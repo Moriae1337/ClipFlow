@@ -5,14 +5,10 @@ import importlib.util
 import os
 import runpy
 import sys
+import tomllib
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, collect_submodules
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python < 3.11
-    import tomli as tomllib  # type: ignore[no-redef]
 
 SPEC_DIR = Path(SPECPATH).resolve()  # type: ignore[name-defined]
 runtime_files = runpy.run_path(str(SPEC_DIR / "bundle_files.py"))["runtime_files"]
@@ -22,22 +18,11 @@ APP_VERSION = PYPROJECT["project"]["version"]
 BUNDLE_ML = os.environ.get("CLIPFLOW_BUNDLE_ML") == "1"
 BUNDLE_ONNX = os.environ.get("CLIPFLOW_BUNDLE_ONNX", "1") != "0"
 
-# Non-Python assets listed in pyproject.toml [tool.setuptools.package-data].
-ASSET_FILES = (
-    ("clipflow/setup/onnx_models.json", "clipflow/setup"),
-    ("clipflow/setup/project-agents.md", "clipflow/setup"),
-    # Blender opens these scripts as files, so a copy inside the Python archive is not enough.
-    ("clipflow/picture/blender/device_runtime.py", "clipflow/picture/blender"),
-    ("clipflow/picture/blender/kept_runtime.py", "clipflow/picture/blender"),
-    ("clipflow/picture/blender/live_runtime.py", "clipflow/picture/blender"),
-    ("clipflow/picture/blender/scene_runtime.py", "clipflow/picture/blender"),
-    ("clipflow/sound/bandit_model/LICENSE", "clipflow/sound/bandit_model"),
-    ("clipflow/picture/effects/visual_recipes.json", "clipflow/picture/effects"),
-    ("clipflow/live/window/clipflow.svg", "clipflow/live/window"),
-    ("clipflow/live/window/clipflow.ico", "clipflow/live/window"),
-    ("clipflow/live/window/panels/arrow.svg", "clipflow/live/window/panels"),
-)
-datas = [(str(ROOT / src), dest) for src, dest in ASSET_FILES if (ROOT / src).is_file()]
+# The desktop and wheel builds ship the same package data.
+assets = [Path("clipflow") / name for name in PYPROJECT["tool"]["setuptools"]["package-data"]["clipflow"]]
+# Blender opens these scripts as files, so a copy inside the Python archive is not enough.
+assets.extend(Path("clipflow/picture/blender") / name for name in ("device_runtime.py", "kept_runtime.py"))
+datas = [(str(ROOT / path), path.parent.as_posix()) for path in assets if (ROOT / path).is_file()]
 binaries = []
 
 # Optional pre-staged FFmpeg/FFprobe binaries placed by packaging/build.py.
@@ -158,42 +143,26 @@ bootstrap = launcher.dependencies
 index = next(i for i, entry in enumerate(bootstrap) if entry[0] == "pyiboot01_bootstrap")
 bootstrap.insert(index, ("shared_archive", str(SPEC_DIR / "shared_archive.py"), "PYSOURCE"))
 
-exe_live = EXE(  # type: ignore[name-defined]
-    launcher,
-    _scripts(entry_points[0]),
-    [],
-    exclude_binaries=True,
-    name="ClipFlowLive" if sys.platform in ("win32", "darwin") else "ClipFlow",
-    debug=False,
-    strip=False,
-    upx=False,
-    console=False,
-    icon=app_icon,
-)
-exe_cli = EXE(  # type: ignore[name-defined]
-    launcher,
-    _scripts(entry_points[1]),
-    [],
-    exclude_binaries=True,
-    name="clipflow",
-    debug=False,
-    strip=False,
-    upx=False,
-    console=True,
-    icon=app_icon,
-)
-exe_mcp = EXE(  # type: ignore[name-defined]
-    launcher,
-    _scripts(entry_points[2]),
-    [],
-    exclude_binaries=True,
-    name="clipflow-mcp",
-    debug=False,
-    strip=False,
-    upx=False,
-    console=True,
-    icon=app_icon,
-)
+
+def _executable(entry_point, name, *, console):
+    return EXE(  # type: ignore[name-defined]
+        launcher,
+        _scripts(entry_point),
+        [],
+        exclude_binaries=True,
+        name=name,
+        debug=False,
+        strip=False,
+        upx=False,
+        console=console,
+        icon=app_icon,
+    )
+
+
+live_name = "ClipFlowLive" if sys.platform in ("win32", "darwin") else "ClipFlow"
+exe_live = _executable(entry_points[0], live_name, console=False)
+exe_cli = _executable(entry_points[1], "clipflow", console=True)
+exe_mcp = _executable(entry_points[2], "clipflow-mcp", console=True)
 
 all_binaries = analysis.binaries
 if sys.platform == "win32":
@@ -238,7 +207,7 @@ all_datas = list(analysis.datas)
 all_datas.append(("clipflow.pyz", shared.name, "DATA"))
 
 # project_skills uses pyproject.toml to locate resources without wheel metadata.
-resources = ["pyproject.toml"]
+resources = ["pyproject.toml", "INDEX.md"]
 for folder, files in PYPROJECT["tool"]["setuptools"]["data-files"].items():
     if folder.startswith("share/clipflow/"):
         resources.extend(files)

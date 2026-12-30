@@ -17,6 +17,7 @@ from clipflow.core.workspace import STILL_SUFFIXES, VIDEO_SUFFIXES, VISUAL_ROOTS
 from clipflow.picture.graphics import labels as visual_labels
 
 SUFFIXES = STILL_SUFFIXES | VIDEO_SUFFIXES
+LIBRARY_PREFIXES = ("shared:", project_folder.PREFIX)
 
 
 def roots(ws: Workspace, folders: list[str] | None = None):
@@ -26,13 +27,13 @@ def roots(ws: Workspace, folders: list[str] | None = None):
     """
     if folders is not None and (not folders or any(not f.strip() for f in folders)):
         raise ValueError("Select at least one overlay folder")
-    chosen = project_folder.current()
+    local, prefix = project_folder.local_media(ws.root, "overlays")
     names = folders if folders is not None else [
-        *([chosen[0]] if chosen else []), *("shared:" + k for k in VISUAL_ROOTS)]
+        *([prefix] if local.is_dir() else []), *("shared:" + k for k in VISUAL_ROOTS)]
     for name in names:
         if name.startswith(project_folder.PREFIX):
             folder: Path | None
-            root, folder = project_folder.resolve(name)
+            _, folder = project_folder.resolve(name)
             if folder.is_dir():
                 yield folder, "project", name.partition("/")[0]
             elif folders is not None:
@@ -85,25 +86,6 @@ def _label(value, limit: int) -> str:
     return " ".join(value.split())[:limit] if isinstance(value, str) and value.isprintable() else ""
 
 
-def pixabay_title(record: dict) -> str:
-    """Build a short library name from the ordered Pixabay tags in `title`."""
-    colors = {"blue", "cyan", "gold", "green", "orange", "pink", "purple", "red", "silver", "yellow"}
-    generic = {"abstract", "animation", "background", "black", "loop", "overlay", "video", "wallpaper"}
-    tags = _label(record.get("title"), 400).lower().split(",")
-    words: list[str] = []
-    color = ""
-    for tag in tags:
-        tag = tag.strip()
-        if tag in colors:
-            color = color or tag
-        elif tag not in generic and len(words) < 2 and re.fullmatch(r"[\w -]{1,28}", tag):
-            words.extend(tag.split())
-    if words:
-        return " ".join([color, *words[:3]]).strip().title()
-    match = re.fullmatch(r"pixabay:(\d+)", str(record.get("asset_id")))
-    return f"Pixabay {match[1]}" if match else "Pixabay Overlay"
-
-
 def _editable_engine(path: Path, visited: set[Path] | None) -> str | None:
     """Name the engine that can render this asset again from its saved source."""
     if (
@@ -134,10 +116,8 @@ def _metadata(path: Path, visited: set[Path] | None) -> dict:
         _label(info.get("description"), 400), _label(provider.get("title"), 400)
     ]))
     result: dict[str, Any] = {}
-    if title := _label(info.get("title"), 100):
+    if title := _label(info.get("title"), 100) or _label(provider.get("display_title"), 100):
         result["title"] = title
-    elif provider:
-        result["title"] = _label(provider.get("display_title"), 100) or pixabay_title(provider)
     if description:
         result["description"] = description
     if any(tags):
@@ -168,6 +148,7 @@ def entries(
     """Use the same portable IDs, order and media types for desktop and MCP."""
     found = {}
     for folder, collection, prefix in roots(ws, folders):
+        origin = _origin(folder, prefix) if prefix else ws.root
         for base, dirs, files in os.walk(folder):
             parent = Path(base)
             if visited is not None:
@@ -185,7 +166,7 @@ def entries(
                 ext = path.suffix.lower()
                 if ext not in SUFFIXES or path in found or not path.is_file() or path.resolve() != path:
                     continue
-                relative = path.relative_to(_origin(folder, prefix) if prefix else ws.root).as_posix()
+                relative = path.relative_to(origin).as_posix()
                 if ":" in relative or "\\" in relative:
                     continue
                 ref = f"{prefix}/{relative}" if prefix else relative
@@ -206,7 +187,7 @@ def entries(
                 if filename + ".json" in names or (filename == "clip.mp4" and "source.json" in names):
                     found[path].update(_metadata(path, visited))
     if generated:
-        visual_labels.enrich(ws,found,visited)
+        visual_labels.enrich(ws, found, visited)
     return sorted(found.values(), key=lambda r: (r["path"].casefold(), r["path"]))
 
 
@@ -222,12 +203,12 @@ def still(path: Path):
         return ImageOps.exif_transpose(image).convert("RGBA" if alpha else "RGB")
 
 
-def materialize(ws: Workspace, reference: str, *, video: bool = True) -> Path:
+def materialize(ws: Workspace, reference: str) -> Path:
     """Keep native project files in place and pin shared or converted media by content."""
-    path = ws.visual_asset(reference, video=video)
+    path = ws.visual_asset(reference)
     ext = path.suffix.lower()
     convert = ext in STILL_SUFFIXES - {".png"}
-    if not convert and not reference.startswith(("shared:", project_folder.PREFIX)):
+    if not convert and not reference.startswith(LIBRARY_PREFIXES):
         return path
     folder = ws.root / ".clipflow-library" / "visual-media"
     if ws.contained(folder) != folder:

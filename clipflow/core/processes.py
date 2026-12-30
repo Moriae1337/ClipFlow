@@ -82,7 +82,7 @@ def program_name(command: Any) -> str:
     first = command if isinstance(command, (str, bytes, os.PathLike)) else (command[0] if command else "")
     text = os.fsdecode(first).strip()
     if isinstance(command, str):
-        text = text.split()[0] if text.split() else ""
+        text = text.split(maxsplit=1)[0] if text else ""
     return os.path.splitext(os.path.basename(text.strip('"')))[0].lower() or "unknown"
 
 

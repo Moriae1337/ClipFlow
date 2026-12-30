@@ -23,8 +23,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from clipflow.live.player_service import ReviewSession
-from clipflow.live.window.widgets import AMBER, DIM, GREEN, MENU, TEXT
+from clipflow.live.session.review_session import ReviewSession
+from clipflow.live.window.style import ACCENT, AMBER, DIM, MENU, TEXT, Wallpaper
 
 
 class UpwardComboBox(QComboBox):
@@ -63,7 +63,10 @@ class Screen(QWidget):
 
     def __init__(self):
         super().__init__()
+        # Each frame fills the screen, so its parent need not repaint the wallpaper at video rate.
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.frame: Optional[QImage] = None
+        self.wallpaper: Optional[Wallpaper] = None
         self.still: Optional[QImage] = None
         self.tag = ""  # Compare mode: the version shown, top left.
         self.counter = ""
@@ -75,7 +78,7 @@ class Screen(QWidget):
         self.splitting = False
         self.tag_rect = QRectF()
         self.pressed: Optional[QPointF] = None
-        self.hint = "waiting for first render..."
+        self.hint = "Click or drop a video here   (Ctrl+O)"
         self.sketch = None  # The SketchPad that paints a note's drawing over the main picture.
         self.zoom = 1.0  # 1 fits the window.
         self.center = QPointF(0.5, 0.5)  # Relative image point shown at the middle of the screen.
@@ -99,13 +102,23 @@ class Screen(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("black"))
-        image = self.still if self.still is not None else self.frame
-        if image is None or image.isNull():
-            painter.setPen(QColor(DIM))
+        image = self.shown_image()
+        if image is None:
+            if self.wallpaper:
+                self.wallpaper.draw(self, painter, dim=False)
+            else:
+                painter.fillRect(self.rect(), QColor("black"))
+            if self.wallpaper and self.wallpaper.image_visible:
+                box = painter.fontMetrics().boundingRect(self.hint).adjusted(-12, -8, 12, 8)
+                box.moveCenter(self.rect().center())
+                painter.fillRect(box, QColor(12, 13, 15, 210))
+                painter.setPen(QColor(TEXT))
+            else:
+                painter.setPen(QColor(DIM))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.hint)
             self._labels(painter)
             return
+        painter.fillRect(self.rect(), QColor("black"))
         target = self.target(image)
         # Past 3x the source pixels show as sharp squares, which is what a close look wants.
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, target.width() / image.width() < 3)
@@ -206,13 +219,16 @@ class Screen(QWidget):
             self.set_zoom(self.zoom * 1.25 ** steps, event.position())
         event.accept()
 
+    def _near_split(self, at: QPointF) -> bool:
+        return self.other is not None and abs(at.x() - self.width() * self.split) < 10
+
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             self.pressed = event.position()
             if self.tag and self.tag_rect.contains(event.position()):
                 self.pressed = None
                 self.tag_clicked.emit()
-            elif self.other is not None and abs(event.position().x() - self.width() * self.split) < 10:
+            elif self._near_split(event.position()):
                 self.splitting = True
             elif self.zoom > 1:
                 self.drag = event.position()
@@ -232,7 +248,7 @@ class Screen(QWidget):
             self.update()
             self.viewed.emit()
         elif self.other is not None:
-            near = abs(event.position().x() - self.width() * self.split) < 10
+            near = self._near_split(event.position())
             self.setCursor(Qt.CursorShape.SplitHCursor if near else Qt.CursorShape.ArrowCursor)
         super().mouseMoveEvent(event)
 
@@ -246,10 +262,9 @@ class Screen(QWidget):
         super().mouseReleaseEvent(event)
 
     def mouseDoubleClickEvent(self, event):
-        near_split = self.other is not None and abs(event.position().x() - self.width() * self.split) < 10
         if self.zoom != 1:
             self.reset_zoom()
-        elif not near_split and not (self.tag and self.tag_rect.contains(event.position())):
+        elif not self._near_split(event.position()) and not (self.tag and self.tag_rect.contains(event.position())):
             self.enlarged.emit()
 
     def reset_zoom(self):
@@ -333,7 +348,7 @@ class AgentLine(QWidget):
         self.label = QLabel()
         self.label.setStyleSheet(f"color: {AMBER};")
         self.button = QPushButton("go to the agent")
-        self.button.setStyleSheet(f"color: {GREEN};")
+        self.button.setStyleSheet(f"color: {ACCENT};")
         self.button.setToolTip("Show the edit the agent works in")
         self.button.clicked.connect(self.go)
         self.button.hide()
@@ -358,7 +373,7 @@ class AgentLine(QWidget):
             # The agent's phrase takes the visible place; the current task stays in the tooltip.
             line = f"{job.get('title', 'Live')} / {job.get('phrase') or status}".rstrip(" /")
         except (OSError, ValueError, AttributeError):
-            line, status = "waiting for agent activity", ""
+            line, status = "Live", ""
         self.setToolTip(status)
         self.button.setVisible(away is not None)
         self.here.setVisible(away is not None and session.viewed is not None)

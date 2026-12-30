@@ -6,6 +6,7 @@ from typing import Any, Optional
 
 import numpy as np
 
+from clipflow.core import stft
 from clipflow.core.hardware import MODEL_BUILD, is_cuda_runtime_failure
 from clipflow.core.onnx_runtime import OnnxModel, prefer_pytorch
 from clipflow.core.paths import model_directory
@@ -29,43 +30,14 @@ PAIR_MEMORY = 2_000_000_000
 
 
 def _stft_numpy(wave: np.ndarray, n_fft: int = 2048, hop: int = 512) -> np.ndarray:
-    """Compute complex centered STFT matching torchaudio ``normalized=True`` (window-energy scaling)."""
-    # Periodic Hann window matches torch.hann_window(n_fft, periodic=True).
-    window = np.hanning(n_fft + 1)[:-1].astype(np.float32)
-    scale = float(np.sqrt(np.sum(window * window)))
-    pad = n_fft // 2
-    padded = np.pad(wave, ((0, 0), (pad, pad)), mode="constant")
-    n_frames = 1 + (padded.shape[1] - n_fft) // hop
-    # Strided frame view avoids allocating an intermediate copy per frame.
-    stride_c, stride_t = padded.strides
-    frames = np.lib.stride_tricks.as_strided(
-        padded,
-        shape=(padded.shape[0], n_frames, n_fft),
-        strides=(stride_c, hop * stride_t, stride_t),
-    )
-    spec = np.fft.rfft(frames * window, axis=-1) / scale
-    return np.transpose(spec, (0, 2, 1)).astype(np.complex64)
+    """Use torchaudio window-energy normalization and zero padding."""
+    spec = stft.transform(wave, n_fft, hop, pad_mode="constant", normalization="window")
+    return spec.astype(np.complex64)
 
 
 def _istft_numpy(spec: np.ndarray, length: int, n_fft: int = 2048, hop: int = 512) -> np.ndarray:
-    """Invert ``_stft_numpy`` with exact window-squared overlap-add normalization."""
-    window = np.hanning(n_fft + 1)[:-1].astype(np.float32)
-    scale = float(np.sqrt(np.sum(window * window)))
-    frames = np.fft.irfft(np.transpose(spec, (0, 2, 1)) * scale, n=n_fft, axis=-1).astype(np.float32)
-    frames *= window
-    n_frames = frames.shape[1]
-    out_len = n_fft + (n_frames - 1) * hop
-    out = np.zeros((frames.shape[0], out_len), dtype=np.float32)
-    wsum = np.zeros(out_len, dtype=np.float32)
-    win2 = window * window
-    for t in range(n_frames):
-        s = t * hop
-        out[:, s : s + n_fft] += frames[:, t]
-        wsum[s : s + n_fft] += win2
-    pad = n_fft // 2
-    out = out[:, pad : pad + length]
-    wsum = np.maximum(wsum[pad : pad + length], 1e-11)
-    return out / wsum
+    """Invert the window-normalized BandIt transform."""
+    return stft.inverse(spec, n_fft, hop, length, normalization="window")
 
 
 def _half_precision(module) -> None:
@@ -82,9 +54,7 @@ def _half_precision(module) -> None:
 
 
 class BanditEffectsSeparator:
-    """Load BandIt Plus on first use and return its effects stem."""
-
-    sample_rate = 44100
+    """Load BandIt Plus on first use and split audio into speech, music and effects."""
 
     def __init__(self, weights_dir: Optional[Path] = None) -> None:
         explicit = weights_dir or os.environ.get("CLIPFLOW_BANDIT_DIR") or None
@@ -110,8 +80,7 @@ class BanditEffectsSeparator:
         window[:fade], window[-fade:] = ramp, ramp[::-1]
         border = CHUNK - step
         padded = np.pad(mix, ((0, 0), (border, border + CHUNK)), mode="constant")
-        indices = [MODEL_CONFIG["stems"].index(name) for name in names]
-        total = np.zeros((len(indices), 2, padded.shape[-1]), dtype=np.float32)
+        total = np.zeros((len(names), 2, padded.shape[-1]), dtype=np.float32)
         weight = np.zeros(padded.shape[-1], dtype=np.float32)
         starts = range(0, border + mix.shape[-1], step)
         for start in starts:
@@ -119,10 +88,10 @@ class BanditEffectsSeparator:
             spec = _stft_numpy(chunk, MODEL_CONFIG["n_fft"], MODEL_CONFIG["hop_length"])
             x_ri = np.stack([spec.real, spec.imag], axis=1).astype(np.float32, copy=False)
             stems_ri = self._onnx.run({"x_ri": x_ri})[0]
-            for dst_i, stem_i in enumerate(indices):
+            for stem_i in range(len(names)):
                 s_spec = stems_ri[stem_i, :, 0] + 1j * stems_ri[stem_i, :, 1]
                 wave = _istft_numpy(s_spec, CHUNK, MODEL_CONFIG["n_fft"], MODEL_CONFIG["hop_length"])
-                total[dst_i, :, start : start + CHUNK] += wave * window
+                total[stem_i, :, start : start + CHUNK] += wave * window
             weight[start : start + CHUNK] += window
         out = (total / np.maximum(weight, 1e-6))[:, :, border : border + mix.shape[-1]]
         return {name: data.T.copy() for name, data in zip(names, out)}
@@ -153,20 +122,9 @@ class BanditEffectsSeparator:
         logger.info("Loaded BandIt Plus on %s", self._device.upper())
         return self._model
 
-    def effects(self, audio: np.ndarray) -> np.ndarray:
-        """Return the effects stem of stereo `(samples, 2)` audio at 44.1 kHz.
-
-        Raises:
-            RuntimeError: Missing weights or torch; inference errors propagate.
-        """
-        return self._separate(audio, ["effects"])["effects"]
-
     def stems(self, audio: np.ndarray) -> dict[str, np.ndarray]:
         """Separate stereo 44.1 kHz input into co-timed speech, music and effects."""
-        return self._separate(audio, MODEL_CONFIG["stems"])
-
-    def _separate(self, audio: np.ndarray, names: list[str]) -> dict[str, np.ndarray]:
-        """Retry the entire excerpt once so no output contains partially accumulated chunks."""
+        names = MODEL_CONFIG["stems"]
         if self.onnx_file.is_file() and not prefer_pytorch(self.weights, recurrent=True):
             return self._separate_onnx(audio, names)
         try:
@@ -175,6 +133,7 @@ class BanditEffectsSeparator:
             if self._device != "cuda" or not is_cuda_runtime_failure(error):
                 raise
             reason = str(error)
+        # Restart the whole excerpt to discard partially accumulated chunks.
         self._model = None
         self._device = "cpu"
         self._force_cpu = True
@@ -203,8 +162,7 @@ class BanditEffectsSeparator:
         border = CHUNK - step
         # Pad so every real sample is covered by full-weight chunk middles.
         padded = F.pad(mix, (border, border + CHUNK))
-        indices = [MODEL_CONFIG["stems"].index(name) for name in names]
-        total = torch.zeros(len(indices), 2, padded.shape[-1])
+        total = torch.zeros(len(names), 2, padded.shape[-1])
         weight = torch.zeros(padded.shape[-1])
         # Later chunks hold only padding and never reach the returned samples.
         starts = range(0, border + mix.shape[-1], step)
@@ -213,7 +171,7 @@ class BanditEffectsSeparator:
             for first in range(0, len(starts), size):
                 group = starts[first : first + size]
                 parts = torch.stack([padded[:, start : start + CHUNK] for start in group]).to(self._device)
-                for start, stems in zip(group, model(parts)[:, indices].float().cpu()):
+                for start, stems in zip(group, model(parts).float().cpu()):
                     total[:, :, start : start + CHUNK] += stems * window
                     weight[start : start + CHUNK] += window
         out = (total / weight.clamp_min(1e-6))[:, :, border : border + mix.shape[-1]]

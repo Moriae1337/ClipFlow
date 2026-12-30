@@ -1,11 +1,18 @@
 """Exercise projected geometry on the same presentation clock as wipes."""
 
+from typing import get_args
+
 import numpy as np
 import pytest
 
 from clipflow.core.contracts.effects.transition import Transition
-from clipflow.core.contracts.effects.transition_effects import SURFACE_TYPES, WIPE_TYPES
-from clipflow.picture.rendering.compositor import render_transition_frame
+from clipflow.core.contracts.effects.transition_effects import Surface, Wipe
+from clipflow.core.contracts.effects.visual_recipe import VisualRecipe
+from clipflow.picture.rendering.compositor import render_recipe_frame, render_transition_frame
+
+# Follow the discriminated unions so new transitions enter the rendering tests automatically.
+SURFACE_TYPES = get_args(get_args(Surface)[0])
+WIPE_TYPES = get_args(get_args(Wipe)[0])
 
 
 @pytest.mark.parametrize("model", SURFACE_TYPES)
@@ -40,13 +47,10 @@ def test_surface_rejects_partial_completion():
         )
 
 
-@pytest.mark.parametrize("surface, wipe, yuv", [
-    (SURFACE_TYPES[i % len(SURFACE_TYPES)], wipe, bool(i % 2)) for i, wipe in enumerate(WIPE_TYPES[::2])
-])
+@pytest.mark.parametrize("surface", SURFACE_TYPES)
+@pytest.mark.parametrize("wipe", WIPE_TYPES)
+@pytest.mark.parametrize("yuv", [False, True], ids=["rgb", "yuv"])
 def test_layered_surfaces(surface, wipe, yuv):
-    from clipflow.core.contracts.effects.visual_recipe import VisualRecipe
-    from clipflow.picture.rendering.compositor import render_recipe_frame
-
     colors = [[50, 104, 196, 1], [171, 87, 49, 1]] if yuv else [[0.8, 0.2, 0.1, 1], [0.1, 0.8, 0.7, 1]]
     inputs = np.broadcast_to(np.float32(colors)[:, None, None, :], (2, 13, 23, 4)).copy()
     original = inputs.copy()
@@ -68,11 +72,8 @@ def test_layered_surfaces(surface, wipe, yuv):
     np.testing.assert_array_equal(original, inputs)
 
 
-@pytest.mark.parametrize("surface", SURFACE_TYPES[:2])
+@pytest.mark.parametrize("surface", SURFACE_TYPES)
 def test_closed_screen_matte_preserves_translucency(surface):
-    from clipflow.core.contracts.effects.visual_recipe import VisualRecipe
-    from clipflow.picture.rendering.compositor import render_recipe_frame
-
     a = np.full((19, 31, 4), 0.35, np.float32)
     b = np.ones_like(a)
     recipe = VisualRecipe(mode="over", surface=surface(), track_matte=dict(noise={}, mode="luma"))

@@ -1,12 +1,24 @@
-"""Bound reusable coordinate maps, masks and textures by bytes per render process."""
+"""Shape and cache reusable coordinate maps, masks and textures."""
 
 from collections import OrderedDict
 from functools import wraps
 from threading import Lock
 
+import numpy as np
+
 _LIMIT = 64 * 1024 * 1024
 _fields: OrderedDict[tuple, tuple[object, int]] = OrderedDict()
 _lock = Lock()
+
+
+def pixel_axes(h: int, w: int, dtype=np.float32) -> tuple[np.ndarray, np.ndarray]:
+    """Return broadcastable x and y pixel indices without allocating full grids."""
+    return np.arange(w, dtype=dtype)[None, :], np.arange(h, dtype=dtype)[:, None]
+
+
+def smoothstep(t):
+    """Ease normalized scalar or array values with flat endpoints."""
+    return t * t * (3 - 2 * t)
 
 
 def cached_field(build):

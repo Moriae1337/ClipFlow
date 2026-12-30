@@ -1,1 +1,1 @@
-"""Understand the source: its shots, speech, colors and the song, before anything is cut."""
+"""Read media metadata, frame samples, speech and color information."""

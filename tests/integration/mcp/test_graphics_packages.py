@@ -1,22 +1,21 @@
 """Exercise shared graphics packages without executing their scripts."""
 
-import asyncio
 import json
 from hashlib import sha256
-from types import SimpleNamespace
 
 import pytest
 
 from clipflow import sdk
 from clipflow.agent.mcp.server import create_server
-from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.contracts.graphics import GraphicsSource
 from clipflow.core.workspace import Workspace
-from clipflow.live.library_data import Library
+from clipflow.live.library.library_data import Library
 from clipflow.picture.graphics import bundle as graphics_bundle
 from clipflow.picture.graphics.graphics_revisions import prepare_graphics_rerender
 from clipflow.picture.graphics.sources import save_graphics_source
 from clipflow.picture.overlays import assets as visual_assets
 from clipflow.picture.overlays.packages import audition_controls
+from tests.helpers.compact import review, visuals
 
 
 @pytest.fixture
@@ -57,26 +56,25 @@ OPTIONS = dict(media="draft/title.mov", slug="logo", title="Signal", description
 
 
 def call(ws, action, **options):
-    server = create_server(SimpleNamespace(workspace=ws))
-    reply = asyncio.run(server.call_tool("compose_layers", dict(action=action, options=options)))
-    return json.loads(reply[0].text)
+    server = create_server(ws)
+    return visuals(server, action, **options)
 
 
 def test_hyperframes_cross_project_roundtrip(projects):
     a, b = projects
     root = scene(a)
     graphics_bundle.record_render(root)
-    ref = call(a, "save_graphics", **OPTIONS)["path"]
+    ref = sdk.save_graphics_overlay(a.root, **OPTIONS)
     assert ref == sdk.save_graphics_overlay(a.root, **dict(OPTIONS, title="Other"))
     assert ref.startswith("shared:overlays/custom/logo/")
     assert Library(b.root).page("overlays", "Signal")["items"][0]["reference"] == ref
     item, = call(b, "catalog", types=["overlay"], images=False)["items"]
     assert (item["path"], item["editable"], item["blend_mode"]) == (ref, "hyperframes", "screen")
     assert audition_controls(b, ref) == dict(
-        editable="hyperframes", controls={"size": 42}, duration_frames=30, fps=24000 / 1001, action="overlay_source",
+        editable="hyperframes", controls={"size": 42}, duration_frames=30, fps=24000 / 1001,
     )
     assert not (b.root / "output").exists()
-    first = call(b, "overlay_source", path=ref)
+    first = sdk.checkout_overlay_source(b.root, ref)
     second = sdk.checkout_overlay_source(b.root, ref)
     assert first["media"] != second["media"]
     assert first["controls"] == {"size": 42}
@@ -158,3 +156,44 @@ def test_unsafe_or_conflicting_dependency(projects, name):
     metadata.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         sdk.save_graphics_overlay(a.root, **OPTIONS)
+
+
+@pytest.mark.parametrize("alpha", [0, 127, 255])
+def test_external_mov(projects, alpha):
+    import av
+    import numpy as np
+
+    a, b = projects
+    movie = a.root / ("title.mov" if alpha == 127 else "custom.MOV")
+    (a.root / "manifest.json").write_text("{}")
+    with av.open(str(movie), "w", format="mov") as out:
+        stream = out.add_stream("png", rate=24)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "rgba"
+        for opacity in [0 if alpha == 127 else alpha, alpha]:
+            data = np.full((48, 64, 4), 255, dtype=np.uint8)
+            data[:, :, 3] = opacity
+            out.mux(stream.encode(av.VideoFrame.from_ndarray(data, format="rgba")))
+        out.mux(stream.encode())
+    options = dict(OPTIONS, media=movie.name)
+    if alpha != 127:
+        with pytest.raises(ValueError, match="transparency"):
+            sdk.save_graphics_overlay(a.root, **options)
+        return
+
+    server = create_server(a)
+    local = sdk.save_graphics_overlay(a.root, **dict(options, personal=False))
+    offer = review(server, op="offer")["library_offer"]
+    assert offer["items"] == [dict(number=1, kind="Overlay", title="Signal")]
+    assert review(server, op="library", offer_id=offer["offer_id"], selection="all")["saved"]
+    assert a.visual_asset(local).read_bytes() == movie.read_bytes()
+    ref = sdk.save_graphics_overlay(a.root, **options)
+    assert ref == sdk.save_graphics_overlay(a.root, **options)
+    assert Library(b.root).page("overlays", "Signal")["items"][0]["reference"] == ref
+    item, = call(b, "catalog", types=["overlay"], images=False)["items"]
+    assert item["path"] == ref and not item.get("editable")
+    assert b.visual_asset(ref).read_bytes() == movie.read_bytes()
+    with pytest.raises(ValueError, match="no editable source"):
+        sdk.checkout_overlay_source(b.root, ref)
+    b.visual_asset(ref).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="checksum"):
+        sdk.save_graphics_overlay(a.root, **options)

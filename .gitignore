@@ -20,6 +20,7 @@ output/
 # Private working material and retired tools
 /docs/
 /article/
+/benchmarks/
 /examples/
 /extensions/
 /scripts/
@@ -67,6 +68,8 @@ Thumbs.db
 !clipflow/picture/effects/visual_recipes.json
 !clipflow/setup/onnx_models.json
 !/.codex/hooks.json
+!/.claude/settings.json
+!/.agents/hooks.json
 !tests/fixtures/**
 
 # Local project media

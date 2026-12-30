@@ -94,7 +94,7 @@ class FullScreen(QObject):
         self.cover = Cover(self)
         self.message = QLabel(self.cover)  # The status line is out of sight, so its messages go over the picture.
         self.message.setTextFormat(Qt.TextFormat.PlainText)
-        self.message.setStyleSheet("background: #0B0D0E; color: #D9DEDF; padding: 6px 10px;")
+        self.message.setStyleSheet("background: palette(window); color: #D9DEDF; padding: 6px 10px;")
         self.message.hide()
         self.cover.setGeometry(window.screen().geometry())
         window.layout().replaceWidget(window.stage, self.place_holder)
@@ -138,7 +138,7 @@ class FullScreen(QObject):
         window.stage.show()
         window.layout().addWidget(window.transport)
         window.transport.show()
-        window.mark_open()
+        window.panels.mark_open()
         window.layout().activate()
         window.repaint()  # Whole again before the full-screen window goes away.
         window.activateWindow()

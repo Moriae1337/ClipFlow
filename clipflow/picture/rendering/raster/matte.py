@@ -7,7 +7,6 @@ from typing import Any, Generator, Optional
 import cv2
 import numpy as np
 
-from clipflow.core.contracts.effects.compositing import Despill
 from clipflow.core.contracts.effects.visual_recipe import TrackMatte
 from clipflow.picture.rendering.raster.draw_generators import noise_field
 
@@ -71,33 +70,3 @@ def matte_frames(matte: TrackMatte, count: int, width: int, height: int) -> Gene
                     raise ValueError("Matte is shorter than the transition window.")
                 signal = _coverage(frame, matte, width, height)
             yield signal
-
-
-def apply_despill(
-    image: np.ndarray,
-    settings: Despill,
-    *,
-    strength: float,
-    object_alpha: np.ndarray,
-    protection: Optional[np.ndarray] = None,
-) -> np.ndarray:
-    """Correct a validated float32 RGBA layer without mutating source pixels.
-
-    Args:
-        object_alpha: Canvas coverage after masks, before presentation opacity.
-        protection: Normalized coverage where one fully preserves the source.
-    """
-    target, other = (1, 2) if settings.screen == "green" else (2, 1)
-    # Channel differences scale with alpha, so no division at soft edges is needed.
-    excess = image[..., target] - np.maximum(image[..., 0], image[..., other])
-    np.maximum(excess, 0, out=excess)
-    excess *= strength
-    if settings.scope == "edge":
-        size = 2 * settings.edge_width_px + 1
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size))
-        excess *= cv2.erode(object_alpha, kernel) < 1
-    if protection is not None:
-        excess *= 1 - protection
-    result = image.copy()
-    result[..., target] -= excess
-    return result

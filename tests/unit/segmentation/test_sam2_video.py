@@ -66,7 +66,7 @@ def test_bad_seed_and_resolution_release(tracker):
     predictor.reset_state.assert_called_once()
 
 
-@pytest.mark.parametrize("indices", [[0, 1, 2]])
+@pytest.mark.parametrize("indices", [[0, 1, 2], [0], [1, 0]])
 def test_incomplete_or_disordered_tracking_fails_and_releases(tracker, indices):
     video, predictor, _ = tracker
     predictor.propagate_in_video.return_value = outputs(indices)

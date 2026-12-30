@@ -55,7 +55,8 @@ uv run --no-sync python packaging/build.py verify
 ```
 
 Windows and macOS release jobs bundle FFmpeg and FFprobe. On macOS use
-`--ffmpeg-dir "$(brew --prefix ffmpeg)/bin"` when building with Homebrew.
+`--ffmpeg-dir "$(brew --prefix ffmpeg-full)/bin"` when building with Homebrew. The plain
+`ffmpeg` formula lacks the zscale and rubberband filters.
 Linux uses the distribution's FFmpeg. Omit `--ffmpeg-dir` for that build.
 Use a clean build when changing compression settings or switching environments.
 

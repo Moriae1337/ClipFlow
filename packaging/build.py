@@ -5,14 +5,10 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections import Counter
 from pathlib import Path
 from typing import Optional
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python < 3.11
-    import tomli as tomllib  # type: ignore[no-redef]
 
 PACKAGING_DIR = Path(__file__).resolve().parent
 ROOT = PACKAGING_DIR.parent
@@ -20,6 +16,7 @@ SPEC_FILE = PACKAGING_DIR / "clipflow.spec"
 WORK_DIR = ROOT / "build" / "pyinstaller"
 STAGING_DIR = ROOT / "build" / "packaging"
 DIST_DIR = ROOT / "dist"
+DEFAULT_BUNDLE = DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow")
 
 
 def read_version() -> str:
@@ -113,7 +110,7 @@ def build_app(*, ffmpeg_dir: Optional[Path], bundle_ml: bool, bundle_onnx: bool,
     env["CLIPFLOW_BUNDLE_ML"] = "1" if bundle_ml else "0"
     env["CLIPFLOW_BUNDLE_ONNX"] = "1" if bundle_onnx else "0"
     subprocess.run(command, cwd=ROOT, env=env, check=True)
-    return DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow")
+    return DEFAULT_BUNDLE
 
 
 def bundle_executables_dir(bundle: Path) -> Path:
@@ -208,9 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers.add_parser("version", help="Print the version from pyproject.toml.")
     size = subparsers.add_parser("size", help="Measure an unpacked bundle and its installers.")
-    size.add_argument(
-        "--bundle", type=Path, default=DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow")
-    )
+    size.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     subparsers.add_parser("icon-macos", help="Generate clipflow.icns on macOS.")
 
     app = subparsers.add_parser("app", help="Freeze ClipFlow with PyInstaller.")
@@ -223,7 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
     verify.add_argument(
         "--bundle",
         type=Path,
-        default=DIST_DIR / ("ClipFlow.app" if sys.platform == "darwin" else "ClipFlow"),
+        default=DEFAULT_BUNDLE,
         help="Path to dist/ClipFlow or dist/ClipFlow.app.",
     )
     return parser

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from clipflow.core.files import direct
 from clipflow.core.paths import cache_root, library_root, model_directory, workspace_id
-from clipflow.live import projects
+from clipflow.live.edits import projects
 from clipflow.live.window.widgets import amount
 
 

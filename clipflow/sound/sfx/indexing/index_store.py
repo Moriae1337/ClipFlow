@@ -3,8 +3,6 @@
 from contextlib import closing, contextmanager
 from time import time_ns
 
-import numpy as np
-
 from clipflow.core.files import direct
 from clipflow.core.paths import cache_root
 from clipflow.core.sqlite import atomic_write, connect_sqlite
@@ -90,16 +88,6 @@ def open_index(ws):
         yield db
 
 
-def decode_vector(data: bytes, dim: int) -> np.ndarray:
-    """Restore a validated float32 vector from an index entry."""
-    if not isinstance(data, bytes) or dim <= 0 or len(data) != dim * 4:
-        raise ValueError("Invalid CLAP vector size.")
-    values = np.frombuffer(data, dtype="<f4")
-    if not np.isfinite(values).all() or not np.any(values):
-        raise ValueError("Invalid CLAP vector.")
-    return values
-
-
 def version(db, scope):
     """Return the generation and publication time in Unix nanoseconds."""
     return db.execute(
@@ -107,8 +95,10 @@ def version(db, scope):
     ).fetchone() or (0, 0)
 
 
-def read_entries(db, scope, dim, decode=decode_vector):
+def read_entries(db, scope, dim):
     """Read one consistent snapshot and mark invalid vectors for repair."""
+    from clipflow.sound.sfx.indexing.clap_audio import unpack
+
     entries = {}
     with atomic_write(db):
         stamp = version(db, scope)
@@ -118,7 +108,7 @@ def read_entries(db, scope, dim, decode=decode_vector):
             vector = None
             if error is None:
                 try:
-                    vector = decode(blob, dim)
+                    vector = unpack(blob, dim)
                 except ValueError:
                     error = "InvalidVector"
             entries[path] = (sig, vector, error)

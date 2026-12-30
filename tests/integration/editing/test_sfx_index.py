@@ -21,13 +21,6 @@ from clipflow.sound.sfx.metadata import credits
 from clipflow.sound.sfx.registry import LocalSFX
 
 
-@pytest.fixture
-def workspace(tmp_path, monkeypatch):
-    monkeypatch.delenv("CLIPFLOW_CACHE_DIR", raising=False)
-    monkeypatch.delenv("CLIPFLOW_DATA_DIR", raising=False)
-    return Workspace(tmp_path)
-
-
 def test_atomic_delta_and_stale_writer(workspace):
     with open_index(workspace) as db, open_index(workspace) as other:
         row = ("wind.wav", "abc", None, "ValueError")
@@ -111,12 +104,7 @@ def _audio(monkeypatch, length, channels=None):
     return calls
 
 
-@pytest.mark.parametrize(
-    "n",
-    [
-        3024000,
-    ],
-)
+@pytest.mark.parametrize("n", [3024000, win.SHORT])
 def test_exact_coverage(monkeypatch, n):
     calls = _audio(monkeypatch, n)
     frames = [(a, a + len(x), short) for a, x, short in win._frames(None, lambda: None)]

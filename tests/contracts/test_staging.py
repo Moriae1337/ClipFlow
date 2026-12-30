@@ -8,13 +8,12 @@ from pathlib import Path
 import pytest
 
 from clipflow.core.files import StagingDirectory
-
-ROOT = Path(__file__).resolve().parents[2] / "clipflow"
+from tests.helpers.paths import PACKAGE
 
 
 def test_workspace_staging_never_uses_private_directories():
     private = re.compile(r"(TemporaryDirectory|mkdtemp)\([^)]*\bdir=")
-    found = [str(p.relative_to(ROOT)) for p in ROOT.rglob("*.py") if private.search(p.read_text(encoding="utf-8"))]
+    found = [str(p.relative_to(PACKAGE)) for p in PACKAGE.rglob("*.py") if private.search(p.read_text(encoding="utf-8"))]
     assert not found
 
 

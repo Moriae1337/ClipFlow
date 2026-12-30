@@ -36,6 +36,14 @@ class MaskSample:
     feather_px: float
     invert: bool
 
+    def rotation(self) -> tuple[float, float]:
+        """Return cosine and sine with exact quarter turns to keep hard edges aligned."""
+        angle = self.angle_deg % 360
+        if angle % 90 == 0:
+            return ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle // 90)]
+        theta = radians(angle)
+        return cos(theta), sin(theta)
+
     def coverage(self, x_px: float, y_px: float) -> float:
         """Return an alpha multiplier at a pixel center.
 
@@ -45,14 +53,7 @@ class MaskSample:
         if not isfinite(x_px) or not isfinite(y_px):
             raise ValueError("Mask coordinates must be finite.")
         dx, dy = x_px - self.x_px, y_px - self.y_px
-        # Exact quarter turns keep every point on a hard edge on the same side.
-        angle = self.angle_deg % 360
-        c: float
-        s: float
-        if angle % 90 == 0:
-            c, s = ((1, 0), (0, 1), (-1, 0), (0, -1))[int(angle // 90)]
-        else:
-            c, s = cos(radians(angle)), sin(radians(angle))
+        c, s = self.rotation()
         x = c * dx + s * dy
         y = -s * dx + c * dy
         a, b = self.width_px / 2, self.height_px / 2
@@ -215,13 +216,16 @@ class ProjectMask(BaseModel):
             raise ValueError("Unknown active mask version.")
         return self
 
-    def resolve(self, version: int | None = None) -> MaskTrack:
-        """Resolve a pinned version or follow the active selection."""
+    def entry(self, version: int | None = None) -> MaskVersion:
+        """Select a pinned or active revision together with its track and recipe."""
         number = self.active_version if version is None else version
         for entry in self.versions:
             if type(number) is int and entry.version == number:
-                return entry.track
+                return entry
         raise ValueError(f"Unknown mask version: {self.id} / {number}")
+
+    def resolve(self, version: int | None = None) -> MaskTrack:
+        return self.entry(version).track
 
 
 class MaskRegistry(BaseModel):

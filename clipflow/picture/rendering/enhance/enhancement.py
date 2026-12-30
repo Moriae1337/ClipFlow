@@ -58,43 +58,31 @@ def _processor(opt):
     return network(opt.model, verified_weights(opt.model, opt.download), device), device
 
 
+def _tile_spans(length, model, process):
+    """Return input and retained bounds on one axis, discarding context at tile joins."""
+    if hasattr(process, "tile"):
+        from clipflow.picture.rendering.enhance.onnx_picture import spans
+
+        side = process.tile
+        return [(top, top + side, y, bottom) for top, y, bottom in spans(length, side, process.margin)]
+    tile, pad = (160, 32) if model == "realbasicvsr" else (320, 24)
+    return [(max(y - pad, 0), y + tile + pad, y, min(y + tile, length)) for y in range(0, length, tile)]
+
+
 def _scale(batch, opt, process):
     h, w = batch[0].shape[:2]
     s = opt.scale
     result = [cv.resize(frame, (w * s, h * s), interpolation=cv.INTER_LANCZOS4) for frame in batch]
     if process is None:
         return result
-    if hasattr(process, "tile"):
-        return _scale_equal_tiles(batch, result, opt, process)
-    # Discard context around each tile so convolution padding stays outside the join.
-    tile, pad = (160, 32) if opt.model == "realbasicvsr" else (320, 24)
-    for y in range(0, h, tile):
-        for x in range(0, w, tile):
-            top, left = max(y - pad, 0), max(x - pad, 0)
-            width, height = min(tile, w - x), min(tile, h - y)
-            block = np.stack([a[top : y + height + pad, left : x + width + pad] for a in batch])
-            out = process(block)
-            dy, dx = 4 * (y - top), 4 * (x - left)
-            for dst, src in zip(result, out):
-                crop = src[dy : dy + height * 4, dx : dx + width * 4]
-                if s != 4:
-                    crop = cv.resize(crop, (width * s, height * s), interpolation=cv.INTER_AREA)
-                roi = dst[y * s : (y + height) * s, x * s : (x + width) * s]
-                cv.addWeighted(roi, 1 - opt.strength, crop, opt.strength, 0, dst=roi)
-    return result
-
-
-def _scale_equal_tiles(batch, result, opt, process):
-    """Blend tiles of one size into `result`: a new input size would make an ONNX model compile again."""
-    from clipflow.picture.rendering.enhance.onnx_picture import spans
-
-    h, w = batch[0].shape[:2]
-    s, side = opt.scale, process.tile
-    for top, y, bottom in spans(h, side, process.margin):
-        for left, x, right in spans(w, side, process.margin):
-            block = np.stack([a[top : top + side, left : left + side] for a in batch])
-            down, across = side - block.shape[1], side - block.shape[2]
-            if down or across:
+    side = getattr(process, "tile", None)
+    rows, columns = (_tile_spans(size, opt.model, process) for size in (h, w))
+    for top, end_y, y, bottom in rows:
+        for left, end_x, x, right in columns:
+            block = np.stack([a[top:end_y, left:end_x] for a in batch])
+            # A new input size would make an ONNX model compile again.
+            if side is not None and block.shape[1:3] != (side, side):
+                down, across = side - block.shape[1], side - block.shape[2]
                 block = np.pad(block, ((0, 0), (0, down), (0, across), (0, 0)), mode="edge")
             for dst, src in zip(result, process(block)):
                 crop = src[4 * (y - top) : 4 * (bottom - top), 4 * (x - left) : 4 * (right - left)]

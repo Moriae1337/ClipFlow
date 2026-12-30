@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from clipflow.core.contracts.effects.blur import Blur, BlurSample
 from clipflow.core.contracts.mask import Mask
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarHandle, ScalarKey
-from clipflow.source.color import measure_chroma, measure_luma, measure_palette
+from clipflow.source.color import measure_chroma, measure_luma, measure_palette, measure_rgb
 
 
 @pytest.mark.parametrize("depth,low,high", [(8, 16, 235)])
@@ -26,6 +26,13 @@ def test_nominal_range(depth, low, high):
     json.dumps(result, allow_nan=False)
 
 
+@pytest.mark.parametrize("measure", [measure_rgb, measure_palette])
+def test_reject_rgb_codes_outside_declared_depth(measure):
+    rgb = np.array([[[0, 1023, 1024]]], dtype=np.uint16)
+    with pytest.raises(ValueError, match="declared depth"):
+        measure(rgb, bit_depth=10)
+
+
 def test_mismatched_planes():
     u = np.zeros((2, 2), dtype=np.uint8)
     with pytest.raises(ValueError):
@@ -39,6 +46,15 @@ def test_zero_area_rotation_and_inversion(shape):
     rotated = Mask(shape=shape, width=0.8, height=0.1, angle_deg=90).sample(1, width=100, height=100)
     assert rotated.coverage(50, 80) == 1
     assert rotated.coverage(80, 50) == 0
+
+
+@pytest.mark.parametrize("angle", [-90, 0, 45, 90, 180, 270, 450])
+def test_raster_and_point_masks_agree_on_hard_edges(angle):
+    from clipflow.picture.rendering.raster.stack_cpu import mask_coverage
+
+    mask = Mask(shape="rectangle", width=0.5, height=0.25, angle_deg=angle).sample(0, width=6, height=4)
+    expected = [[mask.coverage(x + 0.5, y + 0.5) for x in range(6)] for y in range(4)]
+    np.testing.assert_array_equal(mask_coverage(mask, 6, 4), expected)
 
 
 def test_rectangle_corner_and_pixel_center():

@@ -12,10 +12,8 @@ import av
 import cv2
 import numpy as np
 
-from clipflow.core.contracts.mask import MaskRegistry
-from clipflow.picture.rendering.overlay_sources import base_composition
+from clipflow.picture.rendering.stream_info import frame_count, preview_stream
 from clipflow.picture.segmentation.mask_registry import MaskRegistryStore
-from clipflow.picture.segmentation.mask_tools import enclosed_areas
 from clipflow.picture.segmentation.storage import MaskRevision
 
 
@@ -183,11 +181,11 @@ def registry(ws):
     return store
 
 
-def _frames(path, start, count, fmt):
+def _frames(path, start, count):
     with av.open(str(path)) as media:
         for index, frame in enumerate(media.decode(video=0)):
             if index >= start:
-                yield frame.to_ndarray(format=fmt)
+                yield frame.to_ndarray(format="bgr24")
             if index + 1 == start + count:
                 return
     raise ValueError("Incomplete mask interval.")
@@ -195,45 +193,37 @@ def _frames(path, start, count, fmt):
 
 def _source(ws, video, start, count):
     path = ws.video(video, allow_generated=True)
-    grid = base_composition(path, path.relative_to(ws.root).as_posix(), "mask")
-    if start < 0 or count <= 0 or start + count > grid.duration_frames:
+    meta = preview_stream(path, any_color=True)  # Finding a shape needs no exact color.
+    if meta.get("avg_frame_rate") in (None, "0/0") or meta.get("r_frame_rate") in (None, "0/0"):
+        raise ValueError("Base video must declare a usable frame rate")
+    rate = Fraction(meta["avg_frame_rate"])
+    if rate != Fraction(meta["r_frame_rate"]) or not 1 <= rate <= 240:
+        raise ValueError("Use a constant-rate base video between 1 and 240 fps")
+    total = frame_count(path)
+    if start < 0 or count <= 0 or start + count > total:
         raise ValueError("Invalid mask frame interval.")
-    return path, grid
-
-
-def key_video(ws, video, mask_id, start, count, key):
-    """Generate a keyed revision from straight RGBA frames."""
-    path, grid = _source(ws, video, start, count)
-    result = registry(ws).register_key(
-        mask_id,
-        _frames(path, start, count, "rgba"),
-        source_id=grid.layers[0].source_id,
-        start_frame=start,
-        fps=grid.fps,
-        **key.model_dump(),
-    )
-    return {"mask_id": mask_id, **result.model_dump(mode="json")}
+    return path, meta, rate, total
 
 
 def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negative, model, previous=None, *, ranked=False):
     """Track from a prompt or replace only the tail of an existing revision."""
     store = registry(ws)
-    path, grid = _source(ws, video, start, count)
+    path, meta, rate, total = _source(ws, video, start, count)
     index = seed_frame - start
     if not 0 <= index < count:
         raise ValueError("Seed must fall inside the selected interval.")
-    source = grid.layers[0].source_id
+    source = path.relative_to(ws.root).as_posix()
     if previous:
         previous.track.validate_compatibility(
             source_id=source,
-            width=grid.width,
-            height=grid.height,
-            fps=grid.fps,
-            total_frames=grid.duration_frames,
+            width=meta["width"],
+            height=meta["height"],
+            fps=rate,
+            total_frames=total,
         )
     with _session(model) as predictors, TemporaryDirectory() as folder:
         first = index if previous else 0
-        for i, frame in enumerate(_frames(path, start + first, count - first, "bgr24")):
+        for i, frame in enumerate(_frames(path, start + first, count - first)):
             if i == index - first:
                 try:
                     seed = predictors.image.segment(
@@ -262,7 +252,7 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
             if previous
             else MaskRevision(masks)
         )
-    track = store.storage.save(revision, source_id=source, start_frame=start, fps=grid.fps)
+    track = store.storage.save(revision, source_id=source, start_frame=start, fps=rate)
     recipe = dict(seed_frame=seed_frame, box=box, positive=positive, negative=negative, model=model)
     if ranked:
         recipe["ranked"] = True
@@ -274,11 +264,8 @@ def segment(ws, video, mask_id, start, count, seed_frame, box, positive, negativ
 
 def correct(ws, mask_id, frame, box, positive, negative, model, version, *, ranked=False):
     """Keep earlier masks intact when prompting a replacement at an absolute frame."""
-    store = registry(ws)
-    record = MaskRegistry(masks=store.list_masks()).get(mask_id)
-    number = record.active_version if version is None else version
-    track = record.resolve(number)
-    entry = next(v for v in record.versions if v.version == number)
+    entry = registry(ws).snapshot().get(mask_id).entry(version)
+    track = entry.track
     return segment(
         ws,
         track.source_id,
@@ -301,19 +288,27 @@ def inspect_frame(ws, mask_id, frame, version):
     track = store.resolve(mask_id, version)
     mask = store.storage.read_frame(track, frame)
     path = ws.video(track.source_id, allow_generated=True)
-    image = next(_frames(path, frame, 1, "bgr24"))
+    image = next(_frames(path, frame, 1))
     weight = mask[..., None].astype(np.float32) / 510
     preview = image * (1 - weight) + weight * np.array([240, 200, 12])
     return [cv2.imencode(".png", item)[1].tobytes() for item in (mask, preview.astype(np.uint8))]
+
+
+def _enclosed_areas(mask: np.ndarray) -> np.ndarray:
+    """Measure eight-connected gaps that do not touch the frame border."""
+    _, _, stats, _ = cv2.connectedComponentsWithStats((mask < 128).astype(np.uint8), connectivity=8)
+    x, y, width, height, area = stats[1:].T
+    inside = (x > 0) & (y > 0) & (x + width < mask.shape[1]) & (y + height < mask.shape[0])
+    return area[inside]
 
 
 def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, count=5, video=None):
     """Review up to eight absolute frame indices from a single registry snapshot."""
 
     store = registry(ws)
-    item = MaskRegistry(masks=store.list_masks()).get(mask_id)
-    number = item.active_version if version is None else version
-    track = item.resolve(number)
+    item = store.snapshot().get(mask_id)
+    entry = item.entry(version)
+    number, track = entry.version, entry.track
     if video is not None and ws.video(video, allow_generated=True) != ws.video(track.source_id, allow_generated=True):
         raise ValueError("The selected mask version belongs to a different video.")
     prior = item.resolve(compare_to) if compare_to is not None else None
@@ -344,13 +339,13 @@ def inspect_sequence(ws, mask_id, version=None, compare_to=None, frames=None, co
         chosen = sorted(frames)
     path = ws.video(track.source_id, allow_generated=True)
     columns, stats = [], []
-    for i, image in enumerate(_frames(path, chosen[0], chosen[-1] - chosen[0] + 1, "bgr24"), chosen[0]):
+    for i, image in enumerate(_frames(path, chosen[0], chosen[-1] - chosen[0] + 1), chosen[0]):
         if i not in chosen:
             continue
         mask = store.storage.read_frame(track, i)
         before = store.storage.read_frame(prior, i) if prior else None
         column, info = review_column(image, mask, i, number, before, compare_to)
-        holes = enclosed_areas(mask)
+        holes = _enclosed_areas(mask)
         if holes.size:
             info["enclosed_gaps"] = dict(count=int(holes.size), min_px=int(holes.min()), max_px=int(holes.max()))
         columns.append(column)

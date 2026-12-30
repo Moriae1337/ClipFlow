@@ -16,7 +16,7 @@ from clipflow.core.contracts.sound.sfx import SoundControls, SoundManifest
 from clipflow.core.files import StagingDirectory, digest_json, direct
 from clipflow.core.project_folder import REFERENCE, save_location
 from clipflow.core.workspace import Workspace
-from clipflow.sound.mix.pcm import RATE
+from clipflow.sound.mix.pcm import RATE, wav_bytes
 
 
 def render_pcm(render, controls: SoundControls) -> np.ndarray:
@@ -46,15 +46,8 @@ def fingerprint(pcm: np.ndarray) -> list[float]:
     return (vector / np.linalg.norm(vector)).round(7).tolist()
 
 
-def wav_bytes(pcm: np.ndarray) -> bytes:
-    """Encode a canonical recording for exact replay and duplicate checks."""
-    buffer = BytesIO()
-    sf.write(buffer, pcm, RATE, format="WAV", subtype="PCM_16")
-    return buffer.getvalue()
-
-
 _DRAFT = r"output/mcp/custom-sfx-[a-f0-9]{32}/sfxs"
-_LIBRARY = rf"(?:shared:sfx|{REFERENCE}|sfxs)/custom/[a-f0-9]{{24}}"
+_LIBRARY = rf"(?:shared:sfx|{REFERENCE}|(?:\.clipflow-library/)?sfxs)/custom/[a-f0-9]{{24}}"
 _NAME = r"/[a-z0-9-]{1,40}-[a-f0-9]{20}\.wav"
 
 
@@ -83,14 +76,22 @@ def _record(path: str, info: SoundManifest) -> dict:
 
 def _write(folder, info, script, wav):
     folder.mkdir()
+    name = _name(info)
     (folder / "generator.py").write_bytes(script)
     (folder / "manifest.json").write_text(info.model_dump_json(indent=2), encoding="utf8")
     sheet = StringIO()
     writer = csv.writer(sheet)
     writer.writerow(["path", "title", "caption_1", "tags"])
-    writer.writerow([_name(info), info.title, info.description, ";".join(info.tags)])
+    writer.writerow([name, info.title, info.description, ";".join(info.tags)])
     (folder / "CREDITS.csv").write_bytes(sheet.getvalue().encode())
-    (folder / _name(info)).write_bytes(wav)
+    (folder / name).write_bytes(wav)
+    return name
+
+
+def _draft(ws, info, script, wav):
+    folder = ws.create_run("custom-sfx-" + uuid4().hex) / "sfxs"
+    name = _write(folder, info, script, wav)
+    return _record((folder / name).relative_to(ws.root).as_posix(), info)
 
 
 def render_sfx_draft(workspace, render, parameters, *, title, description, tags, seed=0, peak_db=-12) -> dict:
@@ -112,14 +113,12 @@ def render_sfx_draft(workspace, render, parameters, *, title, description, tags,
     info = SoundManifest(**controls.model_dump(), title=title, description=description, tags=tags,
                          samples=len(pcm), channels=pcm.shape[1], generator_sha256=sha256(script).hexdigest(),
                          wav_sha256=sha256(wav).hexdigest(), fingerprint=fingerprint(pcm))
-    folder = ws.create_run("custom-sfx-" + uuid4().hex) / "sfxs"
-    _write(folder, info, script, wav)
-    return _record((folder / _name(info)).relative_to(ws.root).as_posix(), info)
+    return _draft(ws, info, script, wav)
 
 
 def _verify(ws, path):
     if not re.fullmatch(f"(?:{_DRAFT}|{_LIBRARY}){_NAME}", path):
-        raise ValueError("Expected a generated custom sound path.")
+        raise ValueError("Expected a generated custom sound path. Library sounds have no generator: use the file as it is.")
     file = ws.sound_effect(path)
     if ":" not in path and file != ws.root / path:
         raise ValueError("Redirected custom sound.")
@@ -142,8 +141,8 @@ def _verify(ws, path):
     return info, script, wav
 
 
-def _library(personal):
-    root, prefix = save_location("sfx", personal)
+def _library(ws, personal):
+    root, prefix = save_location(ws.root, "sfx", personal)
     return direct(root / "custom"), prefix + "/custom"
 
 
@@ -173,7 +172,7 @@ def publish_sfx(ws: Workspace, path: str, personal=False, check_only=False) -> d
         personal: Save to the shared library even when the user chose a project folder.
     """
     info, script, wav = _verify(ws, path)
-    folder, prefix = _library(personal)
+    folder, prefix = _library(ws, personal)
     target = folder / info.wav_sha256[:24]
     similar = _similar(folder, prefix, info)
     reused = target.exists()
@@ -202,12 +201,11 @@ def publish_sfx(ws: Workspace, path: str, personal=False, check_only=False) -> d
 def checkout_sfx(ws: Workspace, path: str) -> dict:
     """Copy a verified package into the project without executing its Python code."""
     info, script, wav = _verify(ws, path)
-    folder = ws.create_run("custom-sfx-" + uuid4().hex) / "sfxs"
-    _write(folder, info, script, wav)
-    local = folder.relative_to(ws.root).as_posix()
+    record = _draft(ws, info, script, wav)
+    local = Path(record["path"]).parent.as_posix()
     return dict(source=f"{local}/generator.py", manifest=f"{local}/manifest.json",
                 next="Review the copied Python before importing. Use render_sfx_draft with changed controls.",
-                **_record(f"{local}/{_name(info)}", info))
+                **record)
 
 
 def enrich_sounds(ws: Workspace, result: dict) -> dict:
@@ -218,7 +216,7 @@ def enrich_sounds(ws: Workspace, result: dict) -> dict:
             try:
                 info, _, _ = _verify(ws, path)
                 row.update(title=info.title, parameters=info.parameters, duration=info.samples / RATE,
-                           editable="python", action="source")
+                           editable="python")
             except (OSError, ValueError):
                 row["editable"] = False
     return result

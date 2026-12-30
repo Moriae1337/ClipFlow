@@ -1,4 +1,4 @@
-"""The changes tab (D): every version with what changed in it and, folded, what the agent did for it."""
+"""Live activity and version changes in a single player panel."""
 
 import time
 from html import escape
@@ -16,20 +16,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from clipflow.live import activity, journal
-from clipflow.live.feedback import answered
-from clipflow.live.reasons import reasons
-from clipflow.live.version_changes import changes_between
-from clipflow.live.window.panels.notes import (
-    AMBER,
-    CHANGE,
-    DIM,
-    GREEN,
-    RED,
-    STATUS_COLORS,
-    TEXT,
-    version_label,
-)
+from clipflow.live.review import descriptions, journal
+from clipflow.live.review.feedback import answered
+from clipflow.live.review.version_changes import changes_between
+from clipflow.live.window.panels.notes import CHANGE, STATUS_COLORS, TEXT, version_label
+from clipflow.live.window.style import ACCENT, AMBER, DIM, GREEN, RED
 
 AGENT = "#AFA9EC"  # The agent's own words: a different colour from ClipFlow's facts.
 # How an agent action ended: colour and word. Successful ones need no word.
@@ -56,28 +47,30 @@ def took(ms: int) -> str:
 
 
 def action_row(entry: dict, version: str = "") -> str:
-    """One list line for an agent action: clock time, what, how often, how long and how it ended."""
+    """Format a file event or agent operation in the project history."""
+    at = time.strftime("%H:%M:%S", time.localtime(entry["at"]))
+    status = ENDS.get(entry["phase"], (RED, entry["phase"]))[1]
+    prefix = f"{at}   {entry['source']:<6}  {status or 'done':<9}   "
+    if entry["kind"] == "file":
+        return prefix + entry["text"]
     parts = [entry["text"] + (f"  \u00d7{entry['count']}" if entry["count"] > 1 else "")]
-    parts += [part for part in (f"\u2192 {version}" if version else "", took(entry["ms"]),
-                                ENDS.get(entry["phase"], (RED, entry["phase"]))[1], entry["note"]) if part]
-    return f"{time.strftime('%H:%M', time.localtime(entry['at']))}   " + "  \u00b7  ".join(parts)
+    parts += [part for part in (f"\u2192 {version}" if version else "", took(entry["ms"]), entry["note"]) if part]
+    return prefix + "  \u00b7  ".join(parts)
 
 
-def summary(entries: list[dict]) -> str:
-    """The folded line over a group of agent actions."""
-    total = sum(entry["count"] for entry in entries)
-    failed = sum(entry["count"] for entry in entries if entry["phase"] not in ENDS)
-    parts = [f"{total} agent action{'s' if total != 1 else ''}", took(sum(entry["ms"] for entry in entries)),
+def summary(calls: list[dict], files: int) -> str:
+    """Summarize agent work separately from file events."""
+    total = sum(entry["count"] for entry in calls)
+    failed = sum(entry["count"] for entry in calls if entry["phase"] not in ENDS)
+    parts = [f"{total} agent action{'s' if total != 1 else ''}" if total else "",
+             took(sum(entry["ms"] for entry in calls)),
+             f"{files} file event{'s' if files != 1 else ''}" if files else "",
              f"{failed} not successful" if failed else ""]
     return "  \u00b7  ".join(part for part in parts if part)
 
 
 class ChangePanel(QFrame):
-    """List the versions in order, newest at the bottom; the one on screen shows its changes and picking a row goes there.
-
-    User notes this version answers come first, so a viewer sees what changed because of them. Agent actions
-    belong to the version published after them and stay folded until their line is clicked.
-    """
+    """Show recent work below the versions and fold earlier events under each published version."""
 
     opened = Signal(int, object)  # A version's index, and seconds on it or None.
     wanted = Signal(str, str, str)  # A search result's Library tab, title and id.
@@ -90,14 +83,14 @@ class ChangePanel(QFrame):
         self.delay.timeout.connect(self._compare)
         self.answered_in: dict[str, str] = {}
         self.setStyleSheet(f"ChangePanel {{ border-left: 2px solid {CHANGE}; }}"
-                           f" QListWidget {{ background: #15181A; border: none; color: {TEXT}; }}"
-                           f" QListWidget::item:selected {{ background: #1F3A33; color: white; }}")
+                           f" QListWidget {{ background: palette(alternate-base); border: none; color: {TEXT}; }}"
+                           f" QListWidget::item:selected {{ background: palette(highlight); color: white; }}")
         self.changes: Optional[list[dict]] = None
         self.answers: list[dict] = []
         self.version: Optional[int] = None  # The version on screen, which the changes and answers are of.
         self.entries: list[dict] = []
         self.versions: dict[str, int] = {}  # Snapshot key -> version index.
-        self.unfolded: set[Optional[str]] = set()  # Versions whose agent actions show; None is work since the last one.
+        self.unfolded: set[Optional[str]] = {None}  # Show work since the last version by default.
         self.searches: set[float] = set()  # Start times of the searches whose results show.
         self.read: Optional[tuple] = None  # The state of the journal and versions shown now.
         self.marked: Optional[int] = None  # The version the list was last scrolled for.
@@ -106,13 +99,21 @@ class ChangePanel(QFrame):
         column.setContentsMargins(10, 4, 4, 4)
         column.setSpacing(3)
         header = QHBoxLayout()
+        heading = QLabel("Changes")
+        heading.setStyleSheet(f"color: {ACCENT};")
+        header.addWidget(heading)
+        header.addSpacing(10)
         self.title = QLabel()
-        self.title.setStyleSheet(f"color: {CHANGE};")
+        self.title.setStyleSheet(f"color: {DIM};")
         self.title.setWordWrap(True)
+        header.addWidget(self.title, 1)
+        self.status = QLabel()
+        self.status.setStyleSheet(f"color: {AMBER};")
+        header.addWidget(self.status)
+        header.addSpacing(8)
         close = QPushButton("close")
         close.setToolTip("D or Esc")
         close.clicked.connect(self.toggle)
-        header.addWidget(self.title, 1)
         header.addWidget(close)
         column.addLayout(header)
         self.list = QListWidget()
@@ -130,21 +131,10 @@ class ChangePanel(QFrame):
         column.addWidget(self.reasons)
         self.hide()
 
-    def show_reasons(self, items: list[dict]):
-        """Show what the agent said about this version: why it made it and what it checked."""
-        lines = []
-        for item in items:
-            stage = escape(str(item.get("stage") or ""))
-            if item["kind"] == "made":
-                head = f"<b>agent &rsaquo; why ({stage})</b>"
-                said = escape(item["intent"]) + " &mdash; " if item.get("intent") else ""
-            else:
-                head = f"agent &rsaquo; checked {stage}"
-                said = ""
-            notes = "".join(f"<br>&nbsp;&nbsp;&middot; {escape(note)}" for note in item.get("notes", []))
-            lines.append(f"{head}: {said}{escape(item.get('text') or '')}{notes}")
-        self.reasons.setText("<br>".join(lines))
-        self.reasons.setVisible(bool(lines))
+    def show_reason(self, why: Optional[str]):
+        """Keep the agent's description separate from the computed changes."""
+        self.reasons.setText(f"<b>agent &rsaquo; why</b>: {escape(why)}" if why else "")
+        self.reasons.setVisible(bool(why))
 
     def show_answered(self, found: dict):
         self.answered_in = found
@@ -161,8 +151,9 @@ class ChangePanel(QFrame):
             return
         self.changes, self.answers, self.version = None, [], index
         self.title.setText(f"{version_label(index)}: comparing with the previous version...")
-        self.show_reasons([])
-        self._fill()
+        self.show_reason(None)
+        if not self.isHidden():
+            self._fill()
         if index > 0 and self.isHidden():
             # Skip full video comparisons for versions the viewer just passes through.
             self.delay.start(350)
@@ -180,7 +171,7 @@ class ChangePanel(QFrame):
         folder, viewed = self.viewer.session.folder, self.viewer.session.viewed
 
         def work():
-            said = reasons(folder, viewed).get(activity.revision_key(path), [])
+            said = descriptions.read(path)
             return index, changes_between(paths, index), said, answered(folder, viewed)
 
         self.viewer.run_job("changes", work, self._loaded)
@@ -202,7 +193,7 @@ class ChangePanel(QFrame):
         self.version = index
         title = version_label(index)
         if index == 0:
-            text = f"{title} is the first version: nothing to compare with."
+            text = f"{title}  \u00b7  first version"
         else:
             prefix = f"{title} vs {version_label(index - 1)}: "
             if changes is None:
@@ -215,7 +206,7 @@ class ChangePanel(QFrame):
             else:
                 text = prefix + "the plans are the same."
         self.title.setText(text)
-        self.show_reasons(said)
+        self.show_reason(said)
         self.show_answers()
         self.viewer.changes_button.setStyleSheet(f"color: {CHANGE};" if changes or said or self.answers else "")
         self.viewer.draw_rail()
@@ -233,13 +224,15 @@ class ChangePanel(QFrame):
             seconds = times[frame] if frame is not None and 0 <= frame < len(times) else None
             answers.append(dict(seconds=seconds, text=note["text"], status=note["status"], reply=note["reply"]))
         self.answers = answers
-        self._fill()
+        if not self.isHidden():
+            self._fill()
 
     def toggle(self):
         if self.isHidden():
             if not self.viewer.close_strips(self):
                 return
             self.show()
+            self._fill()
             self.load_history()
         else:
             self.hide()
@@ -247,12 +240,12 @@ class ChangePanel(QFrame):
         self.viewer.draw_rail()
 
     def show_history(self, entries: list[dict], versions: dict[str, int]):
-        """Show the journal (`clipflow.live.journal.entries`) under `versions`: snapshot key to index."""
+        """Show the journal (`clipflow.live.review.journal.entries`) under `versions`: snapshot key to index."""
         self.entries, self.versions = entries, versions
         if not versions:
             self.version, self.changes, self.answers = None, [], []
-            self.title.setText("No versions yet." if entries else "Nothing here yet: no versions and no agent actions.")
-            self.show_reasons([])
+            self.title.setText("" if entries else "Waiting for changes")
+            self.show_reason(None)
         self._fill()
 
     def _row(self, text: str, color: str, action: tuple = (), tip: str = "", bold: bool = False):
@@ -268,27 +261,43 @@ class ChangePanel(QFrame):
         self.rows.append(action)
 
     def _actions(self, key: Optional[str], entries: list[dict]):
-        """Add the folded line of a group of actions, and the actions themselves when it is unfolded."""
+        """Show recent events directly and group earlier ones by version."""
         if not entries:
             return
+        if not self.versions:
+            for entry in entries:
+                self._action(entry)
+            return
         unfolded = key in self.unfolded
-        color = RED if any(entry["phase"] not in ENDS for entry in entries) else AGENT
-        latest = f"  \u00b7  last: {action_row(entries[-1])}" if key is None and not unfolded else ""
+        calls = [entry for entry in entries if entry["kind"] == "call"]
+        color = RED if any(entry["phase"] not in ENDS for entry in calls) else DIM
         arrow = "\u25be" if unfolded else "\u25b8"
-        self._row(f"    {arrow} {summary(entries)}{latest}", color, ("fold", key),
-                  "Click to show or hide what the agent did")
+        label = summary(calls, len(entries) - len(calls))
+        if key is None:
+            latest = version_label(max(self.versions.values()))
+            text = f"{arrow} Since {latest}  \u00b7  {label}"
+        else:
+            text = f"    {arrow} {label}"
+        self._row(text, color, ("fold", key), "Show or hide project events")
         for entry in entries if unfolded else ():
-            version = self.versions.get(entry["version"])
-            text = action_row(entry, version_label(version) if version is not None else "")
-            action: tuple = ("open", version, entry["seconds"]) if version is not None else ()
-            if entry["found"]:
-                text += f"  \u00b7  {len(entry['found'])} found"
-                action = ("results", entry["at"])
-            self._row(f"        {text}", ENDS.get(entry["phase"], (RED, ""))[0], action, text)
-            for place, row in enumerate(entry["found"] if entry["at"] in self.searches else (), 1):
-                self._row(f"{' ' * 17}{place:>2}  {row['title']}" + ("  \u2190 used" if row["used"] else ""),
-                          GREEN if row["used"] else TEXT, ("show", entry["tab"], row["title"], row["key"]),
-                          "Click to see or hear it in the Library")
+            self._action(entry)
+
+    def _action(self, entry: dict):
+        if entry["kind"] == "file":
+            self._row(action_row(entry), TEXT)
+            return
+        version = self.versions.get(entry["version"])
+        text = action_row(entry, version_label(version) if version is not None else "")
+        action: tuple = ("open", version, entry["seconds"]) if version is not None else ()
+        if entry["found"]:
+            text += f"  \u00b7  {len(entry['found'])} found"
+            action = ("results", entry["at"])
+        color = TEXT if entry["phase"] == "done" else ENDS.get(entry["phase"], (RED, ""))[0]
+        self._row(text, color, action, text)
+        for place, row in enumerate(entry["found"] if entry["at"] in self.searches else (), 1):
+            self._row(f"{' ' * 17}{place:>2}  {row['title']}" + ("  \u2190 used" if row["used"] else ""),
+                      GREEN if row["used"] else TEXT, ("show", entry["tab"], row["title"], row["key"]),
+                      "Click to see or hear it in the Library")
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -297,19 +306,35 @@ class ChangePanel(QFrame):
     def _fill(self, stay: bool = False):
         """Rebuild the rows. The list follows its end, or the version just opened, unless told to `stay`."""
         bar = self.list.verticalScrollBar()
-        position, heading_row = bar.value(), None
+        position = bar.value()
         at_end = position >= bar.maximum() - 2
+        self.list.clear()
+        self.rows = []
+        heading_row = self._change_rows()
+        self.list.setVisible(bool(self.rows))
+        self.list.doItemsLayout()  # Qt measures new rows later; until then the bar is short and would cut `position`.
+        bar.setValue(position)
+        if at_end and not stay:
+            self.list.scrollToBottom()
+        if heading_row is not None:
+            self.list.scrollToItem(self.list.item(heading_row))
+
+    def _change_rows(self) -> Optional[int]:
+        heading_row = None
         groups: dict[Optional[str], list[dict]] = {}
         published: dict[str, dict] = {}
         waiting: list[dict] = []
+        running: list[dict] = []
         for entry in self.entries:
             if entry["kind"] == "version" and entry["version"] in self.versions:
                 published[entry["version"]] = entry
                 groups[entry["version"]], waiting = waiting, []
-            elif entry["kind"] == "call":
+            elif entry["kind"] == "call" and entry["phase"] == "working":
+                running.append(entry)
+            elif entry["kind"] in ("call", "file"):
                 waiting.append(entry)
-        self.list.clear()
-        self.rows = []
+        count = sum(entry["count"] for entry in running)
+        self.status.setText(f"{count} running" if count else "")
         for key, index in self.versions.items():
             made = published.get(key)
             heading = version_label(index)
@@ -324,19 +349,11 @@ class ChangePanel(QFrame):
             self._actions(key, groups.get(key, []))
         if not self.versions:
             self._version_rows()  # The history has not been read yet.
-        if waiting:
-            working = waiting[-1]["phase"] == "working"
-            self._row("Now  \u00b7  the agent is working" if working else "Since the last version",
-                      AMBER if working else TEXT, bold=True)
-            self._actions(None, waiting)
-        self.list.setVisible(bool(self.rows))
+        self._actions(None, waiting)
+        for entry in running:
+            self._action(entry)
         opened, self.marked = self.version != self.marked, self.version
-        self.list.doItemsLayout()  # Qt measures new rows later; until then the bar is short and would cut `position`.
-        bar.setValue(position)
-        if at_end and not stay:
-            self.list.scrollToBottom()
-        if opened and heading_row is not None:
-            self.list.scrollToItem(self.list.item(heading_row))
+        return heading_row if opened else None
 
     def _version_rows(self):
         """Add the answered notes and the changes of the version on screen."""

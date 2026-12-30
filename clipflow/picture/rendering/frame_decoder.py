@@ -1,11 +1,14 @@
 """Decode exact source frames and pipe packed frames to FFmpeg."""
 
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import chain
 from math import floor, isfinite
-from typing import TYPE_CHECKING, BinaryIO, Generator, Iterable
+from typing import TYPE_CHECKING, BinaryIO, Callable, Generator, Iterable, cast
 
+from clipflow.core import processes
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock
 
 if TYPE_CHECKING:
@@ -146,3 +149,30 @@ def raw_video_input(
         "-i",
         "pipe:0",
     ]
+
+
+def encode_preview(
+    cmd: list[str], write: Callable[[BinaryIO], None], *, mapped: bool
+) -> subprocess.CompletedProcess:
+    """Stream frames to FFmpeg and reap it even if the frame producer fails."""
+    # A file drains diagnostics while FFmpeg waits for more frames.
+    with (
+        tempfile.TemporaryFile() as log,
+        processes.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process,
+    ):
+        try:
+            with cast(BinaryIO, process.stdin) as stream:
+                write(stream)
+            code = process.wait()
+        except BaseException as exc:
+            process.kill()
+            process.wait()
+            if isinstance(exc, OSError if mapped else BrokenPipeError):
+                log.seek(0)
+                detail = log.read().decode(errors="replace")
+                if mapped:
+                    raise RuntimeError(f"Mapped preview failed: {detail.strip() or exc}") from exc
+                raise RuntimeError(detail or "Effect pipe closed.") from exc
+            raise
+        log.seek(0)
+        return subprocess.CompletedProcess(cmd, code, stderr=log.read().decode(errors="replace"))

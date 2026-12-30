@@ -13,15 +13,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _movie(tmp_path, *, fps=30, count=4, alpha=0.5, prores=False, audio=False, gap=False):
-    """Write a tiny MOV, optionally delaying frames from index two onward."""
+def _movie(tmp_path, *, fps=30, count=4, alpha=0.5, prores=False):
+    """Write a tiny MOV with a constant alpha channel."""
     movie = tmp_path / "title.mov"
     source = f"color=red@{alpha}:s=64x36:r={fps},format=argb"
     args = ["ffmpeg", "-v", "error", "-nostdin", "-n", "-f", "lavfi", "-i", source]
-    if audio:
-        args += ["-f", "lavfi", "-i", "anullsrc=r=8000:d=0.1", "-c:a", "pcm_s16le"]
-    if gap:
-        args += ["-vf", "setpts='N+gte(N,2)'", "-fps_mode", "passthrough"]
     if prores:
         args += ["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"]
     else:

@@ -1,96 +1,87 @@
 """Exercise portable components through two independent MCP projects."""
 
-import subprocess
-
-import numpy as np
 import pytest
-import soundfile as sf
-from mcp.server.fastmcp.exceptions import ToolError
 
-from clipflow.core.contracts.plan import TimelineClip
 from clipflow.core.paths import library_root
-from tests.helpers.library import TEXT, call, style_projects
-from tests.integration.mcp.test_codex_workflow import call as workflow
+from clipflow.core.workspace import Workspace
+from clipflow.editing import components
+from clipflow.sdk import save_style
+from tests.helpers.compact import review as workflow
+from tests.helpers.library import TEXT, style_projects
 
 projects = pytest.fixture(style_projects)
 
 
-def create(server):
-    motion = call(server, "save_component", preset=dict(
+def create(root):
+    ws = Workspace(root)
+    motion = components.save(ws, dict(
         kind="motion", name="Punch", effects=[dict(kind="transform", scale=1.2)],
         motion_blur=dict(samples=4), time_map=dict(keyframes=[
             dict(at=0, source=0, outgoing=dict(speed=0.5)), dict(at=1, source=1)])))
-    color = call(server, "save_component", preset=dict(kind="color", name="Night", exposure=-0.3))
-    recipe = {"format": "clipflow.audio-dsp/1", "nodes": [dict(op="scale", source=0, factor=0.5)]}
-    dsp = call(server, "save_dsp", tool="mix_audio", recipe=recipe)
-    return [item["ref"] for item in (motion, color, dsp)]
+    color = components.save(ws, dict(kind="color", name="Night", exposure=-0.3))
+    return [motion["ref"], color["ref"]]
 
 
 def offer(server):
-    return workflow(server, op="publish", task_scope="targeted", video="preview.mp4",
+    return workflow(server, op="publish", video="preview.mp4",
                     why="Boost contrast at 0.1s to separate the road.")["library_offer"]
 
 
 def test_chat_then_reuse(projects):
-    (root, first), (other, second) = projects
-    refs = create(first)
-    assert call(second, "components") == {"components": []}
+    (root, first), (other, _) = projects
+    ws = Workspace(other)
+    refs = create(root)
+    assert not any(components.available(ws, ref, True) for ref in refs)
     proposal = offer(first)
-    assert {row["kind"] for row in proposal["items"]} == {"Audio DSP", "Motion preset", "Color preset"}
-    assert call(second, "components") == {"components": []}
+    assert {row["kind"] for row in proposal["items"]} == {"Motion preset", "Color preset"}
+    assert not any(components.available(ws, ref, True) for ref in refs)
     result = workflow(first, op="library", offer_id=proposal["offer_id"], selection="all")
-    assert len(result["saved"]) == 3
-    assert {row["ref"] for row in call(second, "components")["components"]} == set(refs)
-    assert len(call(first, "components")["components"]) == 3
-    update = call(second, "component", ref=refs[0], duration=2, source_start=5, source_end=9)["clip_update"]
-    clip = TimelineClip(asset_path="road.mp4", timeline_start=1, timeline_end=3, source_start=5, source_end=9, **update)
-    assert clip.time_map.keyframes[0].outgoing.speed == 1
-    assert clip.effect_stack.motion_blur.samples == 4
-    assert call(second, "component", ref=refs[1])["grade"]["exposure"] == -0.3
-    sf.write(other / "hit.wav", np.full(400, 0.5), 8000, subtype="PCM_16")
-    processed = call(second, "process", tool="mix_audio", recipe_id=refs[2].split(":")[1], audio="hit.wav", measure_only=True)
-    assert processed["output_levels"]["peak"] == 0.25
+    assert len(result["saved"]) == 2
+    motion, color = (components.read(ws, ref, True) for ref in refs)
+    assert motion.time_map.keyframes[0].outgoing.speed == 0.5
+    assert motion.motion_blur.samples == 4
+    assert color.exposure == -0.3
 
 
 def test_style_pins_and_checks_components(projects):
-    (root, first), (_, second) = projects
-    refs = create(first)
+    (root, _), (other, _) = projects
+    ws = Workspace(other)
+    refs = create(root)
     text = TEXT + " ".join(f"`{ref}`" for ref in refs + refs)
     (root / "style.md").write_text(text + " `motion:invalid`")
-    with pytest.raises(ToolError, match="cannot find"):
-        call(first, "save_style", name="Night", style="style.md")
-    assert not call(second, "components")["components"]
+    with pytest.raises(ValueError, match="cannot find"):
+        save_style(root, name="Night", style="style.md")
+    assert not any(components.available(ws, ref, True) for ref in refs)
     (root / "style.md").write_text(text)
-    assert call(first, "save_style", name="Night", style="style.md")["shared_effects"] == refs
-    assert [row["ref"] for row in call(second, "style", name="Night")["components"]] == refs
+    assert save_style(root, name="Night", style="style.md")["shared_effects"] == refs
+    assert all(components.available(ws, ref, True) for ref in refs)
     next((library_root() / "color-presets").glob("*.json")).write_text("{}")
-    assert call(second, "style", name="Night")["missing"] == [refs[1]]
+    with pytest.raises(ValueError, match="validation"):
+        save_style(root, name="Night", style="style.md", replace=True)
 
 
 def test_selection_rechecks_revision(projects):
-    (root, first), (_, second) = projects
-    create(first)
+    (root, first), (other, _) = projects
+    ws = Workspace(other)
+    motion, color = create(root)
     proposal = offer(first)
     next((root / ".clipflow-library/motion-presets").glob("*.json")).write_text("{}")
     choices = {row["kind"]: row["number"] for row in proposal["items"]}
     result = workflow(first, op="library", offer_id=proposal["offer_id"],
-                      selection=[choices["Motion preset"], choices["Audio DSP"]])
+                      selection=[choices["Motion preset"], choices["Color preset"]])
     assert result["unavailable"] == [choices["Motion preset"]]
-    assert [row["name"] for row in call(second, "components")["components"]] == ["Gain ×0.5"]
+    assert not components.available(ws, motion, True)
+    assert components.read(ws, color, True).name == "Night"
 
 
-def test_direct_publish_and_grade_by_ref(projects):
-    (_, first), (other, second) = projects
+def test_direct_publish(projects):
+    (root, first), (other, _) = projects
     preset = dict(kind="color", name="Edges", vignette={"intensity": 0.25}, exposure=-0.3)
-    ref = call(first, "save_component", preset=preset)["ref"]
-    assert call(first, "publish_component", ref=ref) == {"ref": ref}
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=gray:s=64x64:r=24:d=0.25",
-                    "-vf", "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
-                    "-c:v", "ffv1", str(other / "gray.mkv")], check=True)
-    preview = call(second, "grade", ref=ref, video="gray.mkv", start=0, end=0.2, exposure=0.5)
-    assert preview["vignette"]["intensity"] == 0.25 and preview["exposure"] == 0.5
-    assert (other / preview["preview"]).stat().st_size > 0
-    assert call(second, "component", ref=ref)["grade"]["exposure"] == -0.3
+    ws = Workspace(root)
+    ref = components.save(ws, preset)["ref"]
+    assert components.publish(ws, ref) == {"ref": ref}
+    saved = components.read(Workspace(other), ref, True)
+    assert saved.vignette.intensity == 0.25 and saved.exposure == -0.3
 
 
 def test_reject_invalid_preset(projects):
@@ -98,5 +89,5 @@ def test_reject_invalid_preset(projects):
         dict(kind="color", name="No grade"), dict(kind="color", name="Bad", contrast=5),
         dict(kind="motion", name="Empty"), dict(kind="motion", name="Bad", effects=[dict(kind="python")]),
     ):
-        with pytest.raises(ToolError):
-            call(projects[0][1], "save_component", preset=preset)
+        with pytest.raises(ValueError):
+            components.save(Workspace(projects[0][0]), preset)

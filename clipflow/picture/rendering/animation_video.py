@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import subprocess
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, Callable, Optional
+from typing import Any, BinaryIO, Iterator
 
 import cv2
 import numpy as np
@@ -18,14 +15,14 @@ from clipflow.core.contracts.animation import DEFAULT_GRADIENT, Animation, Effec
 from clipflow.core.contracts.effects.blur import (
     BlurSample,
     DirectionalBlurSample,
-    SharpenSample,
     ZoomBlurSample,
 )
-from clipflow.core.contracts.effects.lights import LIGHT_CONTROLS, LightSample
+from clipflow.core.contracts.effects.lights import LightSample
 from clipflow.core.contracts.effects.transform import Transform2D
-from clipflow.core.files import StagingDirectory, cached_by_file
+from clipflow.core.files import StagingDirectory
 from clipflow.picture.rendering.grade import PrimaryGrade, SelectiveColor, apply_selective, map_rgb
 from clipflow.picture.rendering.raster.stack_cpu import apply_sample, mask_coverage
+from clipflow.picture.rendering.stream_info import frame_count, preview_stream
 
 PROFILES = {
     "preview": (".mp4", "8-bit H.264, AAC"),
@@ -34,77 +31,16 @@ PROFILES = {
 }
 
 
-def has_audio(path: Path) -> bool:
-    """Check whether the first audio stream exists for an OTIO reference."""
-    result = processes.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index",
-         "-of", "json", str(path)], capture_output=True, timeout=60, check=True,
-    )
-    return bool(json.loads(result.stdout)["streams"])
-
-
-def probe_stream(path: Path) -> dict:
-    """Return stream metadata for the first non-cover picture."""
-    return dict(_first_stream(path))
-
-
-@cached_by_file
-def _first_stream(path: Path) -> dict:
-    info = processes.run(
-        ["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_streams", "-of", "json", str(path)],
-        capture_output=True, timeout=60, check=True,
-    )
-    streams = json.loads(info.stdout)["streams"]
-    if not streams:
-        raise ValueError("No video stream.")
-    return streams[0]
-
-
-def shown_size(stream: dict) -> tuple[int, int]:
-    """Return the width and height a player shows, after rotation and pixel aspect."""
-    width, height = stream["width"], stream["height"]
-    across, down = (int(n) for n in stream.get("sample_aspect_ratio", "1:1").split(":"))
-    if across and down:
-        width = round(width * across / down)
-    if any(side.get("rotation", 0) % 180 for side in stream.get("side_data_list", [])):
-        width, height = height, width
-    return width, height
-
-
 def _stop(proc: subprocess.Popen) -> None:
     if proc.poll() is None:
         proc.kill()
     proc.wait()
 
 
-def preview_stream(source: Path) -> dict:
-    """Require an upright square-pixel SDR source for rendering and analysis."""
-    stream = probe_stream(source)
-    width, height = stream["width"], stream["height"]
-    if width % 2 or height % 2 or not 0 < width * height <= 4096 * 2160:
-        raise ValueError("Preview requires even dimensions up to 4096 × 2160 pixels in area.")
-    if stream.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1") or any(
-        side.get("rotation", 0) % 360 for side in stream.get("side_data_list", [])
-    ):
-        raise ValueError("Normalize rotation and pixel aspect before animation.")
-    if stream.get("color_space", "unknown") not in ("bt709", "unknown", "unspecified", "gbr", "rgb") or any(
-        stream.get(name, "unknown") not in ("bt709", "unknown", "unspecified")
-        for name in ("color_transfer", "color_primaries")
-    ):
-        raise ValueError("Convert source to SDR BT.709 before rendering this preview.")
-    return stream
-
-
-def decode_command(source: Path, plan: Animation, frames: Optional[list[int]] = None,
-                   pixel_format: str = "rgb24", *, ranges: Optional[list[tuple[int, int]]] = None) -> list[str]:
-    """Use one presentation clock for full previews and sparse review."""
+def decode_command(source: Path, plan: Animation, pixel_format: str = "rgb24") -> list[str]:
+    """Decode the animation on its presentation clock."""
     filters = [f"fps={plan.rate.fps}:start_time=0"]
-    count = len(frames) if frames else plan.frames
-    if ranges:
-        count = sum(end - start + 1 for start, end in ranges)
-        filters.append("select='" + "+".join(f"between(n,{a},{b})" for a, b in ranges) + "'")
-    elif frames:
-        filters.append("select='" + "+".join(f"eq(n,{i})" for i in frames) + "'")
+    count = plan.frames
     filters.extend(["scale=in_color_matrix=bt709:out_range=full", "format=" + pixel_format])
     return ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n",
             "-ss", str(plan.source_start), "-i", str(source), "-map", "0:V:0", "-vf", ",".join(filters),
@@ -129,57 +65,36 @@ def _codec(profile: str) -> list[str]:
             "-color_trc", "bt709", *codec]
 
 
-def frame_count(path: Path) -> int:
-    """Fall back to packet counting for single-frame packet formats such as FFV1."""
-    count = probe_stream(path).get("nb_frames")
-    if count and count != "N/A":
-        return int(count)
-    return int(processes.check_output(
-        ["ffprobe", "-v", "error", "-select_streams", "V:0", "-count_packets",
-         "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", str(path)], timeout=300
-    ).strip())
+def _active_effects(plan: Animation, frame: int) -> Iterator[tuple[Effect, dict]]:
+    """Sample each effect just before use so earlier rendering errors take precedence."""
+    for effect in plan.effects:
+        row = effect.sample(frame, plan.frames)
+        if row and row["mix"]:
+            yield effect, row
+
+
+def _render_frames(source: BinaryIO, target: BinaryIO, plan: Animation, width: int, height: int,
+                   dtype: np.dtype) -> None:
+    """Pass untouched frames straight through and unpack active ones only once."""
+    size = width * height * 3 * dtype.itemsize
+    maximum = np.iinfo(dtype).max
+    for frame in range(plan.frames):
+        data = source.read(size)
+        if len(data) != size:
+            raise ValueError(f"Source ended at output frame {frame} of {plan.frames}. Check trim and FPS.")
+        image = None
+        for effect, row in _active_effects(plan, frame):
+            if image is None:
+                image = np.frombuffer(data, dtype=dtype).reshape(height, width, 3).astype(np.float32) / maximum
+            image = apply_timed_effect(image, effect, row, frame)
+        if image is not None:
+            data = np.rint(image * maximum).clip(0, maximum).astype(dtype).tobytes()
+        target.write(data)
 
 
 def render_video(source: Path, destination: Path, plan: Animation, profile: str = "preview",
                  *, include_audio: bool = True) -> dict:
     """Render full-size square-pixel SDR, keeping the first audio track when present."""
-    return render_frames(
-        source, destination, plan, profile, include_audio=include_audio,
-        process=lambda image, frame: apply_animation(image, plan, frame),
-        # An 8-bit value survives the float round trip exactly, so untouched frames need no conversion.
-        process_rgb24=lambda data, frame: None if animates(plan, frame) else data,
-    )
-
-
-def in_order(items, work, workers):
-    """Yield `work(item)` in input order, computing a few items at once and raising the earliest failure."""
-    if workers < 2:
-        yield from map(work, items)
-        return
-    pending = deque()
-    with ThreadPoolExecutor(workers, thread_name_prefix="frame") as pool:
-        try:
-            for item in items:
-                pending.append(pool.submit(work, item))
-                if len(pending) > workers:
-                    yield pending.popleft().result()
-            while pending:
-                yield pending.popleft().result()
-        finally:
-            for future in pending:
-                future.cancel()
-
-
-def render_frames(
-    source: Path, destination: Path, plan: Animation, profile: str, *,
-    process: Callable[[np.ndarray, int], np.ndarray], include_audio: bool = True,
-    process_rgb24: Optional[Callable[[bytes, int], Optional[bytes]]] = None, workers: int = 1,
-) -> dict:
-    """Use the supplied RGB frame processor on the existing CFR decode and encode path.
-
-    Args:
-        workers: Frames processed at once. Above one, the processors must not depend on frame order.
-    """
     if profile not in PROFILES or destination.suffix.lower() != PROFILES[profile][0]:
         raise ValueError("Container does not match the requested animation profile.")
     stream = preview_stream(source)
@@ -190,8 +105,7 @@ def render_frames(
     duration = float(plan.frames / fps)
     base = ["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-n"]
     trim = ["-ss", str(plan.source_start), "-i", str(source)]
-    pixel, dtype, maximum = ("rgb24", np.dtype("u1"), 255) if profile == "preview" else (
-        "rgb48le", np.dtype("<u2"), 65535)
+    pixel, dtype = ("rgb24", np.dtype("u1")) if profile == "preview" else ("rgb48le", np.dtype("<u2"))
     decode = decode_command(source, plan, pixel_format=pixel)
     with StagingDirectory(dir=destination.parent) as directory, TemporaryFile() as log:
         temp = Path(directory) / ("animation" + destination.suffix)
@@ -203,30 +117,7 @@ def render_frames(
         try:
             writer: Any = processes.popen(encode, stdin=subprocess.PIPE, stderr=log)
             try:
-                size = width * height * 3 * dtype.itemsize
-
-                def decoded():
-                    for frame in range(plan.frames):
-                        data = reader.stdout.read(size)
-                        if len(data) != size:
-                            raise ValueError(
-                                f"Source ended at output frame {frame} of {plan.frames}. Check trim and FPS.")
-                        yield data, frame
-
-                def rendered(item):
-                    data, frame = item
-                    if profile == "preview" and process_rgb24 is not None:
-                        packed = process_rgb24(data, frame)
-                        if packed is not None:
-                            if len(packed) != size:
-                                raise ValueError("Invalid RGB24 frame size")
-                            return packed
-                    rgb = np.frombuffer(data, dtype=dtype).reshape(height, width, 3).astype(np.float32) / maximum
-                    result = process(rgb, frame)
-                    return np.rint(result * maximum).clip(0, maximum).astype(dtype).tobytes()
-
-                for packed in in_order(decoded(), rendered, workers):
-                    writer.stdin.write(packed)
+                _render_frames(reader.stdout, writer.stdin, plan, width, height, dtype)
                 writer.stdin.close()
                 if reader.wait(timeout=60) or writer.wait(timeout=120):
                     raise RuntimeError("FFmpeg animation failed.")
@@ -255,8 +146,8 @@ def _process(image: np.ndarray, effect: Effect, p: dict, frame: int) -> np.ndarr
     h, w = image.shape[:2]
     kind: Any = effect.kind
     sample: Any
-    if kind in LIGHT_CONTROLS:
-        sample = LightSample(kind, p, 1.0, effect.tint)
+    if kind == "flash":
+        sample = LightSample(1.0, effect.tint)
     elif kind == "transform":
         sample = Transform2D(**p).sample(0, width=w, height=h)
     elif kind == "blur":
@@ -268,11 +159,9 @@ def _process(image: np.ndarray, effect: Effect, p: dict, frame: int) -> np.ndarr
         sample = DirectionalBlurSample(**p)
     elif kind == "zoom_blur":
         sample = ZoomBlurSample(**p)
-    elif kind == "sharpen":
-        sample = SharpenSample(**p)
     else:
         return _rgb_only(image, effect, p, frame)
-    return apply_sample(image, sample, frame=frame, scope=id(effect))
+    return apply_sample(image, sample, frame=frame)
 
 
 def _rgb_only(image: np.ndarray, effect: Effect, p: dict, frame: int) -> np.ndarray:
@@ -288,24 +177,11 @@ def _rgb_only(image: np.ndarray, effect: Effect, p: dict, frame: int) -> np.ndar
         pixels = image.reshape(-1, 3)
         rule = SelectiveColor(**{**p, "hue": p["hue"] % 360})
         return apply_selective(pixels, pixels, [rule]).reshape(image.shape)
-    if kind == "invert":
-        return 1 - image
-    if kind == "hue":
-        hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
-        hsv[..., 0] = (hsv[..., 0] + p["degrees"]) % 360
-        return cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
-    if kind == "posterize":
-        steps = round(p["levels"]) - 1
-        return np.rint(image * steps) / steps
     if kind == "grain":
         random = np.random.default_rng([43 if effect.seed is None else effect.seed, frame])
         size = (max(1, round(w / p["size"])), max(1, round(h / p["size"])))
         noise = random.standard_normal(size[::-1], dtype=np.float32)
         return image + cv2.resize(noise, (w, h))[..., None] * p["amount"]
-    if kind == "pixelate":
-        size = (max(1, round(w / p["size"])), max(1, round(h / p["size"])))
-        small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
-        return cv2.resize(small, (w, h), interpolation=cv2.INTER_NEAREST)
     raise ValueError(f"No SDR renderer for {kind}.")
 
 
@@ -339,11 +215,6 @@ def apply_timed_effect(
     return image + (processed - image) * weight
 
 
-def animates(plan: Animation, frame: int) -> bool:
-    """Tell whether any effect changes this frame."""
-    return any(row and row["mix"] for row in (effect.sample(frame, plan.frames) for effect in plan.effects))
-
-
 def apply_animation(
     image: np.ndarray, plan: Animation, frame: int, *,
     tracked_masks: dict[str, np.ndarray | None] | None = None,
@@ -353,9 +224,6 @@ def apply_animation(
         raise ValueError("Expected a nonempty float32 RGB frame.")
     if type(frame) is not int or not 0 <= frame < plan.frames:
         raise ValueError("Frame outside animation.")
-    for effect in plan.effects:
-        row = effect.sample(frame, plan.frames)
-        if not row or not row["mix"]:
-            continue
+    for effect, row in _active_effects(plan, frame):
         image = apply_timed_effect(image, effect, row, frame, tracked_masks=tracked_masks)
     return image

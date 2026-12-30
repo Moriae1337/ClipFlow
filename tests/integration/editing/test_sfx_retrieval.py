@@ -24,14 +24,12 @@ from clipflow.source.catalog.catalog_cache import catalog_lock
 
 
 @pytest.fixture
-def library(tmp_path, monkeypatch):
-    for key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_CACHE_DIR"):
-        monkeypatch.delenv(key, raising=False)
-    sounds = tmp_path / "sfxs"
+def library(workspace):
+    sounds = workspace.root / "sfxs"
     sounds.mkdir()
     (sounds / "b.wav").write_bytes(b"b")
     (sounds / "A.wav").write_bytes(b"a")
-    return LocalSFX(Workspace(tmp_path), ["sfxs"])
+    return LocalSFX(workspace, ["sfxs"])
 
 
 class Backend:
@@ -99,7 +97,8 @@ def test_refresh_and_deletion_of_selected_file(worker, library):
     backend = Backend()
     build(worker, library, backend)
     args = (library, backend, "air", 1)
-    assert worker.search(*args)["results"][0]["path"] == "sfxs/A.wav"
+    hit = worker.search(*args)["results"][0]
+    assert (hit["provider"], hit["title"], hit["path"], hit["license"]) == ("local", "A", "sfxs/A.wav", None)
     (library.workspace.root / "sfxs/A.wav").unlink()
     report = worker.search(*args)
     assert report["partial"] and not report["results"]
@@ -239,7 +238,7 @@ def test_top_ten_title_tiebreak_and_limit():
 
 def test_complete_inventory_past_10000(library, worker, monkeypatch):
     paths = [f"sfxs/{i:05}.wav" for i in range(10230)] + ["sfxs/target.wav"]
-    monkeypatch.setattr(library, "_matching_paths", lambda query, check: paths)
+    monkeypatch.setattr(library, "paths", lambda *, check: paths)
     monkeypatch.setattr(library.workspace, "sound_effect", Path)
     monkeypatch.setattr(sfx_background, "source_signature", str)
     backend = Backend()
@@ -253,6 +252,30 @@ def test_complete_inventory_past_10000(library, worker, monkeypatch):
     assert report["matched"] == report["catalog_total"] == 10231
     assert report["results"][0]["path"] == paths[-1]
     assert report["cache_hits"] == 10231
+
+
+def test_warm_defaults_and_search_after_stop(worker, library, monkeypatch):
+    from clipflow.sound.sfx import sound_cues
+
+    ws = library.workspace
+    backend = Backend()
+    monkeypatch.setattr(sound_search, "ClapBackend", lambda ws: backend)
+    monkeypatch.setattr(sound_cues, "default_libraries", lambda ws: [library])
+    sound_cues.warm_sfx(ws)
+    assert worker.control(library, backend, "status")["state"] == "queued"
+    assert build(worker, library, backend, None)["indexed"] == 2
+    worker.control(library, backend, "stop")
+    scope, _ = sfx_background.index_scope(library, backend)
+    monitor._MONITORS.pop((ws.root, scope)).terminate()
+    (ws.root / "sfxs/c.wav").write_bytes(b"c")
+    sound_cues.warm_sfx(ws)
+    assert worker.control(library, backend, "status")["state"] == "stopped"
+    first = sound_cues.rank_sfx(ws, "tap", None)
+    assert first["partial"] and first["matched"] == 2 and first["state"] == "queued"
+    assert build(worker, library, backend, None)["reused"] == 2
+    final = sound_cues.rank_sfx(ws, "tap", None)
+    assert not final["partial"] and final["matched"] == 3
+    assert backend.calls == ["A.wav", "b.wav", "c.wav"]
 
 
 def test_many_readers_share_only_completed_files(worker, library):
@@ -335,7 +358,6 @@ def test_incomplete_model_diagnostic(library, monkeypatch, payload):
     model.mkdir()
     monkeypatch.setenv("CLIPFLOW_CLAP_DIR", str(model))
     (model / "weights.bin").touch()
-    if payload is not None:
-        (model / "config.json").write_bytes(payload)
+    (model / "config.json").write_bytes(payload)
     with pytest.raises(ValueError, match="CLAP"):
         ClapBackend(library.workspace)

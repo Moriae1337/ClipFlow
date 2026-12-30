@@ -1,8 +1,24 @@
 """Evaluate one animated parameter independently of the rendering engine."""
 
+from bisect import bisect_right
+from collections.abc import Iterator, Sequence
+from operator import attrgetter
 from typing import Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+
+_KEY_TIME = attrgetter("at")
+
+
+def check_progress(progress: float) -> None:
+    """Validate normalized progress for curves and effect stacks."""
+    if type(progress) not in (float, int) or not 0 <= progress <= 1:
+        raise ValueError("Progress must be a finite number from 0 to 1.")
+
+
+def segment_index(keys: Sequence, at: float) -> int:
+    """Find the segment starting at or before `at` among validated keys, including the final endpoint."""
+    return bisect_right(keys, at, 1, len(keys) - 1, key=_KEY_TIME) - 1
 
 
 def cubic_bezier(p0: float, p1: float, p2: float, p3: float, u: float) -> float:
@@ -81,26 +97,27 @@ class ScalarCurve(BaseModel):
                 raise ValueError("A hold cannot also have Bézier handles on the same segment.")
         return self
 
+    def control_values(self) -> Iterator[float]:
+        """Yield each key value followed by its incoming and outgoing handle values, if present."""
+        for key in self.keys:
+            yield key.value
+            if key.incoming is not None:
+                yield key.incoming.value
+            if key.outgoing is not None:
+                yield key.outgoing.value
+
     def value_at(self, progress: float) -> float:
         """Evaluate normalized progress in [0, 1], preserving exact key values.
 
         A missing handle sits one third along the straight line to the adjacent key.
         """
-        if type(progress) not in (int, float) or not 0 <= progress <= 1:
-            raise ValueError("Progress must be a finite number from 0 to 1.")
+        check_progress(progress)
 
         keys = self.keys
         if progress == 1:
             return keys[-1].value
-        # Find the half-open segment without allocating a time array on every frame.
-        lo, hi = 0, len(keys) - 1
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if progress < keys[mid].at:
-                hi = mid
-            else:
-                lo = mid
-        left, right = keys[lo], keys[hi]
+        index = segment_index(keys, progress)
+        left, right = keys[index], keys[index + 1]
         if progress == left.at or left.hold:
             return left.value
         t = (progress - left.at) / (right.at - left.at)
@@ -119,9 +136,8 @@ def keep_within(name: str, value, low: float, high: float):
 
     Bounding the handles too keeps every point between the keys inside the range.
     """
-    for key in value.keys if isinstance(value, ScalarCurve) else ():
-        if any(point is not None and not low <= point.value <= high for point in (key, key.incoming, key.outgoing)):
-            raise ValueError(f"{name} keys and handles must be within [{low}, {high}].")
+    if isinstance(value, ScalarCurve) and any(not low <= v <= high for v in value.control_values()):
+        raise ValueError(f"{name} keys and handles must be within [{low}, {high}].")
     return value
 
 

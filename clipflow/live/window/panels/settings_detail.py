@@ -6,20 +6,10 @@ from typing import Any, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from clipflow.live.window.widgets import (
-    AMBER,
-    CARD,
-    DIM,
-    GREEN,
-    RED,
-    SOFT,
-    TEXT,
-    amount,
-    button,
-    illustration,
-    label,
-    same_path,
-)
+from clipflow.live.window.icons import illustration
+from clipflow.live.window.style import ACCENT, AMBER, CARD, DIM, GREEN, RED, SOFT, TEXT
+from clipflow.live.window.widgets import amount, button, label
+from clipflow.setup.settings import same_path
 
 HEALTH = dict(ready=(GREEN, "ready"), attention=(RED, "fix"), optional=(DIM, "optional"))
 # The state of a feature, its colour and the word or button its card shows.
@@ -95,7 +85,7 @@ class SettingDetail(QWidget):
         """Add the note, the next step and the buttons that move or remove a tool."""
         self.note = label("", SOFT, wrap=True)
         detail.addWidget(self.note)
-        self.action = button("", GREEN)
+        self.action = button("", ACCENT)
         self.action.clicked.connect(self.panel.act)
         action_row = QHBoxLayout()
         action_row.addWidget(self.action)
@@ -142,7 +132,7 @@ class SettingDetail(QWidget):
         self.part.currentIndexChanged.connect(lambda _: self._edit_part())
         self.used = label("", TEXT, wrap=True)
         self.used.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.editor_title = label("CHANGE", GREEN, 11)
+        self.editor_title = label("CHANGE", ACCENT, 11)
         self.value = QLineEdit()
         self.value.returnPressed.connect(lambda: self.panel.save(self.value.text()))
         # Editing defaults are picked from a list and saved at once; some also take a typed value.
@@ -150,7 +140,7 @@ class SettingDetail(QWidget):
         self.choice.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.choice.activated.connect(lambda _: self.panel.save_choice())
         self.hint = label("", DIM, 11, wrap=True)
-        self.choice_save = button("save", GREEN)
+        self.choice_save = button("save", ACCENT)
         self.choice_save.clicked.connect(self.panel.save_choice)
         arrow = Path(__file__).with_name("arrow.svg").as_posix()
         for box in (self.part, self.choice):  # The arrow says there is a list, also beside a typed value.
@@ -159,7 +149,7 @@ class SettingDetail(QWidget):
         actions = QHBoxLayout()
         self.browse = button("browse")
         self.browse.clicked.connect(self.panel.find)
-        self.save_button = button("save", GREEN)
+        self.save_button = button("save", ACCENT)
         self.save_button.clicked.connect(lambda: self.panel.save(self.value.text()))
         self.reset = button("use default")
         self.reset.clicked.connect(lambda: self.panel.save(""))
@@ -182,7 +172,7 @@ class SettingDetail(QWidget):
         self.secret.setPlaceholderText("paste the key")
         self.secret.returnPressed.connect(self.panel.save_key)
         key_actions = QHBoxLayout()
-        self.secret_save = button("save", GREEN)
+        self.secret_save = button("save", ACCENT)
         self.secret_save.clicked.connect(self.panel.save_key)
         self.secret_remove = button("remove")
         self.secret_remove.clicked.connect(lambda: self.panel.save_key(remove=True))
@@ -222,8 +212,6 @@ class SettingDetail(QWidget):
             self._show_key(data)
         elif data["kind"] == "memory":
             self._show_memory(data)
-        elif data["kind"] == "graphics_trust":
-            self._show_graphics_trust(data)
         else:
             self._show_row(data)
 
@@ -231,8 +219,7 @@ class SettingDetail(QWidget):
         saved = row["environment"] or row["where"]
         self.art.hide()
         self.action.hide()
-        for widget in self.editors:
-            widget.hide()
+        self._no_editor()
         self.name.setText(row["label"])
         self.state.setStyleSheet(f"color: {GREEN if saved else DIM};")
         self.state.setText(key_line(row).capitalize())
@@ -246,7 +233,6 @@ class SettingDetail(QWidget):
             self.note.setText(f"Keys are kept in {store}.")
         self.secret.clear()
         self.secret_remove.setVisible(row["where"] in ("keyring", "file"))
-        self.source.setText("")
 
     def _show_memory(self, row: dict):
         """List the saved rules with the buttons that open their file and turn memory on or off."""
@@ -269,34 +255,21 @@ class SettingDetail(QWidget):
         if row["environment"]:
             self.source.setText(f"{row['key']} is set in the system, so that one is used.")
 
-    def _show_graphics_trust(self, row: dict):
-        self.art.hide()
-        self._no_editor()
-        self.name.setText(row["label"])
-        self.state.setStyleSheet(f"color: {GREEN if row['on'] else DIM};")
-        self.state.setText("On for all projects" if row["on"] else "Off")
-        self.note.setText("Let the agent run Blender and HyperFrames scripts without asking in any project.")
-        self.action.setText("Revoke trust…" if row["on"] else "Allow for all projects…")
-        self.action.show()
-        self.purpose.setText("Scripts run with your permissions and can access files and the network.")
-
     def _show_feature(self, feature: dict):
         rows = self.panel.rows()
         parts = [rows[key] for key in feature["keys"]]
-        color = STATES[feature["state"]][0]
+        fix = found_fix(parts)
+        state = feature["state"]
+        color = STATES[state][0]
         self.art.show()
         self.art.setPixmap(illustration(feature["keys"][0] if feature["keys"] else feature["id"], 128))
         self.name.setText(feature["label"])
         self.state.setStyleSheet(f"color: {color};")
-        self.state.setText(STATE_TEXT[feature["state"]])
-        self.note.setText(feature["note"])
-        action = STATES[feature["state"]][2]
-        self.action.setVisible(bool(action) and feature["state"] in ("download", "attention") and
-                               bool(feature.get("profile") or found_fix(parts)))
-        self.action.setText("Download" if feature.get("profile") else (found_fix(parts) or {}).get("label", ""))
+        self.state.setText(STATE_TEXT[state])
+        self.note.setText("Click Download to use this model on your computer." if state == "download" else feature["note"])
+        self.action.setVisible(state in ("download", "attention") and bool(feature.get("profile") or fix))
+        self.action.setText("Download" if feature.get("profile") else (fix or {}).get("label", ""))
         purpose = " ".join(dict.fromkeys(part["purpose"] for part in parts)) or feature.get("purpose", "")
-        if feature["state"] == "download":
-            self.note.setText("Click Download to use this model on your computer.")
         self.purpose.setText(purpose)
         self.part.blockSignals(True)
         for part in parts:
@@ -304,7 +277,7 @@ class SettingDetail(QWidget):
         first = next((i for i, part in enumerate(parts) if part["health"] != "ready"), 0)
         self.part.setCurrentIndex(first)
         self.part.blockSignals(False)
-        if feature["state"] == "ready" and not found_fix(parts):
+        if state == "ready" and not fix:
             self._no_editor()  # It works, so where its files are is a detail.
             self.change.setVisible(feature["group"] == "tool" and bool(parts))  # Models have a known place.
             self.remove_button.setVisible(bool(feature.get("removal")))

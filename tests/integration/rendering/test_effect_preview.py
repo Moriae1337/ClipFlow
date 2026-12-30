@@ -4,9 +4,11 @@ import subprocess
 
 import pytest
 
+from clipflow.core.contracts.effects.visual_recipe import TrackMatte
 from clipflow.core.contracts.plan import EditPlan, TimelineClip
 from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
 from clipflow.editing.project.preview import render_preview
+from clipflow.picture.rendering.raster.matte import matte_frames
 from tests.integration.rendering import test_mapped_renderer as fixtures
 
 media = fixtures.media
@@ -98,9 +100,6 @@ def test_png_matte_coverage_and_inversion(tmp_path):
     import cv2
     import numpy as np
 
-    from clipflow.core.contracts.effects.visual_recipe import TrackMatte
-    from clipflow.picture.rendering.raster.matte import matte_frames
-
     path = tmp_path / "gate.png"
     rgba = np.array([[[0, 0, 255, 128], [255, 255, 255, 0]]], dtype=np.uint8)
     path.write_bytes(cv2.imencode(".png", rgba)[1].tobytes())
@@ -114,9 +113,6 @@ def test_png_matte_coverage_and_inversion(tmp_path):
 
 
 def test_video_matte_offset_shortage_and_opaque_alpha(media):
-    from clipflow.core.contracts.effects.visual_recipe import TrackMatte
-    from clipflow.picture.rendering.raster.matte import matte_frames
-
     source = str(media[0])
     matte = TrackMatte(asset_path=source, mode="luma")
     first, second = matte_frames(matte, 2, 4, 4)
@@ -152,3 +148,26 @@ def test_framing_crops_source_pixels(media, tmp_path):
             seen[x] = next(container.decode(video=0)).to_ndarray()[:160]
     assert seen[0].shape == (160, 90) and seen[0].max() < 20  # The dark left side, without bars or a squeeze.
     assert seen[1].std() > 40  # Two-pixel columns survive only when the crop comes from the source.
+
+
+def test_parallel_frames_keep_order_and_report_the_earliest_failure():
+    from functools import partial
+    from threading import Barrier
+
+    from clipflow.picture.rendering.effect_preview import _packed_frames
+
+    met = Barrier(2, timeout=20)
+
+    def work(item):
+        if item < 2:
+            met.wait()
+        if item in (4, 5):
+            raise ValueError(f"frame {item}")
+        return item * 10
+
+    assert list(_packed_frames(partial(work, i) for i in range(3))) == [0, 10, 20]
+    done = []
+    with pytest.raises(ValueError, match="frame 4"):
+        for value in _packed_frames(partial(work, i) for i in range(3, 9)):
+            done.append(value)
+    assert done == [30]

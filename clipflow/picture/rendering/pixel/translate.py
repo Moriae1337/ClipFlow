@@ -187,27 +187,6 @@ static float4 px{index}(__global const {storage}* p, int w, int h, int W, int H,
 """
 
 
-def spin_kernel(kind: str, precise: bool = False) -> str:
-    """Accumulate a rotation arc using float or fixed-point affine offsets."""
-    storage = "uchar" if kind == "i420" else "float4"
-    coordinate = "float2" if precise else "int2"
-    sample = "point" if precise else "convert_float2(point >> 5) / 32.0f"
-    return OPENCL + _samplers_c(kind, "reflect101", 4, 0) + f"""
-__kernel void run(__global float4* out, int W, int H, __global const {storage}* p,
-                  __global const {coordinate}* offsets, int count) {{
-    int x = get_global_id(0), y = get_global_id(1);
-    float4 total = px0(p, W, H, W, H, x, y);
-    for (int i = 0; i < count; i++) {{
-        int start = i * (W + H);
-        {coordinate} point = offsets[start + x] + offsets[start + W + y];
-        float2 xy = {sample};
-        total += at0(p, W, H, W, H, xy.x, xy.y);
-    }}
-    out[y * W + x] = total / (float)(count + 1);
-}}
-"""
-
-
 def _samplers_py(kind: str, border: str, channels: int, index: int) -> str:
     fetch = "fetch_i420" if kind == "i420" else "fetch_float"
     # Only the zero border produces positions outside the picture.
@@ -269,7 +248,7 @@ class _Emitter:
                ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!="}
 
     def __init__(self, program: PixelProgram, function: ast.FunctionDef, images: tuple[str, ...], c: bool) -> None:
-        self.program, self.function, self.images, self.c = program, function, list(images), c
+        self.program, self.images, self.c = program, images, c
         self.args = [arg.arg for arg in function.args.args]
         changed = {n.id for n in ast.walk(function) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
         self.exact = bool(images) and not changed & {"x", "y"}
@@ -310,7 +289,7 @@ class _Emitter:
                 result = f"f{name}({result}, {arg})" if self.c else f"{name}({result}, {arg})"
             return result
         if name in self.program.helpers:
-            return f"u_{name}({', '.join([*args, self.context()])})"
+            return f"u_{name}({', '.join([*args, *self.context()])})"
         if name in ("fract", "clamp", "mix", "smooth", "step", "luma", "screen", "noise", "sign"):
             return f"f_{name}({', '.join(args)})"
         if name == "round":
@@ -331,8 +310,8 @@ class _Emitter:
             return f"(!{self.test(node.operand)})" if self.c else f"(not {self.test(node.operand)})"
         return f"({self.value(node)} != {self.constant(0)})"
 
-    def context(self) -> str:
-        return ", ".join(self.name(n) for n in (*self.program.controls, "width", "height", "time", "frame", "pi"))
+    def context(self) -> list[str]:
+        return [self.name(n) for n in (*self.program.controls, "width", "height", "time", "frame", "pi")]
 
     def sample(self, node) -> str:
         index = self.images.index(node.func.id)
@@ -403,8 +382,7 @@ class _Emitter:
 def _helper(program: PixelProgram, name: str, c: bool) -> str:
     function = program.helpers[name]
     emit = _Emitter(program, function, (), c)
-    context = [emit.name(n) for n in (*program.controls, "width", "height", "time", "frame", "pi")]
-    args = [*map(emit.name, emit.args), *context]
+    args = [*map(emit.name, emit.args), *emit.context()]
     lines = [*emit.start(), *emit.block(function.body[:-1], "    ")]
     result = emit.value(_returned(function))
     if c:

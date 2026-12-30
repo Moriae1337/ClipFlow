@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from build import bundle_executables_dir
 
-from clipflow.live.activity import watched
+from clipflow.live.presence import watched
 
 
 def verify_live(player_path: Path, workspace: Path, env: dict[str, str]) -> None:

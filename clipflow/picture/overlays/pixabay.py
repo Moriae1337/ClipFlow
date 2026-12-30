@@ -13,11 +13,11 @@ from urllib.parse import urlencode
 from clipflow.core.files import StagingDirectory, digest_json, direct, file_digest, write_json_atomic
 from clipflow.core.project_folder import save_location
 from clipflow.core.workspace import Workspace
-from clipflow.picture.overlays.assets import pixabay_title
 from clipflow.picture.overlays.local_overlays import inspect_overlay
 
 _LOCK = Lock()
 _MEDIA_LOCK = Lock()
+_VIDEO_ID = re.compile(r"[1-9][0-9]{0,17}")
 _QUALITIES = ("large", "medium", "small", "tiny")
 _TTL = 24 * 60 * 60
 _MAX_BYTES = 1_000_000
@@ -64,6 +64,24 @@ def _results(data: dict, page: int, limit: int) -> dict:
             "license_url": "https://pixabay.com/service/terms/", "license_verified": False,
         })
     return {"results": results, "next_page": page + 1 if page * limit < data["totalHits"] else None}
+
+
+def _display_title(title: str, key: str) -> str:
+    """Build a short library name from the ordered Pixabay tags in `title`."""
+    colors = {"blue", "cyan", "gold", "green", "orange", "pink", "purple", "red", "silver", "yellow"}
+    generic = {"abstract", "animation", "background", "black", "loop", "overlay", "video", "wallpaper"}
+    tags = " ".join(title.split())[:400].lower().split(",") if title.isprintable() else []
+    words: list[str] = []
+    color = ""
+    for tag in tags:
+        tag = tag.strip()
+        if tag in colors:
+            color = color or tag
+        elif tag not in generic and len(words) < 2 and re.fullmatch(r"[\w -]{1,28}", tag):
+            words.extend(tag.split())
+    if words:
+        return " ".join([color, *words[:3]]).strip().title()
+    return f"Pixabay {key}"
 
 
 def _download(url: str, variant: dict, destination: Path) -> None:
@@ -155,7 +173,7 @@ class PixabayOverlays:
 
     def lookup(self, key: str) -> dict:
         """Resolve exactly one provider ID, retaining CDN links only in the private cache."""
-        if not re.fullmatch(r"[1-9][0-9]{0,17}", key):
+        if not _VIDEO_ID.fullmatch(key):
             raise ValueError("Expected a numeric Pixabay video ID")
         token = os.environ.get("PIXABAY_API_KEY", "").strip()
         if not token:
@@ -179,17 +197,17 @@ class PixabayOverlays:
         return item
 
     def _folder(self, key: str, quality: str, preview: bool) -> Path:
-        if not re.fullmatch(r"[1-9][0-9]{0,17}", key) or quality not in _QUALITIES:
+        if not _VIDEO_ID.fullmatch(key) or quality not in _QUALITIES:
             raise ValueError("Expected a numeric Pixabay ID and tiny, small, medium or large")
         if not preview:
-            return direct(save_location("overlays")[0] / "pixabay" / f"{key}-{quality}")
+            return direct(save_location(self.workspace.root, "overlays")[0] / "pixabay" / f"{key}-{quality}")
         return self.workspace.direct(self.workspace.root / "output/mcp/pixabay_previews" / f"{key}-{quality}")
 
     def _reference(self, path: Path) -> str:
         """Name an imported file by its library and a preview by its workspace path."""
         if path.is_relative_to(self.workspace.root / "output/mcp/pixabay_previews"):
             return path.relative_to(self.workspace.root).as_posix()
-        root, prefix = save_location("overlays")
+        root, prefix = save_location(self.workspace.root, "overlays")
         return f"{prefix}/{path.relative_to(root).as_posix()}"
 
     def _verified(self, folder: Path, key: str, quality: str) -> dict:
@@ -198,15 +216,15 @@ class PixabayOverlays:
         metadata = direct(folder / "source.json")
         record = json.loads(metadata.read_text(encoding="utf-8"))
         if (record["asset_id"] != f"pixabay:{key}" or record["quality"] != quality
+                or not isinstance(record.get("display_title"), str) or not record["display_title"].strip()
                 or record["sha256"] != file_digest(video)):
             raise ValueError("Pixabay file or metadata changed. Existing files preserved.")
-        record.setdefault("display_title", pixabay_title(record))
         return {**record, "path": self._reference(video), "metadata_path": self._reference(metadata)}
 
     def _save(self, key: str, quality: str, item: dict, *, preview: bool) -> dict:
         """Publish a complete video and its origin together, promoting a matching preview."""
         target = self._folder(key, quality, preview)
-        cached = self._folder(key, quality, True)
+        cached = target if preview else self._folder(key, quality, True)
         target.parent.mkdir(parents=True, exist_ok=True)
         if cached.exists():
             record = self._verified(cached, key, quality)
@@ -229,7 +247,7 @@ class PixabayOverlays:
                 _download(item["urls"][quality], variant, video)
                 record = {k: v for k, v in item.items() if k not in ("urls", "variants")}
                 record.update(variant=variant, quality=quality, sha256=file_digest(video))
-                record["display_title"] = pixabay_title(record)
+                record["display_title"] = _display_title(record["title"], key)
                 write_json_atomic(bundle / "source.json", record)
                 video.rename(bundle / "clip.mp4")
                 bundle.rename(target)

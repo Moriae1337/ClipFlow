@@ -1,22 +1,21 @@
 """Check editable overlay publication across projects and compact MCP sessions."""
 
-import asyncio
-import json
-from types import SimpleNamespace
 
 import pytest
 
+from clipflow import sdk
 from clipflow.agent.mcp.server import create_server
 from clipflow.core.workspace import Workspace
-from clipflow.live.library_data import Library
+from clipflow.live.library.library_data import Library
 from clipflow.picture.overlays.assets import entries
 from clipflow.picture.overlays.packages import audition_controls, checkout_overlay
+from tests.helpers.compact import visuals as call
 from tests.helpers.library import SOURCE, overlay_studio
 
 studio = pytest.fixture(overlay_studio)
 
 
-def test_publication_and_compact_checkout(studio, tmp_path):
+def test_publication_and_checkout_from_catalog(studio, tmp_path):
     ws, save = studio
     ref = save()
     assert save() == ref
@@ -25,18 +24,14 @@ def test_publication_and_compact_checkout(studio, tmp_path):
     other_ws = Workspace(other)
     assert len(entries(other_ws)) == 1
     assert Library(other).page("overlays", "warm")["items"][0]["reference"] == ref
-    server = create_server(SimpleNamespace(workspace=other_ws))
+    server = create_server(other_ws)
 
-    def call(action, **options):
-        reply = asyncio.run(server.call_tool("compose_layers", dict(action=action, options=options)))
-        return json.loads(reply[0].text)
-
-    result = call("catalog", types=["overlay"], images=False)
+    result = call(server, "catalog", types=["overlay"], images=False)
     item = result["items"][0]
     assert item["path"] == ref and item["editable"] == "python-overlay"
     assert item["blend_mode"] == "screen"
     assert audition_controls(other_ws, ref)["controls"] == {"value": 0.4}
-    info = call("overlay_source", path=ref)
+    info = sdk.checkout_overlay_source(other, ref)
     assert info["controls"] == {"value": 0.4} and info["settings_class"] == "Settings"
     assert info["function"] == "render" and info["fps_den"] == 1001
     copied = other / info["source"]

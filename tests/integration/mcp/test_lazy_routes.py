@@ -1,39 +1,15 @@
-"""Regression checks for deferred MCP handlers."""
-
-import asyncio
-from types import SimpleNamespace
-from unittest.mock import Mock
-
-from clipflow.agent.mcp.routes import RoutedActions
+"""Regression checks for lazy MCP handlers."""
 
 
-def test_discovery_and_audio_skip_graphics(monkeypatch):
-    session = Mock()
-    monkeypatch.setattr("clipflow.picture.blender.session.LiveSession", session)
-    actions = RoutedActions(SimpleNamespace())
-
-    async def check():
-        async with actions.lifespan(None):
-            assert "open" in (await actions.describe("design_graphics"))["actions"]
-            assert "render_graphics" not in actions.pending
-            audio = actions.get("listen_audio")
-            assert audio is actions.get("listen_audio")
-
-    asyncio.run(check())
-    session.assert_not_called()
+from clipflow.agent.mcp.routes import ACTIONS, RoutedActions
 
 
-def test_graphics_first_shares_one_session(monkeypatch):
-    session = Mock()
-    monkeypatch.setattr("clipflow.picture.blender.session.LiveSession", session)
-    actions = RoutedActions(SimpleNamespace(workspace="workspace"))
-
-    async def check():
-        async with actions.lifespan(None):
-            assert actions.get("render_graphics")
-            assert actions.get("listen_audio")
-            assert actions.get("preview_graphics")
-
-    asyncio.run(check())
-    session.assert_called_once_with("workspace")
-    session.return_value.close.assert_called_once_with()
+def test_only_active_handlers_load_on_demand():
+    actions = RoutedActions(None)
+    assert "design_graphics" not in ACTIONS
+    assert {"preset", "save_preset", "program"}.isdisjoint(ACTIONS["edit_visuals"])
+    assert set(actions.pending) == {name for group in ACTIONS.values() for name in group.values()}
+    assert "separate_audio" in actions.pending
+    audio = actions.get("separate_audio")
+    assert audio is actions.get("separate_audio")
+    assert "separate_audio" not in actions.pending

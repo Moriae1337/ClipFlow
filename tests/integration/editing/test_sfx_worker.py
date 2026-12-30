@@ -3,90 +3,112 @@
 import os
 from contextlib import nullcontext
 from time import monotonic, sleep
+from types import SimpleNamespace
 
 import pytest
 
-from clipflow.core.workspace import Workspace
 from clipflow.sound.sfx import worker as sfx_worker
+from clipflow.sound.sfx.indexing import folder_watch
 from clipflow.sound.sfx.indexing.background import _status
 from clipflow.sound.sfx.indexing.index_store import open_index
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.sound.sfx.worker import inventory, notifications, writable_by_others
 from clipflow.source.catalog.catalog_cache import catalog_lock
 
 
 @pytest.fixture
-def workspace(tmp_path, monkeypatch):
-    for key in ("CLIPFLOW_DATA_DIR", "CLIPFLOW_CACHE_DIR"):
-        monkeypatch.delenv(key, raising=False)
-    return Workspace(tmp_path)
+def control(workspace):
+    def run(action):
+        return sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
+
+    return run
 
 
-def test_restart_pause_stop(workspace, monkeypatch):
+def test_restart_pause_stop(control, monkeypatch):
     starts = []
     monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: starts.append(args))
 
-    def request(action):
-        return sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
-
-    assert request("status")["state"] == "idle"
-    assert request("start")["state"] == "queued"
-    assert request("status")["state"] == "interrupted"
-    request("search")
+    assert control("status")["state"] == "idle"
+    assert control("start")["state"] == "queued"
+    assert control("status")["state"] == "interrupted"
+    control("search")
     assert len(starts) == 2
-    assert request("pause")["state"] == "paused"
+    assert control("pause")["state"] == "paused"
     for action in ("search", "status", "refresh"):
-        assert request(action)["state"] == "paused"
+        assert control(action)["state"] == "paused"
     assert len(starts) == 2
-    assert request("resume")["state"] == "queued"
-    assert request("stop")["state"] == "stopped"
-    assert request("search")["state"] == "stopped"
-    assert len(starts) == 3
+    assert control("resume")["state"] == "queued"
+    assert control("stop")["state"] == "stopped"
+    assert control("warm")["state"] == "stopped"
+    assert control("search")["state"] == "queued"
+    assert len(starts) == 4
 
 
-def test_search_reuses_monitor_before_its_first_heartbeat(workspace, monkeypatch):
-    from types import SimpleNamespace
-
+def test_search_reuses_monitor_before_its_first_heartbeat(control, monkeypatch):
     starts = []
     monitor = SimpleNamespace(poll=lambda: None)
     monkeypatch.setattr(sfx_worker, "_MONITORS", {})
     monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: starts.append(args) or monitor)
     for action in ("search", "status", "search"):
-        report = sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
+        report = control(action)
         assert report["state"] == "queued"
     assert len(starts) == 1
 
 
-def test_orphan_writer_is_not_replaced(workspace, monkeypatch):
+def test_orphan_writer_is_not_replaced(workspace, control, monkeypatch):
     monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: pytest.fail("duplicate worker"))
     with open_index(workspace) as db, db:
         db.execute("INSERT INTO sfx_progress VALUES('abc','[]','indexing',3,2,0,5,0,NULL)")
     with catalog_lock(workspace.cache_path("clap", "index-v1"), "sfx-abc"):
         for action in ("start", "pause"):
             with pytest.raises(RuntimeError, match="writer lock"):
-                sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
+                control(action)
+
+
+@pytest.mark.parametrize("state, desired, action, target", [
+    ("idle", None, "pause", None),
+    ("ready", "paused", "search", None),
+    ("ready", "stopped", "refresh", "running"),
+    ("failed", "running", "search", None),
+    ("failed", "running", "resume", "running"),
+    ("ready", "running", "search", None),
+    ("ready", "running", "refresh", "running"),
+    ("indexing", "running", "pause", "paused"),
+    ("indexing", "running", "stop", "stopped"),
+])
+def test_worker_target(state, desired, action, target):
+    active = desired == "running"
+    worker = sfx_worker._WorkerState(state, desired, held=active, alive=active, writer=active)
+    assert worker.target(action) == target
+
+
+def test_only_changed_files_need_writer_checks(monkeypatch):
+    checked = []
+    monkeypatch.setattr(folder_watch, "writable_by_others", lambda path: checked.append(path) or path == "new")
+    previous = {"same": (1, 1), "changed": (1, 2), "gone": (1, 3)}
+    current = {"same": (1, 1), "changed": (1, 3), "new": (1, 4)}
+    assert folder_watch.has_open_writers(current, previous)
+    assert checked == ["changed", "new"]
 
 
 def test_inventory_only_audio(tmp_path):
     path = tmp_path / "one.wav"
     folders = [tmp_path]
     path.write_bytes(b"first")
-    first = inventory(folders)
+    first = folder_watch.inventory(folders)
     (tmp_path / "CREDITS.csv").write_text("path,title")
-    assert first == inventory(folders)
+    assert first == folder_watch.inventory(folders)
     path.write_bytes(b"second")
-    assert first != inventory(folders)
+    assert first != folder_watch.inventory(folders)
     path.rename(tmp_path / "two.wav")
-    assert str(path) not in inventory(folders)
+    assert str(path) not in folder_watch.inventory(folders)
 
 
 def test_retries_a_crashed_pass_and_keeps_checkpoints(workspace, monkeypatch):
     from itertools import count
-    from types import SimpleNamespace
 
     clock = count()
     monkeypatch.setattr(sfx_worker, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(sfx_worker, "notifications", lambda folders: nullcontext(lambda: False))
+    monkeypatch.setattr(folder_watch, "notifications", lambda folders: nullcontext(lambda: False))
     folder = workspace.root / "sounds"
     folder.mkdir()
     starts = []
@@ -126,13 +148,13 @@ def test_open_copy_and_windows_events(tmp_path):
             sleep(0.02)
 
     path = tmp_path / "1.wav"
-    with notifications([tmp_path]) as changed:
+    with folder_watch.notifications([tmp_path]) as changed:
         with path.open("wb") as stream:
             stream.write(b"partial")
             stream.flush()
             event()
-            assert writable_by_others(str(path))
-        assert not writable_by_others(str(path))
+            assert folder_watch.writable_by_others(str(path))
+        assert not folder_watch.writable_by_others(str(path))
         path.write_bytes(b"replacement")
         event()
         renamed = path.rename(tmp_path / "2.wav")
@@ -141,7 +163,7 @@ def test_open_copy_and_windows_events(tmp_path):
         event()
 
 
-def test_worker_runs_the_same_copy_of_clipflow_and_reports_a_crash(workspace, tmp_path, monkeypatch):
+def test_worker_runs_the_same_copy_of_clipflow_and_reports_a_crash(workspace, control, tmp_path, monkeypatch):
     import shutil
     from pathlib import Path
 
@@ -153,13 +175,11 @@ def test_worker_runs_the_same_copy_of_clipflow_and_reports_a_crash(workspace, tm
     (package / "worker.py").write_text("def main(root, scope, mode):\n    raise SystemExit('copy ' + mode)\n")
     monkeypatch.setattr(sfx_worker.processes, "__file__", str(copy / "clipflow/core/processes.py"))
 
-    def request(action):
-        return sfx_worker.control(workspace, "abc", ["sounds"], action, _status)
-
-    assert request("start")["state"] == "queued"
+    assert control("start")["state"] == "queued"
     sfx_worker._MONITORS[workspace.root, "abc"].wait(timeout=60)
-    report = request("search")
+    report = control("search")
     assert report["state"] == "failed" and "copy watch" in report["error"]
-    assert request("status")["state"] == "failed"
+    assert "refresh=true" in report["error"]
+    assert control("status")["state"] == "failed"
     shutil.rmtree(copy)
     assert Path(sfx_worker._MONITORS.pop((workspace.root, "abc")).args[0]).is_file()

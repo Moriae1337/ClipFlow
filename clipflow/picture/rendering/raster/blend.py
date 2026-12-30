@@ -49,14 +49,6 @@ def _matrix(space: BlendSpace) -> tuple[float, float]:
     raise ValueError(f"Unsupported blend space: {space}")
 
 
-def color_coefficients(space: BlendSpace):
-    """Round coefficients after computing each constant, as in the NumPy conversions."""
-    if space == "rgb":
-        return (np.float32(0),) * 5
-    kr, kb = _matrix(space)
-    return tuple(map(np.float32, (kr, 1 - kr - kb, kb, 2 * (1 - kr) / 224, 2 * (1 - kb) / 224)))
-
-
 def straight_rgb(layer: np.ndarray, space: BlendSpace) -> np.ndarray:
     """Return straight RGB clipped to the unit range."""
     result = np.empty((*layer.shape[:-1], 3), layer.dtype)

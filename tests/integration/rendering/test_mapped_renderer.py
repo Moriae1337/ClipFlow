@@ -12,10 +12,10 @@ from tests.helpers.evidence import select_frame
 
 
 def clip(path, start, duration, mode):
-    origin = 1.0 if mode == "ordinary" else 0.0
-    end = origin + duration if mode == "ordinary" else 1.0
-    mapping = None
-    if mode != "ordinary":
+    if mode == "ordinary":
+        origin, end, mapping = 1.0, 1.0 + duration, None
+    else:
+        origin, end = 0.0, 1.0
         handle = TimeHandle(0.25) if mode == "ramp" else None
         mapping = TimeMap((TimeKeyframe(0, origin, outgoing=handle), TimeKeyframe(duration, end)))
     return TimelineClip(
@@ -44,7 +44,7 @@ def test_dialogue_lock_before_probe(tmp_path, duration, mode):
         render_preview(plan, str(tmp_path / "preview.mp4"))
 
 
-def make_video(path, width=160, fmt="yuv420p"):
+def make_video(path):
     subprocess.run(
         [
             "ffmpeg",
@@ -53,9 +53,9 @@ def make_video(path, width=160, fmt="yuv420p"):
             "-f",
             "lavfi",
             "-i",
-            f"nullsrc=size={width}x90:rate=20:duration=2,geq=lum='24+5*N':cb=128:cr=128",
+            "nullsrc=size=160x90:rate=20:duration=2,geq=lum='24+5*N':cb=128:cr=128",
             "-pix_fmt",
-            fmt,
+            "yuv420p",
             "-c:v",
             "ffv1",
             str(path),
@@ -149,7 +149,7 @@ def test_mixed_unordered_clips_keep_cuts_and_audio(media, tmp_path):
     assert any(received) and received == audio(baseline)
 
 
-@pytest.mark.parametrize("failure", ["short", "encoder"])
+@pytest.mark.parametrize("failure", ["short", "broken", "encoder"])
 def test_failure_preserves_destination_and_removes_scratch(media, tmp_path, monkeypatch, failure):
     video, music, _ = media
     output = tmp_path / "preview.mp4"
@@ -166,7 +166,8 @@ def test_failure_preserves_destination_and_removes_scratch(media, tmp_path, monk
             return 0
 
         monkeypatch.setattr(mapped_renderer, "write_frames", fail)
-    with pytest.raises(RuntimeError):
+    message = "Mapped preview failed" if failure == "broken" else None
+    with pytest.raises(RuntimeError, match=message):
         render_preview(plan, str(output), 160, 90, 20)
     assert output.read_bytes() == b"old"
     assert list(tmp_path.iterdir()) == [output]

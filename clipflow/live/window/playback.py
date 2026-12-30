@@ -10,6 +10,8 @@ newest waiting frame, so a slow moment drops frames instead of building a backlo
 from __future__ import annotations
 
 import os
+from bisect import bisect_right
+from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -24,6 +26,11 @@ if TYPE_CHECKING:
 
 _NV12 = QVideoFrameFormat.PixelFormat.Format_NV12
 _I420 = QVideoFrameFormat.PixelFormat.Format_YUV420P
+
+
+def frame_for(times: list[float], seconds: float) -> int:
+    """Find the last frame started by `seconds`, allowing a microsecond of clock rounding."""
+    return max(0, bisect_right(times, seconds + 1e-6) - 1)
 
 
 def _picture(frame: QVideoFrame, box: tuple[int, int]) -> QImage:
@@ -59,11 +66,20 @@ def _picture(frame: QVideoFrame, box: tuple[int, int]) -> QImage:
         frame.unmap()
 
 
+@cache
+def _opencv():
+    """Load OpenCV on the conversion worker and leave cores for concurrent renders."""
+    import cv2
+
+    cv2.setNumThreads(2)
+    return cv2
+
+
 def convert(luma: np.ndarray, chroma: list[np.ndarray], box: tuple[int, int]) -> QImage:
     """Shrink NV12 or I420 planes to fit the screen before converting to opaque BGRA."""
-    import cv2
     import numpy as np
 
+    cv2 = _opencv()
     height, width = luma.shape
     scale = min(box[0] / width, box[1] / height)
     if scale < 0.95:
@@ -81,13 +97,9 @@ def convert(luma: np.ndarray, chroma: list[np.ndarray], box: tuple[int, int]) ->
         luma = shrink(luma, (width, height))
     image = QImage(width, height, QImage.Format.Format_RGB32)
     picture = np.ndarray((height, width, 4), np.uint8, buffer=image.bits(), strides=(image.bytesPerLine(), 4, 1))
-    if len(chroma) == 1:
-        cv2.cvtColorTwoPlane(luma, chroma[0], cv2.COLOR_YUV2BGRA_NV12, dst=picture)
-    else:
-        stacked = np.empty((height * 3 // 2, width), np.uint8)
-        stacked[:height] = luma
-        stacked[height:].reshape(2, height // 2, width // 2)[:] = chroma
-        cv2.cvtColor(stacked, cv2.COLOR_YUV2BGRA_I420, dst=picture)
+    # Interleave only the two small I420 chroma planes. Keep the luma buffer in place.
+    uv = chroma[0] if len(chroma) == 1 else cv2.merge(chroma)
+    cv2.cvtColorTwoPlane(luma, uv, cv2.COLOR_YUV2BGRA_NV12, dst=picture)
     return image
 
 

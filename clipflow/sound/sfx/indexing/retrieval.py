@@ -1,6 +1,5 @@
 """Rank complete or partially published SFX snapshots using the best window of each file."""
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -8,9 +7,8 @@ from typing import Optional
 import numpy as np
 
 from clipflow.sound.mix.pcm import RATE
-from clipflow.sound.sfx.indexing.clap_audio import unpack
 from clipflow.sound.sfx.indexing.index_store import read_entries, version
-from clipflow.sound.sfx.metadata import evidence
+from clipflow.sound.sfx.metadata import evidence, normalize
 
 
 @dataclass(frozen=True)
@@ -30,7 +28,7 @@ def load_snapshot(db, scope, dim, cached=None):
     """Reuse a matching generation or copy the latest committed recording batches."""
     if cached is not None and cached.stamp == version(db, scope):
         return cached, "memory"
-    stamp, entries = read_entries(db, scope, dim, unpack)
+    stamp, entries = read_entries(db, scope, dim)
     ordered = sorted(entries, key=lambda p: (p.casefold(), p))
     paths = tuple(p for p in ordered if entries[p][2] is None)
     skipped = tuple((p, entries[p][2]) for p in ordered if entries[p][2] is not None)
@@ -55,7 +53,11 @@ def hybrid_top(snapshot, text_vector, query, limit, records=None, tags=None):
     scores = snapshot.vectors @ text_vector
     starts = snapshot.starts
     best = np.maximum.reduceat(scores, starts) if starts is not None else scores
-    terms = {t for t in re.findall(r"[^\W_]+", query.casefold()) if len(t) >= 3}
+    terms = {t for t in normalize(query).split() if len(t) >= 3}
+
+    def title_hits(title):
+        return len(terms.intersection(normalize(title).split()))
+
     records = records or {}
     hits = evidence(records, query, tags)
     order = np.argsort(-best, kind="stable")
@@ -66,23 +68,15 @@ def hybrid_top(snapshot, text_vector, query, limit, records=None, tags=None):
         def priority(i):
             matches, overlap = hits.get(i, ((), ()))
             bonus = 0.09 * min(len(matches), 3) + 0.035 * min(len(overlap), 4)
-            title_words = set(re.findall(r"[^\W_]+", Path(snapshot.paths[i]).stem.casefold()))
-            return (-float(best[i]) - bonus - 0.04 * len(terms & title_words), int(i))
+            return (-float(best[i]) - bonus - 0.04 * title_hits(Path(snapshot.paths[i]).stem), int(i))
 
         order = sorted(candidates, key=priority)[:limit]
     rows = []
     for i in order[:10]:
         path = snapshot.paths[i]
         title = Path(path).stem
-        words = set(re.findall(r"[^\W_]+", title.casefold()))
-        row = dict(
-            provider="local",
-            path=path,
-            title=title,
-            license=None,
-            score=float(best[i]),
-            title_hits=len(terms & words),
-        )
+        row = dict(provider="local", title=title, path=path, license=None,
+                   score=float(best[i]), title_hits=title_hits(title))
         if i in records:
             item = records[i]
             matched, overlap = hits.get(i, ([], []))

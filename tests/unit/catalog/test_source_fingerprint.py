@@ -13,7 +13,8 @@ def test_unchanged_source_is_hashed_once_and_a_changed_one_again(tmp_path, monke
     real_open = type(source).open
 
     def counting_open(self, *args, **kwargs):
-        if self == source and (args[:1] or (kwargs.get("mode", "r"),))[0] == "rb":
+        mode = args[0] if args else kwargs.get("mode", "r")
+        if self == source and mode == "rb":
             opened.append(self)
         return real_open(self, *args, **kwargs)
 

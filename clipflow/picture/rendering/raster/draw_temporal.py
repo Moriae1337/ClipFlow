@@ -1,17 +1,26 @@
-"""Evaluate causal effects using independent, bounded input histories."""
+"""Apply temporal effects to normalized float RGB or premultiplied RGBA frames."""
 
-from math import cos, radians, sin
-from tempfile import TemporaryFile
+from collections.abc import Sequence
 from typing import Any
 
 import cv2
 import numpy as np
 
-from clipflow.core.contracts.effects.temporal import TemporalEffect
-from clipflow.picture.rendering.raster.blend import LUMA, hex_color
+from clipflow.picture.rendering.raster.blend import LUMA
+from clipflow.picture.rendering.raster.fields import pixel_axes
 
 
-def pixel_motion_blur(current, previous, shutter: float, limit: float, cut_threshold: float, samples: int):
+def _check_frames(current, previous):
+    if current.shape != previous.shape or current.dtype != previous.dtype:
+        raise ValueError("Expected matching frames.")
+    if current.ndim != 3 or current.shape[2] not in (3, 4) or current.dtype not in (np.float32, np.float64):
+        raise ValueError("Expected normalized float RGB or premultiplied RGBA frames.")
+
+
+def pixel_motion_blur(
+    current: np.ndarray, previous: np.ndarray, shutter: float = 0.5, limit: float = 0.1,
+    cut_threshold: float = 0.28, samples: int = 9,
+) -> np.ndarray:
     """Integrate the current premultiplied layer along backward optical flow.
 
     Args:
@@ -19,6 +28,11 @@ def pixel_motion_blur(current, previous, shutter: float, limit: float, cut_thres
         limit: Maximum displacement as a fraction of the shorter canvas side.
         cut_threshold: Bypass at this mean absolute normalized luma change.
     """
+    if not 0 <= shutter <= 2 or not 0 <= limit <= 0.5 or not 0 <= cut_threshold <= 1:
+        raise ValueError("Expected shutter in [0, 2], limit in [0, 0.5], and cut_threshold in [0, 1].")
+    if not isinstance(samples, int) or not 2 <= samples <= 32:
+        raise ValueError("Expected 2 to 32 blur samples.")
+    _check_frames(current, previous)
     h, w = current.shape[:2]
     if not shutter or not limit or min(h, w) < 8:
         return current
@@ -40,8 +54,7 @@ def pixel_motion_blur(current, previous, shutter: float, limit: float, cut_thres
         return current
     weight = np.minimum(1, limit * min(h, w) / np.maximum(speed, 1e-6))
     flow *= np.where(active, weight, 0)[..., None]
-    x = np.arange(w, dtype=np.float32)[None, :]
-    y = np.arange(h, dtype=np.float32)[:, None]
+    x, y = pixel_axes(h, w)
     result = np.zeros_like(current)
     for i in range(samples):
         t = shutter * ((i + 0.5) / samples - 0.5)
@@ -57,151 +70,41 @@ def pixel_motion_blur(current, previous, shutter: float, limit: float, cut_thres
     return result
 
 
-class FrameHistory:
-    """Retain one program's pre-effect layers in output order, spilling large rings to disk."""
-
-    def __init__(self, program, frames=None, *, memory_bytes=64 * 1024 * 1024):
-        self.memory_bytes = memory_bytes
-        self._rings = {}
-        self._files = {}
-        self._outputs = {}
-        self.required = None if frames is None else set(frames)
-        if self.required is not None:
-            # Work backwards so a shifted input sees the upstream stack at its own time.
-            for step in reversed(program.steps):
-                if not isinstance(step, TemporalEffect) or not step.enabled:
-                    continue
-                self._outputs[step.id] = self.required.copy()
-                for f in self._outputs[step.id]:
-                    if step.active(f, program.frames):
-                        self.required.update(step.dependencies(f))
-
-    def close(self):
-        for stream in self._files.values():
-            stream.close()
-        self._files.clear()
-        self._rings.clear()
-
-    def _put(self, key, slot, frame, image):
-        ring = self._rings.setdefault(key, {})
-        old = ring.get(slot)
-        if old is not None and old[1] is not None:
-            self.memory_bytes += old[1].nbytes
-        if image.nbytes <= self.memory_bytes:
-            ring[slot] = (frame, image.copy())
-            self.memory_bytes -= image.nbytes
-        else:
-            if key not in self._files:
-                self._files[key] = TemporaryFile()
-            stream = self._files[key]
-            stream.seek(slot * image.nbytes)
-            stream.write(np.ascontiguousarray(image))
-            ring[slot] = (frame, None)
-
-    def apply(self, image, step, frame, frames):
-        """Return None when only the input of this step is needed for sparse review."""
-        hold = step.kind == "posterize_time"
-        capacity = 1 if hold else max(1, step.lookback())
-
-        def read(index):
-            if index == frame:
-                return image
-            slot = index % capacity
-            saved, pixels = self._rings.get(step.id, {}).get(slot, (None, None))
-            if saved != index:
-                raise ValueError(f"Missing input frame {index} for {step.id}. Render in order.")
-            if pixels is not None:
-                return pixels
-            stream = self._files[step.id]
-            stream.seek(slot * image.nbytes)
-            return np.frombuffer(stream.read(image.nbytes), np.float32).reshape(image.shape)
-
-        needed = self.required is None or frame in self._outputs[step.id]
-        result = _process(image, step, frame, frames, read) if needed else None
-        end = step.end or frames
-        if frame + 1 < end and step.lookback() and (not hold or step.earliest(frame) == frame):
-            self._put(step.id, frame % capacity, frame, image)
-        if frame + 1 == end:
-            for _, pixels in self._rings.pop(step.id, {}).values():
-                if pixels is not None:
-                    self.memory_bytes += pixels.nbytes
-            if step.id in self._files:
-                self._files.pop(step.id).close()
-        return result
+def _copies(current, history, delay, copies, decay):
+    if not isinstance(delay, int) or not isinstance(copies, int) or min(delay, copies) < 1:
+        raise ValueError("Expected positive integer delay and copies.")
+    if not 0 <= decay <= 1:
+        raise ValueError("Expected decay in [0, 1].")
+    for n in range(1, min(copies, len(history) // delay) + 1):
+        previous = history[-n * delay]
+        _check_frames(current, previous)
+        yield previous, decay ** n
 
 
-def _process(image, step, frame, frames, read):
-    local = frame - step.start
-    progress = local / ((step.end or frames) - step.start)
-    mix = step.value("mix", progress)
-    if not mix:
-        return image
-    if step.kind == "strobe_light":
-        if (local + step.count("phase")) % step.count("period") >= step.count("on"):
-            return image
-        tint = hex_color(step.tint or "#FFFFFF")
-        result = image.copy()
-        result[..., :3] += (image[..., 3:] * tint - image[..., :3]) * step.value("intensity", progress)
-    elif step.kind == "pixel_motion_blur":
+def echo(
+    current: np.ndarray, history: Sequence[np.ndarray], *, delay: int = 2, copies: int = 3, decay: float = 0.7,
+) -> np.ndarray:
+    """Average the current frame with fading copies spaced by `delay` frames.
 
-        if not local:
-            return image
-        result = pixel_motion_blur(
-            image, read(frame - 1), step.value("shutter", progress), step.value("limit", progress),
-            step.value("cut_threshold", progress), step.count("samples"),
-        )
-    elif step.kind == "posterize_time":
-        result = read(step.earliest(frame))
-    elif step.kind == "time_displacement":
-        lag = step.count("lag")
-        if not lag or not local:
-            return image
-        h, w = image.shape[:2]
-        if step.field == "luma":
-            alpha = image[..., 3]
-            light = image[..., :3] @ LUMA
-            field = np.divide(light, alpha, out=np.zeros_like(light), where=alpha > 0).clip(0, 1)
-        else:
-            angle = radians(step.value("angle_deg", progress) % 360)
-            nx, ny = round(cos(angle), 15), round(sin(angle), 15)
-            x = (np.arange(w) - (w - 1) / 2) * nx
-            y = (np.arange(h) - (h - 1) / 2) * ny
-            field = 0.5 + (x + y[:, None]) / max(1e-12, abs(nx) * (w - 1) + abs(ny) * (h - 1))
-        ages = np.minimum(np.rint(field * lag).astype(np.int32), local)
-        result = image.copy()
-        for age in range(1, min(lag, local) + 1):
-            select = ages == age
-            if select.any():
-                result[select] = read(frame - age)[select]
-    else:
-        delay = step.count("delay")
-        count = min(step.count("copies"), local // delay)
-        decay = step.value("decay", progress)
-        if not count or not decay:
-            return image
-        result = image.copy()
-        total = 1.0
-        for n in range(1, count + 1):
-            weight = decay**n
-            previous = read(frame - n * delay)
-            if step.kind == "echo":
-                result += previous * weight
-                total += weight
-            else:
-                np.maximum(result, previous * weight, out=result)
-        if step.kind == "echo":
-            result /= total
-    if result is image or mix == 1:
-        return result
-    return image * (1 - mix) + result * mix
+    Pass earlier frames from this shot in chronological order, excluding `current`.
+    """
+    result = current.copy()
+    total = 1.0
+    for previous, weight in _copies(current, history, delay, copies, decay):
+        result += previous * weight
+        total += weight
+    result /= total
+    return result
 
 
-def temporal_frame(image, step, frame, frames, history):
-    """Use a shared history for sequences or a standalone frame with no dependencies."""
-    if history is not None:
-        return history.apply(image, step, frame, frames)
+def trails(
+    current: np.ndarray, history: Sequence[np.ndarray], *, delay: int = 1, copies: int = 6, decay: float = 0.7,
+) -> np.ndarray:
+    """Keep the brightest channel values across copies spaced by `delay` frames.
 
-    def missing(index):
-        raise ValueError(f"Use FrameHistory for {step.id}, missing frame {index}.")
-
-    return _process(image, step, frame, frames, lambda i: image if i == frame else missing(i))
+    Pass earlier frames from this shot in chronological order, excluding `current`.
+    """
+    result = current.copy()
+    for previous, weight in _copies(current, history, delay, copies, decay):
+        np.maximum(result, previous * weight, out=result)
+    return result

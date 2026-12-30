@@ -1,6 +1,10 @@
 # ClipFlow video project
 
-Edit through ClipFlow. The user's request outranks the skills. Do not change source files.
+Use scripts for routine edits. Prefer ClipFlow for segmentation, interpolation and stem separation. The user's request outranks the skills. Do not change source files.
+
+For each component, including standalone requests, search the project and shared libraries first.
+Preview close matches in context. Reuse a fit or adapt a copy without changing the original.
+Create from scratch only if nothing fits after adjustment. Ask before adding new work to Library.
 
 Open the skill you need when you reach that work:
 
@@ -13,4 +17,4 @@ Open the skill you need when you reach that work:
 
 A full edit needs both sound and picture. For a targeted fix change only what was asked.
 
-Deliver the finished video and the editable project. Say what you could not do or check.
+Deliver the video and keep the script or editable project for revisions. Say what you could not do or check.

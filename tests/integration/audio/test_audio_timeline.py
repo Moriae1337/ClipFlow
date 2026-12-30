@@ -1,9 +1,7 @@
 """Matched checks for editable audio and stream-copy publication."""
 
-import json
 import shutil
 import subprocess
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -21,56 +19,42 @@ def track(role, path, **params):
     return AudioTrack(name=role, role=role, events=[AudioEvent(path=path, **params)])
 
 
-def mix(*tracks):
-    def read(path, offset, duration):
-        size = round(duration * RATE)
-        data = np.zeros((size, 2), np.float32)
-        if path == "impulse":
-            data[RATE // 4] = 1
-        elif path == "original":
-            data[:, 0] = 0.5
-        elif path == "music":
-            data[:, 1] = 0.25
-        return data
+def _rubberband_tone(seconds):
+    if b"rubberband" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"]):
+        pytest.skip("Needs FFmpeg rubberband")
+    tone = 0.2 * np.sin(2 * np.pi * 440 * np.arange(seconds * RATE) / RATE)
+    return np.column_stack((tone, tone)).astype(np.float32)
 
-    return mix_timeline(AudioTimeline(duration=1, tracks=list(tracks)), read)[0]
+
+def _assert_frequency(audio, start, hz):
+    spectrum = np.abs(np.fft.rfft(audio[start:start + RATE // 2, 0]))
+    assert np.argmax(spectrum) * 2 == pytest.approx(hz, abs=2)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
 def test_event_pitch_and_tempo_are_independent():
-    if b"rubberband" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"]):
-        pytest.skip("Needs FFmpeg rubberband")
-    tone = 0.2 * np.sin(2 * np.pi * 440 * np.arange(RATE) / RATE)
-    stereo = np.column_stack((tone, tone)).astype(np.float32)
+    stereo = _rubberband_tone(1)
     voice = track("voice", "tone", at=0, duration=1, pitch_semitones=12, tempo=1.25)
     audio, reports = mix_timeline(AudioTimeline(duration=1, tracks=[voice]), lambda *_: stereo)
     assert reports[0]["end_exclusive"] == 38400
     assert not reports[0]["source_short"] and not reports[0]["trimmed"]
-    spectrum = np.abs(np.fft.rfft(audio[9600:33600, 0]))
-    assert np.argmax(spectrum) * 2 == pytest.approx(880, abs=2)
+    _assert_frequency(audio, 9600, 880)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
 def test_event_pitch_keys_follow_playback_at_changed_tempo():
-    if b"rubberband" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"]):
-        pytest.skip("Needs FFmpeg rubberband")
-    tone = 0.2 * np.sin(2 * np.pi * 440 * np.arange(2 * RATE) / RATE)
-    stereo = np.column_stack((tone, tone)).astype(np.float32)
+    stereo = _rubberband_tone(2)
     pitch = dict(keys=[dict(at=0, value=0, hold=True), dict(at=.5, value=-5), dict(at=1, value=-5)])
     voice = track("voice", "tone", at=0, duration=2, pitch_semitones=pitch, tempo=1.25)
     audio, reports = mix_timeline(AudioTimeline(duration=2, tracks=[voice]), lambda *_: stereo)
     assert reports[0]["end_exclusive"] == 76800
     for start, hz in [(4800, 440), (48000, 330)]:
-        spectrum = np.abs(np.fft.rfft(audio[start:start + RATE // 2, 0]))
-        assert np.argmax(spectrum) * 2 == pytest.approx(hz, abs=2)
+        _assert_frequency(audio, start, hz)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
 def test_tempo_ramp_stretches_intervals_without_retuning():
-    if b"rubberband" not in subprocess.check_output(["ffmpeg", "-hide_banner", "-filters"]):
-        pytest.skip("Needs FFmpeg rubberband")
-    tone = 0.2 * np.sin(2 * np.pi * 440 * np.arange(4 * RATE) / RATE)
-    stereo = np.column_stack((tone, tone)).astype(np.float32)
+    stereo = _rubberband_tone(4)
     stereo[2 * RATE:, :] = 0
     tempo = dict(keys=[dict(at=0, value=.75), dict(at=1, value=1.5)])
     music = track("music", "tone", at=0, duration=4, tempo=tempo)
@@ -79,25 +63,23 @@ def test_tempo_ramp_stretches_intervals_without_retuning():
     assert reports[0]["end_exclusive"] == round(4 * RATE * np.log(2) / .75)
     last = np.flatnonzero(np.abs(audio[:, 0]) > .05)[-1]
     assert last == pytest.approx(4 * RATE * np.log(1.5) / .75, abs=.05 * RATE)
-    spectrum = np.abs(np.fft.rfft(audio[RATE:RATE + RATE // 2, 0]))
-    assert np.argmax(spectrum) * 2 == pytest.approx(440, abs=2)
+    _assert_frequency(audio, RATE, 440)
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-def test_sidechain_uses_post_gain_voice_and_recovers_in_silence():
-    music = track("music", "music", at=0, duration=1)
-    voice = track("voice", "original", at=.25, duration=.5)
-    voice.gain_db = -6
-    dry = mix(music, voice)
-    linked = AudioTrack(**{**music.model_dump(), "effects": [
-        dict(kind="compressor", id="duck", sidechain_track="voice", threshold_db=-24, ratio=4)
-    ]})
-    wet = mix(linked, voice)
-    np.testing.assert_array_equal(wet[:, 0], dry[:, 0])
-    assert 20 * np.log10(wet[24000, 1] / dry[24000, 1]) == pytest.approx(-8.985, abs=.01)
-    assert wet[0, 1] == wet[-1, 1] == .25
-    voice.muted = True
-    np.testing.assert_array_equal(mix(linked, voice), mix(music))
+def test_track_rejects_effects_even_when_empty():
+    data = track("sfx", "hit.wav", at=0, duration=1).model_dump()
+    assert "effects" not in AudioTrack.model_json_schema()["properties"]
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        AudioTrack.model_validate(dict(data, effects=[]))
+
+
+def test_rendered_effect_keeps_peak_anchor():
+    effect = track("sfx", "rendered.wav", at=.8, duration=1, anchor="peak")
+    plan = AudioTimeline(duration=2, tracks=[effect])
+    samples = np.zeros((RATE, 2), np.float32)
+    samples[4000] = .5
+    audio, rows = mix_timeline(plan, lambda *_: samples)
+    assert np.argmax(audio[:, 0]) == rows[0]["timeline_anchor"] == 38400
 
 
 def test_automation_and_overlaps():
@@ -111,11 +93,20 @@ def test_automation_and_overlaps():
         envelope=[dict(at=0, db=0), dict(at=1, db=-12)],
     )
     bus.events *= 26
-    out = mix(bus)
+
+    def read(path, offset, duration):
+        assert path == "music"
+        data = np.zeros((round(duration * RATE), 2), np.float32)
+        data[:, 1] = 0.25
+        return data
+
+    plan = AudioTimeline(duration=1, tracks=[bus])
+    out, _ = mix_timeline(plan, read)
     assert out[0, 1] == out[-1, 1] == 0
     assert out[24000, 1] == pytest.approx(26 * 0.25 * 10 ** (-6 / 20))
     bus.muted = True
-    assert not mix(bus).any()
+    muted, _ = mix_timeline(plan, read)
+    assert not muted.any()
     with pytest.raises(ValueError, match="increasing"):
         track("sfx", "x", at=0, duration=1, envelope=[dict(at=0.2, db=0), dict(at=0.1, db=1)])
 
@@ -141,7 +132,7 @@ def test_preserve_video_audio(monkeypatch, tmp_path):
     with pytest.raises(ValueError):
         _video_mix(plan, video, source, paths, " ")
     monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [{}, {}])
-    with pytest.raises(ValueError, match="select_source_audio"):
+    with pytest.raises(ValueError, match="ffprobe"):
         _video_mix(plan, video, source, paths, None)
     monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [])
     assert _video_mix(plan, video, source, paths, None)[1] == "silent_video"
@@ -156,12 +147,7 @@ def test_audio_containment(tmp_path):
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="Needs FFmpeg")
-def test_mcp_remix(tmp_path):
-    pytest.importorskip("mcp")
-    import anyio
-
-    from tests.helpers.operations_server import create_server
-
+def test_remix(tmp_path):
     sf.write(tmp_path / "tone.wav", np.sin(np.arange(RATE) * 2 * np.pi * 400 / RATE) * 0.25, RATE)
     original = tmp_path / "video.mp4"
     subprocess.run(
@@ -188,17 +174,10 @@ def test_mcp_remix(tmp_path):
             timeout=30,
         )
 
-    async def run():
-        server = create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
-        result = await server.call_tool(
-            "mix_audio", dict(plan=plan.model_dump(mode="json"), video=original.name)
-        )
-        report = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
-        assert report["events"][0]["trimmed"]
-        assert sf.info(tmp_path / report["master"]).frames == RATE
-        assert packets(original) == packets(tmp_path / report["output"])
-        assert report["encoded"]["peak_dbtp"] < 0
-        assert report["encoded"]["lufs"] is not None
-        assert AudioTimeline.model_validate_json((tmp_path / report["plan"]).read_bytes()) == plan
-
-    anyio.run(run)
+    report = mix_audio(Workspace(tmp_path), plan, video=original.name)
+    assert report["events"][0]["trimmed"]
+    assert sf.info(tmp_path / report["master"]).frames == RATE
+    assert packets(original) == packets(tmp_path / report["output"])
+    assert report["encoded"]["peak_dbtp"] < 0
+    assert report["encoded"]["lufs"] is not None
+    assert AudioTimeline.model_validate_json((tmp_path / report["plan"]).read_bytes()) == plan

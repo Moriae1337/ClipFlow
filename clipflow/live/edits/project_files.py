@@ -1,0 +1,258 @@
+"""Find the files that belong to one edit, and delete an edit or its replaced previews."""
+
+import os
+import re
+import sqlite3
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from typing import Callable, Optional, Sequence
+
+from clipflow.core.files import write_json_atomic
+from clipflow.live.edits.identity import VERSIONS, revision_key
+from clipflow.live.edits.projects import OUTPUT_FOLDERS, details, sessions, stored
+from clipflow.live.edits.versions import SESSIONS, file_name, revisions, session_id
+from clipflow.live.review import feedback as live_feedback
+from clipflow.live.review import journal
+
+# A run of ClipFlow has a folder of its own; shared caches have plain names and never match.
+_RUN = re.compile(r"(?<![A-Za-z0-9-])[A-Za-z][A-Za-z0-9-]*[-_][0-9a-f]{12,32}")
+
+
+_LIMIT = 8_000_000  # Bytes of one text file worth searching for names.
+
+
+def _size(folder: Path) -> int:
+    total, left = 0, [str(folder)]
+    while left:
+        try:
+            with os.scandir(left.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        left.append(entry.path)
+                    else:
+                        total += entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+    return total
+
+
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf8", errors="ignore") if path.stat().st_size <= _LIMIT else ""
+    except OSError:
+        return ""
+
+
+def _texts(paths: list[Path]) -> list[str]:
+    """Read many small files at once: one by one, the first read after a restart takes many seconds."""
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(_text, paths))
+
+
+def _calls(folder: Path) -> list[tuple[float, float, float, str]]:
+    """Return the session, start, end and opened files of every recorded agent call."""
+    path = folder / journal.DB
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as db:
+            return db.execute("SELECT session, started, started + COALESCE(ms, 0) / 1000.0, COALESCE(files, '') "
+                              "FROM calls").fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def _runs(root: Path) -> dict[str, Path]:
+    folder = root / "output/mcp"
+    return {path.name: path for path in folder.iterdir()
+            if _RUN.fullmatch(path.name) and path.is_dir() and not path.is_symlink()} if folder.is_dir() else {}
+
+
+def _run_names(texts: Sequence[str]) -> set[str]:
+    return {name for text in texts for name in _RUN.findall(text)}
+
+
+def _made(runs: dict[str, Path], folder: Path, started: float) -> set[str]:
+    """Name the runs that appeared during a call of this session and of no other one."""
+    calls, found = _calls(folder), set()
+    for name, path in runs.items():
+        info = path.stat()
+        at = min(info.st_ctime, info.st_mtime)
+        if {session for session, begin, end, _ in calls if begin - 1 <= at <= end + 1} == {started}:
+            found.add(name)
+    return found
+
+
+def _plans(folder: Path, but: set[str]) -> list[str]:
+    """Read the plans kept beside every version of a Live folder, except the versions in `but`."""
+    if not folder.is_dir():
+        return []
+    mine = {revision_key(path) for key, path in revisions(folder).items() if key in but}
+    return _texts([path for kind in ("plan", "anchors", "cuts") for path in folder.glob(f".{kind}-*.json")
+                   if path.stem.split("-", 1)[1] not in mine])
+
+
+def remove_old_previews(root: Path, keep: str) -> dict:
+    """Delete the preview videos of the active edit that a finished delivery replaced.
+
+    Only runs made during this edit's recorded calls count, and only if no project, script or note names them.
+    Their plans and reports stay.
+
+    Args:
+        keep: Workspace-relative path of the delivered render, whose own folder stays whole.
+    """
+    folder = root / "output/live"
+    runs = {name: path for name, path in _runs(root).items() if name.startswith("project-")}
+    own = _made(runs, folder, float(details(folder).get("started") or 0)) if runs else set()
+    texts = [path for path in (root / "output/work").rglob("*")
+             if path.suffix in (".json", ".py", ".md", ".txt", ".js", ".html") and path.is_file()]
+    named = _run_names([*_texts(texts), *_plans(folder, set()), keep.replace("\\", "/")])
+    for run in _runs(root).values():
+        others = _texts(list(run.glob("*.json")))
+        named |= _run_names(others) - {run.name}
+    freed, removed, busy = 0, [], []
+    for name in sorted(own - named):
+        # Without a report the render is still running or failed.
+        video = runs[name] / "preview.mp4"
+        if not (runs[name] / "report.json").is_file() or not video.is_file():
+            continue
+        size = video.stat().st_size
+        try:
+            video.unlink()
+        except OSError:
+            busy.append(name)
+            continue
+        freed += size
+        removed.append(name)
+    return dict(removed=len(removed), freed_mb=round(freed / 1e6, 1), **({"in_use": busy} if busy else {}))
+
+
+def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Optional[dict]:
+    """Find what only this edit uses: its whole folder, or its runs in a workspace shared with other edits.
+
+    A run counts as the edit's own when it was made during one of its recorded agent calls. Anything that a plan,
+    a call or a run of another edit names is left out, and so are runs nobody can attribute.
+
+    Args:
+        listed: Every edit of the workspace, as `clipflow.live.edits.projects.scan` returns them.
+
+    Returns:
+        `paths`, their `size` in bytes and `whole`, the folder's place when all of it goes; None when nothing is known.
+    """
+    folder, base = folder.resolve(), base.resolve()
+    rows = sessions(folder)
+    row = next((s for s in rows if s["id"] == key), None)
+    if row is None:
+        return None
+    root, output = folder.parent.parent, base / "output"
+    others = {Path(r["live"]).resolve() for r in listed} - {folder}
+    alone = len(rows) == 1 and root != base
+    if (alone and root.parent in (output, output / "work") and not (root.parent == output and root.name in OUTPUT_FOLDERS)
+            and not any(root in other.parents for other in others)):
+        place = root.relative_to(base).as_posix()
+        texts = [text for other in others for text in _plans(other, set())]
+        texts += [files for other in others for *_, files in _calls(other)]
+        for other in {base, *(other.parent.parent for other in others)}:
+            texts += _texts([path for run in _runs(other).values() for path in run.glob("*.json")])
+        named = re.compile(re.escape(place).replace("/", r"[\\/]+") + r"[\\/]", re.IGNORECASE)
+        if not any(named.search(text) for text in texts):
+            return dict(paths=[root], size=_size(root), whole=place)
+    runs = _runs(root)
+    own = set(runs) if alone else _made(runs, folder, row["started"])
+    if not own:
+        return None
+    used = _run_names(_plans(folder, set(row["revisions"])))
+    for other in others:
+        used |= _run_names(_plans(other, set()))
+    for session, _, _, files in _calls(folder):
+        if session != row["started"]:
+            used |= set(_RUN.findall(files))
+    names: dict[str, set[str]] = {name: set() for name in runs}
+    saved = [path for run in runs.values() for path in run.glob("*.json")]
+    for path, text in zip(saved, _texts(saved)):
+        names[path.parent.name].update(_RUN.findall(text))
+    left = [name for name in runs if name not in own or name in used]
+    kept = set(left)
+    while left:  # What a kept run was made from stays too.
+        for name in names[left.pop()] & own - kept:
+            kept.add(name)
+            left.append(name)
+    paths = [runs[name] for name in sorted(own - kept)]
+    return dict(paths=paths, size=sum(map(_size, paths)), whole=None) if paths else None
+
+
+def deletion_files(folder: Path, key: str) -> tuple[dict, dict[str, Path], list[Path]]:
+    """Collect the session, unshared versions and their metadata for preview or removal."""
+    rows = sessions(folder)
+    row = next((s for s in rows if s["id"] == key), None)
+    if row is None:
+        raise ValueError("This project is no longer available.")
+    shared = {revision for other in rows if other is not row for revision in other["revisions"]}
+    files = {revision: path for revision, path in revisions(folder).items()
+             if revision in row["revisions"] and revision not in shared}
+    videos = list(files.values())
+    keys = {revision_key(path) for path in videos}
+    short = {key[:16] for key in keys}
+    metadata = []
+    for path in folder.glob(".*-*.json"):
+        kind, *parts = path.stem.split("-")
+        if (kind == ".origin" and stored(path, None) in keys) or (kind == ".diff" and short & set(parts)) or keys & set(parts):
+            metadata.append(path)
+    return row, files, sorted(metadata)
+
+
+def delete(folder: Path, key: str, trash: Callable[[Path], bool], working: Sequence[Path] = (),
+           expected: Optional[dict] = None) -> None:
+    """Delete one session: its versions go to the system trash, its notes and history are erased.
+
+    Versions that another session also lists stay. Source media and videos outside the folder are never touched.
+
+    Args:
+        trash: Moves a folder to the system trash and tells whether it did.
+        working: Folders of working files that go with the versions.
+        expected: Previewed version and metadata paths, checked before moving anything.
+
+    Raises:
+        OSError: When the versions cannot be moved; everything is then left as it was.
+    """
+    row, files, metadata = deletion_files(folder, key)
+    if expected is not None and (expected["videos"] != list(map(str, files.values())) or
+                                 expected["metadata"] != list(map(str, metadata))):
+        raise ValueError("Project files changed. Review them again before deleting.")
+    _trash(folder, row["title"], list(files.values()), trash, [*working, *metadata])
+    if row["active"]:
+        write_json_atomic(folder / ".session.json",
+                          dict(title="Live", previous=list(revisions(folder)), started=time.time()))
+    else:
+        write_json_atomic(folder / SESSIONS, [
+            s for s in stored(folder / SESSIONS, []) if not isinstance(s, dict) or session_id(s.get("started")) != key])
+    live_feedback.forget(folder, list(files))
+    journal.forget(folder, row["started"])
+
+
+def _trash(folder: Path, title: str, videos: list[Path], trash: Callable[[Path], bool],
+           working: Sequence[Path]) -> None:
+    """Move versions and the files kept beside them to the trash as one folder, or put everything back."""
+    if not videos and not working:
+        return
+    own = [*videos, *working]
+    # One named folder is easy to find in the trash, and the player ignores it if it is put back.
+    box = Path(tempfile.mkdtemp(prefix=file_name(title)[:-4][:40] + "-", dir=folder))
+    moved = []
+    try:
+        for path in own:
+            path.replace(box / path.name)
+            moved.append(path)
+        if not trash(box):
+            raise OSError("The system trash did not take the videos.")
+    except OSError as error:
+        for path in moved:
+            (box / path.name).replace(path)
+        box.rmdir()
+        raise OSError(f"Nothing was deleted. {error.strerror or error}") from error
+    names = {path.name for path in videos}
+    write_json_atomic(folder / VERSIONS,
+                      {name: row for name, row in stored(folder / VERSIONS, {}).items() if name not in names})

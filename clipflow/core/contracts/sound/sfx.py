@@ -1,11 +1,9 @@
-"""Sound effect recipes, generator controls and audition requests."""
+"""Custom sound generator controls and manifests."""
 
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-from clipflow.core.contracts.sound.audio_timeline import AudioTrack
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class SoundControls(BaseModel):
@@ -50,66 +48,3 @@ class SoundManifest(SoundControls):
             )):
                 raise ValueError("Use printable labels and short tags without semicolons.")
         return value
-
-
-class SfxRecipe(BaseModel):
-    """Replay one nonmusical effect from a versioned recipe."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, frozen=True)
-    version: Literal["noise-v1"] = "noise-v1"
-    kind: Literal["whoosh", "impact", "glitch", "wind", "crackle", "ui_click"]
-    duration: float = Field(ge=0.01, le=10, description="Seconds before sample rounding.")
-    brightness: float = Field(default=0.5, ge=0, le=1, description="Dark (0) to bright (1).")
-    seed: int = Field(default=0, ge=0, le=2**32 - 1)
-    peak_db: float = Field(default=-12, ge=-60, le=-3, description="Sample peak ceiling in dBFS.")
-
-    @model_validator(mode="after")
-    def check_length(self):
-        limit = {"ui_click": 0.2, "impact": 1, "glitch": 2, "whoosh": 4}.get(self.kind, 10)
-        if self.duration > limit:
-            raise ValueError(f"{self.kind} duration must be at most {limit} seconds.")
-        return self
-
-
-class SfxWindow(BaseModel):
-    """A matched interval in source seconds."""
-
-    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
-    start: float = Field(ge=0)
-    end: float = Field(gt=0)
-
-
-class SfxMatch(BaseModel):
-    """Use only the path and matched window from a sound search result."""
-
-    path: str = Field(min_length=1)
-    best_window: SfxWindow
-
-
-class SpeechRange(BaseModel):
-    """A protected interval in base file seconds."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    start: float = Field(ge=0)
-    end: float = Field(gt=0)
-
-
-class SfxVariant(BaseModel):
-    """Sound tracks with event at values in seconds relative to the common cue."""
-
-    model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1, max_length=100)
-    tracks: list[AudioTrack] = Field(min_length=1, max_length=16)
-
-    @model_validator(mode="after")
-    def independent_layers(self):
-        if not self.name.strip() or len({t.name for t in self.tracks}) != len(self.tracks):
-            raise ValueError("Supply a name and distinct layers.")
-        for track in self.tracks:
-            if track.role != "sfx" or not track.name.strip():
-                raise ValueError("Select named SFX tracks only.")
-            if any(getattr(effect, "sidechain_track", None) is not None for effect in track.effects):
-                raise ValueError("External sidechains cannot travel with a sound recipe.")
-            if any(e.duck_db or e.stem or e.blend or e.stem_offset is not None for e in track.events):
-                raise ValueError("Remove stems and music ducking from SFX layers.")
-        return self

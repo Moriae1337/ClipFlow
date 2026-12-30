@@ -13,33 +13,20 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
 
-from clipflow.core import graphics_trust
+from clipflow.live.window.background import Background
 from clipflow.live.window.panels import storage
+from clipflow.live.window.panels.appearance import AppearanceEditor
 from clipflow.live.window.panels.settings_detail import HEALTH, STATES, SettingDetail, found_fix, key_line
-from clipflow.live.window.widgets import (
-    AMBER,
-    CARD,
-    DIM,
-    GREEN,
-    RED,
-    SOFT,
-    TEXT,
-    Background,
-    Panel,
-    amount,
-    card,
-    label,
-    selectable,
-)
+from clipflow.live.window.style import ACCENT_FILL, AMBER, CARD, DIM, GREEN, RED, SOFT, TEXT
+from clipflow.live.window.widgets import Panel, amount, card, label, selectable
 from clipflow.setup import connection
 
 SECTIONS = tuple((name.lower(), name) for name in
-                 ("General", "Editing", "Agent", "Models", "Services"))
+                 ("General", "Editing", "Agent", "Models", "Services", "Appearance"))
 
 
 # The short line a card shows; the full note is in the detail.
@@ -71,7 +58,8 @@ def open_text(path: str) -> bool:
 class SettingsPanel(Panel):
     """Browse settings and review changes in a detail pane."""
 
-    def __init__(self, parent, session, background: Background):
+    def __init__(self, parent, session, background: Background, notify: Callable[[str], None],
+                 formatted: Callable[[dict], None]):
         super().__init__("Settings", parent)
         self.session, self.background = session, background
         self.result: dict = {}
@@ -89,7 +77,8 @@ class SettingsPanel(Panel):
         self.header.addWidget(self.space)
         self.list = selectable(QListWidget())
         self.list.currentItemChanged.connect(self._selection_changed)
-        body = QHBoxLayout()
+        self.appearance: Optional[AppearanceEditor] = None
+        self.body = body = QHBoxLayout()
         body.addWidget(self._build_sections())
         body.addSpacing(10)
         body.addWidget(self.list, 1)
@@ -97,17 +86,13 @@ class SettingsPanel(Panel):
         body.addWidget(self.detail, 1)
         self.layout_.addLayout(body, 1)
         self.nav.setCurrentRow(0)
-        self.notify = lambda text: None  # The window shows download news while this panel is closed.
-        self.formatted = lambda result: None  # The window shows a new size or rate under the picture.
-        # The first look at models and keys loads their libraries, so do it before the panel is opened.
+        self.notify, self.formatted = notify, formatted
         self.early = Background()  # Its own thread: other panels do not wait for it.
-        self.ahead = QTimer(self)
-        self.ahead.setSingleShot(True)
-        self.ahead.timeout.connect(self.prepare)
-        self.ahead.start(1000)
 
     def fill_cards(self, chosen: Optional[str] = None):
         """List the cards of the open section and select `chosen`, or the card selected before."""
+        if self.section == "appearance":
+            return
         with QSignalBlocker(self.list):
             self._populate(chosen or self.selected_id())
         self.detail.show_item()
@@ -122,13 +107,15 @@ class SettingsPanel(Panel):
         section = self.section
         features = self.result.get("features") or []
         if section in ("models", "services"):
+            if "features" not in self.result:
+                return
             groups = {"local": ""} if section == "models" else {"tool": "Local tools", "online": "Stock media"}
             for group, title in groups.items():
                 if title:
                     self._group(title)
                 for feature in features:
                     if feature["group"] == group:
-                        self._feature_card(feature)
+                        self._feature_card(feature, rows)
         if section == "services":
             keys = self.result.get("keys") or []
             stock = {"PIXABAY_API_KEY", "FREESOUND_API_KEY"}
@@ -143,9 +130,7 @@ class SettingsPanel(Panel):
             self._memory_card()
         for key, _ in PLACES.get(section, ()):
             self._row_card(rows[key])
-        if section == "general":
-            self._graphics_trust_card()
-        elif section == "agent":
+        if section == "agent":
             self._agent_cards()
         ids = [card_id(self.list.item(i)) for i in range(self.list.count())]
         target = ids.index(chosen) if chosen and chosen in ids else next((i for i, key in enumerate(ids) if key), 0)
@@ -183,7 +168,6 @@ class SettingsPanel(Panel):
             layout.addWidget(label(word, color, 12))
         self.list.addItem(item)
         self.list.setItemWidget(item, frame)
-        return item
 
     def _key_card(self, row: dict):
         saved = row["environment"] or row["where"]
@@ -192,10 +176,9 @@ class SettingsPanel(Panel):
         self._card(dict(row, kind="api_key", id=row["key"]), row["label"], line, color,
                    "saved" if saved else "add key")
 
-    def _feature_card(self, feature: dict):
+    def _feature_card(self, feature: dict, rows: dict[str, dict]):
         color, word, action = STATES[feature["state"]]
         line = STATE_LINE.get(feature["state"], feature["line"])
-        rows = self.rows()
         if feature["state"] == "ready" and found_fix([rows[key] for key in feature["keys"] if key in rows]):
             color, word, action = AMBER, "agent only", "Move here"
         download = self.running.get(feature.get("profile") or "")
@@ -211,11 +194,11 @@ class SettingsPanel(Panel):
             color, word = (GREEN, "your choice") if row["chosen"] else (DIM, "default")
         self._card(row, row["label"], line, color, word)
 
-    def _system_card(self, key: str, title: str, line: str, health: str, word: Optional[str], note: str,
+    def _system_card(self, key: str, title: str, line: str, health: str, word: str, note: str,
                      purpose: str, fix: Optional[dict] = None):
-        color, default = HEALTH[health]
-        data = dict(key=key, label=title, kind="system", health=health, note=note, purpose=purpose, fix=fix, status_text=word or default)
-        self._card(data, title, line, color, word or default)
+        data = dict(key=key, label=title, kind="system", health=health, note=note, purpose=purpose,
+                    fix=fix, status_text=word)
+        self._card(data, title, line, HEALTH[health][0], word)
 
     def _memory_card(self):
         """Show how many rules are saved and whether the agent gets them."""
@@ -227,68 +210,32 @@ class SettingsPanel(Panel):
         self._card(dict(row, kind="memory", on=on, memory=memory), row["label"], line, color, "off",
                    "Open" if memory["file"] else None)
 
-    def _graphics_trust_card(self):
-        on = graphics_trust.allowed()
-        row = dict(key="system:graphics_trust", kind="graphics_trust", label="Graphics trust", on=on)
-        self._card(row, row["label"], "Blender and HyperFrames", GREEN if on else DIM, "on" if on else "off")
+    def _agent_card(self, key: str, title: str, connected: bool, purpose: str):
+        self._system_card(key, title, "ClipFlow setup found" if connected else "Setup required",
+                          "ready" if connected else "optional", "configured" if connected else "not configured",
+                          "" if connected else f"Add clipflow-mcp to {title}. The README has the command.", purpose)
 
     def _agent_cards(self):
         agent = self.result.get("agent") or {}
+        purpose = "Codex edits your video and reads your notes from here."
         if agent.get("connected") and agent.get("values"):
             labels = ", ".join(self.setting_label(key) for key in agent["values"])
             self._system_card("system:codex", "Codex", "has its own copy of some settings", "attention",
                               "Move here", f"Codex has its own {labels}. Move here so you both use the same.",
-                              "Codex edits your video and reads your notes from here.",
-                              fix=dict(label="Move here", move=True))
-        elif agent.get("connected"):
-            self._system_card("system:codex", "Codex", "ClipFlow setup found", "ready", "configured",
-                              "",
-                              "Codex edits your video and reads your notes from here.")
+                              purpose, fix=dict(label="Move here", move=True))
         else:
-            self._system_card("system:codex", "Codex", "Setup required", "optional", "not configured",
-                              "Add clipflow-mcp to Codex. The README has the command.",
-                              "Codex edits your video and reads your notes from here.")
+            self._agent_card("system:codex", "Codex", bool(agent.get("connected")), purpose)
         claude = bool((self.result.get("claude") or {}).get("connected"))
-        self._system_card("system:claude", "Claude Code", "ClipFlow setup found" if claude else "Setup required",
-                          "ready" if claude else "optional", "configured" if claude else "not configured",
-                          "" if claude else "Add clipflow-mcp to Claude Code. The README has the command.",
-                          "Claude reads your notes. Check the sound yourself.")
+        self._agent_card("system:claude", "Claude Code", claude,
+                         "Claude edits your video, reads your notes and measures sound. Listen to the final mix.")
+        gemini = bool((self.result.get("gemini") or {}).get("connected"))
+        self._agent_card("system:gemini", "Gemini", gemini,
+                         "Use Antigravity or Gemini CLI to edit your video and read your notes.")
 
     def _selection_changed(self, current, previous):
         if previous and current and card_id(current) != card_id(previous):
             self.detail.message.clear()
         self.detail.show_item()
-
-    def graphics_trust(self):
-        """Let the user allow or revoke graphics operations across all projects."""
-        allowed = graphics_trust.allowed()
-        try:
-            dialog = QMessageBox(self)
-            dialog.setWindowTitle("Graphics trust")
-            dialog.setTextFormat(Qt.TextFormat.PlainText)
-            dialog.setIcon(QMessageBox.Icon.Warning)
-            dialog.setText("Revoke graphics trust for all projects?" if allowed
-                           else "Trust graphics in all projects?")
-            dialog.setInformativeText(
-                "Future requests will use standard approval checks. Blender Live sessions opened with "
-                "Graphics trust will close on the next command. Running scripts will continue."
-                if allowed else graphics_trust.WARNING
-            )
-            action = "Revoke trust" if allowed else "Allow for all projects"
-            change = dialog.addButton(action, QMessageBox.ButtonRole.AcceptRole)
-            dialog.addButton(QMessageBox.StandardButton.Cancel)
-            dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
-            dialog.exec()
-            if dialog.clickedButton() != change:
-                return
-            if allowed:
-                graphics_trust.revoke()
-            else:
-                graphics_trust.allow()
-            self.detail.message.clear()
-            self.fill_cards()
-        except (OSError, RuntimeError, ValueError) as error:
-            self.detail.message.setText(str(error))
 
     def _build_sections(self) -> QListWidget:
         """Make the list of sections on the left."""
@@ -297,7 +244,7 @@ class SettingsPanel(Panel):
         self.nav.setStyleSheet(f"QListWidget {{ background: transparent; border: none; }}"
                                f" QListWidget::item {{ padding-left: 8px; color: {SOFT}; }}"
                                f" QListWidget::item:selected {{ background: {CARD}; color: {TEXT};"
-                               f" border-left: 2px solid {GREEN}; }}")
+                               f" border-left: 2px solid {ACCENT_FILL}; }}")
         for key, title in SECTIONS:
             item = QListWidgetItem(title)
             item.setData(Qt.ItemDataRole.UserRole, key)
@@ -317,38 +264,36 @@ class SettingsPanel(Panel):
     def prepare(self):
         """Read the settings once in the background; opening the panel then shows them at once."""
         if not self.result:
-            self.early.call("settings", lambda: self.session.execute(dict(action="settings")),
+            self.early.call("settings", lambda: self.session.execute(dict(action="settings", defer_checks=True)),
                             self.loaded, self.show_failure)
 
     def stop(self):
         """Stop reading before the window closes. Downloads keep going."""
         self.download_timer.stop()
-        self.ahead.stop()
         self.early.close()
 
     def open(self):
-        self.ahead.stop()
         super().open()
         if not self.result:  # Opened before `prepare` finished; the empty editor would show meanwhile.
             self.detail.hide()
             self.summary.setText("reading...")
-        if "settings" not in self.early.handlers:
+            if "settings" not in self.early.handlers:
+                self.prepare()
+        elif "checks" not in self.early.handlers:
             self.ask(dict(action="settings"), self.loaded, self.show_failure)
-        self.list.setFocus()
+        (self.nav if self.section == "appearance" else self.list).setFocus()
 
     def show_failure(self, error: str):
         """Say why the settings could not be read."""
-        self.detail.show()
+        self.detail.setVisible(self.section != "appearance")
         self.summary.clear()
         self.detail.message.setText(error)
 
     def loaded(self, result, message: str = ""):
-        chosen = result.get("saved") or self.selected_id()
+        chosen = self.selected_id()
         self.result = result
-        self.detail.show()
-        if result.get("saved"):
-            self.detail.message.setText(f"Saved {self.setting_label(result['saved'])}.")
-        elif result.get("saved_key"):
+        self.detail.setVisible(self.section != "appearance")
+        if result.get("saved_key"):
             self.detail.message.setText("Saved. The agent checks saved keys on its next online request.")
         elif result.get("removed_key"):
             self.detail.message.setText("Removed.")
@@ -356,10 +301,30 @@ class SettingsPanel(Panel):
             self.detail.message.setText(self._moved_text(result["moved"]))
         else:
             self.detail.message.setText(message)
-        broken = sum(feature["health"] == "attention" for feature in result.get("features") or [])
-        self.summary.setText(f"{broken} to fix" if broken else "")
+        self.early.cancel("checks")
+        if "features" in result:
+            self._summary()
+        else:
+            self.summary.setText("Checking tools and services...")
+            request = dict(action="settings_checks", settings=result["settings"])
+            self.early.call("checks", lambda: self.session.execute(request),
+                            lambda checks: self._checked(result, checks), self.show_failure)
         self.fill_cards(chosen)
         self.refresh_space()
+
+    def _checked(self, result, checks):
+        if self.result is not result:
+            return
+        result.update(checks)
+        self._summary()
+        # Keep unsaved edits in the other sections intact.
+        if self.section in ("models", "services"):
+            self.fill_cards()
+            self.refresh_space()
+
+    def _summary(self):
+        broken = sum(feature["health"] == "attention" for feature in self.result["features"])
+        self.summary.setText(f"{broken} to fix" if broken else "")
 
     def rows(self) -> dict[str, dict]:
         return {row["key"]: row for row in self.result.get("settings") or []}
@@ -378,15 +343,24 @@ class SettingsPanel(Panel):
 
     def show_section(self, key: str):
         self.section = key
-        self.detail.message.clear()
+        if self.result:
+            self.detail.message.clear()
         self.space.clear()
+        appearance = key == "appearance"
+        if appearance and self.appearance is None:
+            self.appearance = AppearanceEditor(self.window())
+            self.body.addWidget(self.appearance, 1)
+        if self.appearance is not None:
+            self.appearance.setVisible(appearance)
+        self.list.setVisible(not appearance)
+        self.detail.setVisible(not appearance and (bool(self.result) or not self.summary.text()))
         self.fill_cards()
         self.refresh_space()
 
     def refresh_space(self):
         if not self.result:
             return
-        if self.section == "models":
+        if self.section == "models" and "features" in self.result:
             self.space.setText(storage.model_summary(self.result["features"]))
         elif self.section == "general":
             base = self.session.base
@@ -422,10 +396,6 @@ class SettingsPanel(Panel):
     def item(self) -> Optional[dict]:
         current = self.list.currentItem()
         return current.data(Qt.ItemDataRole.UserRole) if current else None
-
-    def row(self) -> Optional[dict]:
-        """The setting the editor changes now."""
-        return self.detail.editing
 
     def open_memory(self):
         """Open the rules in a text editor."""
@@ -480,13 +450,14 @@ class SettingsPanel(Panel):
         if data["kind"] == "memory":
             self.open_memory()
             return
-        if data["kind"] == "graphics_trust":
-            self.graphics_trust()
-            return
         if data["kind"] == "feature" and data.get("profile"):
             self.start_download(data["profile"])
             return
-        parts = [self.rows()[key] for key in data["keys"]] if data["kind"] == "feature" else [data]
+        if data["kind"] == "feature":
+            rows = self.rows()
+            parts = [rows[key] for key in data["keys"]]
+        else:
+            parts = [data]
         fix = found_fix(parts)
         if fix and fix.get("move"):
             self.detail.message.setText("Moving...")
@@ -521,7 +492,7 @@ class SettingsPanel(Panel):
         self.ask(request, self.loaded)
 
     def find(self):
-        row = self.row()
+        row = self.detail.editing
         if not row or row["kind"] == "system":
             return
         start = self.detail.value.text() or row.get("used") or ""
@@ -540,7 +511,7 @@ class SettingsPanel(Panel):
         self.save(self.detail.choice.itemData(index) if index >= 0 else text)
 
     def save(self, value: str):
-        row = self.row()
+        row = self.detail.editing
         if not row or row["kind"] == "system":
             return
         self.detail.message.setText("Saving...")
@@ -548,16 +519,12 @@ class SettingsPanel(Panel):
         self.ask(request, self._saved)
 
     def _saved(self, result):
-        # Keep the selected card (a feature keeps its id) rather than jumping to the saved setting.
-        chosen = self.selected_id()
         saved = result.get("saved")
         self.loaded(dict(result, saved=None))
         if result.get("format"):
             self.formatted(result["format"])
         if saved:
             self.detail.message.setText(f"Saved {self.setting_label(saved)}.")
-        if chosen:
-            self.fill_cards(chosen)
 
     def start_download(self, profile: str):
         """Start a model download in its own process; it keeps going if this panel or the player closes."""

@@ -113,10 +113,6 @@ class VenetianGrid(VenetianBlinds):
     kind: Literal["venetian_grid"] = "venetian_grid"  # type: ignore[assignment]  # Its own name, the same settings.
 
 
-WIPE_TYPES = (
-    LinearWipe, RadialWipe, VenetianBlinds, IrisWipe, BlockDissolve, TurbulentReveal,
-    GradientWipe, VenetianGrid,
-)
 Wipe = Annotated[
     Union[LinearWipe, RadialWipe, VenetianBlinds, IrisWipe, BlockDissolve, TurbulentReveal,
           GradientWipe, VenetianGrid],
@@ -193,5 +189,4 @@ class Slide(_Surface):
         return self
 
 
-SURFACE_TYPES = (MosaicTransition, CardFlip, PageTurn, CubeRotation, Slide)
 Surface = Annotated[Union[MosaicTransition, CardFlip, PageTurn, CubeRotation, Slide], Field(discriminator="kind")]

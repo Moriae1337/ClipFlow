@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from clipflow.core import processes
-from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
 from clipflow.picture.rendering.commands import (
@@ -58,7 +57,6 @@ def render_preview(
     fps: int = 30,
     *,
     enhancement: Optional[dict] = None,
-    scene_path: Optional[str] = None,
 ) -> str:
     """Render a preview with frame-quantized cuts and black timeline gaps.
 
@@ -66,7 +64,6 @@ def render_preview(
         scale_width: Output width in pixels.
         scale_height: Output height in pixels.
         fps: Output frame rate in frames per second.
-        scene_path: Prepared, full-length scene WAV.
 
     Returns:
         Absolute output path.
@@ -76,29 +73,15 @@ def render_preview(
         RuntimeError: If timestamp probing or rendering fails.
     """
     return render_picture(edit_plan, output_path, scale_width, scale_height, fps, enhancement=enhancement,
-                          audio=build_edit_audio(edit_plan, scene_path))
-
-
-def render_reviewed_preview(edit_plan: EditPlan, output_path: str, observations: list, *,
-                            scale_width: int = 1280, scale_height: int = 720, fps: int = 30,
-                            scene_path: Optional[str] = None) -> str:
-    """Render a mapped cut after the application verifies every visible speech interval."""
-    if len(observations) != len(edit_plan.clips):
-        raise ValueError("Missing speech review for mapped preview")
-    offscreen = {i for i, speech in enumerate(observations) if speech == "none"}
-    return render_picture(edit_plan, output_path, scale_width, scale_height, fps, reviewed_clips=offscreen,
-                          audio=build_edit_audio(edit_plan, scene_path))
+                          audio=build_edit_audio(edit_plan))
 
 
 def _input_paths(edit_plan: EditPlan) -> list[str]:
     """List every file the preview reads, so its output cannot replace one of them."""
     steps = edit_plan.transitions
-    stacks = [clip.effect_stack for clip in edit_plan.clips if clip.effect_stack]
-    stacks += [stack for step in steps for stack in (step.outgoing, step.incoming, step.post) if stack is not None]
     return [
         *(clip.asset_path for clip in edit_plan.clips),
         *(step.track_matte.asset_path for step in steps if step.track_matte is not None and step.track_matte.asset_path),
-        *(op.asset_path for stack in stacks for op in stack.effects if isinstance(op, DisplacementEffect) and op.asset_path),
     ]
 
 
@@ -135,8 +118,45 @@ def _encode_files(cmd: list[str], folder: str) -> subprocess.CompletedProcess:
     return processes.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
 
+def _check_destination(destination: str, inputs: list[str]) -> None:
+    """Refuse an output that would replace one of the files being read."""
+    target = os.path.normcase(os.path.realpath(destination))
+    if any(os.path.normcase(os.path.realpath(path)) == target for path in inputs):
+        raise ValueError("Preview output must not overwrite an input asset")
+
+
+def _mix_master(audio: AudioTimeline, sources: dict[str, Path], master: str) -> None:
+    try:
+        write_master(audio, sources, Path(master))
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f"Preview audio failed: {error.stderr.decode(errors='replace')[-1500:]}") from error
+
+
+def _move_graph_to_file(cmd: list[str], script: str) -> None:
+    """Pass the filter graph as a file, in place.
+
+    Windows caps a command line at ~32k characters; a 173-clip song needs a 40k-character graph.
+    """
+    graph = cmd.index("-filter_complex")
+    with open(script, "w", encoding="utf-8") as handle:
+        handle.write(cmd[graph + 1])
+    cmd[graph : graph + 2] = ["-/filter_complex", script]
+
+
+def _remove_leftovers(*paths: Optional[str]) -> None:
+    for leftover in paths:
+        if not leftover:
+            continue
+        try:
+            os.unlink(leftover)
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            logger.warning("Temporary preview cleanup failed for %s: %s", leftover, error)
+
+
 def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scale_height: int, fps: int, *,
-                   reviewed_clips=(), enhancement=None, encoder: Sequence[str] = DRAFT_ENCODER,
+                   enhancement=None, encoder: Sequence[str] = DRAFT_ENCODER,
                    audio: Optional[AudioTimeline] = None) -> str:
     """Render silent project pieces or a draft with one resolved stereo master."""
     if enhancement is not None:
@@ -149,17 +169,13 @@ def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scal
         edit_plan, scale_width, scale_height, fps, allow_effects=True
     )
     if mapped or effects:
-        validate_dialogue(edit_plan, reviewed_clips)
+        validate_dialogue(edit_plan)
     sources = {name: Path(name) for track in audio.tracks for event in track.events
                for name in (event.path, event.stem) if name} if audio else {}
     destination = os.path.abspath(output_path)
-    if any(
-        os.path.normcase(os.path.realpath(path)) == os.path.normcase(os.path.realpath(destination))
-        for path in [*_input_paths(edit_plan), *sources]
-    ):
-        raise ValueError("Preview output must not overwrite an input asset")
+    _check_destination(destination, [*_input_paths(edit_plan), *sources])
 
-    out_dir = os.path.dirname(os.path.abspath(output_path))
+    out_dir = os.path.dirname(destination)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
@@ -178,19 +194,12 @@ def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scal
     master = temporary + ".wav" if audio else None
     try:
         if audio and master is not None:
-            try:
-                write_master(audio, sources, Path(master))
-            except subprocess.CalledProcessError as error:
-                raise RuntimeError(f"Preview audio failed: {error.stderr.decode(errors='replace')[-1500:]}") from error
+            _mix_master(audio, sources, master)
         cmd = assemble_preview_command(
             edit_plan, temporary, scale_width, scale_height, fps, video_parts, total_frames, seek_timestamps,
             pipe_size=pipe_size, encoder=encoder, master=master,
         )
-        # Windows caps a command line at ~32k characters; a 173-clip song needs a 40k-character graph.
-        graph = cmd.index("-filter_complex")
-        with open(script, "w", encoding="utf-8") as handle:
-            handle.write(cmd[graph + 1])
-        cmd[graph : graph + 2] = ["-/filter_complex", script]
+        _move_graph_to_file(cmd, script)
         # Inside the stdio MCP server stdin is the protocol pipe; FFmpeg must not read it.
         if effects:
             from clipflow.picture.rendering.effect_preview import render_effect_preview
@@ -206,13 +215,5 @@ def render_picture(edit_plan: EditPlan, output_path: str, scale_width: int, scal
         else:
             enhance_video(temporary, destination, enhancement)
     finally:
-        for leftover in (temporary, script, master):
-            if not leftover:
-                continue
-            try:
-                os.unlink(leftover)
-            except FileNotFoundError:
-                pass
-            except OSError as error:
-                logger.warning("Temporary preview cleanup failed for %s: %s", leftover, error)
+        _remove_leftovers(temporary, script, master)
     return destination

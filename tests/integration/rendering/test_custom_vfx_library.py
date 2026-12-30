@@ -10,6 +10,7 @@ import pytest
 
 from clipflow.core.contracts.effects.custom_vfx import VFXParams
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
+from clipflow.picture.effects.search import effect_search
 from tests.helpers.library import save, vfx_project
 
 project = pytest.fixture(vfx_project)
@@ -98,7 +99,6 @@ def bound(project):
 
 
 def test_python_shot_clock_and_archive(project, bound):
-
     edit, effect, key, fn = bound
     source = np.ones((13, 21, 4), np.float32)
     for frame in (8, 13):
@@ -122,7 +122,7 @@ def test_python_shot_clock_and_archive(project, bound):
 
 
 @pytest.mark.parametrize("role", ["outgoing", "post"])
-def test_python_transition_handles_and_order(project, bound, role):
+def test_python_transition_handles_and_order(bound, role):
     from clipflow.core.contracts.effects.transition import Transition
     from clipflow.picture.rendering.compositor import render_transition_frame
 
@@ -151,7 +151,7 @@ def test_python_transition_handles_and_order(project, bound, role):
         assert seen[-2:] == [(2, min(frame, 10)), (3, max(frame, 11))]
         changed = base.copy()
         changed[..., 0] = i / 8
-        layers = [changed if role == "outgoing" else base, changed if role == "incoming" else base]
+        layers = [changed if role == "outgoing" else base, base]
         expected = render_transition_frame(
             step, window, frame, lambda idx, pos, layers=layers: layers[idx - 2]
         )
@@ -184,19 +184,19 @@ def test_python_cut_does_not_touch_inactive_input(bound):
 def test_python_save_visual_match_and_reuse(project):
     source = project.root / "sample.py"
     source.write_text(
-        "def render(frame, ctx, params):\n    out = frame.copy()\n    out[..., :3] = frame[..., 3:] - frame[..., :3]\n    return out\n"
+        "def render(frame, ctx, params):\n    out = frame.copy()\n    out *= 0.44\n    return out\n"
     )
 
     def probe(slug):
         return save(project, slug, render=runpy.run_path(str(source))["render"], params=VFXParams())
 
-    first = probe("negative")
-    assert first["duplicate_check"]["compared"] >= 138
+    first = probe("fade")
+    assert first["duplicate_check"]["compared"] == len(effect_search.builtins())
     assert first["duplicate_check"]["status"] == "review"
     assert any(row["pixel_match"] for row in first["duplicate_check"]["candidates"])
     alias = save(project, "alias")
-    assert alias["reused"] and alias["slug"] == "negative"
-    assert project.list_packages() == ["negative"]
+    assert alias["reused"] and alias["slug"] == "fade"
+    assert project.list_packages() == ["fade"]
     source.write_text(source.read_text().replace("out", "result"))
     other = probe("alternate")
     assert any(

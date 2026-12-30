@@ -1,19 +1,10 @@
 """Editor-independent stereo audio events and automation."""
 
-from graphlib import CycleError, TopologicalSorter
 from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from clipflow.core.contracts.scalar_curve import ScalarCurve, keep_within
-from clipflow.core.contracts.sound.audio_effects import (
-    AudioEffect,
-    Compressor,
-    ReverseDelay,
-    ReverseReverb,
-    Stutter,
-    TapeStop,
-)
 
 
 class _AudioModel(BaseModel):
@@ -102,25 +93,12 @@ class AudioTrack(GainStage):
         description="Level isolated speech and group music dips across short pauses on a voice track.",
     )
     events: list[AudioEvent] = Field(min_length=1)
-    effects: list[AudioEffect] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def voice_only(self):
         if self.dialogue_processing and self.role != "voice":
             raise ValueError("Dialogue processing requires a voice track.")
         return self
-
-    def sidechains(self) -> set[str]:
-        """Return the distinct control tracks required by active compressors."""
-        return {e.sidechain_track for e in self.effects if isinstance(e, Compressor)
-                and e.sidechain_track is not None and e.enabled and e.mix > 0}
-
-    @field_validator("effects")
-    @classmethod
-    def unique_effect_ids(cls, effects: list[AudioEffect]) -> list[AudioEffect]:
-        if len({effect.id for effect in effects}) != len(effects):
-            raise ValueError("Use distinct effect IDs within each track.")
-        return effects
 
 
 class AudioTimeline(GainStage):
@@ -134,36 +112,4 @@ class AudioTimeline(GainStage):
     def distinct_tracks(self):
         if len({track.name for track in self.tracks}) != len(self.tracks):
             raise ValueError("Use distinct audio track names.")
-        for track in self.tracks:
-            for effect in track.effects:
-                if isinstance(effect, ReverseDelay) and effect.at_s + effect.source_s > self.duration + 1e-9:
-                    raise ValueError(f"Reverse delay {effect.id} needs audio beyond the timeline.")
-                if isinstance(effect, ReverseReverb):
-                    if effect.lead_s > effect.at_s:
-                        raise ValueError(f"Reverse reverb {effect.id} starts before the timeline.")
-                    if effect.at_s + effect.source_s > self.duration + 1e-9:
-                        raise ValueError(f"Reverse reverb {effect.id} needs audio beyond the timeline.")
-                if isinstance(effect, TapeStop) and effect.resume_s > self.duration:
-                    raise ValueError(f"Tape stop {effect.id} resumes beyond the timeline.")
-                if isinstance(effect, Stutter):
-                    end = effect.start_s + sum(effect.pattern_beats) * 60 / effect.bpm
-                    if end > self.duration + 1e-9:
-                        raise ValueError(f"Stutter {effect.id} ends beyond the timeline.")
-        self.render_order()
         return self
-
-    def render_order(self) -> list[AudioTrack]:
-        """Resolve sidechain sources before consumers without changing the saved order."""
-        tracks = {track.name: track for track in self.tracks}
-        dependencies = {name: sorted(track.sidechains()) for name, track in tracks.items()}
-        for name, sources in dependencies.items():
-            for source in sources:
-                if source not in tracks:
-                    raise ValueError(f"Unknown sidechain track {source!r} on {name!r}.")
-        if not any(dependencies.values()):
-            return self.tracks
-        try:
-            order = tuple(TopologicalSorter(dependencies).static_order())
-        except CycleError as exc:
-            raise ValueError("Sidechain cycle: " + " -> ".join(exc.args[1])) from exc
-        return [tracks[name] for name in order]

@@ -2,13 +2,14 @@
 
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from clipflow.live.library_data import Library
-from clipflow.live.library_previews import preview
+from clipflow.live.library.library_data import Library
+from clipflow.live.library.library_previews import preview
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
 
 
@@ -24,9 +25,18 @@ def make_package(tmp_path, monkeypatch):
                          description="Isolate bright colored highlights.", tags=["S_Hotspots", "neon"])
 
 
+def test_basic_listing_skips_the_search_catalog(tmp_path, monkeypatch):
+    from clipflow.picture.trials import visual_catalog
+
+    monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "personal"))
+    monkeypatch.setattr(visual_catalog, "builtins", lambda: pytest.fail("Unexpected catalog lookup"))
+    rows = Library(tmp_path).listing("effects")
+    assert len([row for row in rows if row["meta"] == "basic"]) == 10
+
+
 def test_shared_registry_previews_and_integrity(tmp_path, monkeypatch):
     from clipflow.core.workspace import Workspace
-    from clipflow.picture.trials.visual_audition import cards
+    from clipflow.picture.trials.visual_catalog import cards
 
     api, local = make_package(tmp_path, monkeypatch)
     library = Library(tmp_path)
@@ -69,35 +79,58 @@ def test_rows_never_carry_the_stamp_of_a_later_publication(tmp_path, monkeypatch
     assert library.page("visual", "s_hotspots")["total"] == 1
 
 
-def test_open_qt_panel_detects_publication(tmp_path, monkeypatch):
+def _library_stub():
+    return SimpleNamespace(meaning=SimpleNamespace(close=lambda: None))
+
+
+@pytest.fixture
+def qt_app(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    pytest.importorskip("PySide6.QtMultimedia")
-    from PySide6.QtWidgets import QApplication, QWidget
+    from PySide6.QtWidgets import QApplication
 
-    from clipflow.live.player_service import ReviewSession
-    from clipflow.live.window.panels.library_panel import LibraryPanel, request_text
-    from clipflow.live.window.widgets import Background
+    return QApplication.instance() or QApplication([])
 
-    app = QApplication.instance() or QApplication([])
+
+@contextmanager
+def _panel(app, session, *, size=None, timeout=15, interval=0.01):
+    from PySide6.QtWidgets import QWidget
+
+    from clipflow.live.window.background import Background
+    from clipflow.live.window.panels.library_panel import LibraryPanel
+
+    window, background = QWidget(), Background()
+    if size:
+        window.resize(*size)
+    panel = LibraryPanel(window, session, background)
 
     def wait(predicate):
-        end = time.monotonic() + 15
-        while time.monotonic() < end:
+        end = time.monotonic() + timeout
+        while not predicate():
+            assert time.monotonic() < end, panel.footer.text()
             app.processEvents()
-            if predicate():
-                return
-            time.sleep(0.01)
-        raise AssertionError(panel.footer.text())
+            time.sleep(interval)
 
-    api, local = make_package(tmp_path, monkeypatch)
-    window = QWidget()
-    window.resize(1200, 760)
-    background = Background()
-    session = ReviewSession(tmp_path / "live", tmp_path / "cache", base=tmp_path)
-    monkeypatch.setattr(session.meaning, "search", lambda category, query: [])
-    panel = LibraryPanel(window, session, background)
     window.show()
     try:
+        yield panel, wait
+    finally:
+        panel.hide()
+        panel.stop()
+        background.close()
+        window.close()
+        app.processEvents()
+
+
+def test_open_qt_panel_detects_publication(tmp_path, monkeypatch, qt_app):
+    pytest.importorskip("PySide6.QtMultimedia")
+
+    from clipflow.live.session.review_session import ReviewSession
+    from clipflow.live.window.panels.library_panel import request_text
+
+    api, local = make_package(tmp_path, monkeypatch)
+    session = ReviewSession(tmp_path / "live", tmp_path / "cache", base=tmp_path)
+    monkeypatch.setattr(session.library.meaning, "search", lambda category, query: [])
+    with _panel(qt_app, session, size=(1200, 760)) as (panel, wait):
         panel.choose("visual")
         panel.filter.setText("s_hotspots")
         panel.typing.stop()  # Its late search would otherwise overlap the publication below.
@@ -109,11 +142,6 @@ def test_open_qt_panel_detects_publication(tmp_path, monkeypatch):
         assert request_text(panel.item) == f"Use this effect here: Hotspots ({panel.item['key']})"
         panel.preview.toggle_play()
         wait(lambda: panel.preview.playing())
-    finally:
-        panel.hide()
-        panel.stop()
-        background.close()
-        window.close()
 
 
 def test_personal_shot_recipe_appears_in_effects(tmp_path, monkeypatch):
@@ -126,25 +154,20 @@ def test_personal_shot_recipe_appears_in_effects(tmp_path, monkeypatch):
     ws = Workspace(author)
     lib = Library(tmp_path)
     assert not lib.page("effects", "prism glow")["items"]
-    saved = save_custom(ws, "Prism Glow", 30, None, {"effects": [{"kind": "bloom"}]}, 12, None, False)
+    saved = save_custom(ws, "Prism Glow", 30, None, {"effects": [{"kind": "flash"}]}, 12, None)
     publish_visual(ws, {"recipe_id": saved["id"], "description": "Bright particles", "tags": ["neon"]})
     row, = lib.page("effects", "prism neon")["items"]
     assert row["key"] == saved["id"] and row["scope"] == "personal"
     assert Path(preview(lib, "effects", row["key"], tmp_path / "preview")["image"]).is_file()
 
 
-def test_scrolling_shots_is_smooth_and_reads_only_visible_frames(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QWidget
+def test_scrolling_shots_is_smooth_and_reads_only_visible_frames(qt_app):
+    from clipflow.live.window.panels.library_panel import ENTRY, TILE
 
-    from clipflow.live.window.panels.library_panel import ENTRY, TILE, LibraryPanel
-    from clipflow.live.window.widgets import Background
-
-    app = QApplication.instance() or QApplication([])
     asked = []
 
     class Session:
-        meaning = SimpleNamespace(close=lambda: None)
+        library = _library_stub()
 
         def execute(self, request):
             if request["action"] == "shot_image":
@@ -155,20 +178,8 @@ def test_scrolling_shots_is_smooth_and_reads_only_visible_frames(monkeypatch):
                           start=float(i), end=i + 1.0) for i in range(300)]
             return dict(category="media", items=items, total=300, offset=0, limit=300, groups=[], key="", kind="shot")
 
-    window, background = QWidget(), Background()
-    window.resize(1200, 760)
-    panel = LibraryPanel(window, Session(), background)
-    panel.resize(1200, 760)
-    window.show()
-
-    def wait(predicate):
-        end = time.monotonic() + 15
-        while not predicate():
-            assert time.monotonic() < end
-            app.processEvents()
-            time.sleep(0.002)
-
-    try:
+    with _panel(qt_app, Session(), size=(1200, 760), interval=0.002) as (panel, wait):
+        panel.resize(1200, 760)
         panel.open()
         wait(lambda: panel.list.count() == 300)
         bar = panel.list.verticalScrollBar()
@@ -179,23 +190,12 @@ def test_scrolling_shots_is_smooth_and_reads_only_visible_frames(monkeypatch):
         before = len(asked)
         wait(lambda: "thumb" in panel.list.item(299).data(ENTRY))
         assert len(asked) - before < 40
-    finally:
-        panel.hide()
-        panel.stop()
-        background.close()
-        window.close()
 
 
-def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, qt_app):
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QImage, QKeyEvent
-    from PySide6.QtWidgets import QApplication, QWidget
 
-    from clipflow.live.window.panels.library_panel import LibraryPanel
-    from clipflow.live.window.widgets import Background
-
-    app = QApplication.instance() or QApplication([])
     sound, wave = tmp_path / "hit.wav", tmp_path / "wave.png"
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=3", str(sound)], check=True)
     picture = QImage(600, 160, QImage.Format.Format_RGB32)
@@ -203,7 +203,7 @@ def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
     picture.save(str(wave))
 
     class Session:
-        meaning = SimpleNamespace(close=lambda: None)
+        library = _library_stub()
 
         def execute(self, request):
             if request["action"] == "library_item":
@@ -212,27 +212,16 @@ def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
                      for key in ("hit", "[other")]
             return dict(category=request["category"], items=items, total=2, offset=0, limit=300, groups=[])
 
-    window, background = QWidget(), Background()
-    window.resize(1200, 760)
-    panel = LibraryPanel(window, Session(), background)
-    panel.resize(1200, 760)
-    window.show()
-    preview, attached = panel.preview, []
-    panel.attach.connect(lambda *words: attached.append(words))
+    with _panel(qt_app, Session(), size=(1200, 760), interval=0.005) as (panel, wait):
+        panel.resize(1200, 760)
+        preview, attached = panel.preview, []
+        panel.attach.connect(lambda *words: attached.append(words))
 
-    def wait(predicate):
-        end = time.monotonic() + 15
-        while not predicate():
-            assert time.monotonic() < end
-            app.processEvents()
-            time.sleep(0.005)
+        def press(widget, key, text, at):
+            preview._seek(at)
+            wait(lambda: preview.player.position() == at)
+            qt_app.sendEvent(widget, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text))
 
-    def press(widget, key, text, at):
-        preview._seek(at)
-        wait(lambda: preview.player.position() == at)
-        app.sendEvent(widget, QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text))
-
-    try:
         panel.choose("audio")
         panel.open()
         wait(lambda: preview.mode == "audio" and preview.player.duration() > 2900)
@@ -253,9 +242,12 @@ def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
         wait(lambda: not preview.playing())
         wait(lambda: preview.player.position() == 500)
 
-        # Marks set the other way round are swapped, a click clears them, another item starts without any.
+        # Crossing the old mark keeps only the newly chosen edge.
         press(panel, Qt.Key.Key_BracketLeft, "[", 2000)
-        assert preview.marks == [1200, 2000]
+        assert preview.marks == [2000, None] == preview.seek.marks
+        press(panel, Qt.Key.Key_BracketRight, "]", 800)
+        assert preview.marks == [None, 800] == preview.seek.marks
+        assert preview.part() == (0.0, 0.8)
         preview.unmark.click()
         assert preview.part() is None and preview.unmark.isHidden()
         press(panel, Qt.Key.Key_BracketLeft, "[", 1000)
@@ -269,28 +261,18 @@ def test_a_marked_part_of_a_sound_plays_and_is_attached(tmp_path, monkeypatch):
         assert preview.part() is None
         wait(lambda: preview.wave is not None)
         assert not preview.loading.isActive()
-    finally:
-        panel.hide()
-        panel.stop()
-        background.close()
-        window.close()
 
 
-def test_a_slow_preview_does_not_hold_up_the_next_tab(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+def test_a_slow_preview_does_not_hold_up_the_next_tab(qt_app):
     pytest.importorskip("PySide6.QtMultimedia")
     from threading import Event
 
-    from PySide6.QtWidgets import QApplication, QWidget
+    from clipflow.live.window.panels.library_panel import ENTRY
 
-    from clipflow.live.window.panels.library_panel import ENTRY, LibraryPanel
-    from clipflow.live.window.widgets import Background
-
-    app = QApplication.instance() or QApplication([])
     release, asked = Event(), []
 
     class Session:
-        meaning = SimpleNamespace(close=lambda: None)
+        library = _library_stub()
 
         def execute(self, request):
             asked.append(request["action"])
@@ -305,55 +287,33 @@ def test_a_slow_preview_does_not_hold_up_the_next_tab(monkeypatch):
             row = dict(kind="video", key=request["category"], title=source, meta="", path="", source=source)
             return dict(category=request["category"], items=[row], total=1, offset=0, limit=300, groups=[])
 
-    def wait(predicate):
-        end = time.monotonic() + 10
-        while not predicate():
-            assert time.monotonic() < end
-            app.processEvents()
-            time.sleep(0.002)
-
-    window, background = QWidget(), Background()
-    panel = LibraryPanel(window, Session(), background)
-    window.show()
-    try:
-        panel.open()
-        wait(lambda: "library_item" in asked)
-        for category in ("audio", "visual"):
-            panel.choose(category)
-            wait(lambda category=category: panel.list.count() == 1 and panel.list.item(0).data(ENTRY)["key"] == category)
-        wait(lambda: panel.list.item(0).data(ENTRY).get("thumb") == "card.png")
-        assert not release.is_set()
-        release.set()
-        wait(lambda: "library_warm" in asked)
-        assert asked.count("library_warm") == 1
-    finally:
-        release.set()
-        panel.hide()
-        panel.stop()
-        background.close()
-        window.close()
+    with _panel(qt_app, Session(), timeout=10, interval=0.002) as (panel, wait):
+        try:
+            panel.open()
+            wait(lambda: "library_item" in asked)
+            for category in ("audio", "visual"):
+                panel.choose(category)
+                wait(lambda category=category: panel.list.count() == 1 and panel.list.item(0).data(ENTRY)["key"] == category)
+            wait(lambda: panel.list.item(0).data(ENTRY).get("thumb") == "card.png")
+            assert not release.is_set()
+        finally:
+            release.set()
+        assert "library_warm" not in asked
 
 
-def test_the_library_is_read_ahead_and_not_drawn_again(tmp_path):
+def test_the_library_is_read_ahead_and_not_drawn_again(tmp_path, qt_app):
     from PySide6.QtGui import QImage
-    from PySide6.QtWidgets import QApplication, QWidget
 
-    from clipflow.live.window.panels.library_panel import ENTRY, LibraryPanel
-    from clipflow.live.window.widgets import Background
+    from clipflow.live.window.panels.library_panel import ENTRY
 
-    app = QApplication.instance() or QApplication([])
     picture = tmp_path / "shot.png"
     image = QImage(64, 36, QImage.Format.Format_RGB32)
     image.fill(0x336699)
     image.save(str(picture))
     titles = ["one", "two"]
 
-    class Meaning:
-        def close(self):
-            pass
-
     class Session:
-        meaning = Meaning()
+        library = _library_stub()
 
         def execute(self, request):
             if request["action"] == "shot_image":
@@ -366,23 +326,16 @@ def test_the_library_is_read_ahead_and_not_drawn_again(tmp_path):
                          used=False, reference=name) for name in titles]
             return dict(category="media", items=rows, total=len(rows), groups=[], empty="", offset=0, limit=9)
 
-    def wait(ready):
-        deadline = time.time() + 10
-        while not ready() and time.time() < deadline:
-            app.processEvents()
-            time.sleep(.01)
-        assert ready()
+    with _panel(qt_app, Session(), size=(900, 600), timeout=10) as (panel, wait):
+        def thumbs():
+            return [panel.list.item(row).data(ENTRY).get("thumb") for row in range(panel.list.count())]
 
-    window = QWidget()
-    window.resize(900, 600)
-    background = Background()
-    panel = LibraryPanel(window, Session(), background)
-    thumbs = lambda: [panel.list.item(row).data(ENTRY).get("thumb") for row in range(panel.list.count())]  # noqa: E731
-    window.show()
-    try:
+        panel.prepare()
         wait(lambda: panel.card)
+        assert thumbs() == [None, None]
         panel.open()
-        assert thumbs() == [str(picture)] * 2 and not panel.preview.picture.pixmap().isNull()
+        wait(lambda: thumbs() == [str(picture)] * 2)
+        assert not panel.preview.picture.pixmap().isNull()
         panel.list.setCurrentRow(1)
         first = panel.list.item(0)
         wait(lambda: len(panel.fresh) == 2 and panel.card)
@@ -395,38 +348,17 @@ def test_the_library_is_read_ahead_and_not_drawn_again(tmp_path):
         panel.request(refresh=False)
         wait(lambda: panel.list.count() == 3)
         assert panel.name.text() == "two" and panel.list.currentRow() == 2 and thumbs()[1:] == [str(picture)] * 2
-    finally:
-        panel.hide()
-        panel.stop()
-        background.close()
-        window.close()
-        app.processEvents()
 
 
-def test_page_buttons_show_only_where_there_is_a_page(monkeypatch):
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+def test_page_buttons_show_only_where_there_is_a_page(qt_app):
     pytest.importorskip("PySide6.QtMultimedia")
-    from PySide6.QtWidgets import QApplication, QWidget
 
-    from clipflow.live.window.panels.library_panel import LibraryPanel
-    from clipflow.live.window.widgets import Background
-
-    app = QApplication.instance() or QApplication([])
-    session = SimpleNamespace(meaning=SimpleNamespace(close=lambda: None), execute=lambda request: None)
-    window, background = QWidget(), Background()
-    panel = LibraryPanel(window, session, background)
-    window.show()
-    panel.show()
-    row = dict(kind="sound", key="a", title="a", meta="", path="", source="sounds")
-    try:
+    session = SimpleNamespace(library=_library_stub(), execute=lambda request: None)
+    with _panel(qt_app, session) as (panel, _):
+        panel.show()
+        row = dict(kind="sound", key="a", title="a", meta="", path="", source="sounds")
         for offset, total, shown in ((0, 5, (False, True)), (2, 5, (True, True)), (4, 5, (True, False)),
                                      (0, 1, (False, False))):
             count = min(2, total - offset)
             panel.loaded(dict(category="media", items=[row] * count, total=total, offset=offset, limit=2, groups=[]))
             assert (panel.previous.isVisible(), panel.next.isVisible()) == shown
-    finally:
-        panel.hide()
-        panel.stop()
-        background.close()
-        window.close()
-        app.processEvents()

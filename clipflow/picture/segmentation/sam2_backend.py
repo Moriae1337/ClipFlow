@@ -40,11 +40,6 @@ class SamVideoTracker:
         Raises:
             RuntimeError: If SAM skips, repeats or misaligns frames.
         """
-        yield from self._track(video_path, initial_mask, start_frame, include_prefix=True)
-
-    def _track(
-        self, video_path: str, initial_mask: np.ndarray, start_frame: int, *, include_prefix: bool
-    ) -> Iterator[tuple[int, np.ndarray]]:
         if (
             not isinstance(initial_mask, np.ndarray)
             or initial_mask.ndim != 2
@@ -59,7 +54,7 @@ class SamVideoTracker:
         if self.exported:
             frames = sorted(path for path in Path(video_path).iterdir() if path.suffix.lower() in (".jpg", ".jpeg"))
             passes = partial(self.predictor.propagate, frames, seed)
-            yield from self._merge(passes, len(frames), start_frame, include_prefix)
+            yield from self._merge(passes, len(frames), start_frame)
             return
         state = self.predictor.init_state(video_path=video_path, offload_video_to_cpu=True)
         try:
@@ -68,20 +63,20 @@ class SamVideoTracker:
             count = state["num_frames"]
             if start_frame < count:
                 self.predictor.add_new_mask(inference_state=state, frame_idx=start_frame, obj_id=1, mask=seed)
-            yield from self._merge(partial(self._propagate, state, seed), count, start_frame, include_prefix)
+            yield from self._merge(partial(self._propagate, state, seed), count, start_frame)
         finally:
             self.predictor.reset_state(state)
 
     @staticmethod
     def _merge(
-        passes: Callable[[range], Iterator[tuple[int, np.ndarray]]], count: int, start_frame: int, include_prefix: bool
+        passes: Callable[[range], Iterator[tuple[int, np.ndarray]]], count: int, start_frame: int
     ) -> Iterator[tuple[int, np.ndarray]]:
         """Join the backward and forward passes in playback order."""
         if count < 1:
             raise ValueError("Expected at least one frame.")
         if start_frame >= count:
             raise ValueError("start_frame outside shot.")
-        if include_prefix and start_frame:
+        if start_frame:
             backward = list(passes(range(start_frame, -1, -1)))
             # Both passes include the seed. Only the last-frame case needs it from this pass.
             while len(backward) > 1:
@@ -119,13 +114,11 @@ Points = tuple[tuple[float, float], ...]
 
 MODELS = {
     "tiny": ("sam2.1_hiera_t.yaml", "tiny.pt"),
-    "base_plus": ("sam2.1_hiera_b+.yaml", "base_plus.pt"),
 }
 
 PRESETS = {
     "fast": ("tiny", 512),
     "balanced": ("tiny", 1024),
-    "quality": ("base_plus", 1024),
 }
 
 
@@ -137,13 +130,16 @@ def _preset(model: str) -> tuple[str, int]:
     raise ValueError(f"Unknown SAM model: {model}")
 
 
+def _sam_directory() -> Path:
+    return model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
+
+
 def onnx_folder(model: str) -> Optional[Path]:
     """The folder of an exported model such as `onnx_tiny_1024`, or `None` when it is absent or incomplete."""
     from clipflow.picture.segmentation.sam2_onnx import complete
 
     name, resolution = _preset(model)
-    root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
-    folder = root / f"onnx_{name}_{resolution}"
+    folder = _sam_directory() / f"onnx_{name}_{resolution}"
     return folder if complete(folder) else None
 
 
@@ -160,10 +156,11 @@ def resolve_model(model: str) -> tuple[str, Path, str, list[str]]:
     """Resolve a shared image or video configuration without downloading weights."""
     name, resolution = _preset(model)
     config, filename = MODELS[name]
-    root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
+    root = _sam_directory()
     weights = root / filename
     if not weights.is_file():
-        raise FileNotFoundError(f"Missing SAM weights: {weights}")
+        ready = [preset for preset in PRESETS if onnx_folder(preset) or (root / MODELS[PRESETS[preset][0]][1]).is_file()]
+        raise FileNotFoundError(f"Missing SAM weights: {weights}. Installed models: {', '.join(ready) or 'none'}.")
 
     try:
         import torch
@@ -287,7 +284,7 @@ class SamSegmenter:
         self._box = np.array(box, dtype=np.float32)
         self._size = (w, h)
         self._ranked = ranked
-        return self._predict(positive, negative, ranked=ranked)
+        return self._predict(positive, negative)
 
     @staticmethod
     def _validate_points(positive: Points, negative: Points, w: int, h: int) -> None:
@@ -306,9 +303,9 @@ class SamSegmenter:
         if self._box is None or self._size is None:
             raise RuntimeError("Segment a frame before refinement.")
         self._validate_points(positive, negative, *self._size)
-        return self._predict(positive, negative, ranked=self._ranked)
+        return self._predict(positive, negative)
 
-    def _predict(self, positive: Points, negative: Points, *, ranked=False) -> np.ndarray:
+    def _predict(self, positive: Points, negative: Points) -> np.ndarray:
         points = (*positive, *negative)
         labels = [1] * len(positive) + [0] * len(negative)
         prompts = dict(
@@ -317,7 +314,7 @@ class SamSegmenter:
             point_labels=np.asarray(labels, dtype=np.int32) if points else None,
         )
         masks, scores, _ = self.predictor.predict(**prompts, multimask_output=False)
-        if not ranked:
+        if not self._ranked:
             return masks[0].astype(np.uint8) * 255
         # SAM's multimask output can omit the original single-mask prediction.
         extra, confidence, _ = self.predictor.predict(**prompts, multimask_output=True)

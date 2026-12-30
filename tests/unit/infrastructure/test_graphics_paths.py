@@ -14,10 +14,9 @@ def configured(tmp_path, monkeypatch):
     cli.touch()
     monkeypatch.setenv("CLIPFLOW_NODE_EXE", str(node))
     monkeypatch.setenv("CLIPFLOW_HYPERFRAMES_CLI", str(cli))
-    return node, cli
 
 
-@pytest.mark.parametrize("name", ["CLIPFLOW_HYPERFRAMES_CLI"])
+@pytest.mark.parametrize("name", ["CLIPFLOW_HYPERFRAMES_CLI", "CLIPFLOW_NODE_EXE"])
 def test_missing_graphics_configuration(configured, name, monkeypatch, tmp_path):
     monkeypatch.delenv(name)
     with pytest.raises(ValueError, match=name):

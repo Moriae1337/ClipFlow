@@ -8,7 +8,6 @@ import pytest
 
 from clipflow.core.workspace import Workspace
 from clipflow.picture.graphics import graphics_revisions
-from clipflow.picture.graphics.sources import load_graphics_source
 
 
 @pytest.fixture
@@ -117,11 +116,12 @@ def saved_title(request_data, monkeypatch):
     monkeypatch.setattr(graphics_revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
     result = graphics_revisions.render_graphics_revision(**request_data)
     monkeypatch.setattr(graphics_revisions, "render_hyperframes", lambda **kw: pytest.fail("Unexpected render"))
-    return ws, result["media"], ws.root / result["metadata"]
+    assert (ws.root / result["metadata"]).is_file()
+    return ws, result["media"]
 
 
 def test_prepare_rejects_invalid_changes_and_modified_media(saved_title):
-    ws, media, _ = saved_title
+    ws, media = saved_title
     with pytest.raises(ValueError, match="Unknown graphics parameters.*titel"):
         graphics_revisions.prepare_graphics_rerender(ws, media=media, parameters={"titel": "VECTOR"})
     with pytest.raises(ValueError, match="No graphics parameters changed"):
@@ -129,121 +129,3 @@ def test_prepare_rejects_invalid_changes_and_modified_media(saved_title):
     (ws.root / media).write_bytes(b"modified render")
     with pytest.raises(ValueError, match="SHA-256"):
         graphics_revisions.prepare_graphics_rerender(ws, media=media, parameters={"title": "VECTOR"})
-
-
-def test_mcp_rerender_requires_matching_approval(saved_title, monkeypatch):
-    pytest.importorskip("mcp")
-    import asyncio
-    from types import SimpleNamespace
-
-    from mcp.server.fastmcp import Context
-    from mcp.server.fastmcp.exceptions import ToolError
-
-    from tests.helpers.operations_server import create_server
-
-    ws, media, metadata = saved_title
-    node = ws.root / "node.exe"
-    node.touch()
-    monkeypatch.setenv("CLIPFLOW_NODE_EXE", str(node))
-    monkeypatch.setenv("CLIPFLOW_HYPERFRAMES_CLI", str(ws.root / "bin/hyperframes.mjs"))
-    actions = iter(["deny", "unavailable", "change", "accept"])
-    asset = metadata.parent / "scene/lib/gsap.js"
-    messages = []
-
-    async def confirm(self, message, schema):
-        messages.append(message)
-        action = next(actions)
-        if action == "unavailable":
-            raise RuntimeError("No client confirmation")
-        if action == "change":
-            asset.write_text("changed", encoding="utf-8")
-        return SimpleNamespace(action="accept", data=schema(approve=action != "deny"))
-
-    monkeypatch.setattr(Context, "elicit", confirm)
-
-    async def check():
-        server = create_server(SimpleNamespace(workspace=ws))
-
-        async def run(**parameters):
-            args = {"media": media, "parameters": parameters}
-            reply = await server.call_tool("rerender_graphics", args)
-            return reply[1] if isinstance(reply, tuple) else json.loads(reply[0].text)
-
-        before = set((ws.root / "output/mcp").iterdir())
-        with pytest.raises(ToolError, match="Unknown graphics parameters"):
-            await run(titel="VECTOR")
-        assert not messages
-        assert await run(title="VECTOR") == {"status": "cancelled", "reason": "confirmation_declined"}
-        assert await run(title="VECTOR") == {"status": "cancelled", "reason": "confirmation_unavailable"}
-        assert set((ws.root / "output/mcp").iterdir()) == before
-        with pytest.raises(ToolError, match="inputs changed"):
-            await run(title="VECTOR")
-        assert not list(ws.root.rglob("v002"))
-        asset.write_bytes(b"")
-
-        def render(*, parameters, output_root, **kwargs):
-            assert json.loads(parameters.read_bytes()) == {"title": "VECTOR", "ink": "#48ecd3", "delay": 0.4}
-            movie = output_root / "result.mov"
-            movie.write_bytes(b"second render")
-            return movie
-
-        monkeypatch.setattr(graphics_revisions, "render_hyperframes", render)
-        result = await run(title="VECTOR", ink="#48ecd3")
-        assert len(messages) == 4 and messages[0] != messages[-1]
-        assert "JavaScript" in messages[-1] and "revision 2" in messages[-1]
-        assert result["status"] == "rendered" and result["revision"] == 2
-        assert load_graphics_source(ws, result["media"]).parameters["title"] == "VECTOR"
-        assert load_graphics_source(ws, media).parameters["title"] == "SIGNAL"
-
-    asyncio.run(check())
-
-
-def test_mcp_first_render_validates_before_approval(request_data, monkeypatch):
-    pytest.importorskip("mcp")
-    import asyncio
-    from types import SimpleNamespace
-
-    from mcp.server.fastmcp import Context
-    from mcp.server.fastmcp.exceptions import ToolError
-
-    from tests.helpers.operations_server import create_server
-
-    ws = request_data["ws"]
-    node = ws.root / "node.exe"
-    node.touch()
-    monkeypatch.setenv("CLIPFLOW_NODE_EXE", str(node))
-    monkeypatch.setenv("CLIPFLOW_HYPERFRAMES_CLI", str(request_data["cli"]))
-    monkeypatch.setattr(graphics_revisions, "validate_graphics_render", lambda *a, **kw: {"timing_verified": True})
-    messages = []
-
-    async def confirm(self, message, schema):
-        messages.append(message)
-        return SimpleNamespace(action="accept", data=schema(approve=len(messages) == 2))
-
-    monkeypatch.setattr(Context, "elicit", confirm)
-
-    async def check():
-        server = create_server(SimpleNamespace(workspace=ws))
-        args = dict(
-            scene="input", source_id="orbit", assets=["lib/gsap.js"], parameters={"title": "SIGNAL"},
-            width=960, height=540, duration_frames=90, fps_num=30000, fps_den=1001,
-        )
-
-        async def run(**change):
-            reply = await server.call_tool("render_graphics", {**args, **change})
-            return reply[1] if isinstance(reply, tuple) else json.loads(reply[0].text)
-
-        for change in ({"fps_den": 0}, {"duration_frames": 0}, {"assets": ["absent.js"]}):
-            with pytest.raises(ToolError):
-                await run(**change)
-        assert not messages
-        assert await run() == {"status": "cancelled", "reason": "confirmation_declined"}
-        assert not (ws.root / "output").exists()
-        result = await run()
-        assert result["status"] == "rendered" and result["revision"] == 1
-        saved = load_graphics_source(ws, result["media"])
-        assert saved.id == "orbit" and saved.parameters == args["parameters"]
-        assert (saved.fps_num, saved.fps_den) == (30000, 1001)
-        assert "revision 1" in messages[-1]
-
-    asyncio.run(check())

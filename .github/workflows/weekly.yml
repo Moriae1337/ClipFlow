@@ -43,7 +43,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, python: "3.10" } # The oldest supported version.
+          - { os: windows-latest, python: "3.11" } # The oldest supported version.
           - { os: macos-latest, python: "3.12" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

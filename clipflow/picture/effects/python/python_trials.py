@@ -94,14 +94,17 @@ def _signature(effect_id, start, source, rate, params):
     return check
 
 
-def trusted_source(ws, effect_id, render):
-    """Match the supplied Python function file to a verified package without loading code."""
+def package_source(ws: Workspace, effect_id: str) -> bytes:
+    """Read a verified revision, preferring the project copy over the personal one."""
     card = packages(ws)[0].get(effect_id)
     if card is None:
         raise ValueError("Unknown Python VFX revision.")
-    stored = CustomVFXLibrary(ws.root).verified_source(
-        card.slug, card.revision, personal=card.scope == "personal"
-    )
+    return CustomVFXLibrary(ws.root).verified_source(card.slug, card.revision, personal=card.scope == "personal")
+
+
+def trusted_source(ws, effect_id, render):
+    """Match the supplied Python function file to a verified package without loading code."""
+    stored = package_source(ws, effect_id)
     module = inspect.getsourcefile(render) if inspect.isfunction(render) else None
     code = Path(module).read_bytes() if module else b""
     if not module or render.__name__ != "render" or canonical_source(code) != canonical_source(stored):

@@ -54,7 +54,7 @@ def _headers(provider):
     key = PROVIDERS[provider][1]
     secret = os.getenv(key)
     if not secret or not secret.isascii() or not secret.isprintable():
-        raise ValueError(f"{key} is missing or invalid in this process. Check project_context(guide_for='services').")
+        raise ValueError(f"{key} is missing or invalid in this process. Check services with clipflow doctor.")
     field = {"gemini": "x-goog-api-key", "elevenlabs": "xi-api-key", "fish": "Authorization"}[provider]
     return {field: "Bearer " + secret if provider == "fish" else secret, "Content-Type": "application/json"}
 

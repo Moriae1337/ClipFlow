@@ -14,13 +14,15 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from clipflow.live.feedback import answered
+from clipflow.live.review.feedback import DB, answered
 from clipflow.live.soundtrack import STEP
-from clipflow.live.window.widgets import JumpSlider, icon, swatch
+from clipflow.live.window.icons import icon, swatch
+from clipflow.live.window.style import ACCENT, BLUE, DIM, GREEN, RED
+from clipflow.live.window.widgets import JumpSlider
 
-GREEN, AMBER, BLUE, RED, DIM, TEXT = "#68E09F", "#FFC172", "#9FCBFA", "#FF9678", "#70787B", "#DCE1E3"
+TEXT = "#DCE1E3"
 CHANGE = "#5DCAA5"
-PLAYED, AHEAD = "#4FAF7D", "#56636A"  # Loudness before and after the handle.
+AHEAD = "#56636A"
 
 
 def version_label(index: Optional[int]) -> str:
@@ -28,11 +30,18 @@ def version_label(index: Optional[int]) -> str:
     return f"V{index + 1:02d}" if index is not None else "V?"
 
 
+def note_location(note: dict, version: Optional[int]) -> str:
+    """Show the original version and frame or frame range of a note."""
+    first, last = note["frame"], note["end_frame"]
+    span = f"F{first}" if first == last else f"F{first}-{last}"
+    return f"{version_label(version)}  {span}"
+
+
 STATUS_COLORS = dict(resolved=DIM, in_progress="#77B7FF", addressed=GREEN, needs_review=RED)
 
 
 class Rail(JumpSlider):
-    """The seek bar over the version's loudness, with cuts, note diamonds and In/Out."""
+    """The seek bar over the version's loudness, with note diamonds and In/Out."""
 
     def __init__(self):
         super().__init__()
@@ -40,8 +49,6 @@ class Rail(JumpSlider):
         self.compact = False
         self.duration = 0.0
         self.levels: Sequence[float] = ()  # Loudness from 0 to 1, one per `soundtrack.STEP` seconds.
-        self.cuts: list[float] = []
-        self.estimated = False
         self.drawn: tuple = ()
         self.waves: dict[str, QPixmap] = {}
         self.muted = False
@@ -64,25 +71,14 @@ class Rail(JumpSlider):
         self.setMinimumHeight(20 if compact else 40)
         self.setStyleSheet("""
             QSlider::groove:horizontal { height: 4px; border-radius: 2px; background: #56636A; }
-            QSlider::sub-page:horizontal { background: #68E09F; border-radius: 2px; }
+            QSlider::sub-page:horizontal { background: palette(accent); border-radius: 2px; }
             QSlider::handle:horizontal { width: 10px; margin: -3px 0; border-radius: 5px; background: white; }
         """ if compact else "")
         self._update_tip()
         self.update()
 
-    def show_cuts(self, cuts: list[float], estimated: bool):
-        self.cuts, self.estimated = cuts, estimated
-        self._update_tip()
-        self.update()
-
     def _update_tip(self):
-        tips = []
-        if self.levels and not self.compact:
-            tips.append("Sound: the taller, the louder.")
-        if self.cuts:
-            tips.append("Short ticks mark estimated cuts." if self.estimated else "Ticks mark cuts.")
-            tips.append("Alt + Left / Right jumps between cuts.")
-        self.setToolTip(" ".join(tips))
+        self.setToolTip("Sound: the taller, the louder." if self.levels and not self.compact else "")
 
     def show_muted(self, muted: bool):
         self.muted = muted
@@ -94,7 +90,7 @@ class Rail(JumpSlider):
     def _wave(self, color: str) -> QPixmap:
         """Cache the loudness until the waveform or the rail changes."""
         size = self.size() * self.devicePixelRatio()
-        key = (size.width(), size.height(), self.duration)
+        key = (size.width(), size.height(), self.duration, self.palette().link().color().rgb())
         if key != self.drawn:
             self.drawn, self.waves = key, {}
         if color not in self.waves:
@@ -116,13 +112,13 @@ class Rail(JumpSlider):
         return self.waves[color]
 
     def _paint_sound(self, painter: QPainter):
-        """Show the loudness behind the groove, green where already played, all gray while muted."""
+        """Show the loudness behind the groove, highlighting the played part, all gray while muted."""
         played = int(self._x(self.value() / 1000))
         painter.drawPixmap(0, 0, self._wave(AHEAD))
         if self.muted:
             return
         painter.setClipRect(0, 0, played, self.height())
-        painter.drawPixmap(0, 0, self._wave(PLAYED))
+        painter.drawPixmap(0, 0, self._wave(self.palette().link().color().darker(128).name()))
 
     def paintEvent(self, event):
         if self.duration > 0 and not self.compact:
@@ -130,16 +126,9 @@ class Rail(JumpSlider):
             self._paint_sound(painter)
             painter.end()
         super().paintEvent(event)
-        if self.duration <= 0:
+        if self.duration <= 0 or self.compact:
             return
         painter = QPainter(self)
-        tick = QColor("#687479" if self.estimated else "#98A6AB")
-        height = 3 if self.estimated else 5
-        for cut in self.cuts:
-            painter.fillRect(round(self._x(cut)), self.height() - height - 1, 1, height, tick)
-        if self.compact:
-            painter.end()
-            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         middle = self.height() / 2
         faint = QColor(CHANGE)
@@ -173,7 +162,6 @@ class NotePanel(QFrame):
     Resolved notes leave the list; the "resolved" button brings them back, for example to reopen one.
     """
 
-    selected = Signal(dict)
     changed = Signal()  # Opened, closed or describing another note, so its drawing can follow.
     tool_picked = Signal(str)  # "pen", "arrow", or empty when drawing is switched off.
 
@@ -182,27 +170,48 @@ class NotePanel(QFrame):
         self.viewer = viewer
         self.stamp: Optional[int] = None
         self.target: Optional[tuple[dict, int, int]] = None
-        self.setStyleSheet(f"NotePanel {{ border-left: 2px solid {GREEN}; }}"
-                           f" QLineEdit {{ background: #181B1E; border: 1px solid #464D50; padding: 5px; color: white; }}"
-                           f" QLineEdit:focus {{ border-color: {GREEN}; }}")
+        self.setStyleSheet(f"NotePanel {{ border-left: 2px solid {ACCENT}; }}"
+                           f" QLineEdit {{ background: palette(base); border: 1px solid #464D50; padding: 5px; color: white; }}"
+                           f" QLineEdit:focus {{ border-color: {ACCENT}; }}")
         self.writing = False
         self.every: list[dict] = []
         self.notes: list[dict] = []  # The ones listed now.
         self.revisions: dict[str, int] = {}
+        self.current_revision: Optional[str] = None
         column = QVBoxLayout(self)
         column.setContentsMargins(10, 4, 4, 4)
         column.setSpacing(3)
+        column.addLayout(self._build_list_row())
+        self.title = QLabel()
+        self.title.setStyleSheet(f"color: {ACCENT};")
+        self.title.setWordWrap(True)
+        self.body = QLabel()
+        self.body.setStyleSheet(f"color: {TEXT};")
+        self.body.setWordWrap(True)
+        self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        column.addWidget(self.title)
+        column.addWidget(self.body)
+        self.attached: list[tuple[QPushButton, str]] = []  # Each chip and the words it adds to the note.
+        self.chips = QHBoxLayout()
+        self.chips.addStretch(1)
+        column.addLayout(self.chips)
+        self.editor = self._build_editor()
+        column.addWidget(self.editor)
+        self.hide()
+
+    def _build_list_row(self) -> QHBoxLayout:
+        """Make the list of notes and the buttons for the picked one."""
         controls = QHBoxLayout()
         self.list = QComboBox()
         # A long note must not widen the window and push the buttons and picture off screen.
         self.list.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.list.setMinimumContentsLength(20)
         self.list.view().setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.list.currentIndexChanged.connect(self._picked)
+        self.list.currentIndexChanged.connect(self.describe)
         self.compare_button = self._button("compare", TEXT, self.compare_note)
         self.original_button = self._button("original", TEXT, self.open_original)
         self.original_button.setToolTip("Go to the version and frame the note was written on")
-        self.decision = self._button("resolve", GREEN, self.decide)
+        self.decision = self._button("resolve", ACCENT, self.decide)
         self.finished = QPushButton()
         self.finished.setCheckable(True)
         self.finished.setToolTip("Show or hide resolved notes")
@@ -212,22 +221,18 @@ class NotePanel(QFrame):
         controls.addWidget(self.list, 1)
         for widget in (self.compare_button, self.original_button, self.decision, self.finished, self.close_button):
             controls.addWidget(widget)
-        column.addLayout(controls)
-        self.title = QLabel()
-        self.title.setStyleSheet(f"color: {GREEN};")
-        self.title.setWordWrap(True)
-        self.body = QLabel()
-        self.body.setStyleSheet(f"color: {TEXT};")
-        self.body.setWordWrap(True)
-        self.body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        column.addWidget(self.title)
-        column.addWidget(self.body)
-        editor = QHBoxLayout()
+        return controls
+
+    def _build_editor(self) -> QFrame:
+        """Make the drawing tools and the field for a new note."""
+        frame = QFrame()
+        editor = QHBoxLayout(frame)
+        editor.setContentsMargins(0, 0, 0, 0)
         self.comment = QLineEdit()
         self.comment.setMaxLength(2000)
         self.comment.setPlaceholderText("What should change here?")
         self.comment.returnPressed.connect(self.save_comment)
-        self.save_button = self._button("save", GREEN, self.save_comment)
+        self.save_button = self._button("save", ACCENT, self.save_comment)
         self.save_button.setToolTip("Enter")
         self.tools = {}
         for tool, tip in (("pen", "Draw on this frame; click again to move the zoomed picture"),
@@ -236,12 +241,12 @@ class NotePanel(QFrame):
             widget.setIcon(icon(tool, lit=GREEN))
             widget.setCheckable(True)
             widget.setToolTip(tip)
-        self.color = self._button("", TEXT, lambda: None)
+        self.color = self._button("", TEXT)
         self.color.setToolTip("Pick the colour of the next strokes")
-        self.undo = self._button("", TEXT, lambda: None)
+        self.undo = self._button("", TEXT)
         self.undo.setIcon(icon("undo"))
         self.undo.setToolTip("Remove the last stroke (Ctrl+Z)")
-        self.library = self._button("", TEXT, lambda: self.viewer.toggle_panel("library"))
+        self.library = self._button("", TEXT, lambda: self.viewer.panels.toggle("library"))
         self.library.setIcon(icon("library"))
         self.library.setToolTip("Attach a shot, a song, an effect or a sound (Ctrl+L)")
         for widget in (*self.tools.values(), self.color, self.undo, self.library):
@@ -251,21 +256,14 @@ class NotePanel(QFrame):
             editor.addWidget(widget)
         editor.addWidget(self.comment, 1)
         editor.addWidget(self.save_button)
-        self.editor = QFrame()
-        self.editor.setLayout(editor)
-        editor.setContentsMargins(0, 0, 0, 0)
-        self.attached: list[tuple[QPushButton, str]] = []  # Each chip and the words it adds to the note.
-        self.chips = QHBoxLayout()
-        self.chips.addStretch(1)
-        column.addLayout(self.chips)
-        column.addWidget(self.editor)
-        self.hide()
+        return frame
 
     @staticmethod
-    def _button(text, color, slot) -> QPushButton:
+    def _button(text, color, slot=None) -> QPushButton:
         widget = QPushButton(text)
         widget.setStyleSheet(f"color: {color};")
-        widget.clicked.connect(slot)
+        if slot is not None:
+            widget.clicked.connect(slot)
         return widget
 
     def show_tools(self, tool: Optional[str], color: str, drawn: bool):
@@ -303,7 +301,7 @@ class NotePanel(QFrame):
     def attach(self, title: str, request: str):
         """Hang a Library item on the note being written; clicking its chip takes it off."""
         if request not in [text for _, text in self.attached]:
-            chip: QPushButton = self._button(f"+ {title[:40]}  \u00d7", GREEN, lambda: self._detach(chip))
+            chip: QPushButton = self._button(f"+ {title[:40]}  \u00d7", ACCENT, lambda: self._detach(chip))
             chip.setToolTip("Click to remove")
             chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.attached.append((chip, request))
@@ -340,38 +338,33 @@ class NotePanel(QFrame):
     def _list(self, chosen: Optional[dict]):
         """Fill the list; when `chosen` has left it, the next note takes its place."""
         place = self.list.currentIndex()
-        self.notes = [note for note in self.every if self.finished.isChecked() or note["status"] != "resolved"]
-        self.finished.setText(f"resolved {self._resolved()}")
-        self.finished.setStyleSheet(f"color: {GREEN if self.finished.isChecked() else DIM};")
-        self.finished.setVisible(not self.writing and self._resolved() > 0)
+        include_resolved = self.finished.isChecked()
+        resolved = self._resolved()
+        self.notes = [note for note in self.every if include_resolved or note["status"] != "resolved"]
+        self.finished.setText(f"resolved {resolved}")
+        self.finished.setStyleSheet(f"color: {ACCENT if include_resolved else DIM};")
+        self.finished.setVisible(not self.writing and resolved > 0)
         self.list.blockSignals(True)
         self.list.clear()
         for row in self.notes:
-            span = f"F{row['frame']}" + (f"-{row['end_frame']}" if row["end_frame"] != row["frame"] else "")
-            version = self.revisions.get(row["revision"])
-            self.list.addItem(f"{version_label(version)}  {span}  {row['status']}  {row['text']}")
+            where = note_location(row, self.revisions.get(row["revision"]))
+            self.list.addItem(f"{where}  {row['status']}  {row['text']}")
         last = len(self.notes) - 1
         left = chosen is not None and any(row["id"] == chosen["id"] for row in self.every)
         index = next((i for i, row in enumerate(self.notes) if chosen and row["id"] == chosen["id"]),
                      min(place, last) if left and place >= 0 else last)
         self.list.setCurrentIndex(index)
         self.list.blockSignals(False)
-        if not self.writing:
-            self.describe()
+        self.describe()
 
     def select_id(self, key: int):
         index = next((i for i, row in enumerate(self.notes) if row["id"] == key), -1)
         if index >= 0:
             self.list.setCurrentIndex(index)
 
-    def _picked(self, _):
-        if not self.writing:
-            self.describe()
-            note = self.note()
-            if note:
-                self.selected.emit(note)
-
-    def describe(self, current: Optional[str] = None):
+    def describe(self):
+        if self.writing:
+            return
         note = self.note()
         self.changed.emit()
         for widget in (self.compare_button, self.original_button, self.decision):
@@ -380,25 +373,25 @@ class NotePanel(QFrame):
             self.title.setText("All notes are resolved. M adds one." if self.every else "No notes yet. M adds one.")
             self.body.setText("")
             return
-        waiting = self.revisions.get(note["revision"]) == max(self.revisions.values(), default=None)
+        version = self.revisions.get(note["revision"])
+        waiting = version == max(self.revisions.values(), default=None)
         self.compare_button.setEnabled(not waiting)
         self.compare_button.setToolTip("No newer version to compare with yet" if waiting else
                                        "This version and the newest one side by side; press again to go back")
         self.decision.setText("reopen" if note["status"] == "resolved" else "resolve")
-        current = current if current is not None else getattr(self, "current_revision", None)
-        if note["revision"] == current:
+        if note["revision"] == self.current_revision:
             where = "original"
-        elif note.get("suggestion"):
-            where = f"written on {version_label(self.revisions.get(note['revision']))}, here likely F{note['suggestion']['frame']}"
         else:
-            where = f"written on {version_label(self.revisions.get(note['revision']))}"
+            where = f"written on {version_label(version)}"
+            if note.get("suggestion"):
+                where += f", here likely F{note['suggestion']['frame']}"
         self.title.setText(f"{note['status']}  /  {where}")
         body = note["text"] + (f"  [drawing on F{note['sketch']['frame']}]" if note.get("sketch") else "") + (f"\nagent > {note['reply']}" if note.get("reply") else "")
         self.body.setText(body)
 
     def store_stamp(self) -> Optional[int]:
         try:
-            return (self.viewer.session.folder / ".feedback.sqlite3").stat().st_mtime_ns
+            return (self.viewer.session.folder / DB).stat().st_mtime_ns
         except OSError:
             return None
 
@@ -434,12 +427,10 @@ class NotePanel(QFrame):
         return None
 
     def toggle_notes(self):
-        for name, panel in self.viewer.panels.items():
-            if not panel.isHidden():
-                self.viewer.toggle_panel(name)
-                if not self.isHidden():
-                    return
-                break
+        if name := self.viewer.panels.shown():
+            self.viewer.panels.toggle(name)
+            if not self.isHidden():
+                return
         if not self.isHidden() and not self.writing:
             self.close_notes()
         else:
@@ -478,7 +469,7 @@ class NotePanel(QFrame):
         if not self.viewer.meta:
             self.viewer.show_message("Open a version first.")
             return
-        self.viewer.toggle_panel("library")
+        self.viewer.panels.toggle("library")
         self.write_note()
         self.attach(title, request)
 

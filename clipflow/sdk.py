@@ -2,8 +2,10 @@
 
 import json
 from contextlib import ExitStack, asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from fractions import Fraction
+from functools import wraps
+from inspect import signature
 from math import isfinite
 from pathlib import Path
 from typing import Literal
@@ -16,60 +18,50 @@ from clipflow.core.files import file_digest
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project import edit_sources
 from clipflow.editing.project.script_render import render_script
+from clipflow.live.review import journal
+from clipflow.picture.effects import basic as fx  # noqa: F401  Scripts import it from here.
+from clipflow.picture.effects.pixel_lab import check_pixel_code as check_pixel_code
+from clipflow.picture.effects.python import python_trials
 from clipflow.picture.effects.python.python_effect import check_custom_vfx as check_custom_vfx
 from clipflow.picture.effects.python.python_effect import render_custom_frame
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary as CustomVFXLibrary
-from clipflow.picture.effects.python.python_trials import prepare_python_trial as prepare_python_trial
 from clipflow.picture.effects.python.python_trials import trusted_source
-from clipflow.picture.graphics.authoring import create_graphics_scene as create_graphics_scene
-from clipflow.picture.graphics.authoring import prepare_graphics_scene as prepare_graphics_scene
+from clipflow.picture.effects.single_frame import effect as effect
+from clipflow.picture.effects.single_frame import effect_index as effect_index
+from clipflow.picture.graphics import authoring, page_video
+from clipflow.picture.overlays import index, packages
 from clipflow.picture.overlays.generator import check_custom_overlay as check_custom_overlay
 from clipflow.picture.overlays.generator import render_overlay_draft as render_overlay_draft
 from clipflow.picture.overlays.generator import render_overlay_frame as render_overlay_frame
 from clipflow.picture.overlays.packages import checkout_overlay
-from clipflow.picture.overlays.packages import save_graphics_overlay as save_graphics_overlay
-from clipflow.picture.overlays.packages import save_overlay_generator as save_overlay_generator
+from clipflow.picture.rendering.raster.draw_temporal import echo as echo
+from clipflow.picture.rendering.raster.draw_temporal import pixel_motion_blur as pixel_motion_blur
+from clipflow.picture.rendering.raster.draw_temporal import trails as trails
 
 
-@dataclass(frozen=True)
-class EditReply:
-    """Parsed JSON reports and original MCP content in delivery order."""
+@contextmanager
+def _server_stderr(stream):
+    """Give the child a file descriptor and replay diagnostics to in-memory streams on exit."""
+    if stream is not None:
+        try:
+            stream.fileno()
+        except (AttributeError, OSError, ValueError):
+            from shutil import copyfileobj
+            from tempfile import TemporaryFile
 
-    reports: tuple[dict, ...]
-    content: tuple
-
-    @property
-    def media(self) -> tuple:
-        """Return the original image, audio and resource blocks without decoding."""
-        return tuple(item for item in self.content if item.type in {"image", "audio", "resource"})
-
-
-async def call_edit(session, tool: str, **arguments) -> EditReply:
-    """Call a ClipFlow tool and parse all JSON reports, retaining captions and media.
-
-    Raises:
-        RuntimeError: The server returned a tool error.
-    """
-    result = await session.call_tool(tool, arguments)
-    content = tuple(result.content)
-    if result.isError:
-        message = next((part.text for part in content if part.type == "text"), "Tool failed")
-        raise RuntimeError(f"{tool}: {message}")
-    reports = []
-    for part in content:
-        if part.type == "text" and part.text.lstrip().startswith("{"):
-            try:
-                reports.append(json.loads(part.text))
-            except ValueError:
-                continue
-    if not reports and isinstance(getattr(result, "structuredContent", None), dict):
-        reports.append(result.structuredContent)
-    return EditReply(tuple(reports), content)
+            with TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as log:
+                try:
+                    yield log
+                finally:
+                    log.seek(0)
+                    copyfileobj(log, stream)
+            return
+    yield stream
 
 
 @asynccontextmanager
 async def editing_session(workspace, *, timeout=2400):
-    """Open one local compact MCP session and reuse its jobs and models across calls.
+    """Reuse a local MCP session and its models across calls.
 
     Args:
         timeout: Maximum seconds per response, including long renders.
@@ -95,12 +87,41 @@ async def editing_session(workspace, *, timeout=2400):
     server = StdioServerParameters(
         command=sys.executable, args=["-m", "clipflow.agent.mcp_server", "--workspace", str(root)], env=env
     )
-    async with stdio_client(server) as streams:
-        async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=timeout)) as session:
-            await session.initialize()
-            yield session
+    with _server_stderr(sys.stderr) as log:
+        async with stdio_client(server, errlog=log) as streams:
+            async with ClientSession(*streams, read_timeout_seconds=timedelta(seconds=timeout)) as session:
+                await session.initialize()
+                yield session
 
 
+def _logged(operation, *, load_settings=False):
+    """Keep workspace operations in Live without recording script code or generator parameters."""
+    parameters = signature(operation)
+
+    @wraps(operation)
+    def run(*args, **kwargs):
+        fields = parameters.bind(*args, **kwargs).arguments
+        subject = next((fields[key] for key in ("video", "output", "path", "scene", "slug") if key in fields), None)
+        with journal.sdk_activity(fields["workspace"], operation.__name__, subject):
+            if load_settings:
+                from clipflow.setup import settings
+
+                settings.apply()  # Plain scripts need the installed paths for HyperFrames and GSAP.
+            return operation(*args, **kwargs)
+
+    return run
+
+
+prepare_python_trial = _logged(python_trials.prepare_python_trial)
+prepare_graphics_scene = _logged(authoring.prepare_graphics_scene)
+save_graphics_overlay = _logged(packages.save_graphics_overlay)
+save_overlay_generator = _logged(packages.save_overlay_generator)
+create_graphics_scene = _logged(authoring.create_graphics_scene, load_settings=True)
+render_page = _logged(page_video.render_page, load_settings=True)
+index_assets = _logged(index.index_assets)
+
+
+@_logged
 def render_sfx_draft(workspace, render, parameters, *, title, description, tags, seed=0, peak_db=-12):
     """Render a reviewed standalone Python generator twice and save a repeatable WAV draft."""
     from clipflow.sound.sfx.custom import render_sfx_draft as draft
@@ -109,6 +130,7 @@ def render_sfx_draft(workspace, render, parameters, *, title, description, tags,
                  tags=tags, seed=seed, peak_db=peak_db)
 
 
+@_logged
 def save_sfx_generator(workspace, path: str, *, personal=False, check_only=False):
     """Publish an SDK draft to the project or personal sound library."""
     from clipflow.sound.sfx.custom import publish_sfx
@@ -116,6 +138,7 @@ def save_sfx_generator(workspace, path: str, *, personal=False, check_only=False
     return publish_sfx(Workspace(Path(workspace)), path, personal, check_only)
 
 
+@_logged
 def checkout_sfx_source(workspace, path: str) -> dict:
     """Copy verified generator source and controls without executing code."""
     from clipflow.sound.sfx.custom import checkout_sfx
@@ -123,18 +146,13 @@ def checkout_sfx_source(workspace, path: str) -> dict:
     return checkout_sfx(Workspace(Path(workspace)), path)
 
 
-def audition_sfx(workspace, base, start, end, at, *, paths=None, variants=None, speech=None):
-    """Compare effects in a mix window measured in seconds without changing the base."""
-    from clipflow.sound.sfx.sfx_audition import audition_sfx as compare
-
-    return compare(Workspace(Path(workspace)), base, start, end, at, variants, speech, paths)
-
-
+@_logged
 def checkout_overlay_source(workspace, path: str) -> dict:
     """Copy a verified editable overlay into a fresh workspace run without executing it."""
     return checkout_overlay(Workspace(Path(workspace)), path)
 
 
+@_logged
 def render_overlay_variant(workspace, path: str, parameters: dict) -> dict:
     """Render changes to a host-approved graphics package and return its local media path."""
     from clipflow.picture.trials.adaptive import host_grants, render_variant
@@ -142,21 +160,26 @@ def render_overlay_variant(workspace, path: str, parameters: dict) -> dict:
     return render_variant(Workspace(Path(workspace)), path, parameters, host_grants())
 
 
+@_logged
+def save_style(workspace, **options) -> dict:
+    """Save a style and its references in the shared Library."""
+    from clipflow.editing.styles import SaveStyle
+    from clipflow.editing.styles import save_style as save
+
+    return save(Workspace(Path(workspace)), SaveStyle.model_validate(options))
+
+
+@_logged
 def visual_catalog(workspace, intent: str, *, images=False, **filters):
     """Search the workspace and shared visual library for a reusable audition page."""
-    from clipflow.picture.trials.context import publish_trial, search_digest, session_key, trial_context
-    from clipflow.picture.trials.visual_audition import catalog
+    from clipflow.picture.trials.visual_catalog import catalog
 
-    ws = Workspace(Path(workspace))
-    key = session_key()
-    publish_trial(ws, key, None)
-    page = catalog(ws, intent=intent, images=images, **filters)
-    publish_trial(ws, key, trial_context(page), search_digest(intent, **filters))
-    return page
+    return catalog(Workspace(Path(workspace)), intent=intent, images=images, **filters)
 
 
+@_logged
 def audition(
-    workspace, video: str, start_frame: int, duration_frames: int, candidates: list, *,
+    workspace, video: str, start_frame: int, duration_frames: int, candidates: list | None = None, *,
     intent: str | None = None, catalog_page: dict | None = None, cut_frame: int | None = None,
     images: bool = True, movie: bool = False, overlay: dict | None = None,
     include_draft_settings: bool = False, combine: bool | None = None, adapt: dict | None = None,
@@ -164,49 +187,51 @@ def audition(
     """Compare visual treatments on source frames without recording a placement.
 
     Args:
-        catalog_page: Reuse a catalog response instead of searching by intent.
+        candidates: One to three effect IDs, stacks or drafts. Omit to preview shot effects by intent.
+        intent: Describe a shot effect or find a matching overlay for explicit candidates.
+        catalog_page: Reuse a catalog response to find overlays without another search.
 
     Returns:
         Candidate settings, JPEG bytes in sheets and an optional silent comparison path.
     """
     from clipflow.picture.trials.adaptive import Adaptation, host_grants
-    from clipflow.picture.trials.context import (
-        BlendSource,
-        read_trial,
-        search_digest,
-        session_key,
-        trial_context,
-    )
+    from clipflow.picture.trials.context import BlendSource, trial_context
     from clipflow.picture.trials.visual_audition import audition as compare
 
     if type(start_frame) is not int or start_frame < 0 or type(duration_frames) is not int or not 3 <= duration_frames <= 60:
         raise ValueError("Use a nonnegative start_frame and 3 to 60 frames.")
     if cut_frame is not None and type(cut_frame) is not int:
         raise ValueError("Use an integer cut_frame.")
-    if not isinstance(candidates, list) or not 1 <= len(candidates) <= 3:
-        raise ValueError("Choose one to three candidates.")
-    keys = [c.model_dump(mode="json", exclude_unset=True) if isinstance(c, EffectStack) else c for c in candidates]
-    if not all(isinstance(c, (str, dict)) for c in keys):
-        raise ValueError("Use effect IDs, stacks or candidate objects.")
     if intent is not None and catalog_page is not None:
         raise ValueError("Supply intent or catalog_page, not both.")
+    if candidates is None:
+        if not intent or not intent.strip():
+            raise ValueError("Describe the shot effect in intent or supply candidates.")
+        if cut_frame is not None or overlay is not None or adapt is not None or combine:
+            raise ValueError("Use explicit candidates for cuts, overlays, adaptations or combinations.")
+    elif not isinstance(candidates, list) or not 1 <= len(candidates) <= 3:
+        raise ValueError("Choose one to three candidates.")
+
+    keys = []
+    for item in candidates or ():
+        if isinstance(item, EffectStack):
+            item = item.model_dump(mode="json", exclude_unset=True)
+        if not isinstance(item, (str, dict)):
+            raise ValueError("Use effect IDs, stacks or candidate objects.")
+        if isinstance(item, dict) and "kind" in item and not item.keys() & {"effects", "recipe", "duration_frames"}:
+            item = dict(effects=[item])
+        keys.append(item)
     ws = Workspace(Path(workspace))
-    can_expand = combine is None and cut_frame is None and (images or movie)
+    if keys and intent and combine is None and cut_frame is None and (images or movie):
+        catalog_page = visual_catalog(workspace, intent)
     context = trial_context(catalog_page) if catalog_page is not None else None
-    if can_expand and catalog_page is None:
-        if intent is None:
-            context = read_trial(ws, session_key())
-        elif intent:
-            context = read_trial(ws, session_key(), search_digest(intent))
-            if context is None:
-                context = trial_context(visual_catalog(workspace, intent))
     return compare(
         ws, str(video), start_frame, duration_frames, keys,
         cut_frame=cut_frame, images=images, movie=movie,
         overlay=BlendSource.model_validate(overlay) if overlay is not None else None,
         include_draft_settings=include_draft_settings, combine=combine,
         context=context, adapt=Adaptation.model_validate(adapt) if adapt is not None else None,
-        grants=host_grants(),
+        grants=host_grants(), intent=intent if candidates is None else None,
     )
 
 
@@ -269,17 +294,19 @@ class EditSources:
         """
         ws = self.workspace
         own = dict(self.cues)
-        report = render_script(
-            draw, frame_count, ws.direct(ws.root / str(video)), fps=self.fps, audio=ws.contained(ws.root / str(audio)) if audio else None,
-            cuts=cuts, together=together, changed=changed, base=ws.video(str(base), allow_generated=True) if base else None,
-            workers=workers, crf=crf, collect=_take_cues,
-        )
-        self.cues = own
-        for row in report.pop("notes"):
-            self._record((_PythonCue if "python_id" in row else edit_sources.Cue).model_validate_json(json.dumps(row)))
-        return report
+        with journal.sdk_activity(ws.root, "render", video) as progress:
+            report = render_script(
+                draw, frame_count, ws.direct(ws.root / str(video)), fps=self.fps,
+                audio=ws.contained(ws.root / str(audio)) if audio else None,
+                cuts=cuts, together=together, changed=changed, base=ws.video(str(base), allow_generated=True) if base else None,
+                workers=workers, crf=crf, collect=_take_cues, progress=progress,
+            )
+            self.cues = own
+            for row in report.pop("notes"):
+                self._record((_PythonCue if "python_id" in row else edit_sources.Cue).model_validate_json(json.dumps(row)))
+            return report
 
-    def audition(self, video, start_frame, duration_frames, candidates, **options):
+    def audition(self, video, start_frame, duration_frames, candidates=None, **options):
         """Preview candidates in this workspace without adding cues to the edit."""
         return audition(self.workspace.root, video, start_frame, duration_frames, candidates, **options)
 
@@ -311,6 +338,8 @@ class EditSources:
             raise ValueError("Use a nonnegative start frame and positive frame count.")
         options = {} if source_start_seconds is None else {"source_start_seconds": source_start_seconds}
         source = BlendSource(path=str(path), peak_frame=peak_frame, opacity=opacity, **options)
+        if effects is not None:
+            effects = EffectStack.model_validate(effects)
         rate = Fraction(str(self.fps)).limit_denominator(1000000)
         process = shape = None
         previous = -1
@@ -332,12 +361,12 @@ class EditSources:
                     file = materialize(self.workspace, source.path)
                     reference = file.relative_to(self.workspace.root).as_posix()
                     shape = bgr.shape
-                    layer, reader = overlay_plan(
-                        file, reference, "base", rate, shape[1], shape[0], start_frame,
+                    position, reader = overlay_plan(
+                        file, rate, shape[1], shape[0], start_frame,
                         duration_frames, blend_mode, source, effects,
                     )
                     process, _ = resources.enter_context(reader)
-                    apply.source_start_seconds = layer.source_start_seconds
+                    apply.source_start_seconds = position
                     apply.path = reference
                 if shape != bgr.shape:
                     raise ValueError("Keep the same frame dimensions throughout the overlay.")
@@ -392,21 +421,16 @@ class EditSources:
         self.track(name, start_frame, frame_count, stack)
         return result
 
-    def finish(self, video, *, run=None):
-        """Bind a closed video and optionally queue full review with a ClipFlow turn key."""
+    def finish(self, video):
+        """Bind the effects manifest to a finished video."""
         ws = self.workspace
-        path = ws.video(str(video), allow_generated=True)
-        name = path.relative_to(ws.root).as_posix()
-        manifest = edit_sources.bind(
-            ws, name, file_digest(path), self.files, self.fps, self.cues.values()
-        )
-        result = dict(video=name, manifest=manifest)
-        if run is not None:
-            from clipflow.agent import edit_workflow
-
-            key = edit_workflow.Control(op="status", run=run).run
-            result["review_workflow"] = edit_workflow.register_render(ws, key, name)
-        return result
+        with journal.sdk_activity(ws.root, "finish", video):
+            path = ws.video(str(video), allow_generated=True)
+            name = path.relative_to(ws.root).as_posix()
+            manifest = edit_sources.bind(
+                ws, name, file_digest(path), self.files, self.fps, self.cues.values()
+            )
+            return dict(video=name, manifest=manifest)
 
 
 class _PythonCue(edit_sources.Cue):
@@ -478,7 +502,6 @@ class PythonEffect:
         name: str,
         role: Literal["outgoing", "incoming", "post"] = "post",
         matte=None,
-        maps=None,
     ):
         """Render one active RGB transition frame, treating one source or the composite.
 
@@ -509,7 +532,7 @@ class PythonEffect:
                 return self._apply(layer, frame, cue)
             return layer
 
-        result = render_transition_frame(step, window, frame, read, matte=matte, maps=maps)
+        result = render_transition_frame(step, window, frame, read, matte=matte)
         if role == "post":
             result = self._apply(result, frame, cue)
             applied = True

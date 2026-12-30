@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass
 from math import cos, isfinite, radians, sin, tau
-from typing import Literal, Optional, Tuple, Union
+from typing import Literal, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict, Field, StrictFloat, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from clipflow.core.contracts.effects.effect_sampling import (
     Animated,
@@ -13,9 +13,7 @@ from clipflow.core.contracts.effects.effect_sampling import (
     nonnegative_keys,
     resolve,
 )
-from clipflow.core.contracts.scalar_curve import ScalarCurve, key_values
-
-Parameter = Union[StrictFloat, ScalarCurve]
+from clipflow.core.contracts.scalar_curve import ScalarCurve, check_progress, key_values
 
 
 @dataclass(frozen=True)
@@ -50,16 +48,16 @@ class Transform2D(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
-    anchor_x: Parameter = 0.5
-    anchor_y: Parameter = 0.5
-    offset_x: Parameter = 0.0
-    offset_y: Parameter = 0.0
-    scale: Parameter = 1.0
-    rotation_deg: Parameter = 0.0
+    anchor_x: Animated = 0.5
+    anchor_y: Animated = 0.5
+    offset_x: Animated = 0.0
+    offset_y: Animated = 0.0
+    scale: Animated = 1.0
+    rotation_deg: Animated = 0.0
 
     @field_validator("scale")
     @classmethod
-    def positive_scale(cls, value: Parameter) -> Parameter:
+    def positive_scale(cls, value: Animated) -> Animated:
         """Reject nonpositive scale at any key while allowing Bézier overshoot."""
         values = key_values(value)
         if any(v <= 0 for v in values):
@@ -72,12 +70,10 @@ class Transform2D(BaseModel):
         Raises:
             ValueError: For invalid dimensions, progress or sampled values.
         """
-        if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
-            raise ValueError("Canvas dimensions must be positive integers.")
-        if type(progress) not in (int, float) or not 0 <= progress <= 1:
-            raise ValueError("Progress must be a finite number from 0 to 1.")
+        check_canvas(width, height)
+        check_progress(progress)
 
-        def resolve(parameter: Parameter, unit: int = 1) -> float:
+        def resolve(parameter: Animated, unit: int = 1) -> float:
             value = parameter.value_at(progress) if isinstance(parameter, ScalarCurve) else parameter
             result = value * unit
             if not isfinite(result):
@@ -158,16 +154,18 @@ class CameraShakeEffect(BaseModel):
         gain = (1 - progress) ** self.decay if self.decay else 1.0
         if self.seed is None:
             phase = tau * ((self.cycles * progress) % 1)
-            x, y, roll = cos(phase), sin(phase), cos(phase)
+            x, y = cos(phase), sin(phase)
+            roll = x
         else:
             x, y, roll = noise_channels(self.seed, self.cycles * progress)
         along = gain * x
         across = gain * self.cross_ratio * y
+        c, s = cos(angle), sin(angle)
         pose = TransformSample(
             anchor_x_px=width / 2,
             anchor_y_px=height / 2,
-            offset_x_px=amplitude * (along * cos(angle) - across * sin(angle)),
-            offset_y_px=amplitude * (along * sin(angle) + across * cos(angle)),
+            offset_x_px=amplitude * (along * c - across * s),
+            offset_y_px=amplitude * (along * s + across * c),
             scale=1.0,
             rotation_deg=resolve(self.rotation_deg, progress) * (gain * roll),
         )

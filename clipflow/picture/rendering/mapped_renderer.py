@@ -2,17 +2,16 @@
 
 import json
 import subprocess
-import tempfile
 from contextlib import closing
 from math import isclose
-from typing import Any, Generator, Mapping, Optional
+from typing import BinaryIO, Generator, Mapping, Optional
 
-from clipflow.core import processes
 from clipflow.core.contracts.plan import EditPlan, TimelineClip
 from clipflow.core.contracts.time_map import TimeMap, reaches_frame
 from clipflow.picture.rendering.enhance.interpolation import InterpolationSession
-from clipflow.picture.rendering.frame_decoder import DecodedFrame, decode_frames, write_frames
+from clipflow.picture.rendering.frame_decoder import DecodedFrame, decode_frames, encode_preview, write_frames
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock, VideoPart
+from clipflow.picture.rendering.stream_info import has_rotation, is_sdr_yuv420p, probe_layout
 
 REVERSE_WINDOW = 0.5  # Source seconds held decoded, which bounds memory on large frames.
 
@@ -36,8 +35,10 @@ def _turning_pairs(path, targets, start, end, clock):
     low, high, held = 0.0, -1.0, []
     for i, target in enumerate(targets):
         if not low <= target <= high:
-            ahead = next((t for t in targets[i + 1:] if t != target), target)
-            if ahead > target and target < end:
+            j = i + 1
+            while j < len(targets) and targets[j] == target:
+                j += 1
+            if j < len(targets) and targets[j] > target and target < end:
                 low, high = target, min(end, target + REVERSE_WINDOW)
             else:
                 low, high = max(start, min(target, end) - REVERSE_WINDOW), min(end, target + 1e-6)
@@ -90,10 +91,10 @@ def has_unit_speed(clip: TimelineClip) -> bool:
     return True
 
 
-def validate_dialogue(plan: EditPlan, reviewed_clips=()) -> None:
+def validate_dialogue(plan: EditPlan) -> None:
     """Protect overlapping dialogue while the plan lacks speaker ownership."""
-    for index, clip in enumerate(plan.clips):
-        if index in reviewed_clips or has_unit_speed(clip):
+    for clip in plan.clips:
+        if has_unit_speed(clip):
             continue
         for line in plan.dialogue_overlays:
             start = max(plan.music_start, line.timeline_start)
@@ -106,30 +107,13 @@ def mapped_size(plan: EditPlan) -> tuple[int, int]:
     """Require a common SDR YUV420P layout for the single raw stream."""
     sizes = set()
     for path in dict.fromkeys(c.asset_path for c in plan.clips if c.time_map is not None):
-        probe = processes.run(
-            [
-                "ffprobe",
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_entries",
-                "stream=width,height,pix_fmt,color_transfer:stream_side_data=rotation",
-                "-of",
-                "json",
-                path,
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        probe = probe_layout(path, "width,height,pix_fmt,color_transfer")
         if probe.returncode:
             raise RuntimeError(f"Could not probe mapped video {path}: {probe.stderr.strip()}")
         info = json.loads(probe.stdout)["streams"][0]
-        if info.get("pix_fmt") != "yuv420p" or info.get("color_transfer") in {"smpte2084", "arib-std-b67"}:
+        if not is_sdr_yuv420p(info):
             raise ValueError("Mapped clips require SDR YUV420P video.")
-        if any(side.get("rotation", 0) % 360 for side in info.get("side_data_list", [])):
+        if has_rotation(info):
             raise ValueError("Mapped clips require upright video without rotation metadata.")
         sizes.add((info["width"], info["height"]))
     if len(sizes) != 1:
@@ -146,45 +130,30 @@ def render_mapped_preview(
 ) -> subprocess.CompletedProcess:
     """Send mapped frames in timeline order and reap FFmpeg on producer failure."""
     session = InterpolationSession()
-    # A file drains diagnostics even while FFmpeg is waiting for more input.
-    with (
-        tempfile.TemporaryFile() as log,
-        processes.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process,
-    ):
-        try:
-            pipe: Any = process.stdin
-            with pipe as stream:
-                cursor = 0
-                for part in parts:
-                    first = cursor
-                    cursor += part.frame_count
-                    if part.input_index is None:
-                        continue
-                    clip = plan.clips[part.input_index]
-                    if clip.time_map is None:
-                        continue
-                    session.begin_clip(part.input_index, first)
-                    with closing(
-                        select_mapped_frames(
-                            clip.asset_path,
-                            clip.time_map,
-                            part.frame_count,
-                            clocks[clip.asset_path],
-                            interpolation=clip.interpolation,
-                            session=session,
-                        )
-                    ) as frames:
-                        written = write_frames(stream, (session.observe(f) for f in frames), *size)
-                        if written != part.frame_count:
-                            raise RuntimeError("Frame count mismatch.")
-            code = process.wait()
-        except BaseException as exc:
-            process.kill()
-            process.wait()
-            if isinstance(exc, OSError):
-                log.seek(0)
-                detail = log.read().decode(errors="replace").strip()
-                raise RuntimeError(f"Mapped preview failed: {detail or exc}") from exc
-            raise
-        log.seek(0)
-        return subprocess.CompletedProcess(cmd, code, stderr=log.read().decode(errors="replace"))
+
+    def write(stream: BinaryIO) -> None:
+        cursor = 0
+        for part in parts:
+            first = cursor
+            cursor += part.frame_count
+            if part.input_index is None:
+                continue
+            clip = plan.clips[part.input_index]
+            if clip.time_map is None:
+                continue
+            session.begin_clip(part.input_index, first)
+            with closing(
+                select_mapped_frames(
+                    clip.asset_path,
+                    clip.time_map,
+                    part.frame_count,
+                    clocks[clip.asset_path],
+                    interpolation=clip.interpolation,
+                    session=session,
+                )
+            ) as frames:
+                written = write_frames(stream, (session.observe(f) for f in frames), *size)
+                if written != part.frame_count:
+                    raise RuntimeError("Frame count mismatch.")
+
+    return encode_preview(cmd, write, mapped=True)

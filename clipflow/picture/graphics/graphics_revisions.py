@@ -2,25 +2,30 @@
 
 import json
 import logging
+import os
+import posixpath
 import re
 import shutil
 import time
 from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path, PureWindowsPath
-from typing import Optional
+from typing import Optional, Sequence
 from uuid import uuid4
 
-from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.contracts.graphics import GraphicsSource
 from clipflow.core.files import StagingDirectory, digest_json, file_digest, write_json_atomic
 from clipflow.core.workspace import Workspace
-from clipflow.picture.graphics.bundle import record_render
+from clipflow.picture.graphics.bundle import MOVIE, publish_render
 from clipflow.picture.graphics.hyperframes import (
     GraphicsProfile,
     render_hyperframes,
     validate_graphics_render,
 )
-from clipflow.picture.graphics.sources import inspect_graphics_source, save_graphics_source
+from clipflow.picture.graphics.sources import load_graphics_revision
+
+MAX_SCENE_FILES = 2000
+MIN_FREE_BYTES = 2 * 10**9
 
 
 def load_grants(raw: str) -> tuple:
@@ -90,19 +95,15 @@ def prepare_graphics_rerender(
     ws: Workspace,
     *,
     parameters: dict,
-    media: Optional[str] = None,
-    composition: Optional[str] = None,
-    plan: Optional[str] = None,
-    layer_id: Optional[str] = None,
-    preview: bool = False,
+    media: str,
 ) -> dict:
     """Prepare a new graphics revision without executing scripts.
 
     Args:
         parameters: Replacements for existing top-level parameter values.
     """
-    info = inspect_graphics_source(ws, media=media, composition=composition, plan=plan, layer_id=layer_id)
-    source = GraphicsSource.model_validate(info["source"])
+    revision = load_graphics_revision(ws, media)
+    source = revision.source
     blender = source.engine == "blender"
     if blender and source.entrypoint != "scene/scene.py":
         raise ValueError("Expected a Blender scene/scene.py entrypoint")
@@ -115,12 +116,10 @@ def prepare_graphics_rerender(
     if unknown:
         raise ValueError(f"Unknown graphics parameters: {sorted(unknown)}")
     merged = {**source.parameters, **parameters}
-    if preview and not blender:
-        raise ValueError("Saved previews require a Blender revision")
-    if not preview and merged == source.parameters:
+    if merged == source.parameters:
         raise ValueError("No graphics parameters changed")
 
-    scene = Path(info["entrypoint"]).parent
+    scene = Path(revision.entrypoint).parent
     assets = []
     for asset in source.assets:
         if asset == "params.json" or (blender and asset == "render/scene.blend"):
@@ -145,7 +144,7 @@ def prepare_graphics_rerender(
     }
 
 
-def _scene_files(ws: Workspace, scene: Path, assets: tuple[str, ...], entrypoint: str = "index.html"):
+def _scene_files(ws: Workspace, scene: Path, assets: tuple[str, ...], entrypoint: str):
     """Resolve the entrypoint and declared scene files."""
     for name in (entrypoint, *assets):
         relative = PureWindowsPath(name)
@@ -163,6 +162,62 @@ def scene_folder(ws: Workspace, scene: str) -> Path:
     if not origin.is_dir() or origin == ws.root:
         raise ValueError("Expected a dedicated scene directory")
     return origin
+
+
+def scene_assets(ws: Workspace, scene: str, assets: Optional[Sequence[str]], entrypoint: str) -> tuple[str, ...]:
+    """Return the declared scene files, or every file of the scene folder when none were declared.
+
+    A declared folder stands for its files. Hidden files, caches, installed packages and Blender backups are left out.
+
+    Raises:
+        ValueError: The folder holds too many files to be a scene, so the needed ones must be listed.
+    """
+    origin, found = scene_folder(ws, scene), []
+    for name in assets or ():
+        folder = (origin / name).resolve()
+        if folder.is_dir() and folder.is_relative_to(origin):
+            found.extend(_folder_files(origin, folder, entrypoint))
+        else:
+            found.append(name)
+    if not assets:
+        found = _folder_files(origin, origin, entrypoint)
+        if len(found) > MAX_SCENE_FILES:
+            raise ValueError(f"The scene folder holds {len(found)} files. List the ones it needs in assets "
+                             "or move renders out of it.")
+    return tuple(dict.fromkeys(found))
+
+
+def check_render_inputs(ws: Workspace, scene: str, entrypoint: str, assets: Sequence[str]) -> None:
+    """Stop before a long render that is bound to fail.
+
+    Raises:
+        FileNotFoundError: The page loads a local script that is not among the scene files.
+        OSError: The workspace disk is almost full.
+    """
+    free = shutil.disk_usage(ws.root).free
+    if free < MIN_FREE_BYTES:
+        raise OSError(f"Only {free / 1e9:.1f} GB is free. A render needs at least {MIN_FREE_BYTES / 1e9:.0f} GB.")
+    page = scene_folder(ws, scene) / entrypoint
+    if page.suffix == ".html" and page.is_file():
+        text = re.sub(r"<!--.*?-->", "", page.read_text(encoding="utf-8", errors="replace"), flags=re.S)
+        for name in re.findall(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"':?#]+)["']""", text):
+            if not name.startswith("/") and posixpath.normpath(name) not in assets:
+                raise FileNotFoundError(f"index.html loads {name}, which is not among the scene files. Copy it there. "
+                                        "clipflow doctor lists the installed gsap path.")
+
+
+def _folder_files(origin: Path, top: Path, entrypoint: str) -> list[str]:
+    """List the usable files below `top`, relative to the scene folder `origin`."""
+    found = []
+    for folder, folders, files in os.walk(top):
+        folders[:] = sorted(name for name in folders if not name.startswith(".")
+                            and name not in ("__pycache__", "node_modules"))
+        for name in sorted(files):
+            path = Path(folder, name)
+            relative = path.relative_to(origin).as_posix()
+            if relative != entrypoint and not name.startswith(".") and not re.fullmatch(r"\.blend\d+", path.suffix):
+                found.append(relative)
+    return found
 
 
 def scene_hashes(ws: Workspace, scene: str, assets: tuple[str, ...], entrypoint: str) -> list:
@@ -275,7 +330,7 @@ def render_graphics_revision(
             profile=profile,
             require_transparency=require_transparency,
         )
-        output = movie.rename(bundle / "title.mov")
+        output = movie.rename(bundle / MOVIE)
         source = GraphicsSource(
             id=source_id,
             revision=revision,
@@ -292,13 +347,5 @@ def render_graphics_revision(
             alpha_mode="straight" if require_transparency else "opaque",
             output_sha256=file_digest(output),
         )
-        media = output.relative_to(ws.root).as_posix()
-        save_graphics_source(ws, media, source)
-        record_render(bundle)
-        bundle.rename(final)
-
-    return {
-        "media": (final / "title.mov").relative_to(ws.root).as_posix(),
-        "metadata": (final / "title.mov.graphics.json").relative_to(ws.root).as_posix(),
-        "validation": report,
-    }
+        paths = publish_render(ws, bundle, final, source)
+    return {**paths, "validation": report}

@@ -1,12 +1,10 @@
-"""Check caches and database connections."""
-
+"""Check database connection cleanup."""
 
 import pytest
 
 
 def test_connection_is_closed_when_configuration_fails(tmp_path, monkeypatch):
     from clipflow.core import sqlite as storage
-    from clipflow.core.sqlite import connect_sqlite
 
     class Connection:
         closed = False
@@ -20,5 +18,5 @@ def test_connection_is_closed_when_configuration_fails(tmp_path, monkeypatch):
     connection = Connection()
     monkeypatch.setattr(storage.sqlite3, "connect", lambda path, timeout: connection)
     with pytest.raises(RuntimeError, match="configuration failed"):
-        connect_sqlite(tmp_path / "database.sqlite3")
+        storage.connect_sqlite(tmp_path / "database.sqlite3")
     assert connection.closed

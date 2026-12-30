@@ -1,10 +1,11 @@
 """The Library panel (Ctrl+L): this edit's shots and songs, effects and sounds, to attach to a note for the agent."""
 
+from bisect import bisect_left
 from pathlib import Path
 from threading import Event
 from typing import Callable, Optional
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap, QPixmapCache
 from PySide6.QtWidgets import (
     QComboBox,
@@ -20,15 +21,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from clipflow.live.footage import clock
-from clipflow.live.library_data import PICTURED
+from clipflow.live.library.footage import clock
+from clipflow.live.library.library_data import AUDIO_EFFECT_GROUP, LIMIT, PICTURED, visual_sources
+from clipflow.live.window.background import Background
 from clipflow.live.window.keyboard import latin_key
 from clipflow.live.window.panels.media_preview import MediaPreview
-from clipflow.live.window.widgets import GREEN, SOFT, TEXT, Background, Panel, button, label, reveal
+from clipflow.live.window.style import ACCENT, GREEN, SOFT, TEXT
+from clipflow.live.window.widgets import Panel, button, label, reveal
 
 TABS = (("media", "Media"), ("visual", "Visual"), ("audio", "Audio"))
 TILE = QSize(166, 118)
-AHEAD = 24  # Shots whose pictures are read before the panel first opens; about what fits on it.
 ENTRY = Qt.ItemDataRole.UserRole
 
 
@@ -53,11 +55,12 @@ class LibraryRow(QStyledItemDelegate):
         hover = option.state & QStyle.StateFlag.State_MouseOver
         painter.save()
         painter.setClipRect(rect)
-        painter.fillRect(rect, QColor("#193128" if selected else "#1B2023" if hover else "#111416"))
+        palette = option.palette
+        painter.fillRect(rect, palette.highlight() if selected else palette.base() if hover else palette.alternateBase())
         area = rect.adjusted(10, 0, -10, 0)
         if entry["kind"] == "shot":
             frame = QRect(rect.left() + 4, rect.top() + 4, rect.width() - 8, rect.height() - 28)
-            painter.fillRect(frame, QColor("#0C0D0F"))
+            painter.fillRect(frame, palette.window())
             if pixmap := _picture(entry.get("thumb"), frame.size()):
                 painter.drawPixmap(frame.center() - pixmap.rect().center(), pixmap)
             area = QRect(rect.left() + 6, rect.bottom() - 22, rect.width() - 12, 20)
@@ -68,7 +71,7 @@ class LibraryRow(QStyledItemDelegate):
             if pixmap := _picture(entry.get("thumb"), QSize(50, 28)):
                 painter.drawPixmap(area.left(), area.center().y() - pixmap.height() // 2, pixmap)
             area.adjust(60, 0, 0, 0)
-        painter.setPen(QColor(GREEN if selected else TEXT))
+        painter.setPen(palette.link().color() if selected else QColor(TEXT))
         painter.drawText(area, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                          option.fontMetrics.elidedText(entry["title"], Qt.TextElideMode.ElideRight, area.width()))
         painter.restore()
@@ -88,6 +91,8 @@ def request_text(entry: dict, marked: Optional[tuple[float, float]] = None) -> s
         start, end = marked or (entry["start"], entry["end"])
         part = f" {start:.2f}-{end:.2f}s" if end else ""
         return f"Use this shot here: {entry['reference']}{part}"
+    if entry["kind"] == "audio_effect":
+        return f"Apply this audio effect here: {entry['title']} ({entry['path']})"
     kind = {"sound": "sound", "music": "song", "recipe": "sound recipe", "scene": "scene", "image": "overlay",
             "video": "overlay"}.get(entry["kind"], "effect")
     return f"Use this {kind} here: {entry['title']} ({entry.get('reference') or entry['key']})" + (
@@ -105,11 +110,14 @@ class LibraryPanel(Panel):
         self.motion = Background()  # Its own thread: a slow effect never holds up browsing.
         self.deep = Background()  # Search by meaning loads a model first.
         self.pictures = Background()
+        self.catalog = Background(skip_stale=True)
+        self.preparing: Optional[dict] = None
+        self.media_page: Optional[tuple[dict, dict]] = None
+        self.warmed = False
         self.items = Background()  # A slow preview of one item never holds up the next tab.
         self.waves = Background()
         self.recipes = Background()
         self.cancelled = Event()
-        self.warmed = False
         self.reading = False  # One frame is read at a time, so scrolling never queues hidden shots.
         self.revision: Callable[[], Optional[str]] = lambda: None  # The version on screen.
         self.moment: Callable[[], str] = lambda: ""  # The frames a new note would be on.
@@ -118,15 +126,11 @@ class LibraryPanel(Panel):
         self.polling = False
         self.item: Optional[dict] = None
         self.wanted: Optional[str] = None  # An id or reference to select once it is listed.
-        self.offset, self.page_size = 0, 300
+        self.offset, self.page_size = 0, LIMIT
         self.drawn: Optional[tuple] = None  # What the list shows now, so the same answer is not drawn again.
         self.thumbs: dict[tuple, Optional[str]] = {}  # Pictures read so far, kept while the list is drawn again.
         self.fresh: set[tuple] = set()  # The rows whose pictures were checked since the panel opened.
         self.card: Optional[dict] = None  # The prepared preview of the chosen item.
-        self.ahead = QTimer(self)
-        self.ahead.setSingleShot(True)
-        self.ahead.timeout.connect(self.prepare)
-        self.ahead.start(1500)
         self.watch = QTimer(self)
         self.watch.setInterval(1500)
         self.watch.timeout.connect(self.check_publications)
@@ -178,7 +182,7 @@ class LibraryPanel(Panel):
         self.footer = label("", SOFT, 11, wrap=True)
         self.footer.setTextFormat(Qt.TextFormat.PlainText)
         page.addWidget(self.footer, 1)
-        self.previous, self.next = button("Prev", GREEN), button("Next", GREEN)
+        self.previous, self.next = button("Prev", ACCENT), button("Next", ACCENT)
         for control, step in ((self.previous, -1), (self.next, 1)):
             control.clicked.connect(lambda _, delta=step: self.turn_page(delta))
             control.hide()
@@ -191,7 +195,6 @@ class LibraryPanel(Panel):
         self.list.setMouseTracking(True)
         self.list.setItemDelegate(LibraryRow(self.list))
         self.list.setResizeMode(QListView.ResizeMode.Adjust)
-        self.list.setMovement(QListView.Movement.Static)
         self.list.setVerticalScrollMode(QListView.ScrollMode.ScrollPerPixel)
         self.list.verticalScrollBar().setSingleStep(30)  # The wheel moves three steps at a time.
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -213,7 +216,7 @@ class LibraryPanel(Panel):
         for field in (self.name, self.detail):
             field.setTextFormat(Qt.TextFormat.PlainText)
         actions = QHBoxLayout()
-        self.take = button("Attach to note", GREEN)
+        self.take = button("Attach to note", ACCENT)
         self.take.setToolTip("Add it to a note on the frame you stopped at")
         self.take.clicked.connect(self.attach_part)
         self.reveal = button("Show in folder")
@@ -228,32 +231,26 @@ class LibraryPanel(Panel):
         return side
 
     def prepare(self):
-        """Read the first tab and its pictures once in the background; opening the panel then shows them at once."""
-        if self.drawn or self.category != "media" or self.filter.text():
+        """Prepare the list without waiting for thumbnails of possibly hidden shots."""
+        if self.drawn or self.preparing or self.category != "media" or self.filter.text():
             return
-        request = self._listing(refresh=True)
+        self.preparing = request = self._listing(refresh=True)
 
-        def read():
-            result = self.session.execute(request)
-            thumbs = {}
-            for entry in [row for row in result["items"][:2 * AHEAD] if row["kind"] == "shot"][:AHEAD]:
-                try:
-                    thumbs[entry["kind"], entry["key"]] = self.session.execute(self._picture_request(entry))
-                except Exception:  # It is read again, and reported as missing, once the panel is open.
-                    continue
-            return result, thumbs
+        def ready(result):
+            self.preparing = None
+            if not self.drawn and request == self._listing(refresh=True):
+                self._fill(result)
+                self.next_picture()
 
-        def ready(answer):
-            if not self.drawn and self.category == "media" and not self.filter.text():
-                self.thumbs.update(answer[1])
-                self._fill(answer[0])
+        def failed(error):
+            self.preparing = None
+            if not self.isHidden() and request == self._listing(refresh=True):
+                self.footer.setText(error)
 
-        self.pictures.call("ahead", read, ready, lambda _: None)
-        self._warm()
+        self.catalog.call("ahead", lambda: self.session.execute(request), ready, failed)
 
     def open(self):
         """Show what the panel showed last time and read everything again behind it."""
-        self.ahead.stop()
         super().open()
         self.wanted = self.item and self.item["key"]
         self.fresh.clear()
@@ -261,15 +258,18 @@ class LibraryPanel(Panel):
         self.take.setText(f"Attach to note at {moment}" if moment else "Attach to note")
         if self.item and self.card and self.card["key"] == self.item["key"]:
             self.shown(self.card, again=True)  # Closing the panel unloaded its sound or video.
-        self.list.doItemsLayout()
-        self._settle()
-        self.request(refresh=True)
+        if self.drawn:
+            self.list.doItemsLayout()
+            self._settle()
+        if self.preparing != self._listing(refresh=True):
+            self.request(refresh=True)
+        self.next_picture()
         self.watch.start()
         self.filter.setFocus()
 
     def show_item(self, category: str, title: str, key: str):
         """Find and select one item, for example a result of the agent's search."""
-        self._start_tab(category, title)
+        self._start_tab("audio" if category == "audio_effects" else category, title)
         self.wanted = key
         self.request(refresh=False)
 
@@ -280,13 +280,10 @@ class LibraryPanel(Panel):
 
     def _start_tab(self, category: str, query: str = ""):
         self.category, self.offset, self.wanted = category, 0, None
-        for field in (self.filter, self.group):
-            field.blockSignals(True)
-        self.filter.setText(query)
-        self.group.clear()
-        self.group.hide()
-        for field in (self.filter, self.group):
-            field.blockSignals(False)
+        with QSignalBlocker(self.filter), QSignalBlocker(self.group):
+            self.filter.setText(query)
+            self.group.clear()
+            self.group.hide()
         self.typing.stop()
         self.list.clear()
         self.drawn = None
@@ -299,9 +296,9 @@ class LibraryPanel(Panel):
 
     def _light_tab(self):
         for key, tab in self.tabs.items():
-            tab.setStyleSheet(f"color: {GREEN}; border-bottom: 2px solid {GREEN};" if key == self.category else "")
+            tab.setStyleSheet(f"color: {ACCENT}; border-bottom: 2px solid {ACCENT};" if key == self.category else "")
         self.filter.setPlaceholderText({"media": "A line, a time or a file name", "visual": "What should it look like?",
-                                        "audio": "What should it sound like?"}[self.category])
+                                        "audio": "Find a sound or audio effect"}[self.category])
 
     def search(self):
         self.offset = 0
@@ -312,7 +309,7 @@ class LibraryPanel(Panel):
         self.request(refresh=False)
 
     def check_publications(self):
-        if self.isHidden() or self.category != "visual" or self.polling:
+        if self.isHidden() or self.category not in ("visual", "audio") or self.polling:
             return
         self.polling = True
         request = dict(action="library_stamp", category=self.category)
@@ -322,7 +319,7 @@ class LibraryPanel(Panel):
     def _checked(self, stamp):
         self.polling = False
         if (stamp is not None and stamp != self.visual_stamp and not self.isHidden()
-                and self.category == "visual"):
+                and self.category in ("visual", "audio")):
             self.request(refresh=False)
 
     def _listing(self, refresh: bool) -> dict:
@@ -333,35 +330,29 @@ class LibraryPanel(Panel):
         """List matches by name at once, then again with the closest by meaning in front."""
         request = self._listing(refresh)
         query = request["query"]
-        deep = len(query) > 2 and self.category != "media" and not self.wanted
+        deep = (len(query) > 2 and self.category != "media" and not self.wanted
+                and request["group"] != AUDIO_EFFECT_GROUP)
         self.deep.cancel("meaning")  # An older search by meaning no longer applies.
+        media = self.category == "media" and not query and not self.offset
+        if media and not refresh and self.media_page and self.media_page[0] == request:
+            self.loaded(self.media_page[1])
 
         def named(result):
+            if media and not self.isHidden() and request == self._listing(refresh):
+                self.media_page = dict(request, refresh=False), result
             self.loaded(result)
             if deep:
                 self.footer.setText("Looking for close matches...")
                 self.deep.call("meaning", lambda: self.session.execute(dict(request, meaning=True, refresh=False)),
                                self.loaded, self.footer.setText)
 
-        self.background.call("library", lambda: self.session.execute(request), named, self.footer.setText)
+        self.catalog.call("library", lambda: self.session.execute(request), named, self.footer.setText)
 
     def loaded(self, result: dict):
         if result.get("category") != self.category or self.isHidden():
             return
         self._fill(result)
         self.next_picture()
-        self._warm()
-
-    def _warm(self):
-        if not self.warmed:
-            self.warmed = True
-            self.deep.call("warm", lambda: self.session.execute(dict(action="library_warm")),
-                           self._prepare_sound, lambda _: None)
-
-    def _prepare_sound(self, recipe):
-        if isinstance(recipe, str) and recipe and self.category != "audio":
-            request = dict(action="library_item", category="sounds", key=recipe)
-            self.recipes.call("first", lambda: self.session.execute(request), lambda _: None, lambda _: None)
 
     def _fill(self, result: dict):
         """Show an answer; a list that would look the same is left alone, so nothing flickers."""
@@ -370,6 +361,9 @@ class LibraryPanel(Panel):
         if look != self.drawn:
             self._draw(result)
             self.drawn = look
+        if not self.warmed and self.category == "media" and not self.isHidden():
+            self.warmed = True
+            self.deep.call("definitions", visual_sources, lambda _: None, lambda _: None)
         self.wanted = None
         shown, total = self.list.count(), result["total"]
         self.offset, self.page_size = result["offset"], result["limit"]
@@ -406,7 +400,8 @@ class LibraryPanel(Panel):
             self.list.addItem(item)
         self.list.blockSignals(False)
         if self.list.count():
-            index = next((i for i, row in enumerate(result["items"]) if current in (row["key"], row.get("reference"))), 0)
+            index = next((i for i, row in enumerate(result["items"])
+                          if current and current in (row["key"], row.get("reference"))), 0)
             self.list.setCurrentRow(index)
         else:
             self.clear()
@@ -422,12 +417,20 @@ class LibraryPanel(Panel):
         if self.reading or self.category == "audio" or self.isHidden():
             return
         area = self.list.viewport().rect()
-        for row in range(self.list.count()):
+        # Rows run from top to bottom. Include the partly visible row above the viewport.
+        count = self.list.count()
+        start = bisect_left(range(count), area.top() - TILE.height(),
+                            key=lambda row: self.list.visualItemRect(self.list.item(row)).top())
+        for row in range(start, count):
             item = self.list.item(row)
+            rect = self.list.visualItemRect(item)
+            if rect.top() > area.bottom() + TILE.height():
+                break
+            if not rect.intersects(area):
+                continue
             entry = item.data(ENTRY)
             name = entry["kind"], entry["key"]
-            if entry["kind"] != "shot" and entry.get("source") not in PICTURED or name in self.fresh \
-                    or not self.list.visualItemRect(item).intersects(area):
+            if name in self.fresh or (entry["kind"] != "shot" and entry.get("source") not in PICTURED):
                 continue
             request = self._picture_request(entry)
 
@@ -510,6 +513,8 @@ class LibraryPanel(Panel):
             result["image"] = self.thumbs.get(("shot", result["key"])) or result.get("image")
         image = QImage(result["image"]) if result.get("image") else QImage()
         lines = [result.get("description") or ""]
+        if result["kind"] == "audio_effect":
+            lines.insert(0, result["meta"])
         if result["kind"] == "shot":
             part = f"{clock(result['start'])} - {clock(result['end'])}" if result["end"] else ""
             words = result["meta"] if result["meta"] != Path(result["path"]).name else ""
@@ -529,6 +534,8 @@ class LibraryPanel(Panel):
         elif result.get("motion"):
             if not again or not image.isNull():
                 self.preview.pending_motion(image)
+        elif result["kind"] == "audio_effect":
+            self.preview.show_image(None, "Python source")
         elif image.isNull():
             self.preview.show_image(None, "No preview")
         else:
@@ -572,6 +579,7 @@ class LibraryPanel(Panel):
     # Keys and closing
 
     def hide(self):
+        self.media_page = None
         if hasattr(self, "watch"):  # The base class hides the panel before it is built.
             self.watch.stop()
             self.typing.stop()
@@ -579,15 +587,14 @@ class LibraryPanel(Panel):
                 self.cancelled.set()
                 self.cancelled = Event()
             self.preview.stop()
-            self.session.meaning.close()
+            self.session.library.meaning.close()
         super().hide()
 
     def stop(self):
         """Finish background work before the window closes."""
-        self.ahead.stop()
-        self.session.meaning.close()
+        self.session.library.meaning.close()
         self.cancelled.set()
-        for work in (self.motion, self.deep, self.pictures, self.items, self.recipes, self.waves):
+        for work in (self.catalog, self.motion, self.deep, self.pictures, self.items, self.recipes, self.waves):
             work.close()
 
     def eventFilter(self, watched, event):

@@ -6,7 +6,7 @@ from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QLinearGradient, QPainter, QPen, QPolygonF, QShortcut
 from PySide6.QtWidgets import QWidget
 
-from clipflow.live.sketch import MAX_MARKS, MAX_POINTS, PINK, inks, outline
+from clipflow.live.review.sketch import MAX_MARKS, MAX_POINTS, PINK, inks, outline
 
 STEP = 0.003  # Pen points closer than this share of the picture are skipped.
 SHORTEST = 0.01  # A shorter stroke is a stray click.

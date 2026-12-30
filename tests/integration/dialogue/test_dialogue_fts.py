@@ -6,7 +6,7 @@ from contextlib import closing
 import pytest
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment
-from clipflow.core.migrations import MIGRATIONS, migrate
+from clipflow.source.catalog.catalog_store import initialize_catalog
 from clipflow.source.dialogue.transcript_store import save_transcript
 
 
@@ -26,7 +26,7 @@ def analysis():
 @pytest.fixture
 def database(tmp_path):
     with closing(sqlite3.connect(tmp_path / "library.sqlite3")) as connection:
-        migrate(connection)
+        initialize_catalog(connection)
         yield connection
 
 
@@ -49,23 +49,18 @@ def index_rows(connection):
     ).fetchall()
 
 
-def test_v5_backfill_preserves_original_transcript_and_segment_rows(tmp_path, analysis):
-    with closing(sqlite3.connect(tmp_path / "v5.sqlite3")) as connection:
-        for version in range(1, 6):
-            migration = MIGRATIONS[version]
-            for statement in migration.statements:
-                connection.execute(statement)
-            if migration.after is not None:
-                migration.after(connection)
-        connection.execute("PRAGMA user_version=5")
-        connection.commit()
+def test_reopening_preserves_original_transcript_and_segment_rows(tmp_path, analysis):
+    path = tmp_path / "library.sqlite3"
+    with closing(sqlite3.connect(path)) as connection:
+        initialize_catalog(connection)
         transcript_id = save_transcript(connection, "source", analysis)
         before = {
             table: connection.execute(f"SELECT * FROM {table}").fetchall()
             for table in ("transcripts", "speech_segments")
         }
 
-        migrate(connection)
+    with closing(sqlite3.connect(path)) as connection:
+        initialize_catalog(connection)
 
         assert connection.execute("PRAGMA user_version").fetchone() == (9,)
         assert {table: connection.execute(f"SELECT * FROM {table}").fetchall() for table in before} == before

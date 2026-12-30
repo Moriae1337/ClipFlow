@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Any, Callable, Literal, Optional
+from typing import Any, Literal, Optional
 from uuid import uuid4
 
 from clipflow.core import processes
@@ -22,11 +22,12 @@ from clipflow.picture.blender.blender_checks import (
     validate_blender_scene,
 )
 from clipflow.picture.blender.executable import blender_command
-from clipflow.picture.graphics.graphics_video import assemble_graphics_video, stop_render
+from clipflow.picture.graphics.graphics_video import assemble_graphics_video
 from clipflow.picture.rendering.alpha_overlays import probe_layer_media
 
 logger = logging.getLogger(__name__)
 DEVICE_RUNTIME = Path(__file__).with_name("device_runtime.py")
+KEPT_RUNTIME = Path(__file__).with_name("kept_runtime.py")
 _CARD_FAILED = re.compile(rb"out of memory|(cuda|optix|hip|metal|oneapi|gpu|device)[^\r\n]{0,80}(error|fail|lost|invalid)"
                           rb"|(error|fail)[^\r\n]{0,80}(cuda|optix|hip|metal|oneapi|gpu)", re.IGNORECASE)
 
@@ -39,6 +40,11 @@ def uses_card() -> bool:
     return choice == "auto"
 
 
+def _check_preview_scale(scale_percent: int) -> None:
+    if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
+        raise ValueError("Expected preview scale from 1 to 100")
+
+
 def blender_render_command(
     executable: Path,
     script: Path,
@@ -49,11 +55,13 @@ def blender_render_command(
     preview_frames: Optional[tuple[int, ...]] = None,
     scale_percent: Optional[int] = None,
     card: bool = False,
+    kept: bool = False,
 ) -> list[str]:
     """Build a Blender scene render command without executing it.
 
     Args:
         card: Let Cycles use a supported graphics card.
+        kept: Skip the finished frames in the `kept` folder of the output.
     """
     if mode not in ("preview", "final"):
         raise ValueError("Unsupported Blender render mode")
@@ -62,25 +70,18 @@ def blender_render_command(
         if mode != "preview":
             raise ValueError("Multiple frames require preview mode")
 
-        if not 1 <= len(preview_frames) <= 16:
-            raise ValueError("Expected 1 to 16 preview frames")
-
-        if any(type(i) is not int or i < 1 for i in preview_frames):
-            raise ValueError("Expected positive frame numbers")
-
-        if len(set(preview_frames)) != len(preview_frames):
-            raise ValueError("Duplicate preview frames")
+        check_preview_frames(preview_frames)
 
     if scale_percent is not None:
         if mode != "preview":
             raise ValueError("Scaling requires preview mode")
 
-        if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
-            raise ValueError("Expected preview scale from 1 to 100")
+        _check_preview_scale(scale_percent)
 
     command = [
         *blender_command(executable),
         *(("--python", str(DEVICE_RUNTIME)) if card else ()),
+        *(("--python", str(KEPT_RUNTIME)) if kept else ()),
         "--python",
         str(script),
         "--",
@@ -104,24 +105,18 @@ def blender_render_command(
     return command
 
 
-def _monitored_render(command, *, frames: Path, timeout: int, progress: Callable[[int], None], **kwargs):
-    """Report observed frame files and stop the render tree on interruption."""
-    deadline = time.monotonic() + timeout
-    with processes.popen(command, start_new_session=os.name != "nt", **kwargs) as proc:
-        try:
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(command, timeout)
-                try:
-                    status = proc.wait(timeout=min(1, remaining))
-                except subprocess.TimeoutExpired:
-                    progress(sum(1 for _ in frames.glob("frame_*.png")))
-                else:
-                    return subprocess.CompletedProcess(command, status)
-        except BaseException:
-            stop_render(proc)
-            raise
+def collect_finished_frames(work: Path, target: Path) -> int:
+    """Move the finished frames of a stopped render into a new folder and return their number.
+
+    The newest file is dropped, because Blender may have been stopped while writing it.
+    """
+    frames = sorted((work / "frames").glob("frame_*.png"), key=lambda path: (path.stat().st_mtime_ns, path.name))[:-1]
+    frames += (work / "kept").glob("frame_*.png")
+    if frames:
+        target.mkdir(parents=True)
+        for path in frames:
+            path.rename(target / path.name)
+    return len(frames)
 
 
 def render_blender(
@@ -135,12 +130,13 @@ def render_blender(
     scale_percent: Optional[int] = None,
     trusted: bool = False,
     timeout: int = 1800,
-    progress: Optional[Callable[[int], None]] = None,
+    kept: Optional[Path] = None,
 ) -> Path:
     """Run a trusted Blender script in a fresh output directory.
 
     Args:
         timeout: Maximum execution time in seconds.
+        kept: Folder of finished frames to reuse in a final render. It is moved into the output directory.
 
     Returns:
         Output directory pending media validation.
@@ -169,29 +165,35 @@ def render_blender(
     if output_root.is_relative_to(script.parent):
         raise ValueError("Keep render output outside the scene directory")
 
-    def attempt(card: bool, seconds: float) -> tuple[Path, int, bytes]:
+    def attempt(card: bool, seconds: float, kept: Optional[Path]) -> tuple[Path, int, bytes]:
         work = output_root / ("blender-" + uuid4().hex)
         command = blender_render_command(
             executable, script, parameters, work, mode,
-            preview_frames=preview_frames, scale_percent=scale_percent, card=card,
+            preview_frames=preview_frames, scale_percent=scale_percent, card=card, kept=kept is not None,
         )
         work.mkdir()
-        return work, *_execute(command, work, script.parent, seconds, progress)
+        if kept is not None:
+            kept.rename(work / "kept")
+        return work, *_execute(command, script.parent, seconds)
 
     started = time.monotonic()
     card = uses_card()
-    work, status, detail = attempt(card, timeout)
+    work, status, detail = attempt(card, timeout, kept)
     if status and card and _CARD_FAILED.search(detail):
         # A scene can need more memory than the card has. The processor renders the same picture.
         logger.warning("Blender could not finish on the graphics card, so the processor renders the scene.")
+        finished = output_root / ("kept-" + uuid4().hex)
+        count = collect_finished_frames(work, finished) if mode == "final" else 0
         shutil.rmtree(work, ignore_errors=True)
-        work, status, detail = attempt(False, max(1, timeout - (time.monotonic() - started)))
+        work, status, detail = attempt(
+            False, max(1, timeout - (time.monotonic() - started)), finished if count else None,
+        )
     if status:
         raise RuntimeError(f"Blender failed ({status}): {detail.decode(errors='replace').strip()}")
     return work
 
 
-def _execute(command, work: Path, folder: Path, timeout: float, progress) -> tuple[int, bytes]:
+def _execute(command, folder: Path, timeout: float) -> tuple[int, bytes]:
     """Run one render and return its exit status with the end of its log."""
     with TemporaryFile() as log:
         try:
@@ -199,10 +201,7 @@ def _execute(command, work: Path, folder: Path, timeout: float, progress) -> tup
                 cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 timeout=timeout, creationflags=processes.HIDDEN,
             )
-            if progress is None:
-                result = processes.run(command, **options)
-            else:
-                result = _monitored_render(command, frames=work / "frames", progress=progress, **options)
+            result = processes.run(command, **options)
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError(
                 f"Blender exceeded {timeout:g} seconds"
@@ -225,11 +224,14 @@ def _assemble_blender_video(
         require_transparency=require_transparency,
     )
 
+    # QTRLE filled the disk on long 3D scenes. A picture without transparency needs no alpha channel either.
+    pixels = "bgra" if report["transparent"] else "bgr0"
     movie = assemble_graphics_video(
         output / "frames",
         output / "render.mov",
         fps,
         timeout=timeout,
+        pixels=pixels,
     )
 
     media = probe_layer_media(movie)
@@ -243,8 +245,8 @@ def _assemble_blender_video(
     if media.has_audio:
         raise ValueError("Graphics layer must be silent")
 
-    if (media.codec, media.pixel_format) != ("qtrle", "argb"):
-        raise ValueError("Expected QTRLE with ARGB")
+    if (media.codec, media.pixel_format) != ("ffv1", pixels):
+        raise ValueError(f"Expected FFV1 with {pixels.upper()}")
 
     for index, pts in enumerate(media.pts):
         if pts * media.tick != Fraction(index, 1) / fps:
@@ -285,13 +287,14 @@ def render_blender_graphics(
     trusted: bool = False,
     timeout: int = 1800,
     assembly_timeout: int = 300,
-    progress: Optional[Callable[[int], None]] = None,
+    kept: Optional[Path] = None,
 ) -> BlenderRenderResult:
     """Render and validate an editable Blender graphics scene.
 
     Args:
         timeout: Maximum Blender render time in seconds.
         assembly_timeout: Maximum FFmpeg time in seconds.
+        kept: Folder of finished frames to reuse, as in `render_blender`.
 
     Returns:
         Validated scene, video and external dependencies.
@@ -314,7 +317,7 @@ def render_blender_graphics(
         output_root=output_root,
         trusted=trusted,
         timeout=timeout,
-        progress=progress,
+        kept=kept,
     )
 
     scene = work / "scene.blend"
@@ -380,8 +383,7 @@ def preview_blender_graphics(
     scale_percent: int = 50,
     require_transparency: bool = False,
     trusted: bool = False,
-    timeout: int = 300,
-    progress: Optional[Callable[[int], None]] = None,
+    timeout: int = 900,
 ) -> BlenderPreviewResult:
     """Render selected scene frames in one Blender process.
 
@@ -395,9 +397,7 @@ def preview_blender_graphics(
 
     check_grid(width, height, duration_frames)
 
-    if type(scale_percent) is not int or not 1 <= scale_percent <= 100:
-        raise ValueError("Expected preview scale from 1 to 100")
-
+    _check_preview_scale(scale_percent)
     check_preview_frames(frames, duration_frames)
 
     preview_width = width * scale_percent // 100
@@ -416,7 +416,6 @@ def preview_blender_graphics(
         scale_percent=scale_percent,
         trusted=trusted,
         timeout=timeout,
-        progress=progress,
     )
 
     validate_blender_frames(

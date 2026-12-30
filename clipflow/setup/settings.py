@@ -14,7 +14,6 @@ from clipflow.core.project_folder import settings_file
 RESOLUTIONS = {720: "720p", 1080: "Full HD", 1440: "2K", 2160: "4K"}
 PREVIEW_HEIGHTS = ("1080", "720", "480")
 AUTO_FPS = 60
-DEFAULT_ITERATIONS = 2
 MAX_CRF = 51
 
 
@@ -79,13 +78,9 @@ FIELDS = (
      "Choose where Ctrl+S starts when you save a video.", "Live uses your Videos folder."),
     ("CLIPFLOW_VIDEO_CRF", "Editing", "Export quality", "choice",
      "Choose High for most videos. Lower numbers give more detail and larger files.", ""),
-    ("CLIPFLOW_EDIT_CYCLES", "Agent", "Improvement rounds", "choice",
-     "Choose how many times the agent revises a draft. More rounds take longer.", ""),
-    ("CLIPFLOW_OPEN_LIVE", "General", "Open Live for a new edit", "choice",
-     "Open Live automatically when the agent starts a new edit.", ""),
-    ("CLIPFLOW_CUT_MARKERS", "Editing", "Cut markers", "choice",
-     "Small ticks below the timeline mark cuts. Choose All cuts to also detect likely cuts in videos "
-     "up to two minutes long when no cut list is available.", "Applies immediately in Live across all projects."),
+    ("CLIPFLOW_OPEN_LIVE", "General", "Live on new edits", "choice",
+     "Ask in chat lets the agent offer to open Live once per edit.",
+     "Manual keeps Live closed until you open it. Versions are saved in every mode."),
 )
 KEYS = {f[0]: f for f in FIELDS}
 # Suggested values of each "choice" setting and their labels; "" keeps the built-in default.
@@ -94,10 +89,7 @@ CHOICES = {
     "CLIPFLOW_FPS": (("", "Auto"), *((str(fps), f"{fps} fps") for fps in (24, 30, AUTO_FPS))),
     "CLIPFLOW_PREVIEW_QUALITY": (("", "Auto"), *((h, f"Up to {h}p") for h in PREVIEW_HEIGHTS)),
     "CLIPFLOW_VIDEO_CRF": (("", "17, high"), ("14", "14, highest, larger file"), ("21", "21, good, smaller file")),
-    "CLIPFLOW_EDIT_CYCLES": (("", f"{DEFAULT_ITERATIONS} times"), ("0", "Only a final check"), ("1", "Once"), ("3", "3 times"),
-                             ("4", "4 times")),
-    "CLIPFLOW_OPEN_LIVE": (("", "On"), ("0", "Off")),
-    "CLIPFLOW_CUT_MARKERS": (("", "Off (default)"), ("all", "All cuts"), ("exact", "Exact cuts only"), ("0", "Off")),
+    "CLIPFLOW_OPEN_LIVE": (("", "Ask in chat"), ("0", "Manual"), ("1", "Automatic")),
 }
 # Settings that also take a typed value, with the hint their field shows.
 TYPED = {
@@ -155,13 +147,18 @@ def load() -> dict[str, str]:
 def apply(environ: Optional[MutableMapping[str, str]] = None) -> list[str]:
     """Fill unset variables from the file. Existing environment values always win."""
     environ = os.environ if environ is None else environ
+    added = _fill(environ, load())
+    if environ is os.environ:
+        _applied.update(added)
+    return added
+
+
+def _fill(environ: MutableMapping[str, str], saved: Mapping[str, str]) -> list[str]:
     added = []
-    for key, value in load().items():
+    for key, value in saved.items():
         if not environ.get(key):
             environ[key] = value
             added.append(key)
-    if environ is os.environ:
-        _applied.update(added)
     return added
 
 
@@ -218,7 +215,6 @@ def save(key: str, value: str) -> None:
         data[key] = value
     else:
         data.pop(key, None)
-    file.parent.mkdir(parents=True, exist_ok=True)
     write_json_atomic(file, dict(sorted(data.items())))
     refresh()
 
@@ -236,29 +232,33 @@ def _codex_config() -> Path:
 
 
 def _toml(text: str) -> dict:
-    try:
-        import tomllib
-    except ModuleNotFoundError:  # Python < 3.11
-        import tomli as tomllib
+    import tomllib
+
     return tomllib.loads(text)
 
 
 def _clipflow_server(servers: dict) -> Optional[str]:
+    if not isinstance(servers, dict):
+        return None
     for name, server in servers.items():
         if isinstance(server, dict) and (name == "clipflow" or "clipflow-mcp" in str(server.get("command", ""))):
             return name
     return None
 
 
-def agent_environment() -> dict[str, str]:
-    """ClipFlow values that Codex passes to its MCP server, read from the Codex config."""
-    try:
-        servers = _toml(_codex_config().read_text(encoding="utf8")).get("mcp_servers", {})
-    except (OSError, ValueError):
-        return {}
+def _agent_values(text: str) -> tuple[Optional[str], dict[str, str]]:
+    """Return the MCP server name and the ClipFlow settings Codex passes to it."""
+    servers = _toml(text).get("mcp_servers", {})
     name = _clipflow_server(servers)
     env = (servers[name].get("env") or {}) if name else {}
-    return {k: str(v) for k, v in env.items() if k in KEYS}
+    return name, {k: str(v) for k, v in env.items() if k in KEYS} if isinstance(env, dict) else {}
+
+
+def _read_agent(config: Path) -> tuple[Optional[str], dict[str, str]]:
+    try:
+        return _agent_values(config.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        return None, {}
 
 
 def _without_keys(text: str, name: str, keys: set[str]) -> Optional[str]:
@@ -318,9 +318,7 @@ def move_agent_values() -> dict:
     """
     config = _codex_config()
     text = config.read_text(encoding="utf8")
-    servers = _toml(text).get("mcp_servers", {})
-    name = _clipflow_server(servers)
-    env = {k: str(v) for k, v in ((servers[name].get("env") or {}) if name else {}).items() if k in KEYS}
+    name, env = _agent_values(text)
     saved, moved, kept = load(), [], {}
     for key, value in env.items():
         try:
@@ -328,7 +326,7 @@ def move_agent_values() -> dict:
         except ValueError as error:
             kept[key] = str(error)
             continue
-        if saved.get(key) and not _same_path(saved[key], value):
+        if saved.get(key) and not same_path(saved[key], value):
             kept[key] = f"This file already has {saved[key]}."
             continue
         moved.append((key, value))
@@ -347,15 +345,9 @@ def move_agent_values() -> dict:
     return dict(moved=[key for key, _ in moved], kept=kept, backup=str(backup))
 
 
-def _same_path(a: str, b: str) -> bool:
+def same_path(a: str, b: str) -> bool:
+    """Compare paths using the system's separator and case rules."""
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
-
-
-def _environment() -> dict[str, str]:
-    """The variables a new ClipFlow command would see: outside values first, then this file."""
-    merged = outside()
-    apply(merged)
-    return merged
 
 
 def outside() -> dict[str, str]:
@@ -365,22 +357,22 @@ def outside() -> dict[str, str]:
 
 def current(key: str) -> str:
     """The value a new ClipFlow command would use now, including edits saved in this process."""
-    return _environment().get(key, "")
+    return outside().get(key) or load().get(key, "")
 
 
-def _resolve(key: str, env: Mapping[str, str], base: Path) -> tuple[Optional[Path], bool]:
-    """Where ClipFlow will look for this setting and whether it is configured at all."""
+def _resolve(key: str, env: Mapping[str, str], base: Path) -> Optional[Path]:
+    """Return the configured or default path for this setting, if any."""
     from clipflow.core.paths import cache_root, data_root, model_directory
 
     value = env.get(key) or None
     if key in _MODEL_NAMES:
-        return model_directory(value, base / ".clipflow-models" / _MODEL_NAMES[key], env), True
+        return model_directory(value, base / ".clipflow-models" / _MODEL_NAMES[key], env)
     if key == "CLIPFLOW_LIBRARY_DIR":
         root = data_root(env)
-        return (Path(value) if value else root / "library" if root else None), bool(value or root)
+        return Path(value) if value else root / "library" if root else None
     if key == "CLIPFLOW_CACHE_DIR":
-        return cache_root(env), bool(value or data_root(env))
-    return (Path(value) if value else None), bool(value)
+        return cache_root(env)
+    return Path(value) if value else None
 
 
 def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str, str]:
@@ -390,7 +382,7 @@ def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str
     if kind == "choice":
         return "ready", _choice_label(key, chosen(key, env.get(key, "")))
     try:
-        where, configured = _resolve(key, env, base)
+        where = _resolve(key, env, base)
     except (OSError, ValueError):
         return "missing", "invalid path"
     if where is None:
@@ -400,13 +392,10 @@ def _state(key: str, kind: str, env: Mapping[str, str], base: Path) -> tuple[str
         found = where.is_file()
     else:
         found = where.is_dir() and (key not in _MODEL_NAMES or any(where.iterdir()))
-    if found:
-        return "ready", str(where)
-    return ("missing" if configured else "off"), str(where)
+    return ("ready" if found else "missing"), str(where)
 
 
 CHECKOUT_MODELS = Path(__file__).resolve().parents[2] / ".clipflow-models"
-_DERIVED = {"CLIPFLOW_LIBRARY_DIR": "follows the global folder", "CLIPFLOW_CACHE_DIR": "follows the global folder"}
 
 
 def _source(key: str, row: dict, env: Mapping[str, str]) -> str:
@@ -421,8 +410,8 @@ def _source(key: str, row: dict, env: Mapping[str, str]) -> str:
         if env.get("CLIPFLOW_MODELS_DIR"):
             return "follows the models folder"
         return "follows the global folder" if env.get("CLIPFLOW_DATA_DIR") else "default folder"
-    if key in _DERIVED and env.get("CLIPFLOW_DATA_DIR"):
-        return _DERIVED[key]
+    if key in ("CLIPFLOW_LIBRARY_DIR", "CLIPFLOW_CACHE_DIR") and env.get("CLIPFLOW_DATA_DIR"):
+        return "follows the global folder"
     if row["kind"] in ("flag", "choice"):
         return "default"
     return ""
@@ -470,8 +459,9 @@ def describe(base: Optional[Path] = None) -> list[dict]:
     """Rows for the player: saved value, real availability, outside override and the agent's value."""
     base = Path(base or Path.cwd())
     saved = load()
-    env = _environment()
-    agent = agent_environment()
+    env = outside()
+    _fill(env, saved)
+    _, agent = _read_agent(_codex_config())
     agent_env = dict(env, **agent)
     rows = []
     for key, group, label, kind, purpose, impact in FIELDS:
@@ -509,7 +499,6 @@ SECTIONS = dict(
     general=(("CLIPFLOW_DATA_DIR", False), (PROJECT_DIR, False), ("CLIPFLOW_OPEN_LIVE", False)),
     editing=(("CLIPFLOW_RESOLUTION", False), ("CLIPFLOW_FPS", False), ("CLIPFLOW_VIDEO_CRF", False),
              ("CLIPFLOW_PREVIEW_QUALITY", False), ("CLIPFLOW_EXPORT_DIR", False)),
-    agent=(("CLIPFLOW_EDIT_CYCLES", False),),
 )
 
 
@@ -531,6 +520,24 @@ def _modules(profile: Optional[str], modules: tuple) -> tuple:
     return ("onnxruntime",)
 
 
+def _missing_modules(profile: Optional[str], modules: tuple) -> list[str]:
+    return [module for module in _modules(profile, modules) if not _installed(module)]
+
+
+def _install_note(missing: list[str], extra: Optional[str]) -> str:
+    needs = f"Needs {', '.join(missing)} in ClipFlow's Python"
+    return f"{needs}: uv sync --extra {extra}" if extra else f"{needs}."
+
+
+def _feature(name, title, line, state, note, purpose="", *, keys=(), group="local", profile=None, missing=()):
+    """Build a Live feature card with download and removal actions for its current state."""
+    return dict(id=name, label=title, line=line, keys=list(keys), state=state,
+                health=state if state in ("ready", "attention") else "optional", note=note,
+                profile=profile if state == "download" else None, missing=list(missing), model=profile,
+                removal=_removal(profile) if state == "ready" and not note else None,
+                group=group, purpose=purpose)
+
+
 def features(rows: list[dict]) -> list[dict]:
     """One entry per feature with a single state and the next step.
 
@@ -546,16 +553,17 @@ def features(rows: list[dict]) -> list[dict]:
     found = []
     for name, title, line, keys, modules, extra, profile in FEATURES:
         parts = [by_key[key] for key in keys]
-        missing = [module for module in _modules(profile, modules) if not _installed(module)]
+        missing = _missing_modules(profile, modules)
+        ready = all(part["health"] == "ready" for part in parts)
+        can_download = profile is not None and not any(part.get("fix") for part in parts)
+        needs_file = not missing and (ready or can_download) and _file_missing(profile, modules)
         if missing:
             state = "install"
-            note = (f"Needs {', '.join(missing)} in ClipFlow's Python: uv sync --extra {extra}" if extra
-                    else f"Needs {', '.join(missing)} in ClipFlow's Python.")
-        elif all(part["health"] == "ready" for part in parts) and not _file_missing(profile, modules):
+            note = _install_note(missing, extra)
+        elif ready and not needs_file:
             state = "ready"
             note = next((part["note"] for part in parts if part.get("fix")), "")
-        elif profile and not any(part.get("fix") for part in parts) and (
-                _file_missing(profile, modules) or any(part["state"] == "missing" for part in parts)):
+        elif can_download and (needs_file or any(part["state"] == "missing" for part in parts)):
             state = "download"
             note = f"Not downloaded yet. It goes to {parts[0]['where']}."
         elif any(part["health"] == "attention" for part in parts):
@@ -564,12 +572,8 @@ def features(rows: list[dict]) -> list[dict]:
         else:
             state = "setup"
             note = next((part["impact"] for part in parts if part["health"] != "ready"), "")
-        health = dict(ready="ready", attention="attention").get(state, "optional")
-        found.append(dict(id=name, label=title, line=line, keys=list(keys), state=state, health=health, note=note,
-                          profile=profile if state == "download" else None, missing=missing, model=profile,
-                          removal=_removal(profile) if state == "ready" and not note else None,
-                          group="local" if profile else "tool",  # Programs, not downloadable models.
-                          purpose=""))
+        found.append(_feature(name, title, line, state, note, keys=keys, profile=profile,
+                              missing=missing, group="local" if profile else "tool"))
     return sorted(found + _keyless_features(), key=lambda f: ORDER.index(f["id"]) if f["id"] in ORDER else 99)
 
 
@@ -579,7 +583,7 @@ def _removal(profile: Optional[str]) -> Optional[dict]:
     return removal.plan(profile) if profile else None
 
 
-def _file_missing(profile: Optional[str], modules: tuple = ()) -> bool:
+def _file_missing(profile: Optional[str], modules: tuple) -> bool:
     """Whether a single-file model is absent although its folder exists, as when RIFE's folder holds only FILM."""
     from clipflow.setup.exported import exported
 
@@ -611,43 +615,31 @@ UPSCALE_MODELS = (
 
 def _keyless_features() -> list[dict]:
     """Features with no setting of their own: models kept in shared caches and free online sources."""
-    def entry(name, title, line, state, note, purpose, group="local", profile=None, missing=()):
-        health = dict(ready="ready", attention="attention").get(state, "optional")
-        return dict(id=name, label=title, line=line, keys=[], state=state, health=health, note=note,
-                    profile=profile if state == "download" else None, missing=list(missing), group=group,
-                    model=profile, removal=_removal(profile) if state == "ready" else None,
-                    purpose=purpose)
-
-    def model(name, title, line, purpose, modules, extra, profile=None, auto=""):
-        missing = [module for module in _modules(profile, modules) if not _installed(module)]
+    def model(name, title, line, purpose, modules, extra):
+        missing = _missing_modules(name, modules)
         if missing:
-            return entry(name, title, line, "install",
-                         f"Needs {', '.join(missing)} in ClipFlow's Python: uv sync --extra {extra}", purpose,
-                         missing=missing)
-        if not profile:
-            return entry(name, title, line, "ready", auto, purpose)
+            return _feature(name, title, line, "install", _install_note(missing, extra), purpose, missing=missing)
         from clipflow.setup.exported import exported
         from clipflow.setup.models import model_report
 
         # PyTorch weights alone cannot run.
-        usable = all(_installed(module) for module in modules) or bool(exported(profile))
-        present = usable and model_report(profile).get("status") == "present"
-        return entry(name, title, line, "ready" if present else "download",
-                     "" if present else "Not downloaded yet.", purpose, profile=profile)
+        usable = all(_installed(module) for module in modules) or bool(exported(name))
+        present = usable and model_report(name).get("status") == "present"
+        return _feature(name, title, line, "ready" if present else "download",
+                     "" if present else "Not downloaded yet.", purpose, profile=name)
 
     whisper = model("whisper", "Whisper", "speech to timed text",
-                    "Turns speech into text, for finding lines. Works offline.", ("faster_whisper", "ctranslate2"), "whisper",
-                    "whisper")
+                    "Turns speech into text, for finding lines. Works offline.", ("faster_whisper", "ctranslate2"), "whisper")
     demucs = model("demucs", "Demucs", "clean voice for single phrases",
-                   "Cleans music and noise off the lines you keep, so you hear them over the song.", ("torch", "demucs"), "demucs", "demucs")
+                   "Cleans music and noise off the lines you keep, so you hear them over the song.", ("torch", "demucs"), "demucs")
     film = model("film", "FILM", "slow motion for large movement",
-                 "Like RIFE, but slower and often cleaner on big, fast moves.", ("torch",), "interpolation", "film")
+                 "Like RIFE, but slower and often cleaner on big, fast moves.", ("torch",), "interpolation")
     search = model("semantic", "MiniLM", "find visual effects by description",
                    "Ranks effects and overlays by the meaning of an English search, like 'soft golden glow'. Works offline.",
-                   ("transformers", "sentence_transformers"), "semantic", "semantic")
-    upscale = [model(f"upscale_{key}", title, line, purpose, ("torch",), "enhancement", f"upscale_{key}")
+                   ("transformers", "sentence_transformers"), "semantic")
+    upscale = [model(f"upscale_{key}", title, line, purpose, ("torch",), "enhancement")
                for key, title, line, purpose in UPSCALE_MODELS]
-    openverse = entry("openverse", "Openverse", "free sound effects (CC0)", "ready", "No key needed.",
+    openverse = _feature("openverse", "Openverse", "free sound effects (CC0)", "ready", "No key needed.",
                       "Free sound effects from the web. Check the licence before you publish.", group="online")
     return [whisper, demucs, film, *upscale, search, openverse]
 
@@ -660,11 +652,17 @@ ORDER = ("whisper", "sound_search", "dialogue", "demucs", "masks", "slow_motion"
 def agent_status() -> dict:
     """Whether Codex starts ClipFlow's MCP server, and the settings its config sets differently from here."""
     config = _codex_config()
+    name, env = _read_agent(config)
+    return dict(connected=name is not None, config=str(config), values=sorted(env))
+
+
+def _client_config(file: Path) -> dict:
+    """Read an optional JSON client configuration without exposing its contents."""
     try:
-        connected = _clipflow_server(_toml(config.read_text(encoding="utf8")).get("mcp_servers", {})) is not None
+        data = json.loads(file.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        connected = False
-    return dict(connected=connected, config=str(config), values=sorted(agent_environment()))
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def claude_status(folder: Optional[Path] = None) -> dict:
@@ -673,18 +671,33 @@ def claude_status(folder: Optional[Path] = None) -> dict:
     here = Path(folder or Path.cwd()).resolve()
     places = [here, *here.parents]
 
-    def read(file):
-        try:
-            data = json.loads(file.read_text(encoding="utf8"))
-        except (OSError, ValueError):
-            return {}
-        return data if isinstance(data, dict) else {}
-
-    user = read(config)
+    user = _client_config(config)
     projects = user.get("projects")
     names = {os.path.normcase(place) for place in places}
     entries = [user, *(value for key, value in (projects if isinstance(projects, dict) else {}).items()
                        if isinstance(value, dict) and os.path.normcase(Path(key)) in names),
-               *(read(place / ".mcp.json") for place in places)]
+               *(_client_config(place / ".mcp.json") for place in places)]
     servers = [entry["mcpServers"] for entry in entries if isinstance(entry.get("mcpServers"), dict)]
     return dict(connected=any(_clipflow_server(found) is not None for found in servers))
+
+
+def gemini_status(folder: Optional[Path] = None) -> dict:
+    """Find enabled ClipFlow entries in Antigravity and Gemini CLI configurations."""
+    here = Path(folder or Path.cwd()).resolve()
+    home = Path.home() / ".gemini"
+    paths = [home / "config/mcp_config.json", home / "antigravity/mcp_config.json", home / "settings.json"]
+    for place in (here, *here.parents):
+        paths.extend((place / ".agents/mcp_config.json", place / ".gemini/settings.json"))
+    for path in paths:
+        servers = _client_config(path).get("mcpServers")
+        if not isinstance(servers, dict):
+            continue
+        for name, server in servers.items():
+            if _clipflow_server({name: server}) is None or server.get("disabled"):
+                continue
+            if "clipflow.interfaces.mcp_server" in str(server.get("args")):
+                continue
+            if any(isinstance(server.get(key), str) and server[key].strip()
+                   for key in ("command", "url", "serverUrl", "httpUrl")):
+                return dict(connected=True)
+    return dict(connected=False)

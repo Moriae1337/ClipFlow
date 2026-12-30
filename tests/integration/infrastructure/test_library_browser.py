@@ -3,8 +3,10 @@
 import json
 import runpy
 
+import pytest
+
 from clipflow.core import paths as asset_paths
-from clipflow.live.library_data import Library
+from clipflow.live.library.library_data import Library
 
 
 def test_personal_sounds_and_recipes(tmp_path, monkeypatch):
@@ -29,45 +31,37 @@ def test_personal_sounds_and_recipes(tmp_path, monkeypatch):
     assert item["parameters"] == {"pitch": 300}
     recipe, = library.page("sounds", group="Recipes")["items"]
     assert recipe["scope"] == "personal" and "2 layers" in recipe["meta"]
+    page = library.page("audio")
+    assert {"Sounds", "Audio Effects", "Generators", "Recipes", "Mine"} <= set(page["groups"])
+    assert library.page("audio", group="Generators")["items"][0]["title"] == "Steel"
+    assert library.page("audio", group="Recipes")["items"][0]["title"] == "Electric hit"
 
 
-def test_scene_labels_use_latest_metadata_without_renaming_renders(tmp_path):
-    root = tmp_path / "output/demo/output/mcp"
-    for run in ("graphics-a", "graphics-b"):
-        folder = root / run / "v002"
-        folder.mkdir(parents=True)
-        (folder.parent / "v001").mkdir()
-        (folder / "title.mov").touch()
-        (folder / "title.mov.graphics.json").write_text(json.dumps({
-            "id": "rush_sigil", "parameters": {"title": "Moriae"},
-        }))
-    rows = Library(tmp_path).listing("hyperframes")
-    assert {r["title"] for r in rows} == {"Moriae · Rush Sigil", "Moriae · Rush Sigil (2)"}
-    assert {r["path"] for r in rows} == {str(p) for p in root.glob("*/v002/title.mov")}
+def test_audio_refinements_keep_literal_and_semantic_matches_separate(tmp_path, monkeypatch):
+    library = Library(tmp_path)
+    sounds = [dict(key=name, title=name, kind="sound", meta="") for name in ("Wind", "Window", "Rain")]
+    monkeypatch.setattr(library, "listing", lambda source: sounds if source == "sounds" else [])
+
+    def titles(query, closest=()):
+        return [row["title"] for row in library.page("audio", query, closest=closest)["items"]]
+
+    assert titles("wind") == ["Wind", "Window"]
+    assert titles("WIND", ["Rain"]) == ["Rain", "Wind", "Window"]
+    assert titles("windo") == ["Window"]
+    assert titles("win") == ["Wind", "Window"]
+    sounds[0] = dict(sounds[0], title="Air")
+    assert titles("win") == ["Window"]
 
 
-def test_scene_labels_handle_legacy_and_broken_metadata(tmp_path):
-    root = tmp_path / "output/mcp"
-    for run in ("orbit", "legacy", "broken"):
-        folder = root / f"blender-{run}" / "v001"
-        folder.mkdir(parents=True)
-        (folder / "title.mov").touch()
-        (folder / "title.mov.graphics.json").write_text("{")
-    (root / "blender-orbit/v001/title.mov.graphics.json").write_text('{"id":"vinnytsia-orbit"}')
-    (root / "blender-legacy/v001/params.json").write_text('{"subject":"YUTA","headline":"SPECIAL GRADE"}')
-    rows = Library(tmp_path).listing("blender")
-    assert {r["title"] for r in rows} == {"Vinnytsia Orbit", "YUTA · SPECIAL GRADE", "Blender Scene"}
-
-
-def test_scenes_filter_depends_on_the_catalog_not_the_search(tmp_path, monkeypatch):
+def test_transitions_filter_depends_on_the_catalog_not_the_search(tmp_path, monkeypatch):
     library = Library(tmp_path)
     library._visual_version = library._media_version = ()
     rows = {"effects": [dict(key="blur", title="Blur", meta="")]}
     monkeypatch.setattr(library, "listing", lambda source: rows.get(source, []))
-    page = library.page("visual", group="Scenes", offset=300)
-    assert "Scenes" not in page["groups"] and page["items"][0]["key"] == "blur"
-    rows["blender"] = [dict(key="intro", title="Intro", meta="")]
-    assert "Scenes" in library.page("visual", "blur")["groups"]
+    page = library.page("visual", group="Transitions", offset=300)
+    assert "Transitions" not in page["groups"] and page["items"][0]["key"] == "blur"
+    rows["transitions"] = [dict(key="intro", title="Intro", meta="")]
+    assert "Transitions" in library.page("visual", "blur")["groups"]
 
 
 def test_visual_filters_share_one_registry(tmp_path, monkeypatch, choose_project_folder):
@@ -83,14 +77,15 @@ def test_visual_filters_share_one_registry(tmp_path, monkeypatch, choose_project
     lib = Library(tmp_path)
     visual = lib.page("visual")
     assert visual["total"] == len({i["key"] for i in visual["items"]})
-    assert visual["groups"] == ["Effects", "Transitions", "Overlays", "Scenes", "Mine"]
+    assert visual["groups"] == ["Effects", "Overlays", "Mine"]
     sizes = [lib.page("visual", group=group)["total"] for group in visual["groups"]]
-    assert sum(sizes[:4]) == visual["total"] and sizes[2:] == [1, 1, 2]
-    assert {"Scenes", "Overlays"} <= {r["group"] for r in lib.page("visual", "electric")["items"]}
+    assert sum(sizes[:2]) == visual["total"] and sizes[1:] == [1, 1]
+    # The render of an edit is not a library item until the user saves it.
+    assert [r["group"] for r in lib.page("visual", "electric")["items"]] == ["Overlays"]
     # Matches by meaning lead in their own order, also without a common word.
     overlay, = lib.page("visual", group="Overlays")["items"]
-    ranked = lib.page("visual", "electric", closest=["bloom", overlay["reference"]])["items"]
-    assert [r["key"] for r in ranked[:2]] == ["bloom", overlay["key"]]
+    ranked = lib.page("visual", "electric", closest=["fx:glow", overlay["reference"]])["items"]
+    assert [r["key"] for r in ranked[:2]] == ["fx:glow", overlay["key"]]
 
 
 def test_sounds_come_only_from_a_chosen_folder(tmp_path, monkeypatch, choose_project_folder):
@@ -98,18 +93,34 @@ def test_sounds_come_only_from_a_chosen_folder(tmp_path, monkeypatch, choose_pro
     lib = Library(tmp_path)
     (tmp_path / "sfxs").mkdir()
     (tmp_path / "sfxs/wind.wav").touch()
-    assert not lib.page("audio")["total"]  # Only a folder the user chose is used.
+    assert not lib.page("audio", group="Sounds")["total"]  # Only a folder the user chose is used.
     choose_project_folder(tmp_path / "sfxs")
-    item, = lib.page("audio")["items"]
+    item, = lib.page("audio", group="Sounds")["items"]
     assert item["source"] == "sounds" and item["scope"] == "project"
 
 
-def test_media_lists_the_shots_and_songs_of_one_version(tmp_path, monkeypatch):
-    from clipflow.core.workspace import Workspace
-    from clipflow.live import journal
-    from clipflow.live.activity import revision_key
-    from clipflow.live.footage import footage
-    from clipflow.source.catalog.catalog_store import SourceCatalog
+def test_sound_listing_retries_a_failed_project_switch(tmp_path, monkeypatch, choose_project_folder):
+    from unittest.mock import Mock
+
+    from clipflow.live.library import library_data
+
+    scan = Mock(side_effect=[[{"title": "Wind"}], OSError("Offline"), [], [{"title": "Rain"}]])
+    monkeypatch.setattr(library_data, "_sounds", scan)
+    library = Library(tmp_path)
+    assert library.listing("sounds") == [{"title": "Wind"}]
+    choose_project_folder(tmp_path)
+    with pytest.raises(OSError, match="Offline"):
+        library.listing("sounds")
+    assert library.listing("sounds") == []
+    assert library.listing("sounds") == []
+    assert library.listing("sounds", refresh=True) == [{"title": "Rain"}]
+
+
+def test_media_lists_the_videos_and_songs_of_one_version(tmp_path, monkeypatch):
+    from clipflow.live.edits.identity import revision_key
+    from clipflow.live.library import footage as media
+    from clipflow.live.library.footage import footage
+    from clipflow.live.review import journal
 
     monkeypatch.delenv("CLIPFLOW_DATA_DIR", raising=False)
     monkeypatch.setenv("CLIPFLOW_LIBRARY_DIR", str(tmp_path / "personal"))
@@ -123,21 +134,24 @@ def test_media_lists_the_shots_and_songs_of_one_version(tmp_path, monkeypatch):
     tracks = [dict(role=role, events=[dict(path=path)]) for role, path in (("music", "song.mp3"), ("sfx", "hit.wav"))]
     (folder / f".plan-{revision_key(version)}.json").write_text(json.dumps(
         dict(edit=dict(clips=[clip]), audio=dict(tracks=tracks))))
-    with SourceCatalog(Workspace(tmp_path).catalog()) as catalog, catalog.connection as db:
-        db.execute("INSERT INTO sources VALUES ('s', ?)", (str(tmp_path / "episode.mp4"),))
-        db.execute("INSERT INTO analyses VALUES ('a', 's', '1')")
-        db.executemany("INSERT INTO shots VALUES (?, 'a', ?, ?, '{}', NULL)", [("1", 0, 2), ("2", 2, 4), ("3", 4, 9)])
-        db.execute("INSERT INTO transcripts VALUES ('t', 's', 'h', '{}')")
-        db.execute("INSERT INTO speech_segments VALUES ('t', 0, 5, 6, 'Run away')")
-    journal.begin(folder, "1", "inspect_scene.view", dict(video="other.mp4", plan="output/mcp/x/preview.mp4"), 1.0)
+    journal.begin(folder, "1", "prepare_audio.lines", dict(video="other.mp4", plan="output/mcp/x/preview.mp4"), 1.0)
     (tmp_path / "older.mp4").write_bytes(b"x")
     earlier = folder / "v0.mp4"
     earlier.write_bytes(b"\0\0\0\x08ftyp\0\0\0\x08moov\0\0\0\x08mdat")
     (folder / f".plan-{revision_key(earlier)}.json").write_text(json.dumps(
-        dict(edit=dict(clips=[dict(clip, asset_path="older.mp4")], music_path="song.mp3"))))
+        dict(edit=dict(clips=[dict(clip, asset_path="older.mp4"), clip], music_path="song.mp3"))))
+    resolved = []
+    resolve = media._resolve
+
+    def track(roots, name):
+        resolved.append(name)
+        return resolve(roots, name)
+
+    monkeypatch.setattr(media, "_resolve", track)
     rows = footage(tmp_path, folder, None, version)
+    assert resolved.count("episode.mp4") == resolved.count("song.mp3") == 1
     assert [(r["group"], r["reference"], r.get("start"), r["meta"]) for r in rows] == [
-        ("Music", "song.mp3", None, "song.mp3"), ("Not in it", "episode.mp4", 0, "episode.mp4"),
-        ("In this version", "episode.mp4", 2, "episode.mp4"), ("Not in it", "episode.mp4", 4, "Run away"),
+        ("Music", "song.mp3", None, "song.mp3"),
+        ("In this version", "episode.mp4", 0, "episode.mp4"),
         ("Not in it", "older.mp4", 0.0, "older.mp4"), ("Not in it", "other.mp4", 0.0, "other.mp4")]
     assert not any(row["used"] for row in footage(tmp_path, folder, None, None))

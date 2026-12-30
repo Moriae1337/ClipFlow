@@ -1,1 +1,1 @@
-"""Visual effects: catalog, recipes, presets, programs and masks."""
+"""Visual effects, saved recipes, search and masks."""

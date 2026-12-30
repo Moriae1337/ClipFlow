@@ -17,26 +17,6 @@ def spoken_spans(transcript: SpeechAnalysis | None) -> list[tuple[float, float]]
             if index not in hidden for item in segment.words or (segment,)]
 
 
-def quiet_spans(spans: list, speech, min_hold: float) -> list:
-    """Cut original speech out of safe spans; keep only pieces long enough for one cut.
-
-    Args:
-        speech: Transcript segment spans in source seconds.
-    """
-    pieces = []
-    for start, end in spans:
-        cursor = start
-        for a, b in sorted(speech):
-            if b <= cursor or a >= end:
-                continue
-            if a - cursor > min_hold:
-                pieces.append((cursor, a))
-            cursor = max(cursor, b)
-        if end - cursor > min_hold:
-            pieces.append((cursor, end))
-    return pieces
-
-
 def _voice_window(voice: dict, origin: float) -> tuple[float, float]:
     """Match the renderer's millisecond adelay, independent of picture speed."""
     start = round(max(0.0, voice["at"] - origin) * 1000) / 1000

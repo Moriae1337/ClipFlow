@@ -1,13 +1,12 @@
 """Playback of the version on screen: exact frames, the seek position, and the looped In/Out range."""
 
-import bisect
 from typing import Optional
 
 from PySide6.QtCore import QObject, QThreadPool, QTimer, QUrl
 from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 
 from clipflow.live.window.panels.media_preview import SystemAudioOutput
-from clipflow.live.window.playback import VideoFeed
+from clipflow.live.window.playback import VideoFeed, frame_for
 from clipflow.live.window.screen import bgr_image, picture_box
 
 
@@ -41,6 +40,17 @@ class Player(QObject):
         self._retire.setSingleShot(True)
         self._retire.setInterval(1500)
         self._retire.timeout.connect(self._release_decoder)
+        self._scrub_timer = QTimer(self)
+        self._scrub_timer.setSingleShot(True)
+        # A seek to the current frame or a missing frame may never signal a new picture.
+        self._scrub_timer.setInterval(250)
+        self._scrub_timer.timeout.connect(self._flush_scrub)
+        self._pending_seek: Optional[int] = None
+        self._back_timer = QTimer(self)
+        self._back_timer.setSingleShot(True)
+        self._back_timer.setInterval(120)
+        self._back_timer.timeout.connect(self._sync_back_step)
+        self._back_ms: Optional[int] = None
         self.frame = 0
         self.at = 0.0
         self.settling: Optional[int] = None
@@ -55,6 +65,7 @@ class Player(QObject):
         self.audio = SystemAudioOutput(self)
         self.audio.setVolume(0.5)
         self.media.setAudioOutput(self.audio)
+        self.media.setLoops(QMediaPlayer.Loops.Infinite)  # The whole video repeats until paused.
         self.sink = QVideoSink(self)
         self.media.setVideoSink(self.sink)
         self.video_pool = QThreadPool()
@@ -68,6 +79,7 @@ class Player(QObject):
         self.feed = VideoFeed(self.sink, lambda: picture_box(view), self.video_pool)
         self.feed.ready.connect(self._show_video)
         self.window.speed.changed.connect(self.media.setPlaybackRate)
+        self.window.seek.sliderReleased.connect(self._flush_scrub)
         self.media.positionChanged.connect(self.update_position)
         self.media.durationChanged.connect(self._duration)
         self.media.playbackStateChanged.connect(self._state)
@@ -79,6 +91,8 @@ class Player(QObject):
         # The media backend can send frame zero before a paused seek reaches the requested frame.
         if self.stepping is None and (self.jump_at is None or self.playing()):
             self.window.view.show_video(image)
+            if self._scrub_timer.isActive():
+                self._flush_scrub()
 
     def _release_decoder(self):
         """Return the stepping decoder's buffers after playback has resumed."""
@@ -91,6 +105,7 @@ class Player(QObject):
         self.window.run_job("retire", release, lambda _: None)
 
     def stop(self):
+        self._cancel_scrub()
         self._retire.stop()
         self.loops.stop()
         self.media.stop()
@@ -98,9 +113,9 @@ class Player(QObject):
 
     def leave_version(self, at: Optional[float]):
         """Remember the moment the next version opens at: `at` seconds, or the one on screen."""
-        if self.opening is not None:
-            pass  # The previous version has not opened yet: keep the moment it was opened at.
-        elif self.window.current and self.window.meta:
+        self._cancel_scrub()
+        # Until the previous version opens, keep the moment it was opened at.
+        if self.opening is None and self.window.current and self.window.meta:
             # Paused or stepped, the moment is the shown frame's own time, so the next version lands on it exactly.
             times = self.frame_times()
             frame = max(0, min(len(times) - 1, self.frame))
@@ -118,8 +133,7 @@ class Player(QObject):
         """Load `path` at the remembered moment and play it or stay paused there."""
         ms = int(self.at * 1000)
         self.settle(ms if self.at > 0 else None)
-        if not self.window.seek.isSliderDown():
-            self._place_rail(ms)  # The rail goes to the new moment at once, not after the version has opened.
+        self.window.seek.follow(ms)  # Show the new moment before the version has opened.
         # A seek or play() sent before the file has opened can be dropped, and playback then starts near 0;
         # _status repeats both once the media reports it is loaded.
         self.opening, self.loading = (ms, playing), False
@@ -130,8 +144,13 @@ class Player(QObject):
             self.media.pause()  # Paused media still shows its first decoded frame.
 
     def close(self):
+        self._cancel_scrub()
+        self.stepping = self.opening = self.jump_at = None
         self.media.stop()
         self.media.setSource(QUrl())
+        self.feed.drop()
+        self._retire.stop()
+        self._release_decoder()
 
     def restore_range(self):
         """Apply the range and loop carried over from the previous version."""
@@ -142,9 +161,7 @@ class Player(QObject):
         self.range = [self.frame_at(first), self.frame_at(last)]
         self.window.show_message(f"IN F{self.range[0]}  OUT F{self.range[1]}")
         if looping:
-            self.looping = True
-            self.window.loop.set_active(True)
-            self.loops.start()
+            self._set_looping(True)
 
     def show_opened(self):
         """Show the exact frame a version was opened at, unless it plays."""
@@ -165,10 +182,7 @@ class Player(QObject):
         return times
 
     def frame_at(self, seconds: float) -> int:
-        times = self.frame_times()
-        if not times:
-            return 0
-        return max(0, min(len(times) - 1, bisect.bisect_right(times, seconds + 1e-6) - 1))
+        return frame_for(self.frame_times(), seconds)
 
     def _duration(self, ms: int):
         self.window.seek.blockSignals(True)
@@ -184,25 +198,21 @@ class Player(QObject):
             QTimer.singleShot(3000, lambda: self.settling == ms and self.settle(None))
 
     def update_position(self, ms: int):
+        if self.window.seek.isSliderDown():
+            return
         if self.settling is not None:
             if abs(ms - self.settling) > 80:
                 return  # A freshly opened file reports 0 before it seeks; that is not a real position.
             self.settling = None
         if self.window.view.still is None and self.stepping is None:
             self.frame = self.frame_at(ms / 1000)
-        if not self.window.seek.isSliderDown():
+        if not self.playing() and self.window.meta:
             times = self.frame_times()
-            if not self.playing() and times and self.window.meta:
+            if times:
                 # Paused, the rail sits on the shown frame's time, not the decoder's nearby position.
                 ms = int(times[max(0, min(len(times) - 1, self.frame))] * 1000)
-            self._place_rail(ms)
+        self.window.seek.follow(ms)
         self.show_clock()
-
-    def _place_rail(self, ms: int):
-        """Move the seek handle without reporting it as the user's own move."""
-        self.window.seek.blockSignals(True)
-        self.window.seek.setValue(ms)
-        self.window.seek.blockSignals(False)
 
     def frame_clock(self, index: int) -> str:
         """Format hh:mm:ss:ff, where ff counts frames inside the current second."""
@@ -241,6 +251,32 @@ class Player(QObject):
         return self.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState
 
     def scrub(self, ms: int):
+        """Allow one pending preview per decoded picture, with an immediate seek on release."""
+        self._pending_seek = ms
+        if not self.window.seek.isSliderDown() or not self._scrub_timer.isActive():
+            self._flush_scrub()
+
+    def _cancel_scrub(self):
+        self._scrub_timer.stop()
+        self._pending_seek = None
+        self._back_timer.stop()
+        self._back_ms = None
+
+    def _sync_back_step(self):
+        """Seek the playback backend once after a burst of exact reverse steps."""
+        if self._back_ms is not None and not self.playing():
+            self.media.setPosition(self._back_ms)
+
+    def _flush_scrub(self):
+        ms = self._pending_seek
+        self._cancel_scrub()
+        if ms is None:
+            return
+        if self.window.seek.isSliderDown():
+            self._scrub_timer.start()
+            self.frame = self.frame_at(ms / 1000)
+            self.show_clock()
+        self.jump_at = None
         if self.opening is not None:
             self.opening = (ms, self.opening[1])
         self.settle(None)
@@ -261,29 +297,21 @@ class Player(QObject):
             self.at = times[max(0, min(len(times) - 1, self.frame + delta))]  # The user picked a new moment.
         self.show_frame(self.frame + delta)
 
-    def jump_cut(self, direction: int):
-        cuts = (self.window.meta or {}).get("cuts") or []
-        if direction < 0:
-            target = next((c for c in reversed(cuts) if c < self.frame), 0)
-        else:
-            target = next((c for c in cuts if c > self.frame), None)
-        if target is None or (direction < 0 and target == self.frame):
-            self.window.show_message("No more known cuts.")
-            return
-        self.step(target - self.frame)
-
     def show_frame(self, index: int):
         """Decode the exact frame by timestamp; playback resumes from it."""
         times = self.frame_times()
         if not times or self.window.current is None:
             return
         index = max(0, min(len(times) - 1, index))
+        backward = index == self.frame - 1
+        repeated_back = backward and self._back_ms is not None
+        self._cancel_scrub()
         self._retire.stop()
         forward = index == self.frame + 1
         self.frame = self.stepping = index
-        self.settle(int(times[index] * 1000))  # The rail goes straight to the stepped frame.
-        if not self.window.seek.isSliderDown():
-            self._place_rail(int(times[index] * 1000))
+        ms = int(times[index] * 1000)
+        self.settle(ms)
+        self.window.seek.follow(ms)
         self.show_clock()
         item = self.window.current
 
@@ -304,9 +332,18 @@ class Player(QObject):
             if self.window.current is item and self.stepping == index:
                 self.stepping = None
                 self.window.view.show_still(image)
-                self.media.setPosition(int(times[index] * 1000))
+                if backward:
+                    self._back_ms = ms
+                    self._back_timer.start()
+                else:
+                    self.media.setPosition(ms)
                 if forward:
                     self.window.run_job("ahead", lambda: clock.prefetch(index), lambda _: None)
+                elif repeated_back:
+                    def prepare_previous():
+                        clock.prefetch_back(index, cancelled=lambda: self._back_ms != ms)
+
+                    self.window.run_job("ahead", prepare_previous, lambda _: None)
 
         self.window.run_job("frame", decode, shown)
 
@@ -320,18 +357,22 @@ class Player(QObject):
             self.media.pause()
             return
         if self.window.view.still is not None or self.stepping is not None:
+            self._cancel_scrub()
             self.media.setPosition(int(self.frame_times()[self.frame] * 1000))
             self.window.view.show_still(None)
         self.stepping = None
         self.media.play()
 
     def restart_play(self):
-        if self.window.current is None:
-            return
+        if self.window.current is not None:
+            self._play_from(0)
+
+    def _play_from(self, ms: int):
+        self._cancel_scrub()
         self.stepping = None
         self.settle(None)
         self.window.view.show_still(None)
-        self.media.setPosition(0)
+        self.media.setPosition(ms)
         self.media.play()
 
     def toggle_mute(self):
@@ -345,16 +386,16 @@ class Player(QObject):
         self.range[edge] = self.frame
         start, end = self.range
         if start is not None and end is not None and end < start:
-            self.range = [end, start]
+            self.range[1 - edge] = None
+            if self.looping:
+                self._set_looping(False)
         start, end = self.range
         self.window.show_message(f"IN F{'-' if start is None else start}  OUT F{'-' if end is None else end}")
         self.window.draw_rail()
 
     def clear_range(self, keep_carry: bool = False):
-        self.loops.stop()
         self.range = [None, None]
-        self.looping = False
-        self.window.loop.set_active(False)
+        self._set_looping(False)
         if not keep_carry:
             self.carry = None
         self.window.draw_rail()
@@ -363,24 +404,32 @@ class Player(QObject):
         if not self.window.meta:
             return
         if self.looping:
-            self.looping = False
-            self.window.loop.set_active(False)
-            self.loops.stop()
+            self._set_looping(False)
             return
         if None in self.range:
             self.window.show_message("Set a range with [ and ] first.")
             return
-        self.looping = True
-        self.window.loop.set_active(True)
-        self.loops.start()
+        self._set_looping(True)
         self._restart_loop()
 
+    def _set_looping(self, on: bool):
+        """Repeat the marked range, or the whole video when `on` is false."""
+        self.looping = on
+        self.window.loop.set_active(on)
+        # A range that reaches the last frame must return to its own start, which `_status` does at the end.
+        self.media.setLoops(QMediaPlayer.Loops.Once if on else QMediaPlayer.Loops.Infinite)
+        if on:
+            self.loops.start()
+        else:
+            self.loops.stop()
+
     def _restart_loop(self):
-        self.stepping = None
-        self.settle(None)
-        self.window.view.show_still(None)
-        self.media.setPosition(int(self.frame_times()[self.range[0]] * 1000))
-        self.media.play()
+        self._play_from(int(self.frame_times()[self.range[0]] * 1000))
+
+    def _loop_ended(self):
+        stopped = self.media.mediaStatus() == QMediaPlayer.MediaStatus.EndOfMedia
+        if stopped and self.looping and self.window.meta and None not in self.range:
+            self._restart_loop()
 
     def _loop_tick(self):
         playing = self.media.playbackState() == QMediaPlayer.PlaybackState.PlayingState
@@ -408,6 +457,8 @@ class Player(QObject):
                 self.media.play()
         if status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.at = 0.0
+            if self.looping and self.window.meta and None not in self.range:
+                QTimer.singleShot(0, self._loop_ended)  # The backend is still stopping while it reports this.
 
     def _failed(self, error, text):
         self.window.view.hint = "Cannot play this file. " + (text or "Try an H.264 MP4 or another version.")

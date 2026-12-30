@@ -6,7 +6,6 @@ is nudged back whenever it drifts by more than a few frames. A version shorter t
 its last frame, marked as ended.
 """
 
-import bisect
 import time
 from typing import Any, Callable, Optional
 
@@ -15,19 +14,14 @@ from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import QMenu
 
 from clipflow.live.window.panels.notes import version_label
-from clipflow.live.window.playback import VideoFeed
-from clipflow.live.window.screen import Screen, bgr_image
-from clipflow.live.window.widgets import GREEN, MENU
+from clipflow.live.window.playback import VideoFeed, frame_for
+from clipflow.live.window.screen import Screen, bgr_image, picture_box
+from clipflow.live.window.style import ACCENT, MENU
 
 MAX_PICTURES = 4
 SEEK_MS = 400  # Further off than this, a follower jumps; a seek shows as a hitch, so it is the last resort.
 EASE_MS = 35  # Off by more than this on average, a follower plays slightly faster or slower to catch up.
 MAX_EASE = 0.08  # Largest speed change, 8%: not visible as motion, enough to close 80 ms in a second.
-
-
-def frame_for(times: list[float], seconds: float) -> int:
-    """Index of the frame on screen at `seconds`: the last one that starts at or before it."""
-    return max(0, min(len(times) - 1, bisect.bisect_right(times, seconds + 1e-6) - 1))
 
 
 class Follower(QObject):
@@ -37,21 +31,19 @@ class Follower(QObject):
         item: The version shown, as the window's version rows (`id`, `path`, `name`).
     """
 
-    def __init__(self, screen, session, run: Callable, decode: Callable, channel: str, pool: QThreadPool):
+    def __init__(self, screen, session, run: Callable, channel: str, pool: QThreadPool):
         super().__init__()
-        self.view, self.session, self.run, self.decode, self.channel = screen, session, run, decode, channel
+        self.view, self.session, self.run, self.channel = screen, session, run, channel
         self.item: Optional[dict] = None
         self.length_ms: Optional[int] = None
         self.shown: Optional[float] = None  # Seconds of the exact frame on screen, while paused.
         self.times: Optional[list[float]] = None  # Frame start times, known after the first exact frame.
-        self.pending: Optional[tuple[int, bool]] = None  # (ms, play) once the file has opened.
+        self.pending: Optional[int] = None  # Start playback here in ms once the file opens.
         self.loading = False
         self.media = QMediaPlayer(self)  # No audio output: only the focused picture is heard.
         self.sink = QVideoSink(self)
         self.media.setVideoSink(self.sink)
-        ratio = screen.devicePixelRatioF
-        self.feed = VideoFeed(self.sink, lambda: (max(1, int(screen.width() * ratio() * screen.zoom)),
-                                                  max(1, int(screen.height() * ratio() * screen.zoom))), pool)
+        self.feed = VideoFeed(self.sink, lambda: picture_box(screen), pool)
         self.feed.ready.connect(self.view.show_video)
         self.media.mediaStatusChanged.connect(self._status)
         self.media.durationChanged.connect(lambda ms: setattr(self, "length_ms", ms or None))
@@ -80,7 +72,7 @@ class Follower(QObject):
             self.view.note = ""
             self.shown = None
             if self.media.mediaStatus() in (QMediaPlayer.MediaStatus.LoadingMedia, QMediaPlayer.MediaStatus.NoMedia):
-                self.pending = (ms, True)
+                self.pending = ms
                 return
             if self.media.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
                 self.media.setPlaybackRate(speed)
@@ -121,13 +113,13 @@ class Follower(QObject):
             self.media.setPlaybackRate(rate)
 
     def _exact(self, seconds: float):
-        item, session, decode = self.item, self.session, self.decode
+        item, session = self.item, self.session
 
         def work():
             clock = session.load(item["id"], item["path"])[0]
             index = frame_for(clock.times, seconds)
             ended = seconds >= clock.duration - 1e-3
-            return decode(clock.pixels(index)), index, clock.times, ended
+            return bgr_image(clock.pixels(index)), index, clock.times, ended
 
         def shown(result):
             image, index, times, ended = result
@@ -145,11 +137,10 @@ class Follower(QObject):
         if status == QMediaPlayer.MediaStatus.LoadingMedia:
             self.loading = True
         elif status == QMediaPlayer.MediaStatus.LoadedMedia and self.loading and self.pending is not None:
-            ms, play = self.pending
+            ms = self.pending
             self.pending, self.loading = None, False
             self.media.setPosition(ms)
-            if play:
-                self.media.play()
+            self.media.play()
 
     def stop(self):
         self.item = None  # A frame still being decoded must not reach the closed picture.
@@ -219,19 +210,19 @@ class Comparison:
             self.window.show_message(f"Up to {MAX_PICTURES} pictures.")
             return
         shown = {self.window.current["id"]} | {f.item["id"] for f in self.followers if f.item}
-        spare = [row for row in reversed(self.window.items) if row["id"] not in shown]
-        if not spare:
+        spare = next((row for row in reversed(self.window.items) if row["id"] not in shown), None)
+        if spare is None:
             self.window.show_message("Every version is on screen.")
             return
         if self.wiping:
             self.toggle_wipe()
-        self._add_follower(spare[0])
+        self._add_follower(spare)
 
     def _add_follower(self, item: dict, before: bool = False):
         screen = Screen()
         screen.hint = "loading..."
         self.wire(screen)
-        follower = Follower(screen, self.window.session, self.window.run_job, bgr_image, f"compare-{id(screen)}",
+        follower = Follower(screen, self.window.session, self.window.run_job, f"compare-{id(screen)}",
                             self.window.player.video_pool)
         self.followers.append(follower)
         if before:
@@ -243,8 +234,11 @@ class Comparison:
         self._lay_out()
         self.sync()
 
+    def _follower(self, screen: Screen) -> Optional[Follower]:
+        return next((f for f in self.followers if f.view is screen), None)
+
     def close(self, screen: Screen):
-        follower = next((f for f in self.followers if f.view is screen), None)
+        follower = self._follower(screen)
         if follower is None:
             return
         follower.stop()
@@ -309,17 +303,18 @@ class Comparison:
         for row in range(2):
             self.window.grid.setRowStretch(row, 1 if row < (len(shown) + columns - 1) // columns else 0)
         self.label()
-        self.window.compare.setStyleSheet(f"color: {GREEN}; border-bottom: 2px solid {GREEN};" if compare else "")
+        self.window.compare.setStyleSheet(f"color: {ACCENT}; border-bottom: 2px solid {ACCENT};" if compare else "")
 
     def label(self):
         """Number every picture and name its version while several are open."""
         compare = len(self.order) > 1
         for number, screen in enumerate(self.order, 1):
-            follower = next((f for f in self.followers if f.view is screen), None)
+            follower = self._follower(screen)
             item = self.window.current if screen is self.window.view else follower and follower.item
             index = self.window.version_index(item and item["id"])
             screen.tag = f"{number}  {version_label(index)}" if compare and index is not None else ""
-            screen.framed = (GREEN if screen is self.window.view else "#3A4144") if compare and not self.wiping else None
+            border = self.window.wallpaper.look.color if screen is self.window.view else "#3A4144"
+            screen.framed = border if compare and not self.wiping else None
             if screen is self.window.view:
                 screen.note = ""
                 screen.counter = self.window.counter.text() if compare else ""
@@ -354,10 +349,12 @@ class Comparison:
 
     def focus(self, position: int):
         """Make picture `position` (0-based) the main player: its sound, Tab, notes and keys."""
-        if position >= len(self.order) or self.order[position] is self.window.view:
+        if position >= len(self.order):
             return
         screen = self.order[position]
-        follower = next(f for f in self.followers if f.view is screen)
+        follower = self._follower(screen)
+        if follower is None:
+            return
         target, previous = follower.item, self.window.current
         index = self.window.version_index(target and target["id"])
         if index is None or previous is None:
@@ -366,15 +363,14 @@ class Comparison:
         main_at = self.order.index(self.window.view)
         self.order[main_at], self.order[position] = screen, self.window.view
         follower.show(previous)
-        self.window.latest.setChecked(index == len(self.window.items) - 1)
-        self.window.select(index)
+        self.window.pick_version(index)
         self._lay_out()
 
     def _version_menu(self, screen: Screen):
         """The tag on each picture opens a list of versions, plus add and close."""
         menu = QMenu(self.window)
         menu.setStyleSheet(MENU)
-        follower = next((f for f in self.followers if f.view is screen), None)
+        follower = self._follower(screen)
         current: Any = self.window.current if screen is self.window.view else follower and follower.item
         for index, row in enumerate(self.window.items):
             action = menu.addAction(f"{version_label(index)}  -  {row['name']}")
@@ -392,10 +388,9 @@ class Comparison:
 
     def _show_version_in(self, screen: Screen, index: int):
         if screen is self.window.view:
-            self.window.latest.setChecked(index == len(self.window.items) - 1)
-            self.window.select(index)
+            self.window.pick_version(index)
             return
-        follower = next(f for f in self.followers if f.view is screen)
-        follower.show(self.window.items[index])
-        self.label()
-        self.sync()
+        if follower := self._follower(screen):
+            follower.show(self.window.items[index])
+            self.label()
+            self.sync()

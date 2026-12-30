@@ -3,10 +3,11 @@
 import runpy
 from pathlib import Path
 
+from tests.helpers.paths import PROJECT_ROOT
+
 
 def _filter():
-    root = Path(__file__).resolve().parents[2]
-    return runpy.run_path(str(root / "packaging" / "bundle_files.py"))["runtime_files"]
+    return runpy.run_path(str(PROJECT_ROOT / "packaging" / "bundle_files.py"))["runtime_files"]
 
 
 def test_filter_only_targets_unused_files():

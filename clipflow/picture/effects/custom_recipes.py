@@ -7,16 +7,14 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from clipflow.core.contracts.effects.visual_recipe import TimedRecipe
-from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.core.contracts.plan import PlanTransition
 from clipflow.core.files import publish_new
 from clipflow.core.workspace import Workspace
 from clipflow.picture.effects import personal
 from clipflow.picture.effects.effect_recipes import expand_recipe, visual_identity
-from clipflow.picture.effects.transition_fit import sweep_for_wipe
 
 _LIMIT = 8 * 1024 * 1024
 _ID = r"custom:[0-9a-f]{64}"
@@ -31,7 +29,6 @@ class Snapshot(BaseModel):
     name: str = Field(min_length=1, max_length=100, pattern=r"\S")
     fps: int = Field(strict=True, gt=0)
     parent: Optional[str] = Field(default=None, pattern="^" + _ID + "$")
-    follow_wipe: StrictBool = False
     transition: dict
 
     @model_validator(mode="after")
@@ -41,15 +38,10 @@ class Snapshot(BaseModel):
         step = TimedRecipe.model_validate(self.transition)
         if not 3 <= step.duration_frames <= 108000:
             raise ValueError("Author a recipe on 3 to 108000 frames.")
-        ops = [op for stack in (step.incoming, step.outgoing, step.post) if stack for op in stack.effects]
-        if step.mode == "cut" and not ops:
+        if step.mode == "cut" and not any(stack and stack.effects for stack in (step.incoming, step.outgoing, step.post)):
             raise ValueError("A plain cut has no effects to save.")
-        if (step.track_matte and step.track_matte.asset_path) or any(
-            isinstance(op, DisplacementEffect) and op.asset_path for op in ops
-        ):
-            raise ValueError("Custom recipes require self-contained maps and mattes.")
-        if self.follow_wipe:
-            sweep_for_wipe(step)
+        if step.track_matte and step.track_matte.asset_path:
+            raise ValueError("Custom recipes require self-contained mattes.")
         return self
 
 
@@ -94,11 +86,10 @@ def save_custom(
     ws: Workspace,
     name: str,
     fps: int,
-    transition: Optional[dict],
-    stack: Optional[dict],
-    frames: Optional[int],
-    parent: Optional[str],
-    follow_wipe: bool,
+    transition: Optional[dict] = None,
+    stack: Optional[dict] = None,
+    frames: Optional[int] = None,
+    parent: Optional[str] = None,
     visual: Optional[dict] = None,
     keep_variant: bool = False,
 ) -> dict:
@@ -118,7 +109,7 @@ def save_custom(
             raise ValueError("Pass duration through frames only.")
         timed = TimedRecipe.model_validate(dict(operations, duration_frames=frames))
         body = timed.model_dump(mode="json", exclude_none=True)
-    recipe = Snapshot(name=name, fps=fps, parent=parent, follow_wipe=follow_wipe, transition=body)
+    recipe = Snapshot(name=name, fps=fps, parent=parent, transition=body)
     data = json.dumps(
         recipe.model_dump(mode="json", exclude_none=True), sort_keys=True, ensure_ascii=False, indent=2
     ).encode()
@@ -129,7 +120,7 @@ def save_custom(
     from clipflow.picture.effects.checks import recipe_check
 
     report = None
-    identity = visual_identity(TimedRecipe.model_validate(body), fps, follow_wipe)
+    identity = visual_identity(TimedRecipe.model_validate(body), fps)
     if not dest.exists() and not keep_variant:
         for row in list_custom(ws, include_usage=True)["recipes"]:
             if row["identity"] == identity and row["parent"] == parent:
@@ -180,7 +171,7 @@ def list_custom(ws: Workspace, *, include_usage: bool = False) -> dict:
         if include_usage:
             timed = TimedRecipe.model_validate(recipe.transition)
             info["usage"] = timed.usage
-            info["identity"] = visual_identity(timed, recipe.fps, recipe.follow_wipe)
+            info["identity"] = visual_identity(timed, recipe.fps)
         return info
 
     folder = ws.root / ".clipflow-recipes"
@@ -208,7 +199,7 @@ def list_custom(ws: Workspace, *, include_usage: bool = False) -> dict:
 
 
 def load_custom(
-    ws: Workspace, key: str, frames: int, revision: str, after_clip: Optional[int], as_stack: bool
+    ws: Workspace, key: str, frames: int, revision: str = "", after_clip: Optional[int] = None, as_stack: bool = False
 ) -> dict:
     """Expand a verified snapshot through the built-in transition fitter."""
     recipe = load_recipe(ws, key)
@@ -220,7 +211,6 @@ def load_custom(
         frames,
         after_clip,
         as_stack,
-        recipe.follow_wipe,
         recipe.fps,
         result,
     )

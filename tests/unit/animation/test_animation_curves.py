@@ -5,7 +5,7 @@ import pytest
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarKey
 
 
-@pytest.mark.parametrize("frame", [0])
+@pytest.mark.parametrize("frame", [0, 12])
 def test_frame_hold(frame):
     values = {0: 0, frame: 1, frame + 1: 0, 30: 0}
     for hold in (False, True):

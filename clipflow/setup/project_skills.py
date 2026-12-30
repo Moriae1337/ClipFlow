@@ -5,7 +5,9 @@ import os
 from hashlib import sha256
 from pathlib import Path
 
+from clipflow.core.files import write_json_atomic
 from clipflow.core.workspace import Workspace
+from clipflow.source.catalog.catalog_cache import catalog_lock
 
 SOURCE = Path(__file__).resolve().parents[2]
 RECORD = Path(".agents/skills/.clipflow.json")
@@ -39,6 +41,8 @@ def _files(source: Path) -> dict[str, Path]:
     }
     if files:
         files["AGENTS.md"] = INSTRUCTIONS
+        if (source / "INDEX.md").is_file():
+            files["INDEX.md"] = source / "INDEX.md"
     return files
 
 
@@ -54,14 +58,29 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
         OSError: A file could not be read or written.
         ValueError: A target leads outside the project.
     """
-    if os.environ.get("CLIPFLOW_SKILLS") == "0" or ws.root == source or ws.root.is_relative_to(source):
+    if os.environ.get("CLIPFLOW_SKILLS") == "0" or ws.root.is_relative_to(source):
         return []  # Folders inside the ClipFlow checkout already see its own skills.
     if source == SOURCE and not (source / "pyproject.toml").is_file():
         try:
             source = bundled_file(PERFORMANCE).parents[len(Path(PERFORMANCE).parts) - 1]
         except FileNotFoundError:
             return []
-    record = ws.contained(ws.root / RECORD)
+    updates = {name: path.read_bytes() for name, path in _files(source).items()}
+    if not updates:
+        return []
+    for name in ("CLAUDE.md", "GEMINI.md"):
+        updates[name] = b"@AGENTS.md\n"
+    # Clients often start together. Keep the ownership record and its files in sync.
+    path = ws.root / "output/mcp/clipflow"
+    ws.direct(path.with_suffix(".skills.lock"))
+    try:
+        with catalog_lock(path, "skills", wait_seconds=2):
+            return _install(ws, ws.contained(ws.root / RECORD), updates)
+    except RuntimeError:
+        return []  # Another server is installing the same resources.
+
+
+def _install(ws: Workspace, record: Path, updates: dict[str, bytes]) -> list[str]:
     try:
         known = json.loads(record.read_text(encoding="utf8"))
         known = known if isinstance(known, dict) else {}
@@ -69,22 +88,22 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
         known = {}
     written = []
     placed = dict(known)
-    updates = {name: path.read_bytes() for name, path in _files(source).items()}
     for name, data in updates.items():
         target = ws.contained(ws.root / name)
+        digest = _digest(data)
         if target.exists():
             present = _digest(target.read_bytes())
             # A file ClipFlow did not write, or one edited since, belongs to the user.
-            if present != known.get(name) or present == _digest(data):
+            if present != known.get(name) or present == digest:
                 continue
         elif name in known:
             continue  # The user deleted it.
         target.parent.mkdir(parents=True, exist_ok=True)
-        draft = target.with_name(target.name + ".part")
+        draft = ws.direct(target.with_name(target.name + ".part"))
         draft.write_bytes(data)
         draft.replace(target)
-        placed[name] = _digest(data)
+        placed[name] = digest
         written.append(name)
     if written:
-        record.write_text(json.dumps(placed, indent=2, sort_keys=True) + "\n", encoding="utf8")
+        write_json_atomic(record, dict(sorted(placed.items())))
     return written

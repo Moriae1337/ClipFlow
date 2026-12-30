@@ -1,1 +1,1 @@
-"""Overlay libraries, packages and layered compositions."""
+"""Overlay libraries, packages and timing."""

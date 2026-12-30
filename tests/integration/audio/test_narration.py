@@ -9,8 +9,23 @@ import soundfile as sf
 
 from clipflow.core.contracts.sound.speech import Narration
 from clipflow.core.workspace import Workspace
-from clipflow.sound import cloud_voices
+from clipflow.sound import cloud_voices, narration
 from clipflow.sound.narration import narrate
+
+
+def _voice_sample(path):
+    sf.write(path, np.ones(2400) * 0.1, 24000)
+    return path
+
+
+def test_python_voice_discovery_stays_offline_and_redacts_credentials(monkeypatch):
+    monkeypatch.setattr(narration, "inventory", lambda: dict(default="Alice", voices=[{"name": "Alice", "id": "demo"}]))
+    monkeypatch.setattr(cloud_voices, "_request", lambda *args: pytest.fail("Unexpected provider request"))
+    monkeypatch.setenv("FISH_API_KEY", "private-test-value")
+    result = narration.capabilities()
+    assert result["windows"]["default"] == "Alice"
+    assert result["cloud"]["fish"]["key_present"]
+    assert "private-test-value" not in json.dumps(result)
 
 
 def test_import_retimes_by_sample_and_checks_content(tmp_path):
@@ -31,8 +46,7 @@ def test_import_retimes_by_sample_and_checks_content(tmp_path):
 
 
 def test_provider_approval_and_word_clock(monkeypatch, tmp_path):
-    wav = tmp_path / "result.wav"
-    sf.write(wav, np.ones(2400) * 0.1, 24000)
+    wav = _voice_sample(tmp_path / "result.wav")
     encoded = base64.b64encode(wav.read_bytes()).decode()
     calls = []
 
@@ -114,7 +128,6 @@ def test_cloud_error_has_no_credentials_or_response_body(monkeypatch):
 
 def test_compact_tools_keep_cloud_voices_out_of_local_calls(monkeypatch, tmp_path):
     import asyncio
-    from unittest.mock import Mock
 
     pytest.importorskip("mcp")
     from mcp.server.fastmcp.exceptions import ToolError
@@ -122,11 +135,10 @@ def test_compact_tools_keep_cloud_voices_out_of_local_calls(monkeypatch, tmp_pat
     from clipflow.agent.mcp.server import create_server
 
     sent = []
-    wav = tmp_path / "result.wav"
-    sf.write(wav, np.ones(2400) * 0.1, 24000)
+    wav = _voice_sample(tmp_path / "result.wav")
     monkeypatch.setattr(cloud_voices, "_request", lambda *args: sent.append(args) or wav.read_bytes())
     monkeypatch.setenv("FISH_API_KEY", "secret-test-only")
-    server = create_server(Mock(workspace=Workspace(tmp_path)))
+    server = create_server(Workspace(tmp_path))
 
     def call(tool, request):
         result = asyncio.run(server.call_tool(tool, dict(action="narrate", options=dict(request=request))))
@@ -147,8 +159,7 @@ def test_compact_tools_keep_cloud_voices_out_of_local_calls(monkeypatch, tmp_pat
 def test_fish_inline_reference_and_streaming_header(monkeypatch, tmp_path):
     import msgpack
 
-    path = tmp_path / "sample.wav"
-    sf.write(path, np.ones(2400) * 0.1, 24000)
+    path = _voice_sample(tmp_path / "sample.wav")
     raw = path.read_bytes()
     stream = raw[:4] + b"\xff" * 4 + raw[8:40] + b"\x00\xff\xff\xff" + raw[44:]
     assert cloud_voices._fish_wav(stream) == raw

@@ -2,6 +2,7 @@
 
 import os
 import shutil
+from functools import cache
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -63,36 +64,24 @@ def _inspect(check):
         return {"error": type(exc).__name__}
 
 
-def _blender_status(all_projects_trusted: bool) -> dict:
+def _blender_status() -> dict:
     """Check local Blender configuration without invoking the renderer."""
-    from clipflow.picture.blender.executable import blender_path
+    from clipflow.picture.blender.executable import blender_command, blender_path
 
     try:
-        blender_path()
+        command = blender_command(blender_path())
     except (OSError, ValueError):
-        configured = False
-    else:
-        configured = True
+        command = []
+    configured = bool(command)
     return {
         "configured": configured,
+        **({"command": command} if command else {}),
         "configuration": "CLIPFLOW_BLENDER_EXE",
         "runtime_verified": False,
-        "mcp_render_available": configured and all(shutil.which(cmd) for cmd in ("ffmpeg", "ffprobe")),
+        "cli_render_available": configured and all(shutil.which(cmd) for cmd in ("ffmpeg", "ffprobe")),
         "preview_available": configured,
-        "operations": ["inspect_blender_scene", "edit_blender_scene", "preview_graphics", "render_graphics",
-                       "rerender_graphics", "open_blender_session", "blender_session_step", "close_blender_session"],
-        "live_session": {"idle_seconds": 600, "draft_sample_limit": 360,
-                         "requires_confirmation": not all_projects_trusted,
-                         "draft_available": configured and all(shutil.which(cmd) for cmd in ("ffmpeg", "ffprobe"))},
-        "scene_object_page_limit": 32,
-        "saved_revision_preview": True,
-        "session_cache": {"opt_in": True, "max_entries": 32},
-        "asset_kinds": ["model", "environment", "texture"],
         "entrypoint": "scene.py",
         "profiles": ["lossless"],
-        "all_projects_trusted": all_projects_trusted,
-        "requires_confirmation": not all_projects_trusted,
-        "native_scene_requires_confirmation": not all_projects_trusted,
         "sandboxed": False,
         "preview_frame_limit": 16,
         "first_frame": 1,
@@ -101,27 +90,27 @@ def _blender_status(all_projects_trusted: bool) -> dict:
 
 def _hyperframes_status() -> dict:
     """Report graphics configuration without executing scripts."""
-    from clipflow.core.paths import hyperframes_paths
+    from clipflow.core.paths import hyperframes_paths, installed_gsap
 
     try:
         node, cli = hyperframes_paths()
+        gsap = installed_gsap()
     except (ValueError, OSError) as error:
         return {
             "configured": False,
             "reason": type(error).__name__ if getattr(error, "filename", None) else str(error),
             "runtime_verified": False,
         }
-    gsap = cli.parents[2] / "gsap/dist/gsap.min.js" if len(cli.parents) > 2 else None
     return {
         "configured": True,
         "runtime_verified": False,
         # Agents run catalog, add, check and snapshot themselves: none of them has a ClipFlow action.
         "command": [str(node), str(cli)],
-        **({"gsap": str(gsap)} if gsap and gsap.is_file() else {}),
+        **({"gsap": str(gsap)} if gsap else {}),
     }
 
 
-def health_report(ws, warning=None):
+def health_report(ws):
     """Probe actual output access and installed models without downloading weights."""
 
     from clipflow.setup.models import model_report
@@ -142,12 +131,11 @@ def health_report(ws, warning=None):
     )}
     missing = {k: v["missing_modules"] for k, v in info["features"].items() if v.get("missing_modules")}
     return dict(writable=writable, executables=info["executables"], cuda=info["cuda"],
-                warning=warning, models=models, missing_modules=missing, inference_tested=False)
+                warning=None, models=models, missing_modules=missing, inference_tested=False)
 
 
 def get_capabilities(ws, probe_runtime: bool = False) -> dict:
     """Report module discovery and local weight files separately from runtime probes."""
-    from clipflow.core import graphics_trust
     from clipflow.core.workspace import SHARED_SFX, shared_sfx_root
     from clipflow.picture.rendering.enhance.interpolation import weights_file
     from clipflow.picture.segmentation.sam2_backend import MODELS
@@ -158,14 +146,17 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
         root = model_directory(os.environ.get("CLIPFLOW_SAM_DIR"), Path(".clipflow-models/segmentation"))
         return _file(root / filename)
 
+    # Several features share dependencies. A later report must see newly installed packages.
+    lookup = cache(find_spec)
+
     def feature(modules, profile=None, **files):
         found = exported(profile, ws) if profile else []
         if found:  # An exported model runs without PyTorch.
             modules, files = ("onnxruntime",), {path.name: lambda p=path: _file(p) for path in found}
-        elif profile and any(find_spec(name) is None for name in modules):
+        elif profile and any(lookup(name) is None for name in modules):
             modules, files = ("onnxruntime",), {f"{profile} (ONNX)": lambda: "missing"}
         return {
-            "missing_modules": [name for name in modules if find_spec(name) is None],
+            "missing_modules": [name for name in modules if lookup(name) is None],
             "weights": {name: _inspect(check) for name, check in files.items()},
         }
 
@@ -174,23 +165,17 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
         whisper["weights"][DEFAULT_ASR_MODEL] = _inspect(_whisper)
     whisper["weights_checked"] = bool(whisper["weights"])
     hyperframes = _hyperframes_status()
-    all_projects_trusted = getattr(ws, "root", None) is not None and graphics_trust.allowed(ws.root)
     return {
         "shared_sfx_folder": _inspect(lambda: SHARED_SFX if shared_sfx_root() else None),
         "inference_tested": False,
         "executables": {name: shutil.which(name) is not None for name in ("ffmpeg", "ffprobe")},
         "features": {
-            "blender": _blender_status(all_projects_trusted),
+            "blender": _blender_status(),
             "hyperframes": {
                 **hyperframes,
-                "operation": "rerender_graphics",
-                "operations": ["render_graphics", "rerender_graphics"],
                 "profiles": ["lossless", "prores"],
-                "all_projects_trusted": all_projects_trusted,
-                "requires_confirmation": not all_projects_trusted,
                 "sandboxed": False,
                 "supports_parameters": True,
-                "mcp_render_available": hyperframes["configured"],
             },
             "whisper": whisper,
             "demucs": {

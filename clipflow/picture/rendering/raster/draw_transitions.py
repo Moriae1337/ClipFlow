@@ -1,10 +1,11 @@
 """Reveal and transform two prepared pictures at a given transition progress."""
 
-from math import cos, pi, radians, sin, tau
+from math import cos, pi, sin, tau
 
 import cv2
 import numpy as np
 
+from clipflow.core.contracts.effects.effect_sampling import unit_direction
 from clipflow.core.contracts.effects.transition_effects import (
     BlockDissolve,
     CardFlip,
@@ -20,11 +21,11 @@ from clipflow.core.contracts.effects.transition_effects import (
     VenetianGrid,
     Wipe,
 )
-from clipflow.core.contracts.effects.warps import CornerPinSample
 from clipflow.picture.rendering.raster.blend import LUMA, BlendSpace, straight_rgb
 from clipflow.picture.rendering.raster.blurs import soften
 from clipflow.picture.rendering.raster.draw_generators import hash_plane, noise_field
 from clipflow.picture.rendering.raster.draw_warps import corner_pin
+from clipflow.picture.rendering.raster.fields import smoothstep
 
 
 def _field(op: Wipe, t: float, w: int, h: int) -> np.ndarray:
@@ -49,8 +50,7 @@ def _field(op: Wipe, t: float, w: int, h: int) -> np.ndarray:
         distance = np.hypot if op.shape == "ellipse" else np.maximum
         far = distance(max(cx, w - cx) / aspect, max(cy, h - cy))
         return distance(np.abs(dx) / aspect, np.abs(dy)) / far
-    angle = radians(op.at("angle_deg", t) % 360)
-    nx, ny = round(cos(angle), 15), round(sin(angle), 15)
+    nx, ny = unit_direction(op.at("angle_deg", t))
     if isinstance(op, LinearWipe):
         return 0.5 + ((x - w / 2) * nx + (y - h / 2) * ny) / (w * abs(nx) + h * abs(ny))
     if isinstance(op, VenetianGrid):
@@ -84,7 +84,7 @@ def reveal(
         order = 1 - order
     if feather:
         u = np.clip((completion * (1 + feather) - order) / feather, 0, 1)
-        weight = (u * u * (3 - 2 * u)).astype(np.float32)
+        weight = smoothstep(u).astype(np.float32)
     else:
         weight = order < completion
     return layer * weight[..., None]
@@ -112,7 +112,7 @@ def _face(image, left, right, perspective):
     if x1 - x0 < 1e-4:
         return np.zeros_like(image)
     corners = ((x0, y0), (x1, y1), (x1, h - 1 - y1), (x0, h - 1 - y0))
-    return corner_pin(image, CornerPinSample(corners))
+    return corner_pin(image, corners)
 
 
 def _turn(a, b, op, t, p, yuv, separate):
@@ -160,7 +160,8 @@ def _page(a, b, op, t, p, yuv, separate):
     shade = op.at("shade", t)
     bend = 1 + abs(tilt) * 0.5 - p * (1 + abs(tilt) + radius) + tilt * (y - 0.5)
     u = (x - bend) / radius
-    angle = np.arcsin(np.clip(u, 0, 1))
+    fold = np.clip(u, 0, 1)
+    angle = np.arcsin(fold)
     back = bend + radius * (pi - angle + np.maximum(-u, 0))
     reverse = back <= 1
     source = np.where(reverse, back, np.where(u < 0, x, bend + radius * angle))
@@ -172,14 +173,14 @@ def _page(a, b, op, t, p, yuv, separate):
         borderMode=cv2.BORDER_REPLICATE,
     )
     # Reveal the back of the sheet after the far end has traversed the bend.
-    fold = np.clip(u, 0, 1)
-    highlight = (0.33 + 0.67 * (1 - fold**3)) * reverse
+    curl = fold**3
+    highlight = (0.33 + 0.67 * (1 - curl)) * reverse
     if yuv:
         paper = page[..., 3:] * np.float32([235, 128, 128])
     else:
         paper = page[..., 3:]
     page[..., :3] += (paper - page[..., :3]) * (highlight * shade)[..., None]
-    page = _shade(page, (1 - 0.55 * shade * fold**3)[..., None], yuv)
+    page = _shade(page, (1 - 0.55 * shade * curl)[..., None], yuv)
     coverage = np.clip((1 - u) * radius * w + 0.5, 0, 1) * (source <= 1)
     shadow = 1 - 0.55 * shade * np.exp(-3 * np.maximum(u - 1, 0))
     under = _shade(b, shadow[..., None], yuv)

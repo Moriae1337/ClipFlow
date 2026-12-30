@@ -5,9 +5,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.core.contracts.sound.speech import MOSTLY_SPEECH
-from clipflow.editing.cut.cut_notes import voice_overlap
+from clipflow.editing.dialogue.source_audio import manual_audio, transcript_snapshot
+from clipflow.editing.dialogue.speech_review import voice_window
 from clipflow.editing.dialogue.voice_selection import measure
-from clipflow.editing.review.source_look import inspection_state, manual_audio, transcript_snapshot
 from clipflow.source.catalog.catalog_store import SourceCatalog
 from clipflow.source.dialogue.transcript_search import (
     source_speech_fraction,
@@ -34,13 +34,21 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
 
     if not end > start:
         raise ValueError("end must be after start")
-    batch = inspection_state.get()
-    if batch is not None:
-        source_id, _, revision, analysis, _ = batch(video, catalog)
-    else:
-        with SourceCatalog(Path(catalog)) as database:
-            source_id = fingerprint_source(video)
-            revision, analysis = transcript_snapshot(database, source_id)
+    video, catalog = Path(video), Path(catalog)
+    if video.resolve() == catalog.resolve():
+        raise ValueError("Catalog destination must differ from the source video")
+    source_id = fingerprint_source(video)
+    with SourceCatalog(catalog) as database:
+        revision, analysis = transcript_snapshot(database, source_id)
+        if analysis is None and not selections:
+            from clipflow.source.dialogue.transcript_store import save_transcript
+            from clipflow.source.preparation import transcribe_document, validate_transcript
+
+            analysis = transcribe_document(video, cache_dir=catalog.parent / "speech-cache")
+            validate_transcript(analysis)
+            if fingerprint_source(video) != source_id:
+                raise ValueError("Source changed during transcription")
+            revision = save_transcript(database.connection, source_id, analysis)
     if analysis is None:
         analysis = manual_audio(video, selections)
     broken = unreliable_segments(analysis)
@@ -91,30 +99,25 @@ def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
 SYNC_TOLERANCE = 0.15  # seconds a mouth may drift from its voice before it reads as out of sync
 
 
-def sync_clip(clip: dict, line: dict, shot: Tuple[float, float]) -> Tuple[dict, float]:
-    """Shift a clip inside its own shot so the line's mouth matches its voice.
-
-    Returns:
-        The shifted clip and how many seconds it still misses the line's start.
-    """
+def _sync_clip(clip: dict, line: dict, shot: Tuple[float, float]) -> dict:
+    """Shift a clip inside its own shot so the line's mouth matches its voice."""
     length = clip["source_end"] - clip["source_start"]
     start = max(shot[0], min(line["source_start"], shot[1] - 1 / 30 - length))
-    return dict(clip, source_start=start, source_end=start + length), abs(start - line["source_start"])
+    return dict(clip, source_start=start, source_end=start + length)
+
+
+def _source_overlap(clip: dict, voice: dict) -> bool:
+    return clip["source_end"] > voice["source_start"] and clip["source_start"] < voice["source_end"]
 
 
 def requires_normal_speed(clip: dict, voice: dict) -> bool:
     """Return whether a placed voice overlaps its own source footage."""
-    source_overlap = (
-        clip["source_end"] > voice["source_start"]
-        and clip["source_start"] < voice["source_end"]
-    )
-
-    return source_overlap and voice_overlap(clip, voice) > 0.0
+    return _source_overlap(clip, voice) and voice_window(clip, voice) is not None
 
 
 def in_sync(clip: dict, voice: dict) -> bool:
     """Tell whether a clip shows the voice's own source moment at the time the voice plays it."""
-    overlaps = clip["source_end"] > voice["source_start"] and clip["source_start"] < voice["source_end"]
+    overlaps = _source_overlap(clip, voice)
     drift = (clip["timeline_start"] - voice["at"]) - (clip["source_start"] - voice["source_start"])
     return overlaps and abs(drift) <= SYNC_TOLERANCE
 
@@ -153,7 +156,7 @@ def _silent_mouth(i: int, share: float, quiet: Optional[Tuple[float, float]],
     ways += ["pick another shot"]
     return (f"clip {i} talks in the source ({share:.0%}) and is silent here: "
             + (", ".join(ways[:-1]) + ", or " if len(ways) > 1 else "") + ways[-1]
-            + "; verify visible speech in motion with check_cut"), offer
+            + "; verify visible speech in motion"), offer
 
 
 def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices: Sequence[dict],
@@ -168,27 +171,25 @@ def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices:
     synced = [v for v in voices if in_sync(clip, v)]
     exempt = [(v["source_start"], v["source_end"]) for v in synced]
     share = source_speech_fraction(*source, speech, exempt=exempt)
-    own = [v for v in voices if source[1] > v["source_start"] and source[0] < v["source_end"] and v not in synced]
-    under = [v for v in voices if v["at"] < clip["timeline_end"] and clip["timeline_start"] < v["at"] + v["duration"]]
+    own = [v for v in voices if _source_overlap(clip, v) and v not in synced]
+    under = [(v, window) for v in voices if (window := voice_window(clip, v)) is not None]
     if share >= MOSTLY_SPEECH and own:
         return (f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
                 f"start line {own[0]['line']} at this clip or use another shot"), None
     if share >= MOSTLY_SPEECH and under:
         return (f"clip {i} shows another mouth talking ({share:.0%}) under line "
-                f"{under[0]['line']}; pick a quiet shot"), None
+                f"{under[0][0]['line']}; pick a quiet shot"), None
     # Talk the edit plays no voice over: a line heard over part of the clip covers only that part.
     rate = clip.get("speed", 1.0)
-    heard = [((max(v["at"], clip["timeline_start"]) - clip["timeline_start"]) * rate + source[0],
-              (min(v["at"] + v["duration"], clip["timeline_end"]) - clip["timeline_start"]) * rate + source[0])
-             for v in under]
+    heard = [((a - clip["timeline_start"]) * rate + source[0], (b - clip["timeline_start"]) * rate + source[0])
+             for _, (a, b) in under]
     silent = source_speech_fraction(*source, speech, exempt=exempt + heard)
     if silent >= SILENT_MOUTH_SHARE and silent * (source[1] - source[0]) >= SILENT_MOUTH_SECONDS:
         said = [n for n, a, b in spoken if b > source[0] and a < source[1]]
         return _silent_mouth(i, silent, quiet_part(*source, speech, exempt), said)
     # A clip that talks too little as a whole can still have its mouth open exactly where the voice plays.
-    for v, (source_a, source_b) in zip(under, heard):
-        a, b = max(v["at"], clip["timeline_start"]), min(v["at"] + v["duration"], clip["timeline_end"])
-        if v in synced or b <= a:
+    for (v, (a, b)), (source_a, source_b) in zip(under, heard):
+        if v in synced:
             continue
         part = source_speech_fraction(source_a, source_b, speech, exempt=exempt)
         if part >= MOSTLY_SPEECH:
@@ -210,47 +211,6 @@ def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
             [offer for _, offer in found if offer])
 
 
-EDGE_SECONDS = 0.25  # a cut this close to a clip's edge leaves a few frames of another shot: a flicker
-EDGE_MARGIN = 0.1  # OpenCV times can trail the render's seek by a frame or two; slide past them
-
-
-def clear_edges(clip: dict, shot: Optional[Tuple[float, float]], k: int, synced: List[dict]
-                ) -> Tuple[dict, Optional[str]]:
-    """Slide a clip inside its shot off a picture cut near its start or end, keeping its length.
-
-    Args:
-        shot: The kept source range the clip may move in.
-        synced: Lines in sync with this clip; a slide that would lose their sync is not made.
-
-    Returns:
-        The slid clip with what was done; the same clip with a note when it cannot move; or the same clip with
-        `None` when no edge shows another shot.
-    """
-    from clipflow.source.scenes.cards import find_inner_cuts
-
-    a, b = clip["source_start"], clip["source_end"]
-    try:
-        tail = [c for c in find_inner_cuts(clip["asset_path"], max(a, b - 2 * EDGE_SECONDS), b + 0.01, edge=0)
-                if c > b - EDGE_SECONDS]
-        head = [c for c in find_inner_cuts(clip["asset_path"], a, min(b, a + 2 * EDGE_SECONDS), edge=0)
-                if c < a + EDGE_SECONDS]
-    except ValueError:
-        return clip, None
-    # Clips ended on 1-2 frames of the next shot, a flicker at two cuts of a good edit.
-    shift = -(b - tail[0] + EDGE_MARGIN) if tail else (head[-1] - a + EDGE_MARGIN) if head else 0.0
-    if not shift:
-        return clip, None
-    side = "end" if tail else "start"
-    moved = dict(clip, source_start=a + shift, source_end=b + shift)
-    room = shot is not None and shot[0] - 0.05 <= a + shift and b + shift <= shot[1] + 0.05
-    if room and all(in_sync(moved, v) for v in synced):
-        return moved, (f"clip {k} slid {abs(shift):.2f} s {'earlier' if shift < 0 else 'later'} in its shot to leave "
-                       f"out another shot's frames at its {side}")
-    at = tail[0] if tail else head[-1]
-    return clip, (f"clip {k} shows another shot's frames at its {side} (a cut at {at:.2f} s): a flicker; trim it "
-                  "to stay inside one picture or pick another part of the shot")
-
-
 LINE_TAIL_SECONDS = 0.5  # a line may ring on this long after its last word, over the next clip if need be
 NEXT_WORD_GAP = 0.05  # and stops this long before the next spoken word
 
@@ -269,14 +229,6 @@ def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
             best = (at, a)
         at = b
     return best
-
-
-def order_notes(clips: List[dict]) -> List[str]:
-    """Name clips that go back in the source, so the agent can check the story does not contradict itself."""
-    # A hard order made the agent take longer shots with captions at their edges.
-    return [f"clip {i} goes back {clips[i - 1]['source_start'] - c['source_start']:.1f} s in the source; "
-            "make sure it does not contradict what the viewer already saw"
-            for i, c in enumerate(clips) if i and c["source_start"] < clips[i - 1]["source_start"]]
 
 
 def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tuple[float, float]]]
@@ -326,7 +278,7 @@ def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tup
         shot = shot_of[k]
         at = clips[k]["timeline_start"]
         if shot and shot[0] < line["source_end"] and line["source_start"] < shot[1]:
-            clips[k], _ = sync_clip(clips[k], line, shot)
+            clips[k] = _sync_clip(clips[k], line, shot)
             # A line late in its shot could not start at the clip's start, and "give it a longer
             # piece" made it worse (0.5 -> 3.2 s off), so the agent dropped lines. The voice starts inside the clip;
             # a line begun in the shot before leads in under the previous clip (a J-cut), never before the cut.

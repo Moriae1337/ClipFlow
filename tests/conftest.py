@@ -12,7 +12,7 @@ def pytest_configure(config):
     """Register marker descriptions for pytest --markers and strict mode."""
     # Entry points read the user's settings file; tests must never inherit it.
     os.environ["CLIPFLOW_SETTINGS"] = str(Path(__file__).parent / ".no-user-settings.json")
-    # Naming an edit opens the Live player; tests must not put windows on the screen.
+    # Keep Live manual unless the test explicitly exercises offers or automatic launch.
     os.environ["CLIPFLOW_OPEN_LIVE"] = "0"
     os.environ["CLIPFLOW_SKILLS"] = "0"
     # A data folder set for the whole system would receive every test's catalog, cache and saved effects.

@@ -1,17 +1,28 @@
 """Matched project renders with deterministic picture and audio clocks."""
 
 import json
+import os
 import shutil
 import subprocess
-from statistics import median
-from time import perf_counter
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from clipflow.core.contracts.project import Adjustment, ProjectPlan, ReviewPolicy
 from clipflow.core.workspace import Workspace
-from clipflow.editing.project.project_render import render_project, replace_project_source
+from clipflow.editing.project import project_render
+from clipflow.editing.project.project_render import render_project
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+
+
+def _test_video(tmp_path, seconds):
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=160x90:r=24:d={seconds}", "-f", "lavfi",
+         "-i", "sine=f=440:d=8", str(tmp_path / "test.mp4")],
+        check=True,
+    )
 
 
 def _luma(path):
@@ -21,7 +32,6 @@ def _luma(path):
         return np.array([f.to_ndarray(format="gray").mean() for f in media.decode(video=0)])
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
 def test_project(tmp_path, monkeypatch):
     pytest.importorskip("av")
     ws = Workspace(tmp_path)
@@ -66,51 +76,16 @@ def test_project(tmp_path, monkeypatch):
     assert render_project(ws, plan)["total"] == 24
     snapshot = plan.model_dump(mode="json")
     assert snapshot["version"] == 2
-    assert snapshot["layers"] == [] and snapshot["audio_lock"] is None
+    assert "layers" not in snapshot and snapshot["audio_lock"] is None
     with pytest.raises(ValueError, match="version"):
         ProjectPlan.model_validate(dict(snapshot, version=1))
     with pytest.raises(ValueError, match="Extra inputs are not permitted"):
         ProjectPlan(**snapshot, typography=None, subtitles=None)
-    assert ProjectPlan.model_validate(snapshot).model_dump_json() == plan.model_dump_json()
-    title = dict(id="title", source_id="title.png", start_frame=23, duration_frames=1)
-    layered = ProjectPlan.model_validate(dict(snapshot, layers=[title]))
-    restored = ProjectPlan.model_validate_json(layered.model_dump_json())
-    assert restored == layered
-    for change, message in (({"duration_frames": 2}, "extends beyond"), ({"id": "base"}, "Duplicate layer")):
-        with pytest.raises(ValueError, match=message):
-            render_project(ws, ProjectPlan.model_validate(dict(snapshot, layers=[{**title, **change}])))
-    with pytest.raises(FileNotFoundError, match="title.png"):
-        render_project(ws, restored, render=True)
-    from PIL import Image
-
-    Image.new("RGBA", (160, 90), "white").save(tmp_path / "title.png")
-    info = render_project(ws, restored, start=23, end=24)["layers"]
-    assert info["order"] == ["base", "title"] and info["render_supported"]
-    with pytest.raises(ValueError, match="no visual layers"):
-        replace_project_source(ws, plan, "title", "title.png")
-    with pytest.raises(FileNotFoundError, match="missing.png"):
-        replace_project_source(ws, restored, "title", "missing.png")
-    assert not (tmp_path / "output").exists()
-
-    Image.new("RGBA", (160, 90), (0, 255, 0, 128)).save(tmp_path / "title_v2.png")
-    original = restored.model_dump(mode="json")
-    revised = replace_project_source(ws, restored, "title", "title_v2.png")
-    revision_path = tmp_path / revised["plan"]
-    revision_bytes = revision_path.read_bytes()
-    saved = ProjectPlan.model_validate_json(revision_bytes)
-    expected = restored.model_dump(mode="json")
-    expected["layers"][0]["source_id"] = "title_v2.png"
-    assert saved.model_dump(mode="json") == expected
-    assert restored.model_dump(mode="json") == original
-    assert render_project(ws, revised["plan"])["layers"] == info
-
-    with pytest.raises(ValueError, match="lose transparency"):
-        replace_project_source(ws, revised["plan"], "title", "title.png")
-    reverted = replace_project_source(ws, revised["plan"], "title", "title.png", allow_alpha_loss=True)
-    assert reverted["revision"] != revised["revision"]
-    assert ProjectPlan.model_validate_json((tmp_path / reverted["plan"]).read_bytes()) == restored
-    assert revision_path.read_bytes() == revision_bytes
-    assert not list((tmp_path / "output").rglob("*.mp4"))
+    restored = ProjectPlan.model_validate(snapshot)
+    assert restored.model_dump_json() == plan.model_dump_json()
+    assert "layers" not in ProjectPlan.model_json_schema()["properties"]
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        ProjectPlan.model_validate(dict(snapshot, layers=[]))
 
     def run(**kwargs):
         result = render_project(ws, plan, True, **kwargs)
@@ -131,15 +106,14 @@ def test_project(tmp_path, monkeypatch):
     saved = json.loads((tmp_path / full["output"]).with_name("report.json").read_text(encoding="utf-8"))
     assert saved["stage_seconds"].keys() == {"prepare", "pieces", "finish", "qa"}
     assert all(block["seconds"] >= 0 for block in saved["blocks"])
-    assert np.flatnonzero(_luma(tmp_path / full["output"]) > 240).tolist() == [23]
+    np.testing.assert_array_equal(_luma(tmp_path / full["output"]), reference)
     last = render_project(ws, full["plan"], True, start=23, end=24)
     assert full["editable_audio"]["version"] == last["editable_audio"]["version"]
     assert full["editable_audio"]["state"] == "rendered"
     assert full["editable_audio"]["path"] == full["mix"]["plan"]
     assert full["sound"] == "AudioTimeline" and "replaced_audio" not in full
     assert full["mix"]["audio_lock"]["master_sha256"] == last["mix"]["audio_lock"]["master_sha256"]
-    assert (_luma(tmp_path / last["output"]) > 240).tolist() == [True]
-    print(result["qa"])
+    np.testing.assert_allclose(_luma(tmp_path / last["output"]), reference[23:24], atol=5)
     assert "qa_policy" not in result
     policy = ReviewPolicy(still_seconds=0.75)
     revised, pixels = run(qa_policy=policy)
@@ -163,30 +137,28 @@ def test_project(tmp_path, monkeypatch):
     assert result["qa"]["anchors"][0]["source_pts"] == pytest.approx(0.125)
     assert result["qa"]["anchors"][1]["status"] == "ambiguous"
     assert {x["kind"]: x["start"] for x in result["qa"]["intervals"]} == {"black": 12, "still": 12}
-    times = {True: [], False: []}
     for _ in range(3):
         for reuse in (False, True):
-            begin = perf_counter()
             data, frames = run(reuse=reuse)
-            times[reuse].append(perf_counter() - begin)
             assert all(b["cached"] == reuse for b in data["blocks"])
+            output = tmp_path / data["output"]
+            assert list(output.parent.glob("*.mp4")) == [output]
+            assert not list(output.parent.glob("*.pts"))
+            assert not list((tmp_path / "output/.clipflow-tmp").iterdir())
             np.testing.assert_array_equal(frames, reference)
-    print(times, {k: median(v) for k, v in times.items()})
     _, excerpt = run(start=8, end=17)
-    print("range max", max(abs(excerpt - reference[8:17])))
     np.testing.assert_allclose(excerpt, reference[8:17], atol=5)
-    plan.animation = [dict(id="pulse", kind="invert", start=6, end=7)]
+    plan.animation = [dict(id="pulse", kind="flash", start=6, end=7)]
     animated, pixels = run()
-    print("invert", pixels - reference)
     assert abs(pixels[6] - reference[6]) > 50
     assert np.flatnonzero(abs(pixels - reference) > 5).tolist() == [6]
     from clipflow.picture.animation.snapshots import load_animation
 
     assert load_animation(ws, animated["animation"]["path"]).effects[0].start == 6
+    assert not (tmp_path / animated["output"]).with_name("animation.mp4").exists()
     plan.animation = []
     plan.adjustments = [Adjustment(start=6, end=10, brightness=0.15)]
     _, graded = run()
-    print("grade delta", graded - reference)
     assert np.flatnonzero(abs(graded - reference) > 5).tolist() == [6, 7, 8, 9]
     plan.edit.clips[0].source_start += 0.125
     plan.edit.clips[0].source_end += 0.125
@@ -198,14 +170,9 @@ def test_project(tmp_path, monkeypatch):
         render_project(ws, plan, True, 10, 5)
 
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
-def test_linked_picture_renders_when_the_song_range_starts_late(tmp_path):
+def test_linked_picture_renders_when_the_song_range_starts_late(tmp_path, monkeypatch):
     pytest.importorskip("av")
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=3", "-f", "lavfi",
-         "-i", "sine=f=440:d=8", str(tmp_path / "test.mp4")],
-        check=True,
-    )
+    _test_video(tmp_path, 3)
     clips = [
         dict(asset_path="test.mp4", source_start=1 + i, source_end=1.5 + i,
              timeline_start=6 + i / 2, timeline_end=6.5 + i / 2)
@@ -214,18 +181,29 @@ def test_linked_picture_renders_when_the_song_range_starts_late(tmp_path):
     # The song range starts after the one-second edit would have run out of silence.
     edit = dict(music_path="test.mp4", music_start=6, music_end=7, clips=clips, transition_fps=24,
                 transitions=[dict(after_clip=0, duration_frames=4)])
-    result = render_project(Workspace(tmp_path), ProjectPlan(width=160, height=90, edit=edit), render=True)
+    ws, plan = Workspace(tmp_path), ProjectPlan(width=160, height=90, edit=edit)
+    result = render_project(ws, plan, render=True)
     assert result["linked_picture"] and result["qa"]["frames"] == 24
 
+    run = project_render._run
 
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
+    def interrupt_mux(folder, args):
+        output = folder / Path(args[-1])
+        if output.name == "preview.mp4":
+            output.write_bytes(b"partial")
+            raise OSError("disk full")
+        return run(folder, args)
+
+    monkeypatch.setattr(project_render, "_run", interrupt_mux)
+    with pytest.raises(OSError, match="disk full"):
+        render_project(ws, plan, render=True, reuse=False)
+    assert not list((tmp_path / "output/.clipflow-tmp").iterdir())
+    assert list((tmp_path / "output/mcp").glob("project-*/*.mp4")) == [tmp_path / result["output"]]
+
+
 def test_only_joined_shots_render_together_and_finished_shots_are_encoded_once(tmp_path):
     av = pytest.importorskip("av")
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=5", "-f", "lavfi",
-         "-i", "sine=f=440:d=8", str(tmp_path / "test.mp4")],
-        check=True,
-    )
+    _test_video(tmp_path, 5)
     clips = [
         dict(asset_path="test.mp4", source_start=0.5 + i, source_end=1 + i, timeline_start=i / 2, timeline_end=i / 2 + 0.5,
              effect_stack=dict(effects=[dict(kind="transform", scale=1.1)]) if i == 3 else None)
@@ -252,3 +230,16 @@ def test_only_joined_shots_render_together_and_finished_shots_are_encoded_once(t
     plan.edit.clips[0].source_end += 0.125
     changed = render_project(ws, plan, render=True)
     assert [b["cached"] for b in changed["blocks"]] == [False, True, True, True]
+
+    # Agents delete old project folders to free the disk. The finished shots must outlive them.
+    for folder in (tmp_path / "output/mcp").glob("project-*"):
+        assert not [path for path in folder.glob("*.mp4") if path.name != "preview.mp4"]
+        shutil.rmtree(folder)
+    again = render_project(ws, plan, render=True)
+    assert all(b["cached"] for b in again["blocks"]) and again["qa"]["clock_ok"]
+
+    shots = sorted(ws.cache_path("picture").glob("*.json"))
+    os.utime(shots[0], (1, 1))
+    project_render._trim_pictures(ws, limit=1)
+    left = sorted(ws.cache_path("picture").glob("*.json"))
+    assert left == shots[1:] and not shots[0].with_suffix(".mp4").exists()

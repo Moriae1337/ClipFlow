@@ -11,7 +11,7 @@ from PIL import Image, ImageChops, ImageDraw
 
 from clipflow.core.files import digest_json, write_json_atomic
 from clipflow.core.workspace import STILL_SUFFIXES, Workspace
-from clipflow.picture.overlays.assets import entries, matches_labels, materialize, still
+from clipflow.picture.overlays.assets import LIBRARY_PREFIXES, entries, matches_labels, materialize, still
 
 
 class LocalOverlays:
@@ -33,13 +33,13 @@ class LocalOverlays:
 
     def _path(self, key: str) -> str:
         """Keep library references portable and reject arbitrary filesystem IDs."""
-        if key.startswith(("shared:", "project:")):
+        if key.startswith(LIBRARY_PREFIXES):
             self.workspace.visual_asset(key)
             return key
         provider, _, key = key.partition(":")
         if provider != "local" or not key:
             raise ValueError("Unknown overlay provider or invalid asset ID")
-        if key.startswith(("shared:", "project:")):
+        if key.startswith(LIBRARY_PREFIXES):
             raise ValueError("Use the original shared asset ID")
         path = Path(key)
         if path.anchor or ".." in path.parts or ":" in key:
@@ -55,7 +55,7 @@ class LocalOverlays:
         reference = self._path(key)
         root = self.workspace.root
         relative = materialize(self.workspace, reference).relative_to(root).as_posix()
-        asset_id = reference if reference.startswith(("shared:", "project:")) else "local:" + reference
+        asset_id = reference if reference.startswith(LIBRARY_PREFIXES) else "local:" + reference
         record = {"asset_id": asset_id, "provider": "local", "path": relative, "license": None}
         name = digest_json(asset_id if relative == reference else [asset_id, relative]) + ".json"
         target = self.workspace.contained(root / "output" / "mcp" / "overlay_imports" / name)
@@ -141,7 +141,7 @@ def inspect_overlay(workspace: Workspace, path: str, frames: int) -> dict:
         raise ValueError("Expected 1 to 16 frames")
     suffix = Path(path).suffix.lower()
     source = workspace.visual_asset(path)
-    ref = path if path.startswith(("shared:", "project:")) else source.relative_to(workspace.root).as_posix()
+    ref = path if path.startswith(LIBRARY_PREFIXES) else source.relative_to(workspace.root).as_posix()
     info: dict[str, Any] = dict(path=ref, fps=None, duration_seconds=None,
                 has_audio=False, has_alpha=False, sampled_transparency=False)
     if suffix in STILL_SUFFIXES:

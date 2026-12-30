@@ -1,5 +1,6 @@
 import json
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 import cv2
@@ -12,43 +13,38 @@ from clipflow.editing.project.preview import render_preview
 
 
 @pytest.fixture
-def synthetic_render_assets(tmp_path):
-    video_path = str(tmp_path / "synthetic_vid.mp4")
-    audio_path = str(tmp_path / "synthetic_aud.wav")
-    output_path = str(tmp_path / "output_preview.mp4")
-
-    # Generate 5s video
-    fps = 30.0
+def video(tmp_path):
+    path = str(tmp_path / "synthetic_vid.mp4")
     width, height = 320, 240
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    out = cv2.VideoWriter(video_path, fourcc, fps, (width, height))
-    for i in range(150):
-        frame = np.full((height, width, 3), (i * 1.5, 100, 150), dtype=np.uint8)
-        out.write(frame)
-    out.release()
+    out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), 30.0, (width, height))
+    try:
+        for i in range(150):
+            out.write(np.full((height, width, 3), (i * 1.5, 100, 150), dtype=np.uint8))
+    finally:
+        out.release()
+    return path
 
-    # Generate 5s audio
+
+@pytest.fixture
+def output(tmp_path):
+    return str(tmp_path / "output_preview.mp4")
+
+
+@pytest.fixture
+def audio(tmp_path):
+    audio_file = str(tmp_path / "synthetic_aud.wav")
     sr = 22050
     t = np.linspace(0, 5.0, int(sr * 5.0), endpoint=False)
     audio = 0.5 * np.sin(2 * np.pi * 440 * t)
-    sf.write(audio_path, audio, sr)
+    sf.write(audio_file, audio, sr)
 
-    return video_path, audio_path, output_path
+    return audio_file
 
 
-@pytest.mark.parametrize(
-    ("speed", "duration"),
-    [(0.5, 4.0)],
-)
-def test_render_playback_speed(
-    synthetic_render_assets,
-    speed,
-    duration,
-):
-    video_path, audio_path, output_path = synthetic_render_assets
-
+@pytest.mark.parametrize("speed,duration", [(0.5, 4.0), (2.0, 1.0)])
+def test_render_playback_speed(video, audio, output, speed, duration):
     clip = TimelineClip(
-        asset_path=video_path,
+        asset_path=video,
         source_start=0.0,
         source_end=2.0,
         timeline_start=0.0,
@@ -57,7 +53,7 @@ def test_render_playback_speed(
     )
 
     plan = EditPlan(
-        music_path=audio_path,
+        music_path=audio,
         music_start=0.0,
         music_end=duration,
         clips=[clip],
@@ -65,13 +61,13 @@ def test_render_playback_speed(
 
     render_preview(
         plan,
-        output_path,
+        output,
         scale_width=320,
         scale_height=240,
         fps=30,
     )
 
-    cap = cv2.VideoCapture(output_path)
+    cap = cv2.VideoCapture(output)
     try:
         assert cap.isOpened()
 
@@ -88,13 +84,12 @@ def test_render_playback_speed(
         cap.release()
 
 
-def test_a_whole_song_of_clips_renders_past_the_windows_command_limit(synthetic_render_assets, tmp_path):
+def test_a_whole_song_of_clips_renders_past_the_windows_command_limit(video, output, tmp_path):
     # Live 9e3bbd47: 173 clips gave a 40k-character graph and "The filename or extension is too long".
     from clipflow.editing.project.preview import _resolve_seek_timestamps
     from clipflow.picture.rendering.commands import assemble_preview_command
     from clipflow.picture.rendering.frame_timeline import preview_video_parts
 
-    video, _, output = synthetic_render_assets
     music = str(tmp_path / "song.wav")
     sf.write(music, np.zeros(8000 * 37), 8000)
     clips = [TimelineClip(asset_path=video, source_start=(i % 20) * .2, source_end=(i % 20) * .2 + .2,
@@ -109,19 +104,17 @@ def test_a_whole_song_of_clips_renders_past_the_windows_command_limit(synthetic_
     assert duration == pytest.approx(36, abs=0.2)
 
 
-def test_render_preview_empty_clips_error(tmp_path):
-    output_path = str(tmp_path / "output.mp4")
+def test_render_preview_empty_clips_error(output):
     edit_plan = EditPlan(music_path="audio.wav", music_start=0.0, music_end=1.0, clips=[])
 
     with pytest.raises(ValueError, match="EditPlan contains no clips"):
-        render_preview(edit_plan, output_path)
+        render_preview(edit_plan, output)
 
 
-def test_preview_replays_the_timeline_master(synthetic_render_assets, tmp_path):
+def test_preview_replays_the_timeline_master(video, audio, output, tmp_path):
     from clipflow.sound.mix.mix_render import render_mix, replace_sound
     from clipflow.sound.sound_timeline import build_edit_audio
 
-    video, audio, output = synthetic_render_assets
     plan = EditPlan(music_path=audio, music_start=1, music_end=3, clips=[
         TimelineClip(asset_path=video, source_start=0, source_end=2, timeline_start=1, timeline_end=3)
     ], dialogue_overlays=[DialogueOverlay(asset_path=audio, source_start=.25, source_end=1.25,
@@ -143,11 +136,10 @@ def test_preview_replays_the_timeline_master(synthetic_render_assets, tmp_path):
     assert decoded(output) == decoded(replay)
 
 
-def test_music_dips_softly_under_dialogue(synthetic_render_assets, tmp_path):
-    video, music, output = synthetic_render_assets
+def test_music_dips_softly_under_dialogue(video, audio, output, tmp_path):
     silent_voice = str(tmp_path / "silent_voice.wav")
     sf.write(silent_voice, np.zeros(22050), 22050)
-    plan = EditPlan(music_path=music, music_start=0, music_end=4, clips=[
+    plan = EditPlan(music_path=audio, music_start=0, music_end=4, clips=[
         TimelineClip(asset_path=video, source_start=0, source_end=4, timeline_start=0, timeline_end=4)
     ], dialogue_overlays=[DialogueOverlay(asset_path=silent_voice, source_start=0, source_end=1, timeline_start=0.8)])
     render_preview(plan, output, scale_width=320, scale_height=240, fps=30)
@@ -167,12 +159,20 @@ def test_music_dips_softly_under_dialogue(synthetic_render_assets, tmp_path):
     assert level_db(3.85, 3.95) - full == pytest.approx(0.0, abs=1.0)
 
 
-@pytest.mark.parametrize("container_offset, rate, offset_frames", [(0, "30", 0)])
-def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets, tmp_path, rate, offset_frames, container_offset):
-    """A video stream offset must not introduce a frame from the preceding shot."""
-    from fractions import Fraction
+def _frame_timing(path, frame_duration):
+    data = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+        "-show_entries", "stream=start_time,avg_frame_rate,r_frame_rate,nb_read_frames,duration:frame=best_effort_timestamp_time",
+        "-of", "json", str(path),
+    ]))
+    pts = [float(frame["best_effort_timestamp_time"]) for frame in data["frames"]]
+    assert all(abs((b - a) - frame_duration) < 2e-6 for a, b in zip(pts, pts[1:]))
+    return data["streams"][0], pts
 
-    _, audio_path, output_path = synthetic_render_assets
+
+@pytest.mark.parametrize("container_offset, rate, offset_frames", [(0, "30", 0), (0, "30", 2)])
+def test_preview_starts_at_video_relative_scene_boundary(audio, output, tmp_path, rate, offset_frames, container_offset):
+    """A video stream offset must not introduce a frame from the preceding shot."""
     source = tmp_path / "offset_source.mp4"
     frame_duration = float(1 / Fraction(rate))
     offset = offset_frames * frame_duration
@@ -181,7 +181,7 @@ def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets
         "-f", "lavfi", "-i", f"color=c=red:s=320x240:r={rate}:d=1",
         "-f", "lavfi", "-i", f"color=c=lime:s=320x240:r={rate}:d=1",
         "-f", "lavfi", "-i", f"color=c=blue:s=320x240:r={rate}:d=1",
-        "-i", audio_path,
+        "-i", audio,
         "-filter_complex",
         "[0:v]trim=end_frame=3,setpts=PTS-STARTPTS[r];"
         "[1:v]trim=end_frame=1,setpts=PTS-STARTPTS[g];"
@@ -192,24 +192,19 @@ def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets
         "-c:a", "aac", "-shortest", "-output_ts_offset", str(container_offset), str(source),
     ], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
-    metadata = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-select_streams", "v:0",
-        "-show_entries", "stream=start_time,avg_frame_rate,r_frame_rate:frame=best_effort_timestamp_time", "-of", "json", str(source),
-    ]))
+    stream, pts = _frame_timing(source, frame_duration)
     # MP4 edit lists may quantize the initial stream offset to milliseconds.
-    assert abs(float(metadata["streams"][0]["start_time"]) - offset - container_offset) < 1e-3
-    stream_rate = metadata["streams"][0].get("r_frame_rate") or metadata["streams"][0]["avg_frame_rate"]
+    assert abs(float(stream["start_time"]) - offset - container_offset) < 1e-3
+    stream_rate = stream.get("r_frame_rate") or stream["avg_frame_rate"]
     assert abs(float(Fraction(stream_rate)) - float(Fraction(rate))) < 0.01
-    pts = [float(frame["best_effort_timestamp_time"]) for frame in metadata["frames"]]
     assert len(pts) == 15
-    assert all(abs((b - a) - frame_duration) < 2e-6 for a, b in zip(pts, pts[1:]))
     start = round(3 * frame_duration, 6)
-    plan = EditPlan(music_path=audio_path, music_start=0, music_end=0.2, clips=[
+    plan = EditPlan(music_path=audio, music_start=0, music_end=0.2, clips=[
         TimelineClip(asset_path=str(source), source_start=start, source_end=start + 0.2,
                      timeline_start=0, timeline_end=0.2),
     ])
-    render_preview(plan, output_path, scale_width=320, scale_height=240)
-    capture = cv2.VideoCapture(output_path)
+    render_preview(plan, output, scale_width=320, scale_height=240)
+    capture = cv2.VideoCapture(output)
     ok, first = capture.read()
     count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
     capture.release()
@@ -220,7 +215,7 @@ def test_preview_starts_at_video_relative_scene_boundary(synthetic_render_assets
 
 
 @pytest.fixture
-def mixed_rate_sources(tmp_path, synthetic_render_assets):
+def mixed_rate_sources(tmp_path):
     """Three silent camera files with distinct rates and media-clock origins."""
     sources = []
     for index, (color, rate) in enumerate(zip(("red", "lime", "blue"), ("24", "30", "30000/1001"))):
@@ -232,7 +227,7 @@ def mixed_rate_sources(tmp_path, synthetic_render_assets):
             "-output_ts_offset", str(index), str(source),
         ], check=True, capture_output=True, text=True)
         sources.append(str(source))
-    return sources, synthetic_render_assets[1]
+    return sources
 
 
 def _decoded_colors(path):
@@ -253,31 +248,21 @@ def _decoded_colors(path):
 
 
 @pytest.mark.parametrize("fps,frame_budgets", [(24, (8, 9, 8, 9, 8, 8, 9, 8, 9))])
-def test_multisource_output_decoded_frame_budget(mixed_rate_sources, tmp_path, fps, frame_budgets):
+def test_multisource_output_decoded_frame_budget(mixed_rate_sources, audio, tmp_path, fps, frame_budgets):
     """Output rate inference must not discard a final frame after concatenation."""
-    from fractions import Fraction
-
-    sources, music = mixed_rate_sources
     clips = [TimelineClip(
-        asset_path=sources[i % 3], source_start=.2, source_end=.55,
+        asset_path=mixed_rate_sources[i % 3], source_start=.2, source_end=.55,
         timeline_start=i * .35, timeline_end=(i + 1) * .35,
     ) for i in range(9)]
-    plan = EditPlan(music_path=music, music_start=0, music_end=9 * .35, clips=clips)
+    plan = EditPlan(music_path=audio, music_start=0, music_end=9 * .35, clips=clips)
     output = tmp_path / "mixed-preview.mp4"
     render_preview(plan, str(output), scale_width=320, scale_height=180, fps=fps)
 
     # Literal budgets are independently calculated from global output boundaries.
     expected = [(2, 1, 0)[i % 3] for i, count in enumerate(frame_budgets) for _ in range(count)]
     assert _decoded_colors(output) == expected
-    probe = json.loads(subprocess.check_output([
-        "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
-        "-show_entries", "stream=nb_read_frames,avg_frame_rate,duration:frame=best_effort_timestamp_time",
-        "-of", "json", str(output),
-    ]))
-    stream = probe["streams"][0]
+    stream, pts = _frame_timing(output, 1 / fps)
     assert int(stream["nb_read_frames"]) == sum(frame_budgets)
     assert Fraction(stream["avg_frame_rate"]) == fps
     assert abs(float(stream["duration"]) - sum(frame_budgets) / fps) < 1e-5
-    pts = [float(frame["best_effort_timestamp_time"]) for frame in probe["frames"]]
     assert pts[0] == 0
-    assert all(abs((b - a) - 1 / fps) < 2e-6 for a, b in zip(pts, pts[1:]))

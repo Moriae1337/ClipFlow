@@ -24,11 +24,11 @@
 
 # ClipFlow services
 
-- Check `project_context(guide_for="services")` before asking for an API key. A sandbox or a different Windows profile may hide saved credentials. Distinguish local visibility from verified access. Use `search_online(action="fish_status", options={})` for an authorized Fish Audio check. Never print credentials.
+- Check `context.services` in `clipflow doctor` before asking for an API key. A sandbox or a different Windows profile may hide saved credentials. Distinguish local visibility from verified access. Use `search_online(action="fish_status", options={})` for an authorized Fish Audio check. Never print credentials.
 
 # ClipFlow skills
 
-- For editing work use the `clipflow-*` skills, starting with `clipflow-editing`. Open each when you reach that work. For custom Python effects, call `project_context(guide_for="docs", action="python-rendering")`.
+- For editing work use the `clipflow-*` skills, starting with `clipflow-editing`. Open each when you reach that work. For custom Python effects, read `.agents/skills/clipflow-performance/references/python-rendering.md`.
 
 - For any new or revised skill, identify a decision the agent misses or handles inconsistently without the skill. State how to recognize a better result.
 - Prefer concrete observations, techniques, trade-offs and exceptions. Cut generic advice and duplicated MCP schemas. Keep the entry point short and load detailed references only when relevant.
@@ -37,6 +37,7 @@
 # Collaboration workflow
 
 - Work autonomously within the user's requested scope in small, reviewable steps. Run relevant checks and report results and limitations.
+- For experiments and edits, import `temporary_work` from `clipflow.editing.scratch` and use `with temporary_work(workspace) as tmp:` for disposable input copies, indexes, logs, frames, proxies and build files. Point isolated experiment subprocesses' `CLIPFLOW_CACHE_DIR` at `tmp / "cache"`. Wait for workers before exiting. Keep originals, scripts, revision dependencies, drafts awaiting approval, reports and deliverables outside `tmp`.
 - Commit directly on main; do not create feature branches.
 - Never add Claude or any AI assistant as a co-author or attribution (no `Co-Authored-By`, "Generated with" or similar lines) in commit messages or pull requests.
 - Explain Applied AI/ML terms in plain language, using short project examples. Clearly distinguish proposed behavior from implemented and verified behavior.

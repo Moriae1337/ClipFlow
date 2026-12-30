@@ -1,6 +1,7 @@
 """Check Blender command construction and version detection."""
 
 import json
+import os
 import subprocess
 from fractions import Fraction
 from pathlib import Path
@@ -16,6 +17,7 @@ from clipflow.picture.blender.blender_checks import (
 )
 from clipflow.picture.blender.blender_render import (
     blender_render_command,
+    collect_finished_frames,
     preview_blender_graphics,
     render_blender,
     render_blender_graphics,
@@ -349,7 +351,10 @@ def test_preview_requires_trust(render, preview_request):
 
 
 @patch("clipflow.picture.blender.blender_render.subprocess.run")
-@pytest.mark.parametrize("message,devices", [(b"Error: System is out of memory", ["card", "processor"])])
+@pytest.mark.parametrize("message,devices", [
+    (b"Error: System is out of memory", ["card", "processor"]),
+    (b"Error: invalid property", ["card"]),
+])
 def test_only_a_card_failure_renders_again_on_the_processor(run, blender_scene, message, devices, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_BLENDER_DEVICE", "auto")
     used = []
@@ -368,6 +373,19 @@ def test_only_a_card_failure_renders_again_on_the_processor(run, blender_scene, 
         work = render_blender(**blender_scene, trusted=True)
         assert list(blender_scene["output_root"].iterdir()) == [work]
     assert used == devices
+
+
+def test_stopped_render_keeps_all_but_the_newest_frame(tmp_path):
+    work = tmp_path / "work"
+    for name, stamp in (("kept/frame_000009.png", 1), ("frames/frame_000001.png", 3), ("frames/frame_000002.png", 2)):
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        os.utime(path, (stamp, stamp))
+    assert collect_finished_frames(work, tmp_path / "saved") == 2
+    assert {path.name for path in (tmp_path / "saved").iterdir()} == {"frame_000002.png", "frame_000009.png"}
+    assert collect_finished_frames(tmp_path / "missing", tmp_path / "none") == 0
+    assert not (tmp_path / "none").exists()
 
 
 @pytest.mark.parametrize("system, place", [

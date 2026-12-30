@@ -1,14 +1,2 @@
 # Shorten a long conversation earlier. ClipFlow then sends the steps and the user's rules again.
 model_auto_compact_token_limit = 100000
-
-[mcp_servers.clipflow.env]
-CLIPFLOW_SCOPED_INSPECTION = "1"
-
-[mcp_servers.clipflow.tools.project_context]
-approval_mode = "approve"
-
-[mcp_servers.clipflow.tools.inspect_media]
-approval_mode = "approve"
-
-[mcp_servers.clipflow.tools.inspect_catalog]
-approval_mode = "approve"

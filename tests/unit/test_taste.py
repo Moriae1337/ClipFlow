@@ -36,12 +36,16 @@ def test_the_users_own_lines_stay(memory):
     assert memory.read_text(encoding="utf-8").splitlines() == ["My notes", "", "* Slow endings.", "plain line", "- Soft glow."]
 
 
+def _rules(extra=0):
+    return "".join(f"- Rule {i}\n" for i in range(taste.MAX_RULES + extra))
+
+
 def test_a_full_list_needs_a_choice(memory):
-    memory.write_text("".join(f"- Rule {i}\n" for i in range(taste.MAX_RULES)))
+    memory.write_text(_rules())
     with pytest.raises(ValueError, match="which one to replace"):
         taste.remember("One more")
     assert taste.remember("One more", replace="Rule 3")["free"] == 0
-    memory.write_text("".join(f"- Rule {i}\n" for i in range(taste.MAX_RULES + 2)))
+    memory.write_text(_rules(2))
     report = taste.report()
     assert len(report["user_rules"]) == taste.MAX_RULES and "2 more rules" in report["about_rules"]
 
@@ -82,7 +86,7 @@ def test_the_player_warns_when_the_agent_gets_only_a_part(memory):
     seen = taste.report()["user_rules"][0]
     assert len(seen) < 201 and taste.remember("Short.", replace=seen)["rules"] == ["Short."]
     assert taste.describe()["warning"] == ""
-    memory.write_text("".join(f"- Rule {i}\n" for i in range(taste.MAX_RULES + 1)))
+    memory.write_text(_rules(1))
     assert "first 20 rules" in taste.describe()["warning"]
     memory.write_bytes("- \u0406\n".encode("cp1251"))
     assert "UTF-8" in taste.describe()["error"]
@@ -91,6 +95,7 @@ def test_the_player_warns_when_the_agent_gets_only_a_part(memory):
 def test_agents_saving_together_keep_every_rule(memory):
     from concurrent.futures import ThreadPoolExecutor
 
+    rules = [f"Rule {i}" for i in range(12)]
     with ThreadPoolExecutor(8) as pool:
-        list(pool.map(taste.remember, [f"Rule {i}" for i in range(12)]))
-    assert sorted(taste.remember()["rules"]) == sorted(f"Rule {i}" for i in range(12))
+        list(pool.map(taste.remember, rules))
+    assert sorted(taste.remember()["rules"]) == sorted(rules)

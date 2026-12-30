@@ -1,6 +1,8 @@
 """Validate and render an editable project with independent picture and sound."""
 
+import errno
 import json
+import logging
 import os
 import shutil
 import time
@@ -8,27 +10,26 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from contextvars import copy_context
+from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from typing import Optional, Union
 from uuid import uuid4
 
 from clipflow.core import processes
-from clipflow.core.contracts.composition import Composition
-from clipflow.core.contracts.layer import VisualLayer
 from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
-from clipflow.core.contracts.sound.audio_timeline import AudioLock
-from clipflow.core.files import digest_json, source_signature, write_json_atomic
+from clipflow.core.contracts.sound.audio_timeline import AudioLock, AudioTimeline
+from clipflow.core.files import digest_json, publish_new, source_signature, write_json_atomic
 from clipflow.core.hardware import available_memory
 from clipflow.core.plans import load_project_plan
 from clipflow.core.processes import timed_operation
 from clipflow.core.workspace import Workspace
+from clipflow.editing import scratch
 from clipflow.editing.project.preview import render_picture
 from clipflow.editing.project.project_join import (
     copy_pieces,
     input_args,
     project_inputs,
-    render_project_layers,
     tagged_bt709,
 )
 from clipflow.editing.project.qa import inspect_output, trace_block
@@ -40,8 +41,9 @@ from clipflow.picture.rendering.commands import (
 )
 from clipflow.picture.rendering.frame_timeline import timeline_video_parts
 from clipflow.picture.rendering.mapped_renderer import validate_dialogue
-from clipflow.sound.mix_revision import read_audio_version
 from clipflow.sound.sound_timeline import audio_media, build_edit_audio, mix_audio
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -222,6 +224,56 @@ def _plain(clip):
     return clip.speed == 1 and clip.time_map is None and not clip.framing and not clip.effect_stack
 
 
+PICTURE_CACHE_BYTES = 1024**3
+# A render that runs beside this one may already have chosen a shot without opening it yet.
+_SHOT_IN_USE_SECONDS = 3600
+
+
+def _keep_shot(cache, key, picture, trace):
+    """Move a rendered shot into the cache, so removing old project folders does not lose it.
+
+    Returns:
+        The shot's new place, or its old one when the cache cannot take it.
+    """
+    stored = cache.with_suffix(".mp4")
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.replace(picture, stored)
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+            shutil.copyfile(picture, stored)
+            picture.unlink()
+        write_json_atomic(cache, dict(key=key, signature=source_signature(stored), trace=trace), overwrite=True)
+    except OSError as error:  # A full disk or a reader holding the older copy. The render itself is fine.
+        logger.warning("Shot not cached: %s", error)
+        return picture if picture.is_file() else stored
+    return stored
+
+
+def _trim_pictures(ws, limit=PICTURE_CACHE_BYTES):
+    """Drop the shots unused for the longest time once they take too much of the disk."""
+    folder = ws.cache_path("picture")
+    if not folder.is_dir():
+        return
+    shots = []
+    for entry in folder.glob("*.json"):
+        try:
+            shots.append((entry.stat().st_mtime, entry.with_suffix(".mp4").stat().st_size, entry))
+        except FileNotFoundError:  # Entries of older versions point into a project folder.
+            entry.unlink(missing_ok=True)
+    total = sum(size for _, size, _ in shots)
+    # A nearly full disk keeps a smaller cache.
+    limit = min(limit, (total + shutil.disk_usage(folder).free) // 2)
+    for used, size, entry in sorted(shots):
+        if total <= limit or time.time() - used < _SHOT_IN_USE_SECONDS:
+            break
+        entry.with_suffix(".mp4").unlink(missing_ok=True)
+        entry.unlink(missing_ok=True)
+        total -= size
+
+
 def _piece(ws, folder, p, edit, block, reuse, encoder):
     offset, index, length = block
     duration = length / p.fps
@@ -255,9 +307,10 @@ def _piece(ws, folder, p, edit, block, reuse, encoder):
     if reuse and cache.is_file():
         try:
             saved = json.loads(cache.read_bytes())
-            picture = ws.video(saved["path"], allow_generated=True)
+            picture = cache.with_suffix(".mp4")
             if saved["key"] == key and source_signature(picture) == saved["signature"]:
                 if not ordinary or saved.get("trace"):
+                    os.utime(cache)  # The least recently used shots go first.
                     return picture, True, saved.get("trace")
         except (OSError, KeyError, ValueError, TypeError):
             pass
@@ -274,10 +327,7 @@ def _piece(ws, folder, p, edit, block, reuse, encoder):
             "-frames:v", str(length), *encoder, "-pix_fmt", "yuv420p", str(picture),
         ])
     if reuse:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        entry = dict(key=key, path=picture.relative_to(ws.root).as_posix(),
-                     signature=source_signature(picture), trace=trace)
-        write_json_atomic(cache, entry, overwrite=True)
+        picture = _keep_shot(cache, key, picture, trace)
     return picture, False, trace
 
 
@@ -310,13 +360,12 @@ def _concat(pieces, fps, origin):
     return args, f"{labels}concat=n={len(pieces)}:v=1:a=0,settb=1/{fps},setpts={origin}"
 
 
-def _animate(ws, folder, pieces, animation):
+def _animate(ws, folder, pieces, animation, output):
     """Keep a clean silent base for the animation."""
     from clipflow.picture.animation.snapshots import snapshot
     from clipflow.picture.rendering.animation_video import render_video
 
     base = folder / "picture.mp4"
-    output = folder / "animation.mp4"
     fps = animation.rate.numerator
     args, graph = _concat(pieces, fps, "N")
     _run(folder, [
@@ -339,7 +388,13 @@ def with_checked_audio(ws, plan: ProjectPlan, audio_lock: Optional[AudioLock] = 
             return plan
         validate_dialogue(plan.edit)
         return plan.model_copy(update={"audio": build_edit_audio(plan.edit)})
-    _, checked = read_audio_version(ws, lock.path, lock.version)
+    source = ws.contained(ws.root / lock.path)
+    if source.name != "audio.json" or not source.is_file():
+        raise ValueError("Expected a workspace audio.json file.")
+    raw = source.read_bytes()
+    if sha256(raw).hexdigest() != lock.version:
+        raise ValueError("Audio plan version conflict.")
+    checked = AudioTimeline.model_validate(json.loads(raw))
     if plan.audio is not None and checked != plan.audio:
         raise ValueError("Project audio differs from the checked plan.")
     return plan.model_copy(update={"audio": checked, "audio_lock": lock})
@@ -348,12 +403,11 @@ def with_checked_audio(ws, plan: ProjectPlan, audio_lock: Optional[AudioLock] = 
 class _ProjectJob:
     """One validated project, ready to inspect, revise or render.
 
-    Creating it checks the plan, sound, animation and layers and fills `report`. No media is rendered.
+    Creating it checks the plan, sound and animation and fills `report`. No media is rendered.
     """
 
     def __init__(self, ws: Workspace, plan: Union[ProjectPlan, str], start=0, end=None, *, render=False,
-                 qa_policy: Optional[ReviewPolicy] = None, audio_lock: Optional[AudioLock] = None,
-                 replacement: tuple[str, str, bool] | None = None):
+                 qa_policy: Optional[ReviewPolicy] = None, audio_lock: Optional[AudioLock] = None):
         self.ws, self.qa_policy = ws, qa_policy
         if isinstance(plan, str):
             plan = load_project_plan(ws, plan)
@@ -368,9 +422,6 @@ class _ProjectJob:
             self.edit, self.files = _prepare(ws, self.plan, self.total)
         self.report = self._describe()
         self.animation = self._check_animation(render) if self.plan.animation else None
-        if replacement is not None and not self.plan.layers:
-            raise ValueError("Project has no visual layers")
-        self.binding = self._bind_layers(replacement) if self.plan.layers else None
 
     def _describe(self) -> dict:
         """Start the report with the range, the sound in use and known limits."""
@@ -382,7 +433,7 @@ class _ProjectJob:
             linked_picture=bool(self.edit.transitions),
             sound="AudioTimeline",
             compatibility=[
-                "H.264 preview is lossy with flattened layers. picture_encodes counts its lossy passes.",
+                "H.264 preview is lossy. picture_encodes counts its lossy passes.",
                 "Full mix and title clocks retained even for ranges. Check speech across retimes manually.",
                 "Markers are metadata. Source PTS matches are estimates, not lip-sync measurements.",
             ],
@@ -416,59 +467,10 @@ class _ProjectJob:
             raise ValueError(f"Animation effects need prepared mask frames: {', '.join(blocked)}.")
         return animation
 
-    def _bind_layers(self, replacement):
-        """Check layer sources and masks against this exact cut, after replacing one source if asked."""
-        from clipflow.picture.overlays.composition_layers import (
-            check_alpha_replacement,
-            prepare_project_layers,
-            prepare_source_replacement,
-        )
-
-        ws, p = self.ws, self.plan
-        # A timeline mask must not follow different cuts or changed source media.
-        sources = {path: source_signature(Path(path)) for path in {c.asset_path for c in self.edit.clips}}
-        identity = digest_json([p.edit.model_dump(mode="json"), p.animation, sources, p.width, p.height, p.fps])
-        base = VisualLayer(id="base", source_id="@edit:" + identity, duration_frames=self.total)
-        scene = Composition(
-            id="project", width=p.width, height=p.height,
-            fps_num=p.fps, duration_frames=self.total, layers=(base, *p.layers),
-        )
-        if replacement is None:
-            binding = prepare_project_layers(ws, scene)
-        else:
-            layer_id, source, allow_alpha_loss = replacement
-            binding = prepare_project_layers(ws, prepare_source_replacement(ws, scene, layer_id, source))
-            check_alpha_replacement(ws, scene, binding[0], layer_id, allow_alpha_loss)
-        layers = binding[0].layers
-        self.plan = p.model_copy(update={"layers": layers[1:]})
-        self.report["layers"] = {
-            "order": [layer.id for layer in layers],
-            "validation": "sources_and_masks",
-            "render_supported": True,
-            "mask_source_id": base.source_id,
-        }
-        self.report["compatibility"].append(
-            "Project layers use 8-bit SDR BT.709 after grading. "
-            "Untagged inputs are interpreted as BT.709. Layer audio is ignored. No native project layer export."
-        )
-        return binding
-
     def _snapshot(self) -> dict:
         """Keep default audio linked to the edit when saving a project revision."""
         plan = self.plan.model_copy(update={"audio": None}) if self.derived_audio else self.plan
         return plan.model_dump(mode="json")
-
-    def save_revision(self, layer_id: str) -> dict:
-        """Write the revised plan to a new folder without rendering it."""
-        payload = self._snapshot()
-        encoded = json.dumps(payload, indent=2, allow_nan=False).replace("\n", os.linesep).encode("utf-8")
-        if len(encoded) > 16 * 1024 * 1024:
-            raise ValueError("Project JSON exceeds 16 MiB")
-
-        path = self.ws.create_run("project-" + uuid4().hex) / "project.json"
-        write_json_atomic(path, payload, overwrite=False)
-        return dict(self.report, plan=path.relative_to(self.ws.root).as_posix(),
-                    revision=digest_json(payload), layer_id=layer_id)
 
     def render(self, reuse: bool) -> dict:
         """Render the range, inspect it and save the plan and report beside the video."""
@@ -476,8 +478,13 @@ class _ProjectJob:
         self.folder = folder = ws.create_run("project-" + uuid4().hex)
         write_json_atomic(folder / "project.json", self._snapshot(), overwrite=False)
         blocks, anchors = self._choose_blocks()
-        pieces, rows, sound, once = self._render_pieces(blocks, reuse)
-        mix, copied = self._join(pieces, blocks[0][0], sound, once)
+        with scratch.temporary_work(ws.root) as temporary:
+            pieces, rows, sound, once = self._render_pieces(blocks, reuse, temporary)
+            mix, copied = self._join(pieces, blocks[0][0], sound, once, temporary)
+        try:
+            _trim_pictures(ws)
+        except OSError as error:  # Another render may still read a shot.
+            logger.warning("Shot cache not trimmed: %s", error)
         report["picture_encodes"] = 1 if copied else 2
         output = folder / "preview.mp4"
         with _stage(self.seconds, "qa", frames=self.end - self.start):
@@ -502,7 +509,7 @@ class _ProjectJob:
                 blocks.append((cursor, index, length))
         return blocks, anchors
 
-    def _render_pieces(self, blocks, reuse):
+    def _render_pieces(self, blocks, reuse, temporary):
         """Render the blocks in parallel while the sound is mixed beside them.
 
         Returns:
@@ -510,11 +517,11 @@ class _ProjectJob:
         """
         from clipflow.picture.rendering.enhance.interpolation import project_models
 
-        ws, folder, p, edit = self.ws, self.folder, self.plan, self.edit
+        ws, p, edit = self.ws, self.plan, self.edit
         # Without effects over the whole picture, each shot is encoded once and then copied into the result.
         whole = blocks[0][0] == self.start and blocks[-1][0] + blocks[-1][2] == self.end
-        once = whole and not (p.lut or p.adjustments or p.animation or self.binding)
-        # The same settings in both cases let a new layer or grade reuse shots that are already rendered.
+        once = whole and not (p.lut or p.adjustments or p.animation)
+        # The same settings in both cases let a new grade reuse shots that are already rendered.
         quality = p.crf if once else min(p.crf, REENCODED_CRF)
         encoder = final_encoder(quality)
         # Joined shots share one header, so matching color tags belong in every piece. LUTs keep their untagged input.
@@ -528,7 +535,7 @@ class _ProjectJob:
                 clock = time.monotonic()
 
                 def encode(settings):
-                    return _piece(ws, folder, p, edit, block, reuse, (*settings, *self.tags))
+                    return _piece(ws, temporary, p, edit, block, reuse, (*settings, *self.tags))
 
                 path, hit, trace = _encode(encode, encoder, quality)
                 timing["cached"] = hit
@@ -540,7 +547,7 @@ class _ProjectJob:
         beside.shutdown(wait=False)
         with _stage(self.seconds, "pieces", blocks=len(blocks)), project_models():
             # Effect frames are float32 RGBA, so larger canvases keep fewer shots in memory.
-            results = render_blocks(blocks, edit, build, workers=3 if p.width * p.height <= 1920 * 1088 else 2)
+            results = render_blocks(blocks, edit, build, workers=MAX_WORKERS if p.width * p.height <= 1920 * 1088 else 2)
         pieces, rows = [], []
         for (offset, index, _), (path, hit, trace, spent) in zip(blocks, results):
             pieces.append(path)
@@ -548,30 +555,30 @@ class _ProjectJob:
             rows.append(dict(frame=offset, **block, cached=hit, seconds=spent, first_input=trace))
         return pieces, rows, sound, once
 
-    def _join(self, pieces, origin, sound, once):
-        """Join the pieces with animation, layers and sound into `preview.mp4`.
+    def _join(self, pieces, origin, sound, once, temporary):
+        """Join the pieces with animation and sound into `preview.mp4`.
 
         Returns:
             The mix report and whether the picture was copied without another encode.
         """
         folder, p = self.folder, self.plan
-        copied = folder / "picture.mp4" if once else None
+        copied = temporary / "picture.mp4" if once else None
         if copied and not copy_pieces(pieces, copied, p.fps):
             copied = None
         # A copied picture is final, so its pieces are not opened again.
-        with nullcontext(pieces) if copied else project_inputs(folder, pieces) as inputs:
+        with nullcontext(pieces) if copied else project_inputs(temporary, pieces) as inputs:
             if p.animation:
                 with _stage(self.seconds, "animation", frames=self.total):
-                    animated, self.report["animation"] = _animate(self.ws, folder, inputs, self.animation)
+                    animated, self.report["animation"] = _animate(
+                        self.ws, folder, inputs, self.animation, temporary / "animation.mp4")
                 inputs = [animated]
-            with _stage(self.seconds, "finish", frames=self.end - self.start, layers=len(p.layers)):
-                mix, warnings = self._finish(inputs, origin, sound.result(), copied)
-        self.report["compatibility"].extend(warnings)
-        if copied:
-            copied.unlink()
+            with _stage(self.seconds, "finish", frames=self.end - self.start):
+                preview = temporary / "preview.mp4"
+                mix = self._finish(inputs, origin, sound.result(), copied, preview)
+                publish_new(preview, folder / "preview.mp4")
         return mix, copied is not None
 
-    def _finish(self, pieces, origin, sound, copied):
+    def _finish(self, pieces, origin, sound, copied, preview):
         """Finish picture and sound. A copied picture needs only its soundtrack."""
         p, folder = self.plan, self.folder
         fps, start, end = p.fps, self.start, self.end
@@ -583,9 +590,9 @@ class _ProjectJob:
         if copied is not None:
             _run(folder, [
                 "-i", str(copied), "-i", str(master), "-filter_complex", f"[1:a]{audio}",
-                "-map", "0:v", "-map", "[a]", "-c:v", "copy", *mux, "preview.mp4",
+                "-map", "0:v", "-map", "[a]", "-c:v", "copy", *mux, str(preview),
             ])
-            return mix, []
+            return mix
 
         args, concat = _concat(pieces, fps, f"N+{origin}")
         graph = [concat]
@@ -596,20 +603,12 @@ class _ProjectJob:
                 f"eq=contrast={a.contrast}:brightness={a.brightness}:saturation={a.saturation}:"
                 f"gamma={a.gamma}:enable='between(t,{a.start / fps - 0.000001},{(a.end or self.total) / fps - 0.000001})'"
             )
-        if self.binding:
-            # Grade on the absolute project clock, then pipe only the requested frames.
-            graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS")
-            picture_inputs, graded = args, graph
-            args = []
-            graph = [f"[0:v]settb=1/{fps},setpts=N+{start}",
-                     "scale=flags=area:out_color_matrix=bt709:out_range=tv", "format=yuv420p"]
-            origin = start
         args += ["-i", str(master)]
         # Raw YUV pipes lose tags. Restore them on frames before encoder negotiation.
-        if self.binding or self.tags:
+        if self.tags:
             graph.append("setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709")
         graph.append(f"trim=start_frame={start - origin}:end_frame={end - origin},setpts=PTS-STARTPTS[v]")
-        audio_input = 1 if self.binding else len(pieces)
+        audio_input = len(pieces)
 
         def encode(encoder):
             output = args + [
@@ -617,13 +616,10 @@ class _ProjectJob:
                 "-map", "[v]", "-map", "[a]", "-r", str(fps), "-pix_fmt", "yuv420p",
                 *encoder, *mux,
             ]
-            if not self.binding:
-                _run(folder, [*output, "preview.mp4"])
-                return []
-            output += ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
-            return render_project_layers(folder, self.binding, start, end, picture_inputs, graded, output)
+            _run(folder, [*output, str(preview)])
 
-        return mix, _encode(encode, final_encoder(p.crf), p.crf, folder / "preview.mp4")
+        _encode(encode, final_encoder(p.crf), p.crf, preview)
+        return mix
 
 
 def render_project(
@@ -634,15 +630,3 @@ def render_project(
     """Validate first. Explicit rendering publishes a snapshot and a frame-range preview."""
     job = _ProjectJob(ws, plan, start, end, render=render, qa_policy=qa_policy, audio_lock=audio_lock)
     return job.render(reuse) if render else job.report
-
-
-def replace_project_source(
-    ws: Workspace,
-    plan: Union[ProjectPlan, str],
-    layer_id: str,
-    source: str,
-    allow_alpha_loss: bool = False,
-) -> dict:
-    """Save a validated project revision without rendering media."""
-    job = _ProjectJob(ws, plan, replacement=(layer_id, source, allow_alpha_loss))
-    return job.save_revision(layer_id)

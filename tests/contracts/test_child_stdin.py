@@ -7,7 +7,8 @@ import sys
 import textwrap
 from pathlib import Path
 
-PACKAGE = Path(__file__).resolve().parents[2] / "clipflow"
+from tests.helpers.paths import PACKAGE
+
 # The preview base command is run by preview.py with stdin=subprocess.DEVNULL.
 RUN_WITH_DEVNULL = {"picture/rendering/commands.py"}
 
@@ -21,7 +22,7 @@ def test_every_literal_ffmpeg_command_disables_stdin_interaction():
     unguarded = []
     for path in sorted(PACKAGE.rglob("*.py")):
         source = path.read_text(encoding="utf-8")
-        if '"ffmpeg"' not in source:
+        if "ffmpeg" not in source:
             continue
         for node in ast.walk(ast.parse(source)):
             if not isinstance(node, (ast.List, ast.Tuple)) or len(node.elts) <= 2:

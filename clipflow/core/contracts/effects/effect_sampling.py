@@ -2,14 +2,15 @@
 
 from dataclasses import dataclass
 from hashlib import sha256
-from math import floor, isfinite
-from typing import Any, ClassVar, Mapping, Tuple, Union
+from math import cos, floor, isfinite, radians, sin
+from typing import Annotated, Any, ClassVar, Mapping, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, StrictFloat, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, ValidationInfo, field_validator
 
-from clipflow.core.contracts.scalar_curve import ScalarCurve, key_values
+from clipflow.core.contracts.scalar_curve import ScalarCurve, check_progress, key_values
 
 Animated = Union[StrictFloat, ScalarCurve]
+Color = Annotated[str, Field(pattern=r"^#[0-9a-fA-F]{6}$")]
 
 
 def check_canvas(width: int, height: int) -> None:
@@ -18,20 +19,26 @@ def check_canvas(width: int, height: int) -> None:
         raise ValueError("Canvas dimensions must be positive integers.")
 
 
-def check_progress(progress: float) -> None:
-    """Validate normalized progress even for an empty stack."""
-    if type(progress) not in (float, int) or not 0 <= progress <= 1:
-        raise ValueError("Progress must be a finite number from 0 to 1.")
+def sample_scalar(parameter: Animated, progress: float) -> float:
+    """Validate progress once for both curves and constants."""
+    if isinstance(parameter, ScalarCurve):
+        return parameter.value_at(progress)
+    check_progress(progress)
+    return parameter
 
 
 def resolve(parameter: Animated, progress: float, unit: int = 1) -> float:
     """Sample an effect parameter, optionally converting fractions to pixels."""
-    check_progress(progress)
-    value = parameter.value_at(progress) if isinstance(parameter, ScalarCurve) else parameter
-    value *= unit
+    value = sample_scalar(parameter, progress) * unit
     if not isfinite(value):
         raise ValueError("Sampled parameter must be finite.")
     return value
+
+
+def unit_direction(degrees: float) -> tuple[float, float]:
+    """Return a unit vector with rounding that keeps axis-aligned directions exact."""
+    angle = radians(degrees % 360)
+    return round(cos(angle), 15), round(sin(angle), 15)
 
 
 def noise_channels(seed: int, position: float) -> Tuple[float, float, float]:
@@ -51,8 +58,7 @@ def noise_channels(seed: int, position: float) -> Tuple[float, float, float]:
 
 def nonnegative_keys(parameter: Animated) -> Animated:
     """Check constant or keyed lengths before evaluating intermediate values."""
-    values = (key.value for key in parameter.keys) if isinstance(parameter, ScalarCurve) else (parameter,)
-    if any(v < 0 for v in values):
+    if any(v < 0 for v in key_values(parameter)):
         raise ValueError("Lengths must be nonnegative.")
     return parameter
 
@@ -87,6 +93,14 @@ def check(name: str, value: float, spec: Control) -> float:
     return within(name, value, spec.low, spec.high)
 
 
+def check_controls(label: str, specs: dict[str, Control], mix: Animated, params: dict[str, Animated]) -> None:
+    """Check the mix and each known parameter at every key before sampling."""
+    for name, value in [("mix", mix), *params.items()]:
+        spec = strength if name == "mix" else specs[name]
+        for number in key_values(value):
+            check(f"{label}.{name}", number, spec)
+
+
 def bounds(controls: dict[str, Control]) -> dict[str, tuple[float, float]]:
     """Give the lowest and highest value of each control."""
     return {name: (spec.low, spec.high) for name, spec in controls.items()}
@@ -115,3 +129,8 @@ class Bounded(BaseModel):
     def at(self, name: str, progress: float) -> float:
         """Sample a bounded field, rejecting Bézier excursions between valid keys."""
         return within(name, resolve(getattr(self, name), progress), *self.limits[name])
+
+
+def pixel_center(effect: Bounded, progress: float, width: int, height: int) -> tuple[float, float]:
+    """Map a normalized pivot to raster coordinates with pixel centers at integer indices."""
+    return effect.at("center_x", progress) * width - 0.5, effect.at("center_y", progress) * height - 0.5

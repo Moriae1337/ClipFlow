@@ -2,22 +2,18 @@
 
 import json
 import sqlite3
-from contextlib import closing
 
 import pytest
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment, WordTimestamp
+from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.source.dialogue.transcript_store import get_transcript, save_transcript
 
 
 @pytest.fixture
-def database(tmp_path):
-    from clipflow.core.migrations import migrate
-    from clipflow.core.sqlite import connect_sqlite
-
-    path = tmp_path / "library.sqlite3"
-    with closing(connect_sqlite(path)) as connection:
-        migrate(connection)
-        yield connection, path
+def connection(tmp_path):
+    with SourceCatalog(tmp_path / "library.sqlite3") as catalog:
+        yield catalog.connection
 
 
 @pytest.fixture
@@ -41,20 +37,14 @@ def analysis():
     )
 
 
-def test_duplicate_import_reuses_the_revision_without_duplicating_segments(database, analysis):
-    from clipflow.source.dialogue.transcript_store import save_transcript
-
-    connection, _ = database
+def test_duplicate_import_reuses_the_revision_without_duplicating_segments(connection, analysis):
     first = save_transcript(connection, "source", analysis)
     assert save_transcript(connection, "source", analysis) == first
     assert connection.execute("SELECT count(*) FROM transcripts").fetchone() == (1,)
     assert connection.execute("SELECT count(*) FROM speech_segments").fetchone() == (2,)
 
 
-def test_changed_words_create_a_new_revision_and_retain_the_original(database, analysis):
-    from clipflow.source.dialogue.transcript_store import save_transcript
-
-    connection, _ = database
+def test_changed_words_create_a_new_revision_and_retain_the_original(connection, analysis):
     first = save_transcript(connection, "source", analysis)
     revised = analysis.model_copy(deep=True)
     revised.segments[0].text = "Ми повернемося."
@@ -70,10 +60,7 @@ def test_changed_words_create_a_new_revision_and_retain_the_original(database, a
     assert connection.execute("SELECT count(*) FROM speech_segments").fetchone() == (4,)
 
 
-def test_segment_write_failure_rolls_back_the_entire_new_revision(database, analysis):
-    from clipflow.source.dialogue.transcript_store import save_transcript
-
-    connection, _ = database
+def test_segment_write_failure_rolls_back_the_entire_new_revision(connection, analysis):
     connection.execute(
         "CREATE TRIGGER reject_second_segment BEFORE INSERT ON speech_segments "
         "WHEN NEW.segment_index=1 BEGIN SELECT RAISE(ABORT, 'segment rejected'); END"
@@ -85,8 +72,5 @@ def test_segment_write_failure_rolls_back_the_entire_new_revision(database, anal
     assert not connection.in_transaction
 
 
-def test_missing_transcript_returns_none(database):
-    from clipflow.source.dialogue.transcript_store import get_transcript
-
-    connection, _ = database
+def test_missing_transcript_returns_none(connection):
     assert get_transcript(connection, "missing") is None

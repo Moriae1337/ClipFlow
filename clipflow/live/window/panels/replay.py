@@ -1,4 +1,4 @@
-"""The replay panel (R): the agent's journaled decisions, one step at a time across versions."""
+"""Replay the agent's descriptions and replies across published versions."""
 
 from html import escape
 from typing import Optional
@@ -6,26 +6,22 @@ from typing import Optional
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from clipflow.live import activity as live_activity
-from clipflow.live.reasons import steps as journal_steps
+from clipflow.live.edits.identity import revision_key
+from clipflow.live.review.reasons import steps
 from clipflow.live.window.panels.changes_panel import AGENT
-from clipflow.live.window.panels.notes import DIM, TEXT, version_label
+from clipflow.live.window.panels.notes import TEXT, version_label
+from clipflow.live.window.style import DIM
 
 
-def step_title(step: dict, number: int, total: int, version: Optional[int]) -> str:
-    """Show the replay position, run when available, and version."""
+def step_title(number: int, total: int, version: Optional[int]) -> str:
+    """Show the replay position and version."""
     where = version_label(version) if version is not None else "version not published"
-    run = f"  \u00b7  run {step['run']}" if step.get("run") is not None else ""
-    return f"Replay {number}/{total}{run}  \u00b7  {where}"
+    return f"Replay {number}/{total}  \u00b7  {where}"
 
 
 def step_html(step: dict) -> str:
-    """The agent's own words for one step, escaped, with its intent, focus and critique notes."""
+    """Escape the version description and comment replies for rich text."""
     lines = []
-    if step.get("intent"):
-        lines.append(f"<b>why:</b> {escape(step['intent'])}")
-    if step.get("focus"):
-        lines.append(f"<b>focus:</b> {escape(step['focus'])}")
     if step.get("text"):
         lines.append(escape(step["text"]))
     lines.extend(f"&nbsp;&nbsp;&middot; {escape(note)}" for note in step.get("notes", []))
@@ -33,7 +29,7 @@ def step_html(step: dict) -> str:
 
 
 class ReplayPanel(QFrame):
-    """Show one journaled step; arrows or buttons move through them and times are links."""
+    """Show one version with links to named times and arrows to switch versions."""
 
     def __init__(self, viewer):
         super().__init__()
@@ -80,7 +76,7 @@ class ReplayPanel(QFrame):
         """Fill the panel; `seconds` are the step's times on its version, shown as links."""
         self.back.setEnabled(number > 1)
         self.forward.setEnabled(number < total)
-        self.title.setText(step_title(step, number, total, version) if step else "No versions yet")
+        self.title.setText(step_title(number, total, version) if step else "No versions yet")
         body = step_html(step) if step else ""
         self.body.setText(body)
         self.body.setVisible(bool(body))
@@ -89,7 +85,7 @@ class ReplayPanel(QFrame):
         self.times.setVisible(bool(links))
 
     def toggle(self):
-        """Open the agent's journaled steps at the first one on the shown version and go to it, or close them."""
+        """Open the replay on the current version, or close it."""
         if not self.isHidden():
             self.hide()
             self.viewer.setFocus()
@@ -98,13 +94,13 @@ class ReplayPanel(QFrame):
             return
         folder, viewed = self.viewer.session.folder, self.viewer.session.viewed
         self.show()
-        self.viewer.run_job("replay", lambda: journal_steps(folder, viewed), self._loaded)
+        self.viewer.run_job("replay", lambda: steps(folder, viewed), self._loaded)
 
     def _loaded(self, found: list):
         if self.isHidden():
             return
         self.steps = found
-        here = self.viewer.current and live_activity.revision_key(self.viewer.current["path"])
+        here = self.viewer.current and revision_key(self.viewer.current["path"])
         self.index = next((i for i, step in enumerate(found) if step["version"] == here), 0)
         self._show()
 
@@ -116,19 +112,13 @@ class ReplayPanel(QFrame):
             self.index = target
             self._show()
 
-    def _seconds(self, step: dict) -> list[float]:
-        """The step's named times, then its critique frames at this player's frame rate."""
-        fps = (self.viewer.meta or {}).get("fps") or 0
-        frames = [frame / fps for frame in step.get("frames", [])] if fps else []
-        return step["seconds"] + [t for t in frames if t not in step["seconds"]]
-
     def _show(self):
         if not self.steps:
             self.show_step(None, 0, 0, None, [])
             return
         step = self.steps[self.index]
         version = self.viewer.version_keys().get(step["version"])
-        seconds = self._seconds(step)
+        seconds = step["seconds"]
         self.show_step(step, self.index + 1, len(self.steps), version, seconds)
         if version is not None:
             self.go(version, seconds[0] if seconds else None)

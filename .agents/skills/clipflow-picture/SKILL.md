@@ -9,13 +9,13 @@ Work in this order. Drop a result only after seeing it on the real frames.
 
 ## 1. Read the shots
 
-Open shots and their neighbors with `inspect_scene`, step through the action with `review_edit.frames`. Find where the action starts, lands and settles, and where movement and light go.
+Step through each shot and its neighbors frame by frame. Find where the action starts, lands and settles, and where movement and light go.
 
 ## 2. Speed and motion
 
 Change the speed inside shots, shape it with curves and make movement smoother.
 
-- **Time remap:** put `clip.time_map` keys on those frames, render with `explore_motion.render`. Keep synced speech at normal speed.
+- **Time remap:** put `clip.time_map` keys on those frames, render with `edit_visuals.render`. Keep synced speech at normal speed.
 - **Bezier curves:** give every speed and effect key `incoming` and `outgoing` handles. Without them the change jumps.
 - **Camera movement:** push in, pull out, pan or follow the action with `transform` keys. Find fast moves in the catalog.
 - **Smoother motion:** set `clip.interpolation` to `rife` or `film` with a `clip.time_map`. At normal speed also render at a higher `fps` than the footage. Check for double outlines.
@@ -24,7 +24,7 @@ Change the speed inside shots, shape it with curves and make movement smoother.
 
 ### Many shots in one call
 
-`explore_motion.render` takes the whole sequence as one plan. Each clip carries its own speed, crop, camera and effects, so do not cut and draw shots in a script of your own. It would lose interpolation and the editable plan. Write a script only for a step ClipFlow cannot do, and bring its result back as a clip.
+Use `edit_visuals.render` for a sequence with interpolation. Each clip carries its own speed, crop, camera and effects. Keep the resulting plan for revisions. Scripts can also render individual shots.
 
 ```json
 {"width": 720, "height": 1280, "fps": 30, "plan": {"music_path": "song.wav", "music_end": 0.7, "clips": [{
@@ -46,61 +46,57 @@ Change the speed inside shots, shape it with curves and make movement smoother.
 
 ## 3. Color
 
-Grade every full edit: match neighboring shots and set the mood. Measure with `compose_layers.color`, try with `compose_layers.grade`, apply with `compose_layers.adjust`. If you cannot see the difference, go further.
+Grade every full edit: match neighboring shots and set the mood. Measure with `clipflow.agent.media_tools.analyze_color(ws, video, timestamps)`, preview and apply the grade in the edit script. If you cannot see the difference, go further.
 
 ## 4. Segmentation
 
 Make masks to work on parts of the frame separately.
 
-1. `compose_layers.segment`: put a `box` around any object, get a mask.
-2. `compose_layers.sequence`: check it in motion, fix with `compose_layers.correct`.
-3. `compose_layers.adjust` with `mask`: change only the object, or everything else with `invert: true`.
-4. `compose_layers.add` with the inverted `mask`: place a layer behind the object.
+1. `edit_visuals.segment`: put a `box` around any object, get a mask.
+2. `edit_visuals.sequence`: check it in motion, fix with `edit_visuals.correct`.
+3. In the script, mix the processed and original frames using the mask or its inverse.
 
 ## 5. Effects
 
 Add effects. Match their kind, strength and number to the edit.
 
-1. `compose_layers.catalog`: describe in English what should be seen.
-2. `compose_layers.audition`: compare two or three on the real frames.
-3. `compose_layers.adjust`: apply the best, with its peak where the action lands. For a one-frame effect set `duration_frames: 1`.
+1. `edit_visuals.catalog`: describe in English what should be seen.
+2. Compare two or three on real frames with `clipflow.sdk.audition(".", video, start_frame, 6, candidates, catalog_page=page)`. Pass the catalog response explicitly when reusing its overlays.
+3. Apply the best effect in the script, with its peak where the action lands. For a one-frame effect process only that frame.
 
 Use shakes and blur in dynamic edits. Find them in the catalog.
 
 Small accents that are easy to forget:
 
 - **Grain or noise:** `grain` on the finished video, or per shot in `pixel_code`: `n = (noise(x * 0.83 + frame * 37.7, y * 0.83 + frame * 91.3) - 0.5) * amount`, added to all three colors, with `amount` from 0.04 to 0.12. Judge it on an enlarged flat area and in motion. It should change every frame without hiding faces.
-- **Flicker:** `strobe_light`, or uneven brightness keys for a softer one. Keep it to short moments.
-- **One-frame accent:** `flash`, `animation:one_frame_negative`, or a single frame of another shot, placed on a hit.
+- **Flicker:** Pulse `flash` or vary brightness keys for a softer flicker. Keep it to short moments.
+- **One-frame accent:** `flash`, a scripted color inversion, or a single frame of another shot, placed on a hit.
 
 ## 6. Layers and blending
 
-Build the look in layers over the video.
-
-- **Adjustment layer:** `compose_layers.adjust` changes everything below it for a chosen time. Set its strength with `opacity` in `compose_layers.update`.
-- **Overlay:** find light, dust, texture or other footage in the catalog and place it with `compose_layers.add`.
-- **Blending mode:** set `blend_mode` in `compose_layers.add`: `screen` and `add` brighten, `multiply` darkens, `overlay` and `soft_light` add contrast. Add the same video again as a layer to blend it with itself.
+- **Overlay:** find light, dust, texture or other footage in the catalog and place it with `EditSources.overlay`.
+- **Blending mode:** set `blend_mode` in `EditSources.overlay`: `screen` and `add` brighten, `multiply` darkens, `overlay` and `soft_light` add contrast. Add the same video again as a layer to blend it with itself.
 
 ## 7. Transitions
 
 Add transitions between shots and mix them with straight cuts.
 
-Find one in the catalog with `category: "transition"`. Compare on the cut with `compose_layers.audition` and `cut_frame`, fit a catalog one with `compose_layers.recipe`.
+Find one in the catalog with `category: "transition"`. Compare on the cut with `clipflow.sdk.audition` and `cut_frame`, fit a saved one with `clipflow.picture.effects.custom_recipes.load_custom(ws, key, frames, after_clip=0)`.
 
 ## 8. Your own looks
 
 Create your own effects, transitions and colors, and mix them with catalog ones.
 
-- **Effect:** write it with `compose_layers.pixel_code`, or in Python with `EditSources.render` if that is not enough.
+- **Effect:** test per-pixel code with `clipflow.sdk.check_pixel_code({"code": code})`, or in Python with `EditSources.render` if that is not enough.
 - Read [clipflow-performance](../clipflow-performance/SKILL.md) before writing custom effects or procedural overlays.
 - **Transition:** put your effects on the `outgoing` and `incoming` shots, and on both together with `post`.
-- **Color:** shape curves, gradients and separate hues in `compose_layers.grade`, or write the color in `pixel_code`.
+- **Color:** shape curves, gradients and separate hues in the edit script, or write the color in `pixel_code`.
 
-Compare them with catalog ones in `compose_layers.audition`. Keep a good effect stack or transition for later edits with `compose_layers.save_recipe`.
+Compare them with catalog ones in `clipflow.sdk.audition`. At the end of the edit, offer to keep the best one or two for later. Save an effect stack or transition with `clipflow.picture.effects.custom_recipes.save_custom` only after the user agrees.
 
 ## 9. Check
 
-Look at the changed frames after each change and at the whole exported file before delivery, with `review_edit.frames`.
+Look at the changed frames after each change and at the whole exported file before delivery.
 
 ## Pitfalls
 

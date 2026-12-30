@@ -1,10 +1,12 @@
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from clipflow.core.workspace import Workspace
 from clipflow.setup.project_skills import FOLDERS, INSTRUCTIONS, PERFORMANCE, SOURCE, install_skills
 
+CLAUDE_SKILL = ".claude/skills/clipflow-editing/SKILL.md"
 SKILL = ".agents/skills/clipflow-editing/SKILL.md"
 
 
@@ -12,7 +14,7 @@ SKILL = ".agents/skills/clipflow-editing/SKILL.md"
 def source(tmp_path, monkeypatch):
     monkeypatch.delenv("CLIPFLOW_SKILLS", raising=False)
     root = tmp_path / "app"
-    for name in (SKILL, ".claude/skills/clipflow-editing/SKILL.md", ".agents/skills/private/SKILL.md"):
+    for name in (SKILL, CLAUDE_SKILL, ".agents/skills/private/SKILL.md"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("first", encoding="utf8")
     return root
@@ -25,14 +27,24 @@ def ws(tmp_path):
 
 
 def test_new_project_gets_the_skills_once(ws, source):
-    assert set(install_skills(ws, source)) == {SKILL, ".claude/skills/clipflow-editing/SKILL.md", "AGENTS.md"}
+    assert set(install_skills(ws, source)) == {SKILL, CLAUDE_SKILL, "AGENTS.md", "CLAUDE.md", "GEMINI.md"}
+    for name in ("CLAUDE.md", "GEMINI.md"):
+        assert (ws.root / name).read_text().strip() == "@AGENTS.md"
     assert install_skills(ws, source) == []
+
+
+def test_concurrent_clients_install_once_and_keep_the_update_record(ws, source):
+    with ThreadPoolExecutor(max_workers=3) as clients:
+        writes = list(clients.map(lambda _: install_skills(ws, source), range(3)))
+    assert sorted(map(len, writes)) == [0, 0, 5]
+    (source / SKILL).write_text("second")
+    assert install_skills(ws, source) == [SKILL]
 
 
 def test_update_keeps_what_the_user_changed_or_deleted(ws, source):
     install_skills(ws, source)
     (ws.root / "AGENTS.md").write_text("mine", encoding="utf8")
-    (ws.root / ".claude/skills/clipflow-editing/SKILL.md").unlink()
+    (ws.root / CLAUDE_SKILL).unlink()
     for file in source.rglob("*.md"):
         file.write_text("second", encoding="utf8")
     assert install_skills(ws, source) == [SKILL]
@@ -41,9 +53,14 @@ def test_update_keeps_what_the_user_changed_or_deleted(ws, source):
 
 
 def test_existing_instructions_stay(ws, source):
-    (ws.root / "AGENTS.md").write_text("mine", encoding="utf8")
+    (source / "INDEX.md").write_text("examples", encoding="utf8")
+    (ws.root / "INDEX.md").write_text("local", encoding="utf8")
+    for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        (ws.root / name).write_text("mine", encoding="utf8")
     install_skills(ws, source)
-    assert (ws.root / "AGENTS.md").read_text(encoding="utf8") == "mine"
+    assert (ws.root / "INDEX.md").read_text(encoding="utf8") == "local"
+    for name in ("AGENTS.md", "CLAUDE.md", "GEMINI.md"):
+        assert (ws.root / name).read_text(encoding="utf8") == "mine"
 
 
 def test_switch_and_own_checkout_write_nothing(ws, source, monkeypatch):
@@ -59,12 +76,19 @@ def test_performance_links_in_new_project(ws, tmp_path, monkeypatch):
     for folder in FOLDERS:
         for skill in (SOURCE / folder).glob("clipflow-*"):
             shutil.copytree(skill, app / folder / skill.name)
+    shutil.copyfile(SOURCE / "INDEX.md", app / "INDEX.md")
     install_skills(ws, app)
+    assert (ws.root / "INDEX.md").read_bytes() == (SOURCE / "INDEX.md").read_bytes()
+    assert (ws.root / ".agents/skills/clipflow-picture/references/effect-controls.md").is_file()
+    examples = ".agents/skills/clipflow-editing/references/python.md"
+    assert f"]({examples})" in (ws.root / "INDEX.md").read_text(encoding="utf8")
+    assert (ws.root / examples).is_file()
     assert (ws.root / "AGENTS.md").read_bytes() == INSTRUCTIONS.read_bytes()
     performance = ws.root / PERFORMANCE
+    text = performance.read_text(encoding="utf8")
     for name in ("python-rendering", "effect-performance"):
         link = f"references/{name}.md"
-        assert f"]({link})" in performance.read_text(encoding="utf8")
+        assert f"]({link})" in text
         assert (performance.parent / link).read_bytes() == (SOURCE / PERFORMANCE).parent.joinpath(link).read_bytes()
     assert not (ws.root / ".agents/skills/clipflow-picture/references/performance.md").exists()
     for folder, skill in (

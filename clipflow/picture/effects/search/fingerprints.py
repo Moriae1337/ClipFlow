@@ -5,7 +5,6 @@ import hashlib
 import cv2 as cv
 import numpy as np
 
-from clipflow.picture.effects.effect_recipes import visual_recipe
 from clipflow.picture.effects.preview import compare, example, plate
 from clipflow.picture.rendering.compositor import composite_frame
 
@@ -46,23 +45,25 @@ def plates(n):
 
 
 def settings(card, n):
-    """Return example settings of an effect and its expanded recipe."""
-    if card.route == "blend":
-        return dict(opacity=0.65), {}
-    config = example(card, n)
-    return config, visual_recipe(**config) if card.revision else {}
+    """Return example settings for a native effect."""
+    return dict(opacity=0.65) if card.route == "blend" else example(card, n)
 
 
-def render(card, config, body, a, b):
+def render_cut(config, body, a, b):
+    """Compare a built-in or custom recipe against the same midpoint cut."""
+    cut = len(a) // 2
+    source = a[:cut] + b[cut:]
+    for _, original, treated in compare(config, body, len(a), source, cut=cut):
+        yield original, treated
+
+
+def render(card, config, a, b):
     """Yield original and treated frames of one effect across a cut."""
     if card.route == "blend":
         for x, y in zip(a, b):
             yield x, composite_frame([x, y * config["opacity"]], blend_mode=card.title)
     else:
-        cut = len(a) // 2
-        source = a[:cut] + b[cut:]
-        for _, original, treated in compare(config, body, len(a), source, cut=cut):
-            yield original, treated
+        yield from render_cut(config, {}, a, b)
 
 
 def unit(v):

@@ -172,8 +172,7 @@ class MaskStorage:
 
     def load(self, track: MaskTrack) -> MaskRevision:
         """Verify every frame and restore a read-only revision."""
-        with self._open(track) as (archive, hashes):
-            return MaskRevision(tuple(_decode(archive, track, i, h) for i, h in enumerate(hashes)))
+        return MaskRevision(tuple(self.iter_frames(track)))
 
     def iter_frames(self, track: MaskTrack):
         """Verify and stream one frame at a time from a single open archive."""

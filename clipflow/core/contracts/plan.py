@@ -100,14 +100,16 @@ class TimelineClip(BaseModel):
                 matches = abs(low - self.source_start) <= 1e-3 and abs(high - self.source_end) <= 1e-3
             if abs(first.at) > 1e-3 or abs(last.at - self.clip_duration) > 1e-3 or not matches:
                 raise ValueError(
-                    "Time map must match clip boundaries: source_start is its lowest source, source_end the highest."
+                    "Time map must match clip boundaries: source_start is its lowest source, source_end the highest. "
+                    f"The map covers source {low:g}-{high:g} and time {first.at:g}-{last.at:g}, the clip "
+                    f"{self.source_start:g}-{self.source_end:g} and 0-{self.clip_duration:g}."
                 )
             return self
 
         if self.interpolation != "off" and self.speed == 1.0:
             raise ValueError("Interpolation requires a time_map or a constant speed other than 1.")
         source_dur = self.source_end - self.source_start
-        timeline_dur = self.timeline_end - self.timeline_start
+        timeline_dur = self.clip_duration
         expected_dur = playback_duration(source_dur, self.speed)
 
         if abs(expected_dur - timeline_dur) > 1e-3:

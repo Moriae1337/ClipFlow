@@ -75,11 +75,10 @@ def source(request, tmp_path_factory):
     return path, clock, times, reference
 
 
-@pytest.mark.parametrize("position", ["between"])
+@pytest.mark.parametrize("position", [pytest.param((20, 30), id="between"), pytest.param((0, 1), id="first-gap")])
 def test_seek_matches_sequential_frames_and_ffprobe(source, position):
     path, clock, times, reference = source
-    start = {"start": 0, "key": times[18], "between": (times[20] + times[21]) / 2}[position]
-    end = times[30] if position == "key" else (times[30] + times[31]) / 2
+    start, end = ((times[i] + times[i + 1]) / 2 for i in position)
     expected = slice(max(0, bisect_left(times, start) - 1), bisect_left(times, end) + 1)
     decoded = list(decode_frames(path, start, end, clock))
     assert [(item.frame.pts, item.frame.to_ndarray().tobytes()) for item in decoded] == reference[expected]
@@ -92,25 +91,19 @@ def test_missing_optional_decoder(monkeypatch):
         list(decode_frames("missing.mp4", 0, 1, SourceVideoClock(Fraction(0))))
 
 
-def mock_source(monkeypatch, pts, seek=None):
-    events = []
+def mock_source(monkeypatch, pts, seek):
     tick = Fraction(1, 25)
 
     def decode(stream):
         for t in pts:
-            events.append(t)
             yield SimpleNamespace(pts=t, time_base=tick)
 
     @contextmanager
     def open_source(path):
-        try:
-            streams = SimpleNamespace(video=[SimpleNamespace(time_base=tick)])
-            yield SimpleNamespace(streams=streams, decode=decode, seek=seek)
-        finally:
-            events.append("closed")
+        streams = SimpleNamespace(video=[SimpleNamespace(time_base=tick)])
+        yield SimpleNamespace(streams=streams, decode=decode, seek=seek)
 
     monkeypatch.setitem(sys.modules, "av", SimpleNamespace(open=open_source))
-    return events
 
 
 def test_seek_retries_when_first_frame_is_already_at_start(monkeypatch):

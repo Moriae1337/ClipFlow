@@ -107,7 +107,7 @@ def test_sam_export_counts_only_when_complete(tmp_path, monkeypatch):
         (folder / name).write_bytes(b"ok")
     assert onnx_folder("balanced") == folder
     assert len(exported("sam")) == len(names)
-    assert onnx_folder("quality") is None
+    assert onnx_folder("fast") is None
 
 
 def test_spans_cover_a_side_once_and_keep_margins(subtests):
@@ -123,8 +123,6 @@ def test_spans_cover_a_side_once_and_keep_margins(subtests):
 
 
 def test_model_steps_down_to_the_processor(monkeypatch, tmp_path):
-    opened = []
-
     class Session:
         def __init__(self, providers):
             self.providers = [p if isinstance(p, str) else p[0] for p in providers]
@@ -138,8 +136,7 @@ def test_model_steps_down_to_the_processor(monkeypatch, tmp_path):
             return [inputs["x"] + 1]
 
     def fake_open(path, providers, *rest):
-        opened.append(Session(providers))
-        return opened[-1]
+        return Session(providers)
 
     monkeypatch.setattr(onnx_runtime, "_open", fake_open)
     monkeypatch.setattr(onnx_runtime, "select_providers", lambda available, device=None, **_: (

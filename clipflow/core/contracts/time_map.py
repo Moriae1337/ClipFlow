@@ -1,12 +1,10 @@
 """Evaluate forward, held and reversed playback across time-remapping keyframes."""
 
-from bisect import bisect_right
 from dataclasses import dataclass
 from math import isfinite, sqrt, ulp
 from typing import Optional, Tuple
 
-from clipflow.core.contracts.scalar_curve import cubic_bezier as _bezier
-from clipflow.core.contracts.scalar_curve import solve_normalized as _solve_bezier
+from clipflow.core.contracts.scalar_curve import cubic_bezier, segment_index, solve_normalized
 
 
 def _finite(value: float) -> bool:
@@ -121,8 +119,8 @@ def source_at(left: TimeKeyframe, right: TimeKeyframe, at: float) -> float:
     if left.outgoing is not None or right.incoming is not None:
         x1, x2, y1, y2 = _controls(left, right, abs(span) / duration)
         # Influence changes timeline coordinates, so u is not elapsed time.
-        u = _solve_bezier(x1, x2, position)
-        position = _bezier(0, y1, 1 - y2, 1, u)
+        u = solve_normalized(x1, x2, position)
+        position = cubic_bezier(0, y1, 1 - y2, 1, u)
 
     if at == left.at:
         return left.source
@@ -155,18 +153,13 @@ class TimeMap:
         """Whether source time never decreases."""
         return all(a.source <= b.source for a, b in zip(self.keyframes, self.keyframes[1:]))
 
-    def _segment(self, times: Tuple[float, ...], value: float) -> Tuple[TimeKeyframe, TimeKeyframe]:
-        """Return the keys around a value: the segment after a key, or before the last one."""
-        if not _finite(value) or not times[0] <= value <= times[-1]:
-            raise ValueError("Sample time must be inside the segment.")
-        index = bisect_right(times, value) - 1
-        index = max(0, min(index, len(times) - 2))
-        return self.keyframes[index], self.keyframes[index + 1]
-
     def source_at(self, at: float) -> float:
         """Return source seconds at a clip-local time."""
-        left, right = self._segment(tuple(k.at for k in self.keyframes), at)
-        return source_at(left, right, at)
+        keys = self.keyframes
+        if not _finite(at) or not keys[0].at <= at <= keys[-1].at:
+            raise ValueError("Sample time must be inside the segment.")
+        index = segment_index(keys, at)
+        return source_at(keys[index], keys[index + 1], at)
 
     def timeline_at(self, source: float) -> float:
         """Return the first clip-local playback second that shows a source time in seconds."""
@@ -184,8 +177,8 @@ class TimeMap:
         position = (source - left.source) / span
         if left.outgoing is not None or right.incoming is not None:
             x1, x2, y1, y2 = _controls(left, right, abs(span) / duration)
-            u = _solve_bezier(y1, y2, position)
-            position = _bezier(0, x1, 1 - x2, 1, u)
+            u = solve_normalized(y1, y2, position)
+            position = cubic_bezier(0, x1, 1 - x2, 1, u)
         return left.at + position * duration
 
     def sample_frames(self, frame_count: int) -> Tuple[float, ...]:

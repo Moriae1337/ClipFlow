@@ -1,37 +1,27 @@
 """Build the ClipFlow MCP server from its tools."""
 
-import os
-
-import anyio
-
-from clipflow.agent.mcp.advice import Advice, context_window, server_instructions
-from clipflow.agent.mcp.hearing import hears, measure_sound
+from clipflow.agent.mcp.advice import SERVER_INSTRUCTIONS, Advice, context_window
+from clipflow.agent.mcp.hearing import hears
 from clipflow.agent.mcp.render_review import RenderReview
-from clipflow.agent.mcp.replies import compact_blocks, plain_error
+from clipflow.agent.mcp.replies import compact_blocks, plain_error, with_sheets
 from clipflow.agent.mcp.routes import RoutedActions
-from clipflow.agent.mcp.tools.delivery import register_delivery
 from clipflow.agent.mcp.tools.sound import register_sound
-from clipflow.agent.mcp.tools.sources import register_sources
 from clipflow.agent.mcp.tools.visuals import register_visuals
 
 
-def create_server(jobs):
-    """Bind compact operations to the workspace's existing job manager."""
+def create_server(workspace):
+    """Bind compact operations to the workspace."""
+    from typing import Literal
+
+    from anyio.to_thread import run_sync
     from mcp.server.fastmcp import FastMCP
     from mcp.server.fastmcp.exceptions import ToolError
     from mcp.types import ToolAnnotations
 
     from clipflow.agent.mcp.live_events import observe, route_for
 
-    workspace = getattr(jobs, "workspace", None)
-
     class LiveServer(FastMCP):
         async def call_tool(self, name, arguments):
-            # Sound operations choose their own folders. Browsing and status must stay read-only.
-            if name != "design_sound" and workspace is not None and workspace.detached_sfx:
-                from clipflow.sound.sfx.sound_search import warm_up
-
-                warm_up(workspace)
             return await observe(workspace, self.run_tool, name, arguments, reviews=reviews)
 
         async def run_tool(self, name, arguments):
@@ -47,32 +37,36 @@ def create_server(jobs):
                 if options.get("event") == "SessionStart":
                     advice.compacted(connection)
                 return result
+            route = route_for(name, arguments)
             heard = hears(connection)
-            if not heard:
-                result = await anyio.to_thread.run_sync(measure_sound, result)
-            return advice.attach(connection, route_for(name, arguments), arguments, result, context_window(self), heard)
+            return advice.attach(connection, route, arguments, result, context_window(self), heard)
 
     # These tools read media and only add new files under the workspace.
     local = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
-    actions = RoutedActions(jobs)
-    scoped = os.environ.get("CLIPFLOW_SCOPED_INSPECTION") == "1"
-    server = LiveServer("ClipFlow", lifespan=actions.lifespan, instructions=server_instructions(scoped))
+    actions = RoutedActions(workspace)
+    server = LiveServer("ClipFlow", instructions=SERVER_INSTRUCTIONS)
 
     actions.get_context = server.get_context
     reviews = RenderReview(server)
     advice = Advice()
 
-    async def render(group, action, options, task_scope):
-        turn = reviews.capture()
-        result = await actions.call(group, action, options)
-        return await reviews.attach(jobs, turn, task_scope, f"{group}.{action}", result)
+    register_sound(server, workspace, actions, local)
+    register_visuals(server, actions, local)
 
-    register_sources(server, jobs, actions, local, scoped=scoped)
-    register_sound(server, jobs, actions, render, local)
-    register_visuals(server, jobs, actions, reviews, render, local)
-    review_edit = register_delivery(server, jobs, actions, reviews, render, local)
-    if scoped:
-        from clipflow.agent.mcp.tools.scoped_inspection import register_inspection
+    @server.tool(structured_output=False, annotations=local)
+    async def review_edit(
+        action: Literal["workflow"] = "workflow",
+        options: dict | None = None,
+    ):
+        """Live uses op=publish with video and why, feedback for comments, open_live only on request.
+        Use remember for preferences. After a standalone preview use op=offer.
+        Ask once before saving to Library. Use op=library only after the user chooses."""
+        options = options or {}
+        result = await run_sync(reviews.workflow, workspace, options)
+        if options.get("op") == "event":
+            reviews.event(options, result)
+        if "sheets" in result:
+            return with_sheets(result, "drawing", "the clean frame first, then with the user's drawing")
+        return result
 
-        register_inspection(server, jobs, review_edit)
     return server

@@ -1,13 +1,14 @@
 """Keyboard shortcuts of ClipFlow Live and their layout-independent keys."""
 
 import sys
+from functools import cache
 from typing import Callable, Optional
 
 from PySide6.QtCore import QKeyCombination, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QCheckBox, QComboBox, QPushButton, QSlider
 
-from clipflow.live.window.widgets import AMBER, BLUE, GREEN
+from clipflow.live.window.style import ACCENT, AMBER, BLUE
 
 _SHIFT, _CTRL = Qt.KeyboardModifier.ShiftModifier, Qt.KeyboardModifier.ControlModifier
 _PLAIN = Qt.KeyboardModifier.NoModifier
@@ -19,25 +20,22 @@ SHORTCUTS = (
     *((key, _CTRL, False, True) for key in (Qt.Key.Key_P, Qt.Key.Key_Comma, Qt.Key.Key_L, Qt.Key.Key_T)),
     *((key, _PLAIN, False, True) for key in (Qt.Key.Key_H, Qt.Key.Key_Question)),
     *((key, _CTRL, False, False) for key in (Qt.Key.Key_O, Qt.Key.Key_S)),
-    *((key, _SHIFT, False, False) for key in (Qt.Key.Key_C, Qt.Key.Key_K)),
+    (Qt.Key.Key_C, _SHIFT, False, False),
     *((key, _PLAIN, True, False) for key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal, Qt.Key.Key_Minus)),
     *((key, _PLAIN, False, False) for key in (
         Qt.Key.Key_C, Qt.Key.Key_W, Qt.Key.Key_M, Qt.Key.Key_N, Qt.Key.Key_D, Qt.Key.Key_R,
-        Qt.Key.Key_K, Qt.Key.Key_F, Qt.Key.Key_L, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight,
+        Qt.Key.Key_F, Qt.Key.Key_L, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight,
         Qt.Key.Key_0, Qt.Key.Key_1, Qt.Key.Key_2, Qt.Key.Key_3, Qt.Key.Key_4, Qt.Key.Key_Less, Qt.Key.Key_Greater,
     )),
 )
 SHIFT_SHARE = 0.05  # Shift+Left/Right step, as a share of the clip length.
 KEYS = (
-    ("PLAYBACK", GREEN, (
+    ("PLAYBACK", ACCENT, (
         ("Space", "play / pause"),
         ("Home  End", "first / last frame"),
         ("<-  ->", "one frame"),
         ("Shift + <-  ->", "5% of the clip"),
         ("Ctrl + <-  ->", "one second"),
-        ("Alt + <-  ->", "previous / next cut"),
-        ("K", "show / hide cut markers"),
-        ("Shift + K", "all cuts / exact cuts only"),
         ("Shift + ,", "comma (<) slows playback down to 0.25x"),
         ("Shift + .", "period (>) speeds playback up to 2x"),
         ("Wheel  + -", "zoom at the cursor; drag to look around"),
@@ -64,13 +62,13 @@ KEYS = (
         ("W", "wipe: one picture split by a line you drag"),
         ("1 - 4  click", "focus a picture: its sound, Tab and notes"),
         ("click V..", "pick, add or close a version"),
-        ("D", "changes in each version, and the agent's actions"),
+        ("D", "Changes for this edit"),
     )),
     ("WINDOWS", "#C9A0FF", (
         ("F  F11", "full screen, also by a double-click; F or Esc leaves"),
         ("Ctrl + P", "projects: all your edits"),
         ("Up  Down  Enter", "in projects: choose / open; Esc closes"),
-        ("Ctrl + ,", "settings: folders, models, tools"),
+        ("Ctrl + ,", "settings: appearance, folders, models, tools"),
         ("Ctrl + L", "library: this edit's shots, effects, sounds"),
         ("Ctrl + T", "keep the player on top"),
         ("F1  ?", "this help"),
@@ -82,9 +80,6 @@ KEYS = (
 )
 HELP_NOTE = ("Notes stay on this computer. The agent reads them at its next review and may reply. "
              "Only you resolve a note.")
-
-
-_latin_layouts: dict[str, Optional[int]] = {}
 
 
 def _typed(vk: int, scan: int, shift: bool, hkl: int) -> str:
@@ -103,17 +98,18 @@ def _typed(vk: int, scan: int, shift: bool, hkl: int) -> str:
     return text.value[:1] if user.ToUnicodeEx(vk, scan, state, text, 4, 4, hkl) == 1 else ""
 
 
+@cache
 def _latin_layout() -> Optional[int]:
     """The first installed Windows keyboard layout whose A key types "a", or None."""
-    if sys.platform == "win32" and "hkl" not in _latin_layouts:
-        import ctypes
+    import ctypes
 
-        user = ctypes.windll.user32
-        count = user.GetKeyboardLayoutList(0, None)
-        layouts = (ctypes.c_void_p * count)()
-        user.GetKeyboardLayoutList(count, layouts)
-        _latin_layouts["hkl"] = next((hkl for hkl in layouts if _typed(0x41, 0x1E, False, hkl) == "a"), None)
-    return _latin_layouts.get("hkl")
+    if sys.platform != "win32":
+        return None
+    user = ctypes.windll.user32
+    count = user.GetKeyboardLayoutList(0, None)
+    layouts = (ctypes.c_void_p * count)()
+    user.GetKeyboardLayoutList(count, layouts)
+    return next((hkl for hkl in layouts if _typed(0x41, 0x1E, False, hkl) == "a"), None)
 
 
 def latin_key(event) -> Optional[int]:
@@ -156,7 +152,7 @@ class Keyboard:
             self.shortcuts.append((shortcut, always))
         kinds = (QPushButton, QCheckBox, QComboBox, QSlider)
         for widget in [found for kind in kinds for found in self.window.findChildren(kind)]:
-            if not any(panel.isAncestorOf(widget) for panel in self.window.panels.values()):
+            if not any(panel.isAncestorOf(widget) for panel in self.window.panels.made.values()):
                 widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # Keys stay with the player.
 
     def enable(self, player_keys: bool):
@@ -172,16 +168,17 @@ class Keyboard:
         """
         window = self.window
         ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
-        free = all(panel.isHidden() for panel in window.panels.values())
+        shown = window.panels.shown()
+        free = not shown
         shortcuts: dict[int, str] = {Qt.Key.Key_P: "projects", Qt.Key.Key_Comma: "settings", Qt.Key.Key_L: "library"}
         if ctrl and key in shortcuts:
-            window.toggle_panel(shortcuts[key])
+            window.panels.toggle(shortcuts[key])
         elif ctrl and key == Qt.Key.Key_T:
             window.toggle_on_top()
         elif key == Qt.Key.Key_F1 or (key in (Qt.Key.Key_H, Qt.Key.Key_Question) and not window.note_panel.writing
-                                      and (free or not window.help.isHidden())):
+                                      and (free or shown == "help")):
             if not repeat:
-                window.toggle_help()
+                window.panels.toggle("help")
         elif not free:
             return False  # Panels own the keyboard while open.
         elif key == Qt.Key.Key_Escape:
@@ -218,18 +215,16 @@ class Keyboard:
             once = {Qt.Key.Key_C: window.comparison.add if shift else window.comparison.toggle,
                     Qt.Key.Key_W: window.comparison.toggle_wipe,
                     Qt.Key.Key_F: window.full.toggle, Qt.Key.Key_F11: window.full.toggle}
-            if not alt:
-                once[Qt.Key.Key_K] = window.switch_cut_mode if shift else window.cuts_button.click
         once[Qt.Key.Key_D] = window.change_panel.toggle
         replaying = not window.replay.isHidden() and not (ctrl or alt or shift)
         if replaying and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             if not repeat:
                 window.replay.advance(-1 if key == Qt.Key.Key_Left else 1)
         elif ctrl and key == Qt.Key.Key_O:
-            window.choose_video()
+            window.files.choose()
         elif ctrl and key == Qt.Key.Key_S:
             if not repeat:
-                window.save_video()
+                window.files.save()
         elif key in once:
             if not repeat:
                 once[key]()
@@ -250,11 +245,9 @@ class Keyboard:
         """Act on keys that need the frames of the version on screen."""
         window = self.window
         player = window.player
-        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+        if not alt and key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             direction = -1 if key == Qt.Key.Key_Left else 1
-            if alt:
-                player.jump_cut(direction)
-            elif ctrl:
+            if ctrl:
                 target = player.frame_at(player.frame_times()[player.frame] + direction)
                 player.step(target - player.frame)
             else:

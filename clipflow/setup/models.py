@@ -3,13 +3,11 @@
 import os
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Literal, Optional
+from typing import Optional
 
 from clipflow.core.contracts.sound.speech import DEFAULT_ASR_MODEL
 from clipflow.setup import exported
 from clipflow.source.catalog.encoder import MODEL, REVISION
-
-ModelProfile = Literal["whisper", "semantic", "clap", "rife", "film"]
 
 _FILES = {
     "whisper": ("model.bin", "config.json", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"),

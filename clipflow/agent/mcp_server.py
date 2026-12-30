@@ -1,4 +1,4 @@
-"""Start the local MCP process and own application-job shutdown."""
+"""Serve one workspace over stdio and release its sound index on shutdown."""
 
 import argparse
 import logging
@@ -6,6 +6,7 @@ import os
 import sys
 from contextlib import ExitStack
 from pathlib import Path
+from threading import Thread
 
 from clipflow.agent.mcp.server import create_server
 
@@ -63,6 +64,16 @@ def run_stdio(server) -> None:
         protocol.close()
 
 
+def _warm_sounds(workspace):
+    """Start local sound indexing without delaying the MCP handshake."""
+    try:
+        from clipflow.sound.sfx.sound_cues import warm_sfx
+
+        warm_sfx(workspace)
+    except Exception:
+        logging.exception("Could not prepare SFX indexing. Search can retry on demand.")
+
+
 def main(argv=None) -> int:
     """Start a local MCP server with explicit workspace and optional dependencies."""
     parser = argparse.ArgumentParser(description="Control ClipFlow from a connected AI agent.")
@@ -72,7 +83,6 @@ def main(argv=None) -> int:
 
     settings.apply()  # The agent's own environment still wins over the file.
     api_keys.apply()  # Keys saved in the player, from the system's credential store.
-    from clipflow.agent.jobs import EditJobs
     from clipflow.core.workspace import Workspace
     from clipflow.source.catalog.catalog_cache import catalog_lock
 
@@ -80,7 +90,6 @@ def main(argv=None) -> int:
     try:
         workspace = Workspace(args.workspace)
         workspace.detached_sfx = True
-        jobs = EditJobs(workspace)
     except (OSError, RuntimeError, ValueError) as error:
         parser.error(str(error))
     with ExitStack() as stack:
@@ -88,11 +97,10 @@ def main(argv=None) -> int:
             # Each editor window starts its own server; an older one may still run older code (2026-11-22).
             stack.enter_context(catalog_lock(args.workspace / "output" / "mcp" / "clipflow", "server"))
         except RuntimeError:
-            jobs.warning = (
-                "Another ClipFlow MCP server is running in this workspace and may run older code; "
-                "restart the editor so only one remains."
+            logging.warning(
+                "Another ClipFlow MCP server is sharing this workspace. Use distinct output paths "
+                "for concurrent edits and restart all clients after upgrading ClipFlow."
             )
-            logging.warning(jobs.warning)
         # Loading SciPy's BLAS DLL first from a tool's worker thread hung the stdio server on Windows
         # (2026-12-21, after the old pipeline that imported it at startup was removed).
         import scipy.signal  # noqa: F401
@@ -105,17 +113,11 @@ def main(argv=None) -> int:
         except (OSError, ValueError):
             logging.exception("Could not add the ClipFlow skills. Editing tools remain available.")
         try:
-            server = create_server(jobs)
-            try:
-                if workspace.cache_path("clap", "index-v1").is_file():
-                    from clipflow.sound.sfx.sound_cues import resume_sfx
-
-                    resume_sfx(workspace)
-            except Exception:
-                logging.exception("Could not restore SFX indexing. Other editing tools remain available.")
+            server = create_server(workspace)
+            Thread(target=_warm_sounds, args=(workspace,), daemon=True).start()
             run_stdio(server)
         finally:
-            jobs.close()
+            workspace.sfx_index = None
     return 0
 
 

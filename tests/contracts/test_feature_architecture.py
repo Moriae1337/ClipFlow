@@ -5,11 +5,11 @@ import importlib
 
 import pytest
 
-from tests.helpers.paths import PROJECT_ROOT
+from tests.helpers.paths import PACKAGE
 
 # Lowest first: a package may import only packages listed before it, also inside functions.
 LAYERS = (
-    "core.contracts", "core", "source.catalog", "source.music", "source.scenes", "source.dialogue",
+    "core.contracts", "core", "source.catalog", "source.dialogue",
     "picture.rendering", "picture.segmentation", "picture.animation", "source", "picture.graphics",
     "sound", "picture.blender", "picture.effects", "picture.overlays", "picture.trials", "editing", "setup", "live",
     "agent", "sdk", "cli",
@@ -19,7 +19,7 @@ GROUPS = {"clipflow", "clipflow.core", "clipflow.source", "clipflow.picture"}
 
 
 def _package(module):
-    """Return the layer that owns a module: `clipflow.source.music.music_cues` belongs to `source.music`."""
+    """Return the layer that owns a module: `clipflow.source.dialogue.whisper` belongs to `source.dialogue`."""
     parts = module.split(".")[1:]
     nested = ".".join(parts[:2])
     return nested if nested in LAYERS else parts[0] if parts else ""
@@ -28,9 +28,8 @@ def _package(module):
 # Modules that drive models, decoders or FFmpeg; other features use their own feature's public modules instead.
 ENGINES = tuple(f"clipflow.source.{name}" for name in (
     "dialogue.demucs", "dialogue.whisper",
-    "scenes.cards", "scenes.motion_analysis", "scenes.shot_windows", "scenes.span_decoder",
 ))
-FEATURES = {"source.dialogue", "source.music", "source.scenes", "picture.rendering"}
+FEATURES = {"source.dialogue", "picture.rendering"}
 LEGACY_PACKAGES = {"clipflow.adapters", "clipflow.render", "clipflow.agent.planning"}
 # Entry points over the interfaces; nothing else may import them (the player, setup and features stay below).
 ENTRY_MODULES = {"clipflow.cli"}
@@ -81,10 +80,9 @@ class Module:
 
 @pytest.fixture(scope="module")
 def modules():
-    root = PROJECT_ROOT / "clipflow"
     result = {}
-    for path in root.rglob("*.py"):
-        parts = path.relative_to(root).with_suffix("").parts
+    for path in PACKAGE.rglob("*.py"):
+        parts = path.relative_to(PACKAGE).with_suffix("").parts
         package = parts[-1] == "__init__"
         name = ".".join(("clipflow", *(parts[:-1] if package else parts)))
         result[name] = Module(name, path.read_text(encoding="utf-8"), package=package)
@@ -113,12 +111,12 @@ def _architecture_violations(info, module):
 
 
 @pytest.mark.parametrize("module,source,reason", [
-    ("clipflow.source.scenes.example", "from ..dialogue import whisper", "foreign engine"),
-    ("clipflow.source.scenes.example", "from clipflow.cli import main", "interface dependency"),
-    ("clipflow.source.scenes.example", "from clipflow.render.planner import build_plan", "legacy"),
-    ("clipflow.source.scenes.example", "import importlib; importlib.import_module('clipflow.cli')", "interface dependency"),
-    ("clipflow.core.contracts.example", "from clipflow.source.scenes.models import SceneCard", "contract dependency"),
-    ("clipflow.core.example", "from clipflow.source.scenes import create_scene_cards", "feature dependency"),
+    ("clipflow.picture.rendering.example", "from ...source.dialogue import whisper", "foreign engine"),
+    ("clipflow.source.dialogue.example", "from clipflow.cli import main", "interface dependency"),
+    ("clipflow.source.dialogue.example", "from clipflow.render.planner import build_plan", "legacy"),
+    ("clipflow.source.dialogue.example", "import importlib; importlib.import_module('clipflow.cli')", "interface dependency"),
+    ("clipflow.core.contracts.example", "from clipflow.source.dialogue.whisper import FasterWhisperEngine", "contract dependency"),
+    ("clipflow.core.example", "from clipflow.source.dialogue.transcript_search import speech_intervals", "feature dependency"),
     ("clipflow.live.example", "from clipflow.agent.mcp import tools", "interface dependency"),
     ("clipflow.setup.example", "import clipflow.cli", "interface dependency"),
 ])
@@ -127,10 +125,10 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
 
 
 @pytest.mark.parametrize("module,source", [
-    ("clipflow.source.scenes.example", "from ..music.models import CutGrid"),
-    ("clipflow.source.scenes.example", "from clipflow.source.scenes import compute_visual_focus_features"),
+    ("clipflow.source.dialogue.example", "from ..catalog.catalog_store import SourceCatalog"),
+    ("clipflow.source.dialogue.example", "from clipflow.source.dialogue.transcript_search import speech_intervals"),
     ("clipflow.agent.example", "from clipflow.source.dialogue.whisper import FasterWhisperEngine"),
-    ("clipflow.core.contracts.example", "from .media import CandidateSegment"),
+    ("clipflow.core.contracts.example", "from .project import ProjectPlan"),
     ("clipflow.agent.example", "from clipflow.source.dialogue.story.timing import DialoguePlacementPolicy"),
 ])
 def test_architecture_policy_allows_public_operations_and_composition(module, source):
@@ -162,13 +160,13 @@ def test_no_module_grows_past_the_line_limit(modules):
     assert {name: info.lines for name, info in modules.items() if info.lines > MAX_MODULE_LINES} == {}
 
 
-# Everything shipped must be reachable from what users run; Blender loads two scripts by path and
+# Everything shipped must be reachable from what users run; Blender loads its scripts by path and
 # the SFX worker runs as its own process.
 ENTRY_POINTS = {
     "clipflow.cli", "clipflow.agent.mcp_server", "clipflow.live.window.main", "clipflow.sdk",
     "clipflow.setup.models", "clipflow.agent.scene_grant", "clipflow.agent.live_command",
     "clipflow.agent.blender_command",
-    "clipflow.picture.blender.scene_runtime", "clipflow.picture.blender.live_runtime", "clipflow.picture.blender.device_runtime",
+    "clipflow.picture.blender.device_runtime", "clipflow.picture.blender.kept_runtime",
     "clipflow.sound.sfx.worker",
 }
 

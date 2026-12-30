@@ -1,15 +1,14 @@
-import json
 import subprocess
 
 import pytest
 
-from clipflow.agent import edit_defaults
-from clipflow.agent.edit_workflow import REQUEST, _configure
+from clipflow.agent import project
 from clipflow.core.contracts.project import ProjectPlan
 from clipflow.core.project_folder import settings_file
 from clipflow.core.workspace import Workspace
-from clipflow.live import edit_format, feedback, projects
-from clipflow.live.versions import publish, session_files
+from clipflow.live.edits import edit_format, projects
+from clipflow.live.edits.versions import publish, session_files
+from clipflow.live.review import feedback
 from clipflow.setup import settings
 
 
@@ -21,12 +20,6 @@ def home(tmp_path, monkeypatch):
     yield
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "none.json"))
     settings.refresh()
-
-
-def start(**fields):
-    state = dict(baseline="cut.mp4", digest="0")
-    _configure(state, REQUEST.validate_python(dict(op="start", baseline="cut.mp4", **fields)))
-    return state["max_iterations"]
 
 
 def movie(path, size, fps, seconds=0.2):
@@ -51,24 +44,31 @@ def live(tmp_path):
     return folder
 
 
+def _first_plan():
+    return {"edit": edit(("v1.mp4", 1)), "width": 1920, "height": 1080, "fps": 24}
+
+
+def _start_another_edit(live):
+    first = projects.sessions(live)[0]["id"]
+    projects.announce(live, title="Another edit")
+    return first
+
+
 def test_the_footage_with_most_screen_time_sets_the_format(tmp_path):
     ws = Workspace(tmp_path)
     movie(tmp_path / "short.mp4", "1280x720", 60)
     movie(tmp_path / "main.mp4", "2560x1072", "24000/1001")
     plan = {"edit": edit(("short.mp4", 1), ("main.mp4", 4))}
-    filled, notes = edit_defaults.fill_project(ws, plan)
-    assert (filled["width"], filled["height"], filled["fps"]) == (1920, 804, 24)
+    filled, notes = project.fill_project(ws, plan)
+    assert (filled.width, filled.height, filled.fps) == (1920, 804, 24)
     assert "24 fps" in notes["footage_format"]["note"]
     # What the plan says wins, and one given side keeps the other from being guessed.
-    typed, _ = edit_defaults.fill_project(ws, ProjectPlan.model_validate(dict(plan, width=640, fps=30)))
+    typed, _ = project.fill_project(ws, ProjectPlan.model_validate(dict(plan, width=640, fps=30)))
     assert (typed.width, typed.height, typed.fps) == (640, 720, 30)
-    linked, _ = edit_defaults.fill_project(ws, {"edit": dict(plan["edit"], transition_fps=30)})
-    assert linked["fps"] == 30
+    linked, _ = project.fill_project(ws, {"edit": dict(plan["edit"], transition_fps=30)})
+    assert linked.fps == 30
     missing = {"edit": edit(("gone.mp4", 1))}
-    assert edit_defaults.fill_project(ws, missing) == (missing, {})
-    saved = tmp_path / "cut.edit_plan.json"
-    saved.write_text(json.dumps(plan["edit"]))
-    assert edit_defaults.draft_format(ws, [saved]) == dict(width=1920, height=804, fps=24)
+    assert project.fill_project(ws, missing) == (ProjectPlan.model_validate(missing), {})
 
 
 def test_saved_format_keeps_portrait_and_respects_explicit_plan(tmp_path):
@@ -77,35 +77,32 @@ def test_saved_format_keeps_portrait_and_respects_explicit_plan(tmp_path):
     settings.save("CLIPFLOW_RESOLUTION", "2160")
     settings.save("CLIPFLOW_FPS", "60")
     plan = {"edit": edit(("portrait.mp4", 1))}
-    filled, _ = edit_defaults.fill_project(workspace, plan)
-    assert (filled["width"], filled["height"], filled["fps"]) == (2160, 3840, 60)
+    filled, _ = project.fill_project(workspace, plan)
+    assert (filled.width, filled.height, filled.fps) == (2160, 3840, 60)
     given = dict(plan, width=720, height=1280, fps=30)
-    assert edit_defaults.fill_project(workspace, given)[0] == given
+    assert project.fill_project(workspace, given)[0] == ProjectPlan.model_validate(given)
 
 
 def test_the_picked_size_holds_for_old_plans_until_another_is_named(tmp_path, live):
     ws = Workspace(tmp_path)
-    old = ProjectPlan.model_validate({"edit": edit(("v1.mp4", 1)), "width": 1920, "height": 1080, "fps": 24})
+    old = ProjectPlan.model_validate(_first_plan())
     (tmp_path / "project.json").write_text(old.model_dump_json())
-    assert edit_defaults.fill_project(ws, "project.json") == ("project.json", {})
+    assert project.fill_project(ws, "project.json") == (old, {})
 
     assert edit_format.choose(live, (3840, 2160), (1920, 1080)) is False and feedback.notes(live) == []
     for plan in ("project.json", old, old.model_dump(mode="json")):
-        made, notes = edit_defaults.fill_project(ws, plan)
+        made, notes = project.fill_project(ws, plan)
         assert (made.width, made.height, made.fps) == (3840, 2160, 24) and "3840\u00d72160" in notes["format_choice"]["note"]
-    draft = tmp_path / "cut.edit_plan.json"
-    draft.write_text(json.dumps(edit(("v1.mp4", 1))))
-    assert edit_defaults.draft_format(ws, [draft]) == dict(width=3840, height=2160, fps=24)
 
-    # Layers and masks are made for exact pixels, so the agent has to render them again.
-    layered = dict(old.model_dump(mode="json"), layers=[dict(id="title", source_id="title.mov", duration_frames=5)])
-    made, notes = edit_defaults.fill_project(ws, layered)
-    assert made is layered and "render them again" in notes["format_choice"]["note"]
+    # Animations are made for exact pixels, so the agent has to render them again.
+    animated = dict(old.model_dump(mode="json"), animation=[dict(id="pulse", kind="flash", start=0, end=5)])
+    made, notes = project.fill_project(ws, animated)
+    assert made == ProjectPlan.model_validate(animated) and "render them again" in notes["format_choice"]["note"]
 
-    made, notes = edit_defaults.user_format(ws, "project.json", [1280, 720], None)
-    assert made.height == 720 and edit_defaults.fill_project(ws, "project.json")[0].height == 720
+    made, notes = project.fill_project(ws, "project.json", user_size=[1280, 720])
+    assert made.height == 720 and project.fill_project(ws, "project.json")[0].height == 720
     with pytest.raises(ValueError, match="even numbers"):
-        edit_defaults.user_format(ws, "project.json", [1281, 720], None)
+        project.fill_project(ws, "project.json", user_size=[1281, 720])
 
 
 def test_the_picked_rate_moves_old_plans_or_tells_why_not(tmp_path, live):
@@ -114,37 +111,35 @@ def test_the_picked_rate_moves_old_plans_or_tells_why_not(tmp_path, live):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=d=2", str(tmp_path / "song.wav")], check=True)
     old = {"edit": edit(("main.mp4", 2)), "width": 1920, "height": 1080, "fps": 24, "adjustments": [dict(start=12, end=24)]}
     edit_format.choose_rate(live, 60)
-    made, notes = edit_defaults.fill_project(ws, old)
+    made, notes = project.fill_project(ws, old)
     assert made.fps == 60 and (made.adjustments[0].start, made.adjustments[0].end) == (30, 60)
-    assert notes["format_choice"]["was_fps"] == 24 and edit_defaults.output_range(notes, 12, 24) == (30, 60)
-    assert edit_defaults.fill_project(ws, made) == (made, {}) and edit_defaults.output_range({}, 1, None) == (1, None)
+    assert notes["format_choice"]["was_fps"] == 24 and project.output_range(notes, 12, 24) == (30, 60)
+    assert project.fill_project(ws, made) == (made, {}) and project.output_range({}, 1, None) == (1, None)
 
-    layered = dict(old, layers=[dict(id="title", source_id="title.mov", duration_frames=5)])
-    made, notes = edit_defaults.fill_project(ws, layered)
-    assert made is layered and "stays at 24 fps" in notes["format_choice"]["note"]
+    animated = dict(old, animation=[dict(id="pulse", kind="flash", start=0, end=5)])
+    made, notes = project.fill_project(ws, animated)
+    assert made == ProjectPlan.model_validate(animated) and "stays at 24 fps" in notes["format_choice"]["note"]
     assert "was_fps" not in notes["format_choice"]
 
     # What the user says in the chat works without the player too, and replaces the pick.
-    assert edit_defaults.user_format(ws, old, None, 30)[0].fps == 30 and edit_format.chosen_rate(live) == 30
-    first = projects.sessions(live)[0]["id"]
-    projects.announce(live, title="Another edit")
+    assert project.fill_project(ws, old, user_fps=30)[0].fps == 30 and edit_format.chosen_rate(live) == 30
+    first = _start_another_edit(live)
     assert edit_format.chosen_rate(live) is None and edit_format.chosen_rate(live, first) == 30
 
 
 def test_another_shape_becomes_a_note_and_stays_with_its_edit(tmp_path, live):
     ws = Workspace(tmp_path)
-    plan = {"edit": edit(("v1.mp4", 1)), "width": 1920, "height": 1080, "fps": 24}
+    plan = _first_plan()
     assert edit_format.choose(live, (1080, 1920), (1920, 1080)) is True
-    made, notes = edit_defaults.fill_project(ws, plan)
-    assert made is plan and "Reframe every shot" in notes["format_choice"]["note"]
+    made, notes = project.fill_project(ws, plan)
+    assert made == ProjectPlan.model_validate(plan) and "Reframe every shot" in notes["format_choice"]["note"]
     assert "1080\u00d71920" in feedback.notes(live, include_resolved=False)[0]["text"]
-    assert edit_defaults.fill_project(ws, dict(plan, width=1080, height=1920))[1] == {}
+    assert project.fill_project(ws, dict(plan, width=1080, height=1920))[1] == {}
 
     edit_format.choose(live, (1080, 1080), (1920, 1080))  # Only the last pick waits for the agent.
     assert [note["status"] for note in feedback.notes(live)] == ["resolved", "pending"]
 
-    first = projects.sessions(live)[0]["id"]
-    projects.announce(live, title="Another edit")
+    first = _start_another_edit(live)
     assert edit_format.chosen(live) is None and edit_format.chosen(live, first) == (1080, 1080)
     publish(movie(tmp_path / "v2.mp4", "640x360", 24), live, why="A version of another edit.")
     projects.restore(live, first)
@@ -173,28 +168,25 @@ def test_offered_sizes_keep_the_shape(subtests):
             assert not any(edit_format.same_shape(size, other) for other, _ in others)
 
 
-def test_settings_fill_quality_and_rounds():
-    assert edit_defaults.summary() == {} and start() == 2
+def test_settings_fill_quality():
+    assert project.summary() == {}
     settings.save("CLIPFLOW_VIDEO_CRF", "0")
-    settings.save("CLIPFLOW_EDIT_CYCLES", "0")
-    assert edit_defaults.summary() == dict(crf=0, max_iterations=0)
-    assert start() == 0 and start(max_iterations=2) == 2 and start(iterations=3) == 3
+    assert project.summary() == dict(crf=0)
 
 
 def test_settings_fill_quality_of_an_inline_plan_only(tmp_path):
     settings.save("CLIPFLOW_VIDEO_CRF", "14")
     ws, plan = Workspace(tmp_path), {"edit": edit(("gone.mp4", 1))}
-    filled, notes = edit_defaults.fill_project(ws, plan)
-    assert filled["crf"] == 14 and notes["user_defaults"]["crf"] == 14
-    assert edit_defaults.fill_project(ws, dict(plan, crf=20))[0]["crf"] == 20
+    filled, notes = project.fill_project(ws, plan)
+    assert filled.crf == 14 and notes["user_defaults"]["crf"] == 14
+    assert project.fill_project(ws, dict(plan, crf=20))[0].crf == 20
 
 
 def test_a_wrong_value_is_refused_and_a_typo_in_the_file_keeps_the_default():
-    for key, value, reason in (("VIDEO_CRF", "52", "from 0 to 51"), ("VIDEO_CRF", "1.5", "whole number"),
-                               ("EDIT_CYCLES", "9", "Choose one of")):
+    for value, reason in (("52", "from 0 to 51"), ("1.5", "whole number")):
         with pytest.raises(ValueError, match=reason):
-            settings.save(f"CLIPFLOW_{key}", value)
+            settings.save("CLIPFLOW_VIDEO_CRF", value)
     settings_file().write_text('{"CLIPFLOW_VIDEO_CRF": "big", "CLIPFLOW_VIDEO_SIZE": "1920x1080"}', encoding="utf-8")
-    assert edit_defaults.summary() == {}
+    assert project.summary() == {}
     row = next(r for r in settings.describe() if r["key"] == "CLIPFLOW_VIDEO_CRF")
     assert row["chosen"] == ""

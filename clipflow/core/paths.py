@@ -90,6 +90,16 @@ def hyperframes_paths() -> tuple[Path, Path]:
     return node, cli
 
 
+def installed_gsap() -> Optional[Path]:
+    """Find the GSAP script that is installed beside HyperFrames."""
+    try:
+        _, cli = hyperframes_paths()
+    except (ValueError, OSError):
+        return None
+    script = cli.parents[2] / "gsap/dist/gsap.min.js" if len(cli.parents) > 2 else None
+    return script if script and script.is_file() else None
+
+
 def model_directory(override: Optional[str], default: Path, environ: Optional[Mapping[str, str]] = None) -> Path:
     """Prefer the model override, shared store, data root, then the workspace default.
 

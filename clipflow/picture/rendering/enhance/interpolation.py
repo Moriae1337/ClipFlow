@@ -7,12 +7,41 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional, Protocol
+from typing import TYPE_CHECKING, Literal, Optional, Protocol
 
 from clipflow.core.contracts.time_map import FrameSelection
 from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory
 from clipflow.picture.rendering.frame_decoder import DecodedFrame
+
+if TYPE_CHECKING:
+    import numpy as np
+
+CHANGED_PIXEL_LEVELS = 8  # A pixel changed when one of its channels differs by more than this.
+REPEAT_SIZE = (320, 180)
+
+
+def looks_repeated(anchor: "np.ndarray", frame: "np.ndarray") -> bool:
+    """Compare a frame against the start of its run to limit accumulated drift."""
+    import cv2
+    import numpy as np
+
+    if (
+        anchor.shape != frame.shape
+        or anchor.ndim != 3
+        or anchor.shape[2] != 3
+        or not anchor.size
+        or anchor.dtype != np.uint8
+        or frame.dtype != np.uint8
+    ):
+        raise ValueError("Expected matching nonempty uint8 BGR frames.")
+
+    diff = cv2.absdiff(anchor, frame)
+    if diff.mean() > 0.5 or (diff.max(axis=2) > CHANGED_PIXEL_LEVELS).mean() > 0.001:
+        return False
+    # Slide the window so small changes across block boundaries stay together.
+    blocks = cv2.boxFilter(diff, cv2.CV_32F, (5, 5), borderType=cv2.BORDER_CONSTANT)
+    return float(np.max(blocks)) <= 2.0
 
 
 @dataclass(frozen=True)
@@ -77,12 +106,13 @@ def candidate_issue(left, right, image, alpha: float) -> Optional[str]:
         return "warp"
 
     moving = cv2.absdiff(a, b) > 48
-    if 0.2 <= alpha <= 0.8 and moving.sum() >= 128:
+    if 0.2 <= alpha <= 0.8 and (moving_count := moving.sum()) >= 128:
         blend = cv2.addWeighted(a, 1 - alpha, b, alpha, 0)
         matched = moving & (cv2.absdiff(c, blend) < 4)
-        if matched.sum() > 0.9 * moving.sum():
+        matched_count = matched.sum()
+        if matched_count > 0.9 * moving_count:
             return "ghost"
-        if matched.sum() >= 128:
+        if matched_count >= 128:
             def count(mask):
                 return cv2.boxFilter(mask.astype(np.uint8), cv2.CV_32S, (32, 32),
                                      normalize=False, borderType=cv2.BORDER_CONSTANT)
@@ -175,11 +205,12 @@ def installed(name: str) -> bool:
 
 def _load(name: str) -> FrameInterpolator:
     """Load separately installed local models without downloading assets."""
-    if onnx_file(name).is_file() and not prefer_pytorch(weights_file(name)):
+    exported = onnx_file(name)
+    path = weights_file(name)
+    if exported.is_file() and not prefer_pytorch(path):
         from clipflow.picture.rendering.enhance.onnx_picture import FilmOnnx, RifeOnnx
 
-        return (FilmOnnx if name == "film" else RifeOnnx)(onnx_file(name))
-    path = weights_file(name)
+        return (FilmOnnx if name == "film" else RifeOnnx)(exported)
     if not path.is_file():
         raise FileNotFoundError(f"Missing {name} weights at {path}. Configure CLIPFLOW_VFI_DIR.")
     try:
@@ -321,11 +352,10 @@ class InterpolationSession:
         import av
         import cv2
 
-        from clipflow.source.scenes.repeated_frames import SIZE, looks_repeated
 
         alpha = (target - left.timestamp) / (right.timestamp - left.timestamp)
         a, b = (item.frame.to_ndarray(format="bgr24") for item in (left, right))
-        small_a, small_b = (cv2.resize(image, SIZE, interpolation=cv2.INTER_AREA) for image in (a, b))
+        small_a, small_b = (cv2.resize(image, REPEAT_SIZE, interpolation=cv2.INTER_AREA) for image in (a, b))
         difference = float(cv2.absdiff(small_a, small_b).mean())
         decision = decide_interpolation(
             FrameSelection(0, 1, alpha),
@@ -346,7 +376,7 @@ class InterpolationSession:
         if not self._load(backend, mode):
             return left
         image = self._infer(backend, left, right, a, b, alpha)
-        issue = candidate_issue(small_a, small_b, cv2.resize(image, SIZE, interpolation=cv2.INTER_AREA), alpha)
+        issue = candidate_issue(small_a, small_b, cv2.resize(image, REPEAT_SIZE, interpolation=cv2.INTER_AREA), alpha)
         if issue:
             replace = mode == "auto" and issue == "warp"
             self._note_issue(issue, target, replace)

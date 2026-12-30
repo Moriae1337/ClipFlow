@@ -83,8 +83,8 @@ def guide() -> dict:
             "time runs from 0 to 1 over the effect. frame is its frame number. Use them for motion.",
         ],
         functions=sorted([*FUNCTIONS, "blur"]), values=list(VALUES),
-        steps=["Check code with this action.", "Compare it via compose_layers.audition, passing stack as one candidate.",
-               "Animate params to fit the hit, then apply the stack via adjust or a clip's effect_stack."],
+        steps=["Check code with clipflow.sdk.check_pixel_code.", "Compare it via clipflow.sdk.audition, passing stack as one candidate.",
+               "Animate params to fit the hit, then apply the stack via a clip's effect_stack."],
         examples=dict(heat_haze=HEAT_HAZE, red_light=RED_LIGHT, impact=IMPACT),
         stack={"effects": [{"kind": "pixel_code", "code": "...", "params": {
             "strength": {"keys": [{"at": 0, "value": 0}, {"at": 0.3, "value": 0.9}, {"at": 1, "value": 0}]}}, "mix": 1}]},
@@ -118,5 +118,5 @@ def check_pixel_code(options: dict) -> dict:
         valid=True, engine=getattr(backend(), "name", "processor"), passes=[s.function for s in program.steps],
         controls={name: dict(default=c.default, lowest=c.low, highest=c.high) for name, c in program.controls.items()},
         compile_ms=round(1000 * (seconds[0] - min(seconds[1:]))), ms_per_frame=round(1000 * min(seconds[1:]), 1),
-        next="Compare it on the shot via compose_layers.audition, then check faces and edges at full size.",
+        next="Compare it on the shot via clipflow.sdk.audition, then check faces and edges at full size.",
     )

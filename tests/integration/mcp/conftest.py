@@ -3,6 +3,21 @@
 import pytest
 
 from clipflow.agent.mcp.advice import Advice
+from tests.helpers.compact import client
+
+
+@pytest.fixture
+def editor(tmp_path):
+    """Create a compact MCP server in this test's workspace."""
+    return client(tmp_path)
+
+
+@pytest.fixture
+def server(tmp_path):
+    from clipflow.agent.mcp.server import create_server
+    from clipflow.core.workspace import Workspace
+
+    return create_server(Workspace(tmp_path))
 
 
 @pytest.fixture(autouse=True)

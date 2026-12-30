@@ -1,20 +1,14 @@
 """Choose source voice excerpts and prepare their audio."""
 
 import math
-import wave
-from pathlib import Path
-from uuid import uuid4
 
-from clipflow.core import processes
 from clipflow.core.contracts.sound.speech import END_PADDING_SECONDS, START_PADDING_SECONDS
 from clipflow.editing.dialogue.speech_review import is_number
 
 
-def _padded_span(analysis, first, last):
+def _padded_span(analysis, first, last, start, end):
     """Return source seconds of segments `first`-`last`, padded without crossing their neighbors."""
     rows = analysis.segments
-    start = rows[first].words[0].start if rows[first].words else rows[first].start
-    end = rows[last].words[-1].end if rows[last].words else rows[last].end
     previous_end = rows[first - 1].end if first else 0.0
     next_start = rows[last + 1].start if last + 1 < len(rows) else analysis.duration
     start_pad = min(START_PADDING_SECONDS, max(0.0, start - previous_end) / 2)
@@ -30,7 +24,7 @@ def _pair(value, name):
 
 # Shown in the guide and in errors. Two edits spent 6 and 7 calls guessing these names.
 LINE_FORMAT = (
-    'Each line is {"segments": [first, last], "at_music": song_seconds} with line numbers from inspect_scene lines. '
+    'Each line is {"segments": [first, last], "at_music": song_seconds} with line numbers from prepare_audio lines. '
     'Use "source": [start, end] in video seconds instead of segments for an exact span, and "at_clip": index with '
     'optional "offset" seconds instead of at_music. Optional: word_range, padding, gain, duck_db, audio, '
     'transcript_id, word_sync.'
@@ -115,7 +109,7 @@ def _source(analysis, line, tail, gap):
         a = rows[first].words[0].start if rows[first].words else rows[first].start
         b = rows[last].words[-1].end if rows[last].words else rows[last].end
         if "padding" not in line:
-            start, end = _padded_span(analysis, first, last)
+            start, end = _padded_span(analysis, first, last, a, b)
             following = next((rows[i] for i in range(last + 1, len(rows)) if rows[i].text.strip()), None)
             next_start = math.inf
             if following is not None:
@@ -171,60 +165,3 @@ def resolve(analysis, lines, tail, gap):
         except ValueError as exc:
             raise ValueError(f"line {i}: {exc}") from exc
     return result
-
-
-def export_moment_audio(source: Path, start: float, end: float, destination: Path) -> None:
-    """Export the original audio on the full-transcription clock, retaining pauses."""
-    processes.run(
-        [
-            "ffmpeg",
-            "-nostdin",
-            "-v",
-            "error",
-            "-y",
-            "-i",
-            str(source),
-            "-map",
-            "0:a:0",
-            "-af",
-            # Whisper indexes decoded PCM samples, including files with discontinuous packet timestamps.
-            f"asetpts=N/SR/TB,atrim=start={start}:end={end},asetpts=PTS-STARTPTS",
-            "-ac",
-            "2",
-            "-ar",
-            "44100",
-            str(destination),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    with wave.open(str(destination), "rb") as audition:
-        expected_frames = (end - start) * audition.getframerate()
-        if audition.getnframes() <= 0 or abs(audition.getnframes() - expected_frames) > 2:
-            raise ValueError("Audition duration does not match the complete source interval")
-
-
-def prepare_assets(options, voices, directory: Path) -> dict:
-    """Reuse identical excerpts within an attempt and preserve the selected source clock."""
-    original: dict = {}
-    isolated: dict = {}
-    if len(options) != len(voices):
-        raise ValueError("Every voice needs one source selection")
-    for option, voice in zip(options, voices):
-        target = original if voice.get("audio") == "original" else isolated
-        target[option.cue_id] = option
-
-    assets = {}
-    if isolated:
-        from clipflow.source.preparation import isolate_verified_dialogue_stems
-
-        assets.update(isolate_verified_dialogue_stems(list(isolated.values()), directory))
-    if original:
-        folder = directory / f"original-{uuid4().hex}"
-        folder.mkdir()
-        for key, option in original.items():
-            destination = folder / f"{key}.wav"
-            export_moment_audio(Path(option.source_video_path), option.source_start, option.source_end, destination)
-            assets[key] = dict(asset_path=str(destination), source_start=0,
-                               source_end=option.source_end - option.source_start)
-    return assets

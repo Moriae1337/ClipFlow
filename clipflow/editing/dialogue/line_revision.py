@@ -5,11 +5,9 @@ from pathlib import Path
 
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.files import write_json_atomic
-from clipflow.editing.cut.cut_report import list_voices
-from clipflow.editing.dialogue import line_placement, speech_review
+from clipflow.editing.dialogue import line_placement, source_audio, speech_review
 from clipflow.editing.dialogue.dialogue_timing import caption_words, spoken_spans
 from clipflow.editing.dialogue.speech_review import cut_artifact
-from clipflow.editing.review import source_look
 from clipflow.source.catalog.catalog_cache import fingerprint_source
 from clipflow.source.catalog.catalog_store import SourceCatalog
 
@@ -28,26 +26,26 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     edit = EditPlan.model_validate_json(raw)
     clips = json.loads(raw)["clips"]
     if not clips or edit.dialogue_overlays or len({c.asset_path for c in edit.clips}) != 1:
-        raise ValueError("Use a single-source try_cut chapter before stem rendering")
+        raise ValueError("Use a single-source edit plan before stem rendering")
     video = Path(edit.clips[0].asset_path)
     if not video.is_absolute():
-        raise ValueError("Use the original try_cut chapter with absolute media paths")
+        raise ValueError("Use the original edit plan with absolute media paths")
     revision, analysis = None, None
     if any(not isinstance(row, dict) for row in lines):
         raise ValueError("Each dialogue selection must be an object")
     if any("source" not in row or "transcript_id" in row for row in lines):
         with SourceCatalog(catalog) as db:
-            revision, analysis = source_look.transcript_snapshot(db, fingerprint_source(video))
+            revision, analysis = source_audio.transcript_snapshot(db, fingerprint_source(video))
     if any("transcript_id" in row and (not revision or row["transcript_id"] != revision) for row in lines):
         raise ValueError("transcript_id changed; refresh find_lines")
     if lines and analysis is None:
-        analysis = source_look.manual_audio(video, lines)
+        analysis = source_audio.manual_audio(video, lines)
     anchored = [dict(row, offset=0) if "at_clip" in row and "offset" not in row else row for row in lines]
     spans = line_placement.line_spans(analysis, anchored)
     _, voices, issues = line_placement.place_lines(clips, spans, [None] * len(clips))
     if issues:
         raise ValueError(", ".join(issues))
-    muted = source_look.muted_spans(video) if voices else []
+    muted = source_audio.muted_spans(video) if voices else []
     for span in voices:
         if any(a <= span["source_start"] and span["source_end"] <= b for a, b in muted):
             raise ValueError(f"line {span['line']} has no source audio")
@@ -59,7 +57,7 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     problems = check.get("problems", [])
     result = dict(status="problems" if problems else "ok", plan=str(output), previous_plan=str(plan),
                   problems=problems, voices=list_voices(voices), dialogue_diagnostics=diagnostics,
-                  dialogue_intervals=speech_review.intervals(clips, voices), next="check_cut the new plan")
+                  dialogue_intervals=speech_review.intervals(clips, voices), next="Preview the new plan and verify dialogue sync")
     if include_words:
         result.update(transcript_id=revision, word_time_basis="preview_seconds")
         if voices and analysis is not None:
@@ -75,3 +73,17 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     with output.open("xb") as file:
         file.write(raw)
     return result
+
+
+
+def list_voices(voices: list[dict]) -> list[dict]:
+    """Report exact voice intervals on the song and source clocks."""
+    listed = []
+    for v in voices:
+        row = dict(line=v["line"], text=v["text"], at_clip=v["at_clip"],
+                   source_start=v["source_start"],
+                   source_end=v["source_end"], song_start=v["at"], song_end=v["at"] + v["duration"])
+        row.update({key: v[key] for key in ("at_music", "offset", "relative_clip", "gain", "duck_db", "audio", "word_sync")
+                    if key in v})
+        listed.append(row)
+    return listed

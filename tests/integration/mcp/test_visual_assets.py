@@ -7,10 +7,9 @@ import subprocess
 import pytest
 from PIL import Image
 
-from clipflow.agent import media_tools
-from clipflow.agent.jobs import EditJobs
 from clipflow.core.workspace import Workspace
-from clipflow.live.library_data import Library
+from clipflow.live.library.library_data import Library
+from clipflow.picture.overlays.local_overlays import LocalOverlays
 
 
 @pytest.fixture
@@ -24,11 +23,7 @@ def project(tmp_path, monkeypatch, choose_project_folder):
     monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(data))
     choose_project_folder(root)
-    jobs = EditJobs(Workspace(root))
-    try:
-        yield root, data, jobs
-    finally:
-        jobs.close()
+    return root, data, Workspace(root)
 
 
 def image(path, color="red"):
@@ -61,25 +56,31 @@ def movie(path):
     ("glowing particle, spark, ember, orange", "Orange Glowing Particle"),
     ("", "Pixabay 125"),
 ])
-def test_legacy_pixabay_names(project, tags, expected):
-    root, data, jobs = project
+def test_pixabay_download_title(tags, expected):
+    from clipflow.picture.overlays.pixabay import _display_title
+
+    assert _display_title(tags, "125") == expected
+
+
+def test_pixabay_library_title(project):
+    root, data, _ = project
     folder = data / "overlays/pixabay/125-medium"
     folder.mkdir(parents=True)
     (folder / "clip.mp4").touch()
     source = folder / "source.json"
-    original = json.dumps(dict(provider="pixabay", asset_id="pixabay:125", title=tags))
+    original = json.dumps(dict(provider="pixabay", asset_id="pixabay:125", title="sky", display_title="Clouds"))
     source.write_text(original)
     row, = Library(root).page("overlays", "")["items"]
-    assert row["title"] == expected
+    assert row["title"] == "Clouds"
     assert row["reference"] == "shared:overlays/pixabay/125-medium/clip.mp4"
-    assert row.get("description", "") == tags
+    assert row["description"] == "sky"
     assert source.read_text() == original
     (folder / "clip.mp4.json").write_text('{"title":"My Overlay"}')
     assert Library(root).page("overlays", "")["items"][0]["title"] == "My Overlay"
 
 
 def test_same_ids_filters_and_refresh(project):
-    root, data, jobs = project
+    root, data, ws = project
     lib = Library(root)
     assert not lib.listing("overlays")
     for parent in (root, data):
@@ -91,13 +92,14 @@ def test_same_ids_filters_and_refresh(project):
     (root / "assets/skip.txt").write_text("skip")
     rows = lib.listing("overlays")
     assert len(rows) == len({r["key"] for r in rows}) == 6
-    hits = [row for page in range(1, 4) for row in media_tools.search_overlays(jobs.workspace, "", None, page, 2)["results"]]
+    overlays = LocalOverlays(ws)
+    hits = [row for page in range(1, 4) for row in overlays.search("", page, 2)["results"]]
     assert [r["key"] for r in rows] == [r["asset_id"] for r in hits]
     for hit in hits:
-        info = media_tools.inspect_overlay(jobs.workspace, None, asset_id=hit["asset_id"])
+        info = overlays.inspect(hit["asset_id"], 6)
         assert info["path"] == hit["path"] and info["sheets"]
     assert len(lib.page("overlays", "assets same")["items"]) == 2
-    assert len(media_tools.search_overlays(jobs.workspace, "same", ["shared:assets"], 1, 10)["results"]) == 1
+    assert len(LocalOverlays(ws, ["shared:assets"]).search("same", 1, 10)["results"]) == 1
     image(root / "assets/sub/new.jpeg")
     assert lib.page("overlays", "new.jpeg")["total"] == 1
     (root / "assets/sub/new.jpeg").unlink()
@@ -105,73 +107,70 @@ def test_same_ids_filters_and_refresh(project):
 
 
 def test_bad_asset_ids(project):
-    workspace = project[2].workspace
+    workspace = project[2]
     for name in ("shared:overlays//x.png", "shared:sfx/a.png", "local:../secret.png"):
         with pytest.raises(ValueError):
-            media_tools.import_overlay(workspace, name)
+            LocalOverlays(workspace).import_asset(name)
 
 
 def test_versioned_import_preserves_previous_content(project):
-    root, data, jobs = project
+    root, data, ws = project
+    overlays = LocalOverlays(ws)
     original = data / "assets/still.png"
     image(original)
-    first = media_tools.import_overlay(jobs.workspace, "shared:assets/still.png")
-    assert first == media_tools.import_overlay(jobs.workspace, "shared:assets/still.png")
+    first = overlays.import_asset("shared:assets/still.png")
+    assert first == overlays.import_asset("shared:assets/still.png")
     earlier = (root / first["path"]).read_bytes()
     image(original, "blue")
-    second = media_tools.import_overlay(jobs.workspace, "shared:assets/still.png")
+    second = overlays.import_asset("shared:assets/still.png")
     assert second["path"] != first["path"] and second["metadata_path"] != first["metadata_path"]
     assert (root / first["path"]).read_bytes() == earlier
     (root / second["path"]).write_bytes(b"bad")
     with pytest.raises(ValueError, match="Modified"):
-        media_tools.import_overlay(jobs.workspace, "shared:assets/still.png")
+        overlays.import_asset("shared:assets/still.png")
 
 
-def test_asset_directory_redirect_is_not_listed(project, tmp_path):
-    root, data, jobs = project
+def test_asset_directory_redirect_is_not_listed(project):
+    root, data, ws = project
     image(data / "assets/private.png")
     try:
         (root / "assets/link").symlink_to(data / "assets", target_is_directory=True)
     except OSError:
         pytest.skip("Symbolic links not available")
-    assert not media_tools.search_overlays(jobs.workspace, "", ["assets"], 1, 10)["results"]
+    assert not LocalOverlays(ws, ["assets"]).search("", 1, 10)["results"]
     with pytest.raises(ValueError):
-        media_tools.import_overlay(jobs.workspace, "local:assets/link/private.png")
+        LocalOverlays(ws).import_asset("local:assets/link/private.png")
 
 
 def test_mixed_catalog_and_metadata(project, monkeypatch):
-    import asyncio
-
-    from clipflow.agent.mcp.server import create_server
     from clipflow.picture.effects.search import effect_search as vfx_catalog
 
-    root, data, jobs = project
+    root, data, ws = project
     monkeypatch.setattr(vfx_catalog, "semantic", lambda *_: [])
-    server = create_server(jobs)
+    call = _visuals(ws)
 
     def search(**options):
-        reply = asyncio.run(server.call_tool("compose_layers", dict(action="catalog", options=options)))
-        return json.loads(reply[0].text), [part for part in reply if part.type == "image"]
+        return call("catalog", **options)
 
     image(data / "assets/Moon.png")
     labels = data / "assets/Moon.png.json"
-    labels.write_text(json.dumps(dict(title="Night", tags=["lunar"], path="../escape", description="glow")))
+    labels.write_text(json.dumps(dict(title="Night", tags=["lunar"], path="../escape", description="flash")))
     movie(root / "overlays/clip.mp4")
-    (root / "overlays/source.json").write_text(json.dumps(dict(provider="pixabay", title="lunar glow")))
-    result, images = search(intent="glow", limit=8)
+    (root / "overlays/source.json").write_text(json.dumps(dict(provider="pixabay", title="lunar flash", display_title="Lunar Flash")))
+    result, images = search(intent="flash", limit=8)
     assert len(images) == 1
-    assert result["items"][0]["id"] == "glow"
+    assert result["items"][0]["id"] == "flash"
     files = {row["route"]: row for row in result["items"] if row["engine"] == "media"}
     assert files["asset"]["path"] == "shared:assets/Moon.png"
     assert re.fullmatch("project:[0-9a-f]{8}/overlays/clip.mp4", files["overlay"]["path"])
     assert files["overlay"]["license_verified"] is False
-    assert files["overlay"]["name"] == "Lunar Glow"
+    assert files["overlay"]["name"] == "Lunar Flash"
     assert files["asset"]["name"] == "Night"
     assert all("preview" not in row for row in files.values())
     ids = {row["id"] for row in files.values()}
     library = Library(root)
     assert ids == {row["key"] for row in library.page("overlays", "lunar")["items"]}
-    assert ids == {row["asset_id"] for row in media_tools.search_overlays(jobs.workspace, "lunar", None, 1, 10)["results"]}
+    assert ids == {row["asset_id"] for row in LocalOverlays(ws).search("lunar", 1, 10)["results"]}
     assert search(intent="lunar", placement="shot")[0]["total"] == 0
     assert search(intent="lunar", types=["vfx"])[0]["total"] == 0
     filtered, images = search(types=["asset", "overlay"], scope="project", images=False)
@@ -185,28 +184,37 @@ def test_mixed_catalog_and_metadata(project, monkeypatch):
 
 
 def test_broken_media_keeps_ranked_results(project):
-    from clipflow.picture.trials.visual_audition import catalog
+    from clipflow.picture.trials.visual_catalog import catalog
 
-    root, data, jobs = project
+    root, data, ws = project
     (root / "assets/broken.png").write_bytes(b"invalid")
     image(data / "assets/ok.png")
-    result = catalog(Workspace(root), types=["asset"])
+    result = catalog(ws, types=["asset"])
     assert result["items"][0]["preview"] == "unavailable"
     assert result["total"] == 2 and result["sheets"]
 
 
-@pytest.fixture
-def index_call(project):
+def _visuals(ws):
     import asyncio
 
     from clipflow.agent.mcp.server import create_server
 
-    server = create_server(project[2])
+    server = create_server(ws)
+
+    def invoke(action, **options):
+        reply = asyncio.run(server.call_tool("edit_visuals", dict(action=action, options=options)))
+        return json.loads(reply[0].text), [part for part in reply if part.type == "image"]
+
+    return invoke
+
+
+@pytest.fixture
+def index_call(project):
+    from clipflow.sdk import index_assets
 
     def call(op="next", **options):
-        args = dict(action="index_assets", options=dict(op=op, **options))
-        reply = asyncio.run(server.call_tool("compose_layers", args))
-        return json.loads(reply[0].text), [p for p in reply if p.type == "image"]
+        result = index_assets(project[0], op=op, **options)
+        return result, result.pop("sheets")
 
     return call
 
@@ -224,9 +232,9 @@ def submission(row):
 
 def test_index_reuses_content_and_updates_search(project, index_call, monkeypatch, choose_project_folder):
     from clipflow.picture.effects.search import effect_search as vfx_catalog
-    from clipflow.picture.trials.visual_audition import catalog
+    from clipflow.picture.trials.visual_catalog import catalog
 
-    root, data, jobs = project
+    root, data, ws = project
     src = data / "assets/test.png"
     image(src)
     copy = root / "assets/other.png"
@@ -236,13 +244,13 @@ def test_index_reuses_content_and_updates_search(project, index_call, monkeypatc
     status, pictures = index_call("status")
     assert status["pending"] == status["duplicates"] == 1 and not pictures
     batch, pictures = index_call()
-    assert len(pictures) == 1
+    assert len(pictures) == 1 and pictures[0].startswith(b"\xff\xd8")
     saved, _ = index_call("save", items=[submission(batch["items"][0])])
     assert saved["saved"] == 1 and not saved["pending"]
     assert lib.page("overlays", "scarlet")["total"] == 2
-    assert len(media_tools.search_overlays(jobs.workspace, "dusk", None, 1, 10)["results"]) == 2
+    assert len(LocalOverlays(ws).search("dusk", 1, 10)["results"]) == 2
     monkeypatch.setattr(vfx_catalog, "semantic", lambda *_: [])
-    assert catalog(Workspace(root), intent="crimson", types=["asset"], images=False)["total"] == 2
+    assert catalog(ws, intent="crimson", types=["asset"], images=False)["total"] == 2
     other = root.parent / "other"
     other.mkdir()
     choose_project_folder(None)
@@ -256,8 +264,6 @@ def test_index_reuses_content_and_updates_search(project, index_call, monkeypatc
 
 
 def test_index_limits_and_errors(project, index_call):
-    from mcp.server.fastmcp.exceptions import ToolError
-
     root, data, _ = project
     (root / "assets/broken.mp4").write_bytes(b"bad")
     image(root / "assets/labelled.png")
@@ -268,12 +274,16 @@ def test_index_limits_and_errors(project, index_call):
     assert len(pics) == 1 and result["items"][0]["kind"] == "video"
     assert not index_call(scope="project")[1]
     assert index_call(scope="shared")[0]["pending"] == 1
-    with pytest.raises(ToolError):
+    with pytest.raises(ValueError):
         index_call(limit=11)
+    with pytest.raises(ValueError):
+        index_call("save", items=[{"id": "missing"}])
+    with pytest.raises(ValueError):
+        index_call("bad_op")
 
 
 def test_index_batch_limit_and_manual_override(project, index_call):
-    root, data, _ = project
+    root, _, _ = project
     for i in range(11):
         image(root / f"assets/{i:02}.png", (i, 0, 0))
     batch, pics = index_call()

@@ -1,4 +1,4 @@
-"""SQLite connections, atomic writes and limits of search text."""
+"""SQLite connections and atomic writes."""
 
 import sqlite3
 from contextlib import contextmanager
@@ -40,5 +40,3 @@ def atomic_write(connection):
             connection.execute(f"ROLLBACK TO SAVEPOINT {name}")
             connection.execute(f"RELEASE SAVEPOINT {name}")
         raise
-
-

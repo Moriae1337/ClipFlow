@@ -1,19 +1,45 @@
 """Render independent audio buses in stereo at 48 kHz."""
 
-from collections import Counter
-from math import ceil
+from math import nextafter
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 from scipy import signal
 
 from clipflow.core import processes
-from clipflow.core.contracts.sound.audio_effects import Chorus, Delay, Reverb
+from clipflow.core.contracts.scalar_curve import ScalarCurve
 from clipflow.core.contracts.sound.audio_timeline import AudioEvent, AudioTimeline, GainStage
-from clipflow.sound.mix.mix_measure import active_mix, compare_peaks, timing_window, window_peak
+from clipflow.sound.mix.mix_measure import true_runs
 from clipflow.sound.mix.pcm import RATE, decode_excerpt, energy_anchor
-from clipflow.sound.mix.track_effects import apply_effects, apply_pan, delay_offsets, lowpass, pitch_tempo
+from clipflow.sound.mix.playback import pitch_tempo
+
+
+def _pan_samples(value: ScalarCurve, start: int, end: int, size: int):
+    """Interpolate millisecond control points and preserve exact key and hold boundaries."""
+    step = RATE // 1000
+    times = list(range(start, end, step)) + [end]
+    points: dict[float, float] = {i: value.value_at(i / size) for i in times}
+    for left, right in zip(value.keys, value.keys[1:]):
+        if start <= right.at * size <= end:
+            pos = right.at * size
+            if left.hold:
+                points[nextafter(pos, 0)] = left.value
+            points[pos] = right.value
+    xp = sorted(points)
+    return np.interp(np.arange(start, end), xp, [points[i] for i in xp])
+
+
+def _apply_pan(audio: np.ndarray, pan: float | ScalarCurve) -> None:
+    """Balance stereo channels in place over the event's full playback duration."""
+    if not isinstance(pan, ScalarCurve):
+        audio *= np.sqrt([1 - pan, 1 + pan])
+        return
+    for i in range(0, len(audio), RATE):
+        j = min(i + RATE, len(audio))
+        p = _pan_samples(pan, i, j, len(audio))
+        p = np.clip(p, -1, 1)
+        audio[i:j, 0] *= np.sqrt(1 - p)
+        audio[i:j, 1] *= np.sqrt(1 + p)
 
 
 def _gain(x, stage: GainStage):
@@ -61,14 +87,13 @@ def render_event(event: AudioEvent, read, *, dialogue=False):
         rate = Fraction(event.rate).limit_denominator(10000)
         x = signal.resample_poly(x, rate.denominator, rate.numerator, axis=0)
     x = pitch_tempo(x, event.pitch_semitones, event.tempo, event.preserve_formants)
-    if event.highpass:
-        filt = signal.butter(2, event.highpass, "high", fs=RATE, output="sos")
-        x = signal.sosfilt(filt, x, axis=0).astype(np.float32)
-    if event.lowpass:
-        x = lowpass(x, event.lowpass)
+    for cutoff, mode in ((event.highpass, "high"), (event.lowpass, "low")):
+        if cutoff:
+            sections = signal.butter(2, cutoff, mode, fs=RATE, output="sos")
+            x = signal.sosfilt(sections, x, axis=0).astype(np.float32)
     if dialogue:
         x = _level_dialogue(x)
-    apply_pan(x, event.pan)
+    _apply_pan(x, event.pan)
     if event.normalize:
         norm = np.max(np.abs(x)) if event.normalize == "peak" else np.sqrt(np.mean(x * x))
         if norm <= 1e-7:
@@ -172,58 +197,29 @@ def _add_event(bus, duck, lines, track, index, read):
     return placement
 
 
-def mix_timeline(plan: AudioTimeline, read, *, timing=None, diagnostics=None, music_reference=None):
+def mix_timeline(plan: AudioTimeline, read):
     """Return stereo premaster PCM and placement diagnostics for every audible event."""
     size = round(plan.duration * RATE)
     if size < 1:
         raise ValueError("Audio duration must cover at least one sample.")
-    if timing is not None:
-        timing = timing_window(plan, timing)
-        if diagnostics is None:
-            raise ValueError("Timing requires a diagnostics dictionary.")
     music = np.zeros((size, 2), dtype=np.float32)
     result = np.zeros_like(music)
     duck = np.ones(size, dtype=np.float32)
     lines: list[tuple[int, int, float, int]] = []
     reports: list[dict] = []
-    order = plan.render_order()
-    uses = Counter(name for track in order if not track.muted for name in track.sidechains())
-    controls: dict[str, Optional[np.ndarray]] = {}
-    for track in order:
+    for track in plan.tracks:
         if track.muted:
-            if uses[track.name]:
-                controls[track.name] = None
             continue
         bus = np.zeros_like(music)
         reports.extend(_add_event(bus, duck, lines, track, i, read) for i in range(len(track.events)))
-        selected = timing is not None and track.name == timing.track
-        if selected:
-            before = window_peak(bus, timing)
-        bus = apply_effects(bus, track.effects, sidechains=controls)
-        if selected:
-            diagnostics["timing"] = compare_peaks(
-                before, window_peak(bus, timing), track, reports, timing
-            )
-        for name in track.sidechains():
-            uses[name] -= 1
-            if not uses[name]:
-                del controls[name]
         _gain(bus, track)
-        if uses[track.name]:
-            controls[track.name] = bus
         if track.role == "music":
             music += bus
         else:
             result += bus
-    if order is not plan.tracks:
-        positions = {track.name: i for i, track in enumerate(plan.tracks)}
-        reports.sort(key=lambda row: positions[row["track"]])
     if lines:
         _duck_dialogue(music, duck, lines)
     music *= duck[:, None]
-    if music_reference is not None:
-        music_reference[:] = music
-        _gain(music_reference, plan)
     result += music
     _gain(result, plan)
     if not np.isfinite(result).all():
@@ -234,61 +230,12 @@ def mix_timeline(plan: AudioTimeline, read, *, timing=None, diagnostics=None, mu
 def _excess(pcm):
     """Locate the first 100 over-full-scale intervals before limiting, in stereo sample frames."""
     mask = np.max(abs(pcm), axis=1) > 1
-    edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
+    edges = true_runs(mask)
     return dict(
         premaster_over_fs=int(mask.sum()),
         excess_intervals=edges[:100].tolist(),
         excess_truncated=len(edges) > 100,
     )
-
-
-def _effect_tail(effects):
-    """Return how many samples the enabled effects may ring on, with their labels and ids."""
-    tail = 0
-    kinds = set()
-    ids = []
-    for effect in effects:
-        if not effect.enabled or not effect.mix:
-            continue
-        if isinstance(effect, Reverb):
-            added, kind = round(effect.pre_delay_ms * RATE / 1000) + round(effect.decay_s * RATE) - 1, "Reverb"
-        elif isinstance(effect, Delay):
-            added, kind = delay_offsets(effect)[-1], "Delay"
-        elif isinstance(effect, Chorus) and active_mix(effect.mix):
-            ms = max((v.delay_ms + v.depth_ms for v in effect.voices if v.gain > 0), default=0)
-            if not ms:
-                continue
-            added, kind = ceil(ms * RATE / 1000), f"Chorus {effect.id}"
-        else:
-            continue
-        tail += added
-        kinds.add(kind)
-        ids.append(effect.id)
-    return tail, sorted(kinds), ids
-
-
-def _mix_warnings(plan, events, samples):
-    """Point out double ducking and effect tails that the timeline end may cut."""
-    tracks = [track for track in plan.tracks if not track.muted]
-    audible = {track.name for track in tracks}
-    warnings = []
-    if any(track.role == "music" and track.sidechains() & audible for track in tracks) and any(
-        event.duck_db for track in tracks for event in track.events
-    ):
-        warnings.append("Music uses both sidechain compression and timed duck_db.")
-    # Serial effects extend the preceding tail, even when both fit individually.
-    ends = {}
-    for event in events:
-        name = event["track"]
-        ends[name] = max(ends.get(name, 0), event["end_exclusive"])
-    for track in tracks:
-        tail, kinds, ids = _effect_tail(track.effects)
-        if tail and ends[track.name] + tail > samples:
-            missing = ends[track.name] + tail - samples
-            warnings.append(f"{' + '.join(kinds)} tail on {track.name} may be cut off at the timeline end. "
-                            f"Effects {', '.join(ids)} may need up to {ceil(missing * 1000 / RATE)} ms "
-                            f"({missing} frames) beyond the end based on event length.")
-    return warnings
 
 
 def limit_master(plan, pcm, destination=None):
@@ -321,23 +268,18 @@ def limit_master(plan, pcm, destination=None):
         return np.frombuffer(result.stdout, dtype="<f4").reshape(-1, 2)
 
 
-def write_master(plan: AudioTimeline, sources: dict[str, Path], destination: Path, *, timing=None):
+def write_master(plan: AudioTimeline, sources: dict[str, Path], destination: Path):
     """Render one stereo master for preview or delivery."""
-    diagnostics: dict = {}
-    pcm, events = mix_timeline(plan, lambda path, start, length: decode_excerpt(sources[path], start, length),
-                               timing=timing, diagnostics=diagnostics)
+    pcm, events = mix_timeline(plan, lambda path, start, length: decode_excerpt(sources[path], start, length))
     limit_master(plan, pcm, destination)
-    return pcm, events, diagnostics
+    return pcm, events
 
 
-def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path, *, timing=None):
+def render_mix(plan: AudioTimeline, sources: dict[str, Path], destination: Path):
     """Write a sample-limited 24-bit master and measure the resulting waveform."""
-    pcm, events, diagnostics = write_master(plan, sources, destination, timing=timing)
-    warnings = _mix_warnings(plan, events, len(pcm))
+    pcm, events = write_master(plan, sources, destination)
     return dict(
         events=events,
-        **diagnostics,
-        **({"warnings": warnings} if warnings else {}),
         samples=len(pcm),
         sample_rate=RATE,
         **_excess(pcm),

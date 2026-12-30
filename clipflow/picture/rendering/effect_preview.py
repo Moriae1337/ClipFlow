@@ -2,30 +2,28 @@
 
 import json
 import subprocess
-import tempfile
-from collections import OrderedDict
+from collections import OrderedDict, deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from math import isfinite
-from typing import Any, BinaryIO, Callable, Generator, Iterator, Mapping, Optional
+from typing import BinaryIO, Callable, Generator, Iterator, Mapping, Optional
 
 import cv2
 import numpy as np
 
-from clipflow.core import processes
 from clipflow.core.contracts.plan import EditPlan, Framing, TimelineClip
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.contracts.time_map import TimeKeyframe, TimeMap
-from clipflow.picture.rendering.animation_video import in_order
 from clipflow.picture.rendering.compositor import render_transition_frame
 from clipflow.picture.rendering.enhance.interpolation import InterpolationSession
-from clipflow.picture.rendering.frame_decoder import raw_video_input
+from clipflow.picture.rendering.frame_decoder import encode_preview, raw_video_input
 from clipflow.picture.rendering.frame_timeline import SourceVideoClock, timeline_video_parts
 from clipflow.picture.rendering.mapped_renderer import select_mapped_frames
 from clipflow.picture.rendering.pixel.engine import render_picture
 from clipflow.picture.rendering.pixel.engine import unpack_i420 as _layer
-from clipflow.picture.rendering.raster.displace import MapReader
 from clipflow.picture.rendering.raster.matte import matte_frames
 from clipflow.picture.rendering.raster.stack_cpu import apply_sample, render_stack
+from clipflow.picture.rendering.stream_info import has_rotation, is_sdr_yuv420p, probe_layout
 
 
 def _pack(image: np.ndarray) -> np.ndarray:
@@ -48,6 +46,13 @@ def _pack(image: np.ndarray) -> np.ndarray:
     return frame
 
 
+def _black(width: int, height: int) -> np.ndarray:
+    """Create a limited-range black I420 canvas."""
+    canvas = np.full((height * 3 // 2, width), 128, np.uint8)
+    canvas[:height] = 16
+    return canvas
+
+
 class _EffectPictures:
     """Prepare a plan's output pictures in order. Transitions share one track-matte reader and map reader."""
 
@@ -56,7 +61,6 @@ class _EffectPictures:
         self.width, self.height = width, height
         self.shape = (height * 3 // 2, width)
         self.read_frame = read_frame
-        self.maps = MapReader()
         self.parts, total = timeline_video_parts(plan, fps)
         self.spans = {}
         cursor = 0
@@ -74,23 +78,23 @@ class _EffectPictures:
         return raw
 
     def styled(self, index: int, position: int, as_layer: bool):
-        """Return a finished float layer, or a function that waits for the packed frame."""
+        """Return a float layer, a packed frame or a function waiting for packed pixels."""
         raw = self.read(index, position)
-        width, height, maps = self.width, self.height, self.maps
+        width, height = self.width, self.height
         stack = self.plan.clips[index].effect_stack
         if stack is None or not stack.effects:
-            return _layer(raw, width, height)
+            return _layer(raw, width, height) if as_layer else raw
         start, count = self.spans[index]
         # Source handles extend the picture, holding clip animation at its endpoint.
         frame = min(max(position - start, 0), count - 1)
 
         def fallback(image, op):
-            return apply_sample(image, op, frame=frame, scope=id(stack), maps=maps, yuv=True, progress=frame / count)
+            return apply_sample(image, op, frame=frame, yuv=True, progress=frame / count)
 
         wait = render_picture(raw, width, height, stack, frame, count, fallback=fallback, as_layer=as_layer)
         if wait is not None:
             return wait() if as_layer else wait
-        return render_stack(_layer(raw, width, height), stack, frame, frame_count=count, maps=maps, yuv=True)
+        return render_stack(_layer(raw, width, height), stack, frame, frame_count=count, yuv=True)
 
     def _layer_at(self, index: int, position: int) -> np.ndarray:
         return self.styled(index, position, True)
@@ -103,21 +107,11 @@ class _EffectPictures:
             mattes = matte_frames(step.track_matte, step.duration_frames, self.width, self.height)
         with closing(mattes):
             for frame, coverage in zip(range(window.start, window.end), mattes):
-                yield render_transition_frame(step, window, frame, self._layer_at, yuv=True, matte=coverage,
-                                              maps=self.maps)
-
-    def _clip_frame(self, index: Optional[int], frame: int, black: np.ndarray):
-        if index is None:
-            return black
-        stack = self.plan.clips[index].effect_stack
-        if stack is not None and stack.effects:
-            return self.styled(index, frame, False)
-        return self.read(index, frame)
+                yield render_transition_frame(step, window, frame, self._layer_at, yuv=True, matte=coverage)
 
     def __iter__(self):
         plan = self.plan
-        black = np.full(self.shape, 128, np.uint8)
-        black[: self.height] = 16
+        black = _black(self.width, self.height)
         windows = {w.start: (step, w) for step, w in zip(plan.transitions, plan.transition_windows())}
         transition, end = None, 0
         frame = 0
@@ -127,13 +121,16 @@ class _EffectPictures:
                     if frame in windows:
                         step, window = windows[frame]
                         transition, end = self._transition(step, window), window.end
-                    yield next(transition) if frame < end else self._clip_frame(part.input_index, frame, black)
-                    self.maps.finish_frame()
+                    if frame < end:
+                        yield next(transition)
+                    elif part.input_index is None:
+                        yield black
+                    else:
+                        yield self.styled(part.input_index, frame, False)
                     frame += 1
                     if frame == end:
                         transition.close()
         finally:
-            self.maps.close()
             if transition is not None:
                 transition.close()
 
@@ -142,6 +139,23 @@ def _finished(picture) -> np.ndarray:
     if callable(picture):
         return picture()
     return picture if picture.dtype == np.uint8 else _pack(picture)
+
+
+def _packed_frames(pictures) -> Iterator[np.ndarray]:
+    """Overlap packing with frame preparation while reporting results and failures in order."""
+    pending: deque[Future[np.ndarray]] = deque()
+    workers = 2
+    with ThreadPoolExecutor(workers, thread_name_prefix="frame") as pool:
+        try:
+            for picture in pictures:
+                pending.append(pool.submit(_finished, picture))
+                if len(pending) > workers:
+                    yield pending.popleft().result()
+            while pending:
+                yield pending.popleft().result()
+        finally:
+            for future in pending:
+                future.cancel()
 
 
 def write_effect_frames(
@@ -166,8 +180,7 @@ def write_effect_frames(
         raise ValueError("Output fps differs from transition_fps.")
     written = 0
     with closing(iter(_EffectPictures(plan, width, height, fps, read_frame))) as pictures:
-        # Packing takes about half of each frame, so it overlaps with preparing the next one.
-        for raw in in_order(pictures, _finished, 2):
+        for raw in _packed_frames(pictures):
             if stream.write(raw.tobytes()) != raw.nbytes:
                 raise RuntimeError("Incomplete effect frame write.")
             written += 1
@@ -176,35 +189,17 @@ def write_effect_frames(
 
 def _duration(path: str) -> float:
     """Check the supported SDR input layout and read the video duration."""
-    probe = processes.run(
-        [
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_entries",
-            "stream=duration,pix_fmt,color_range,color_transfer,sample_aspect_ratio:stream_side_data=rotation",
-            "-of",
-            "json",
-            path,
-        ],
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        text=True,
-        timeout=60,
-        check=True,
-    )
+    probe = probe_layout(path, "duration,pix_fmt,color_range,color_transfer,sample_aspect_ratio")
+    probe.check_returncode()
     streams = json.loads(probe.stdout)["streams"]
     if not streams:
         raise ValueError("Missing source video stream.")
     info = streams[0]
     if (
-        info.get("pix_fmt") != "yuv420p"
+        not is_sdr_yuv420p(info)
         or info.get("color_range") == "pc"
-        or info.get("color_transfer") in {"smpte2084", "arib-std-b67"}
         or info.get("sample_aspect_ratio", "1:1") not in {"1:1", "N/A", "0:1"}
-        or any(s.get("rotation", 0) % 360 for s in info.get("side_data_list", []))
+        or has_rotation(info)
     ):
         raise ValueError("Effects require upright square-pixel limited-range SDR YUV420P.")
     return float(info.get("duration", "nan"))
@@ -234,8 +229,7 @@ def _fit(frame, width: int, height: int) -> np.ndarray:
     if (w, h) == (width, height):
         return raw
     x, y = (width - w) // 4 * 2, (height - h) // 4 * 2
-    canvas = np.full((height * 3 // 2, width), 128, np.uint8)
-    canvas[:height] = 16
+    canvas = _black(width, height)
     canvas[y : y + h, x : x + w] = raw[:h]
     uv = canvas[height:].reshape(2, height // 2, width // 2)
     uv[:, y // 2 : (y + h) // 2, x // 2 : (x + w) // 2] = raw[h:].reshape(2, h // 2, w // 2)
@@ -333,24 +327,11 @@ def render_effect_preview(
         readers[index] = (frames, position, picture)
         return picture
 
-    with (
-        tempfile.TemporaryFile() as log,
-        processes.popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=log) as process,
-    ):
-        try:
-            pipe: Any = process.stdin
-            with pipe as stream:
-                write_effect_frames(stream, plan, width, height, fps, read)
-            code = process.wait()
-        except BaseException as exc:
-            process.kill()
-            process.wait()
-            if isinstance(exc, BrokenPipeError):
-                log.seek(0)
-                raise RuntimeError(log.read().decode(errors="replace") or "Effect pipe closed.") from exc
-            raise
-        finally:
-            for frames, _, _ in readers.values():
-                frames.close()
-        log.seek(0)
-        return subprocess.CompletedProcess(cmd, code, stderr=log.read().decode(errors="replace"))
+    def write(stream: BinaryIO) -> None:
+        write_effect_frames(stream, plan, width, height, fps, read)
+
+    try:
+        return encode_preview(cmd, write, mapped=False)
+    finally:
+        for frames, _, _ in readers.values():
+            frames.close()

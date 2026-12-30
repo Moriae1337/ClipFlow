@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from clipflow.core.files import write_json_atomic
 from clipflow.core.project_folder import settings_file
 
 HEARTBEAT_SECONDS = 1.0
@@ -29,13 +30,6 @@ def _file(profile: str) -> Path:
     return folder() / f"{profile}.json"
 
 
-def _write(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(f".{os.getpid()}.tmp")
-    temporary.write_text(json.dumps(data), encoding="utf8")
-    os.replace(temporary, path)
-
-
 class _Download:
     """One running download: counts bytes and refreshes its status file from a heartbeat thread."""
 
@@ -48,25 +42,26 @@ class _Download:
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._beat, daemon=True)
 
-    def status(self, state: str, **extra) -> dict:
+    def write_status(self, state: str, **extra) -> None:
         done, total = self.done, self.total
         if self.files:
             done += sum(n for n, _ in self.files.values())
             total += sum(t for _, t in self.files.values())
-        return dict(profile=self.profile, state=state, done=done, total=total, pid=os.getpid(),
-                    started=self.started, updated=time.time(), **extra)
+        report = dict(profile=self.profile, state=state, done=done, total=total, pid=os.getpid(),
+                      started=self.started, updated=time.time(), **extra)
+        write_json_atomic(_file(self.profile), report)
 
     def _beat(self):
         while not self.stop.wait(HEARTBEAT_SECONDS):
             with _lock:
-                _write(_file(self.profile), self.status("running"))
+                self.write_status("running")
 
 
 def begin(profile: str) -> None:
     """Start reporting for this process's download of `profile`."""
     global _active
     _active = _Download(profile)
-    _write(_file(profile), _active.status("running"))
+    _active.write_status("running")
     _active.thread.start()
     _hook_hub_bars()
 
@@ -98,13 +93,17 @@ def finish(report: dict) -> None:
     ok = report.get("status") == "present"
     reason = "" if ok else str(report.get("error") or report.get("module") or report.get("status") or "unknown")
     with _lock:
-        _write(_file(download.profile), download.status("done" if ok else "failed", reason=reason))
+        download.write_status("done" if ok else "failed", reason=reason)
 
 
 def read(profile: str) -> Optional[dict]:
     """The latest status of `profile`; a running one whose process went quiet reads as `stopped`."""
+    return _read_report(_file(profile))
+
+
+def _read_report(path: Path) -> Optional[dict]:
     try:
-        data = json.loads(_file(profile).read_text(encoding="utf8"))
+        data = json.loads(path.read_text(encoding="utf8"))
     except (OSError, ValueError):
         return None
     if data.get("state") == "running" and time.time() - float(data.get("updated") or 0) > STALE_SECONDS:
@@ -114,12 +113,7 @@ def read(profile: str) -> Optional[dict]:
 
 def read_all() -> dict[str, dict]:
     """Return every readable download report by model name."""
-    found = {}
-    for path in folder().glob("*.json") if folder().is_dir() else ():
-        data = read(path.stem)
-        if data:
-            found[path.stem] = data
-    return found
+    return {path.stem: data for path in folder().glob("*.json") if (data := _read_report(path))}
 
 
 def clear(profile: str) -> None:

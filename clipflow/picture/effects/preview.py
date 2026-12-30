@@ -5,18 +5,15 @@ from functools import lru_cache
 import cv2 as cv
 import numpy as np
 
+from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.plan import PlanTransition
-from clipflow.picture.effects.programs.program import EffectProgram, render_program
 from clipflow.picture.rendering.compositor import render_transition_frame
-from clipflow.picture.rendering.raster.draw_temporal import FrameHistory
 from clipflow.picture.rendering.raster.matte import matte_frames
+from clipflow.picture.rendering.raster.stack_cpu import render_stack
 
 W, H = 224, 126
 STACK = dict(
     blur=dict(sigma=0.025),
-    box_blur=dict(radius_x=0.05),
-    compound_blur=dict(max_sigma=0.05),
-    camera_lens_blur=dict(radius=0.04),
     chromatic_aberration=dict(amount=0.045),
     directional_blur=dict(length=0.13, angle_deg=25),
     camera_shake=dict(amplitude=0.08),
@@ -24,52 +21,17 @@ STACK = dict(
     opacity=dict(value=0.44),
     motion_tile=dict(transform=dict(scale=0.53)),
     mask=dict(shape="ellipse", width=0.78, height=0.85),
-    displacement_map=dict(noise={}, amount_x=0.15, amount_y=0.08),
-    corner_pin=dict(top_left=dict(x=0.22, y=0.12)),
-    mesh_warp=dict(points=[dict(row=2, column=2, dx=0.17)]),
-    bezier_warp=dict(top=[dict(x=0, y=0.11), dict(x=0, y=-0.04)]),
-    effect_graph=dict(
-        nodes=[
-            dict(kind="apply", id="bend", source="input", effect=dict(kind="twirl")),
-            dict(kind="apply", id="edges", source="bend", effect=dict(kind="find_edges")),
-            dict(
-                kind="merge",
-                id="print",
-                background="input",
-                foreground="edges",
-                blend_mode="screen",
-                opacity=0.6,
-            ),
-        ]
-    ),
-    rgb_split=dict(params=dict(offset_x=0.035)),
     flash=dict(mix=0.4),
-    sharpen=dict(radius=0.02, amount=2),
     zoom_blur=dict(amount=0.23),
-    spin_blur=dict(angle_deg=25),
-    light_sweep=dict(position=0.52),
-    glow=dict(params=dict(hue=16, hue_radius=30, intensity=1, radius=0.08)),
-)
-ANIM = dict(
-    grade=dict(exposure=0.75),
-    hue=dict(degrees=90),
-    selective=dict(hue=13, radius=45, hue_shift=140),
-    grain=dict(amount=0.09, size=2),
 )
 
 
 def plate(side, frame):
     """Draw a repeatable reference with moving geometry and two distinct palettes."""
-    im = _background(side, W, H).copy()
-    tint = (255, 98, 39) if not side else (74, 235, 211)
+    # Fingerprints depend on truncating the offset before adding it to the center.
     cx = 110 + int(40 * np.sin(frame * 0.31))
     cy = 58 + int(14 * np.cos(frame * 0.35))
-    cv.circle(im, (cx, cy), 34, (9, 15, 30), -1, cv.LINE_AA)
-    cv.circle(im, (cx, cy), 31, tint, -1, cv.LINE_AA)
-    cv.circle(im, (cx + 9, cy - 11), 10, (255, 255, 250), -1, cv.LINE_AA)
-    for j in range(6):
-        cv.line(im, (163, 92 + j * 4), (215, 92 + j * 4), (253, 247, 240), 1)
-    return cv.cvtColor(im, cv.COLOR_RGB2RGBA).astype("f") / 255
+    return rgba(_draw_plate(side, W, H, cx, cy))
 
 
 @lru_cache(maxsize=4)
@@ -88,37 +50,38 @@ def _background(side, width, height):
     return im
 
 
-def sample(side, frame, width=480, height=270):
-    """Draw the moving foreground on a private copy of the reference plate."""
+def sample_rgb(side, frame, width=480, height=270):
+    """Draw a moving RGB uint8 sample on a private copy of the reference plate."""
+    k = width / W
+    cx = round((110 + 40 * np.sin(frame * 0.31)) * k)
+    cy = round((58 + 14 * np.cos(frame * 0.35)) * k)
+    return _draw_plate(side, width, height, cx, cy)
+
+
+def _draw_plate(side, width, height, cx, cy):
     im = _background(side, width, height).copy()
     k = width / W
     thin = max(1, round(k))
     tint = (255, 98, 39) if not side else (74, 235, 211)
-    cx = round((110 + 40 * np.sin(frame * 0.31)) * k)
-    cy = round((58 + 14 * np.cos(frame * 0.35)) * k)
     cv.circle(im, (cx, cy), round(34 * k), (9, 15, 30), -1, cv.LINE_AA)
     cv.circle(im, (cx, cy), round(31 * k), tint, -1, cv.LINE_AA)
     cv.circle(im, (cx + round(9 * k), cy - round(11 * k)), round(10 * k), (255, 255, 250), -1, cv.LINE_AA)
     for j in range(6):
         row = round((92 + j * 4) * k)
         cv.line(im, (round(163 * k), row), (round(215 * k), row), (253, 247, 240), thin)
-    return cv.cvtColor(im, cv.COLOR_RGB2RGBA).astype("f") / 255
+    return im
+
+
+def rgba(image):
+    """Expand an RGB sample to the normalized float format used by the renderer."""
+    return cv.cvtColor(image, cv.COLOR_RGB2RGBA).astype("f") / 255
 
 
 def example(card, frames):
     """Return illustrative settings for the matching public data format."""
     if card.route == "stack":
         return dict(effects=[dict(kind=card.key, **STACK.get(card.key, {}))])
-    if card.route == "animation":
-        return dict(id="sample", kind=card.key, start=0, end=frames, params=ANIM.get(card.key, {}))
-    if card.route == "temporal":
-        return dict(id="sample", kind=card.key)
-    return dict(
-        recipe_id=card.key,
-        revision=card.revision,
-        frames=frames,
-        **({"after_clip": 0} if card.at_cut else {}),
-    )
+    return dict(recipe_id=card.key, revision=card.revision, frames=frames, after_clip=0)
 
 
 def rgb(frame):
@@ -140,14 +103,7 @@ def compare(config, body, frames, source=None, cut=None, *, workspace=None, fps=
         if anchor is None:
             raise ValueError("Pass cut_frame for a transition.")
         if source is None:
-            window = step.window(
-                left_start=0,
-                left_end=frames,
-                right_start=frames,
-                right_end=2 * frames,
-                left_tail=frames,
-                right_head=frames,
-            )
+            window = step.preview_window(frames)
             read = plate
         else:
             step = step.model_copy(update={"shortage": "hold"})
@@ -166,18 +122,13 @@ def compare(config, body, frames, source=None, cut=None, *, workspace=None, fps=
             matte = next(masks) if masks is not None else None
             yield i, read(int(i >= anchor), i), render_transition_frame(step, window, i, read, matte=matte)
         return
-    program = EffectProgram.model_validate(
-        body.get("program", dict(frames=frames, steps=body.get("effects", [config])))
-    )
+
+    stack = EffectStack.model_validate(config)
     if workspace is not None:
-        prepare_python(workspace, program, fps)
-    history = FrameHistory(program)
-    try:
-        for i in range(frames):
-            frame = plate(0, i) if source is None else source[i]
-            yield i, frame, render_program(frame.copy(), program, i, history=history)
-    finally:
-        history.close()
+        prepare_python(workspace, stack, fps)
+    for i in range(frames):
+        frame = plate(0, i) if source is None else source[i]
+        yield i, frame, render_stack(frame, stack, i, frame_count=frames)
 
 
 def tile(title, config, body, count):

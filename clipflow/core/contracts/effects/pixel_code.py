@@ -263,10 +263,11 @@ def _steps(effect: ast.FunctionDef, passes, known) -> tuple[Step, ...]:
             names.append(arg.id)
         if name == "blur" and names[0] == source[0]:
             raise PixelCodeError(node, "blur a picture returned by one of your passes, not src itself.")
-        steps.append(Step(output, name, tuple(names), amount))
+        # The backend stores the source under one fixed name.
+        inputs = tuple("src" if image == source[0] else image for image in names)
+        steps.append(Step(output, name, inputs, amount))
         images.add(output)
-    # The backend stores the source under one fixed name.
-    return tuple(Step(s.output, s.function, tuple("src" if i == source[0] else i for i in s.images), s.amount) for s in steps)
+    return tuple(steps)
 
 
 @lru_cache(maxsize=256)

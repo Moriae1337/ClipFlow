@@ -2,12 +2,12 @@
 
 import pytest
 
+from clipflow.core.workspace import Workspace
+
 pytestmark = pytest.mark.core
 
 
 def test_media_paths_and_exclusive_runs(tmp_path):
-    from clipflow.core.workspace import Workspace
-
     video = tmp_path / "відео sample.mp4"
     video.touch()
     music = tmp_path / "music.wav"
@@ -33,7 +33,6 @@ def test_media_paths_and_exclusive_runs(tmp_path):
 
 def test_workspaces_allow_only_the_shared_catalog_outside_their_root(tmp_path, monkeypatch):
     from clipflow.core.paths import workspace_id
-    from clipflow.core.workspace import Workspace
 
     monkeypatch.delenv("CLIPFLOW_LIBRARY_DIR", raising=False)
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path))
@@ -57,8 +56,6 @@ def test_workspaces_allow_only_the_shared_catalog_outside_their_root(tmp_path, m
 
 
 def test_symlink_cannot_bypass_source_or_output_boundary(tmp_path, monkeypatch):
-    from clipflow.core.workspace import Workspace
-
     root, outside = tmp_path / "workspace", tmp_path / "outside"
     root.mkdir()
     outside.mkdir()
@@ -93,8 +90,6 @@ def _fake_resolution(monkeypatch, name, result):
 
 
 def test_extended_length_windows_paths_stay_inside_workspace(tmp_path, monkeypatch):
-    from clipflow.core.workspace import Workspace
-
     workspace = Workspace(tmp_path)
     journal = tmp_path / "output" / "batch.sqlite3-wal"
     journal.parent.mkdir()
@@ -104,8 +99,6 @@ def test_extended_length_windows_paths_stay_inside_workspace(tmp_path, monkeypat
 
 
 def test_file_deleted_during_check_is_judged_by_its_folder(tmp_path, monkeypatch):
-    from clipflow.core.workspace import Workspace
-
     inside, outside = tmp_path / "workspace", tmp_path / "outside"
     inside.mkdir()
     outside.mkdir()

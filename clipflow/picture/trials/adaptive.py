@@ -53,7 +53,7 @@ def host_grants() -> tuple:
 def render_variant(ws: Workspace, path: str, parameters: dict, grants: tuple) -> dict:
     """Publish one verified library revision without changing the saved template."""
     if not grants:
-        raise PermissionError("No trusted scenes configured. Use design_graphics.revise with client approval.")
+        raise PermissionError("No trusted scenes configured.")
     copied = checkout_overlay(ws, path)
     if copied.get("engine") not in ("blender", "hyperframes"):
         raise ValueError("Expected a Blender or HyperFrames template.")
@@ -75,7 +75,7 @@ def render_variant(ws: Workspace, path: str, parameters: dict, grants: tuple) ->
             ws, request["scene"], request["assets"], request["parameters"], "index.html", grants,
         )
     if not allowed:
-        raise PermissionError("Scene or values outside host grant. Use design_graphics.revise with client approval.")
+        raise PermissionError("Scene or values outside host grant.")
     if blender:
         result = run_blender_revision(ws, blender_path(), request, approved_fingerprint=fingerprint, trusted=True)
     else:

@@ -9,8 +9,14 @@ from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, model_validator
 
-from clipflow.core.contracts.effects.effect_sampling import Control, center, check, strength
-from clipflow.core.contracts.effects.lights import LIGHT_CONTROLS, TINTED
+from clipflow.core.contracts.effects.effect_sampling import (
+    Color,
+    Control,
+    center,
+    check,
+    check_controls,
+    strength,
+)
 from clipflow.core.contracts.mask import Mask, MaskReference
 from clipflow.core.contracts.scalar_curve import ScalarCurve
 
@@ -23,27 +29,16 @@ CONTROLS = {
     "blur": {"sigma": Control(.01, 0, .25, "fraction of short side")},
     "grade": {"exposure": Control(0, -3, 3, "EV"), "contrast": Control(1, 0, 2, "ratio"),
               "saturation": Control(1, 0, 2, "ratio")},
-    "hue": {"degrees": Control(0, -3600, 3600, "degrees around HSV wheel")},
-    "invert": {},
-    "flash": LIGHT_CONTROLS["flash"],
-    "bloom": LIGHT_CONTROLS["bloom"],
-    "glow": LIGHT_CONTROLS["glow"],
-    "vignette": LIGHT_CONTROLS["vignette"],
+    "flash": {},
     "grain": {"amount": Control(.025, 0, .25, "RGB standard deviation"),
               "size": Control(1, 1, 16, "output pixels")},
-    "rgb_split": LIGHT_CONTROLS["rgb_split"],
-    "sharpen": {"radius": Control(.002, .0001, .05, "fraction of short side"),
-                "amount": Control(.5, 0, 4, "ratio")},
-    "pixelate": {"size": Control(12, 1, 1024, "output pixels")},
     "look": {"gradient_mix": Control(.65, 0, 1)},
     "selective": {"hue": Control(0, 0, 360, "degrees"), "radius": Control(8, 0, 180, "degrees"),
                   "feather": Control(8, .01, 180, "degrees"), "min_chroma": Control(.08, 0, .999),
                   "hue_shift": Control(0, -180, 180, "degrees"), "saturation": Control(1, 0, 2, "ratio"),
                   "lightness": Control(0, -1, 1, "HSL lightness offset")},
-    "halation": LIGHT_CONTROLS["halation"],
     "directional_blur": {"length": Control(.04, 0, .5, "fraction of short side"), "angle_deg": angle},
     "zoom_blur": {"amount": Control(.08, 0, .75, "radial scale change"), "center_x": center, "center_y": center},
-    "posterize": {"levels": Control(6, 2, 256, "rounded levels per channel")},
 }
 DEFAULT_GRADIENT = ("#081223", "#437C96", "#DBF8FF")
 
@@ -52,7 +47,7 @@ def catalog() -> dict:
     """Return machine-readable controls without exposing renderer types."""
     return {kind: {"params": {k: asdict(v) for k, v in fields.items()},
                    "options": ({"gradient": list(DEFAULT_GRADIENT), "curves": {}} if kind == "look" else
-                               {"tint": "#FF541F" if kind == "halation" else "#FFFFFF"} if kind in TINTED else
+                               {"tint": "#FFFFFF"} if kind == "flash" else
                                {"seed": 43} if kind == "grain" else {})}
             for kind, fields in CONTROLS.items()}
 
@@ -89,7 +84,7 @@ class Effect(Record):
     params: dict[str, Union[StrictFloat, ScalarCurve]] = Field(default_factory=dict)
     mask: Optional[Mask] = None
     mask_ref: Optional[MaskReference] = Field(default=None, exclude_if=lambda v: v is None)
-    tint: Optional[str] = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+    tint: Optional[Color] = None
     seed: Optional[StrictInt] = Field(default=None, ge=0, le=2147483647)
     gradient: Optional[tuple[str, ...]] = Field(default=None, min_length=2, max_length=8)
     curves: Optional[dict[str, tuple[tuple[StrictFloat, StrictFloat], ...]]] = None
@@ -97,11 +92,11 @@ class Effect(Record):
     @model_validator(mode="after")
     def validate_operation(self) -> Effect:
         if self.kind not in CONTROLS:
-            raise ValueError(f"Unknown effect {self.kind}. See animation_catalog.")
+            raise ValueError(f"Unknown effect {self.kind}. See clipflow.core.contracts.animation.catalog().")
         if self.end is not None and self.end <= self.start:
             raise ValueError(f"{self.id}: empty effect interval.")
-        if self.tint is not None and self.kind not in TINTED:
-            raise ValueError("Tint is available for bloom, glow and flash.")
+        if self.tint is not None and self.kind != "flash":
+            raise ValueError("Tint is available for flash.")
         if self.seed is not None and self.kind != "grain":
             raise ValueError("Seed is only available for grain.")
         if self.kind != "look" and (self.gradient is not None or self.curves is not None):
@@ -119,11 +114,7 @@ class Effect(Record):
         unknown = set(self.params) - set(specs)
         if unknown:
             raise ValueError(f"{self.id}: unknown parameters {sorted(unknown)}. Expected {sorted(specs)}.")
-        for name, value in [("mix", self.mix), *self.params.items()]:
-            spec = strength if name == "mix" else specs[name]
-            samples = [k.value for k in value.keys] if isinstance(value, ScalarCurve) else [value]
-            for sample in samples:
-                check(f"{self.id}.{name}", sample, spec)
+        check_controls(self.id, specs, self.mix, self.params)
         return self
 
     def sample(self, frame: int, frames: int) -> Optional[dict]:
@@ -138,23 +129,6 @@ class Effect(Record):
                 "mix": check(f"{self.id}.mix", scalar(self.mix, u), strength), "params": values}
 
 
-class Shot(Record):
-    """Link a clip index to the half-open output interval after retiming."""
-
-    index: StrictInt = Field(ge=0)
-    start: StrictInt = Field(ge=0)
-    end: StrictInt = Field(gt=0)
-
-
-class CutReference(Record):
-    """Keep the original montage accessible while editing a rendered base."""
-
-    plan: str
-    sha256: str = Field(pattern="^[0-9a-f]{64}$")
-    music_start: StrictFloat = Field(ge=0)
-    shots: tuple[Shot, ...]
-
-
 class Animation(Record):
     """Versioned editable recipe for a constant-rate presentation of a video trim."""
 
@@ -164,14 +138,11 @@ class Animation(Record):
     frames: StrictInt = Field(gt=0, le=108000)
     rate: Rate = Rate()
     effects: tuple[Effect, ...] = Field(default=(), max_length=64)
-    cut: Optional[CutReference] = None
 
     @model_validator(mode="after")
     def check_timing(self) -> Animation:
         if not 1 <= self.rate.fps <= 240:
             raise ValueError("Frame rate must be between 1 and 240.")
-        if self.cut and (self.source_start or self.rate.denominator != 1):
-            raise ValueError("Bound cuts use the full prepared video at its integer preview rate.")
         if len({e.id for e in self.effects}) != len(self.effects):
             raise ValueError("Effect IDs must be unique.")
         for effect in self.effects:

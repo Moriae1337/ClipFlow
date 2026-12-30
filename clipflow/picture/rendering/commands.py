@@ -217,7 +217,8 @@ def assemble_preview_command(
 ) -> list[str]:
     """Assemble inputs and filters from a validated timeline and source seeks."""
     pipe_input = raw_video_input(*pipe_size, fps) if pipe_size else None
-    if has_effects(edit_plan):
+    effects = has_effects(edit_plan)
+    if effects:
         if not pipe_input:
             raise ValueError("Missing effect frame pipe.")
         cmd = _video_inputs(edit_plan, [], pipe_input)
@@ -236,7 +237,7 @@ def assemble_preview_command(
         )
     filtergraph = "".join(prefix + video_filters).removesuffix(";")
     if master:
-        audio_index = 1 if has_effects(edit_plan) else int(bool(pipe_size)) + sum(
+        audio_index = 1 if effects else int(bool(pipe_size)) + sum(
             clip.time_map is None for clip in edit_plan.clips
         )
         cmd.extend(["-i", master])

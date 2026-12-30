@@ -1,5 +1,4 @@
-"""Check numerical color inspection, stream timing and MCP workspace boundaries."""
-import json
+"""Check numerical color inspection, stream timing and workspace boundaries."""
 import shutil
 import subprocess
 from fractions import Fraction
@@ -8,7 +7,6 @@ import numpy as np
 import pytest
 
 from clipflow.agent import media_tools
-from clipflow.agent.jobs import EditJobs
 from clipflow.core.workspace import Workspace
 from clipflow.source import color
 
@@ -30,15 +28,11 @@ def test_read_stays_in_workspace(tmp_path):
     root.mkdir()
     video = tmp_path / "outside.mp4"
     video.touch()
-    jobs = EditJobs(Workspace(root))
-    try:
-        with pytest.raises(ValueError, match="inside the configured workspace"):
-            media_tools.analyze_color(jobs.workspace, str(video), [0.0])
-    finally:
-        jobs.close()
+    with pytest.raises(ValueError, match="inside the configured workspace"):
+        media_tools.analyze_color(Workspace(root), str(video), [0.0])
 
 
-@pytest.mark.parametrize("depth", [10])
+@pytest.mark.parametrize("depth", [8, 10])
 def test_missing_range_preserves_native_codes(tmp_path, monkeypatch, depth):
     meta = {"stream_index": 2, "pixel_format": "yuv420p" if depth == 8 else "yuv420p10le",
             "bit_depth": None, "color_range": None}
@@ -63,12 +57,7 @@ def test_missing_range_preserves_native_codes(tmp_path, monkeypatch, depth):
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="FFmpeg required")
-def test_mcp_reads_irregular_times_from_generated_preview(tmp_path):
-    pytest.importorskip("mcp")
-    import anyio
-
-    from tests.helpers.operations_server import create_server
-
+def test_reads_irregular_times_from_generated_preview(tmp_path):
     video = tmp_path / "sample.mkv"
     video.with_suffix(".edit_plan.json").write_text("{}", encoding="utf8")
     subprocess.run([
@@ -79,21 +68,10 @@ def test_mcp_reads_irregular_times_from_generated_preview(tmp_path):
         str(video),
     ], check=True)
     times = [0.1, 0.0, 0.1, 0.3]
-    jobs = EditJobs(Workspace(tmp_path))
-
-    async def call():
-        server = create_server(jobs)
-        reply = await server.call_tool("analyze_color", {"video": video.name, "timestamps": times})
-        parts = reply[0] if isinstance(reply, tuple) else reply
-        assert [part.type for part in parts] == ["text"]
-        return json.loads(parts[0].text)
-
-    try:
-        result = anyio.run(call)
-        with pytest.raises(ValueError, match="No frame"):
-            media_tools.analyze_color(jobs.workspace, video.name, [0.5])
-    finally:
-        jobs.close()
+    workspace = Workspace(tmp_path)
+    result = media_tools.analyze_color(workspace, video.name, times)
+    with pytest.raises(ValueError, match="No frame"):
+        media_tools.analyze_color(workspace, video.name, [0.5])
     assert not (tmp_path / ".clipflow-library").exists()
     assert not result["warnings"]
     frames = result["frames"]

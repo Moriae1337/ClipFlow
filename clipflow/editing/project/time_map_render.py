@@ -2,9 +2,7 @@
 
 from uuid import uuid4
 
-from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.effects.transition_effects import Slide
-from clipflow.core.contracts.effects.warps import DisplacementEffect
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.retiming import preview_frame
 from clipflow.core.workspace import Workspace
@@ -72,30 +70,15 @@ def render_time_map(workspace: Workspace, plan: EditPlan, width: int, height: in
             raise ValueError("Expected a PNG map.")
         return str(source)
 
-    def resolve_stack(stack: EffectStack) -> EffectStack:
-        effects = tuple(
-            op.model_copy(update={"asset_path": map_path(op.asset_path)})
-            if isinstance(op, DisplacementEffect) and op.asset_path is not None else op
-            for op in stack.effects
-        )
-        return stack.model_copy(update={"effects": effects})
-
     resolved = plan.model_copy(deep=True)
     for clip in resolved.clips:
         clip.asset_path = str(workspace.video(clip.asset_path))
-        if clip.effect_stack is not None:
-            clip.effect_stack = resolve_stack(clip.effect_stack)
     steps = []
     for step in resolved.transitions:
         matte = step.track_matte
         if matte is not None and matte.asset_path is not None:
             matte = matte.model_copy(update={"asset_path": map_path(matte.asset_path)})
-        steps.append(step.model_copy(update={
-            "track_matte": matte,
-            "incoming": resolve_stack(step.incoming),
-            "outgoing": resolve_stack(step.outgoing),
-            "post": resolve_stack(step.post) if step.post else None,
-        }))
+        steps.append(step.model_copy(update={"track_matte": matte}))
     resolved.transitions = tuple(steps)
     resolved.music_path = str(workspace.audio(plan.music_path))
     for line in resolved.dialogue_overlays:

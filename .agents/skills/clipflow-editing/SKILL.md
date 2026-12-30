@@ -6,34 +6,25 @@ description: Plan, assemble and review complete ClipFlow edits, AMVs, trailers a
 # Editing
 
 For advice, stop at the plan. Preserve approved decisions across revisions.
-For every full edit, use `clipflow-sound-design` from source exploration
-and `clipflow-picture` for visual finishing. Use `clipflow-styles` for
+Open `clipflow-sound-design` for audio decisions and `clipflow-picture`
+for visual finishing when needed. Use `clipflow-styles` for
 references or saved styles and `clipflow-motion-design` for graphics.
+For WebGL, Three.js and GLSL canvas exports, see `clipflow.sdk.render_page`.
 For slow renders or incremental redraws, use [clipflow-performance](../clipflow-performance/SKILL.md).
 
 ## Explore
 
-Narrow long sources with `inspect_scene` and open promising shot IDs.
-Check dialogue, scene sound and alternate shots. For supplied music,
-inspect the track with `inspect_music` before planning.
+Sample long sources with a local script, then inspect promising ranges frame by frame.
+Check dialogue, scene sound and alternate shots.
 
 ## First cut
 
 Set the sequence, dialogue and major timing decisions before finishing.
-For music-driven edits:
+Reuse the current script or editable plan. For routine cuts, sync and
+compositing, a script in `output/work/<edit-name>/` is enough. Prefer
+ClipFlow for interpolation, segmentation and stem separation.
 
-- Build each chapter with `plan_cut` and zero-based `trial_chapter`.
-  Pass earlier trial paths through `previous` in order.
-- Use `timing.cut_times` for fixed boundaries and `timing.events` to
-  align an action in source seconds with a target in song seconds.
-  Subtract the first included chapter's song start for preview time.
-- Resolve `check_cut` issues, then assemble with `preview_edit`.
-
-When you already know every cut time, as when following a reference or a
-style, put all shots into one `explore_motion.render` plan. The picture
-skill has a working example with speed, crop, camera and effects.
-
-For other workflows use the appropriate direct operation.
+For a single editable motion plan see `clipflow-picture`.
 
 ## Motion and texture accents
 
@@ -52,10 +43,13 @@ Vary the accents between passages and follow the reference style.
 
 ## Refine and deliver
 
-Review picture and sound with `review_edit`. Compare alternatives for
-the weakest passage. Keep a continuous take if it already works.
-Recheck speech and action sync after timing or composition changes.
+Check the export against the brief, especially cuts, speech and action sync,
+and sound. Revise where a change helps, then recheck the affected passage
+in context. Stop when the brief is met or further edits add no value.
+Honor any passes the user explicitly requested.
 
-Preflight the cut with `export_edit` and the approved mix's `audio_lock`
-before rendering. Verify picture and audio on the exported file.
-Return the file and editable project. Report any unverified checks.
+For a project render, preflight the plan and preserve the approved
+`audio_lock`. For a script render, keep the script and dependencies.
+Verify the exported file. Publish Live revisions via `review_edit.workflow`
+with op=publish, video and why. Deliver the verified MP4 directly or use
+`clipflow.agent.project.deliver(ws, video, filename)`. Report unverified checks.

@@ -63,7 +63,7 @@ def _small(frame, scaler=None):
     return small.to_ndarray().astype("float32")
 
 
-def _match(image, clip, clocks, policy=ReviewPolicy()):
+def _match(image, clip, clocks, policy):
     name = clip.asset_path
     if name not in clocks:
         clocks[name] = SourceVideoClock.from_source(name)

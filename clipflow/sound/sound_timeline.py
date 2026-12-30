@@ -1,21 +1,44 @@
 """Prepare workspace audio inputs and publish independently replayable mixes."""
 
+import subprocess
+import tempfile
 from fractions import Fraction
 from hashlib import sha256
 from math import log10
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 from uuid import uuid4
 from weakref import WeakKeyDictionary
 
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from clipflow.core import processes
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
 from clipflow.core.files import file_digest, write_json_atomic
 from clipflow.core.processes import record_operation
 from clipflow.core.workspace import VIDEO_SUFFIXES, Workspace
 from clipflow.sound.mix.mix_render import render_mix, replace_sound
+
+if TYPE_CHECKING:
+    import numpy as np
+
+
+def read_audio(path: str, sr: int, start: Optional[float] = None, duration: Optional[float] = None) -> "np.ndarray":
+    """Decode stereo float audio with FFmpeg; empty when the range has no audio."""
+    import soundfile as sf
+
+    with tempfile.TemporaryDirectory(prefix="clipflow_fx_") as folder:
+        wav = Path(folder) / "audio.wav"
+        seek = ["-ss", f"{start:.3f}"] if start is not None else []
+        length = ["-t", f"{duration:.3f}"] if duration is not None else []
+        processes.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *seek, "-i", path, *length, "-map", "0:a:0",
+                        "-vn", "-ac", "2", "-ar", str(sr), str(wav)],
+                       check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        audio, _ = sf.read(wav, dtype="float32", always_2d=True)
+    return audio
 
 
 def audio_media(workspace, path, *, sfx=False):
@@ -37,7 +60,7 @@ def _video_mix(plan, video, source, sources, reason):
     if not streams:
         return plan, "silent_video"
     if len(streams) > 1:
-        raise ValueError("Review all streams with select_source_audio and supply replacement_reason.")
+        raise ValueError("Review all streams with ffprobe and supply replacement_reason.")
     uses = [(t, e) for t in plan.tracks for e in t.events
             if sources[e.path] == source or (e.stem and sources[e.stem] == source)]
     if len(uses) == 1:
@@ -60,14 +83,14 @@ def _video_mix(plan, video, source, sources, reason):
 
 
 def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = None,
-              timing: Optional[dict] = None, replacement_reason: Optional[str] = None) -> dict:
+              replacement_reason: Optional[str] = None) -> dict:
     """Export a stereo master and optionally replace a matching video's audio."""
     paths = {(event.path, track.role == "sfx") for track in plan.tracks for event in track.events}
     paths.update((event.stem, False) for track in plan.tracks for event in track.events if event.stem)
     sources = {name: audio_media(workspace, name, sfx=sfx) for name, sfx in sorted(paths)}
     source = workspace.video(video, allow_generated=True) if video else None
     if source:
-        from clipflow.picture.rendering.animation_video import probe_stream
+        from clipflow.picture.rendering.stream_info import probe_stream
 
         info = probe_stream(source)
         fps = Fraction(info["avg_frame_rate"])
@@ -80,15 +103,11 @@ def mix_audio(workspace: Workspace, plan: AudioTimeline, video: Optional[str] = 
         plan, decision = _video_mix(plan, video, source, sources, replacement_reason)
     elif replacement_reason is not None:
         raise ValueError("replacement_reason requires a video.")
-    if timing is not None:
-        from clipflow.sound.mix.mix_measure import timing_window
-
-        timing = timing_window(plan, timing)
     folder = workspace.create_run("audio-" + uuid4().hex)
     master = folder / "master.wav"
     snapshot = folder / "audio.json"
     write_json_atomic(snapshot, plan.model_dump(mode="json"), overwrite=False)
-    report = render_mix(plan, sources, master, timing=timing)
+    report = render_mix(plan, sources, master)
     report["master"] = master.relative_to(workspace.root).as_posix()
     report["plan"] = snapshot.relative_to(workspace.root).as_posix()
     report["audio_lock"] = dict(path=report["plan"], version=file_digest(snapshot),
@@ -108,10 +127,18 @@ _INFERENCE = Lock()
 _VOICE_STEMS = {"bandit": "speech", "demucs": "demucs_vocals"}
 
 
-def _infer(workspace, name, audio, *, reuse_take=False):
-    """Serialize inference and retain one loaded instance per model per workspace."""
+def _valid_waveform(data, reference) -> bool:
     import numpy as np
 
+    return data.shape == reference.shape and bool(np.isfinite(data).all())
+
+
+def _valid_take(name, layers, audio) -> bool:
+    return _VOICE_STEMS[name] in layers and all(_valid_waveform(data, audio) for data in layers.values())
+
+
+def _infer(workspace, name, audio, *, reuse_take):
+    """Serialize inference and retain one loaded instance per model per workspace."""
     from clipflow.core.contracts.sound.speech import AUDIO_SAMPLE_RATE
     from clipflow.sound.bandit import BanditEffectsSeparator
     from clipflow.source.dialogue.demucs import DemucsDialogueSeparator
@@ -139,10 +166,8 @@ def _infer(workspace, name, audio, *, reuse_take=False):
             if name == "bandit":
                 result = separator.stems(audio)
             else:
-                result = {"demucs_vocals": separator.vocals(audio)}
-            if key is not None and ("speech" if name == "bandit" else "demucs_vocals") in result and all(
-                y.shape == audio.shape and np.isfinite(y).all() for y in result.values()
-            ):
+                result = {_VOICE_STEMS[name]: separator.vocals(audio)}
+            if key is not None and _valid_take(name, result, audio):
                 takes[name] = key, {stem: data.copy() for stem, data in result.items()}
             return result
         except Exception:
@@ -161,35 +186,33 @@ def _try_models(workspace: Workspace, x, rate: int, *, adaptive: bool) -> tuple[
     Returns:
         The stems by name and which model was chosen, with the reason to review it.
     """
-    import numpy as np
-
     layers: dict[str, Any] = {}
     selection: dict[str, Any] = {}
     errors: dict[str, str] = {}
+    gaps: dict[str, int] = {}
     for name in ("bandit", "demucs"):
         try:
             candidate = _infer(workspace, name, x.copy(), reuse_take=adaptive)
-            voice = _VOICE_STEMS[name]
-            if voice not in candidate or any(
-                y.shape != x.shape or not np.isfinite(y).all() for y in candidate.values()
-            ):
+            if not _valid_take(name, candidate, x):
                 raise RuntimeError("Invalid separated waveform")
         except (RuntimeError, OSError, ImportError, ValueError) as exc:
             errors[name] = str(exc)
             continue
         layers.update(candidate)
         selection = dict(selected_model=name, failures=errors, environment_available="effects" in layers)
-        if adaptive and name == "bandit" and _voice_gap(x, candidate[voice], rate):
-            selection["review_reason"] = "Low voice energy against active input. Check the original."
-            continue
+        if adaptive and name == "bandit":
+            gaps["speech"] = _gap_blocks(x, candidate["speech"], rate)
+            if gaps["speech"]:
+                selection["review_reason"] = "Low voice energy against active input. Check the original."
+                continue
         break
     if not layers:
         raise RuntimeError(f"No usable local voice model: {errors}")
     if adaptive:
         selection["selected_stem"] = _VOICE_STEMS[selection["selected_model"]]
-        if all(stem in layers for stem in _VOICE_STEMS.values()):
+        if "speech" in gaps and "demucs_vocals" in layers:
             selection["review_reason"] = "Low voice energy against active input. Check both takes."
-            gaps = {stem: _gap_blocks(x, layers[stem], rate) for stem in _VOICE_STEMS.values()}
+            gaps["demucs_vocals"] = _gap_blocks(x, layers["demucs_vocals"], rate)
             selection["weak_blocks_50ms"] = gaps
             if gaps["speech"] <= gaps["demucs_vocals"]:
                 selection.update(selected_model="bandit", selected_stem="speech")
@@ -201,11 +224,9 @@ def separate_audio(
     model: Literal["bandit", "demucs", "both", "auto", "adaptive"] = "bandit",
 ) -> dict:
     """Write aligned stems and the original from one decoded source interval."""
-    import numpy as np
     import soundfile as sf
 
     from clipflow.core.contracts.sound.speech import AUDIO_SAMPLE_RATE
-    from clipflow.sound.source_effects import read_audio
 
     if not 0 <= start < end < float("inf"):
         raise ValueError("Expected a positive source interval.")
@@ -227,7 +248,7 @@ def separate_audio(
     folder = workspace.create_run("stems-" + uuid4().hex)
     stems = {}
     for name, data in layers.items():
-        if data.shape != x.shape or not np.isfinite(data).all():
+        if not _valid_waveform(data, x):
             raise ValueError("Invalid separated waveform.")
         target = folder / f"{name}.wav"
         sf.write(target, data, rate, subtype="FLOAT")
@@ -237,9 +258,87 @@ def separate_audio(
     return report
 
 
-def _voice_gap(source, voice, rate):
-    """Flag two consecutive 50 ms blocks of near-silence over active input for audition."""
-    return _gap_blocks(source, voice, rate) > 0
+class SourceComparison(BaseModel):
+    """Compare an excerpt on its source clock, optionally over an existing bed without that source."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    path: str
+    start: float = Field(ge=0)
+    end: float
+    model: Literal["bandit", "demucs", "both", "auto", "adaptive"] = "both"
+    environment: bool = True
+    bed: str | None = None
+    bed_start: float = Field(default=0, ge=0)
+    stems: list[Literal["speech", "demucs_vocals", "effects"]] | None = Field(
+        default=None, min_length=1, max_length=3
+    )
+
+    @model_validator(mode="after")
+    def check_window(self):
+        if not 0 < self.end - self.start <= 10:
+            raise ValueError("Choose up to ten seconds for comparison, or separate a longer excerpt.")
+        if self.stems:
+            if self.model_fields_set & {"model", "environment", "bed", "bed_start"}:
+                raise ValueError("For dry stems supply only path, start, end and stems.")
+            if len(set(self.stems)) != len(self.stems):
+                raise ValueError("Choose each stem once.")
+        if self.environment and self.model == "demucs":
+            raise ValueError("Environment requires BandIt. Use both or set environment=false.")
+        if self.bed_start and not self.bed:
+            raise ValueError("bed_start requires bed")
+        return self
+
+
+def compare_source(ws: Workspace, request: SourceComparison) -> dict:
+    """Audition dry stems at source gain or level-match full mixes when measurable."""
+    import soundfile as sf
+
+    model = request.model
+    if request.stems:
+        model = "bandit"
+        if "demucs_vocals" in request.stems:
+            model = "demucs" if len(request.stems) == 1 else "both"
+    report = separate_audio(ws, request.path, request.start, request.end, model)
+    stems = report["stems"]
+    duration = report["samples"] / report["sample_rate"]
+    if request.stems:
+        previews = {key: stems[key] for key in ("original", *request.stems)}
+        return dict(stem_origin=report["stem_origin"], duration=duration, stems=previews,
+                    levels="source_gain", listening="not_verified")
+
+    def track(label, role, path, offset=0):
+        event = dict(path=path, offset=offset, at=0, duration=duration)
+        return dict(name=label, role=role, events=[event])
+
+    rows = []
+    for name, key in (("Original", "original"), ("BandIt", "speech"), ("Demucs", "demucs_vocals")):
+        if key not in stems:
+            continue
+        tracks = []
+
+        if request.bed:
+            tracks.append(track("Context", "scene", request.bed, request.bed_start))
+        tracks.append(track(name, "scene" if key == "original" else "voice", stems[key]))
+        if key != "original" and request.environment and "effects" in stems:
+            tracks.append(track("Environment", "scene", stems["effects"]))
+        mix = mix_audio(ws, AudioTimeline(duration=duration, tracks=tracks))
+        warnings = list(mix.get("warnings", []))
+        if key != "original" and request.environment and "effects" not in stems:
+            warnings.append("Voice only. No environment stem available. Review original ambience separately.")
+        if any(event["source_short"] or event["trimmed"] for event in mix["events"]):
+            warnings.append("An input was short or trimmed. Check the comparison window.")
+        rows.append(dict(name=name, warnings=warnings,
+                         **{k: mix[k] for k in ("master", "plan", "audio_lock", "lufs", "peak_dbtp")}))
+    levels = [row["lufs"] for row in rows if row["lufs"] is not None]
+    target = min(levels) if len(levels) == len(rows) else None
+    for row in rows:
+        path = ws.contained(ws.root / row["master"])
+        preview = path.with_name("comparison.wav")
+        gain = target - row["lufs"] if target is not None else 0
+        pcm, rate = sf.read(path)
+        sf.write(preview, pcm * 10 ** (gain / 20), rate, subtype="PCM_24")
+        row.update(preview=preview.relative_to(ws.root).as_posix(), preview_gain_db=gain)
+    return dict(**report, duration=duration, takes=rows, target_lufs=target, listening="not_verified")
 
 
 def _gap_blocks(source, voice, rate):
@@ -261,41 +360,11 @@ def _gap_blocks(source, voice, rate):
     return int(np.count_nonzero(pairs) + np.count_nonzero(pairs & ~np.r_[False, pairs[:-1]]))
 
 
-def cut_audio_plan(ws, result):
-    """Keep prepared voice offsets and convert song seconds to preview seconds."""
-    scene = result.get("scene_audio") or {}
-    if scene.get("status") not in {"included", "disabled", "empty"}:
-        raise ValueError("Scene audio is missing or unverified. Keep the preview and review the cut.")
-    if bool(result.get("source_effects")) != (scene["status"] == "included"):
-        raise ValueError("Inconsistent scene audio status.")
-    source = ws.contained(ws.root / result["plan"])
-    edit = EditPlan.model_validate_json(source.read_bytes())
-    if scene["status"] == "included" and not scene.get("path"):
-        raise ValueError("Missing scene WAV path.")
-    audio = build_edit_audio(edit, scene["path"] if scene["status"] == "included" else None)
-    warnings = ["Use the preview alone for a flattened mix. Do not add it to these tracks."]
-    if scene["status"] == "included":
-        warnings.append("The scene WAV can omit quiet or short clips and nonlinear or accelerated time maps. "
-                        "Uniform slow motion lowers the pitch of scene effects.")
-    else:
-        warnings.append(f"No separate scene track. Scene audio was {scene['status']}.")
-    for i, line in enumerate(edit.dialogue_overlays):
-        start = line.timeline_start - edit.music_start
-        if start < 0 or start + line.source_end - line.source_start > audio.duration:
-            warnings.append(f"Voice event {i} crosses the preview boundary. Check placement and trims.")
-    for track in audio.tracks:
-        for event in track.events:
-            audio_media(ws, event.path)
-    return dict(plan=audio.model_dump(mode="json"), warnings=warnings,
-                preview=result["preview"], edit_plan=result["plan"],
-                edit=edit.model_dump(mode="json"), scene_status=scene["status"])
-
-
 DEFAULT_DUCK_DB = -4.0
 
 
-def build_edit_audio(edit: EditPlan, scene_path: Optional[str] = None) -> AudioTimeline:
-    """Place song, isolated lines and optional scene audio on the preview clock."""
+def build_edit_audio(edit: EditPlan) -> AudioTimeline:
+    """Place the song and isolated lines on the preview clock."""
     duration = edit.music_end - edit.music_start
     tracks: list = [dict(name="Music", role="music", events=[
         dict(path=edit.music_path, offset=edit.music_start, at=0, duration=duration)
@@ -313,10 +382,6 @@ def build_edit_audio(edit: EditPlan, scene_path: Optional[str] = None) -> AudioT
         ))
     if voices:
         tracks.append(dict(name="Dialogue", role="voice", dialogue_processing=True, events=voices))
-    if scene_path:
-        tracks.append(dict(name="Scene", role="scene", events=[
-            dict(path=scene_path, at=0, duration=duration)
-        ]))
     return AudioTimeline(duration=duration, tracks=tracks)
 
 

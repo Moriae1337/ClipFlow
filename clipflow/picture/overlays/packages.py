@@ -15,18 +15,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from clipflow.core.contracts.effects.compositing import BlendMode
 from clipflow.core.contracts.effects.custom_vfx import GenerateOverlay, VFXParams
-from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.contracts.graphics import GraphicsSource
 from clipflow.core.files import StagingDirectory, digest_json, direct, file_digest
 from clipflow.core.project_folder import REFERENCE, save_location
 from clipflow.core.workspace import Workspace
 from clipflow.picture.effects.personal import Tag
 from clipflow.picture.effects.python.python_library import canonical_source
 from clipflow.picture.graphics import bundle as graphics_bundle
-from clipflow.picture.graphics.sources import inspect_graphics_source
-from clipflow.picture.overlays.assets import pixabay_title
+from clipflow.picture.graphics.sources import load_graphics_revision
 from clipflow.picture.overlays.generator import render_overlay_draft
 
-_CUSTOM = rf"(?:(?:shared:)?overlays|{REFERENCE})"
+_CUSTOM = re.compile(
+    rf"(?:(?:shared:|\.clipflow-library/)?overlays|{REFERENCE})"
+    r"/custom/[a-z0-9_-]+/[0-9a-f]{24}/(title|overlay|graphic)\.mov"
+)
 
 
 class _Labels(BaseModel):
@@ -44,8 +46,8 @@ def _validate_slug(slug):
         raise ValueError("Use a portable lowercase overlay slug")
 
 
-def _folder(slug, personal):
-    root, prefix = save_location("overlays", personal)
+def _folder(ws, slug, personal):
+    root, prefix = save_location(ws.root, "overlays", personal)
     folder = direct(root / "custom" / slug)
     folder.mkdir(exist_ok=True, parents=True)
     return folder, prefix
@@ -91,10 +93,17 @@ def _package(folder, movie):
         key, quality = folder.name.split("-")
         if (not key.isdecimal() or quality not in {"tiny", "small", "medium", "large"}
                 or record["asset_id"] != f"pixabay:{key}" or record["quality"] != quality
+                or not isinstance(record.get("display_title"), str) or not record["display_title"].strip()
                 or record["sha256"] != file_digest(direct(folder / movie))):
             raise ValueError("Invalid Pixabay package")
-        return pixabay_title(record), digest_json(record), [movie, "source.json"]
+        return record["display_title"], digest_json(record), [movie, "source.json"]
     _validate_slug(folder.parent.name)
+    if movie == "graphic.mov":
+        labels = _Labels.model_validate_json(_read(folder / "graphic.mov.json"))
+        identity = file_digest(direct(folder / movie))
+        if identity[:24] != folder.name:
+            raise ValueError("Overlay media checksum mismatch")
+        return labels.title, digest_json([identity, labels.model_dump(mode="json")]), [movie, movie + ".json"]
     if movie == "overlay.mov":
         _, labels, _ = _verify(folder / movie)
         return labels.title, folder.name, [movie, movie + ".json", movie + ".graphics.json", "generator.py"]
@@ -105,15 +114,15 @@ def _package(folder, movie):
     return labels.title, digest_json([snapshot, labels.model_dump(mode="json")]), snapshot
 
 
-def project_overlay(relative: Path, *, publish_revision=None) -> tuple[str, str]:
+def project_overlay(ws: Workspace, relative: Path, *, publish_revision=None) -> tuple[str, str]:
     """Inspect or copy a project package without executing its generator."""
-    root, prefix = save_location("overlays")
-    if (not prefix.startswith("project:") or relative.is_absolute() or ".." in relative.parts
-            or not re.fullmatch(r"pixabay/\d+-[a-z]+/clip\.mp4|custom/[\w-]+/[a-f0-9]{24}/(overlay|title)\.mov",
+    root, _ = save_location(ws.root, "overlays")
+    if (relative.is_absolute() or ".." in relative.parts
+            or not re.fullmatch(r"pixabay/\d+-[a-z]+/clip\.mp4|custom/[\w-]+/[a-f0-9]{24}/(overlay|title|graphic)\.mov",
                                 relative.as_posix())):
         raise ValueError("Expected a project overlay package")
     folder = direct(root / relative.parent)
-    target = direct(save_location("overlays", True)[0] / relative.parent)
+    target = direct(save_location(ws.root, "overlays", True)[0] / relative.parent)
     if target.exists():
         raise FileExistsError("Overlay revision already in Library")
     title, identity, files = _package(folder, relative.name)
@@ -182,7 +191,7 @@ def save_overlay_generator(
             or not any(isinstance(n, node) and n.name == obj.__name__ for n in tree.body)
         ):
             raise ValueError("Generator and settings must be top-level definitions in the saved file")
-    folder, prefix = _folder(slug, personal)
+    folder, prefix = _folder(ws, slug, personal)
     with StagingDirectory(dir=folder, prefix=".overlay-stage-") as tmp:
         stage = Path(tmp) / "revision"
         movie = render_overlay_draft(
@@ -231,7 +240,8 @@ def save_overlay_generator(
 
 def audition_controls(ws: Workspace, path: str) -> dict:
     """Summarize package metadata without executing code or copying scene assets."""
-    if not re.fullmatch(_CUSTOM + r"/custom/[a-z0-9_-]+/[0-9a-f]{24}/(?:title|overlay)\.mov", path):
+    match = _CUSTOM.fullmatch(path)
+    if not match or match[1] == "graphic":
         return {}
     try:
         movie = ws.visual_asset(path)
@@ -261,7 +271,7 @@ def audition_controls(ws: Workspace, path: str) -> dict:
                     and len(str(value)) <= 96 and str(value).isprintable()):
                 controls[name] = value
         result = dict(editable=source.engine, controls=controls, duration_frames=source.duration_frames,
-                      fps=source.fps_num / source.fps_den, action="overlay_source")
+                      fps=source.fps_num / source.fps_den)
         if len(controls) < len(params):
             result["more_controls"] = True
         return result
@@ -271,10 +281,13 @@ def audition_controls(ws: Workspace, path: str) -> dict:
 
 def checkout_overlay(ws: Workspace, path: str) -> dict:
     """Copy the verified source and parameters to a fresh project run without executing code."""
-    if re.fullmatch(_CUSTOM + r"/custom/[a-z0-9_-]+/[0-9a-f]{24}/title[.]mov", path):
-        return _checkout_graphics(ws, path)
-    if not re.fullmatch(_CUSTOM + r"/custom/[a-z0-9_-]+/[0-9a-f]{24}/overlay\.mov", path):
+    match = _CUSTOM.fullmatch(path)
+    if not match:
         raise ValueError("Expected a custom overlay catalog path")
+    if match[1] == "title":
+        return _checkout_graphics(ws, path)
+    if match[1] == "graphic":
+        raise ValueError("This MOV has no editable source. Use the catalog path directly.")
     movie = ws.visual_asset(path)
     source, labels, script = _verify(movie)
     folder = ws.create_run("overlay-" + uuid4().hex)
@@ -302,11 +315,27 @@ def checkout_overlay(ws: Workspace, path: str) -> dict:
     )
 
 
+def _check_overlay(movie: Path) -> None:
+    """Require a visible image and some transparency anywhere in the movie."""
+    import av
+
+    visible = transparent = False
+    with av.open(str(movie), format="mov") as container:
+        if not container.streams.video:
+            raise ValueError("Expected a video stream")
+        for frame in container.decode(video=0):
+            alpha = frame.to_ndarray(format="rgba")[:, :, 3]
+            visible |= bool(alpha.max())
+            transparent |= alpha.min() < 255
+    if not visible or not transparent:
+        raise ValueError("Expected visible graphics with transparency")
+
+
 def save_graphics_overlay(
     workspace: str | Path, slug: str, *, media: str, title: str, description: str,
     tags: list[str], blend_mode: BlendMode = "normal", personal: bool = False,
 ) -> str:
-    """Publish a rendered graphics revision without running Blender or HyperFrames.
+    """Publish a transparent MOV or a verified editable graphics package.
 
     Args:
         personal: Publish to the shared overlays even when the user chose a project folder.
@@ -318,25 +347,38 @@ def save_graphics_overlay(
     _validate_slug(slug)
     labels = _Labels(title=title, description=description, tags=tags, blend_mode=blend_mode)
     movie = direct(ws.root / media)
-    if not movie.is_relative_to(ws.root) or movie.name != graphics_bundle.MOVIE:
-        raise ValueError("Use a workspace title.mov from design_graphics.render")
-    snapshot = graphics_bundle.inventory(movie.parent)
-    folder, prefix = _folder(slug, personal)
-    target = direct(folder / digest_json(snapshot)[:24])
+    if not movie.is_relative_to(ws.root) or movie.suffix.lower() != ".mov" or not movie.is_file():
+        raise ValueError("Expected a workspace MOV file")
+    packaged = movie.name == graphics_bundle.MOVIE and (movie.parent / graphics_bundle.SIDECAR).exists()
+    snapshot = graphics_bundle.inventory(movie.parent) if packaged else None
+    name = graphics_bundle.MOVIE if packaged else "graphic.mov"
+    identity = digest_json(snapshot) if packaged else file_digest(movie)
+    folder, prefix = _folder(ws, slug, personal)
+    target = direct(folder / identity[:24])
     if not target.exists():
         with StagingDirectory(dir=folder, prefix=".overlay-stage-") as tmp:
             stage = Path(tmp) / "revision"
-            graphics_bundle.copy_bundle(movie.parent, stage, snapshot)
-            (stage / "title.mov.json").write_text(labels.model_dump_json(indent=2), encoding="utf8")
+            if snapshot is not None:
+                graphics_bundle.copy_bundle(movie.parent, stage, snapshot)
+            else:
+                stage.mkdir()
+                shutil.copyfile(movie, stage / name)
+                if file_digest(stage / name) != identity:
+                    raise ValueError("Overlay changed during publication")
+                _check_overlay(stage / name)
+            (stage / (name + ".json")).write_text(labels.model_dump_json(indent=2), encoding="utf8")
             try:
                 stage.rename(target)
             except OSError:
                 if not target.is_dir():
                     raise
-    if graphics_bundle.inventory(target) != snapshot:
+    if snapshot is None:
+        _package(target, name)
+    elif graphics_bundle.inventory(target) != snapshot:
         raise ValueError("Conflicting graphics revision")
-    _Labels.model_validate_json(_read(target / "title.mov.json"))
-    return f"{prefix}/custom/{slug}/{target.name}/title.mov"
+    else:
+        _Labels.model_validate_json(_read(target / "title.mov.json"))
+    return f"{prefix}/custom/{slug}/{target.name}/{name}"
 
 
 def _checkout_graphics(ws, path):
@@ -355,11 +397,10 @@ def _checkout_graphics(ws, path):
         graphics_bundle.copy_bundle(root, stage, snapshot)
         stage.rename(target)
     media = (target / graphics_bundle.MOVIE).relative_to(ws.root).as_posix()
-    info = inspect_graphics_source(ws, media=media)
+    revision = load_graphics_revision(ws, media)
     return dict(
         path=path, revision=root.name, engine=snapshot["engine"], blend_mode=labels.blend_mode,
-        media=media, entrypoint=info["entrypoint"], controls=info["source"]["parameters"],
-        metadata=info["metadata"],
-        next="Review local code and dependencies before rendering. Use design_graphics.revise "
-             "with media for parameter changes or design_graphics.render for edited source.",
+        media=media, entrypoint=revision.entrypoint, controls=revision.source.parameters,
+        metadata=revision.metadata,
+        next="Review local code and dependencies before rendering. Run the edited scene locally.",
     )

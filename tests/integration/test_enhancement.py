@@ -5,7 +5,6 @@ import hashlib
 import io
 import json
 import subprocess
-from types import SimpleNamespace
 
 import av
 import numpy as np
@@ -136,17 +135,16 @@ def test_compact_tools(video, tmp_path):
     from clipflow.agent.mcp.routes import RoutedActions
     from clipflow.core.workspace import Workspace
 
-    actions = RoutedActions(SimpleNamespace(workspace=Workspace(tmp_path)))
+    actions = RoutedActions(Workspace(tmp_path))
 
     def call(group, action, options):
         reply = asyncio.run(actions.call(group, action, options))
         return reply if isinstance(reply, dict) else json.loads(reply[0].text)
 
-    assert len(call("compose_layers", "enhancement_models", {})["models"]) == 4
-    test = call("compose_layers", "compare_enhancement", dict(video=video.name, models=["lanczos"]))
+    test = call("edit_visuals", "compare_enhancement", dict(video=video.name, models=["lanczos"]))
     assert (tmp_path / test["still"]).exists()
-    report = call("export_edit", "enhance", dict(video=video.name, enhancement=dict(model="lanczos")))
-    assert (tmp_path / rendered_video("export_edit.enhance", report)).exists()
+    report = call("edit_visuals", "enhance", dict(video=video.name, enhancement=dict(model="lanczos")))
+    assert (tmp_path / rendered_video("edit_visuals.enhance", report)).exists()
 
 
 @pytest.mark.parametrize("gain", [1.0, 1e5])

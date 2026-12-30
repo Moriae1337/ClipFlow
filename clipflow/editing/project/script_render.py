@@ -111,24 +111,17 @@ def _folder(video: Path) -> Path:
     return video.parent / f".{video.stem}.parts"
 
 
-def script_cuts(video: Path) -> Optional[dict]:
-    """Read declared shot starts for this render, excluding worker and cache boundaries."""
+def is_script_render(video: Path) -> bool:
+    """Check whether the script's cached parts belong to this exact output."""
     path = _folder(video) / "parts.json"
     try:
         if path.parent.is_symlink() or path.is_symlink() or path.stat().st_size > 16_777_216:
-            return None
+            return False
         saved = json.loads(path.read_text(encoding="utf-8"))
         info = video.stat()
-        if saved["video"] != [info.st_size, info.st_mtime_ns]:
-            return None
-        frames, cuts = saved["frames"], saved["cuts"]
-        rate = Fraction(saved["settings"]["fps"])
-        if (type(frames) is int and frames > 0 and rate > 0 and isinstance(cuts, list) and cuts
-                and all(type(c) is int and 0 < c < frames for c in cuts) and cuts == sorted(set(cuts))):
-            return dict(frames=frames, fps=float(rate), cuts=cuts)
-    except (OSError, ValueError, LookupError, TypeError, ArithmeticError):
-        pass
-    return None
+        return saved["video"] == [info.st_size, info.st_mtime_ns]
+    except (OSError, ValueError, LookupError, TypeError):
+        return False
 
 
 def _name(span: Span) -> str:
@@ -191,7 +184,7 @@ def _shareable(draw) -> bool:
     return Path(getattr(home, "__file__", None) or "<stdin>").is_file()
 
 
-def _run_parts(draw, tasks: list[Callable[..., dict]], workers: int) -> tuple[list[dict], int]:
+def _run_parts(draw, tasks: list[Callable[..., dict]], workers: int, completed: Callable) -> tuple[list[dict], int]:
     """Run every task, a prepared `_draw_part`, here or in other processes.
 
     Returns:
@@ -199,13 +192,13 @@ def _run_parts(draw, tasks: list[Callable[..., dict]], workers: int) -> tuple[li
     """
     threads = max(1, (os.cpu_count() or 2) // workers // 2)
     if workers == 1 or not _shareable(draw):
-        return [task(threads=os.cpu_count() or 2) for task in tasks], 1
+        return [completed(task(threads=os.cpu_count() or 2)) for task in tasks], 1
     rows: dict[int, dict] = {}
     with _limited_threads(threads), ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
         jobs = {pool.submit(task, threads=threads): i for i, task in enumerate(tasks)}
         try:
             for job in as_completed(jobs):
-                rows[jobs[job]] = job.result()
+                rows[jobs[job]] = completed(job.result())
         except BrokenProcessPool as error:
             raise RuntimeError(
                 "A drawing process stopped. Start the render under `if __name__ == \"__main__\":`; "
@@ -219,7 +212,7 @@ def _run_parts(draw, tasks: list[Callable[..., dict]], workers: int) -> tuple[li
 def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Path, *, fps, audio: Optional[Path] = None,
                   cuts: Iterable[int] = (), together: Iterable[Span] = (), changed: Optional[Iterable[Span]] = None,
                   base: Optional[Path] = None, workers: Optional[int] = None, crf: int = 14,
-                  collect: Optional[Callable[[], list]] = None) -> dict:
+                  collect: Optional[Callable[[], list]] = None, progress: Optional[Callable[[int, int], None]] = None) -> dict:
     """Draw every frame with `draw(number)` and publish the finished video.
 
     Args:
@@ -231,6 +224,7 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         base: The earlier version to keep parts from; `video` itself by default.
         crf: H.264 quality, lower is better.
         collect: Called in the drawing process after each part; its JSON rows are kept with the part.
+        progress: Called in the parent after each part with completed and total frames, including reused parts.
 
     Returns:
         `frames`, `redrawn` (how many of them were drawn again), `workers`, `seconds` and `notes`.
@@ -246,7 +240,6 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         raise ValueError("Give a positive number of frames.")
     video, together = Path(video).resolve(), [(first, stop) for first, stop in together]
     rate = Fraction(str(fps)).limit_denominator(1_000_000)
-    cuts = sorted({int(c) for c in cuts if 0 < c < frame_count})
     parts = split_parts(frame_count, cuts, together)
     if audio and not Path(audio).is_file():
         raise ValueError(f"No sound file at {audio}.")
@@ -267,8 +260,17 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         tasks.append(partial(
             _draw_part, draw, span, any(a <= span[0] and span[1] <= b for a, b in together), staging / _name(span),
             str(rate), crf, row, collect))
+    ready = 0
+
+    def completed(row: dict) -> dict:
+        nonlocal ready
+        ready += row["last"] - row["first"]
+        if progress:
+            progress(ready, frame_count)
+        return row
+
     try:
-        rows, used = _run_parts(draw, tasks, _worker_count(len(tasks), workers))
+        rows, used = _run_parts(draw, tasks, _worker_count(len(tasks), workers), completed)
         if len({tuple(row["shape"]) for row in rows}) != 1:
             raise ValueError("Keep one width and height for the whole film.")
         silent = staging / "joined.mp4"
@@ -278,7 +280,7 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         silent.unlink(missing_ok=True)
         info = finished.stat()
         write_json_atomic(staging / "parts.json", dict(
-            video=[info.st_size, info.st_mtime_ns], frames=frame_count, cuts=cuts,
+            video=[info.st_size, info.st_mtime_ns],
             settings=settings, parts=[{k: v for k, v in row.items() if k != "kept"} for row in rows]))
         _clear(folder)  # Old parts must never stay beside a new video.
         move_settled(os.replace, finished, video)

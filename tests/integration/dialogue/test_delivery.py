@@ -55,16 +55,14 @@ def test_mcp_no_activity_does_not_invent_emotion_or_words(source, monkeypatch):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.agent.jobs import EditJobs
     from clipflow.core.workspace import Workspace
     from tests.helpers.operations_server import create_server
 
     video, catalog = source
     monkeypatch.setattr(speech_levels, "_activity", lambda samples: [])
-    jobs = EditJobs(Workspace(video.parent))
 
     async def run():
-        server = create_server(jobs)
+        server = create_server(Workspace(video.parent))
         reply = await server.call_tool("find_lines", dict(
             video=video.name, catalog_path=catalog.name, inspect_audio=True,
             selections=[dict(segments=[0], word_range=[1, 2]), dict(source=[2.8, 3.1])],
@@ -75,13 +73,9 @@ def test_mcp_no_activity_does_not_invent_emotion_or_words(source, monkeypatch):
         assert manual["delivery"]["warnings"] == ["no_speech_detected"]
         assert manual["delivery"]["words"] == []
 
-    try:
-        anyio.run(run)
-    finally:
-        jobs.close()
+    anyio.run(run)
 
 
-@pytest.mark.parametrize("spans", [[dict(duration=31)]])
-def test_inspection_budget_precedes_media_read(spans):
+def test_inspection_budget_precedes_media_read():
     with pytest.raises(ValueError, match="inspect_audio"):
-        speech_levels.inspect_delivery(None, None, [], spans)
+        speech_levels.inspect_delivery(None, None, [], [dict(duration=31)])

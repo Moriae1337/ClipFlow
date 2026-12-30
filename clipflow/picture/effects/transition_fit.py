@@ -4,11 +4,9 @@ from typing import TypeVar
 
 from pydantic import BaseModel
 
-from clipflow.core.contracts.effects.effect_stack import ApplyNode, EffectGraph, EffectStack
-from clipflow.core.contracts.effects.lights import LightSweepEffect
+from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.effects.transform import CameraShakeEffect, MotionTileEffect, TransformEffect
-from clipflow.core.contracts.effects.transition_effects import LinearWipe
-from clipflow.core.contracts.effects.visual_recipe import TimedRecipe, VisualRecipe
+from clipflow.core.contracts.effects.visual_recipe import TimedRecipe
 from clipflow.core.contracts.plan import PlanTransition
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarKey
 
@@ -45,11 +43,6 @@ def _stack(stack: EffectStack, frames: int) -> EffectStack:
     transforms = (TransformEffect, MotionTileEffect, CameraShakeEffect)
 
     def adapt(value, motion):
-        if isinstance(value, EffectGraph) and value.links:
-            moving = {n.id for n in value.nodes if isinstance(n, ApplyNode) and isinstance(n.effect, transforms)}
-            guarded = {link.controller for link in value.links if link.node in moving}
-            controls = {key: adapt(v, key in guarded) for key, v in value.controllers.items()}
-            return value.model_copy(update={"controllers": controls, "nodes": adapt(value.nodes, False)})
         if isinstance(value, transforms):
             motion = True
         if isinstance(value, ScalarCurve):
@@ -67,38 +60,7 @@ def _stack(stack: EffectStack, frames: int) -> EffectStack:
     return stack.model_copy(update={"effects": effects})
 
 
-def sweep_for_wipe(step: VisualRecipe) -> LightSweepEffect:
-    """Validate the link and return the unique matching sweep."""
-    wipe = step.wipe
-    effects = step.post.effects if step.post else ()
-    sweeps = [op for op in effects if isinstance(op, LightSweepEffect)]
-    if not isinstance(wipe, LinearWipe) or len(sweeps) != 1:
-        raise ValueError("Sweep tracking needs one post sweep and a linear wipe.")
-    sweep = sweeps[0]
-    if isinstance(wipe.angle_deg, ScalarCurve) or wipe.angle_deg != sweep.angle_deg:
-        raise ValueError("Sweep tracking needs matching fixed angles.")
-    return sweep
-
-
-def _follow(step: _Recipe) -> _Recipe:
-    """Place one post sweep on the half-coverage line of a parallel wipe."""
-    sweep = sweep_for_wipe(step)
-    wipe, post = step.wipe, step.post
-    assert isinstance(wipe, LinearWipe) and post is not None
-    n = step.duration_frames
-    keys = []
-    for i in range(n):
-        t = i / (n - 1)
-        feather = wipe.at("feather", t)
-        center = wipe.progress(t) * (1 + feather) - feather / 2
-        keys.append(ScalarKey(at=i / n, value=1 - center if wipe.reverse else center))
-    keys.append(ScalarKey(at=1, value=keys[-1].value))
-    linked = sweep.model_copy(update={"position": ScalarCurve(keys=tuple(keys))})
-    post = post.model_copy(update={"effects": tuple(linked if op is sweep else op for op in post.effects)})
-    return step.model_copy(update={"post": post})
-
-
-def shorten_recipe(step: _Recipe, frames: int, *, follow_wipe: bool = False) -> _Recipe:
+def shorten_recipe(step: _Recipe, frames: int) -> _Recipe:
     """Fit a detached recipe. Validate placement and source handles on the final EditPlan."""
     if type(frames) is not int or not 1 <= frames <= step.duration_frames:
         raise ValueError("Choose a positive duration no longer than the authored transition.")
@@ -120,6 +82,4 @@ def shorten_recipe(step: _Recipe, frames: int, *, follow_wipe: bool = False) -> 
             "outgoing": _stack(step.outgoing, frames),
             "post": _stack(step.post, frames) if step.post else None,
         })
-        if follow_wipe:
-            fitted = _follow(fitted)
     return fitted

@@ -2,6 +2,5 @@
 
 from pathlib import Path
 
-TESTS = Path(__file__).resolve().parents[1]
-PROJECT_ROOT = TESTS.parent
-FIXTURES = TESTS / "fixtures"
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = PROJECT_ROOT / "clipflow"

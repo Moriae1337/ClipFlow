@@ -17,10 +17,15 @@ _BATCH_SIZE = 32
 _LOADED: dict = {}
 
 
+def _bundled_model() -> Optional[Path]:
+    bundled = Path(getattr(sys, "_MEIPASS", "")) / "semantic-model"
+    return bundled if getattr(sys, "frozen", False) and bundled.is_dir() else None
+
+
 def exported_files() -> Optional[tuple[Path, Path]]:
     """Return the model and tokenizer of the official ONNX export from the bundle or the Hub cache."""
-    bundled = Path(getattr(sys, "_MEIPASS", "")) / "semantic-model"
-    if getattr(sys, "frozen", False) and bundled.is_dir():
+    bundled = _bundled_model()
+    if bundled is not None:
         files = bundled / "onnx" / "model.onnx", bundled / "tokenizer.json"
         return files if all(path.is_file() for path in files) else None
     try:
@@ -88,8 +93,7 @@ class LocalTextEncoder:
             vectors = _LOADED[self._files].encode([texts] if single else list(texts))
             return vectors[0] if single else vectors
         if self._model is None:
-            bundled = Path(getattr(sys, "_MEIPASS", "")) / "semantic-model"
-            location = str(bundled) if getattr(sys, "frozen", False) and bundled.is_dir() else MODEL
+            location = str(_bundled_model() or MODEL)
             # Concurrent imports and model construction can leave Torch tensors uninitialized.
             with MODEL_BUILD:
                 if location not in _LOADED:

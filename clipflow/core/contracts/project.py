@@ -1,15 +1,11 @@
-"""Portable edit envelope. Layer windows are half-open on the output frame clock."""
+"""Portable edit envelope."""
 
-from typing import Annotated, Literal, Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from clipflow.core.contracts.layer import VisualLayer
 from clipflow.core.contracts.plan import EditPlan
 from clipflow.core.contracts.sound.audio_timeline import AudioLock, AudioTimeline
-
-MAX_WAIT_SECONDS = 120
-WaitSeconds = Annotated[float, Field(ge=0, le=MAX_WAIT_SECONDS)]
 
 
 class ReviewPolicy(BaseModel):
@@ -45,7 +41,7 @@ class Marker(_Record):
 
 
 class ProjectPlan(_Record):
-    """Keep source edits on the music clock and finishing layers on the preview clock."""
+    """Keep source edits on the music clock and adjustments on the preview clock."""
 
     version: Literal[2] = 2
     edit: EditPlan
@@ -63,4 +59,3 @@ class ProjectPlan(_Record):
     height: int = Field(default=720, ge=2, le=7680, multiple_of=2)
     fps: int = Field(default=24, ge=1, le=120)
     crf: int = Field(default=17, ge=0, le=51)
-    layers: tuple[VisualLayer, ...] = ()

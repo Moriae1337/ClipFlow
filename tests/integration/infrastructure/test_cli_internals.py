@@ -1,5 +1,7 @@
 """Frontend parsing and command families retain their observable contracts."""
 
+import hashlib
+import io
 
 import pytest
 
@@ -15,8 +17,6 @@ def pytorch_downloads(monkeypatch):
 
 
 def test_clap_fetch_publishes_only_verified_files(tmp_path, monkeypatch):
-    import hashlib
-
     from clipflow.setup import clap as clap_setup
     from clipflow.setup.models import prepare_model
 
@@ -44,8 +44,6 @@ def test_clap_fetch_publishes_only_verified_files(tmp_path, monkeypatch):
 
 
 def test_rife_fetch_requires_the_exact_range_and_digest(tmp_path, monkeypatch):
-    import hashlib
-    import io
     import zlib
 
     from clipflow.setup import weights as weights_setup
@@ -54,15 +52,16 @@ def test_rife_fetch_requires_the_exact_range_and_digest(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_VFI_DIR", str(tmp_path))
     target = tmp_path / "rife46.bin"
     payload = zlib.compress(b"weights")[2:-4]
-    monkeypatch.setattr(weights_setup, "RIFE_RANGE", (10, 9 + len(payload), 100))
+    last = 9 + len(payload)
+    monkeypatch.setattr(weights_setup, "RIFE_RANGE", (10, last, 100))
     monkeypatch.setattr(weights_setup, "RIFE_FILE", (7, "other"))
     replies = iter([200, 206, 206])
 
     def respond(request, timeout):
-        assert request.get_header("Range") == f"bytes=10-{9 + len(payload)}"
+        assert request.get_header("Range") == f"bytes=10-{last}"
         response = io.BytesIO(payload)
         response.status = next(replies)
-        response.headers = {"Content-Range": f"bytes 10-{9 + len(payload)}/100"}
+        response.headers = {"Content-Range": f"bytes 10-{last}/100"}
         return response
 
     monkeypatch.setattr(weights_setup, "urlopen", respond)
@@ -79,8 +78,6 @@ def test_rife_fetch_requires_the_exact_range_and_digest(tmp_path, monkeypatch):
 
 
 def test_film_verifies_both_sides_of_conversion(tmp_path, monkeypatch):
-    import hashlib
-    import io
     import tarfile
 
     import numpy as np

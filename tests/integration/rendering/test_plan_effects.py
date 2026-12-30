@@ -1,33 +1,29 @@
-"""Check editable plans, transition timing, chapter joins and preview safety."""
-
+"""Check transition timing, recipe ordering and preview safety."""
 
 import pytest
 from pydantic import ValidationError
 
-from clipflow.core.contracts.effects.effect_stack import EffectStack, OpacityEffect
-from clipflow.core.contracts.plan import EditPlan, PlanTransition, TimelineClip
+from clipflow.core.contracts.plan import EditPlan, TimelineClip
 from clipflow.editing.project.preview import render_preview
-from clipflow.editing.project.project_join import join_edit_plans
 from clipflow.picture.rendering.commands import build_preview_command
 
 
-def clip(start, end, **options):
+def clip(start, end):
     return TimelineClip(
         asset_path="shot.mp4",
         source_start=1,
-        source_end=1 + (end - start) * options.get("speed", 1),
+        source_end=1 + (end - start),
         timeline_start=start,
         timeline_end=end,
-        **options,
     )
 
 
-def plan(*steps, start=5, fps=30, clips=None):
+def plan(*steps, fps=30, clips=None):
     return EditPlan(
         music_path="song.wav",
-        music_start=start,
-        music_end=start + 2,
-        clips=clips if clips is not None else [clip(start, start + 1), clip(start + 1, start + 2)],
+        music_start=5,
+        music_end=7,
+        clips=clips if clips is not None else [clip(5, 6), clip(6, 7)],
         transition_fps=fps,
         transitions=steps,
     )
@@ -51,28 +47,9 @@ def test_windows_in_recipe_order():
         plan(second, step(duration_frames=8), clips=clips)
 
 
-def test_join_reindexes_without_moving_song_beats_or_mutating_chapter():
-    a = plan(start=3, fps=None)
-    stack = EffectStack(effects=(OpacityEffect(value=0.2),))
-    b = plan(PlanTransition(**step(beat_time=6)), clips=[clip(5, 6), clip(6, 7, effect_stack=stack)])
-    result = join_edit_plans([b, a])
-    assert result.clips[3].effect_stack == stack
-    assert b.transitions[0].after_clip == 0
-    assert result.transitions[0].after_clip == 2
-    assert result.transitions[0].beat_time == 6
-    assert result.transition_windows()[0].cut == 90
-    assert EditPlan.model_validate_json(result.model_dump_json()) == result
-    with pytest.raises(ValueError, match="transition_fps"):
-        join_edit_plans([plan(step(), start=3, fps=60), b])
-
-
-@pytest.mark.parametrize("kind", ["transition"])
-def test_preview_does_not_ignore_authored_effects(kind, tmp_path):
-    edit = (
-        plan(step())
-        if kind == "transition"
-        else plan(fps=None, clips=[clip(5, 7, effect_stack={"effects": [{"kind": "opacity", "value": 0.5}]})])
-    )
+@pytest.mark.parametrize("duration", [pytest.param(6, id="transition"), pytest.param(1, id="single-frame")])
+def test_preview_does_not_ignore_authored_effects(duration, tmp_path):
+    edit = plan(step(duration_frames=duration))
     dest = tmp_path / "out.mp4"
     with pytest.raises(ValueError, match="clip effects or transitions"):
         build_preview_command(edit, str(dest), {})

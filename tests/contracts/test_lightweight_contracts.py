@@ -6,18 +6,15 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("module", [
-    "clipflow.source.dialogue.whisper",
-])
-def test_audio_adapters_import_without_video_dependencies(module):
-    code = f"""
-import importlib, importlib.abc, sys
+def test_whisper_imports_without_video_dependencies():
+    code = """
+import importlib.abc, sys
 class BlockVideo(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {{'cv2', 'scenedetect', 'librosa'}}:
+        if fullname.split('.')[0] in {'cv2', 'librosa'}:
             raise AssertionError('Video dependency: ' + fullname)
 sys.meta_path.insert(0, BlockVideo())
-importlib.import_module({module!r})
+import clipflow.source.dialogue.whisper
 """
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

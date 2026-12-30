@@ -9,10 +9,7 @@ from typing import Literal
 from uuid import uuid4
 
 from clipflow.core import processes
-from clipflow.core.contracts.composition import Composition
-from clipflow.core.contracts.layer import VisualLayer
-from clipflow.picture.graphics.graphics_video import assemble_graphics_command
-from clipflow.picture.graphics.graphics_video import stop_render as _stop_render
+from clipflow.picture.graphics.graphics_video import assemble_graphics_command, stop_render
 from clipflow.picture.rendering.alpha_overlays import probe_layer_media
 from clipflow.picture.rendering.overlay_sources import sample_source_alpha
 
@@ -72,10 +69,10 @@ def _run_render(stage: str, command: list[str], cwd: Path, env: dict[str, str]) 
         try:
             status = proc.wait(timeout=STAGE_TIMEOUT)
         except subprocess.TimeoutExpired as exc:
-            _stop_render(proc)
+            stop_render(proc)
             raise TimeoutError(f"{stage} exceeded {STAGE_TIMEOUT} seconds") from exc
         except BaseException:
-            _stop_render(proc)
+            stop_render(proc)
             raise
         if status:
             log.seek(max(0, log.seek(0, os.SEEK_END) - 2048))
@@ -169,17 +166,7 @@ def validate_graphics_render(
     else:
         raise ValueError("Unsupported graphics profile")
 
-    layer = VisualLayer(id="graphics", source_id=movie.name, duration_frames=duration_frames)
-    scene = Composition(
-        id="graphics",
-        width=width,
-        height=height,
-        fps_num=fps.numerator,
-        fps_den=fps.denominator,
-        duration_frames=duration_frames,
-        layers=(layer,),
-    )
-    alpha = sample_source_alpha(movie, layer, scene)
+    alpha = sample_source_alpha(movie, width, height, fps, duration_frames)
     transparent = min(alpha) < 255
     if require_transparency and not transparent:
         raise ValueError("No transparency detected in sampled frames")

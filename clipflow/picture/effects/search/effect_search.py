@@ -3,7 +3,7 @@
 import re
 import sqlite3
 from collections import OrderedDict
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import lru_cache
@@ -13,40 +13,25 @@ from threading import Lock, Thread
 from typing import get_args
 
 from clipflow.core.contracts.effects.compositing import BlendMode
-from clipflow.core.contracts.effects.temporal import TemporalEffect
+from clipflow.core.contracts.effects.effect_stack import PlainEffect
 from clipflow.core.contracts.effects.visual_recipe import VFXUsage
 from clipflow.core.files import digest_json
-from clipflow.picture.effects.effect_recipes import builtin_identity, builtin_usage
-from clipflow.picture.effects.search.catalog import unified_catalog
 
 # Concepts describe the visual outcome independently of the JSON implementation.
 _CONCEPTS = {
-    "hotspot hotspots": "bloom glow halation",
     "blend two shots superimpose double exposure second image": "normal screen overlay soft_light lighten multiply darken difference add",
     "combine bright highlights remove black glow": "screen add lighten",
     "deep shadows dark texture remove white": "multiply darken",
     "contrast texture gentle light": "overlay soft_light",
     "negative psychedelic inversion compare": "difference",
-    "impact punch collision recoil vibration camera hit": "impact bass earthquake twitch shake shake_cut handheld elastic camera_shake camera_hit micro vertical horizontal rotational random",
-    "speed fast movement chase push in pull out zoom rush": "zoom_blur crash_zoom camera_hit radial_glow transform",
-    "follow sideways action pan swipe smear directional motion": "directional_blur whip_pan whip_tilt push cover reveal slide",
-    "ghost afterimage lingering silhouette motion memory trail": "echo trails ghosting time_displacement",
-    "slow choppy cadence freeze time stepping": "posterize_time strobe_light",
-    "motion blur smoothing action shutter": "pixel_motion_blur spin_blur",
-    "psychic energy distortion bending space organic liquid heat": "liquid_warp turbulent_displace wave_warp ripple bulge twirl turbulent wave displacement displacement_map lens_distortion",
-    "perspective tilt deform stretch corners shape geometry": "mesh_warp bezier_warp corner_pin optics_compensation polar_coordinates",
-    "spinning rotation dizzy circular movement": "orbit spin spin_blur twirl",
-    "glitch broken signal VHS digital corrupted pixels": "pixel_sort pixel_sorting datamosh_style signal_interference digital_glitch bad_tv scanlines vhs glitch",
-    "prism double color separation red blue fringes": "rgb_split chromatic_aberration chromatic_blur prism",
-    "energy luminous outline electric ink silhouette edges": "edge_glow find_edges cartoon emboss",
-    "sun rays bright warm glow light cinematic halo": "glow light_rays lens_flare light_leaks light_leak halation glow_dissolve bloom light_sweep radial_glow",
-    "flash contrast negative high exposure": "flash invert one_frame_negative",
-    "reveal hide opening wipe boundary split": "iris_wipe radial_wipe linear_wipe gradient_wipe block_dissolve venetian_blinds venetian_grid split_open split_close strips turbulent_noise",
-    "3d page flip fold panels tiles": "mosaic_transition cube_rotation page_turn card_flip",
-    "film texture grain analog pattern procedural noise": "analog fractal_noise turbulent_noise grain grid checkerboard",
-    "soft blur lens defocus depth haze": "soft_focus camera_lens_blur blur box_blur compound_blur",
-    "color grading tint palette saturation": "grade selective hue look cold_noir gradient_ramp four_color_gradient",
-    "composite transparency matte focus isolate": "mask opacity effect_graph vignette",
+    "impact punch collision recoil vibration camera hit": "camera_shake",
+    "speed fast movement chase push in pull out zoom rush": "zoom_blur transform",
+    "follow sideways action pan swipe smear directional motion": "directional_blur",
+    "spinning rotation tilt geometry": "transform",
+    "prism double color separation red blue fringes": "chromatic_aberration",
+    "flash high exposure": "flash",
+    "soft blur lens defocus depth haze": "blur",
+    "composite transparency matte focus isolate": "mask opacity",
 }
 
 
@@ -85,36 +70,20 @@ class Card:
         ).rstrip()
 
 
+def stack_models():
+    """Map every kind in the effect stack to its model."""
+    return {
+        kind: model
+        for model in get_args(PlainEffect)
+        for kind in get_args(model.model_fields["kind"].annotation)
+    }
+
+
 @lru_cache(maxsize=1)
 def builtins():
-    """Keep aliases out of the candidate pool and prefer stack operations for overlaps."""
-    data = unified_catalog()
-    cards = []
-    for key, row in data["effects"].items():
-        if key == "pixel_code":
-            continue  # An empty frame for the agent's own code has no look to search or preview.
-        route = "stack" if "stack" in row else "animation"
-        cards.append(Card(key, route, route, key))
-    for key in data["temporal"]:
-        history = TemporalEffect(id="sample", kind=key).lookback()
-        usage = VFXUsage(requires=("frame", "frame_history")) if history else VFXUsage()
-        cards.append(Card(key, "temporal", "temporal", key, usage=usage))
-    for group, entries in data["recipes"].items():
-        for key, spec in entries.items():
-            usage = builtin_usage(key)
-            route = "transition" if "transition" in usage.placements else "recipe"
-            cards.append(
-                Card(
-                    key,
-                    group,
-                    route,
-                    key.split(":", 1)[-1],
-                    spec.get("frames", 0),
-                    spec["revision"],
-                    usage=usage,
-                    identity=builtin_identity(key),
-                )
-            )
+    """Register frame operations and overlay modes with a built-in preview."""
+    keys = sorted(stack_models().keys() - {"python", "pixel_code"})
+    cards = [Card(key, "stack", "stack", key) for key in keys]
     blend = VFXUsage(placements=("overlay",), requires=("frame", "overlay"))
     cards.extend(Card("blend:" + mode, "blend", "blend", mode, usage=blend) for mode in get_args(BlendMode))
     return tuple(cards)
@@ -132,9 +101,13 @@ def _index(docs):
     return db
 
 
+def _tokens(query):
+    return re.findall(r"\w+", query.replace("_", " "))
+
+
 def lexical(cards, query):
     """Search quoted terms without rebuilding FTS for repeated queries."""
-    tokens = re.findall(r"\w+", query.replace("_", " "))
+    tokens = _tokens(query)
     if not tokens:
         return []
     clause = " OR ".join(f'"{term}"' for term in tokens)
@@ -156,6 +129,11 @@ _warming = None
 _CACHE = ContextVar("visual_vectors", default=None)
 
 
+def _trim_embeddings():
+    while len(_EMBEDDINGS) > 8192:
+        _EMBEDDINGS.popitem(last=False)
+
+
 def _vectors(encoder, docs):
     """Reuse unchanged labels across filters and edits, never caching user queries."""
     identity = tuple(sorted(encoder.identity.items()))
@@ -170,8 +148,7 @@ def _vectors(encoder, docs):
     for key in keys:
         values.append(_EMBEDDINGS[key])
         _EMBEDDINGS.move_to_end(key)
-    while len(_EMBEDDINGS) > 8192:
-        _EMBEDDINGS.popitem(last=False)
+    _trim_embeddings()
     return values
 
 
@@ -197,8 +174,7 @@ def _matrix(encoder, docs):
                     values = np.frombuffer(payload, dtype="<f4").reshape(shape)
                     for doc, vector in zip(docs, values):
                         _EMBEDDINGS[(identity, doc)] = vector.copy()
-                    while len(_EMBEDDINGS) > 8192:
-                        _EMBEDDINGS.popitem(last=False)
+                    _trim_embeddings()
                     return values
     except OSError:
         pass
@@ -219,15 +195,21 @@ def _matrix(encoder, docs):
     return values
 
 
+@contextmanager
+def _vector_cache(ws):
+    token = _CACHE.set(ws.cache_path("visual-vectors-v1"))
+    try:
+        yield
+    finally:
+        _CACHE.reset(token)
+
+
 def workspace_rank(ws, cards, query, used=(), *, fast=False):
     """Bind the private vector cache only for the duration of this search."""
     if fast or not query:
         return rank(cards, query, used, fast=fast)
-    token = _CACHE.set(ws.cache_path("visual-vectors-v1"))
-    try:
+    with _vector_cache(ws):
         return rank(cards, query, used)
-    finally:
-        _CACHE.reset(token)
 
 
 def semantic_ready(ws, cards, seconds):
@@ -242,13 +224,9 @@ def semantic_ready(ws, cards, seconds):
     global _warming
 
     def load():
-        token = _CACHE.set(ws.cache_path("visual-vectors-v1"))
-        try:
-            # The next ranked search repeats and reports any failure.
-            with suppress(Exception):
-                semantic(cards, "effect")
-        finally:
-            _CACHE.reset(token)
+        # The next ranked search repeats and reports any failure.
+        with _vector_cache(ws), suppress(Exception):
+            semantic(cards, "effect")
 
     if not cards:
         return True
@@ -285,7 +263,7 @@ def rank(cards, query, used=(), *, fast=False):
         words = lexical(cards, query)
     except sqlite3.OperationalError:
         mode = "tokens+semantic"
-        terms = set(re.findall(r"\w+", query.replace("_", " ")))
+        terms = set(_tokens(query))
         words = [i for i, c in enumerate(cards) if terms.intersection(c.terms.lower().split())]
     try:
         meaning = [] if fast else semantic(cards, query)
@@ -306,15 +284,4 @@ def rank(cards, query, used=(), *, fast=False):
         elif i in scores and card.key in used:
             scores[i] *= 0.6
     ordered = [cards[i] for i in sorted(scores, key=lambda j: (-scores[j], cards[j].key))]
-    # Avoid filling the first page with variants of the same transition family.
-    first = []
-    seen = set()
-    for card in ordered:
-        if card.route == "transition" and card.family in seen:
-            continue
-        if card.route == "transition":
-            seen.add(card.family)
-        first.append(card)
-        if len(first) == 6:
-            break
-    return first + [card for card in ordered if card not in first], mode
+    return ordered, mode

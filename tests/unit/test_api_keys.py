@@ -64,10 +64,15 @@ def test_a_credential_store_takes_keys_and_clears_the_file_copy(home, monkeypatc
     assert store.items == {}
 
 
-def test_reload_saved_keys_without_disclosing_or_overwriting_environment(home, monkeypatch):
+@pytest.fixture
+def store(home, monkeypatch):
     store = FakeStore()
     monkeypatch.setattr(api_keys, "_keyring", lambda: store)
     monkeypatch.setattr(api_keys, "_applied", {})
+    return store
+
+
+def test_reload_saved_keys_without_disclosing_or_overwriting_environment(store, monkeypatch):
     key = "FISH_API_KEY"
     monkeypatch.setenv(key, "")
     api_keys.save(key, "first-1234")
@@ -88,12 +93,9 @@ def test_reload_saved_keys_without_disclosing_or_overwriting_environment(home, m
     assert os.environ[key] == "override"
 
 
-def test_inaccessible_store(home, monkeypatch):
+def test_inaccessible_store(store, monkeypatch):
     def denied(*args):
         raise PermissionError("private")
 
-    store = FakeStore()
-    monkeypatch.setattr(api_keys, "_keyring", lambda: store)
-    monkeypatch.setattr(api_keys, "_applied", {})
     monkeypatch.setattr(store, "get_password", denied)
     assert api_keys.refresh()["fish"] == dict(state="unavailable")

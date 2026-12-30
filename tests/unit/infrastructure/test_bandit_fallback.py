@@ -6,8 +6,7 @@ import pytest
 from clipflow.sound.bandit import BanditEffectsSeparator
 
 
-@pytest.mark.parametrize("method", ["effects"])
-def test_cuda_retry_discards_model_and_restarts_excerpt(monkeypatch, caplog, method):
+def test_cuda_retry_discards_model_and_restarts_excerpt(monkeypatch, caplog):
     engine = BanditEffectsSeparator()
     audio = np.zeros((16, 2), dtype=np.float32)
     attempts = []
@@ -23,17 +22,17 @@ def test_cuda_retry_discards_model_and_restarts_excerpt(monkeypatch, caplog, met
         return dict.fromkeys(names, samples)
 
     monkeypatch.setattr(engine, "_separate_once", attempt)
-    call = getattr(engine, method)
-    result = call(audio)
-    assert (result if method == "effects" else result["speech"]) is audio
-    call(audio)
+    assert engine.stems(audio)["speech"] is audio
+    engine.stems(audio)
     assert len(attempts) == 3 and attempts[0] == attempts[1] == attempts[2]
     assert caplog.text.count("BandIt CPU fallback") == 1
 
 
 @pytest.mark.parametrize("device,reason,expected", [
-        ("cpu", "CUDA out of memory", ["cpu"]),
-    ])
+    ("cpu", "CUDA out of memory", ["cpu"]),
+    ("cuda", "invalid input", ["cuda"]),
+    ("cuda", "CUDA out of memory", ["cuda", "cpu"]),
+])
 def test_unrelated_errors_and_cpu_failure_propagate(monkeypatch, device, reason, expected):
     engine = BanditEffectsSeparator()
     engine._device = device

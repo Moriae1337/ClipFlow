@@ -95,7 +95,8 @@ def plan(profile: str) -> Optional[dict]:
     default = model_directory(None, Path(".clipflow-models") / name).absolute()
     folder = Path(os.environ.get(key) or default).absolute()
     if folder != default:
-        if not settings.load().get(key) or os.environ.get(key) != settings.load()[key]:
+        saved = settings.load().get(key)
+        if not saved or os.environ.get(key) != saved:
             return None  # Set outside ClipFlow's settings.
         return dict(kind="forget", folders=[str(folder)], size=0, shared=False, impact=impact)
     if profile == "clap" and folder.is_dir() and {p.name for p in folder.iterdir()} - set(_names(profile)):

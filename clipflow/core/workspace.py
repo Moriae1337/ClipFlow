@@ -55,6 +55,13 @@ def shared_sfx_path(reference: str) -> tuple[Path, Path]:
     return _shared_path(reference, "sfx")
 
 
+def _asset_file(source: Path, suffixes: set[str], message: str) -> Path:
+    """Validate a resolved project or library file without broadening workspace access."""
+    if source.suffix.lower() not in suffixes or not source.is_file():
+        raise ValueError(message)
+    return source
+
+
 class Workspace:
     """Resolve local media and allocate new runs without following external links."""
 
@@ -70,13 +77,13 @@ class Workspace:
         """Resolve a path and reject traversal, symlinks, or junctions outside root."""
         path = Path(path)
         resolved = path.resolve()
-        text = str(resolved)
-        # Windows may report a local path in extended-length form (\\?\C:\...); it is the same path.
-        if text.startswith("\\\\?\\") and not text.startswith("\\\\?\\UNC\\"):
-            resolved = Path(text[4:])
         # A file deleted during the check (NTFS: \\?\C:\$Extend\$Deleted\...) is judged by its folder.
         if not resolved.exists() and not path.is_symlink():
             resolved = path.absolute().parent.resolve() / path.name
+        text = str(resolved)
+        # Either resolve can return an extended-length path when another client creates a folder.
+        if text.startswith("\\\\?\\") and not text.startswith("\\\\?\\UNC\\"):
+            resolved = Path(text[4:])
         try:
             resolved.relative_to(self.root)
         except ValueError:
@@ -100,9 +107,7 @@ class Workspace:
         """Allow workspace files and the shared library database."""
         if value:
             path = self.root / value
-            if path.is_relative_to(self.root):
-                return self.contained(path)
-            if path == configured_catalog():
+            if not path.is_relative_to(self.root) and path == configured_catalog():
                 return path
             return self.contained(path)
         configured = configured_catalog()
@@ -152,32 +157,24 @@ class Workspace:
         """Read a local sound, a project folder file or a shared SFX reference without widening general audio access."""
         if path.startswith(project_folder.PREFIX):
             _, source = project_folder.resolve(path)
-            if source.suffix.lower() not in AUDIO_SUFFIXES or not source.is_file():
-                raise ValueError("Expected a sound file in the project folder")
-            return source
+            return _asset_file(source, AUDIO_SUFFIXES, "Expected a sound file in the project folder")
         if not path.startswith(SHARED_SFX + "/"):
             return self.audio(path)
         _, source = shared_sfx_path(path)
-        if source.suffix.lower() not in AUDIO_SUFFIXES or not source.is_file():
-            raise ValueError("Expected a shared sound effect file")
-        return source
+        return _asset_file(source, AUDIO_SUFFIXES, "Expected a shared sound effect file")
 
     def visual_asset(self, path: str, *, video: bool = True) -> Path:
         """Resolve a workspace file or a reference under a configured visual library."""
         suffixes = STILL_SUFFIXES | VIDEO_SUFFIXES if video else STILL_SUFFIXES
         if path.startswith(project_folder.PREFIX):
             _, source = project_folder.resolve(path)
-            if source.suffix.lower() not in suffixes or not source.is_file():
-                raise ValueError("Expected a supported visual file in the project folder")
-            return source
+            return _asset_file(source, suffixes, "Expected a supported visual file in the project folder")
         if path.startswith("shared:"):
             kind = path.partition("/")[0].removeprefix("shared:")
             if kind not in VISUAL_ROOTS:
                 raise ValueError("Unknown shared visual library")
             _, source = _shared_path(path, kind)
-            if source.suffix.lower() not in suffixes or not source.is_file():
-                raise ValueError("Expected a supported shared visual file")
-            return source
+            return _asset_file(source, suffixes, "Expected a supported shared visual file")
         return self._media(path, suffixes)
 
     def overlay(self, path: str) -> Path:

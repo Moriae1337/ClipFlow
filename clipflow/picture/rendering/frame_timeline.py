@@ -93,7 +93,10 @@ def timeline_video_parts(edit_plan: EditPlan, fps: int) -> tuple[list[VideoPart]
         enumerate(edit_plan.clips), key=lambda indexed: indexed[1].timeline_start
     ):
         if clip.timeline_start < edit_plan.music_start - 1e-3:
-            raise ValueError("A video clip starts before the selected music window.")
+            raise ValueError(
+                f"A video clip starts at {clip.timeline_start:g} s, before the music window. Timeline times are song "
+                f"times: the edit runs from music_start {edit_plan.music_start:g} to music_end {edit_plan.music_end:g}."
+            )
         if clip.timeline_end > edit_plan.music_end + 1e-3:
             raise ValueError("A video clip ends after the selected music window.")
         if clip.timeline_start < previous_end - 1e-3:

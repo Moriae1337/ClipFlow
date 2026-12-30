@@ -20,16 +20,16 @@ def check_grid(width: int, height: int, duration_frames: int) -> None:
             raise ValueError("Expected positive dimensions and duration")
 
 
-def check_preview_frames(frames: tuple[int, ...], duration_frames: int) -> None:
-    """Require 1-16 distinct one-based frames inside the scene."""
+def check_preview_frames(frames: tuple[int, ...], duration_frames: Optional[int] = None) -> None:
+    """Require 1-16 distinct one-based frames within the duration when known."""
     if not 1 <= len(frames) <= 16:
         raise ValueError("Expected 1 to 16 preview frames")
 
-    if any(
-        type(i) is not int or not 1 <= i <= duration_frames
-        for i in frames
-    ):
-        raise ValueError("Preview frame outside scene duration")
+    for i in frames:
+        if type(i) is not int or i < 1 or (duration_frames is not None and i > duration_frames):
+            if duration_frames is None:
+                raise ValueError("Expected positive frame numbers")
+            raise ValueError("Preview frame outside scene duration")
 
     if len(set(frames)) != len(frames):
         raise ValueError("Duplicate preview frames")
@@ -172,9 +172,7 @@ def probe_blender_scene(
         errors="replace",
         timeout=60,
         check=True,
-        creationflags=(
-            processes.HIDDEN
-        ),
+        creationflags=processes.HIDDEN,
     )
 
     for line in result.stdout.splitlines():

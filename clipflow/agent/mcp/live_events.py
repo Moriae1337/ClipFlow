@@ -15,42 +15,25 @@ from clipflow.agent.mcp.routes import ACTIONS
 from clipflow.core.files import write_json_atomic
 from clipflow.core.processes import record_operation
 from clipflow.live import activity as live_activity
-from clipflow.live import journal
-from clipflow.live.versions import existing_snapshot, staged_snapshot
+from clipflow.live import presence
+from clipflow.live.edits.identity import revision_key
+from clipflow.live.edits.versions import existing_snapshot, staged_snapshot
+from clipflow.live.review import journal
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT = {
-    "inspect_scene": "view",
-    "inspect_music": "structure",
-    "prepare_audio": "compare",
-    "design_sound": "search",
-    "mix_audio": "render",
-    "explore_motion": "inspect",
-    "review_edit": "cut",
-    "export_edit": "project",
-}
-_CUSTOM = {
-    "inspect_media": {"frames", "listen", "sync", "measure"},
-    "inspect_catalog": {"shots", "lines", "song"},
-    "mix_audio": {"place"},
-    "review_edit": {"compare", "workflow", "record", "memory", "sync", "timeline"},
-    "inspect_scene": {"prepare"},
-    "export_edit": {"changes", "deliver"},
-    "explore_motion": {"compare"},
+    "prepare_audio": "separate",
+    "review_edit": "workflow",
 }
 
 
 def route_for(name, arguments):
     """Use only public operation names, including the implicit defaults."""
-    if name == "project_context":
-        return "project_context"
     action = arguments.get("action") or _DEFAULT.get(name)
-    if isinstance(action, str) and (
-        action == _DEFAULT.get(name) or action in ACTIONS.get(name, {}) or action in _CUSTOM.get(name, ())
-    ):
+    if isinstance(action, str) and (action == _DEFAULT.get(name) or action in ACTIONS.get(name, {})):
         return f"{name}.{action}"
-    if name in ACTIONS or name in {"preview_edit", "check_cut", "plan_cut"}:
+    if name in ACTIONS or name in _DEFAULT:
         return name
     return "unknown"
 
@@ -71,7 +54,8 @@ def _response_sizes(result):
     return dict(text_bytes=text, media_base64_bytes=media, parts=len(parts))
 
 
-def _payload(result):
+def reply_fields(result):
+    """Read the JSON report of a reply, or an empty one."""
     if isinstance(result, tuple):
         return result[1] if isinstance(result[1], dict) else {}
     if isinstance(result, dict):
@@ -117,23 +101,20 @@ class Observation:
         self.fields = {**arguments, **self.options} if isinstance(self.options, dict) else arguments
         self.journal = None  # The Live folder that keeps this call, once it started.
 
-    def completed(self, result):
-        """Deliver the terminal job event even if the client never polls again."""
-        self.send("done", result, background=True)
-
     def send(self, phase, result=None, background=False, error=""):
         """Show the call in an open player and keep it in the project's journal."""
         receipt = {}
-        version = self._show(phase, result, background, receipt)
         try:
+            report = reply_fields(result)
+            status = _phase(report, result) if phase == "done" else phase
+            version = self._show(status, result, report, background, receipt)
             if phase == "started":
                 folder = journal.project_folder(self.workspace.root, self.fields)
                 if folder.is_dir() and folder.resolve() == folder:
                     journal.begin(folder, self.call, self.route, self.fields, self.started)
                     self.journal = folder
             elif self.journal:
-                report = _payload(result)
-                journal.finish(self.journal, self.call, _phase(report, result) if phase == "done" else phase,
+                journal.finish(self.journal, self.call, status,
                                round((time.monotonic() - self.clock) * 1000), error or str(report.get("error") or ""),
                                version, journal.results(self.route, report) if phase == "done" else None)
         except Exception as error:  # The journal is optional: editing goes on without it.
@@ -141,7 +122,7 @@ class Observation:
 
         return receipt
 
-    def _show(self, phase, result, background, receipt):
+    def _show(self, phase, result, report, background, receipt):
         """Isolate every viewer failure from MCP, including an unavailable workspace.
 
         Returns:
@@ -149,17 +130,16 @@ class Observation:
         """
         try:
             if phase != "started" and os.environ.get("CLIPFLOW_PROFILE"):
-                status = _phase(_payload(result), result) if phase == "done" else phase
                 record_operation(self.route, time.monotonic() - self.clock, call=self.call,
-                                 status=status, background=background, **_response_sizes(result))
+                                 status=phase, background=background, **_response_sizes(result))
             folder = self.journal or self.workspace.root / "output/live"
-            publish = phase == "done" and self._full_video(result)
+            publish = phase == "done" and self._full_video(report)
             if publish:
                 receipt["snapshot"] = None
                 if folder.resolve() != folder or not _current(folder, self.started):
                     return None
                 folder.mkdir(parents=True, exist_ok=True)
-            version = self._record(folder, phase, result, background, receipt)
+            version = self._record(folder, phase, report, background, receipt)
             if publish and version:
                 open_for_render(folder, self.workspace.root)
             return version
@@ -167,32 +147,22 @@ class Observation:
             logger.warning("The player missed a call: %s", error)
             return None
 
-    def _full_video(self, result):
+    def _full_video(self, report):
         """Keep full MP4s even while the viewer is starting, closed or disabled."""
-        report = _payload(result)
-        if _phase(report, result) != "done":
-            return False
-        if self.fields.get("preview") is not None or self.fields.get("transparent") or self.fields.get("dry_run"):
-            return False
         video = rendered_video(self.route, report)
         # _media validates the path. A missing file must also produce a publication error.
         return isinstance(video, str) and video.lower().endswith(".mp4")
 
-    def _record(self, folder, phase, result, background, receipt):
+    def _record(self, folder, phase, report, background, receipt):
         """Publish a finished edit or append activity for a watching player."""
         if not folder.is_dir() or folder.resolve() != folder:
             return None
         event = dict(call=self.call, route=self.route, started=self.started, background=background)
         publish = "snapshot" in receipt
-        with live_activity.writer(folder, publish=publish) as enabled:
+        with presence.writer(folder, publish=publish) as enabled:
             if not enabled or not _current(folder, self.started):
                 return None
-            video = None
-            if phase == "done":
-                report = _payload(result)
-                phase = _phase(report, result)
-                if phase == "done":
-                    video = self._media(folder, event, result, report, receipt)
+            video = self._media(folder, event, report, receipt) if phase == "done" else None
             if not video:
                 self._append(folder, phase, event)
                 return event.get("render") or event.get("marker")
@@ -200,19 +170,22 @@ class Observation:
         # A long copy must not starve concurrent MCP calls of the writer lock.
         try:
             with staged_snapshot(video, folder) as commit:
-                with live_activity.writer(folder, publish=publish) as enabled:
+                with presence.writer(folder, publish=publish) as enabled:
                     if enabled and _current(folder, self.started):
                         snapshot = existing_snapshot(self.workspace, folder, video) or commit()
-                        if publish:
-                            receipt["snapshot"] = snapshot.relative_to(self.workspace.root).as_posix()
-                        event["render"] = live_activity.revision_key(snapshot)
+                        self._snapshot(snapshot, event, receipt)
                         self._append(folder, phase, event)
         except (OSError, ValueError):
-            with live_activity.writer(folder, publish=publish) as enabled:
+            with presence.writer(folder, publish=publish) as enabled:
                 if enabled and _current(folder, self.started):
                     event["preview_failed"] = True
                     self._append(folder, phase, event)
         return event.get("render")
+
+    def _snapshot(self, path, event, receipt):
+        if "snapshot" in receipt:
+            receipt["snapshot"] = path.relative_to(self.workspace.root).as_posix()
+        event["render"] = revision_key(path)
 
     def _append(self, folder, phase, event):
         path = folder / ".activity.json"
@@ -224,10 +197,8 @@ class Observation:
         event.update(phase=phase, updated=time.time(), ms=round((time.monotonic() - self.clock) * 1000))
         write_json_atomic(path, [*recent, event])
 
-    def _media(self, folder, event, result, report, receipt):
+    def _media(self, folder, event, report, receipt):
         video = rendered_video(self.route, report)
-        if self.route in {"compose_layers.preview", "compose_layers.render", "export_edit.timeline"}:
-            video = video or report.get("preview")
         if video:
             try:
                 path = self.workspace.video(video, allow_generated=True)
@@ -235,18 +206,11 @@ class Observation:
                     existing = existing_snapshot(self.workspace, folder, path)
                     if not existing:
                         return path
-                    if "snapshot" in receipt:
-                        receipt["snapshot"] = existing.relative_to(self.workspace.root).as_posix()
-                    event["render"] = live_activity.revision_key(existing)
+                    self._snapshot(existing, event, receipt)
             except (OSError, ValueError, TypeError, KeyError):
                 event["preview_failed"] = True
         elif not event["background"]:
-            key = live_activity.report(
-                self.workspace,
-                self.route,
-                self.options,
-                report if self.route in {"review_edit.compare", "review_edit.cut"} else result,
-            )
+            key = live_activity.report(self.workspace, self.route, self.options)
             if key:
                 event["marker"] = key
         return None
@@ -278,12 +242,11 @@ def _phase(report, result):
 
 
 async def observe(workspace, invoke, name, arguments, *, reviews=None):
-    """Capture dispatch, including SDK validation failures and cancellation."""
+    """Capture dispatch, including MCP validation failures and cancellation."""
     if workspace is None or not isinstance(arguments, dict):
         return await invoke(name, arguments)
     event = Observation(workspace, name, arguments)
     await anyio.to_thread.run_sync(event.send, "started")
-    token = live_activity.worker_completed.set(event.completed)
     try:
         result = await invoke(name, arguments)
     except BaseException as exc:
@@ -291,9 +254,8 @@ async def observe(workspace, invoke, name, arguments, *, reviews=None):
         with anyio.CancelScope(shield=True):
             await anyio.to_thread.run_sync(event.send, phase, None, False, str(exc) if phase == "failed" else "")
         raise
-    finally:
-        live_activity.worker_completed.reset(token)
     receipt = await anyio.to_thread.run_sync(event.send, "done", result)
-    if receipt.get("snapshot") and reviews and "review_workflow" not in _payload(result):
-        receipt.update(await anyio.to_thread.run_sync(reviews.targeted_offer, workspace, arguments.get("task_scope")))
+    if receipt.get("snapshot") and reviews:
+        receipt.update(await anyio.to_thread.run_sync(
+            reviews.snapshot_offers, workspace, receipt["snapshot"]))
     return publication(result, **receipt) if receipt else result

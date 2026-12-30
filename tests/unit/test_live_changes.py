@@ -1,10 +1,8 @@
 import json
 import os
-import time
 
-from clipflow.live import version_changes as live_changes
-from clipflow.live.version_changes import changes, read_plan, version_changes
-from clipflow.live.versions import publish
+from clipflow.live.edits.versions import publish
+from clipflow.live.review.version_changes import changes, project_for, read_plan, version_changes
 
 
 def _clip(asset, source_start, start, end, **extra):
@@ -39,12 +37,11 @@ def test_speed_transition_grade_and_layer_changes():
     new = _plan([BASE[0], fast, BASE[2]],
                 edit=dict(transitions=[dict(after_clip=0, duration_frames=12, incoming=dict(effects=[dict(kind="zoom")]))]),
                 adjustments=[dict(start=0, end=24, contrast=1.2)],
-                layers=[dict(id="logo", source_id="logo.png", start_frame=96, duration_frames=24)], lut="warm.cube")
+                lut="warm.cube")
     found = {c["area"]: c for c in changes(old, new)}
     assert found["speed"]["text"] == "speed 1x -> 2x"
     assert found["transition"]["text"] == "transition zoom" and found["transition"]["start"] == 1.75
-    assert found["grade"]["end"] == 1 and found["layer"]["start"] == 4
-    assert found["layer"]["text"] == "layer logo (logo.png) added"
+    assert found["grade"]["end"] == 1
     assert found["look"]["text"] == "LUT changed" and found["look"]["end"] == 6
 
 
@@ -63,20 +60,18 @@ def _project(root, plan, frames=48):
 
 
 def test_published_versions_keep_their_own_plan(tmp_path, monkeypatch):
-    monkeypatch.setattr("clipflow.live.versions._complete", lambda *args: True)
+    monkeypatch.setattr("clipflow.live.edits.versions._complete", lambda *args: True)
     root, folder = tmp_path / "project", tmp_path / "output/live"
     video = root / "preview.mp4"
     _project(root, _plan(BASE))
-    video.parent.mkdir(parents=True, exist_ok=True)
     video.write_bytes(b"one")
     first = publish(video, folder, why="A test version for the Live replay.")
     _project(root, _plan(BASE[:2]))
     video.write_bytes(b"second")
-    time.sleep(0.01)
-    os.utime(video)
+    os.utime(video, ns=(first.stat().st_mtime_ns + 10**9,) * 2)
     second = publish(video, folder, why="A test version for the Live replay.")
     assert read_plan(first)["edit"]["clips"] == BASE
     assert version_changes([first, second], 1)[0]["text"] == "shot removed: c.mp4 0.00s"
     assert version_changes([first, second], 0) is None
     (root / "report.json").write_text(json.dumps(dict(output="other.mp4", start=0, end=48, total=48)))
-    assert live_changes.project_for(video) is None  # A report for another render is never trusted.
+    assert project_for(video) is None  # A report for another render is never trusted.

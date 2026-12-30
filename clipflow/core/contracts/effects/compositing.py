@@ -1,19 +1,16 @@
 """Define layer blending, opacity, shutter sampling, mattes, masks and grade curves."""
 
-from typing import Annotated, Literal, Optional, Tuple, Union
+from typing import Annotated, Literal, Tuple, Union
 
 from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
-    StrictBool,
-    StrictInt,
     field_validator,
-    model_serializer,
 )
 
-from clipflow.core.contracts.effects.effect_sampling import Animated, check_progress, resolve
+from clipflow.core.contracts.effects.effect_sampling import Animated, resolve, sample_scalar
 from clipflow.core.contracts.scalar_curve import ScalarCurve, key_values
 
 BlendMode = Literal[
@@ -31,54 +28,14 @@ def _check_strength(value: Animated) -> Animated:
 Strength = Annotated[Animated, AfterValidator(_check_strength)]
 
 
-def sample_strength(value: Strength, progress: float) -> float:
+def sample_strength(
+    value: Strength, progress: float, *, error: str = "Sampled strength outside [0, 1]."
+) -> float:
     """Reject curve overshoot between otherwise valid keys."""
     sample = resolve(value, progress)
     if not -1e-12 <= sample <= 1 + 1e-12:
-        raise ValueError("Sampled strength outside [0, 1].")
+        raise ValueError(error)
     return min(1.0, max(0.0, sample))
-
-
-class LayerMatte(BaseModel):
-    """Gate one layer with another layer's processed pixels before blending."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    layer_id: str = Field(min_length=1, pattern=r"\S")
-    mode: Literal["alpha", "alpha_inverted", "luma", "luma_inverted"] = "alpha"
-    strength: Strength = 1.0
-
-
-class LayerMask(BaseModel):
-    """Reference a project mask by name, following its active version unless pinned."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    mask_id: str = Field(min_length=1, pattern=r"\S")
-    version: Optional[StrictInt] = Field(default=None, ge=1)
-    invert: StrictBool = False
-
-    time_space: Literal["composition", "source"] = "composition"
-
-    @model_serializer(mode="wrap")
-    def serialize_mask(self, handler):
-        """Keep composition-clock references byte-compatible with earlier recipes."""
-        data = handler(self)
-        if self.time_space == "composition":
-            data.pop("time_space", None)
-        return data
-
-
-class Despill(BaseModel):
-    """Suppress excess screen color globally or near the object's alpha boundary."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    screen: Literal["green", "blue"] = "green"
-    strength: Strength = 1.0
-    scope: Literal["global", "edge"] = "edge"
-    edge_width_px: StrictInt = Field(default=4, ge=1, le=255)
-    protection_mask: Optional[LayerMask] = None
 
 
 def validate_curves(curves: dict[str, list[list[float]]]) -> None:
@@ -110,8 +67,7 @@ class Opacity(BaseModel):
 
     def sample(self, progress: float) -> float:
         """Return the multiplier at normalized progress, rejecting Bézier overshoot."""
-        check_progress(progress)
-        alpha = self.value.value_at(progress) if isinstance(self.value, ScalarCurve) else self.value
+        alpha = sample_scalar(self.value, progress)
         # A cubic that lies on the upper boundary can round just above one.
         if not 0 <= alpha <= 1 + 1e-15:
             raise ValueError("Sampled opacity must be between 0 and 1.")

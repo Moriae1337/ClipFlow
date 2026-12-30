@@ -8,7 +8,7 @@ import pytest
 import soundfile as sf
 
 from clipflow.core.workspace import Workspace
-from clipflow.sound import source_effects as effects
+from clipflow.sound import sound_timeline
 
 
 @pytest.fixture
@@ -28,7 +28,7 @@ def excerpt(tmp_path, monkeypatch):
         calls.append("demucs")
         return x * 3
 
-    monkeypatch.setattr(effects, "read_audio", decode)
+    monkeypatch.setattr(sound_timeline, "read_audio", decode)
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: pytest.fail("Unexpected BandIt call"))
     monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
     return Workspace(tmp_path), audio, calls
@@ -43,7 +43,7 @@ def test_demucs_preserves_excerpt_timing_and_samples(excerpt):
     workspace, audio, calls = excerpt
 
     async def run():
-        server = create_server(SimpleNamespace(workspace=workspace))
+        server = create_server(workspace)
         args = dict(path="input.wav", start=1.5, end=1.51, model="demucs")
         result = await server.call_tool("separate_audio", args)
         return result[1] if isinstance(result, tuple) else json.loads(result[0].text)

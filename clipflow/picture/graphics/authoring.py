@@ -1,4 +1,4 @@
-"""Prepare editable graphics drafts for the existing confirmed MCP render path."""
+"""Prepare editable graphics drafts for local rendering."""
 
 import json
 import shutil
@@ -7,6 +7,7 @@ from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from clipflow.core.files import StagingDirectory, direct
+from clipflow.core.paths import installed_gsap
 from clipflow.core.workspace import Workspace
 
 Engine = Literal["blender", "hyperframes"]
@@ -42,7 +43,7 @@ def prepare_graphics_scene(
     """Check an existing script and declared local inputs without running or changing them.
 
     Returns:
-        JSON options for design_graphics.render. Asset paths are relative to the scene.
+        Scene settings for local rendering. Asset paths are relative to the scene.
     """
     if not isinstance(assets, (list, tuple)):
         raise ValueError("Supply a list of scene-relative asset names")
@@ -65,6 +66,12 @@ def prepare_graphics_scene(
     return options
 
 
+def _fill(template: str, **values) -> str:
+    for name, value in values.items():
+        template = template.replace(f"@{name}@", str(value))
+    return template
+
+
 def create_graphics_scene(
     workspace: str | Path, scene: str, *, engine: Engine, source_id: str,
     width: int, height: int, fps: int | Fraction, duration_frames: int,
@@ -73,17 +80,19 @@ def create_graphics_scene(
     """Create a new animated scene and return its MCP render options.
 
     Args:
-        gsap: Explicit local GSAP script to copy for HyperFrames.
+        gsap: Local GSAP script to copy for HyperFrames. The installed one is used by default.
 
     Raises:
         FileExistsError: The destination already exists.
     """
     blender = engine == "blender"
-    controls = {"size": 0.7} if blender else {"title": "SIGNAL", "ink": "#ffb647"}
+    controls = {"text": "SIGNAL"} if blender else {"title": "SIGNAL"}
     root, options = _options(workspace, scene, engine, source_id, width, height, fps,
                              duration_frames, controls, [] if blender else ["gsap.min.js"])
     if root.exists():
         raise FileExistsError(root)
+    if not blender and gsap is None:
+        gsap = installed_gsap()
     if not blender and (not gsap or not Path(gsap).is_file()):
         raise FileNotFoundError("Supply gsap with a trusted local gsap.min.js file")
     root.parent.mkdir(parents=True, exist_ok=True)
@@ -91,12 +100,12 @@ def create_graphics_scene(
         draft = Path(tmp) / "draft"
         draft.mkdir()
         if blender:
-            text = _BLENDER.format(width=width, height=height, count=duration_frames,
-                                   rate=round(fps), base=float(round(fps) / fps))
+            text = _fill(_BLENDER, width=width, height=height, count=duration_frames,
+                         rate=round(fps), base=float(round(fps) / fps))
         else:
             assert gsap is not None
             shutil.copyfile(gsap, draft / "gsap.min.js")
-            text = _HTML.format(width=width, height=height, seconds=float(duration_frames / fps))
+            text = _fill(_HTML, width=width, height=height, seconds=float(duration_frames / fps))
         (draft / _ENTRY[engine]).write_text(text, encoding="utf8")
         draft.rename(root)
     return options
@@ -117,66 +126,99 @@ parser.add_argument("--frames")
 parser.add_argument("--scale-percent", type=int, default=100)
 args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
 controls = json.loads(args.parameters.read_bytes())
-scene = bpy.context.scene
-scene.frame_end = {count}
-scene.render.resolution_x, scene.render.resolution_y = {width}, {height}
-scene.render.fps, scene.render.fps_base = {rate}, {base}
-scene.render.resolution_percentage = args.scale_percent
-scene.render.film_transparent = True
-scene.render.image_settings.file_format = "PNG"
-scene.render.image_settings.color_mode = "RGBA"
-scene.render.engine = "CYCLES"
-scene.cycles.samples = 8
-scene.cycles.use_denoising = False
 
-# Replace this block with the artwork. Keep the camera and light or supply your own.
-cube = scene.objects["Cube"]
-cube.scale = (controls["size"],) * 3
-cube.keyframe_insert(data_path="rotation_euler", frame=1)
-cube.rotation_euler.z = 1.2
-cube.keyframe_insert(data_path="rotation_euler", frame=scene.frame_end)
-scene.frame_set(1)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+render = scene.render
+scene.frame_start, scene.frame_end = 1, @count@
+render.resolution_x, render.resolution_y = @width@, @height@
+render.fps, render.fps_base = @rate@, @base@
+render.resolution_percentage = args.scale_percent
+render.film_transparent = True
+render.image_settings.file_format, render.image_settings.color_mode = "PNG", "RGBA"
+render.use_persistent_data = True  # Keep geometry and shaders between frames.
+# EEVEE is fast. Use CYCLES with 32 or more samples for glass, mirrors and bounced light.
+names = render.bl_rna.properties["engine"].enum_items.keys()
+render.engine = "BLENDER_EEVEE_NEXT" if "BLENDER_EEVEE_NEXT" in names else "BLENDER_EEVEE"
+scene.eevee.taa_render_samples = 32
+
+# Artwork: this only shows the parts. Design your own.
+def add(name, data, place, turn=(0, 0, 0)):
+    item = bpy.data.objects.new(name, data)
+    item.location, item.rotation_euler = place, turn
+    scene.collection.objects.link(item)
+    return item
+
+
+text = bpy.data.curves.new("Title", "FONT")
+text.body, text.align_x, text.align_y = controls["text"], "CENTER", "CENTER"
+text.extrude, text.bevel_depth = 0.12, 0.015
+metal = bpy.data.materials.new("Metal")
+metal.use_nodes = True
+shader = next(node for node in metal.node_tree.nodes if node.type == "BSDF_PRINCIPLED")
+shader.inputs["Metallic"].default_value, shader.inputs["Roughness"].default_value = 1, 0.3
+text.materials.append(metal)
+title = add("Title", text, (0, 0, 0), (1.57, 0, 0))
+bpy.context.view_layer.update()
+title.scale = (4.4 / max(title.dimensions.x, 0.01),) * 3  # Any text fits the width.
+
+for name, place, turn, watts in (("Key", (-3, -5, 3), (1.05, 0, -0.55), 900), ("Rim", (3, 3, 3), (-0.8, 0, -0.75), 500)):
+    lamp = bpy.data.lights.new(name, "AREA")
+    lamp.energy, lamp.size = watts, 3
+    add(name, lamp, place, turn)
+lens = bpy.data.cameras.new("Camera")
+lens.sensor_fit = "HORIZONTAL"
+scene.camera = add("Camera", lens, (0, -8, 0), (1.57, 0, 0))
+
+for frame, angle in ((1, -0.5), (scene.frame_end, 0.3)):
+    title.rotation_euler.z = angle
+    title.keyframe_insert("rotation_euler", frame=frame)
+# End of the artwork.
 
 frames = args.output / "frames"
-frames.mkdir()
+frames.mkdir(exist_ok=True)
 if args.mode == "preview":
     for frame in map(int, args.frames.split(",")):
         scene.frame_set(frame)
-        scene.render.filepath = str(frames / f"frame_{{frame:06d}}.png")
+        render.filepath = str(frames / f"frame_{frame:06d}.png")
         bpy.ops.render.render(write_still=True)
 else:
-    scene.render.filepath = "//frames/frame_######"
+    render.filepath = "//frames/frame_######"
     bpy.ops.wm.save_as_mainfile(filepath=str(args.output / "scene.blend"))
     bpy.ops.render.render(animation=True)
 '''
 
 _HTML = '''<!doctype html>
 <html lang="en" data-composition-variables='[
-  {{"id":"title","type":"string","label":"Title","default":"SIGNAL"}},
-  {{"id":"ink","type":"color","label":"Ink","default":"#ffb647"}}
+  {"id":"title","type":"string","label":"Title","default":"SIGNAL"}
 ]'>
 <head>
   <meta charset="utf-8">
   <script src="./gsap.min.js"></script>
   <style>
-    body {{ margin: 0; background: transparent; overflow: hidden }}
-    main {{ display: grid; place-items: center; width: {width}px; height: {height}px }}
-    #title {{ font: 900 12vw sans-serif; letter-spacing: .04em }}
+    body { margin: 0; background: transparent; overflow: hidden }
+    main { display: grid; place-items: center; width: @width@px; height: @height@px }
+    #title { display: flex; font: 900 12vw/1 sans-serif; color: #fff }
+    #title span { display: block; white-space: pre }
   </style>
 </head>
 <body>
-  <main data-composition-id="main" data-start="0" data-duration="{seconds}"
-        data-width="{width}" data-height="{height}">
-    <div id="title" class="clip" data-start="0" data-duration="{seconds}" data-track-index="0"></div>
+  <main data-composition-id="main" data-start="0" data-duration="@seconds@"
+        data-width="@width@" data-height="@height@">
+    <div id="title" class="clip" data-start="0" data-duration="@seconds@" data-track-index="0"></div>
   </main>
   <script>
-    const controls = window.__hyperframes.getVariables();
-    const title = document.getElementById("title");
-    title.textContent = controls.title;
-    title.style.color = controls.ink;
-    const tl = gsap.timeline({{ paused: true }});
-    tl.fromTo(title, {{scale: 0.55}}, {{scale: 1, duration: {seconds}, ease: "power2.out"}});
-    window.__timelines = window.__timelines || {{}};
+    // This only shows the parts. Design your own.
+    const title = document.getElementById("title"), end = @seconds@, pace = Math.min(1, end / 2);
+    for (const letter of window.__hyperframes.getVariables().title) {
+      title.append(Object.assign(document.createElement("span"), {textContent: letter}));
+    }
+    title.style.fontSize = 12 * Math.min(1, innerWidth * .9 / title.offsetWidth) + "vw";
+    const tl = gsap.timeline({ paused: true });
+    // Move only transform and opacity, so the page is not laid out again. Enter, hold, leave.
+    tl.from(title.children, {y: 40, opacity: 0, duration: .5 * pace, stagger: {amount: .2 * pace}, ease: "power3.out"}, 0)
+      .to(title, {opacity: 0, duration: .3 * pace, ease: "power1.in"}, end - .35 * pace);
+    window.__timelines = window.__timelines || {};
     window.__timelines.main = tl;
     tl.seek(0);
   </script>

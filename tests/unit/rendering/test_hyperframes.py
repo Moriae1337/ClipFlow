@@ -26,6 +26,12 @@ def test_invalid_frame_rate(fps):
         assemble_graphics_command(FRAMES, MOV, fps)
 
 
+def test_opaque_frames_use_the_smaller_lossless_codec():
+    assert "qtrle" in assemble_graphics_command(FRAMES, MOV, Fraction(30))
+    command = assemble_graphics_command(FRAMES, MOV, Fraction(30), pixels="bgr0")
+    assert "ffv1" in command and command[command.index("-pix_fmt") + 1] == "bgr0"
+
+
 def test_unknown_profile():
     with pytest.raises(ValueError, match="profile"):
         hyperframes_command(NODE, CLI, PARAMETERS, MOV, Fraction(30), profile="webm")

@@ -8,13 +8,12 @@ version = "0.0.1"
 description = "Video editing tools for agents"
 authors = [{ name = "ClipFlow Team" }]
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"  # ONNX Runtime 1.24 has no build for 3.10.
 dependencies = [
     "librosa>=0.10.0",
     "pydantic>=2.0.0",
     "numpy>=1.20.0",
     "opencv-python>=4.8.0",
-    "scenedetect>=0.6.7,<0.8",
     "Pillow>=10.0.0",
     "av>=15.1,<19",
     "scipy>=1.13",
@@ -22,7 +21,6 @@ dependencies = [
     "msgpack>=1.0",
     "anyio>=4.5",
     "mcp>=1.28,<2",
-    "tomli>=2; python_version < '3.11'",
     "PySide6-Essentials>=6.8",
     "PySide6-Addons>=6.8",  # QtMultimedia: playback with sound.
     "keyring>=24",  # API keys in the system's credential store.
@@ -31,6 +29,7 @@ dependencies = [
     "onnxruntime>=1.24,<2; sys_platform != 'win32'",
     "tokenizers>=0.19",
     "huggingface-hub>=0.23",
+    "watchdog>=7.1.1",
 ]
 
 [project.optional-dependencies]
@@ -49,8 +48,7 @@ dev = [
     "pre-commit>=3.7.0",
 ]
 semantic = [
-    "transformers>=5.25,<6; python_version >= '3.11'",
-    "transformers>=4.41,<6; python_version < '3.11'",  # Newer ones need Python 3.11.
+    "transformers>=5.25,<6",
     "sentence-transformers>=5.6,<7",
 ]
 whisper = [
@@ -64,8 +62,7 @@ dialogue = ["clipflow[whisper,demucs]"]
 bandit = ["torch>=2.5"]
 clap = [
     "torch>=2.5",
-    "transformers>=5.25,<6; python_version >= '3.11'",
-    "transformers>=4.41,<6; python_version < '3.11'",  # Newer ones need Python 3.11.
+    "transformers>=5.25,<6",
 ]
 cpu = ["torch==2.11.0"]
 cuda = ["torch==2.11.0; sys_platform != 'darwin'"]  # A Mac has no CUDA.
@@ -102,10 +99,13 @@ clipflow-mcp = "clipflow.agent.mcp_server:main"
 include = ["clipflow*"]
 
 [tool.setuptools.package-data]
-clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "setup/project-agents.md", "picture/effects/visual_recipes.json", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
+clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "setup/project-agents.md", "live/window/clipflow.svg", "live/window/panels/arrow.svg", "live/window/clipflow.ico"]
 
 [tool.setuptools.data-files]
+"share/clipflow" = ["INDEX.md"]
+"share/clipflow/.agents/skills/clipflow-picture/references" = [".agents/skills/clipflow-picture/references/effect-controls.md"]
 "share/clipflow/.agents/skills/clipflow-editing" = [".agents/skills/clipflow-editing/SKILL.md"]
+"share/clipflow/.agents/skills/clipflow-editing/references" = [".agents/skills/clipflow-editing/references/python.md"]
 "share/clipflow/.agents/skills/clipflow-motion-design" = [".agents/skills/clipflow-motion-design/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-performance" = [".agents/skills/clipflow-performance/SKILL.md"]
 "share/clipflow/.agents/skills/clipflow-performance/references" = [
@@ -123,7 +123,7 @@ clipflow = ["sound/bandit_model/LICENSE", "setup/onnx_models.json", "setup/proje
 "share/clipflow/.claude/skills/clipflow-styles" = [".claude/skills/clipflow-styles/SKILL.md"]
 
 [tool.ruff]
-target-version = "py310"
+target-version = "py311"
 line-length = 110
 src = ["clipflow", "tests"]
 # Vendored BandIt inference code stays as upstream wrote it.
@@ -154,7 +154,7 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.10"  # Newer library stubs add a dozen findings about optional video fields; none is a bug.
 warn_unused_configs = true
 warn_redundant_casts = true
 show_error_codes = true
@@ -168,7 +168,6 @@ ignore_errors = true
 [[tool.mypy.overrides]]
 module = [
     "cv2.*",
-    "scenedetect.*",
     "librosa.*",
     "soundfile.*",
     "demucs.*",

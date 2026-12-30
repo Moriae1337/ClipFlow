@@ -1,43 +1,11 @@
-"""Voice, sound search, sound design and mixing."""
+"""Voice, audio preparation and sound libraries."""
 
-import json
 from typing import Literal
 
 from anyio.to_thread import run_sync
 
-from clipflow.agent.mcp.render_review import TaskScope
-from clipflow.agent.mcp.replies import compact_report
 
-
-def rename_option(options, old, new):
-    """Normalize an alternate field without discarding conflicting values."""
-    if old in options:
-        if new in options:
-            raise ValueError(f"Supply only one of {old} and {new}.")
-        options[new] = options.pop(old)
-
-
-async def _listening_copies(actions, report):
-    """Attach every take as ordered listening parts after the report."""
-    from mcp.types import TextContent
-
-    parts = [TextContent(type="text", text=json.dumps(report, ensure_ascii=False))]
-    if "takes" in report:
-        previews = [(row["name"], row["preview"]) for row in report["takes"]]
-    else:
-        previews = list(report["stems"].items())
-    for name, path in previews:
-        parts.append(TextContent(type="text", text=name))
-        start = 0
-        # One listening copy holds at most 5 s, so a longer take arrives in ordered parts.
-        while start < report["duration"] - 1e-3:
-            args = dict(path=path, start=start, end=min(start + 5, report["duration"]))
-            parts.extend(await actions.call("review_edit", "listen", args))
-            start += 5
-    return parts
-
-
-async def _separate_ranges(jobs, options):
+async def _separate_ranges(workspace, options):
     """Separate one to four source intervals in order, keeping finished ones when another fails."""
     from clipflow.sound.sound_timeline import separate_audio
 
@@ -50,7 +18,7 @@ async def _separate_ranges(jobs, options):
     takes = []
     for start, end in ranges:
         try:
-            takes.append(await run_sync(separate_audio, jobs.workspace, options["path"], start, end,
+            takes.append(await run_sync(separate_audio, workspace, options["path"], start, end,
                                         options.get("model", "bandit")))
         except (ValueError, OSError, RuntimeError, ImportError) as error:
             takes.append({"range": [start, end], "error": str(error)})
@@ -59,110 +27,35 @@ async def _separate_ranges(jobs, options):
     return {"takes": takes}
 
 
-async def _separate(jobs, actions, options):
-    """Separate one interval, trying models in turn when asked, or several ranges in order."""
-    if "ranges" in options:
-        return await _separate_ranges(jobs, options)
-    if options.get("model") not in ("auto", "adaptive"):
-        return await actions.call("prepare_audio", "separate", options)
-    from clipflow.sound.sound_timeline import separate_audio
-
-    if (set(options) != {"path", "start", "end", "model"} or not isinstance(options["path"], str)
-            or any(type(options[key]) not in (int, float) for key in ("start", "end"))):
-        raise ValueError("Use path, start, end and model")
-    return await run_sync(separate_audio, jobs.workspace, options["path"], options["start"], options["end"],
-                          options["model"])
-
-
-def register_sound(server, jobs, actions, render, local):
-    """Bind voice, sound search, sound design and mixing tools."""
+def register_sound(server, workspace, actions, local):
+    """Bind voice, audio preparation and sound libraries."""
     from mcp.types import ToolAnnotations
-
-    last_sound_folders = None
 
     @server.tool(structured_output=False, annotations=local)
     async def prepare_audio(
         options: dict,
-        action: Literal["compare", "separate", "align", "revise", "voices", "narrate"] = "compare",
+        action: Literal["separate", "search", "lines", "narrate"] = "separate",
     ):
-        """Compare path,start,end (source seconds, up to 10 s). Hear original + dry stems=["effects"]
-        or ["speech","demucs_vocals"]. Omit stems for matched mixes with optional model (both/bandit/demucs/
-        auto/adaptive), environment (default true), bed without source and bed_start.
-        Separate returns paths, accepts up to four ranges=[[start,end]]. Auto tries BandIt then Demucs for voice,
-        adaptive also on possible gaps. Listen to selected_stem and check environment_available.
-        Revise dialogue with explicit lines then check_cut again. Voice-over: voices, narrate.
-        """
+        """Separate stems with path and start/end seconds or up to four ranges=[[start,end]].
+        Search local SFX by English query. Use narrate for WAV or Windows voices.
+        For lines use video, optional start/end and include_details=true for word times."""
         if action == "separate":
-            return await _separate(jobs, actions, options)
-        if action != "compare":
-            return await actions.call("prepare_audio", action, options)
-        from clipflow.editing.review.compact_candidates import SourceComparison, compare_source
-
-        request = SourceComparison.model_validate(options)
-        report = await run_sync(compare_source, jobs.workspace, request)
-        return await _listening_copies(actions, report)
+            if "ranges" in options:
+                return await _separate_ranges(workspace, options)
+            if options.get("model") in ("auto", "adaptive") and any(
+                type(options.get(key)) not in (int, float) for key in ("start", "end")
+            ):
+                raise ValueError("Use path, start, end and model")
+        return await actions.call("prepare_audio", action, options)
 
     @server.tool(structured_output=False, annotations=ToolAnnotations(
         readOnlyHint=False, destructiveHint=False, openWorldHint=True))
     async def search_online(action: str, options: dict):
-        """Search online only when the user asks. Send descriptions, never paths or secrets.
-
-        Sounds: provider, openverse. Video: search_provider, inspect_provider, import_provider.
-        compare_enhancement with download=true fetches missing weights.
-        fish_status checks Fish account access without synthesis.
-        Paid voice-over: narrate, elevenlabs_voices.
-        """
+        """Online only on request. Send descriptions, never paths or secrets.
+        Use search with provider=openverse, freesound or pixabay. For Pixabay use inspect_provider or import_provider.
+        compare_enhancement downloads weights with download=true.
+        Paid speech uses narrate, elevenlabs_voices. fish_status checks access without synthesis."""
         from clipflow.setup import api_keys
 
         await run_sync(api_keys.refresh)
         return await actions.call("search_online", action, options)
-
-    @server.tool(structured_output=False, annotations=local)
-    async def design_sound(options: dict, action: str = "search", task_scope: TaskScope | None = None):
-        """Search SFX by English query, limit 1–10. Default folders include project and shared:sfx.
-
-        Compare needs base, start, end, at and variants or paths (1–2 hits with path and best_window,
-        bare paths use the first 10 s). Index shows status for the last folders.
-        Copy with source(path). Publish drafts with check_only for duplicates
-        or personal=true on request. Also browse, synthesize (impact up to 1 s), save, recipes and apply.
-        """
-        nonlocal last_sound_folders
-        if action == "index":
-            options = dict(options)
-            rename_option(options, "op", "action")
-            if not options:
-                options["action"] = "status"
-            if options.get("action") == "status" and last_sound_folders:
-                options.setdefault("folders", last_sound_folders)
-        if action == "overlay" and not options.get("dry_run"):
-            return await render("design_sound", action, options, task_scope)
-        result = await actions.call("design_sound", action, options)
-        if action == "search":
-            last_sound_folders = options.get("folders")
-        if action == "compare":
-            report = result if isinstance(result, dict) else json.loads(result[0].text)
-            report["note"] = "Compare each take with Original. Use review_edit action listen to replay a preview."
-            return await _listening_copies(actions, report)
-        return result
-
-    @server.tool(structured_output=False, annotations=local)
-    async def mix_audio(options: dict, action: str = "render", task_scope: TaskScope | None = None):
-        """from_cut returns the preview AudioTimeline for preview_edit plan or plans.
-
-        render takes plan (object or audio.json), optional video and replacement_reason.
-        Use inspect, gain, effect or apply. place takes path, expected_version, take (audio_lock),
-        at and optional prefix. Render revisions and keep audio_lock for export_edit.
-        """
-        if action == "place":
-            from clipflow.editing.review.compact_candidates import PlaceTake, place_take
-
-            return await run_sync(place_take, jobs.workspace, PlaceTake.model_validate(options))
-        if action == "render" and isinstance(options.get("plan"), str):
-            from clipflow.sound.mix_revision import inspect_audio_plan
-
-            snapshot = await run_sync(inspect_audio_plan, jobs.workspace, options["plan"], True)
-            options = dict(options, plan=snapshot["plan"])
-        if action == "render" and options.get("video"):
-            return compact_report(await render("mix_audio", action, options, task_scope))
-        result = await actions.call("mix_audio", action, options)
-        return compact_report(result) if action == "render" else result

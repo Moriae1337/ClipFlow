@@ -1,108 +1,20 @@
 """Coordinate a lightweight folder monitor and disposable CLAP processes."""
 
-import ctypes
 import json
 import os
 import subprocess
 import sys
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep, time
 
 from clipflow.core import processes
-from clipflow.core.files import direct
 from clipflow.core.sqlite import connect_sqlite
-from clipflow.core.workspace import AUDIO_SUFFIXES, Workspace
+from clipflow.core.workspace import Workspace
+from clipflow.sound.sfx.indexing import folder_watch
 from clipflow.sound.sfx.registry import LocalSFX
 from clipflow.source.catalog.catalog_cache import catalog_lock
-
-
-@contextmanager
-def notifications(folders):
-    """Return a nonblocking change probe, falling back to periodic scans on errors."""
-    handles = []
-    if os.name == "nt":
-        from ctypes import wintypes
-
-        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-        first = kernel.FindFirstChangeNotificationW
-        first.argtypes = (wintypes.LPCWSTR, wintypes.BOOL, wintypes.DWORD)
-        first.restype = wintypes.HANDLE
-        kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-        kernel.FindNextChangeNotification.argtypes = (wintypes.HANDLE,)
-        kernel.FindCloseChangeNotification.argtypes = (wintypes.HANDLE,)
-        for folder in folders:
-            # File and directory names, file size and last write time.
-            handle = first(str(folder), True, 0x1B)
-            if handle and handle != ctypes.c_void_p(-1).value:
-                handles.append(handle)
-
-    def changed():
-        dirty = False
-        for handle in handles.copy():
-            status = kernel.WaitForSingleObject(handle, 0)
-            if status == 258:
-                continue
-            dirty = True
-            if status != 0 or not kernel.FindNextChangeNotification(handle):
-                kernel.FindCloseChangeNotification(handle)
-                handles.remove(handle)
-        return dirty
-
-    try:
-        yield changed
-    finally:
-        for handle in handles:
-            kernel.FindCloseChangeNotification(handle)
-
-
-def _raise(error):
-    raise error
-
-
-def inventory(folders):
-    """Read names, sizes and timestamps only, ignoring redirected subtrees."""
-    snapshot = {}
-    for folder in folders:
-        for base, dirs, files in os.walk(direct(folder), onerror=_raise):
-            parent = Path(base)
-            dirs[:] = [d for d in dirs if (parent / d).resolve() == parent / d]
-            for name in files:
-                if os.path.splitext(name)[1].lower() not in AUDIO_SUFFIXES:
-                    continue
-                path = parent / name
-                if not path.is_symlink():
-                    st = path.stat()
-                    snapshot[str(path)] = (st.st_size, st.st_mtime_ns)
-    return snapshot
-
-
-def writable_by_others(path):
-    """Detect open Windows writers before handing a changed file to the decoder."""
-    if os.name != "nt":
-        return False
-    from ctypes import wintypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    create = kernel.CreateFileW
-    create.argtypes = (
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.DWORD,
-        wintypes.DWORD,
-        wintypes.HANDLE,
-    )
-    create.restype = wintypes.HANDLE
-    # Metadata-only opens bypass Windows share checks even with a writer present.
-    handle = create(path, 0x80000000, 1, None, 3, 0, None)
-    if handle == ctypes.c_void_p(-1).value:
-        return ctypes.get_last_error() in (2, 3, 32, 33)
-    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    kernel.CloseHandle(handle)
-    return False
-
 
 HEARTBEAT = 5
 RECONCILE = 300
@@ -146,7 +58,7 @@ def _crash(ws, scope):
         lines = []
     reason = next((line.strip() for line in reversed(lines) if line.strip()), "no log")
     return (f"The sound indexer stopped (exit {process.returncode}): {reason[:300]}. "
-            "If ClipFlow was updated, restart its MCP server. Then use index with action=resume.")
+            "If ClipFlow was updated, restart its MCP server. Then retry prepare_audio.search with refresh=true.")
 
 
 def _locked(path, purpose):
@@ -157,13 +69,41 @@ def _locked(path, purpose):
         return True
 
 
-def _worker_report(ws, db, scope, status):
-    """Merge persisted coverage with what the monitor and writer processes are really doing.
+@dataclass(frozen=True)
+class _WorkerState:
+    """Keep persisted state separate from the status shown while a worker is starting or stopping."""
 
-    Returns:
-        The report, then the worker row, the index state, whether the monitor lock is held and whether
-        the monitor still sends heartbeats.
-    """
+    state: str
+    desired: str | None
+    held: bool
+    alive: bool
+    writer: bool
+
+    def target(self, action: str) -> str | None:
+        """Return the desired transition, or None to keep the current state."""
+        if action == "status":
+            return None
+        if self.writer and self.desired is None:
+            raise RuntimeError("SFX writer lock held without a matching monitor record.")
+        if action in ("pause", "stop"):
+            if self.state == "idle":
+                return None
+            return "paused" if action == "pause" else "stopped"
+        if action == "warm":
+            return "running" if self.desired is None else None
+        if action not in ("start", "search", "resume", "refresh"):
+            raise ValueError("Unknown SFX indexing action.")
+        if action in ("search", "refresh") and self.desired == "paused":
+            return None
+        if action == "search" and self.state == "failed" and self.desired != "stopped":
+            return None
+        if self.alive and self.desired == "running" and action != "refresh" and self.state != "failed":
+            return None
+        return "running"
+
+
+def _worker_report(ws, db, scope, status):
+    """Return the public report and the state used to decide which transition to request."""
     path = ws.cache_path("clap", "index-v1")
     report = status(db, scope)
     state = report["state"]
@@ -192,7 +132,7 @@ def _worker_report(ws, db, scope, status):
             db.execute("UPDATE sfx_progress SET state='failed',error=? WHERE scope=?", (error, scope))
     elif request > completed and state == "ready":
         report.update(state="queued", partial=True)
-    return report, row, state, held, alive
+    return report, _WorkerState(state, desired, held, alive, writer)
 
 
 def _request_end(db, scope, target, report):
@@ -229,32 +169,19 @@ def control(ws, scope, folders, action, status):
 
     with open_index(ws) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        report, row, state, held, alive = _worker_report(ws, db, scope, status)
-        desired = row[0] if row else None
-        writer = report["writer_active"]
+        report, worker = _worker_report(ws, db, scope, status)
         # A search can arrive before the warm-up monitor takes its lock.
-        if action in ("search", "status") and state == "queued" and report["state"] == "interrupted":
+        if action in ("search", "status") and worker.state == "queued" and report["state"] == "interrupted":
             monitor = _MONITORS.get((ws.root, scope))
             if monitor is not None and monitor.poll() is None:
                 return dict(report, state="queued")
-        if action == "status":
+        target = worker.target(action)
+        if target is None:
             return report
-        if writer and not row:
-            raise RuntimeError("SFX writer lock held without a matching monitor record.")
-        if action in ("pause", "stop"):
-            if state == "idle":
-                return report
-            return _request_end(db, scope, "paused" if action == "pause" else "stopped", report)
-        if action not in ("start", "search", "resume", "refresh"):
-            raise ValueError("Unknown SFX indexing action.")
-        if action in ("search", "refresh") and desired in ("paused", "stopped"):
-            return report
-        if action == "search" and state == "failed":
-            return report
-        if alive and desired == "running" and action != "refresh" and state != "failed":
-            return report
+        if target != "running":
+            return _request_end(db, scope, target, report)
         _request_run(db, scope, folders, report)
-        if not held:
+        if not worker.held:
             _MONITORS[ws.root, scope] = _spawn(ws, scope, "watch")
         return dict(report, state="queued", partial=True, error=None)
 
@@ -339,7 +266,7 @@ class _Monitor:
     def check_folders(self, now, ticket):
         """Compare the files with the last pass and start a new one once no file is still being written."""
         try:
-            current = inventory(self.folders)
+            current = folder_watch.inventory(self.folders)
         except FileNotFoundError:
             self.check_at = now + SETTLE
             return
@@ -350,7 +277,7 @@ class _Monitor:
             self.dirty = True
             self.pending = current
             self.check_at = now + SETTLE
-        elif any(writable_by_others(p) for p, v in current.items() if self.last is None or self.last.get(p) != v):
+        elif folder_watch.has_open_writers(current, self.last):
             self.check_at = now + SETTLE
         else:
             self.started = ticket
@@ -363,7 +290,7 @@ class _Monitor:
 
     def run(self):
         """Loop until the library is stopped or indexing keeps failing."""
-        with notifications(self.folders) as changed:
+        with folder_watch.notifications(self.folders) as changed:
             while True:
                 now = monotonic()
                 desired, ticket = _command(self.db, self.scope)

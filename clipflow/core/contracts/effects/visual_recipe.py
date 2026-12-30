@@ -5,15 +5,15 @@ from typing import Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from clipflow.core.contracts.effects.compositing import BlendMode, Strength
-from clipflow.core.contracts.effects.effect_sampling import Animated, Bounded, resolve
+from clipflow.core.contracts.effects.compositing import BlendMode, Strength, sample_strength
+from clipflow.core.contracts.effects.effect_sampling import Animated, Bounded
 from clipflow.core.contracts.effects.effect_stack import EffectStack
 from clipflow.core.contracts.effects.generators import FractalNoise
 from clipflow.core.contracts.effects.transition_effects import GradientWipe, Surface, Wipe
 from clipflow.core.contracts.scalar_curve import key_values
 
 Placement = Literal["shot", "transition", "overlay"]
-Requirement = Literal["frame", "second_frame", "frame_history", "cut_frame", "overlay", "mask", "external_assets"]
+Requirement = Literal["frame", "second_frame", "cut_frame", "overlay", "mask", "external_assets"]
 
 
 @dataclass(frozen=True)
@@ -107,10 +107,9 @@ class VisualRecipe(BaseModel):
 
     def blend_at(self, progress: float) -> float:
         """Evaluate the blend mix independently of layer opacity."""
-        value = resolve(self.blend_strength, progress)
-        if not -1e-12 <= value <= 1 + 1e-12:
-            raise ValueError("Sampled blend_strength must stay in [0, 1].")
-        return min(1.0, max(0.0, value))
+        return sample_strength(
+            self.blend_strength, progress, error="Sampled blend_strength must stay in [0, 1]."
+        )
 
     @property
     def standalone(self) -> bool:

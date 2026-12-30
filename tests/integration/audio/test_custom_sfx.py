@@ -1,8 +1,4 @@
-"""Verify editable sound publication, comparison and cross-project transfer."""
-
-import asyncio
-import json
-from types import SimpleNamespace
+"""Verify editable sound publication, verification and cross-project transfer."""
 
 import numpy as np
 import pytest
@@ -12,12 +8,6 @@ from clipflow.core.contracts.sound.sfx import SoundControls
 from clipflow.sound.sfx.custom import enrich_sounds, render_pcm
 from clipflow.sound.sfx.metadata import credits
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.sound.sfx.sfx_recipes import (
-    apply_sfx_recipe,
-    inspect_sfx_recipe,
-    list_sfx_recipes,
-    save_sfx_recipe,
-)
 from tests.helpers.library import draft, load, sfx_projects
 
 projects = pytest.fixture(sfx_projects)
@@ -41,9 +31,10 @@ def test_transfer_and_duplicates(projects):
     first = sdk.save_sfx_generator(a.root, source["path"], personal=True)
     assert first["status"] == "saved"
     local = LocalSFX(b, ["shared:sfx"])
-    assert [x["path"] for x in local.candidates()] == [first["path"]]
+    paths = local.paths()
+    assert paths == [first["path"]]
     assert credits(local, (first["path"],))[0].tags == {"metal", "bell"}
-    assert enrich_sounds(b, {"results": local.candidates()})["results"][0]["parameters"] == {"pitch": 125}
+    assert enrich_sounds(b, {"results": [{"path": paths[0]}]})["results"][0]["parameters"] == {"pitch": 125}
     copy = sdk.checkout_sfx_source(b.root, first["path"])
     again = sdk.render_sfx_draft(b.root, load(b.root / copy["source"]), copy["parameters"],
                                   title="Another name", description="Another label", tags=[])
@@ -67,41 +58,9 @@ def test_reject_modified_files(projects, file):
         sdk.checkout_sfx_source(a.root, "../generator.py")
 
 
-def test_adaptive_mixes_and_personal_recipe(projects):
-    a, b = projects
-    refs = [sdk.save_sfx_generator(a.root, draft(a, pitch)["path"], personal=True)["path"]
-            for pitch in (125, 1200)]
-    report = sdk.audition_sfx(a.root, "base.wav", 0, 2, 1, paths=refs, speech=[dict(start=.8, end=1.2)])
-    assert [row["name"] for row in report["takes"]] == ["Original", "Dry", "Fitted 1", "Fitted 2", "Layered"]
-    assert report["adaptation"]["speech_at_cue"] and report["adaptation"]["target_peak_db"] == -32
-    chosen = report["takes"][-1]
-    retained = save_sfx_recipe(a, "Steel", chosen["plan"], chosen["audio_lock"]["version"],
-                               ["Sound 1", "Sound 2"], 1, personal=True)
-    assert not list_sfx_recipes(b)["recipes"]
-    assert list_sfx_recipes(b, personal=True)["recipes"][0]["recipe_id"] == retained["recipe_id"]
-    assert not inspect_sfx_recipe(b, retained["recipe_id"], personal=True)["source_issues"]
-    base = sdk.audition_sfx(b.root, "base.wav", 0, 2, 1, paths=[refs[0]])["takes"][0]
-    placement = apply_sfx_recipe(b, base["plan"], base["audio_lock"]["version"], retained["recipe_id"],
-                                 retained["recipe_version"], 1.2, personal=True)
-    assert placement["added"] == ["Sound 1", "Sound 2"]
-    with pytest.raises(ValueError, match="distinct"):
-        sdk.audition_sfx(a.root, "base.wav", 0, 2, 1, paths=[refs[0], refs[0]])
-
-
-def test_compact_round_trip(projects):
-    pytest.importorskip("mcp")
-    from clipflow.agent.mcp.server import create_server
-
+def test_local_generator_round_trip(projects):
     a, _ = projects
-    server = create_server(SimpleNamespace(workspace=a))
-
-    def call(action, **options):
-        response = asyncio.run(server.call_tool("design_sound", dict(action=action, options=options)))
-        return json.loads(response[0].text)
-
     original = draft(a)
-    saved = call("publish", path=original["path"])
-    assert saved["path"].startswith("shared:sfx/custom/")
-    assert call("source", path=saved["path"])["sha256"] == original["sha256"]
-    result = call("compare", base="base.wav", start=0, end=2, at=1, paths=[saved["path"]])
-    assert result["adaptation"]["target_peak_db"] == -26
+    saved = sdk.save_sfx_generator(a.root, original["path"])
+    assert saved["path"].startswith(".clipflow-library/sfxs/custom/")
+    assert sdk.checkout_sfx_source(a.root, saved["path"])["sha256"] == original["sha256"]

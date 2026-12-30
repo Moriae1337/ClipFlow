@@ -57,14 +57,19 @@ def store_name() -> str:
         return f"a file only you can read ({file()})"
     backend = type(store.get_keyring()).__module__.rsplit(".", 1)[-1]
     return dict(Windows="Windows Credential Manager", macOS="macOS Keychain",
-                SecretService="the system keyring", kwallet="KWallet").get(backend, "the system keyring")
+                kwallet="KWallet").get(backend, "the system keyring")
+
+
+def _checked_path() -> Path:
+    path = file()
+    if path.is_symlink():
+        raise ValueError("The secrets file must be a regular file.")
+    return path
 
 
 def _read_file() -> dict[str, str]:
-    path = file()
+    path = _checked_path()
     try:
-        if path.is_symlink():
-            raise ValueError("The secrets file must be a regular file.")
         data = json.loads(path.read_text(encoding="utf8"))
     except FileNotFoundError:
         return {}
@@ -74,15 +79,18 @@ def _read_file() -> dict[str, str]:
 
 
 def _write_file(data: dict[str, str]) -> None:
-    path = file()
-    if path.is_symlink():
-        raise ValueError("The secrets file must be a regular file.")
+    path = _checked_path()
     if not data:
         path.unlink(missing_ok=True)
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
     write_json_atomic(path, dict(sorted(data.items())))
     os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)  # Owner only; on Windows the profile folder already is.
+
+
+def _remove_file_key(key: str) -> None:
+    data = _read_file()
+    if data.pop(key, None) is not None:
+        _write_file(data)
 
 
 def get(key: str) -> tuple[str, str]:
@@ -122,11 +130,9 @@ def save(key: str, value: str) -> str:
         try:
             store.set_password(SERVICE, key, value)
         except Exception:
-            store = None
+            pass  # Fall back to the owner-only file.
         else:
-            data = _read_file()
-            if data.pop(key, None) is not None:
-                _write_file(data)
+            _remove_file_key(key)
             return "keyring"
     data = _read_file()
     data[key] = value
@@ -144,9 +150,7 @@ def remove(key: str) -> None:
             store.delete_password(SERVICE, key)
         except Exception:
             pass  # Nothing stored there.
-    data = _read_file()
-    if data.pop(key, None) is not None:
-        _write_file(data)
+    _remove_file_key(key)
 
 
 def apply(environ: Optional[MutableMapping[str, str]] = None) -> list[str]:

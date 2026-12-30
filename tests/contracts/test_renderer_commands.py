@@ -61,12 +61,12 @@ def test_picture_inputs_are_independent_of_the_mix(case, tmp_path, monkeypatch):
 
 def test_pure_builder_preserves_validation(subtests):
     plan = plan_case("single")
-    clocks = {"video.mp4": SourceVideoClock(Fraction(0)), "second.mp4": SourceVideoClock(Fraction(0))}
+    clocks = {"video.mp4": SourceVideoClock(Fraction(0))}
     for message, changes, options in (
         ("dimensions must be positive", {}, dict(scale_width=0)),
         ("fps must be positive", {}, dict(fps=0)),
         ("Music window must contain", dict(music_end=2), {}),
-        ("starts before", dict(clips=[clip(start=1.9)]), {}),
+        ("before the music window", dict(clips=[clip(start=1.9)]), {}),
         ("ends after", dict(clips=[clip(start=2.1)]), {}),
         ("Overlapping", dict(clips=[clip(duration=.6), clip(start=2.5, duration=.4)]), {}),
         ("shorter than one preview frame", dict(clips=[clip(duration=.001)]), {}),

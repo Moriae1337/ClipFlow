@@ -29,11 +29,18 @@ def direct(path: Path, kind: str = "file") -> Path:
 
 
 def _force_remove(function, path, error):
-    """Retry a read-only entry once, as Windows refuses to delete it."""
+    """Retry an entry that Windows refuses to delete because it is read-only or still in use."""
     if isinstance(error[1], FileNotFoundError):
         return
     os.chmod(path, stat.S_IWRITE)
-    function(path)
+    for attempt in range(8):
+        try:
+            return function(path)
+        except PermissionError as error:
+            # A renderer that was just stopped still holds its working folder for a moment.
+            if getattr(error, "winerror", None) != 32 or attempt == 7:
+                raise
+            time.sleep(0.05 * 2 ** attempt)
 
 
 def move_settled(move, staged, target):

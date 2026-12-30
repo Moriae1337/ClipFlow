@@ -14,19 +14,38 @@ from clipflow.core import processes
 from clipflow.source.inventory import probe_color_metadata
 
 
+def _check_depth(bit_depth: int) -> None:
+    if not isinstance(bit_depth, int) or bit_depth not in (8, 10):
+        raise ValueError("Expected 8 or 10 bits")
+
+
+def _check_colors(colors: int) -> None:
+    if isinstance(colors, bool) or not isinstance(colors, int) or not 1 <= colors <= 8:
+        raise ValueError("Expected 1 to 8 colors")
+
+
+def _valid_codes(samples: np.ndarray, bit_depth: int) -> bool:
+    return samples.dtype.kind == "u" and samples.itemsize * 8 >= bit_depth and bool(samples.max() < 2 ** bit_depth)
+
+
+def _check_rgb(rgb: np.ndarray, bit_depth: int) -> None:
+    if rgb.ndim != 3 or rgb.shape[-1] != 3 or not rgb.size:
+        raise ValueError("Expected a nonempty RGB frame with three channels")
+    if not _valid_codes(rgb, bit_depth):
+        raise ValueError("Expected unpacked unsigned codes within the declared depth")
+
+
 def measure_chroma(u: np.ndarray, v: np.ndarray, *, bit_depth: int) -> dict:
     """Summarize chroma distance from neutral in native and 8-bit code units.
 
     Returns:
         Depth scaling preserves the input range and color matrix.
     """
-    if not isinstance(bit_depth, int) or bit_depth not in (8, 10):
-        raise ValueError("Expected 8 or 10 bits")
+    _check_depth(bit_depth)
     if u.ndim != 2 or not u.size or u.shape != v.shape:
         raise ValueError("Expected matching nonempty U and V planes")
     for plane in (u, v):
-        if (plane.dtype.kind != "u" or plane.itemsize * 8 < bit_depth
-                or plane.max() >= 2 ** bit_depth):
+        if not _valid_codes(plane, bit_depth):
             raise ValueError("Expected unpacked unsigned codes within the declared depth")
 
     scale = 1 << (bit_depth - 8)
@@ -47,10 +66,8 @@ def measure_luma(y: np.ndarray, *, bit_depth: int, color_range: Optional[str]) -
     Returns:
         Unclamped levels. Excursions beyond nominal bounds do not prove clipping.
     """
-    if not isinstance(bit_depth, int) or bit_depth not in (8, 10):
-        raise ValueError("Expected 8 or 10 bits")
-    if (y.ndim != 2 or not y.size or y.dtype.kind != "u"
-            or y.itemsize * 8 < bit_depth or y.max() >= 2 ** bit_depth):
+    _check_depth(bit_depth)
+    if y.ndim != 2 or not y.size or not _valid_codes(y, bit_depth):
         raise ValueError("Expected an unpacked unsigned Y plane within the declared depth")
 
     p01, p50, p99 = np.percentile(y, [1, 50, 99]).tolist()
@@ -77,13 +94,9 @@ def measure_rgb(rgb: np.ndarray, *, bit_depth: int) -> dict:
     Returns:
         Per-channel statistics where black_pct and white_pct count exact endpoints.
     """
-    if not isinstance(bit_depth, int) or bit_depth not in (8, 10):
-        raise ValueError("Expected 8 or 10 bits")
-    if rgb.ndim != 3 or rgb.shape[-1] != 3 or not rgb.size:
-        raise ValueError("Expected a nonempty RGB frame with three channels")
+    _check_depth(bit_depth)
+    _check_rgb(rgb, bit_depth)
     maximum = (1 << bit_depth) - 1
-    if rgb.dtype.kind != "u" or rgb.itemsize * 8 < bit_depth or rgb.max() > maximum:
-        raise ValueError("Expected unpacked unsigned codes within the declared depth")
     return {
         name: {
             "mean": float(channel.mean()),
@@ -103,14 +116,14 @@ def measure_palette(rgb: np.ndarray, *, bit_depth: int, colors: int = 5) -> list
     Returns:
         Eight-bit hex representatives and pixel shares in percent.
     """
-    if not isinstance(bit_depth, int) or bit_depth not in (8, 10):
-        raise ValueError("Expected 8 or 10 bits")
-    if isinstance(colors, bool) or not isinstance(colors, int) or not 1 <= colors <= 8:
-        raise ValueError("Expected 1 to 8 colors")
-    if rgb.ndim != 3 or rgb.shape[-1] != 3 or not rgb.size:
-        raise ValueError("Expected a nonempty RGB frame with three channels")
-    if rgb.dtype.kind != "u" or rgb.itemsize * 8 < bit_depth or rgb.max() >= 2 ** bit_depth:
-        raise ValueError("Expected unpacked unsigned codes within the declared depth")
+    _check_depth(bit_depth)
+    _check_colors(colors)
+    _check_rgb(rgb, bit_depth)
+    return _palette(rgb, bit_depth, colors)
+
+
+def _palette(rgb: np.ndarray, bit_depth: int, colors: int) -> list[dict]:
+    """Quantize a validated RGB frame without rescanning its codes."""
     if bit_depth == 10:
         rgb = (rgb.astype(np.uint32) * 255 + 511) // 1023
     groups = Image.fromarray(rgb.astype(np.uint8, copy=False)).quantize(
@@ -182,7 +195,7 @@ def _measure(raw: bytes, w: int, h: int, depth: int, meta: dict, colors: int, rg
         g, b, r = np.frombuffer(converted.stdout, dtype=dtype).reshape(3, h, w)
         rgb = np.stack([r, g, b], axis=-1)
         result["rgb"] = measure_rgb(rgb, bit_depth=depth)
-        result["palette"] = measure_palette(rgb, bit_depth=depth, colors=colors)
+        result["palette"] = _palette(rgb, depth, colors)
     return result
 
 
@@ -197,8 +210,7 @@ def analyze_color(video: Path, timestamps: list[float], colors: int = 5) -> dict
     """
     if not 1 <= len(timestamps) <= 16 or any(not math.isfinite(t) or t < 0 for t in timestamps):
         raise ValueError("Expected 1 to 16 finite nonnegative timestamps")
-    if isinstance(colors, bool) or not isinstance(colors, int) or not 1 <= colors <= 8:
-        raise ValueError("Expected 1 to 8 colors")
+    _check_colors(colors)
     meta = probe_color_metadata(video)
     depth = {"yuv420p": 8, "yuv420p10le": 10}.get(meta["pixel_format"])
     if depth is None or meta["bit_depth"] not in (None, depth):

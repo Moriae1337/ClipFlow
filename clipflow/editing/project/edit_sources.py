@@ -26,50 +26,30 @@ def _root(ws):
     return ws.direct(ws.root / ".clipflow-library" / "edit-sources")
 
 
-def _object(ws, digest, suffix):
-    if (
-        len(digest) != 64
-        or any(c not in "0123456789abcdef" for c in digest)
-        or suffix not in (".py", ".json")
-    ):
-        raise ValueError("Invalid source identity.")
-    return ws.direct(_root(ws) / "objects" / (digest + suffix))
-
-
-def _store(ws, name, kind):
+def _snapshot_script(ws, name):
     path = ws.direct(ws.root / name)
-    suffix = ".py" if kind == "script" else ".json"
-    if path.suffix.lower() != suffix or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+    if path.suffix.lower() != ".py" or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("Expected a workspace source up to 16 MiB.")
     data = path.read_bytes()
-    if kind == "script":
-        try:
-            tree = ast.parse(data)
-        except SyntaxError as exc:
-            raise ValueError("Expected a valid Python source file.") from exc
-        if not tree.body:
-            raise ValueError("Empty script.")
-    elif kind == "project":
-        from clipflow.core.contracts.project import ProjectPlan
-
-        ProjectPlan.model_validate_json(data)
-    else:
-        from clipflow.core.contracts.composition import Composition
-
-        Composition.model_validate_json(data)
-    return _archive(ws, data, kind, suffix, path.relative_to(ws.root).as_posix())
+    try:
+        tree = ast.parse(data)
+    except SyntaxError as exc:
+        raise ValueError("Expected a valid Python source file.") from exc
+    if not tree.body:
+        raise ValueError("Empty script.")
+    return _archive(ws, data, path.relative_to(ws.root).as_posix())
 
 
 def snapshot_effect(ws, data):
     """Preserve verified Python package bytes without accepting an external file path."""
     if len(data) > 16 * 1024 * 1024:
         raise ValueError("Expected an effect source up to 16 MiB.")
-    return _archive(ws, data, "script", ".py", "effect.py")
+    return _archive(ws, data, "effect.py")
 
 
-def _archive(ws, data, kind, suffix, original):
+def _archive(ws, data, original):
     digest = sha256(data).hexdigest()
-    dest = _object(ws, digest, suffix)
+    dest = ws.direct(_root(ws) / "objects" / (digest + ".py"))
     if not dest.exists():
         dest.parent.mkdir(parents=True, exist_ok=True)
         temp = NamedTemporaryFile(dir=dest.parent, delete=False)
@@ -85,7 +65,7 @@ def _archive(ws, data, kind, suffix, original):
     if file_digest(dest) != digest:
         raise ValueError("Damaged edit source archive.")
     return dict(
-        kind=kind,
+        kind="script",
         original=original,
         snapshot=dest.relative_to(ws.root).as_posix(),
         sha256=digest,
@@ -94,7 +74,7 @@ def _archive(ws, data, kind, suffix, original):
 
 def snapshot_scripts(ws, scripts):
     """Capture the current bytes of explicitly named scripts."""
-    return [_store(ws, name, "script") for name in dict.fromkeys(scripts)]
+    return [_snapshot_script(ws, name) for name in dict.fromkeys(scripts)]
 
 
 def _folder(ws, video, digest):

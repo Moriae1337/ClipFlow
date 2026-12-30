@@ -24,16 +24,12 @@ from clipflow.core.files import direct, write_json_atomic
 from clipflow.core.project_folder import settings_file
 from clipflow.core.workspace import Workspace
 from clipflow.picture.effects.python.python_effect import validate_vfx_frame
-from clipflow.picture.effects.python.python_library import CustomVFXLibrary
 
 
 def _source(ws, key):
-    from clipflow.picture.effects.python.python_trials import packages
+    from clipflow.picture.effects.python.python_trials import package_source
 
-    card = packages(ws)[0].get(key)
-    if card is None:
-        raise ValueError("Unknown Python VFX revision.")
-    code = CustomVFXLibrary(ws.root).verified_source(card.slug, card.revision, personal=card.scope == "personal")
+    code = package_source(ws, key)
     if len(code) > 1024 * 1024:
         raise ValueError("Python effect exceeds 1 MiB.")
     return code

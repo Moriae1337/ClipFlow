@@ -1,106 +1,37 @@
 """Stage approved Blender scenes and publish immutable graphics revisions."""
 
 import json
-from collections import OrderedDict
-from copy import deepcopy
+import shutil
 from pathlib import Path, PureWindowsPath
-from threading import Lock
-from typing import Callable, Optional
+from typing import Optional
 from uuid import uuid4
 
-from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.contracts.graphics import GraphicsSource
 from clipflow.core.files import StagingDirectory, digest_json, file_digest, write_json_atomic
 from clipflow.core.workspace import Workspace
 from clipflow.picture.blender.blender_checks import probe_blender_scene, validate_blender_scene
-from clipflow.picture.blender.blender_render import preview_blender_graphics, render_blender_graphics
-from clipflow.picture.graphics.bundle import record_render
+from clipflow.picture.blender.blender_render import (
+    collect_finished_frames,
+    preview_blender_graphics,
+    render_blender_graphics,
+)
+from clipflow.picture.graphics.bundle import MOVIE, publish_render
 from clipflow.picture.graphics.graphics_revisions import (
     copy_graphics_scene,
     graphics_approval,
-    prepare_graphics_rerender,
+    scene_assets,
     scene_folder,
 )
-from clipflow.picture.graphics.sources import save_graphics_source
-
-
-class BlenderRenderCache:
-    """Verify cached file contents without retaining images or media in memory."""
-
-    def __init__(self):
-        self._entries = OrderedDict()
-        self._lock = Lock()
-
-    @staticmethod
-    def key(ws: Workspace, executable: Path, scene: str, fingerprint: str) -> tuple:
-        info = executable.stat()
-        return (ws.root, scene, fingerprint, executable, info.st_size, info.st_mtime_ns)
-
-    def lookup(self, ws: Workspace, key: tuple) -> dict:
-        """Return an independent response only while every recorded dependency still matches."""
-        with self._lock:
-            entry = self._entries.get(key)
-        if not entry:
-            return {}
-        result, files, external = entry
-        try:
-            for path, expected in files.items():
-                if ws.contained(path) != path or not path.is_file() or file_digest(path) != expected:
-                    return {}
-            for path, stamp in external.items():
-                stat = path.stat()
-                if (stat.st_size, stat.st_mtime_ns) != stamp:
-                    return {}
-        except (ValueError, OSError):
-            return {}
-        with self._lock:
-            if self._entries.get(key) is entry:
-                self._entries.move_to_end(key)
-        return dict(deepcopy(result), cache_hit=True)
-
-    def remember(self, ws: Workspace, key: tuple, result: dict, external=()) -> None:
-        """Record verified published files, leaving revisions on disk after eviction."""
-        if "images" in result:
-            paths = [ws.root / name for name in result["images"]]
-            if "blend" in result:
-                paths.append(ws.root / result["blend"])
-        else:
-            root = (ws.root / result["media"]).parent
-            paths = [p for p in root.rglob("*") if p.is_file()]
-        try:
-            files = {p: file_digest(p) for p in paths if ws.contained(p) == p}
-            if len(files) != len(paths) or not files:
-                return
-            stamps = {}
-            for path in external:
-                stat = path.stat()
-                stamps[path] = stat.st_size, stat.st_mtime_ns
-        except (ValueError, OSError):
-            return
-        with self._lock:
-            self._entries[key] = (deepcopy(result), files, stamps)
-            self._entries.move_to_end(key)
-            if len(self._entries) > 32:
-                self._entries.popitem(last=False)
 
 
 def prepare_blender_preview(
     ws: Workspace, *, scene=None, width=None, height=None, duration_frames=None,
     frames=None, scale_percent=50, assets=None, parameters=None, require_transparency=False,
-    media=None, composition=None, plan=None, layer_id=None,
 ) -> dict:
-    """Resolve a new script or a proposed parameter change without publishing a revision."""
-    locator = dict(media=media, composition=composition, plan=plan, layer_id=layer_id)
-    if scene is None:
-        if any(value is not None for value in (width, height, duration_frames, assets)):
-            raise ValueError("Saved previews inherit dimensions, duration and assets")
-        request = prepare_graphics_rerender(ws, parameters=parameters or {}, preview=True, **locator)
-        width, height, duration_frames = request["width"], request["height"], request["duration_frames"]
-    else:
-        if any(value is not None for value in locator.values()):
-            raise ValueError("Choose a scene directory or saved graphics")
-        if not scene.strip() or any(type(v) is not int or v < 1 for v in (width, height, duration_frames)):
-            raise ValueError("Expected a scene and positive dimensions and duration")
-        request = dict(scene=scene, assets=tuple(assets or ()), parameters=parameters or {},
+    """Select preview frames from a local Blender scene."""
+    if not scene.strip() or any(type(v) is not int or v < 1 for v in (width, height, duration_frames)):
+        raise ValueError("Expected a scene and positive dimensions and duration")
+    request = dict(scene=scene, assets=scene_assets(ws, scene, assets, "scene.py"), parameters=parameters or {},
                        width=width, height=height, duration_frames=duration_frames)
     if type(scale_percent) is not int or not 1 <= scale_percent <= 100 or min(width, height) * scale_percent < 100:
         raise ValueError("Invalid preview scale or dimensions")
@@ -138,8 +69,6 @@ def _local_file(ws: Workspace, root: Path, path: Path) -> Path:
 
 def run_blender_revision(
     ws: Workspace, executable: Path, request: dict, *, approved_fingerprint: str, trusted: bool = False,
-    progress: Optional[Callable[[int], None]] = None,
-    cache: Optional[BlenderRenderCache] = None,
 ) -> dict:
     """Execute only the staged inputs matching one confirmed request.
 
@@ -149,19 +78,8 @@ def run_blender_revision(
     if trusted is not True or not approved_fingerprint:
         raise PermissionError("Blender requires confirmation")
     origin = scene_folder(ws, request["scene"])
-    if cache is not None:
-        if blender_fingerprint(ws, request) != approved_fingerprint:
-            raise ValueError("Blender inputs changed after approval. Request approval again.")
-        key = cache.key(ws, executable, request["scene"], approved_fingerprint)
-        cached = cache.lookup(ws, key)
-        if cached:
-            return cached
+    return _BlenderRun(ws, executable, request, approved_fingerprint).run(origin)
 
-    response, dependencies = _BlenderRun(ws, executable, request, approved_fingerprint, progress).run(origin)
-    if cache is not None:
-        cache.remember(ws, key, response, dependencies)
-        response["cache_hit"] = False
-    return response
 
 
 class _BlenderRun:
@@ -172,14 +90,12 @@ class _BlenderRun:
         bundle: The staged copy that Blender reads and that a render publishes.
     """
 
-    def __init__(self, ws: Workspace, executable: Path, request: dict, approved: str,
-                 progress: Optional[Callable[[int], None]]):
+    def __init__(self, ws: Workspace, executable: Path, request: dict, approved: str):
         self.ws, self.executable, self.request, self.approved = ws, executable, request, approved
-        self.progress = progress
         self.grid = {key: request[key] for key in ("width", "height", "duration_frames")}
 
-    def run(self, origin: Path) -> tuple[dict, list[Path]]:
-        """Return the response and the files outside the revision that the scene uses."""
+    def run(self, origin: Path) -> dict:
+        """Stage the approved inputs and publish a preview or movie."""
         ws, request = self.ws, self.request
         run = ws.create_run("blender-" + uuid4().hex)
         preview = "frames" in request
@@ -194,7 +110,7 @@ class _BlenderRun:
             self._check_inputs()
             options = dict(executable=self.executable, script=self.scene / "scene.py", parameters=self.params,
                            output_root=self.bundle, trusted=True,
-                           require_transparency=request["require_transparency"], progress=self.progress, **self.grid)
+                           require_transparency=request["require_transparency"], **self.grid)
             return self._preview(options) if preview else self._render(options)
 
     def _check_inputs(self):
@@ -205,7 +121,7 @@ class _BlenderRun:
     def _relative(self, path: Path) -> str:
         return path.relative_to(self.ws.root).as_posix()
 
-    def _preview(self, options: dict) -> tuple[dict, list[Path]]:
+    def _preview(self, options: dict) -> dict:
         """Publish the requested still frames and the scene file when Blender saved one."""
         result = preview_blender_graphics(
             **options, frames=self.request["frames"], scale_percent=self.request["scale_percent"],
@@ -217,8 +133,6 @@ class _BlenderRun:
         for image in result.images:
             _local_file(self.ws, self.bundle, image).rename(images / image.name)
             paths.append(self._relative(self.final / image.name))
-        if self.progress:
-            self.progress(len(paths))
         checkpoint = result.directory / "scene.blend"
         extra = {}
         if checkpoint.exists():
@@ -231,17 +145,29 @@ class _BlenderRun:
             "status": "preview", "engine": "blender", "frames": list(result.frames),
             "images": paths, "width": result.width, "height": result.height,
             "scale_percent": result.scale_percent, **extra,
-        }, []
+        }
 
-    def _render(self, options: dict) -> tuple[dict, list[Path]]:
+    def _render(self, options: dict) -> dict:
         """Publish the movie with its scene, metadata and render record as one revision."""
         ws, bundle, fps = self.ws, self.bundle, self.request["fps"]
-        result = render_blender_graphics(**options, fps=fps)
+        kept = self._kept_frames()
+        reused = len(list(kept.iterdir())) if kept else 0
+        try:
+            result = render_blender_graphics(**options, fps=fps, kept=kept)
+        except TimeoutError as error:
+            count = self._save_unfinished()
+            raise TimeoutError(f"{error}. ClipFlow kept {count} finished frames. "
+                               "Repeat the same call to render only the rest.") from error
+        except Exception:
+            raise
+        except BaseException:  # The client stopped waiting for the call.
+            self._save_unfinished()
+            raise
         self._check_inputs()
         render = bundle / "render"
         render.mkdir()
         _local_file(ws, bundle, result.scene).rename(render / "scene.blend")
-        movie = _local_file(ws, bundle, result.movie).rename(bundle / "title.mov")
+        movie = _local_file(ws, bundle, result.movie).rename(bundle / MOVIE)
         # Keep generated PNGs out of the published revision.
         result.directory.rename(self.work / "intermediate")
         data = probe_blender_scene(self.executable, render / "scene.blend")
@@ -254,21 +180,35 @@ class _BlenderRun:
             **self.grid, fps_num=fps.numerator, fps_den=fps.denominator,
             alpha_mode="straight" if result.transparent else "opaque", output_sha256=file_digest(movie),
         )
-        save_graphics_source(ws, self._relative(movie), source)
-        record_render(bundle)
-        if self.progress:
-            self.progress(self.request["duration_frames"])
-        bundle.rename(self.final)
+        paths = publish_render(ws, bundle, self.final, source)
         external = [p for p in dependencies if not p.is_relative_to(bundle)]
         return {
             "status": "rendered", "engine": "blender", "revision": source.revision,
-            "media": self._relative(self.final / "title.mov"),
-            "metadata": self._relative(self.final / "title.mov.graphics.json"),
+            **paths,
             "blend": self._relative(self.final / "render/scene.blend"),
             "external_dependencies": [p.name for p in external],
+            **({"reused_frames": reused} if reused else {}),
             "validation": {**report, "timing_verified": True, "alpha_mode": source.alpha_mode,
-                           "codec": "qtrle", "pixel_format": "argb"},
-        }, external
+                           "codec": "ffv1", "pixel_format": "bgra" if result.transparent else "bgr0"},
+        }
+
+    def _unfinished(self) -> Path:
+        return self.ws.contained(self.ws.root / "output/mcp/blender-unfinished")
+
+    def _save_unfinished(self) -> int:
+        """Keep the finished frames of a stopped render for the same request, one render at a time."""
+        folder = self._unfinished()
+        shutil.rmtree(folder, ignore_errors=True)
+        return sum(collect_finished_frames(work, folder / self.approved) for work in self.bundle.glob("blender-*"))
+
+    def _kept_frames(self) -> Optional[Path]:
+        """Resume a stopped render of the same request."""
+        folder = self.work / "kept"
+        unfinished = self._unfinished() / self.approved
+        if unfinished.is_dir():
+            unfinished.rename(folder)
+            return folder
+        return None
 
     def _dependencies(self, names: list, absolute: list) -> list[Path]:
         """Resolve the scene's asset files; ones in the private work folder would vanish with it."""

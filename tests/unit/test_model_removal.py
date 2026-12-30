@@ -4,6 +4,7 @@ import os
 
 import pytest
 
+from clipflow.core.files import write_json_atomic
 from clipflow.setup import downloads, models, removal, settings
 
 
@@ -64,12 +65,10 @@ def test_a_clap_folder_with_other_files_is_left_alone(tmp_path):
 def test_hub_models_go_from_the_shared_cache_without_their_neighbours(tmp_path, monkeypatch):
     pytest.importorskip("huggingface_hub")
     cache = tmp_path / "hub"
-    for name in ("models--a--used", "models--b--other"):
-        _write(cache / name / "refs/main").write_text("1" * 40)
-        _write(cache / name / "snapshots" / ("1" * 40) / "model.bin", 50)
     other = cache / "models--b--other"
-    other.joinpath("snapshots", "1" * 40).rename(other / "snapshots" / ("2" * 40))
-    other.joinpath("refs/main").write_text("2" * 40)
+    for folder, revision in ((cache / "models--a--used", "1" * 40), (other, "2" * 40)):
+        _write(folder / "refs/main").write_text(revision)
+        _write(folder / "snapshots" / revision / "model.bin", 50)
     monkeypatch.setattr(models, "model_snapshot", lambda profile, local: cache / "models--a--used/snapshots" / ("1" * 40))
     found = removal.plan("whisper")
     assert found["shared"] and found["size"] == 50 and found["folders"] == [str(cache / "models--a--used")]
@@ -82,7 +81,7 @@ def test_hub_models_go_from_the_shared_cache_without_their_neighbours(tmp_path, 
 
 def test_a_model_in_use_or_downloading_stays(tmp_path, monkeypatch):
     model = _write(tmp_path / "data/models/enhancement/anime.pth")
-    downloads._write(downloads._file("upscale_anime"), dict(state="running", updated=9e12))
+    write_json_atomic(downloads._file("upscale_anime"), dict(state="running", updated=9e12))
     with pytest.raises(ValueError, match="downloading"):
         removal.remove("upscale_anime")
     downloads.clear("upscale_anime")

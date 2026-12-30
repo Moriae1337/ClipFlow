@@ -56,6 +56,17 @@ class Transition(VisualRecipe):
     alignment: Literal["start", "center", "end"] = "center"
     shortage: Literal["error", "hold"] = "error"
 
+    def preview_window(self, frames: int) -> TransitionWindow:
+        """Place a cut between two equal preview clips with full handles."""
+        return self.window(
+            left_start=0,
+            left_end=frames,
+            right_start=frames,
+            right_end=2 * frames,
+            left_tail=frames,
+            right_head=frames,
+        )
+
     def window(
         self,
         *,

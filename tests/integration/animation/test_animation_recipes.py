@@ -2,34 +2,33 @@ import pytest
 
 from clipflow.core.contracts.animation import Animation
 from clipflow.core.workspace import Workspace
-from clipflow.picture.animation.animation_recipes import PRESETS, expand
-from clipflow.picture.animation.edit import Change, revise
-from clipflow.picture.animation.snapshots import recipe, save_animation
+from clipflow.picture.animation.snapshots import recipe, snapshot
 
 
-@pytest.mark.parametrize("name", list(PRESETS)[::3])
-def test_replay_named_recipe(tmp_path, name):
-    result = recipe(Workspace(tmp_path), 30, name, "", 3, "first_")
-    initial = Animation(video="v.mp4", frames=40)
-    edited = revise(initial, [Change.model_validate(c) for c in result["changes"]])
-    assert list(edited.effects) == expand(name, 3, 30, "first_")
-    assert edited == Animation.model_validate_json(edited.model_dump_json())
-    assert not edited.sample(2) and not edited.sample(33)
-    assert edited.sample(18)
-    with pytest.raises(ValueError, match="Duplicate"):
-        revise(edited, [Change.model_validate(c) for c in result["changes"]])
-
-
-@pytest.mark.parametrize("length", [60])
-def test_discrete_and_continuous_windows(tmp_path, length):
-    ws = Workspace(tmp_path)
+def test_saved_animation_preserves_single_frames_and_normalized_curves(tmp_path):
+    workspace = Workspace(tmp_path)
     (tmp_path / "v.mp4").touch()
+    scale = dict(keys=[dict(at=0, value=1), dict(at=1, value=1.4)])
     source = Animation(video="v.mp4", frames=30, effects=[
-        *expand("one_frame_negative", 0, 30, ""), *expand("impact", 0, 30, "")])
-    saved = save_animation(ws, source)
-    result = recipe(ws, length, "", saved["path"], 4, "other_")
-    plan = Animation(video="v.mp4", frames=length+4, effects=result["effects"])
-    active = [i for i in range(length+4) if plan.effects[0].sample(i, plan.frames)]
-    assert active == [4 + length // 2]
-    assert plan.sample(active[0])[1]["params"]["scale"] == pytest.approx(1.16)
+        dict(id="flash", kind="flash", start=15, end=16),
+        dict(id="zoom", kind="transform", params=dict(scale=scale)),
+    ])
+    saved = snapshot(tmp_path, source)
+    result = recipe(workspace, 60, saved["path"], 4, "other_")
+    plan = Animation(video="v.mp4", frames=65, effects=result["effects"])
+    assert [effect.id for effect in plan.effects] == ["other_flash", "other_zoom"]
+    assert not plan.sample(3) and not plan.sample(64)
+    assert [i for i in range(plan.frames) if plan.effects[0].sample(i, plan.frames)] == [34]
+    assert plan.sample(34)[1]["params"]["scale"] == pytest.approx(1.2)
     assert source.effects[0].end == 16
+    with pytest.raises(ValueError, match="must be unique"):
+        Animation(video="v.mp4", frames=65, effects=result["effects"] * 2)
+
+
+def test_saved_animation_rejects_collapsed_windows(tmp_path):
+    workspace = Workspace(tmp_path)
+    (tmp_path / "v.mp4").touch()
+    source = Animation(video="v.mp4", frames=30, effects=[dict(id="flash", kind="flash", end=2)])
+    saved = snapshot(tmp_path, source)
+    with pytest.raises(ValueError, match="flash collapses"):
+        recipe(workspace, 1, saved["path"], 0, "")

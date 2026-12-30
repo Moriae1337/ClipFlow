@@ -9,7 +9,7 @@ import pytest
 from clipflow.source.dialogue.whisper import FasterWhisperEngine
 
 
-@pytest.mark.parametrize("cuda_count,device,precision", [(0, "cpu", "int8")])
+@pytest.mark.parametrize("cuda_count,device,precision", [(0, "cpu", "int8"), (1, "cuda", "float16")])
 def test_whisper_uses_ctranslate2_device_even_when_torch_disagrees(
     monkeypatch, cuda_count, device, precision,
 ):
@@ -54,7 +54,12 @@ def test_whisper_exposes_bundled_cuda12_dlls_without_duplicate_search_paths(
     assert os.environ["PATH"].split(os.pathsep) == expected
 
 
-@pytest.mark.parametrize("error,recoverable", [(SystemExit(), False)])
+@pytest.mark.parametrize("error,recoverable", [
+    (SystemExit(), False),
+    (RuntimeError("CUDA out of memory"), True),
+    (PermissionError("CUDA out of memory"), False),
+    (RuntimeError("invalid audio"), False),
+])
 def test_cuda_fallback_only_recognizes_runtime_failures(error, recoverable):
     from clipflow.core.hardware import is_cuda_runtime_failure
 
@@ -69,7 +74,7 @@ def _whisper_backend(monkeypatch, model):
     monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=model))
 
 
-@pytest.mark.parametrize("cpu_fails", [True])
+@pytest.mark.parametrize("cpu_fails", [True, False])
 def test_whisper_cuda_initialization_retries_cpu_once(monkeypatch, cpu_fails, caplog):
     devices = []
 
@@ -90,109 +95,37 @@ def test_whisper_cuda_initialization_retries_cpu_once(monkeypatch, cpu_fails, ca
     assert "CPU fallback" in caplog.text
 
 
-@pytest.mark.parametrize("failure", [RuntimeError("invalid audio"), SystemExit()])
-def test_whisper_unrelated_failures_never_retry_cpu(tmp_path, monkeypatch, failure):
+def _failing_whisper(tmp_path, monkeypatch, errors):
     devices = []
 
     class Model:
         def __init__(self, name, *, device, compute_type):
+            self.device = device
             devices.append(device)
 
         def transcribe(self, *args, **kwargs):
-            raise failure
+            raise errors[self.device]
 
     source = tmp_path / "source.wav"
     source.touch()
     _whisper_backend(monkeypatch, Model)
+    return str(source), devices
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("invalid audio"), SystemExit()])
+def test_whisper_unrelated_failures_never_retry_cpu(tmp_path, monkeypatch, failure):
+    source, devices = _failing_whisper(tmp_path, monkeypatch, {"cuda": failure})
     with pytest.raises(type(failure)) as raised:
-        FasterWhisperEngine().extract_speech_timestamps(str(source))
+        FasterWhisperEngine().extract_speech_timestamps(source)
     assert raised.value is failure
     assert devices == ["cuda"]
 
 
 def test_whisper_cpu_inference_failure_does_not_retry_gpu(tmp_path, monkeypatch):
-    devices = []
-
-    class Model:
-        def __init__(self, name, *, device, compute_type):
-            self.device = device
-            devices.append(device)
-
-        def transcribe(self, *args, **kwargs):
-            raise RuntimeError("CUDA out of memory" if self.device == "cuda" else "bad CPU result")
-
-    source = tmp_path / "source.wav"
-    source.touch()
-    _whisper_backend(monkeypatch, Model)
+    source, devices = _failing_whisper(tmp_path, monkeypatch, {
+        "cuda": RuntimeError("CUDA out of memory"),
+        "cpu": RuntimeError("bad CPU result"),
+    })
     with pytest.raises(RuntimeError, match="bad CPU result"):
-        FasterWhisperEngine().extract_speech_timestamps(str(source))
+        FasterWhisperEngine().extract_speech_timestamps(source)
     assert devices == ["cuda", "cpu"]
-
-
-def test_demucs_fallback_retries_only_failed_excerpt_and_stays_on_cpu(tmp_path, monkeypatch, caplog):
-    import weakref
-
-    from clipflow.core.contracts.sound.speech import DialogueOption
-    from clipflow.source.dialogue.demucs import DemucsDialogueSeparator
-
-    devices, calls, saved, gpu_refs = [], [], [], []
-
-    class Separator:
-        samplerate = 44100
-
-        def __init__(self, model, device):
-            self.device = device
-            devices.append(device)
-            if device == "cuda":
-                gpu_refs.append(weakref.ref(self))
-            else:
-                assert gpu_refs[0]() is None, "GPU separator retained during CPU allocation"
-
-        def separate_audio_file(self, path):
-            name = os.path.basename(path)
-            calls.append((self.device, name))
-            if name == "second.wav" and self.device == "cuda":
-                raise RuntimeError("CUDA out of memory")
-            return None, {"vocals": self.device + name}
-
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True)))
-    monkeypatch.setitem(sys.modules, "demucs.api", SimpleNamespace(
-        Separator=Separator, save_audio=lambda data, path, samplerate: saved.append(data),
-    ))
-    options = [DialogueOption(name, "asset", "Hello.", 1, 2, "source.mp4", 10, .9)
-               for name in ("first", "second", "third")]
-    adapter = DemucsDialogueSeparator(runner=lambda command: None)
-    result = adapter.isolate(options, tmp_path)
-    assert devices == ["cuda", "cpu"]
-    assert calls == [("cuda", "first.wav"), ("cuda", "second.wav"),
-                     ("cpu", "second.wav"), ("cpu", "third.wav")]
-    assert saved == ["cudafirst.wav", "cpusecond.wav", "cputhird.wav"]
-    assert list(result) == ["first", "second", "third"]
-    assert [(stem.source_start, stem.source_end) for stem in result.values()] == [(.8, 1.8)] * 3
-    adapter.isolate(options[:1], tmp_path)
-    assert devices[-1] == "cpu"
-    assert "CPU fallback" in caplog.text
-
-
-@pytest.mark.parametrize("failure,expected", [
-    (RuntimeError("CUDA out of memory"), ["cuda", "cpu"]),
-    (RuntimeError("missing model weights"), ["cuda"]),
-    (KeyboardInterrupt(), ["cuda"]),
-])
-def test_demucs_initialization_fallback_is_bounded(tmp_path, monkeypatch, failure, expected):
-    from clipflow.core.contracts.sound.speech import DialogueOption
-    from clipflow.source.dialogue.demucs import DemucsDialogueSeparator
-
-    devices = []
-
-    def separator(model, device):
-        devices.append(device)
-        raise failure if device == "cuda" else RuntimeError("CPU initialization failed")
-
-    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True)))
-    monkeypatch.setitem(sys.modules, "demucs.api", SimpleNamespace(Separator=separator, save_audio=lambda *args: None))
-    with pytest.raises(type(failure)):
-        DemucsDialogueSeparator().isolate(
-            [DialogueOption("cue", "asset", "Hello.", 1, 2, "source.mp4", 10, .9)], tmp_path,
-        )
-    assert devices == expected

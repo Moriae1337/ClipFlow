@@ -9,10 +9,11 @@ import pytest
 
 from clipflow.agent import live_command
 from clipflow.core import processes
+from tests.helpers.paths import PROJECT_ROOT
 
 
 def _launch(platform, args):
-    script = Path(__file__).resolve().parents[2] / "packaging/launch_live.py"
+    script = PROJECT_ROOT / "packaging/launch_live.py"
     launch = runpy.run_path(str(script))["launch"]
     launch.__globals__["sys"] = SimpleNamespace(frozen=True, platform=platform, argv=["player", *args])
     launch.__globals__["main"] = lambda argv: (Path.cwd(), argv)
@@ -52,12 +53,30 @@ def test_agent_and_explicit_folders_keep_the_callers_workspace(tmp_path, monkeyp
         assert _launch(platform, []) == (tmp_path, ["live"])
 
 
+def test_player_probe_detects_missing_video_modules_without_loading_them(monkeypatch):
+    import importlib.util
+
+    find = importlib.util.find_spec
+    load = importlib.import_module
+
+    def check(name, *args, **kwargs):
+        assert name not in {"cv2", "av", "numpy"}
+        return load(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "av" else find(name))
+    monkeypatch.setattr(importlib, "import_module", check)
+    rows = {row["name"]: row for row in live_command.requirements(probe_only=True)}
+    assert not rows["PyAV"]["ok"] and rows["PyAV"]["required"]
+    assert rows["OpenCV"]["ok"] and rows["NumPy"]["ok"]
+
+
 def test_linux_player_uses_qt_plugins_after_importing_opencv(monkeypatch):
     key = "QT_QPA_PLATFORM_PLUGIN_PATH"
     monkeypatch.setenv(key, "/app/PySide6/Qt/plugins")
     monkeypatch.setattr(live_command, "sys", SimpleNamespace(platform="linux", stderr=None))
 
-    def requirements():
+    def requirements(*, probe_only):
+        assert not probe_only
         os.environ[key] = "/app/cv2/qt/plugins"
         return [{"required": True, "ok": False}]
 

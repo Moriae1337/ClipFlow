@@ -2,16 +2,18 @@
 
 import asyncio
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from clipflow.agent.mcp import advice
 from clipflow.agent.mcp.live_events import route_for
-from clipflow.agent.mcp.routes import ACTIONS
 from clipflow.agent.mcp.server import create_server
 from clipflow.core.workspace import Workspace
 from clipflow.setup import taste
+
+
+class Connection:
+    """Stand in for the weakly referenced MCP session."""
 
 
 @pytest.fixture
@@ -20,7 +22,7 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("CLIPFLOW_MEMORY", raising=False)
     taste.remember("Grade every shot.")
-    return create_server(SimpleNamespace(workspace=Workspace(tmp_path)))
+    return create_server(Workspace(tmp_path))
 
 
 def reply(server, name, **arguments):
@@ -34,24 +36,23 @@ def hint(route):
 
 
 def test_the_session_starts_with_rules_and_steps_whatever_is_called_first(server):
-    text = reply(server, "project_context", guide_for="mix_audio")
+    text = reply(server, "review_edit", options={"op": "remember"})
     # Up to 20 rules come last, so they never push the steps out of what an agent prints.
     assert text.startswith('{"start_here":{"steps":')
     assert json.loads(text)["start_here"]["steps"] == advice.STEPS
+    assert "with temporary_work() as tmp:" in json.loads(text)["start_here"]["scratch"]
     assert text.index('"about_rules"') < text.index('"user_rules":["Grade every shot."]')
-    assert "render" in json.loads(text)["actions"]
-    assert "start_here" not in reply(server, "project_context", guide_for="mix_audio")
-    # A compacted context loses the start, so the plain call always returns it.
-    assert reply(server, "project_context").startswith('{"start_here"')
+    assert "start_here" not in reply(server, "review_edit", options={"op": "remember"})
 
 
 def test_advice_opens_the_first_reply_of_a_step_only(server):
     remember = dict(action="workflow", options=dict(op="remember"))
+    catalog = dict(action="catalog", options=dict(intent="impact", images=False, fast=True))
     reply(server, "review_edit", **remember)
-    first = reply(server, "compose_layers", action="catalog", options=dict(intent="impact", images=False, fast=True))
+    first = reply(server, "edit_visuals", **catalog)
     assert first.startswith('{"advice":')
-    assert json.loads(first)["advice"] == hint("compose_layers.catalog")
-    assert "advice" not in json.loads(reply(server, "compose_layers", action="catalog", options=dict(intent="impact", images=False, fast=True)))
+    assert json.loads(first)["advice"] == hint("edit_visuals.catalog")
+    assert "advice" not in json.loads(reply(server, "edit_visuals", **catalog))
     assert "advice" not in json.loads(reply(server, "review_edit", **remember))
 
 
@@ -67,10 +68,10 @@ def test_the_data_of_a_reply_stays():
     for untouched in ([], [TextContent(type="text", text="[1]")], {"a": 1}):
         assert advice._with_first(untouched, {"advice": "Look."}) is untouched
     given = advice.Advice()
-    connection = type("Connection", (), {})()
-    given.attach(connection, "plan_cut", {}, {"a": 1})
+    connection = Connection()
+    given.attach(connection, "prepare_audio.lines", {}, {"a": 1})
     # Nothing was delivered, so the next reply still carries it.
-    sent = given.attach(connection, "plan_cut", {}, [TextContent(type="text", text='{"a":1}')])
+    sent = given.attach(connection, "prepare_audio.lines", {}, [TextContent(type="text", text='{"a":1}')])
     assert list(json.loads(sent[0].text)) == ["start_here", "advice", "a"]
 
 
@@ -82,7 +83,7 @@ def test_a_compacted_conversation_receives_everything_again(server):
         async with connect(server._mcp_server) as client:
             async def ask(window):
                 params = CallToolRequestParams.model_validate(dict(
-                    name="compose_layers", _meta={"windowId": window} if window else None,
+                    name="edit_visuals", _meta={"windowId": window} if window else None,
                     arguments=dict(action="catalog", options=dict(intent="impact", images=False, fast=True))))
                 request = ClientRequest(CallToolRequest(method="tools/call", params=params))
                 return json.loads((await client.send_request(request, CallToolResult)).content[0].text)
@@ -105,9 +106,10 @@ def test_texts_stay_short_and_name_real_calls():
     assert len(set(routes)) == len(routes)
     for route in routes:
         name, _, action = route.partition(".")
-        assert name in ACTIONS or name in {"plan_cut", "check_cut", "preview_edit"}
-        if not route.startswith("review_edit.workflow."):
-            assert route_for(name, {"action": action} if action else {}) == route
+        if route.startswith("review_edit.workflow."):
+            action = "workflow"
+            route = "review_edit.workflow"
+        assert route_for(name, {"action": action} if action else {}) == route
 
 
 def test_comment_advice_waits_for_a_comment():
@@ -117,33 +119,35 @@ def test_comment_advice_waits_for_a_comment():
         text = [TextContent(type="text", text=json.dumps(report))]
         return json.loads(given.attach(connection, "review_edit.workflow", {"options": {"op": op}}, text)[0].text)
 
-    given, connection = advice.Advice(), type("Connection", (), {})()
+    given, connection = advice.Advice(), Connection()
     assert "advice" not in sent("feedback", feedback={"items": []})
-    assert sent("status", feedback={"items": [{"id": 1}]})["advice"] == hint("review_edit.workflow.feedback")
+    assert sent("feedback", feedback={"items": [{"id": 1}]})["advice"] == hint("review_edit.workflow.feedback")
     assert "advice" not in sent("feedback", feedback={"items": [{"id": 1}]})
-    assert sent("start", stage="refine")["advice"] == hint("review_edit.workflow.start")
 
 
 def test_sound_work_does_not_trigger_picture_instructions():
     from mcp.types import TextContent
 
-    given, connection = advice.Advice(), type("Connection", (), {})()
+    given, connection = advice.Advice(), Connection()
     parts = [TextContent(type="text", text="{}")]
-    result = given.attach(connection, "design_sound.search", {}, parts)
-    hint = json.loads(result[0].text)["advice"]
-    assert "design_sound.compare" in hint
-    assert "compose_layers" not in hint and "explore_motion" not in hint
+    result = given.attach(connection, "prepare_audio.search", {}, parts)
+    payload = json.loads(result[0].text)
+    assert "graphics" not in payload["start_here"]
+    assert "Blender" not in result[0].text
+    hint = payload["advice"]
+    assert "best_window" in hint
+    assert "edit_visuals" not in hint and "explore_motion" not in hint
 
 
-def test_export_guidance_is_independent_of_tempo_and_sound_repetition():
+def test_render_guidance_is_independent_of_tempo_and_sound_repetition():
     from mcp.types import TextContent
 
     def guidance(speed, repeats):
         track = dict(role="sfx", events=[dict(path="clock.wav")] * repeats)
         plan = dict(edit=dict(clips=[dict(speed=speed)]), audio=dict(tracks=[track]))
         parts = [TextContent(type="text", text="{}")]
-        connection = type("Connection", (), {})()
-        result = advice.Advice().attach(connection, "export_edit.project", dict(options=dict(plan=plan)), parts)
+        connection = Connection()
+        result = advice.Advice().attach(connection, "edit_visuals.render", dict(options=dict(plan=plan)), parts)
         return json.loads(result[0].text)["advice"]
 
     assert guidance(1, 1) == guidance(0.5, 1) == guidance(1, 6)

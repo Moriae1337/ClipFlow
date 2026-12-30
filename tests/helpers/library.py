@@ -1,16 +1,12 @@
 """Build sample projects for tests that save and share library items."""
 
-import asyncio
 import importlib.util
-import json
 import subprocess
 import sys
 from fractions import Fraction
-from types import SimpleNamespace
 
 import av
 import numpy as np
-import soundfile as sf
 
 from clipflow import sdk
 from clipflow.core.workspace import Workspace
@@ -46,7 +42,6 @@ def sfx_projects(tmp_path, monkeypatch):
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
     for name in ("first", "second"):
         (tmp_path / name).mkdir()
-        sf.write(tmp_path / name / "base.wav", np.zeros((96000, 2)), 48000)
     return Workspace(tmp_path / "first"), Workspace(tmp_path / "second")
 
 
@@ -131,9 +126,4 @@ def style_projects(tmp_path, monkeypatch):
         root.mkdir()
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64:r=24:d=0.25",
                     "-pix_fmt", "yuv420p", str(roots[0] / "preview.mp4")], check=True)
-    return [(root, create_server(SimpleNamespace(workspace=Workspace(root)))) for root in roots]
-
-
-def call(server, action, *, tool="compose_layers", **options):
-    reply = asyncio.run(server.call_tool(tool, dict(action=action, options=options)))
-    return json.loads(reply[0].text)
+    return [(root, create_server(Workspace(root))) for root in roots]

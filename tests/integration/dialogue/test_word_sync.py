@@ -3,8 +3,7 @@
 import pytest
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
-from clipflow.editing.cut import cut_report
-from clipflow.editing.dialogue import line_placement
+from clipflow.editing.dialogue import line_placement, line_revision
 from clipflow.editing.dialogue.dialogue_timing import caption_words
 
 
@@ -18,10 +17,9 @@ def speech():
     )])
 
 
-def selection(**updates):
-    request = dict(segments=[0], word_range=[1, 3], padding=[.1, .2], transcript_id="pinned",
-                   word_sync=dict(segment=0, index=2, at_music=12.237))
-    return {**request, **updates}
+def selection(target=12.237):
+    return dict(segments=[0], word_range=[1, 3], padding=[.1, .2], transcript_id="pinned",
+                word_sync=dict(segment=0, index=2, at_music=target))
 
 
 def test_word_lands_at_cue_across_a_cut_with_padding(speech):
@@ -30,7 +28,7 @@ def test_word_lands_at_cue_across_a_cut_with_padding(speech):
     spans = line_placement.line_spans(speech, lines)
     picture, voices, problems = line_placement.place_lines(clips, spans, [None, None])
     assert not problems and picture == clips
-    voice, = cut_report.list_voices(voices)
+    voice, = line_revision.list_voices(voices)
     assert voice["at_clip"] == 0 and voice["song_start"] == pytest.approx(11.537)
     assert voice["song_end"] == pytest.approx(13.037)
     assert "at" not in voice and "duration" not in voice
@@ -40,9 +38,8 @@ def test_word_lands_at_cue_across_a_cut_with_padding(speech):
     assert evidence["words"][1]["preview_start"] == 2.237
 
 
-@pytest.mark.parametrize("target", [10.1])
-def test_no_silent_trimming(speech, target):
-    lines = [selection(word_sync=dict(segment=0, index=2, at_music=target))]
+def test_no_silent_trimming(speech):
+    lines = [selection(10.1)]
     with pytest.raises(ValueError, match="would trim"):
         line_placement.place_lines([dict(timeline_start=10, timeline_end=14)],
                               line_placement.line_spans(speech, lines), [None])

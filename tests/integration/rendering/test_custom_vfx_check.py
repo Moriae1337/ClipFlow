@@ -11,8 +11,8 @@ class Controls(VFXParams):
     weights: list[float]
 
 
-def check(render, count=44, index=3, frame=None):
-    ctx = VFXContext(width=7, height=5, fps=30, frame=index, frame_count=count)
+def check(render, frame=None):
+    ctx = VFXContext(width=7, height=5, fps=30, frame=3, frame_count=44)
     if frame is None:
         frame = np.full((5, 7, 4), 0.25, np.float32)
     return check_custom_vfx(render, frame, ctx, Controls(weights=[0.5]))

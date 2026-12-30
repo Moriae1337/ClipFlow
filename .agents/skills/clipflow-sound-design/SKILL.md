@@ -7,15 +7,15 @@ description: Sound for video in ClipFlow - dialogue, voice-over, music, sound ef
 
 ## Listen and measure
 
-Listen with `review_edit.listen`, and measure too: numbers show what is easy to miss by ear.
+Listen when supported and check levels locally.
 
-- **Before you start**, find out what already plays: words with `inspect_scene.lines`, song structure and beats with `inspect_music`, loudness and silence with `review_edit.measure`.
-- **After every mix**, measure the finished file with `review_edit.measure`. Pass the previous version as `reference` and put `marks` on lines, hits and transitions. Fix whatever disappeared, became too quiet or plays at the wrong moment.
+- **Before you start**, find out what already plays: words with `prepare_audio.lines`, loudness and silence with FFmpeg.
+- **After every mix**, measure the finished file locally. Compare lines, hits and transitions with the previous version. Fix whatever disappeared, became too quiet or plays at the wrong moment.
 - **At the end**, tell the user which moments you listened to and what you only measured.
 
 ## Voice
 
-Use a line when it tells the story, reveals a character or suits the footage. Find it with `inspect_scene.lines`. If something covers the words, compare cleaned versions with `prepare_audio.compare`.
+Use a line when it tells the story, reveals a character or suits the footage. Find it with `prepare_audio.lines`. If something covers the words, compare short excerpts with `clipflow.sound.sound_timeline.compare_source(ws, request)` using a `SourceComparison` request.
 
 ## Voice-over
 
@@ -23,19 +23,19 @@ Add it when the edit needs a narrator or words the video does not have. Create a
 
 ## Music
 
-Music sets mood and movement. Find its changes and strong moments with `inspect_music`. Shape its volume with `envelope` when that strengthens the scene or gives room to another sound.
+Music sets mood and movement. Shape its volume with `envelope` when that strengthens the scene or gives room to another sound.
 
 ## Sounds
 
 Add SFX to key moments. Compare the literal sound with similar motion in another material. Try welding sparks for scattering particles, reversed cracking ice for their return.
 
-Extract (`prepare_audio.separate`), find (`design_sound.search`) or create sounds (`design_sound.synthesize` or the Sound plugin). Listen against the original in `design_sound.compare`. Layer only missing attack, body or tail. Match rate to motion. Use `anchor: "peak"` for contact peaks.
+Extract (`prepare_audio.separate`), find (`prepare_audio.search`) or create sounds with a Python generator or the Sound plugin. Compare the mix with the original locally. Layer only missing attack, body or tail. Match rate to motion. Align the sound peak with contact.
 
 Read [clipflow-performance](../clipflow-performance/SKILL.md) before writing a Python SFX generator.
 
 ## Processing
 
-Change a sound to convey space, distance, memory, tension or a break. Choose the processing with `mix_audio.effects`. It applies to a whole track, so give a single sound its own track.
+Check `audio-effects/*.py` under `clipflow.core.paths.library_root()` and the project's `.clipflow-library` before writing a processor. Review the source before running it. Save reusable effects as descriptive Python files with a function like `process(samples, sample_rate, **params)` for floating-point audio shaped (frames, channels). Use the shared Library for reuse across projects. Render to WAV before placing in a mix.
 
 ## Together
 
@@ -43,9 +43,9 @@ Everything may play at once. If something important gets lost, change the level,
 
 ## Mix
 
-If the cut is ready, start from `mix_audio.from_cut`. Build with `mix_audio.render`, then check the result as described at the top. For a fix, change only the track that needs it.
+Mix with a script. For an existing `AudioTimeline`, use `clipflow.sound.sound_timeline.mix_audio(workspace, plan)` and read the returned `["master"]` path. For a fix, change only the track that needs it.
 
 ## Pitfalls
 
-- Put library sounds only on `sfx` tracks, even wind. `design_sound.source` does not open them.
+- Put library sounds only on `sfx` tracks, even wind. For custom generators, use `clipflow.sdk.render_sfx_draft` to test, `clipflow.sdk.save_sfx_generator` to save and `clipflow.sdk.checkout_sfx_source` to retrieve the code.
 - If `peak_dbtp` is above -1, lower `ceiling_db`.

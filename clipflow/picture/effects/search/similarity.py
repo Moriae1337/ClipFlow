@@ -39,13 +39,13 @@ def native_samples():
     """Expand authored settings once per process without rendering at startup."""
     result = []
     for card in builtins():
-        config, body = fp.settings(card, fp.N)
+        config = fp.settings(card, fp.N)
         result.append(
             Sample(
                 card.key,
-                digest_json([card.route, config, body]),
+                digest_json([card.route, config, {}]),
                 fp.N,
-                partial(fp.render, card, config, body),
+                partial(fp.render, card, config),
             )
         )
     return tuple(result)
@@ -62,9 +62,13 @@ def database(workspace: Path) -> Path:
     return path
 
 
+def _sample_indices(count):
+    return np.rint(np.linspace(0, fp.N - 1, count)).astype(int)
+
+
 @lru_cache(maxsize=2)
 def _plates(count):
-    indices = np.rint(np.linspace(0, fp.N - 1, count)).astype(int)
+    indices = _sample_indices(count)
     return fp.plates(count), [[side[i] for i in indices] for side in fp.unseen(fp.N)]
 
 
@@ -139,8 +143,8 @@ def _compare(db, target, others):
             if item.frames != target.frames:
                 # Only compare instants that received identical input frames.
                 _, i, j = np.intersect1d(
-                    np.rint(np.linspace(0, fp.N - 1, target.frames)),
-                    np.rint(np.linspace(0, fp.N - 1, item.frames)),
+                    _sample_indices(target.frames),
+                    _sample_indices(item.frames),
                     return_indices=True,
                 )
                 left, right = left[i], right[j]

@@ -1,1 +1,1 @@
-"""Remember analyzed sources and search what was described in them."""
+"""Manage source fingerprints and storage for dialogue revisions."""

@@ -5,7 +5,7 @@ import pytest
 from clipflow.core.contracts.time_map import TimeHandle, TimeKeyframe, TimeMap, source_at
 
 
-@pytest.mark.parametrize("a,b", [(0.1, 100)])
+@pytest.mark.parametrize("a,b", [(0.1, 100), (100, 0.1), (80, 80)])
 def test_constant_speed_with_asymmetric_or_crossed_handles(a, b):
     left = TimeKeyframe(1, 10, outgoing=TimeHandle(0.5, a))
     right = TimeKeyframe(3, 11, incoming=TimeHandle(0.5, b))
@@ -13,7 +13,7 @@ def test_constant_speed_with_asymmetric_or_crossed_handles(a, b):
         assert source_at(left, right, 1 + i / 30) == pytest.approx(10 + i / 60, abs=1e-12)
 
 
-@pytest.mark.parametrize("value", [math.nan])
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
 def test_invalid_coordinates_and_handles(value):
     for args in [(value, 1), (1, value)]:
         with pytest.raises(ValueError):
@@ -28,10 +28,18 @@ def test_handle_limits(speed, influence):
         TimeHandle(speed, influence)
 
 
-@pytest.mark.parametrize("keys", [(TimeKeyframe(0, 1),)])
+@pytest.mark.parametrize("keys", [(TimeKeyframe(0, 1),), ()])
 def test_time_map_requires_a_segment(keys):
     with pytest.raises(ValueError, match="At least two"):
         TimeMap(keys)
+
+
+def test_frame_lookup_includes_both_endpoints_and_rejects_outside_times():
+    curve = TimeMap((TimeKeyframe(1, 12), TimeKeyframe(2, 10), TimeKeyframe(3, 10)))
+    assert [curve.source_at(t) for t in (1, 1.5, 2, 3)] == [12, 11, 10, 10]
+    for invalid in (True, math.nan, 0.99, 3.01):
+        with pytest.raises(ValueError, match="inside the segment"):
+            curve.source_at(invalid)
 
 
 def test_frame_sampling_follows_curve_through_internal_keys():
@@ -66,6 +74,7 @@ def test_curve_eases_to_a_stop_holds_and_returns():
     (TimeKeyframe(1, 2), TimeKeyframe(1, 3)),
     (TimeKeyframe(0, 2, outgoing=TimeHandle(1)), TimeKeyframe(1, 2)),
     (TimeKeyframe(0, 2, outgoing=TimeHandle(4, 100)), TimeKeyframe(1, 3)),
+    (TimeKeyframe(1, 10, outgoing=TimeHandle(0.5, 100)), TimeKeyframe(3, 11, incoming=TimeHandle(0.5, 100))),
 ])
 def test_unusable_segments_are_rejected(keys):
     with pytest.raises(ValueError):

@@ -11,7 +11,8 @@ from typing import Mapping
 from clipflow.core.files import digest_json, source_signature
 from clipflow.core.sqlite import atomic_write
 from clipflow.core.workspace import SHARED_SFX
-from clipflow.sound.sfx.indexing.clap_audio import POLICY, pack, unpack
+from clipflow.sound.mix.pcm import RATE
+from clipflow.sound.sfx.indexing.clap_audio import HOP, POLICY, SHORT, WIDTH, pack, unpack
 from clipflow.sound.sfx.indexing.index_store import (
     open_index,
     publish,
@@ -166,7 +167,7 @@ class _IndexRun:
 
     def _plan(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
         """Compare the folder with the saved index: the files to read and the entries to drop."""
-        self.stamp, entries = read_entries(self.db, self.scope, self.backend.dim, unpack)
+        self.stamp, entries = read_entries(self.db, self.scope, self.backend.dim)
         previous = {path: item[0] for path, item in entries.items()}
         self._list(previous)
         changes = plan_index_changes(previous, self.current)
@@ -179,13 +180,12 @@ class _IndexRun:
         return changes.added + changes.changed + retry, changes.removed + changes.changed + retry
 
     def _list(self, previous: dict[str, str]):
-        rows = self.local.candidates(check=self.check)
+        paths = self.local.paths(check=self.check)
         if not self.stamp[0]:
             with atomic_write(self.db):
-                self.db.execute("UPDATE sfx_progress SET total=? WHERE scope=?", (len(rows), self.scope))
-        for row in rows:
+                self.db.execute("UPDATE sfx_progress SET total=? WHERE scope=?", (len(paths), self.scope))
+        for path in paths:
             self.check()
-            path = row["path"]
             # New paths cannot be cache hits in this scope. Read them when their turn
             # comes so the first result does not wait for every file's fingerprint.
             self.current[path] = source_signature(self.ws.sound_effect(path)) if path in previous else ""
@@ -359,9 +359,9 @@ class BackgroundIndex:
             cache_hits=len(snapshot.paths),
             index_status=source,
             refresh_after_s=RECONCILE,
-            window_seconds=10.0,
-            long_window_seconds=2.0,
-            hop_seconds=1.0,
+            window_seconds=SHORT / RATE,
+            long_window_seconds=WIDTH / RATE,
+            hop_seconds=HOP / RATE,
             note="Partial results can change. Window bounds and local_peak are source seconds. "
             "Audition before placement. Peak energy may belong to a different event.",
         )

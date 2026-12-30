@@ -14,7 +14,7 @@ from uuid import uuid4
 from clipflow.core import processes
 from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
 from clipflow.core.contracts.sound.speech import Narration
-from clipflow.core.files import digest_json, write_json_atomic
+from clipflow.core.files import digest_json, file_digest, write_json_atomic
 from clipflow.core.workspace import Workspace
 from clipflow.sound import cloud_voices
 
@@ -120,13 +120,22 @@ def _settings(request):
         for item in local["voices"]:
             if voice == item["name"]:
                 return dict(provider=name, voice=voice, model=item["id"])
-        raise ValueError("Choose an installed Windows voice from prepare_audio.voices.")
+        raise ValueError("Choose an installed Windows voice from clipflow.sound.narration.capabilities().")
     defaults = cloud_voices.settings(name)
     voice = None if request.reference_wav else request.voice or defaults["voice"]
     model = request.model or defaults["model"]
     if (not voice and not request.reference_wav) or not model:
         raise ValueError(f"Specify a voice and model for {name}.")
     return dict(provider=name, voice=voice, model=model)
+
+
+def _valid_wav(source, max_seconds: int) -> bool:
+    return (
+        source.format in ("WAV", "WAVEX")
+        and source.channels in (1, 2)
+        and 8000 <= source.samplerate <= 192000
+        and 0 < len(source) <= max_seconds * source.samplerate
+    )
 
 
 def _normalize(raw, target):
@@ -139,12 +148,7 @@ def _normalize(raw, target):
         raise ValueError("Expected a complete RIFF WAV.")
     try:
         with sf.SoundFile(io.BytesIO(raw)) as src:
-            if (
-                src.format not in ("WAV", "WAVEX")
-                or src.channels not in (1, 2)
-                or not 8000 <= src.samplerate <= 192000
-                or not 0 < len(src) <= 300 * src.samplerate
-            ):
+            if not _valid_wav(src, max_seconds=300):
                 raise ValueError("Use a mono or stereo WAV, 8–192 kHz, up to five minutes per phrase.")
             rate = src.samplerate
             x = src.read(dtype="float32", always_2d=True)
@@ -168,7 +172,7 @@ def _cached(ws, index, key):
         if entry["key"] != key or checksum != digest_json(entry):
             return None
         wav = ws.audio(entry["path"])
-        if hashlib.sha256(wav.read_bytes()).hexdigest() == entry["sha256"]:
+        if file_digest(wav) == entry["sha256"]:
             return entry
     except (ValueError, KeyError, TypeError, AttributeError, OSError):
         return None
@@ -185,8 +189,7 @@ def _fish_reference(ws, request):
         raise ValueError("Use a workspace WAV up to 32 MiB.")
     with sf.SoundFile(path) as source:
         rate = source.samplerate
-        if (source.format not in ("WAV", "WAVEX") or source.channels not in (1, 2)
-                or not 8000 <= rate <= 192000 or not 0 < len(source) <= 30 * rate):
+        if not _valid_wav(source, max_seconds=30):
             raise ValueError("Use a mono or stereo reference WAV up to 30 seconds at 8–192 kHz.")
         samples = source.read(dtype="float32", always_2d=True).mean(axis=1)
     if not np.isfinite(samples).all() or not np.any(samples):
@@ -227,7 +230,7 @@ def _asset(ws, folder, number, phrase, settings, reuse, reference=None):
         path=path.relative_to(ws.root).as_posix(),
         samples=samples,
         words=words,
-        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        sha256=file_digest(path),
     )
     _check_words(words, samples / RATE)
     if reuse:

@@ -46,7 +46,6 @@ def backend(tmp_path, monkeypatch, request):
     monkeypatch.setitem(sys.modules, "sam2.build_sam", SimpleNamespace(build_sam2=build))
     monkeypatch.setitem(sys.modules, "sam2.sam2_image_predictor", SimpleNamespace(SAM2ImagePredictor=predict))
     (tmp_path / "tiny.pt").touch()
-    (tmp_path / "base_plus.pt").touch()
     model = getattr(request, "param", None)
     return SamSegmenter(model) if model else SamSegmenter(), build, predict.return_value
 
@@ -65,7 +64,7 @@ def test_invalid_inputs_do_not_reach_predictor(backend):
 
 @pytest.mark.parametrize(
     ("backend", "model", "resolution"),
-    [("fast", "tiny", 512), ("base_plus", "base_plus", 1024)],
+    [("fast", "tiny", 512), ("tiny", "tiny", 1024)],
     indirect=["backend"],
 )
 def test_model_grid(backend, model, resolution, tmp_path):

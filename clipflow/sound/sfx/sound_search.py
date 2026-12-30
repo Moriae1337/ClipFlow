@@ -1,16 +1,15 @@
 """Local audio/text retrieval with reusable, source-specific embeddings."""
 
 import json
-import logging
 import os
 import sys
 from functools import lru_cache
-from threading import Lock, Thread, Timer, current_thread
+from threading import Lock, Timer, current_thread
 
 import numpy as np
 
 from clipflow.core.files import digest_json, direct, source_signature, write_json_atomic
-from clipflow.core.hardware import MODEL_BUILD, available_memory
+from clipflow.core.hardware import MODEL_BUILD
 from clipflow.core.onnx_runtime import prefer_pytorch
 from clipflow.core.paths import model_directory as resolve_model_directory
 from clipflow.sound.mix.pcm import RATE
@@ -18,12 +17,9 @@ from clipflow.sound.sfx.indexing.background import BackgroundIndex
 from clipflow.sound.sfx.indexing.clap_audio import FILES, SHORT, ClapOnnx, analyse
 from clipflow.sound.sfx.registry import default_libraries
 
-logger = logging.getLogger(__name__)
 _LOCK = Lock()
 _SERVICES = Lock()
 _expiry = None
-_warmed = False
-_WARM_MEMORY = 3 * 1024**3  # The libraries and model take about 1.2 GB.
 
 
 def _release_idle_model():
@@ -124,9 +120,9 @@ class ClapBackend:
         self.folder = model_directory(ws)
         if not self.folder.is_dir():
             raise ValueError(
-                "CLAP is required for rank_sfx. Check CLIPFLOW_CLAP_DIR or download CLAP "
+                "CLAP is required for local SFX search. Check CLIPFLOW_CLAP_DIR or download CLAP "
                 "in the Live player's Settings. "
-                "Use search_sfx to browse without ranking."
+                "Inspect local sound files directly without ranking."
             )
         self.revision = _model_key(self.folder)
         try:
@@ -208,44 +204,6 @@ def service(ws):
         if ws.sfx_index is None:
             ws.sfx_index = BackgroundIndex(ws)
         return ws.sfx_index
-
-
-def _prepare_indexes(ws, backend):
-    """Use search semantics so preparation respects paused, stopped and failed jobs."""
-    try:
-        libraries = default_libraries(ws)
-    except ValueError:
-        return
-    for local in libraries:
-        try:
-            service(ws).control(local, backend, "search")
-        except Exception:
-            logger.info("Could not prepare a sound library.", exc_info=True)
-
-
-def warm_up(ws):
-    """Prepare default indexes and the text model once in the background when memory allows."""
-    global _warmed
-    with _SERVICES:
-        if _warmed:
-            return
-        _warmed = True
-
-    def load():
-        try:
-            free = available_memory()
-            if free is not None and free < _WARM_MEMORY:
-                logger.info("Sound search loads at the first search: %.1f GB of memory is free.", free / 1024**3)
-            elif model_directory(ws).is_dir():
-                backend = ClapBackend(ws)
-                if ws.detached_sfx:
-                    _prepare_indexes(ws, backend)
-                backend.text("impact")
-                logger.info("Sound search is ready.")
-        except Exception:
-            logger.info("Sound search was not prepared in advance.", exc_info=True)
-
-    Thread(target=load, name="sfx-warm-up", daemon=True).start()
 
 
 def ready_sounds(ws, query):

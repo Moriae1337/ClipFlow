@@ -30,7 +30,7 @@ def test_clip_opacity_and_gap_use_limited_black():
     assert stream.getvalue() == pic(16).tobytes() + pic(58).tobytes()
 
 
-@pytest.mark.parametrize("bad", [np.zeros((3, 2))])
+@pytest.mark.parametrize("bad", [None, np.zeros((3, 2)), np.zeros((2, 2), np.uint8)])
 def test_missing_or_wrong_picture(bad):
     with pytest.raises(ValueError, match="YUV420P"):
         write_effect_frames(BytesIO(), make(), 2, 2, 2, lambda i, f: bad)
@@ -51,7 +51,7 @@ def test_short_write():
         write_effect_frames(Broken(), make(), 2, 2, 2, lambda i, f: pic(90))
 
 
-@pytest.mark.parametrize("opaque", [False])
+@pytest.mark.parametrize("opaque", [False, True])
 def test_pack_matches_the_reference_formula(opaque):
     h, w = 270, 482
     rng = np.random.default_rng(3)

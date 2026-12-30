@@ -14,7 +14,7 @@ from tests.integration.rendering import test_mapped_renderer
 media = test_mapped_renderer.media
 
 
-def plan(video="input.mkv", music="music.wav", mode="off"):
+def plan(video="input.mkv", mode="off"):
     clip = TimelineClip(
         asset_path=video,
         source_start=0,
@@ -24,7 +24,7 @@ def plan(video="input.mkv", music="music.wav", mode="off"):
         interpolation=mode,
         time_map=TimeMap((TimeKeyframe(0, 0), TimeKeyframe(2, 1))),
     )
-    return EditPlan(music_path=music, music_end=2, clips=[clip])
+    return EditPlan(music_path="music.wav", music_end=2, clips=[clip])
 
 
 def test_default_and_mapped_options_round_trip():
@@ -52,45 +52,45 @@ def test_workspace_rejects_external_source(tmp_path):
         render_time_map(Workspace(tmp_path), plan("../input.mkv"), 160, 90, 20)
 
 
-def test_sdk_render_report_and_replayable_snapshot(media, monkeypatch):
+@pytest.fixture
+def sdk_renderer(media):
     pytest.importorskip("mcp")
     import anyio
 
-    from clipflow.picture.rendering.enhance import interpolation
     from tests.helpers.operations_server import create_server
 
     workspace = Workspace(Path(media[0]).parent)
-    server = create_server(SimpleNamespace(workspace=workspace))
-    monkeypatch.setattr(interpolation, "_load", lambda name: SimpleNamespace(interpolate=lambda a, b, t: b))
+    server = create_server(workspace)
 
-    async def run():
-        request = dict(plan=plan(mode="rife").model_dump(mode="json"), width=160, height=90, fps=20)
-        result = await server.call_tool("render_time_map", request)
+    def render(edit):
+        request = dict(plan=edit.model_dump(mode="json"), width=160, height=90, fps=20)
+        result = anyio.run(server.call_tool, "render_time_map", request)
         report = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
-        assert (workspace.root / report["output"]).stat().st_size > 0
-        assert EditPlan.model_validate_json((workspace.root / report["plan"]).read_text()) == plan(
-            mode="rife"
-        )
         assert report["frame_count"] == 40
-        candidate = report["editable_audio"]
-        audio = json.loads((workspace.root / candidate["path"]).read_bytes())
-        assert candidate["state"] == "rendered" and candidate["roles"] == ["music"]
-        assert audio["tracks"][0]["events"][0]["path"] == "music.wav"
-        assert report["mapped_decisions"]["rife"] == 19
-        assert report["mapped_decisions"]["boundary"] == 1
-        assert "effect_review" not in report
+        assert (workspace.root / report["output"]).stat().st_size > 0
+        assert EditPlan.model_validate_json((workspace.root / report["plan"]).read_text()) == edit
+        return report
 
-    anyio.run(run)
+    return workspace, render
 
 
-def test_sdk_effects_without_time_map(media):
-    pytest.importorskip("mcp")
-    import anyio
+def test_sdk_render_report_and_replayable_snapshot(sdk_renderer, monkeypatch):
+    from clipflow.picture.rendering.enhance import interpolation
 
-    from tests.helpers.operations_server import create_server
+    workspace, render = sdk_renderer
+    monkeypatch.setattr(interpolation, "_load", lambda name: SimpleNamespace(interpolate=lambda a, b, t: b))
+    report = render(plan(mode="rife"))
+    candidate = report["editable_audio"]
+    audio = json.loads((workspace.root / candidate["path"]).read_bytes())
+    assert candidate["state"] == "rendered" and candidate["roles"] == ["music"]
+    assert audio["tracks"][0]["events"][0]["path"] == "music.wav"
+    assert report["mapped_decisions"]["rife"] == 19
+    assert report["mapped_decisions"]["boundary"] == 1
+    assert "effect_review" not in report
 
-    workspace = Workspace(Path(media[0]).parent)
-    server = create_server(SimpleNamespace(workspace=workspace))
+
+def test_sdk_effects_without_time_map(sdk_renderer):
+    _, render = sdk_renderer
     clips = [
         dict(
             asset_path="input.mkv", source_start=i, source_end=i + 1, timeline_start=i + 1, timeline_end=i + 2
@@ -99,58 +99,50 @@ def test_sdk_effects_without_time_map(media):
     ]
     stack = {"effects": [{"kind": "opacity", "value": 0.5}]}
 
-    async def run():
-        for edit in (
-            EditPlan(
-                music_path="music.wav",
-                music_start=1,
-                music_end=3,
-                clips=[dict(clips[0], effect_stack=stack), clips[1]],
-            ),
-            EditPlan(
-                music_path="music.wav",
-                music_start=1,
-                music_end=3,
-                clips=clips,
-                transition_fps=20,
-                transitions=[
-                    dict(
-                        after_clip=0,
-                        duration_frames=6,
-                        beat_time=2.05,
-                        mode="over",
-                        shortage="hold",
-                        incoming=stack,
-                    )
-                ],
-            ),
-        ):
-            request = dict(plan=edit.model_dump(mode="json"), width=160, height=90, fps=20)
-            result = await server.call_tool("render_time_map", request)
-            report = result[1] if isinstance(result, tuple) else json.loads(result[0].text)
-            assert report["frame_count"] == 40
-            assert "mapped_decisions" not in report
-            assert (workspace.root / report["output"]).stat().st_size > 0
-            assert EditPlan.model_validate_json((workspace.root / report["plan"]).read_text()) == edit
-            review = report["effect_review"]
-            if edit.transitions:
-                assert review["transitions"] == [
-                    dict(
-                        after_clip=0,
-                        mode="over",
-                        start_frame=18,
-                        cut_frame=20,
-                        end_frame_exclusive=24,
-                        beat_frame=21,
-                        held_tail=4,
-                        held_head=2,
-                        review_seconds=[0.9, 1, 1.15],
-                    )
-                ]
-            else:
-                assert review == {"clips": [{"clip": 0, "effects": ["opacity"]}], "transitions": []}
-
-    anyio.run(run)
+    for edit in (
+        EditPlan(
+            music_path="music.wav",
+            music_start=1,
+            music_end=3,
+            clips=[dict(clips[0], effect_stack=stack), clips[1]],
+        ),
+        EditPlan(
+            music_path="music.wav",
+            music_start=1,
+            music_end=3,
+            clips=clips,
+            transition_fps=20,
+            transitions=[
+                dict(
+                    after_clip=0,
+                    duration_frames=6,
+                    beat_time=2.05,
+                    mode="over",
+                    shortage="hold",
+                    incoming=stack,
+                )
+            ],
+        ),
+    ):
+        report = render(edit)
+        assert "mapped_decisions" not in report
+        review = report["effect_review"]
+        if edit.transitions:
+            assert review["transitions"] == [
+                dict(
+                    after_clip=0,
+                    mode="over",
+                    start_frame=18,
+                    cut_frame=20,
+                    end_frame_exclusive=24,
+                    beat_frame=21,
+                    held_tail=4,
+                    held_head=2,
+                    review_seconds=[0.9, 1, 1.15],
+                )
+            ]
+        else:
+            assert review == {"clips": [{"clip": 0, "effects": ["opacity"]}], "transitions": []}
 
 
 def test_effect_validation_before_run_creation(tmp_path):

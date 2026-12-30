@@ -30,16 +30,14 @@ def runtime_files(entries: list[tuple[str, str, str]]) -> list[tuple[str, str, s
     for entry in entries:
         name, src, kind = entry
         path = PurePosixPath(name.replace("\\", "/").lower())
-        if (
-            path.parent.as_posix() in {"pyside6/translations", "pyside6/qt/translations"}
-            and path.suffix == ".qm"
-        ):
+        parent = path.parent.as_posix()
+        if parent in {"pyside6/translations", "pyside6/qt/translations"} and path.suffix == ".qm":
             continue
         if path.parts[0] == "sklearn" and path.suffix in _BUILD_INPUTS:
             continue
-        if path.parent.as_posix() == "cv2" and path.match("opencv_videoio_ffmpeg*.dll"):
+        if parent == "cv2" and path.match("opencv_videoio_ffmpeg*.dll"):
             continue
-        if kind == "BINARY" and path.parent.as_posix() in {"pyside6", "shiboken6"} and path.name in roots:
+        if kind == "BINARY" and parent in {"pyside6", "shiboken6"} and path.name in roots:
             if _runtime_image(Path(src)) == _runtime_image(roots[path.name]):
                 continue
         kept.append(entry)

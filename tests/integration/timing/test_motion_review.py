@@ -11,22 +11,28 @@ from clipflow.picture.rendering.frame_decoder import DecodedFrame
 def pair():
     a = np.zeros((180, 320, 3), np.uint8)
     a[50:130, 20:60] = 200
-    return a, np.roll(a, 80, axis=1)
+    b = np.roll(a, 80, axis=1)
+    return [
+        DecodedFrame(i, SimpleNamespace(to_ndarray=lambda format, f=f: f))
+        for i, f in enumerate((a, b))
+    ]
 
 
-@pytest.mark.parametrize("mode", ["auto"])
-def test_report_on_preview_clock(monkeypatch, mode):
+def _observe(left, right, interpolate, *, frame, mode="auto"):
+    session = interpolation.InterpolationSession()
+    session.rife_available = True
+    session.models["rife"] = SimpleNamespace(interpolate=interpolate)
+    session.begin_clip(0, frame)
+    return session.observe(session.select(mode, left, right, 0.5, 0, 2))
+
+
+@pytest.mark.parametrize("mode", ["auto", "rife"])
+def test_report_on_preview_clock(mode):
     pytest.importorskip("av")
-    a, b = pair()
-    left, right = [DecodedFrame(i, SimpleNamespace(to_ndarray=lambda format, f=f: f))
-                   for i, f in enumerate((a, b))]
+    left, right = pair()
     plan = SimpleNamespace(music_start=10, clips=[SimpleNamespace(time_map=True, timeline_start=11)])
     with motion_review(plan) as report:
-        session = interpolation.InterpolationSession()
-        session.rife_available = True
-        session.models["rife"] = SimpleNamespace(interpolate=lambda a, b, alpha: np.roll(a, 180, axis=1))
-        session.begin_clip(0, 30)
-        result = session.observe(session.select(mode, left, right, 0.5, 0, 2))
+        result = _observe(left, right, lambda a, b, alpha: np.roll(a, 180, axis=1), frame=30, mode=mode)
     assert (result is left) == (mode == "auto")
     assert report["mapped_decisions"]["inference_calls"] == 1
     assert report["mapped_decisions"].get("quality_hold", 0) == int(mode == "auto")
@@ -54,16 +60,10 @@ def test_rounded_in_point_keeps_first_picture_instead_of_previous_scene(mode):
 
 def test_blend_warning_does_not_discard_motion():
     pytest.importorskip("av")
-    a, b = pair()
-    left, right = [DecodedFrame(i, SimpleNamespace(to_ndarray=lambda format, f=f: f))
-                   for i, f in enumerate((a, b))]
+    left, right = pair()
     plan = SimpleNamespace(music_start=10, clips=[SimpleNamespace(time_map=True, timeline_start=11)])
     with motion_review(plan, targets={0: dict(source_event=0.5, target_beat=11)}) as report:
-        session = interpolation.InterpolationSession()
-        session.rife_available = True
-        session.models["rife"] = SimpleNamespace(interpolate=lambda a, b, alpha: (a + b) // 2)
-        session.begin_clip(0, 30)
-        result = session.observe(session.select("auto", left, right, 0.5, 0, 2))
+        result = _observe(left, right, lambda a, b, alpha: (a + b) // 2, frame=30)
     assert result.timestamp == 0.5
     row = report["motion_review"][0]
     assert row["event"]["offset_ms"] == 0
@@ -73,9 +73,7 @@ def test_blend_warning_does_not_discard_motion():
 
 def test_auto_without_weights(monkeypatch, tmp_path):
     monkeypatch.setenv("CLIPFLOW_VFI_DIR", str(tmp_path))
-    a, b = pair()
-    left, right = [DecodedFrame(i, SimpleNamespace(to_ndarray=lambda format, f=f: f))
-                   for i, f in enumerate((a, b))]
+    left, right = pair()
     with interpolation.interpolation_report() as counts:
         session = interpolation.InterpolationSession()
         assert session.select("auto", left, right, 0.5, 0, 2) is left
@@ -85,21 +83,15 @@ def test_auto_without_weights(monkeypatch, tmp_path):
 @pytest.mark.parametrize("issue", ["local_warp", "ghost"])
 def test_local_warnings_retain_auto_frame(issue):
     pytest.importorskip("av")
-    a, b = pair()
-    image = a.copy()
+    left, right = pair()
+    image = left.frame.to_ndarray(format="bgr24").copy()
     if issue == "local_warp":
         image[20:60, 200:240] = 230
     else:
         image[60:92, 24:56] = 100
-    left, right = [DecodedFrame(i, SimpleNamespace(to_ndarray=lambda format, f=f: f))
-                   for i, f in enumerate((a, b))]
     plan = SimpleNamespace(music_start=0, clips=[SimpleNamespace(time_map=True, timeline_start=0)])
     with motion_review(plan) as report:
-        session = interpolation.InterpolationSession()
-        session.rife_available = True
-        session.models["rife"] = SimpleNamespace(interpolate=lambda a, b, alpha: image)
-        session.begin_clip(0, 0)
-        result = session.observe(session.select("auto", left, right, 0.5, 0, 2))
+        result = _observe(left, right, lambda a, b, alpha: image, frame=0)
     assert result.timestamp == 0.5
     row = report["motion_review"][0]
     assert row["issues"] == {issue: 1}

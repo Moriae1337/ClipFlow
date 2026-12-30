@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List, Literal, Optional, Tuple
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -17,47 +16,8 @@ DEFAULT_ASR_MODEL = "turbo"
 DEFAULT_SEPARATOR_MODEL = "htdemucs"
 AUDIO_CHANNELS = 2
 AUDIO_SAMPLE_RATE = 44100
-VOICE_CONTEXT_SECONDS = 0.8
 # A cited shot at or above this measured speech share shows a talking mouth unless a line owns it.
 MOSTLY_SPEECH = 0.5
-
-
-@dataclass(frozen=True)
-class DialogueOption:
-    """A contiguous transcript phrase with original-source coordinates.
-
-    Attributes:
-        source_start: Phrase start in source-video seconds, including padding.
-        source_end: Phrase end in source-video seconds, including padding.
-        segment_indexes: Indexes into source_segments in original transcript order.
-    """
-
-    cue_id: str
-    source_id: str
-    text: str
-    source_start: float
-    source_end: float
-    source_video_path: str
-    source_duration: float
-    confidence: float
-    context_before: str = ""
-    context_after: str = ""
-    source_segments: Tuple[dict, ...] = ()
-    segment_indexes: Tuple[int, ...] = ()
-
-
-@dataclass(frozen=True)
-class IsolatedDialogue:
-    """A prepared voice stem and its phrase range.
-
-    Attributes:
-        source_start: Phrase start in seconds relative to the stem asset.
-        source_end: Phrase end in seconds relative to the stem asset.
-    """
-
-    asset_path: str
-    source_start: float
-    source_end: float
 
 
 class WordTimestamp(BaseModel):

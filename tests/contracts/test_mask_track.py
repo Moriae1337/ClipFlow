@@ -1,14 +1,10 @@
 """Check mask timing and serialization without loading a media file."""
 
-
-import pytest
-
 from clipflow.core.contracts.mask import MaskReference, MaskTrack
 
 
-@pytest.fixture
-def dancer():
-    return MaskTrack(
+def test_shared_mask_reference():
+    dancer = MaskTrack(
         id="lead_dancer",
         asset_path="masks/dancer.mov",
         source_id="rockstar_preview_v1",
@@ -18,9 +14,6 @@ def dancer():
         frame_count=64,
         fps_num=30,
     )
-
-
-def test_shared_mask_reference(dancer):
     tracks = {dancer.id: dancer}
     subject = MaskReference(track_id=dancer.id)
     background = MaskReference(track_id=dancer.id, invert=True)

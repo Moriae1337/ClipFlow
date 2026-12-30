@@ -168,26 +168,25 @@ class CustomVFXLibrary:
                     candidate = self.metadata(existing, personal=personal)
                     if candidate["source_sha256"] != metadata.source_sha256:
                         continue
-                    entry = self.inspect(existing, personal=personal)
+                    entry, source_bytes, preview_bytes = self._pinned(existing, candidate["revision"], personal=personal)
                 except (OSError, ValueError):
                     continue
-                key = "python:" + entry["revision"]
+                key = "python:" + entry.revision
                 matches.append(key)
                 if (
                     not keep_variant
                     and not folder.exists()
-                    and entry["preview_sha256"] == metadata.preview_sha256
+                    and entry.preview_sha256 == metadata.preview_sha256
                 ):
                     local = self._folder(False) / existing
                     if personal and local.exists():
                         continue
                     if personal:
-                        manifest, code, movie = _load(self._folder(True) / existing)
-                        _store(local, manifest, code, movie)
+                        _store(local, entry, source_bytes, preview_bytes)
                     return dict(
                         slug=existing,
                         path=str(local),
-                        revision=entry["revision"],
+                        revision=entry.revision,
                         reused=True,
                         duplicate_check=dict(status="reused", id=key, reason="Identical source and preview."),
                     )
@@ -199,9 +198,7 @@ class CustomVFXLibrary:
 
     def publish(self, slug: str, *, revision: str) -> dict:
         """Copy an explicitly selected project revision into the personal library."""
-        manifest, code, movie = _load(self._folder(False) / _slug(slug))
-        if revision != manifest.revision:
-            raise ValueError("VFX revision mismatch.")
+        manifest, code, movie = self._pinned(slug, revision, personal=False)
         _validate_media(code, movie)
         return _store(self._folder(True) / slug, manifest, code, movie)
 
@@ -209,19 +206,19 @@ class CustomVFXLibrary:
         """Read only the manifest for ranking. Verify assets separately on use."""
         return _metadata(self._folder(personal) / _slug(slug)).model_dump()
 
+    def _pinned(self, slug: str, revision: str, *, personal: bool) -> tuple[_Manifest, bytes, bytes]:
+        package = _load(self._folder(personal) / _slug(slug))
+        if package[0].revision != revision:
+            raise ValueError("VFX revision mismatch.")
+        return package
+
     def verified_source(self, slug: str, revision: str, *, personal: bool = False) -> bytes:
         """Read the exact source bytes matching a verified package revision."""
-        manifest, code, _ = _load(self._folder(personal) / _slug(slug))
-        if manifest.revision != revision:
-            raise ValueError("VFX revision mismatch.")
-        return code
+        return self._pinned(slug, revision, personal=personal)[1]
 
     def preview(self, slug: str, revision: str, *, personal: bool = False) -> bytes:
         """Read a pinned, integrity-checked demonstration without importing the script."""
-        manifest, _, movie = _load(self._folder(personal) / _slug(slug))
-        if manifest.revision != revision:
-            raise ValueError("VFX revision mismatch.")
-        return movie
+        return self._pinned(slug, revision, personal=personal)[2]
 
     def inspect(self, slug: str, *, personal: bool = False) -> dict:
         """Check file integrity and return metadata without importing Python."""

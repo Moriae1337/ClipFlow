@@ -7,9 +7,8 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from clipflow.live.window.widgets import BLUE, CARD, DIM, GREEN, SOFT, JumpSlider, button, label
-
-AMBER = "#FFC172"
+from clipflow.live.window.style import ACCENT, AMBER, BLUE, CARD, DIM, SOFT
+from clipflow.live.window.widgets import JumpSlider, button, label
 
 
 def _time(ms: int) -> str:
@@ -77,7 +76,12 @@ class MediaPreview(QWidget):
         self.loading.timeout.connect(self._placeholder)
         self.ticks = QTimer(self)
         self.ticks.timeout.connect(self._tick)
+        self._build_widgets()
+        self._build_player()
+        self.show_image(None, "")
 
+    def _build_widgets(self):
+        """Make the picture, the playback row and the marks."""
         self.picture = QLabel()
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.picture.setMinimumHeight(150)
@@ -85,10 +89,10 @@ class MediaPreview(QWidget):
         self.picture.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.picture.mousePressEvent = self._clicked
         self.picture.setFocusPolicy(Qt.FocusPolicy.ClickFocus)  # Keys leave the search box.
-        self.play = button("play", GREEN)
+        self.play = button("play", ACCENT)
         self.play.setMinimumWidth(56)  # Room for "pause" too.
         self.play.clicked.connect(self.toggle_play)
-        self.effect = button(self.labels[0], GREEN)
+        self.effect = button(self.labels[0], ACCENT)
         self.effect.setToolTip("Switch between the plain clip and the treated one (or click the picture)")
         self.effect.clicked.connect(self.toggle_effect)
         self.seek = MarkedSlider()
@@ -119,6 +123,8 @@ class MediaPreview(QWidget):
         layout.addLayout(controls)
         layout.addWidget(self.unmark, alignment=Qt.AlignmentFlag.AlignLeft)
 
+    def _build_player(self) -> None:
+        """Make the media player and connect it to the widgets."""
         self.player = QMediaPlayer(self)
         self.audio = SystemAudioOutput(self)
         self.player.setAudioOutput(self.audio)
@@ -130,7 +136,6 @@ class MediaPreview(QWidget):
         self.player.mediaStatusChanged.connect(self._ready)
         self.player.playbackStateChanged.connect(lambda _: self._buttons())
         self.player.errorOccurred.connect(lambda _, text: self.clock.setText(text[:60] or "Cannot play"))
-        self.show_image(None, "")
 
     # Modes
 
@@ -253,8 +258,7 @@ class MediaPreview(QWidget):
         self.marks[edge] = min(last, max(first, self.player.position()))
         start, end = self.marks
         if start is not None and end is not None and start >= end:
-            # Marked the other way round; two marks at one point leave only the new one.
-            self.marks = [end, start] if start > end else [start if edge == 0 else None, end if edge == 1 else None]
+            self.marks[1 - edge] = None
         self.last = self.player.position()
         self._show_marks()
         return True
@@ -277,8 +281,11 @@ class MediaPreview(QWidget):
         part = self.part()
         self.unmark.setText(f"{part[0]:.2f} - {part[1]:.2f}s  \u00d7" if part else "")
         self.unmark.setVisible(part is not None)
-        if self.mode == "audio" and self.wave is not None and self.player.duration() > 0:
+        if self._has_wave():
             self._paint_wave(self.player.position())
+
+    def _has_wave(self) -> bool:
+        return self.mode == "audio" and self.wave is not None and self.player.duration() > 0
 
     def toggle_effect(self):
         if self.mode == "clip":
@@ -294,7 +301,7 @@ class MediaPreview(QWidget):
     def _clicked(self, event):
         if self.mode == "clip":
             self.toggle_effect()
-        elif self.mode == "audio" and self.wave is not None and self.player.duration() > 0:
+        elif self._has_wave():
             # Clicking the waveform jumps there, like a sound editor.
             shown = self.picture.pixmap()
             left = (self.picture.width() - shown.width()) / 2 if shown else 0
@@ -329,7 +336,7 @@ class MediaPreview(QWidget):
         self.play.setText("pause" if self.playing() else "play")
         if self.mode == "clip":
             self.effect.setText(self.labels[0] if self.with_effect else self.labels[1])
-            self.effect.setStyleSheet(f"color: {GREEN if self.with_effect else SOFT};")
+            self.effect.setStyleSheet(f"color: {ACCENT if self.with_effect else SOFT};")
 
     # Painting
 
@@ -347,10 +354,7 @@ class MediaPreview(QWidget):
         pixels = self.clip["treated" if self.with_effect else "plain"][self.clip_frame]
         height, width = pixels.shape[:2]
         self._fit(QImage(pixels.tobytes(), width, height, 3 * width, QImage.Format.Format_RGB888))
-        if not self.seek.isSliderDown():
-            self.seek.blockSignals(True)
-            self.seek.setValue(self.clip_frame)
-            self.seek.blockSignals(False)
+        self.seek.follow(self.clip_frame)
         fps = self.clip.get("fps") or 24
         self.clock.setText(f"{self.clip_frame / fps:4.2f}s")
 
@@ -380,12 +384,9 @@ class MediaPreview(QWidget):
             self.player.pause()
             self._jump(start if start is not None else (self.span or (0,))[0])
             return
-        if not self.seek.isSliderDown():
-            self.seek.blockSignals(True)
-            self.seek.setValue(ms)
-            self.seek.blockSignals(False)
+        self.seek.follow(ms)
         self.clock.setText(f"{_time(ms)} / {_time(self.player.duration())}")
-        if self.mode == "audio" and self.wave is not None and self.player.duration() > 0:
+        if self._has_wave():
             self._paint_wave(ms)
 
     def _paint_wave(self, ms: int):

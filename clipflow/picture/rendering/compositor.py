@@ -9,18 +9,17 @@ from clipflow.core.contracts.effects.transition import Transition, TransitionWin
 from clipflow.core.contracts.effects.visual_recipe import VisualRecipe
 from clipflow.picture.rendering.pixel.engine import render_picture
 from clipflow.picture.rendering.raster.blend import BlendSpace, apply_matte, merge_layer
-from clipflow.picture.rendering.raster.displace import MapReader
 from clipflow.picture.rendering.raster.draw_lights import light_wrap
 from clipflow.picture.rendering.raster.draw_transitions import render_surface, reveal, surface_layers
 from clipflow.picture.rendering.raster.stack_cpu import apply_sample, render_stack
 
 
-def _stack(layer, stack, frame, *, frame_count, segment_start=0, segment_end=None, maps=None, yuv=False,
+def _stack(layer, stack, frame, *, frame_count, segment_start=0, segment_end=None, yuv=False,
            matrix="bt601") -> np.ndarray:
     """Use the fast engine for native layers and OpenCV for everything else."""
     if yuv and matrix == "bt601" and stack.effects:
         def fallback(image, op):
-            return apply_sample(image, op, frame=frame, scope=id(stack), maps=maps, yuv=True, progress=frame / frame_count)
+            return apply_sample(image, op, frame=frame, yuv=True, progress=frame / frame_count)
 
         end = frame_count if segment_end is None else segment_end
         height, width = layer.shape[:2]
@@ -29,7 +28,7 @@ def _stack(layer, stack, frame, *, frame_count, segment_start=0, segment_end=Non
         if wait is not None:
             return wait()
     return render_stack(layer, stack, frame, frame_count=frame_count, segment_start=segment_start,
-                        segment_end=segment_end, maps=maps, yuv=yuv, matrix=matrix)
+                        segment_end=segment_end, yuv=yuv, matrix=matrix)
 
 
 def composite_frame(
@@ -83,7 +82,6 @@ def render_transition_frame(
     *,
     yuv: bool = False,
     matte: Optional[np.ndarray] = None,
-    maps: Optional[MapReader] = None,
 ) -> np.ndarray:
     """Render a validated transition at an absolute output frame.
 
@@ -111,7 +109,6 @@ def render_transition_frame(
         cut_frame=window.cut - window.start,
         yuv=yuv,
         matte=matte,
-        maps=maps,
     )
 
 
@@ -157,7 +154,6 @@ def render_recipe_frame(
     cut_frame: Optional[int] = None,
     yuv: bool = False,
     matte: Optional[np.ndarray] = None,
-    maps: Optional[MapReader] = None,
 ) -> np.ndarray:
     """Compose one local VFX frame using lazily supplied visual inputs.
 
@@ -181,7 +177,6 @@ def render_recipe_frame(
                 frame_count=frame_count,
                 segment_start=start,
                 segment_end=end,
-                maps=maps,
                 yuv=yuv,
                 matrix=recipe.blend_matrix,
             )
@@ -225,7 +220,6 @@ def render_recipe_frame(
         recipe.post,
         frame,
         frame_count=frame_count,
-        maps=maps,
         yuv=yuv,
         matrix=recipe.blend_matrix,
     )

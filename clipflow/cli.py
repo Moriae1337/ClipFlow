@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(
         dest="command",
         help="Available commands",
-        metavar="{live,doctor,blender,graphics-trust,vfx-trust}",
+        metavar="{live,doctor,blender,vfx-trust}",
         parser_class=cast(
             type[argparse.ArgumentParser], partial(argparse.ArgumentParser, allow_abbrev=False)
         ),
@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
     live = subparsers.add_parser("live", help="Watch local preview renders or publish a finished MP4.")
     live.add_argument("video", nargs="?", type=Path, help="Open a local video as V0.")
     live.add_argument("--project", type=Path, help="Open a ClipFlow workspace and its output/live history.")
-    live.add_argument("--folder", type=Path, default=Path("output/live"), help="Dedicated preview directory.")
+    live.add_argument("--folder", type=Path, help="Dedicated preview directory.")
     live.add_argument("--begin", metavar="TITLE", help="Start a new preview session; alone it also opens the player.")
     live.add_argument("--status", metavar="TEXT", help="Report the current public task without opening a window.")
     live.add_argument("--phrase", metavar="TEXT",
@@ -46,13 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = subparsers.add_parser("doctor", help="Check the local MCP server and workspace.")
     doctor.add_argument("--workspace", type=Path, default=Path.cwd())
-    doctor.add_argument("--video", help="Workspace video with audio and at least one second of media")
+    doctor.add_argument("--video", help="Check local decoding of workspace video and audio")
     doctor.add_argument("--full", action="store_true", help="Probe local weights, GPU and output access")
     doctor.add_argument("--require-model", action="append", default=[], help="Require a local profile, repeatable")
 
     blender = subparsers.add_parser("blender", help="Review or run a trusted Blender scene.")
-    blender.add_argument("action", choices=["preview", "render", "live"],
-                         help="With Graphics trust enabled, live batches run immediately.")
+    blender.add_argument("action", choices=["preview", "render"])
     blender.add_argument("--request", type=Path, required=True, help="Workspace JSON request.")
     blender.add_argument("--approve-sha256", help="Execute only the reviewed input digest.")
 
@@ -60,9 +59,6 @@ def build_parser() -> argparse.ArgumentParser:
     vfx.add_argument("action", choices=("allow", "status", "revoke"))
     vfx.add_argument("id")
     vfx.add_argument("--workspace", type=Path, default=Path.cwd())
-
-    trust = subparsers.add_parser("graphics-trust", help="Manage Graphics trust for all projects.")
-    trust.add_argument("action", choices=["status", "allow", "revoke"], nargs="?", default="status")
 
     # Internal commands used by frozen desktop builds instead of `python -m` or `python -c`.
     download = subparsers.add_parser("download-model")
@@ -72,30 +68,48 @@ def build_parser() -> argparse.ArgumentParser:
     worker.add_argument("scope")
     worker.add_argument("mode")
 
+    subparsers.add_parser("antigravity-hook")
+
     return parser
 
 
 async def _diagnose(args: argparse.Namespace) -> dict:
-    """Verify discovery, invocation and optional paired media transport through stdio."""
+    """Verify MCP discovery and optionally decode local picture and sound."""
+    from clipflow.agent import project
+    from clipflow.agent.capabilities import get_capabilities, health_report
+    from clipflow.core.workspace import Workspace
     from clipflow.sdk import editing_session
 
     required = args.require_model
     async with editing_session(args.workspace) as session:
         tools = sorted(tool.name for tool in (await session.list_tools()).tools)
-        context = await session.call_tool("project_context", {"guide_for": "health"} if args.full or required else {})
-        if context.isError:
-            raise RuntimeError("project_context failed in the local stdio client")
-        info = json.loads(context.content[0].text)
+        ws = Workspace(args.workspace)
+        info = health_report(ws) if args.full or required else get_capabilities(ws)
+        info["services"] = api_keys.refresh()
+        info["configured_agents"] = {
+            "codex": settings.agent_status()["connected"],
+            "claude": settings.claude_status(ws.root)["connected"],
+            "gemini": settings.gemini_status(ws.root)["connected"],
+        }
+        if defaults := project.summary():
+            info["defaults"] = defaults
         result = dict(tools=tools, context=info, client="local stdio", host_approval="untested")
         if args.video:
-            response = await session.call_tool("review_edit", {
-                "action": "sync", "options": {"video": args.video, "start": 0, "end": 1, "frames": 2}
-            })
-            media = {p.type for p in response.content if getattr(p, "data", None)}
-            result["media"] = not response.isError and {"image", "audio"} <= media
+            import av
+
+            try:
+                path = ws.video(args.video, allow_generated=True)
+                with av.open(str(path)) as media:
+                    streams = media.streams
+                    result["media"] = bool(streams.video and streams.audio and next(media.decode(video=0), None))
+                if result["media"]:
+                    with av.open(str(path)) as media:
+                        result["media"] = next(media.decode(audio=0), None) is not None
+            except (OSError, ValueError, av.FFmpegError):
+                result["media"] = False
         result["missing_models"] = [name for name in required
                                     if info.get("models", {}).get(name, {}).get("status") != "present"]
-        result["ok"] = ({"project_context", "inspect_scene", "review_edit", "export_edit"} <= set(tools)
+        result["ok"] = ({"prepare_audio", "edit_visuals", "review_edit", "search_online"} == set(tools)
                         and not result["missing_models"] and result.get("media", True)
                         and all(info["executables"].values()) and info.get("writable", True)
                         and not info.get("warning"))
@@ -116,29 +130,6 @@ def _doctor(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
-def _graphics_trust(args: argparse.Namespace) -> int:
-    """Require interactive consent before enabling Graphics trust for all projects."""
-    from clipflow.core import graphics_trust
-
-    try:
-        if args.action == "allow" and not graphics_trust.allowed():
-            if not sys.stdin or not sys.stdin.isatty() or not sys.stdout.isatty():
-                print("Enable Graphics trust in ClipFlow Live or an interactive terminal.", file=sys.stderr)
-                return 1
-            print(graphics_trust.WARNING)
-            if input("Type ALLOW ALL to trust graphics in all projects: ") != "ALLOW ALL":
-                print("Cancelled.")
-                return 1
-            graphics_trust.allow()
-        elif args.action == "revoke":
-            graphics_trust.revoke()
-        print("Graphics trust for all projects: " + ("allowed" if graphics_trust.allowed() else "off"))
-        return 0
-    except (EOFError, OSError, ValueError, RuntimeError) as error:
-        print(f"Cannot manage graphics trust: {error}", file=sys.stderr)
-        return 1
-
-
 def main(argv: Optional[list[str]] = None) -> int:
     """Parse a command and dispatch to its owning command family.
 
@@ -151,33 +142,34 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not args.command:
         parser.print_help()
         return 0
-    if args.command == "doctor":
-        return _doctor(args)
-    if args.command == "graphics-trust":
-        return _graphics_trust(args)
+    if args.command == "antigravity-hook":
+        from clipflow.agent import antigravity
+
+        return antigravity.main()
     if args.command == "vfx-trust":
         from clipflow.picture.effects.python.runtime import manage
 
         return manage(args)
+    if args.command == "download-model":
+        return import_module("clipflow.setup.models").main([args.profile])
     settings.apply()
+    if args.command == "doctor":
+        return _doctor(args)
     # The player reads keys on demand in Settings. A slow credential store must not delay playback.
     if args.command != "live":
         api_keys.apply()
-    if args.command == "download-model":
-        return import_module("clipflow.setup.models").main([args.profile])
     if args.command == "sfx-worker":
         import_module("clipflow.sound.sfx.worker").main(args.workspace, args.scope, args.mode)
         return 0
-    handlers = {
-        "live": ("live", "handle_live"),
-        "blender": ("blender", "handle_blender"),
-    }
-    target = handlers.get(args.command)
-    if target is None:
-        return 0
-    family, handler_name = target
-    module = import_module(f"clipflow.agent.{family}_command")
-    return getattr(module, handler_name)(args)
+    if args.command == "live":
+        from clipflow.agent.live_command import handle_live
+
+        return handle_live(args)
+    if args.command == "blender":
+        from clipflow.agent.blender_command import handle_blender
+
+        return handle_blender(args)
+    raise ValueError(f"Unknown command: {args.command}")
 
 
 if __name__ == "__main__":

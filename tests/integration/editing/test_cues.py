@@ -13,7 +13,7 @@ def local_models(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
-def test_rank_requires_clap_and_valid_query(tmp_path, monkeypatch, local_models):
+def test_rank_requires_clap_and_valid_query(tmp_path, local_models):
     ws = Workspace(tmp_path)
     with pytest.raises(ValueError, match="download CLAP"):
         rank_sfx(ws, "wind", ["."])
@@ -73,10 +73,7 @@ def test_motion():
     frames[-1] = rng.uniform(0, 255, scene.shape).astype("float32")
     result = _motion([(i / 24, f) for i, f in enumerate(frames)], [0.4, 0.4, 0.6, 0.6])
     rows = result["frames"]
-    print(
-        result["contact_review_at"],
-        [(round(r["dx_px"], 2), r["mouth_activity"], r["interpolation_review"]) for r in rows],
-    )
+    assert all({"dx_px", "mouth_activity", "interpolation_review"} <= row.keys() for row in rows)
     assert all(
         r["dx_px"] > 2.8 and r["raw_mouth_mae"] > 10 and r["mouth_activity"] is False for r in rows[:8]
     )
@@ -122,7 +119,7 @@ def test_adaptive_registration_flags_motion_and_abstains():
     assert rows[5]["acceleration_px_s2"] is rows[6]["acceleration_px_s2"] is None
 
 
-@pytest.mark.parametrize("first_batch", [0, 0.5, None])
+@pytest.mark.parametrize("first_batch", [0, 0.5, 8, None])
 def test_detached_search_waits_only_for_first_available_library(tmp_path, monkeypatch, first_batch):
     from clipflow.sound.sfx import registry, sound_cues, sound_search
 
@@ -145,14 +142,15 @@ def test_detached_search_waits_only_for_first_available_library(tmp_path, monkey
         hits = [{"path": "shared:sfx/ice.wav"}] if progress["indexed"] else []
         return dict(progress, results=hits, matched=len(hits), skipped=[])
 
-    monkeypatch.setattr(registry, "default_folders", lambda: ["mine", "shared:sfx"])
+    libraries = [registry.LocalSFX(ws, [folder]) for folder in ("mine", "shared:sfx")]
+    monkeypatch.setattr(sound_cues, "default_libraries", lambda workspace: libraries)
     monkeypatch.setattr(sound_search, "ClapBackend", lambda ws: object())
     monkeypatch.setattr(sound_search.service(ws), "control", control)
     monkeypatch.setattr(sound_search, "search_index", search)
     monkeypatch.setattr(sound_cues, "monotonic", lambda: sum(waits))
     monkeypatch.setattr(sound_cues, "sleep", waits.append)
     result = rank_sfx(ws, "crackle", None, 4, refresh=True, tags=["ice"])
-    assert sum(waits) == (3 if first_batch is None else first_batch)
+    assert sum(waits) == (12 if first_batch is None else first_batch)
     assert result["partial"] and result["matched"] == int(first_batch is not None)
     assert searches == [("mine", True), ("shared:sfx", True)] + ([("shared:sfx", False)] if first_batch else [])
 
@@ -170,8 +168,7 @@ def test_partial_does_not_imply_indexing(tmp_path, monkeypatch, state):
 
 
 def test_own_sounds_lead_but_the_shared_library_keeps_half_of_the_answer(tmp_path, monkeypatch, choose_project_folder):
-    from clipflow.core.workspace import Workspace
-    from clipflow.sound.sfx import sound_cues, sound_search
+    from clipflow.sound.sfx import sound_search
 
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(tmp_path / "data"))
     (tmp_path / "data/sfxs").mkdir(parents=True)
@@ -184,12 +181,15 @@ def test_own_sounds_lead_but_the_shared_library_keeps_half_of_the_answer(tmp_pat
         return dict(state="indexing" if name == folder else "ready", partial=name == folder, matched=found[name],
                     results=[dict(path=f"{name}/{i}.wav") for i in range(found[name])][:limit], skipped=[])
 
+    def search_hits():
+        return rank_sfx(Workspace(tmp_path), "hit", None, 4)
+
     monkeypatch.setattr(sound_search, "search_index", search)
-    report = sound_cues.rank_sfx(Workspace(tmp_path), "hit", None, 4)
+    report = search_hits()
     assert [r["path"] for r in report["results"]] == [folder + "/0.wav", folder + "/1.wav",
                                                       "shared:sfx/0.wav", "shared:sfx/1.wav"]
     assert (report["state"], report["partial"], report["matched"]) == ("indexing", True, 8)
     found["shared:sfx"] = 1
-    assert len(sound_cues.rank_sfx(Workspace(tmp_path), "hit", None, 4)["results"]) == 4
+    assert len(search_hits()["results"]) == 4
     choose_project_folder(None)
-    assert [r["path"] for r in sound_cues.rank_sfx(Workspace(tmp_path), "hit", None, 4)["results"]] == ["shared:sfx/0.wav"]
+    assert [r["path"] for r in search_hits()["results"]] == ["shared:sfx/0.wav"]

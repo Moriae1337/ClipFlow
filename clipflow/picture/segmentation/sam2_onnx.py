@@ -23,8 +23,9 @@ def complete(folder: Path) -> bool:
     return all((folder / name).is_file() for name in (*(f"{graph}.onnx" for graph in GRAPHS), CONSTANTS))
 
 
-def _sine(positions: np.ndarray, size: int = 256) -> np.ndarray:
-    half = size // 2
+def _sine(positions: np.ndarray) -> np.ndarray:
+    """Encode pointer ages in the 256 channels expected by memory attention."""
+    half = 128
     scale = 10000.0 ** (2 * (np.arange(half, dtype=np.float32) // 2) / half)
     angles = positions[:, None] / scale
     return np.concatenate([np.sin(angles), np.cos(angles)], -1).astype(np.float32)

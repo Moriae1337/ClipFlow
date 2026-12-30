@@ -37,7 +37,7 @@ runs:
         curl -fsSL --retry 3 -o ffmpeg.zip \
           https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-essentials_build.zip
         echo "db580001caa24ac104c8cb856cd113a87b0a443f7bdf47d8c12b1d740584a2ec  ffmpeg.zip" | sha256sum -c -
-        unzip -q ffmpeg.zip
+        "$SYSTEMROOT/System32/tar.exe" -xf ffmpeg.zip # The runner has no unzip, and Git's tar cannot read ZIP.
         mv ffmpeg-8.1.2-essentials_build ffmpeg
 
     - name: Use FFmpeg and the Windows fonts
@@ -59,7 +59,10 @@ runs:
     - name: Install FFmpeg on macOS
       if: inputs.media == 'true' && runner.os == 'macOS'
       shell: bash
-      run: brew install --quiet ffmpeg
+      # The plain formula lacks zscale and rubberband, which grading and pitch changes need.
+      run: | # zizmor: ignore[github-env]
+        brew install --quiet ffmpeg-full
+        echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"
 
     - name: Check FFmpeg
       if: inputs.media == 'true'

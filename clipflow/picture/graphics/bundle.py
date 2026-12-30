@@ -4,8 +4,10 @@ import json
 import shutil
 from pathlib import Path, PureWindowsPath
 
-from clipflow.core.contracts.layer import GraphicsSource
+from clipflow.core.contracts.graphics import GraphicsSource
 from clipflow.core.files import digest_json, direct, file_digest, write_json_atomic
+from clipflow.core.workspace import Workspace
+from clipflow.picture.graphics.sources import MAX_METADATA_BYTES, save_graphics_source
 
 MANIFEST = "manifest.json"
 MOVIE = "title.mov"
@@ -22,7 +24,7 @@ def _file(root, name):
 
 def _read(root, name):
     path = _file(root, name)
-    if path.stat().st_size > 8 * 1024 * 1024:
+    if path.stat().st_size > MAX_METADATA_BYTES:
         raise ValueError("Graphics metadata exceeds 8 MiB")
     return path.read_bytes()
 
@@ -66,6 +68,17 @@ def _snapshot(root):
 def record_render(root: Path) -> None:
     """Bind the original inputs to the finished render before publishing it."""
     write_json_atomic(root / MANIFEST, _snapshot(root), overwrite=False)
+
+
+def publish_render(ws: Workspace, root: Path, final: Path, source: GraphicsSource) -> dict[str, str]:
+    """Publish the complete revision only after verifying its movie and dependencies."""
+    save_graphics_source(ws, (root / MOVIE).relative_to(ws.root).as_posix(), source)
+    record_render(root)
+    root.rename(final)
+    return {
+        "media": (final / MOVIE).relative_to(ws.root).as_posix(),
+        "metadata": (final / SIDECAR).relative_to(ws.root).as_posix(),
+    }
 
 
 def inventory(root: Path) -> dict:

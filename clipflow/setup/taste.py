@@ -146,10 +146,14 @@ def remember(rule: Optional[str] = None, replace: Optional[str] = None) -> dict:
     if path is None:
         raise ValueError("Memory is off. The user can turn it on in the player's Settings, where it also needs the Global folder.")
     if rule is None and replace is None:
-        rules = _rules(_lines(path))
-        return dict(rules=rules, free=max(0, MAX_RULES - len(rules)))
+        return _summary(_lines(path))
     with _writing(path):
         return _change(path, rule, replace)
+
+
+def _summary(lines: list[str]) -> dict:
+    rules = _rules(lines)
+    return dict(rules=rules, free=max(0, MAX_RULES - len(rules)))
 
 
 def _change(path: Path, rule: Optional[str], replace: Optional[str]) -> dict:
@@ -178,5 +182,4 @@ def _change(path: Path, rule: Optional[str], replace: Optional[str]) -> dict:
     staging = path.with_suffix(".part")
     staging.write_text("\n".join(lines) + "\n", encoding="utf-8")
     move_settled(os.replace, staging, path)
-    rules = _rules(lines)
-    return dict(rules=rules, free=max(0, MAX_RULES - len(rules)))
+    return _summary(lines)
