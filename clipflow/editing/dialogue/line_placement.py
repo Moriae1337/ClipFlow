@@ -5,7 +5,7 @@ import math
 import re
 from fractions import Fraction
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from clipflow.core import processes
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
@@ -116,7 +116,7 @@ def find_lines(video: Path | str, start: float, end: float, *, catalog: Path | s
         result["transcript_id"] = revision
         singles = [dict(segments=[row["line"]]) for row in lines]
         for row, span in zip(lines, measure(analysis, singles)):
-            index = row["line"]
+            index = cast(int, row["line"])
             row["words"] = [dict(index=i, word=w.word, start=w.start, end=w.end)
                             for i, w in enumerate(analysis.segments[index].words)]
             row.update(

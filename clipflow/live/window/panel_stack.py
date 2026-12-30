@@ -42,7 +42,14 @@ class PanelStack(QObject):
         if name == "settings":
             from clipflow.live.window.panels.settings_panel import SettingsPanel
 
-            return SettingsPanel(w.stage, w.session, w.background, w.show_message, w.formats.picked)
+            panel = SettingsPanel(w.stage, w.session, w.background, w.show_message, w.formats.picked)
+            if w.updates is not None:
+                from PySide6.QtWidgets import QPushButton
+
+                button = QPushButton("Updates")
+                button.clicked.connect(w.updates.open)
+                panel.header.addWidget(button)
+            return panel
         if name == "library":
             from clipflow.live.window.panels.library_panel import LibraryPanel
 

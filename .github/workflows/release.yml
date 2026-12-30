@@ -37,7 +37,13 @@ jobs:
       - name: Read app version
         id: meta
         shell: bash
-        run: echo "version=$(uv run --no-sync python packaging/build.py version)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(uv run --no-sync python packaging/build.py version)
+          test "$version" = "$(uv run --no-sync python -c 'import clipflow; print(clipflow.__version__)')"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build frozen bundle (Windows with FFmpeg)
         if: runner.os == 'Windows'
@@ -89,6 +95,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
+          PYTHONIOENCODING: utf-8
           APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           $setup = "dist\installers\ClipFlow-$env:APP_VERSION-windows-x64-setup.exe"

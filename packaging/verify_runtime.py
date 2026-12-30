@@ -158,7 +158,7 @@ def verify(bundle: Path) -> None:
             workspace = home / "data/clipflow/workspace"
             tools = Path("/usr/bin")
         report = subprocess.check_output(
-            [executables / f"clipflow{suffix}", "live", "--check"], cwd=home, env=env, text=True, timeout=60
+            [executables / f"clipflow{suffix}", "live", "--check"], cwd=home, env=env, encoding="utf-8", timeout=60
         )
         print(report)
         if os.path.normcase(tools / f"ffmpeg{suffix}") not in os.path.normcase(report):

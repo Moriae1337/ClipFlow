@@ -23,6 +23,11 @@ _TTL = 24 * 60 * 60
 _MAX_BYTES = 1_000_000
 
 
+def _fresh(path: Path) -> bool:
+    """Allow a small difference between Windows file timestamps and the system clock."""
+    return path.is_file() and -1 <= time() - path.stat().st_mtime < _TTL
+
+
 def _request(key: str, params: dict) -> dict:
     """Keep credentials on the fixed HTTPS origin and out of error reports."""
     connection = HTTPSConnection("pixabay.com", timeout=8)
@@ -159,7 +164,7 @@ class PixabayOverlays:
         folder = self.workspace.root / "output" / "mcp" / "pixabay_search"
         path = self.workspace.contained(folder / (digest_json(params) + ".json"))
         with _LOCK:
-            if path.is_file() and 0 <= time() - path.stat().st_mtime < _TTL:
+            if _fresh(path):
                 result = json.loads(path.read_text(encoding="utf-8"))
             else:
                 try:
@@ -179,7 +184,7 @@ class PixabayOverlays:
         if not token:
             raise ValueError("Set PIXABAY_API_KEY to access Pixabay")
         cache = self.workspace.contained(self.workspace.root / "output" / "mcp" / "pixabay_ids" / f"{key}.json")
-        if cache.is_file() and 0 <= time() - cache.stat().st_mtime < _TTL:
+        if _fresh(cache):
             item = json.loads(cache.read_text(encoding="utf-8"))
         else:
             data = _request(token, {"id": key, "safesearch": "true"})
