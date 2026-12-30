@@ -1,3 +1,4 @@
+import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 
@@ -32,6 +33,31 @@ def test_new_project_gets_the_skills_once(ws, source):
     for name in ("CLAUDE.md", "GEMINI.md"):
         assert (ws.root / name).read_text().strip() == "@AGENTS.md"
     assert install_skills(ws, source) == []
+
+
+@pytest.mark.parametrize("skill", [SKILL, CLAUDE_SKILL])
+def test_upgrade_removes_only_unchanged_retired_references(ws, source, skill):
+    refs = (source / skill).parent / "references"
+    refs.mkdir()
+    for name in ("old.md", "edited.md"):
+        (refs / name).write_text("first")
+    install_skills(ws, source)
+    local = (ws.root / skill).parent / "references"
+    (local / "edited.md").write_text("mine")
+    (local / "private.md").write_text("first")
+    record = ws.root / ".agents/skills/.clipflow.json"
+    known = json.loads(record.read_text())
+    old = (local / "old.md").relative_to(ws.root).as_posix()
+    (ws.root / "notes.md").write_text("first")
+    known["notes.md"] = known[old]
+    record.write_text(json.dumps(known))
+    shutil.rmtree(refs)
+    assert install_skills(ws, source) == []
+    assert not (local / "old.md").exists()
+    assert old not in json.loads(record.read_text())
+    assert (local / "edited.md").read_text() == "mine"
+    assert (local / "private.md").read_text() == "first"
+    assert (ws.root / "notes.md").read_text() == "first"
 
 
 def test_concurrent_clients_install_once_and_keep_the_update_record(ws, source):

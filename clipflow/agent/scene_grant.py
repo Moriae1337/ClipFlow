@@ -9,7 +9,7 @@ from clipflow.picture.graphics.graphics_revisions import scene_grant, scene_hash
 
 
 def main():
-    """Generate a grant for manual installation in the MCP host environment."""
+    """Generate a grant for `CLIPFLOW_TRUSTED_SCENES` in the process running the edit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scene", type=Path)
     parser.add_argument("--engine", choices=("blender", "hyperframes"), required=True)

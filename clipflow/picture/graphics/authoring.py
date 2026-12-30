@@ -77,7 +77,7 @@ def create_graphics_scene(
     width: int, height: int, fps: int | Fraction, duration_frames: int,
     gsap: str | Path | None = None,
 ) -> dict:
-    """Create a new animated scene and return its MCP render options.
+    """Create a new animated scene and return its local render settings.
 
     Args:
         gsap: Local GSAP script to copy for HyperFrames. The installed one is used by default.

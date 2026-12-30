@@ -1,12 +1,10 @@
 """Serve the player window: the version on screen, its notes and the panels beside it."""
 
-import json
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from clipflow.live.edits import projects as live_projects
-from clipflow.live.edits.identity import revision_key
 from clipflow.live.edits.open_video import open_video
 from clipflow.live.edits.versions import current_session, session_files
 from clipflow.live.frame_index import FrameIndex
@@ -17,15 +15,8 @@ from clipflow.live.session.settings_requests import SettingsRequests
 from clipflow.setup import taste
 
 
-def _navigation(folder, path, clock):
+def _navigation(path: Path, clock: FrameIndex) -> dict:
     info = live_feedback.read_navigation(path)
-    if not info and folder.name == "live" and folder.parent.name == "output":
-        # Recover project links for snapshots created before the navigation sidecar existed.
-        for original in (folder.parent / "mcp").glob("project-*/preview.mp4"):
-            alias = folder / f".origin-{revision_key(original)}.json"
-            if alias.is_file() and not alias.is_symlink() and json.loads(alias.read_text(encoding="utf8")) == revision_key(path):
-                info = live_feedback.navigation(original)
-                break
     if info.get("frames") != len(clock.times) or abs(info.get("fps", 0) - clock.fps) > 0.001:
         return {}
     return info
@@ -81,7 +72,7 @@ class ReviewSession:
 
     def _load(self, revision, path):
         clock = FrameIndex(path)
-        return clock, _navigation(self.folder, path, clock)
+        return clock, _navigation(path, clock)
 
     def title(self) -> str:
         """The name of the edit on screen."""

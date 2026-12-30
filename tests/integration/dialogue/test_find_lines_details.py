@@ -2,15 +2,13 @@
 
 import asyncio
 import json
-from pathlib import Path
 
 import pytest
 
-from clipflow.agent.project import revise_dialogue
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
 from clipflow.core.files import fingerprint_source
 from clipflow.core.workspace import Workspace
-from clipflow.editing.dialogue.line_placement import find_lines, line_spans
+from clipflow.editing.dialogue.line_placement import find_lines
 from clipflow.sound.transcripts import open_transcripts, save_transcript
 
 
@@ -40,11 +38,11 @@ def source(tmp_path):
     )
     with open_transcripts(catalog) as database:
         revision = save_transcript(database, fingerprint_source(video), analysis)
-    return video, catalog, analysis, revision
+    return video, catalog, revision
 
 
-def test_explicit_evidence_matches_placement(source):
-    video, catalog, analysis, revision = source
+def test_explicit_evidence_matches_selections(source):
+    video, catalog, revision = source
     basic = find_lines(video, 0, 12, catalog=catalog)
     assert basic == find_lines(video, 0, 12, catalog=catalog, include_details=False)
     assert set(basic) == {"range", "lines"}
@@ -63,37 +61,35 @@ def test_explicit_evidence_matches_placement(source):
     assert [r["timing_basis"] for r in rows] == ["words", "words", "words", "segment", "words"]
     assert rows[0]["single_line"] == {"source_start": 0.88, "source_end": 1.95, "duration": 1.07}
     assert rows[-1]["single_line"]["source_end"] == 12
-    for original, row in zip(basic["lines"], rows):
+    selections = [dict(segments=[row["line"]]) for row in rows]
+    measured = find_lines(video, 0, 12, catalog=catalog, selections=selections)["selections"]
+    for original, row, span in zip(basic["lines"], rows, measured, strict=True):
         assert {key: row[key] for key in original} == original
-        span = line_spans(analysis, [dict(segments=[row["line"]], at_clip=1)])[0]
         for key, value in row["single_line"].items():
             assert value == pytest.approx(span[key], abs=1e-6)
     assert find_lines(video, 9, 11, catalog=catalog, include_details=True)["lines"] == []
 
 
-def test_python_revision_uses_selected_transcript_and_preserves_picture(source, tmp_path, monkeypatch):
-    video, catalog, _, revision = source
-    monkeypatch.setattr("clipflow.editing.dialogue.source_audio.muted_spans", lambda path: [])
-    clip = dict(asset_path=str(video), source_start=0, source_end=12, timeline_start=0, timeline_end=12)
-    plan = tmp_path / "cut.edit_plan.json"
-    picture = dict(music_path=str(tmp_path / "bed.wav"), music_start=0, music_end=12, clips=[clip])
-    plan.write_text(json.dumps(picture), encoding="utf8")
-    ws = Workspace(tmp_path)
-    line = dict(segments=[4], at_clip=0, transcript_id=revision)
-    (tmp_path / "cut.check.json").write_text("invalid")
-    (tmp_path / "cut.chapter.json").write_text("invalid")
-    result = revise_dialogue(ws, plan.name, [line], catalog.name, include_words=True)
-    assert json.loads(Path(result["words_path"]).read_text(encoding="utf8"))["transcript_id"] == revision
-    next_plan = Path(result["plan"])
-    assert not (next_plan.parent / "cut.check.json").exists()
-    assert not (next_plan.parent / "cut.chapter.json").exists()
-    assert next_plan != plan and next_plan.read_bytes() == plan.read_bytes()
-    assert result["voices"][0]["text"] == "No words"
-    assert result["voices"][0]["song_start"] == 0
-    with pytest.raises(ValueError, match="unknown at_clip"):
-        revise_dialogue(ws, plan.name, [dict(line, at_clip=1)], catalog.name)
-    with pytest.raises(ValueError, match="transcript_id changed"):
-        revise_dialogue(ws, plan.name, [dict(line, transcript_id="outdated")], catalog.name)
+def test_joined_segments_keep_the_tail_after_the_last_word(source: tuple) -> None:
+    video, catalog, _ = source
+    result = find_lines(video, 0, 12, catalog=catalog, selections=[dict(segments=[2, 3]), dict(segments=[4])])
+    joined, single = result["selections"]
+    assert joined["text"] == "Big gap abcabcabc"
+    assert joined["source_end"] == 6.75
+    assert single["source_end"] == 9.5
+
+
+@pytest.mark.parametrize(("selection", "error"), [
+    (dict(segments=[1, 6]), "not in the transcript"),
+    (dict(segments="0"), "whole numbers"),
+    (dict(source=[0, 2], segments=[0]), "source is exact"),
+    (dict(source=[0, 15]), "inside the video"),
+    (dict(source=[False, 1]), "nonnegative finite seconds"),
+])
+def test_invalid_selection(source: tuple, selection: dict, error: str) -> None:
+    video, catalog, _ = source
+    with pytest.raises(ValueError, match=error):
+        find_lines(video, 0, 12, catalog=catalog, selections=[selection])
 
 
 def test_lines_transcribe_once_on_demand(tmp_path, monkeypatch):

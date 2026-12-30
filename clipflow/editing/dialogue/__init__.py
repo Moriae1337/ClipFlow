@@ -1,1 +1,1 @@
-"""Find, time and place original dialogue in a cut."""
+"""Find and measure spoken excerpts in source time."""

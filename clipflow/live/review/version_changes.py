@@ -123,28 +123,37 @@ _LIMIT = 16_777_216
 _EPS = 1e-3
 
 
-def project_for(video: Path) -> Optional[dict]:
-    """Return the project plan rendered as the whole of `video`, or None when it cannot be matched."""
+def rendered_project(video: Path) -> Optional[tuple[dict, int]]:
+    """Match a full project render to its plan and reported frame count."""
     plan, report = video.with_name("project.json"), video.with_name("report.json")
     try:
         if not plan.is_file() or not report.is_file():
             return None
         if any(p.is_symlink() or p.stat().st_size > _LIMIT for p in (plan, report)):
             return None
+        from clipflow.editing.project.script_render import is_script_render
+
+        # A script can replace the video without replacing a previous project's report.
+        if is_script_render(video):
+            return None
         meta = json.loads(report.read_text(encoding="utf8"))
-        if meta.get("start") or meta.get("end") != meta.get("total") or Path(meta["output"]).name != video.name:
+        if meta["start"] or meta["end"] != meta["total"] or Path(meta["output"]).name != video.name:
             return None
         data = json.loads(plan.read_text(encoding="utf8"))
-        return data if isinstance(data, dict) and isinstance(data.get("edit"), dict) else None
+        return (data, meta["total"]) if isinstance(data, dict) and isinstance(data.get("edit"), dict) else None
     except (OSError, ValueError, LookupError, TypeError):
         return None
 
 
-def save_plan(source: Path, snapshot: Path) -> None:
-    """Keep the project plan of `source` beside its published `snapshot`, when there is one."""
-    data = project_for(source)
-    if data is not None:
-        write_json_atomic(snapshot.parent / f".plan-{revision_key(snapshot)}.json", data)
+def project_for(video: Path) -> Optional[dict]:
+    """Return the plan rendered as the whole of the video, if known."""
+    render = rendered_project(video)
+    return render[0] if render else None
+
+
+def save_plan(snapshot: Path, plan: dict) -> None:
+    """Keep the matching plan beside the published snapshot."""
+    write_json_atomic(snapshot.parent / f".plan-{revision_key(snapshot)}.json", plan)
 
 
 def read_plan(snapshot: Path) -> Optional[dict]:

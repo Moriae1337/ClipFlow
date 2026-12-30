@@ -91,8 +91,13 @@ def _plans(folder: Path, but: set[str]) -> list[str]:
     if not folder.is_dir():
         return []
     mine = {revision_key(path) for key, path in revisions(folder).items() if key in but}
-    return _texts([path for kind in ("plan", "anchors", "cuts") for path in folder.glob(f".{kind}-*.json")
-                   if path.stem.split("-", 1)[1] not in mine])
+    # Protect references in any revision sidecar, even when Live no longer reads that format.
+    paths = []
+    for path in folder.glob(".*-*.json"):
+        key = path.stem.rsplit("-", 1)[-1]
+        if re.fullmatch("[a-f0-9]{64}", key) and key not in mine and not path.is_symlink():
+            paths.append(path)
+    return _texts(paths)
 
 
 def remove_old_previews(root: Path, keep: str) -> dict:

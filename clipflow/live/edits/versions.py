@@ -65,16 +65,20 @@ def staged_snapshot(source: Path, folder: Path):
             staging.rename(final)
             revisions(folder)  # Record the lasting identity before anything refers to it.
             identity.link_snapshot(source, final)
-            from clipflow.live.review.version_changes import save_plan
+            from clipflow.live.review.version_changes import rendered_project, save_plan
 
+            render = rendered_project(source)
+            if render is None:
+                return final
+            plan, frames = render
             try:
-                save_plan(source, final)
+                save_plan(final, plan)
             except OSError:
                 pass  # The change list is optional; the published video stays valid.
             from clipflow.live.review.feedback import save_navigation
 
             try:
-                save_navigation(source, final)
+                save_navigation(final, plan, frames)
             except OSError:
                 pass  # Optional navigation must not invalidate a published video.
             return final

@@ -1,17 +1,12 @@
-"""Revise, preflight, render and deliver scripted projects using the user's Live preferences."""
+"""Preflight, render and deliver scripted projects using the user's Live preferences."""
 
-import hashlib
-import json
 from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
-from pathlib import Path
 from typing import Literal, Optional
-from uuid import uuid4
 
 from clipflow.core.contracts.plan import TimelineClip
 from clipflow.core.contracts.project import ProjectPlan, ReviewPolicy
 from clipflow.core.contracts.sound.audio_timeline import AudioLock
-from clipflow.core.files import digest_json, source_signature
 from clipflow.core.plans import load_project_plan
 from clipflow.core.workspace import Workspace
 from clipflow.live.edits import edit_format
@@ -20,43 +15,6 @@ from clipflow.picture.rendering.stream_info import probe_stream, shown_size
 from clipflow.setup import settings
 
 _PROBED = 8  # Files with the most screen time that decide the footage's format.
-
-
-def _dialogue_revision(workspace: Workspace, plan: Path) -> str:
-    """Fingerprint the dialogue plan, voice track and referenced media before and after revision."""
-    from clipflow.editing.dialogue import speech_review
-
-    media: set[str] = set()
-    data = plan.read_bytes()
-    files: list = [(str(plan), hashlib.sha256(data).hexdigest())]
-    voices = speech_review.cut_artifact(plan, speech_review.VOICES)
-    files.append(hashlib.sha256(voices.read_bytes()).hexdigest() if voices.is_file() else None)
-    edit = json.loads(data)
-    if edit.get("music_path"):
-        media.add(edit["music_path"])
-    for track in ("clips", "dialogue_overlays"):
-        media.update(item["asset_path"] for item in edit.get(track, []) if item.get("asset_path"))
-    for name in sorted(media):
-        source = workspace.contained(workspace.root / name)
-        files.append((name, source_signature(source) if source.is_file() else None))
-    return digest_json(files)
-
-
-def revise_dialogue(workspace: Workspace, plan: str, lines: list, catalog_path: str | None = None,
-                    include_words: bool = False) -> dict:
-    """Replace dialogue for a saved `.edit_plan.json` without changing the original picture or timing."""
-    from clipflow.editing.dialogue import line_revision
-
-    parent = workspace.contained(workspace.root / plan)
-    if not parent.is_file() or not parent.name.endswith(".edit_plan.json"):
-        raise ValueError(f"plan must be a saved .edit_plan.json path: {plan}")
-    revision = _dialogue_revision(workspace, parent)
-    catalog = workspace.catalog(catalog_path)
-    directory = workspace.create_run("cut-" + uuid4().hex)
-    result = line_revision.revise_dialogue(parent, directory / "cut.edit_plan.json", lines, catalog, include_words)
-    if revision != _dialogue_revision(workspace, parent):
-        raise ValueError("Plan changed during dialogue revision. Review the current plan.")
-    return result
 
 
 def _chosen(key: str) -> Optional[str]:

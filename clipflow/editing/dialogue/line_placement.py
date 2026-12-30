@@ -1,26 +1,71 @@
-"""Find spoken lines and place them on the music."""
+"""Find and measure spoken lines in source time."""
 
+import json
+import math
+import re
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any
 
-from clipflow.core.contracts.sound.speech import MOSTLY_SPEECH
+from clipflow.core import processes
+from clipflow.core.contracts.sound.speech import SpeechAnalysis
 from clipflow.core.files import fingerprint_source
-from clipflow.editing.dialogue.source_audio import manual_audio
-from clipflow.editing.dialogue.speech_intervals import (
-    source_speech_fraction,
-    speech_intervals,
-    unreliable_segments,
-)
-from clipflow.editing.dialogue.speech_review import voice_window
 from clipflow.editing.dialogue.voice_selection import measure
 from clipflow.sound import transcripts
 
-PathLike = Union[Path, str]
+MIN_MEAN_WORD_PROBABILITY = 0.5
+# Live 364ae26e: "大 ... 人の仇" had 10 s between its words; such a segment is glued from fragments.
+MAX_WORD_GAP_SECONDS = 2.0
+# A loop is long: "Line 111" or "あああ" can be speech, "おりゆうおりゆうおりゆう" is a Whisper loop.
+_REPETITION_LOOP = re.compile(r"(.{1,4})\1{2,}")
+MIN_LOOP_CHARS = 8
 
 
-def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
-               include_details: bool = False, selections: Optional[List[dict]] = None,
-               inspect_audio: bool = False) -> Dict[str, Any]:
+def _unreliable_segments(analysis: SpeechAnalysis) -> dict[int, str]:
+    """Return segment index -> reason for segments a model should not read as speech.
+
+    Reasons are `low_confidence`, `broken_timing` and `repetition_loop`.
+    """
+    reasons: dict[int, str] = {}
+    for index, segment in enumerate(analysis.segments):
+        words, text = segment.words, "".join(segment.text.split())
+        if words and sum(w.probability for w in words) / len(words) < MIN_MEAN_WORD_PROBABILITY:
+            reasons[index] = "low_confidence"
+        elif any(b.start - a.end > MAX_WORD_GAP_SECONDS for a, b in zip(words, words[1:])):
+            reasons[index] = "broken_timing"
+        elif any(len(m.group(0)) >= MIN_LOOP_CHARS for m in _REPETITION_LOOP.finditer(text)):
+            reasons[index] = "repetition_loop"
+    return reasons
+
+
+def _video_duration(path: Path) -> float:
+    """Read source duration in seconds, skipping attached cover images."""
+    result = processes.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    try:
+        data = json.loads(result.stdout)
+        video = next(s for s in data["streams"] if s["codec_type"] == "video"
+                     and not s.get("disposition", {}).get("attached_pic", 0))
+        duration = video.get("duration")
+        if duration in (None, "N/A"):
+            duration = data.get("format", {}).get("duration")
+        duration = float(duration)
+        rate = Fraction(video["avg_frame_rate"])
+        width, height = int(video["width"]), int(video["height"])
+        if not math.isfinite(duration) or duration <= 0 or rate <= 0 or min(width, height) <= 0:
+            raise ValueError("Invalid video metadata")
+        return duration
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, StopIteration) as error:
+        raise ValueError("Missing or invalid video duration, FPS or dimensions") from error
+
+
+def find_lines(video: Path | str, start: float, end: float, *, catalog: Path | str,
+               include_details: bool = False, selections: list[dict] | None = None,
+               inspect_audio: bool = False) -> dict[str, Any]:
     """List transcript lines of a source range: index, spoken time, text and whether its timing is reliable.
 
     Args:
@@ -45,8 +90,10 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
                 raise ValueError("Source changed during transcription")
             revision = transcripts.save_transcript(database, source_id, analysis)
     if analysis is None:
-        analysis = manual_audio(video, selections)
-    broken = unreliable_segments(analysis)
+        if not selections or not all(isinstance(row, dict) and "source" in row for row in selections):
+            raise ValueError(f"{video.name} has no transcript; use source bounds or request prepare_audio lines first")
+        analysis = SpeechAnalysis(file_path=str(video), duration=_video_duration(video), segments=[])
+    broken = _unreliable_segments(analysis)
     lines = []
     for index, segment in enumerate(analysis.segments):
         a = segment.words[0].start if segment.words else segment.start
@@ -54,9 +101,9 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
         if b > start and a < end and segment.text.strip():
             lines.append(dict(line=index, start=round(a, 2), end=round(b, 2), text=segment.text.strip(),
                               reliable=index not in broken))
-    result: Dict[str, Any] = dict(range=[start, end], lines=lines)
+    result: dict[str, Any] = dict(range=[start, end], lines=lines)
     if selections is not None:
-        result.update(transcript_id=revision, selections=measure(analysis, selections, LINE_TAIL_SECONDS, NEXT_WORD_GAP))
+        result.update(transcript_id=revision, selections=measure(analysis, selections))
     if inspect_audio:
         from clipflow.sound.speech_levels import inspect_delivery
 
@@ -68,7 +115,7 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
     if include_details:
         result["transcript_id"] = revision
         singles = [dict(segments=[row["line"]]) for row in lines]
-        for row, span in zip(lines, measure(analysis, singles, LINE_TAIL_SECONDS, NEXT_WORD_GAP)):
+        for row, span in zip(lines, measure(analysis, singles)):
             index = row["line"]
             row["words"] = [dict(index=i, word=w.word, start=w.start, end=w.end)
                             for i, w in enumerate(analysis.segments[index].words)]
@@ -78,149 +125,3 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
                 single_line={key: round(span[key], 6) for key in ("source_start", "source_end", "duration")},
             )
     return result
-
-
-def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
-    """Resolve padded source spans with either a clip index or a start in original song seconds.
-
-    Raises:
-        ValueError: A malformed line, an unknown segment or a span the phrase policy refuses.
-    """
-    from clipflow.editing.dialogue.voice_selection import resolve
-
-    return resolve(analysis, lines, LINE_TAIL_SECONDS, NEXT_WORD_GAP)
-
-
-SYNC_TOLERANCE = 0.15  # seconds a mouth may drift from its voice before it reads as out of sync
-
-
-def _source_overlap(clip: dict, voice: dict) -> bool:
-    return clip["source_end"] > voice["source_start"] and clip["source_start"] < voice["source_end"]
-
-
-def requires_normal_speed(clip: dict, voice: dict) -> bool:
-    """Return whether a placed voice overlaps its own source footage."""
-    return _source_overlap(clip, voice) and voice_window(clip, voice) is not None
-
-
-def in_sync(clip: dict, voice: dict) -> bool:
-    """Tell whether a clip shows the voice's own source moment at the time the voice plays it."""
-    overlaps = _source_overlap(clip, voice)
-    drift = (clip["timeline_start"] - voice["at"]) - (clip["source_start"] - voice["source_start"])
-    return overlaps and abs(drift) <= SYNC_TOLERANCE
-
-
-def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
-                 voices: Sequence[dict] = ()) -> List[str]:
-    """Name what is wrong with a timed cut, in words the agent can act on.
-
-    Args:
-        voices: Placed lines with `at` (timeline second), `duration` and their source span.
-    """
-    problems = _voice_order(clips, voices)
-    for i, clip in enumerate(clips):
-        if problem := _clip_finding(i, clip, speech or [], voices):
-            problems.append(problem)
-    return problems
-
-
-def _voice_order(clips: List[dict], voices: Sequence[dict]) -> List[str]:
-    """Find lines that run past the edit or into the next line."""
-    end = max((c.get("timeline_end", 0.0) for c in clips), default=0.0)
-    ordered = sorted(voices, key=lambda v: v["at"])
-    problems = [f"line {v['line']} ends {v['at'] + v['duration'] - end:.1f} s after the edit; "
-                "start it at an earlier clip or drop it"
-                for v in ordered if v["at"] + v["duration"] > end + 0.01]
-    return problems + [f"line {b['line']} starts {a['at'] + a['duration'] - b['at']:.1f} s before line "
-                       f"{a['line']} ends; move one of them"
-                       for a, b in zip(ordered, ordered[1:]) if a["at"] + a["duration"] > b["at"] + 0.01]
-
-
-def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices: Sequence[dict]) -> str | None:
-    """Return the first mismatch between visible speech and the voices over a clip."""
-    if clip.get("speed", 1.0) != 1.0:
-        locked = next((v for v in voices if requires_normal_speed(clip, v)), None)
-        if locked is not None:
-            return (f"clip {i} plays its own line {locked['line']} "
-                    f"at {clip['speed']:g}x; use 1.0x to preserve lip sync")
-    source = clip["source_start"], clip["source_end"]
-    synced = [v for v in voices if in_sync(clip, v)]
-    exempt = [(v["source_start"], v["source_end"]) for v in synced]
-    share = source_speech_fraction(*source, speech, exempt=exempt)
-    own = [v for v in voices if _source_overlap(clip, v) and v not in synced]
-    under = [(v, window) for v in voices if (window := voice_window(clip, v)) is not None]
-    if share >= MOSTLY_SPEECH and own:
-        return (f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
-                f"start line {own[0]['line']} at this clip or use another shot")
-    if share >= MOSTLY_SPEECH and under:
-        return (f"clip {i} shows another mouth talking ({share:.0%}) under line "
-                f"{under[0][0]['line']}; pick a quiet shot")
-    # Talk the edit plays no voice over: a line heard over part of the clip covers only that part.
-    rate = clip.get("speed", 1.0)
-    heard = [((a - clip["timeline_start"]) * rate + source[0], (b - clip["timeline_start"]) * rate + source[0])
-             for _, (a, b) in under]
-    silent = source_speech_fraction(*source, speech, exempt=exempt + heard)
-    if silent >= SILENT_MOUTH_SHARE and silent * (source[1] - source[0]) >= SILENT_MOUTH_SECONDS:
-        quiet = quiet_part(*source, speech, exempt)
-        trim = f"trim it to its quiet part ({quiet[0]:.2f}-{quiet[1]:.2f} s), or " if quiet else ""
-        return (f"clip {i} talks in the source ({silent:.0%}) and is silent here: "
-                f"{trim}pick another shot; verify visible speech in motion")
-    # A clip that talks too little as a whole can still have its mouth open exactly where the voice plays.
-    for (v, (a, b)), (source_a, source_b) in zip(under, heard):
-        if v in synced:
-            continue
-        part = source_speech_fraction(source_a, source_b, speech, exempt=exempt)
-        if part >= MOSTLY_SPEECH:
-            return (f"clip {i} shows another mouth talking ({part:.0%}) while line {v['line']} plays "
-                    f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
-    return None
-
-
-LINE_TAIL_SECONDS = 0.5  # a line may ring on this long after its last word, over the next clip if need be
-NEXT_WORD_GAP = 0.05  # and stops this long before the next spoken word
-
-
-SILENT_MOUTH_SHARE = 0.4  # a clip talking this much of its length reads as a mouth moving with no voice
-SILENT_MOUTH_SECONDS = 0.5  # less talk than this is a breath or noise, not a sentence
-
-
-def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
-               exempt: Sequence[Tuple[float, float]] = ()) -> Optional[Tuple[float, float]]:
-    """Return the longest stretch of `[start, end)` with no speech, at least 0.5 s, or `None`."""
-    talk = speech_intervals(start, end, speech, exempt)
-    best, at = None, start
-    for a, b in [*talk, (end, end)]:
-        if a - at >= SILENT_MOUTH_SECONDS and (best is None or a - at > best[1] - best[0]):
-            best = (at, a)
-        at = b
-    return best
-
-
-def place_lines(clips: List[dict], lines: List[dict]) -> List[dict]:
-    """Place voices on the music clock without changing the picture."""
-    voices = []
-    for line in lines:
-        if "relative_clip" in line:
-            k = line["relative_clip"]
-            if not 0 <= k < len(clips):
-                raise ValueError(f"line {line['line']}: unknown at_clip {k}")
-            line = dict(line, at_music=clips[k]["timeline_start"] + line["offset"])
-        at = line["at_music"]
-        if "word_sync" in line:
-            origin, stop = clips[0]["timeline_start"], clips[-1]["timeline_end"]
-            if at < origin - 1e-9 or at + line["duration"] > stop + 1e-9:
-                raise ValueError(f"line {line['line']}: word_sync would trim the selection. "
-                                 "Change the target, padding or word_range.")
-            at = max(origin, at)
-            sync = line["word_sync"]
-            # Match the mixer's millisecond delay without changing the requested picture timing.
-            predicted = origin + round((at - origin) * 1000) / 1000 + sync["source_time"] - line["source_start"]
-            line = dict(line, at_music=at, word_sync=dict(
-                sync, predicted_song_time=round(predicted, 9),
-                delay_error_ms=round((predicted - sync["at_music"]) * 1000, 6)))
-        # The covering clip provides review context only. It never drives this voice's timing.
-        index = next((i for i, c in enumerate(clips) if c["timeline_start"] <= at < c["timeline_end"]), None)
-        if index is None:
-            raise ValueError(f"line {line['line']}: at_music {at} falls outside the timed clips")
-        voices.append(dict(line, at=at, at_clip=index))
-    return voices

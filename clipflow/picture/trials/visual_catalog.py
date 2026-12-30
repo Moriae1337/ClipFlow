@@ -198,7 +198,7 @@ def _describe_card(ws, card, row):
             sdk_transition_roles=["outgoing", "incoming", "post"],
             effect=dict(kind="python", id=card.key, params={}),
             needs=f"clipflow vfx-trust allow {card.key}",
-            python=f'clipflow.sdk.effect(image, "{card.slug}", frame=n, frame_count=total, workspace=".")',
+            python=f'clipflow.sdk.effect(image, "{card.key}", frame=n, frame_count=total, workspace=".")',
         )
     else:
         item["kind"] = "recipe" if card.revision else "primitive"
@@ -248,9 +248,11 @@ def _catalog_hint(items, media, trials, loading):
     if any(item["id"] in media for item in items):
         hint = ("Preview media with catalog images=true. Audition blend:screen "
                 "with overlay.path. " + hint)
-    if any(item.get("editable") for item in items):
-        hint += (" Audition fits editable titles to the shot. Pass adapt.parameters with matching controls "
-                 "for a trusted render, or copy the code with clipflow.sdk.checkout_overlay_source('.', path).")
+    engines = {item["editable"] for item in items if item.get("editable")}
+    if engines & {"blender", "hyperframes"}:
+        hint += " For trusted Blender or HyperFrames titles, pass matching controls in adapt.parameters."
+    if engines:
+        hint += " Copy editable sources with clipflow.sdk.checkout_overlay_source('.', path)."
     if any(item["route"] == "python" for item in items):
         hint += " For approved Python revisions pass the ID or effect object. Demo tiles show two stored samples."
     if any("python" in item for item in items):

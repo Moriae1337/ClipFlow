@@ -68,7 +68,9 @@ def test_hyperframes_cross_project_roundtrip(projects):
     assert ref == sdk.save_graphics_overlay(a.root, **dict(OPTIONS, title="Other"))
     assert ref.startswith("shared:overlays/custom/logo/")
     assert Library(b.root).page("overlays", "Signal")["items"][0]["reference"] == ref
-    item, = call(b, "catalog", types=["overlay"], images=False)["items"]
+    result = call(b, "catalog", types=["overlay"], images=False)
+    item, = result["items"]
+    assert "adapt.parameters" in result["next"]
     assert (item["path"], item["editable"], item["blend_mode"]) == (ref, "hyperframes", "screen")
     assert audition_controls(b, ref) == dict(
         editable="hyperframes", controls={"size": 42}, duration_frames=30, fps=24000 / 1001,

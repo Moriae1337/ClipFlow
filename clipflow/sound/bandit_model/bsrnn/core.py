@@ -63,7 +63,6 @@ class MultiMaskBandSplitCoreBase(BandsplitCoreBase):
                                 freq_weights: Optional[List[torch.Tensor]] = None,
                                 n_freq: Optional[int] = None,
                                 use_freq_weights: bool = True,
-                                mult_add_mask: bool = False
                                 ):
         if hidden_activation_kwargs is None:
             hidden_activation_kwargs = {}
@@ -75,43 +74,23 @@ class MultiMaskBandSplitCoreBase(BandsplitCoreBase):
             assert freq_weights is not None
             assert n_freq is not None
 
-            if mult_add_mask:
-
-                self.mask_estim = nn.ModuleDict(
-                        {
-                                stem: MultAddMaskEstimationModule(
-                                        band_specs=band_specs,
-                                        freq_weights=freq_weights,
-                                        n_freq=n_freq,
-                                        emb_dim=emb_dim,
-                                        mlp_dim=mlp_dim,
-                                        in_channel=in_channel,
-                                        hidden_activation=hidden_activation,
-                                        hidden_activation_kwargs=hidden_activation_kwargs,
-                                        complex_mask=complex_mask,
-                                        use_freq_weights=use_freq_weights,
-                                )
-                                for stem in stems
-                        }
-                )
-            else:
-                self.mask_estim = nn.ModuleDict(
-                        {
-                                stem: OverlappingMaskEstimationModule(
-                                        band_specs=band_specs,
-                                        freq_weights=freq_weights,
-                                        n_freq=n_freq,
-                                        emb_dim=emb_dim,
-                                        mlp_dim=mlp_dim,
-                                        in_channel=in_channel,
-                                        hidden_activation=hidden_activation,
-                                        hidden_activation_kwargs=hidden_activation_kwargs,
-                                        complex_mask=complex_mask,
-                                        use_freq_weights=use_freq_weights,
-                                )
-                                for stem in stems
-                        }
-                )
+            self.mask_estim = nn.ModuleDict(
+                    {
+                            stem: OverlappingMaskEstimationModule(
+                                    band_specs=band_specs,
+                                    freq_weights=freq_weights,
+                                    n_freq=n_freq,
+                                    emb_dim=emb_dim,
+                                    mlp_dim=mlp_dim,
+                                    in_channel=in_channel,
+                                    hidden_activation=hidden_activation,
+                                    hidden_activation_kwargs=hidden_activation_kwargs,
+                                    complex_mask=complex_mask,
+                                    use_freq_weights=use_freq_weights,
+                            )
+                            for stem in stems
+                    }
+            )
         else:
             self.mask_estim = nn.ModuleDict(
                     {
@@ -173,7 +152,6 @@ class MultiSourceMultiMaskBandSplitCoreRNN(MultiMaskBandSplitCoreBase):
             freq_weights: Optional[List[torch.Tensor]] = None,
             n_freq: Optional[int] = None,
             use_freq_weights: bool = True,
-            mult_add_mask: bool = False
     ) -> None:
 
         super().__init__()
@@ -198,8 +176,6 @@ class MultiSourceMultiMaskBandSplitCoreRNN(MultiMaskBandSplitCoreBase):
                 )
         )
 
-        self.mult_add_mask = mult_add_mask
-
         self.instantiate_mask_estim(
                 in_channel=in_channel,
                 stems=stems,
@@ -214,26 +190,4 @@ class MultiSourceMultiMaskBandSplitCoreRNN(MultiMaskBandSplitCoreBase):
                 freq_weights=freq_weights,
                 n_freq=n_freq,
                 use_freq_weights=use_freq_weights,
-                mult_add_mask=mult_add_mask
         )
-
-    @staticmethod
-    def _mult_add_mask(x, m):
-
-        assert m.ndim == 5
-
-        mm = m[..., 0]
-        am = m[..., 1]
-
-        # print(mm.shape, am.shape, x.shape, m.shape)
-
-        return x * mm + am
-
-    def mask(self, x, m):
-        if self.mult_add_mask:
-
-            return self._mult_add_mask(x, m)
-        else:
-            return super().mask(x, m)
-
-

@@ -35,7 +35,7 @@ def image_content(data: bytes, mime: str = "image/jpeg"):
     return ImageContent(type="image", mimeType=mime, data=base64.b64encode(data).decode("ascii"))
 
 
-def with_sheets(result: dict, title: str, caption: str = "each SCENE header is a scene above") -> list:
+def with_sheets(result: dict, title: str, caption: str) -> list:
     """Return a tool result as JSON text followed by its labelled JPEG sheets."""
     from mcp.types import TextContent
 

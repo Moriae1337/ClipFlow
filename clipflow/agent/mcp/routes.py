@@ -52,8 +52,6 @@ def require_local(options):
     if options.get("download") or isinstance(enhancement, dict) and enhancement.get("download"):
         raise ValueError("Fetch missing weights with search_online(action='compare_enhancement', options with "
                          "download=true), then repeat this call without download.")
-    if options.get("provider") not in (None, "local") or str(options.get("asset_id") or "").startswith("pixabay:"):
-        raise ValueError("Use search_online for providers: search, inspect_provider or import_provider.")
 
 
 class RoutedActions:
@@ -65,7 +63,6 @@ class RoutedActions:
         from clipflow.agent.mcp.actions.vfx import register_vfx
 
         self.manager = ToolManager()
-        self.get_context = None
         names = {name for group in ACTIONS.values() for name in group.values()}
         self.pending = {}
         register_operations(self, workspace)
@@ -105,10 +102,9 @@ class RoutedActions:
         return await self.invoke(name, options)
 
     async def invoke(self, name, options):
-        """Forward the active request context for approvals and progress."""
+        """Call the handler and translate internal operation names in errors."""
         try:
-            context = self.get_context() if self.get_context else None
-            result = await self.manager.call_tool(name, options, context=context, convert_result=True)
+            result = await self.manager.call_tool(name, options, convert_result=True)
         except ToolError as error:
             # The shared operations name tools this server does not offer.
             raise ToolError(agent_names(str(error))) from error

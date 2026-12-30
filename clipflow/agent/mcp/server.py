@@ -46,7 +46,6 @@ def create_server(workspace):
     actions = RoutedActions(workspace)
     server = LiveServer("ClipFlow", instructions=SERVER_INSTRUCTIONS)
 
-    actions.get_context = server.get_context
     reviews = RenderReview(server)
     advice = Advice()
 

@@ -124,13 +124,13 @@ def test_external_revisions_publish_without_required_passes(tmp_path, hooked):
         assert event(server) == {}
 
 
-def test_worker_completion_snapshots_and_seeks_only_matching_file(tmp_path, active):
+def test_repeated_completion_snapshots_and_seeks_only_matching_file(tmp_path, active):
     workspace = Workspace(tmp_path)
     source = tmp_path / "test.mp4"
     make_movie(source)
     result = {"start": 0, "end": 1, "total": 1, "output": "test.mp4"}
-    for background in (True, False):
-        Observation(workspace, "edit_visuals", {"action": "render"}).send("done", result, background=background)
+    for _ in range(2):
+        Observation(workspace, "edit_visuals", {"action": "render"}).send("done", result)
     assert len(list(active.glob("*.mp4"))) == 1
     assert events(active)[0]["render"] == events(active)[1]["render"]
 

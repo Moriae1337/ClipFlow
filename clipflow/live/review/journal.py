@@ -224,16 +224,15 @@ def begin(folder: Path, call: str, route: str, options: dict, started: float) ->
 
 def finish(folder: Path, call: str, phase: str, ms: int, error: str = "", version: Optional[str] = None,
            found: Optional[list[dict]] = None) -> None:
-    """Record how a call ended. A late "still working" answer never hides a finished background job.
+    """Record how a call ended.
 
     Args:
         found: What a search returned; see `results`.
     """
     error = re.sub(r"^(?:Error executing tool \w+:\s*)+", "", error)  # The line already names the action.
     with closing(connect_sqlite(folder / DB)) as db, db:
-        done = "" if phase not in WORKING else f" AND phase IN ({', '.join(repr(p) for p in sorted(WORKING))})"
         db.execute("UPDATE calls SET phase = ?, ms = MAX(ms, ?), version = COALESCE(?, version), found = COALESCE(?, found), "
-                   f"note = CASE WHEN ? = '' THEN note ELSE ? END WHERE call = ?{done}",
+                   "note = CASE WHEN ? = '' THEN note ELSE ? END WHERE call = ?",
                    (phase, ms, version, json.dumps(found, ensure_ascii=False) if found else None, error, _short(error), call))
 
 

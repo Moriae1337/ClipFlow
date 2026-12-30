@@ -32,6 +32,16 @@ def source(tmp_path):
     return video, catalog
 
 
+def test_exact_source_selection_needs_no_transcript(source: tuple) -> None:
+    video, _ = source
+    catalog = video.with_name("empty.sqlite3")
+    result = find_lines(video, 0, 6, catalog=catalog, selections=[dict(source=[1.5, 2.25])])
+    assert result["transcript_id"] is None
+    assert result["selections"] == [dict(source_start=1.5, source_end=2.25, text="", duration=0.75)]
+    with pytest.raises(ValueError, match="inside the video"):
+        find_lines(video, 0, 6, catalog=catalog, selections=[dict(source=[5, 7])])
+
+
 def test_activity_clock_and_word_levels(source, monkeypatch):
     video, catalog = source
     args = dict(catalog=catalog, selections=[dict(segments=[0], padding=[0, 0])], include_details=True)

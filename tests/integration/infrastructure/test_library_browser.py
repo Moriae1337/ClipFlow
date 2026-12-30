@@ -9,14 +9,13 @@ from clipflow.core import paths as asset_paths
 from clipflow.live.library.library_data import Library
 
 
-def test_personal_sounds_and_recipes(tmp_path, monkeypatch):
+def test_personal_sounds_and_generators(tmp_path, monkeypatch):
     from clipflow import sdk
 
     shared = tmp_path / "data/sfxs"
     monkeypatch.setenv("CLIPFLOW_DATA_DIR", str(shared.parent))
-    recipes = shared / "recipes"
-    recipes.mkdir(parents=True)
-    (recipes / "a.json").write_text(json.dumps({"name": "Electric hit", "tracks": [{}, {}]}))
+    shared.mkdir(parents=True)
+    (shared / "hit.wav").touch()
     source = tmp_path / "tone.py"
     source.write_text("def render(sample_rate, seed, pitch):\n"
                       "    import numpy as np\n"
@@ -29,12 +28,10 @@ def test_personal_sounds_and_recipes(tmp_path, monkeypatch):
     item, = library.page("sounds", "metal burst", group="Generators")["items"]
     assert item["title"] == "Steel" and item["reference"] == saved["path"]
     assert item["parameters"] == {"pitch": 300}
-    recipe, = library.page("sounds", group="Recipes")["items"]
-    assert recipe["scope"] == "personal" and "2 layers" in recipe["meta"]
     page = library.page("audio")
-    assert {"Sounds", "Audio Effects", "Generators", "Recipes", "Mine"} <= set(page["groups"])
+    assert {"Sounds", "Audio Effects", "Generators", "Recordings", "Mine"} <= set(page["groups"])
     assert library.page("audio", group="Generators")["items"][0]["title"] == "Steel"
-    assert library.page("audio", group="Recipes")["items"][0]["title"] == "Electric hit"
+    assert library.page("audio", group="Recordings")["items"][0]["title"] == "hit"
 
 
 def test_audio_refinements_keep_literal_and_semantic_matches_separate(tmp_path, monkeypatch):

@@ -1,6 +1,5 @@
 """List local assets for the review player and find them by meaning."""
 
-import json
 import os
 import re
 from concurrent.futures import Executor
@@ -175,27 +174,15 @@ def _sounds(base: Path) -> list[dict]:
 
     rows = []
     local, prefix = project_folder.local_media(base, "sfx")
-    recipes = base / ".clipflow-library/sfx-recipes"
-    roots = [(local, recipes, "project", prefix)]
+    roots = [(local, "project", prefix)]
     try:
         shared = asset_directory("sfx")
     except (ValueError, OSError):
         shared = None
     if shared:
-        roots.append((shared, shared / "recipes", "personal", "shared:sfx"))
+        roots.append((shared, "personal", "shared:sfx"))
     seen = set()
-    for root, recipes, scope, prefix in roots:
-        for recipe in sorted(recipes.glob("*.json")):
-            if str(recipe) in seen or recipe.resolve() != recipe.absolute():
-                continue
-            seen.add(str(recipe))
-            try:
-                data = json.loads(recipe.read_text(encoding="utf8"))
-                layers = len(data.get("tracks") or data.get("sources", {}))
-                rows.append(dict(key=str(recipe), title=str(data.get("name") or recipe.stem), kind="recipe",
-                                 meta=f"recipe  {layers} layers", path=str(recipe), scope=scope, group="Recipes"))
-            except (OSError, ValueError, AttributeError, TypeError):
-                continue
+    for root, scope, prefix in roots:
         if root.resolve() != root:
             continue
         for path, inside, name in _recordings(root):

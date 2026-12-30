@@ -74,7 +74,7 @@ def test_a_new_version_redraws_only_the_changed_range(tmp_path):
     assert np.abs(_greens(tmp_path / "film.mp4") - np.arange(144)).max() <= 3
     snapshot = publish(tmp_path / "film.mp4", tmp_path / "live", why="Check the ordered shot.")
     assert not feedback.read_navigation(snapshot)
-    assert not list(snapshot.parent.glob(".cuts-*.json"))
+    assert not list(snapshot.parent.glob(".anchors-*.json"))
 
     report, cues, _ = _render(tmp_path, add=60, start=110, end=115, workers=2, changed=[[110, 115]])
     assert report["redrawn"] < 60 and cues == ["flash"]

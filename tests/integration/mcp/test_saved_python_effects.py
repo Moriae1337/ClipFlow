@@ -16,7 +16,7 @@ from clipflow.core.workspace import Workspace
 from clipflow.picture.effects.python import runtime
 from clipflow.picture.effects.python.python_library import CustomVFXLibrary
 from clipflow.picture.rendering.raster.stack_cpu import render_stack
-from clipflow.sdk import audition
+from clipflow.sdk import audition, effect, effect_index
 from tests.helpers.compact import visuals
 
 pytest.importorskip("mcp")
@@ -63,10 +63,10 @@ def project(tmp_path, monkeypatch):
     runtime._shutdown()
 
 
-def package(ws, code=SOURCE):
+def package(ws, code=SOURCE, *, slug="gate"):
     (ws.root / "effect.py").write_text(code)
     saved = CustomVFXLibrary(ws.root).save(
-        "gate", source="effect.py", preview="cut.mp4", name="Gate", description="Extract highlights"
+        slug, source="effect.py", preview="cut.mp4", name="Gate", description="Extract highlights"
     )
     return "python:" + saved["revision"], Path(saved["path"])
 
@@ -77,6 +77,40 @@ def approve(ws, key, monkeypatch):
         patch.setattr(sys.stdout, "isatty", lambda: True)
         patch.setattr("builtins.input", lambda prompt: "ALLOW")
         assert main(["vfx-trust", "allow", key, "--workspace", str(ws.root)]) == 0
+
+
+def test_catalog_calls_pin_the_selected_revision_when_names_collide(project, monkeypatch):
+    ws, call = project
+    other = ws.root.parent / "other"
+    other.mkdir()
+    (other / "cut.mp4").write_bytes((ws.root / "cut.mp4").read_bytes())
+    shared, _ = package(Workspace(other))
+    CustomVFXLibrary(other).publish("gate", revision=shared.removeprefix("python:"))
+    approve(ws, shared, monkeypatch)
+    image = np.full((8, 8, 3), 90, np.uint8)
+    assert not effect(image, "gate", workspace=ws.root).any()
+
+    local, _ = package(ws, SOURCE.replace("0.43", "0.12"))
+    approve(ws, local, monkeypatch)
+    assert np.array_equal(effect(image, "gate", workspace=ws.root), image)
+    cards = call("catalog", category="python", fast=True, images=False)["items"]
+    assert {item["id"] for item in cards} == {shared, local}
+    for item in cards:
+        assert f'"{item["id"]}"' in item["python"]
+        expected = image if item["id"] == local else np.zeros_like(image)
+        assert np.array_equal(effect(image, item["id"], workspace=ws.root), expected)
+    assert shared in effect_index(ws.root)
+
+
+def test_saved_effect_named_like_builtin_is_available_by_revision(project, monkeypatch):
+    ws, call = project
+    key, _ = package(ws, slug="blur")
+    approve(ws, key, monkeypatch)
+    item, = call("catalog", category="python", fast=True, images=False)["items"]
+    assert key in item["python"] and key in effect_index(ws.root)
+    image = np.full((8, 8, 3), 90, np.uint8)
+    assert not effect(image, key, workspace=ws.root).any()
+    assert np.array_equal(effect(image, "blur", workspace=ws.root), image)
 
 
 def test_fail_closed(project, monkeypatch):

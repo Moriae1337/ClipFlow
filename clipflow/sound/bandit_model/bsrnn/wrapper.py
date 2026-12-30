@@ -120,7 +120,6 @@ class MultiMaskMultiSourceBandSplitRNNSimple(MultiMaskMultiSourceBandSplitBaseSi
             n_bands: int = None,
             use_freq_weights: bool = True,
             normalize_input: bool = False,
-            mult_add_mask: bool = False,
             freeze_encoder: bool = False,
     ) -> None:
         super().__init__(
@@ -162,7 +161,6 @@ class MultiMaskMultiSourceBandSplitRNNSimple(MultiMaskMultiSourceBandSplitBaseSi
                 freq_weights=self.freq_weights,
                 n_freq=n_fft // 2 + 1,
                 use_freq_weights=use_freq_weights,
-                mult_add_mask=mult_add_mask
         )
 
         self.normalize_input = normalize_input

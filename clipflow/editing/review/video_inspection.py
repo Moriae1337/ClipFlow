@@ -1,11 +1,11 @@
-"""Check rendered motion against events."""
+"""Review interpolated motion on the output frame grid."""
 
 from contextlib import contextmanager
 from typing import Any
 
 
 @contextmanager
-def motion_review(plan, fps: int = 30, *, targets=None):
+def motion_review(plan, fps: int = 30):
     """Collect diagnostics only for renders that use time maps."""
     if not any(getattr(c, "time_map", None) is not None for c in plan.clips):
         yield {}
@@ -14,9 +14,6 @@ def motion_review(plan, fps: int = 30, *, targets=None):
 
     rows: dict[int, dict] = {}
     report: dict[str, Any] = {}
-    for i, event in (targets or {}).items():
-        if plan.clips[i].time_map is not None:
-            rows[i] = dict(target=event)
     with interpolation_report(rows) as counts:
         yield report
     report["mapped_decisions"] = dict(counts)
@@ -24,15 +21,6 @@ def motion_review(plan, fps: int = 30, *, targets=None):
     for i, row in rows.items():
         clip = plan.clips[i]
         notes = []
-        if "target" in row:
-            event = row.pop("target")
-            frame = row.pop("closest_frame", None)
-            if frame is not None:
-                delta = (frame / fps + plan.music_start - event["target_beat"]) * 1000
-                row["event"] = dict(preview_frame=frame, target_beat=event["target_beat"],
-                                    offset_ms=round(delta, 3), source_error_ms=round(row.pop("distance") * 1000, 3))
-                if abs(delta) > 1000 / fps + 1e-6:
-                    notes.append("Nearest emitted source timestamp misses the beat by over one frame. Review the trim.")
         if row["frames"] and row["duplicates"] * 2 >= row["frames"]:
             if getattr(clip, "interpolation", None) == "off":
                 notes.append("Repeated timestamps. For continuous motion within one shot, compare interpolation "

@@ -101,13 +101,13 @@ class Observation:
         self.fields = {**arguments, **self.options} if isinstance(self.options, dict) else arguments
         self.journal = None  # The Live folder that keeps this call, once it started.
 
-    def send(self, phase, result=None, background=False, error=""):
+    def send(self, phase, result=None, error=""):
         """Show the call in an open player and keep it in the project's journal."""
         receipt = {}
         try:
             report = reply_fields(result)
             status = _phase(report, result) if phase == "done" else phase
-            version = self._show(status, result, report, background, receipt)
+            version = self._show(status, result, report, receipt)
             if phase == "started":
                 folder = journal.project_folder(self.workspace.root, self.fields)
                 if folder.is_dir() and folder.resolve() == folder:
@@ -122,7 +122,7 @@ class Observation:
 
         return receipt
 
-    def _show(self, phase, result, report, background, receipt):
+    def _show(self, phase, result, report, receipt):
         """Isolate every viewer failure from MCP, including an unavailable workspace.
 
         Returns:
@@ -131,7 +131,7 @@ class Observation:
         try:
             if phase != "started" and os.environ.get("CLIPFLOW_PROFILE"):
                 record_operation(self.route, time.monotonic() - self.clock, call=self.call,
-                                 status=phase, background=background, **_response_sizes(result))
+                                 status=phase, **_response_sizes(result))
             folder = self.journal or self.workspace.root / "output/live"
             publish = phase == "done" and self._full_video(report)
             if publish:
@@ -139,7 +139,7 @@ class Observation:
                 if folder.resolve() != folder or not _current(folder, self.started):
                     return None
                 folder.mkdir(parents=True, exist_ok=True)
-            version = self._record(folder, phase, report, background, receipt)
+            version = self._record(folder, phase, report, receipt)
             if publish and version:
                 open_for_render(folder, self.workspace.root)
             return version
@@ -153,11 +153,11 @@ class Observation:
         # _media validates the path. A missing file must also produce a publication error.
         return isinstance(video, str) and video.lower().endswith(".mp4")
 
-    def _record(self, folder, phase, report, background, receipt):
+    def _record(self, folder, phase, report, receipt):
         """Publish a finished edit or append activity for a watching player."""
         if not folder.is_dir() or folder.resolve() != folder:
             return None
-        event = dict(call=self.call, route=self.route, started=self.started, background=background)
+        event = dict(call=self.call, route=self.route, started=self.started)
         publish = "snapshot" in receipt
         with presence.writer(folder, publish=publish) as enabled:
             if not enabled or not _current(folder, self.started):
@@ -190,10 +190,6 @@ class Observation:
     def _append(self, folder, phase, event):
         path = folder / ".activity.json"
         recent = _recent(path)
-        if phase in ("preparing", "rendering") and any(
-            row.get("call") == self.call and row.get("background") for row in recent
-        ):
-            return
         event.update(phase=phase, updated=time.time(), ms=round((time.monotonic() - self.clock) * 1000))
         write_json_atomic(path, [*recent, event])
 
@@ -209,7 +205,7 @@ class Observation:
                     self._snapshot(existing, event, receipt)
             except (OSError, ValueError, TypeError, KeyError):
                 event["preview_failed"] = True
-        elif not event["background"]:
+        else:
             key = live_activity.report(self.workspace, self.route, self.options)
             if key:
                 event["marker"] = key
@@ -252,7 +248,7 @@ async def observe(workspace, invoke, name, arguments, *, reviews=None):
     except BaseException as exc:
         phase = "cancelled" if isinstance(exc, anyio.get_cancelled_exc_class()) else "failed"
         with anyio.CancelScope(shield=True):
-            await anyio.to_thread.run_sync(event.send, phase, None, False, str(exc) if phase == "failed" else "")
+            await anyio.to_thread.run_sync(event.send, phase, None, str(exc) if phase == "failed" else "")
         raise
     receipt = await anyio.to_thread.run_sync(event.send, "done", result)
     if receipt.get("snapshot") and reviews:

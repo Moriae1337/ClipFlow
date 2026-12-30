@@ -21,7 +21,7 @@ from clipflow.live.edits.open_video import open_video
 from clipflow.live.edits.versions import publish, revisions, session_files
 from clipflow.live.frame_index import FrameIndex
 from clipflow.live.library import library_previews
-from clipflow.live.review import descriptions, feedback, journal
+from clipflow.live.review import descriptions, feedback, journal, version_changes
 from clipflow.live.session import project_requests
 from clipflow.live.session.review_session import ReviewSession
 from clipflow.setup import agents, settings
@@ -223,14 +223,11 @@ def test_recut_suggestion_requires_one_matching_continuous_range(movie, tmp_path
     (root / "report.json").write_text(json.dumps(dict(output=name, start=0, end=48, total=48)))
     folder = tmp_path / "output/live"
     snapshot = publish(video, folder, why=WHY)
+    assert version_changes.read_plan(snapshot) == project
     info = feedback.read_navigation(snapshot)
     anchors, = folder.glob(".anchors-*.json")
     assert set(json.loads(anchors.read_text())) == {"segments", "frames", "fps"}
     assert [shot["first"] for shot in info["segments"]] == [0, 24]
-    legacy = anchors.with_name(anchors.name.replace(".anchors-", ".cuts-"))
-    legacy.write_text(json.dumps(dict(info, cuts=[24])))
-    anchors.unlink()
-    assert feedback.read_navigation(snapshot) == info
     assert feedback.anchor(info, 23, 24) is None
     mark = feedback.anchor(info, 1, 6)
     assert mark["source"] == "a.mp4"
@@ -244,9 +241,16 @@ def test_recut_suggestion_requires_one_matching_continuous_range(movie, tmp_path
     parts.mkdir()
     stamp = video.stat()
     (parts / "parts.json").write_text(json.dumps(dict(video=[stamp.st_size, stamp.st_mtime_ns])))
-    assert not feedback.navigation(video)
-    video.write_bytes(b"new project render")
-    assert feedback.navigation(video) == info
+    replacement = publish(video, folder, why=WHY)
+    assert version_changes.read_plan(replacement) is None
+    assert not feedback.read_navigation(replacement)
+    assert version_changes.changes_between([snapshot, replacement], 1)["method"] == "pictures"
+    assert version_changes.read_plan(snapshot) == project
+    # A subsequent project render invalidates the script's stamp, even at the same size.
+    os.utime(video, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 10**9))
+    restored = publish(video, folder, why=WHY)
+    assert version_changes.read_plan(restored) == project
+    assert feedback.read_navigation(restored) == info
 
 
 def test_unreadable_feedback_store_does_not_block_hooks(movie, tmp_path):
@@ -400,10 +404,10 @@ def test_delivery_removes_only_replaced_previews_of_its_own_edit(tmp_path):
     from clipflow.live.edits import project_files
 
     folder, runs = tmp_path / "output/live", tmp_path / "output/mcp"
-    foreign, old, noted, running, final = (f"project-{digit * 32}" for digit in "abcde")
+    foreign, old, noted, running, final, linked = (f"project-{digit * 32}" for digit in "abcdef")
     live_projects.announce(folder, title="Mine")
     now = time.time()
-    for number, name in enumerate((foreign, old, noted, running, final)):
+    for number, name in enumerate((foreign, old, noted, running, final, linked)):
         started = now - 100 + 10 * number  # Every render has a call of its own, except the foreign one.
         run = runs / name
         run.mkdir(parents=True)
@@ -418,9 +422,11 @@ def test_delivery_removes_only_replaced_previews_of_its_own_edit(tmp_path):
     notes = tmp_path / "output/work/V1/README.md"
     notes.parent.mkdir(parents=True)
     notes.write_text(f"The base render is output/mcp/{noted}/preview.mp4", encoding="utf8")
+    # Even an unrecognized revision sidecar can name a file that must survive cleanup.
+    (folder / f".links-{'a' * 64}.json").write_text(json.dumps({"file": f"output/mcp/{linked}/preview.mp4"}))
     report = project_files.remove_old_previews(tmp_path, keep=f"output/mcp/{final}/preview.mp4")
     assert report["removed"] == 1
-    assert {path.parent.name for path in runs.glob("*/preview.mp4")} == {foreign, noted, running, final}
+    assert {path.parent.name for path in runs.glob("*/preview.mp4")} == {foreign, noted, running, final, linked}
     assert (runs / old / "project.json").is_file()  # It can be rendered again.
 
 
@@ -689,12 +695,13 @@ def test_library_lists_and_previews_local_assets(tmp_path, monkeypatch, choose_p
     _tone(tmp_path / "mine/impacts/punch.wav")
     choose_project_folder(tmp_path / "mine")
     cv2.imwrite(str(tmp_path / "mine/leak.png"), np.full((40, 60, 3), 200, "uint8"))
+    # Old JSON sound recipes stay on disk but do not appear as playable sounds.
     recipes = tmp_path / ".clipflow-library/sfx-recipes"
     recipes.mkdir(parents=True)
     (recipes / "a.json").write_text(json.dumps({"name": "Rising air", "sources": {"shared:sfx/a/b.wav": {}}}))
     lib = live_library.Library(tmp_path)
     counts = {name: len(lib.listing(name)) for name in live_library.CATEGORIES}
-    assert counts["sounds"] == 2 and counts["overlays"] == 1
+    assert counts["sounds"] == 1 and counts["overlays"] == 1
     assert counts["effects"] == 10 and counts["transitions"] == 0
     assert "No saved transitions" in lib.page("transitions")["empty"]
     assert lib.page("sounds", "punch")["total"] == 1 and lib.page("sounds", "nothing")["empty"]
@@ -705,8 +712,6 @@ def test_library_lists_and_previews_local_assets(tmp_path, monkeypatch, choose_p
     sound = next(i for i in lib.page("sounds")["items"] if i["kind"] == "sound")
     shown = library_previews.preview(lib, "sounds", sound["key"], previews)
     assert cv2.imread(shown["image"]).shape == (120, 448, 3)
-    recipe = next(i for i in lib.page("sounds")["items"] if i["kind"] == "recipe")
-    assert library_previews.preview(lib, "sounds", recipe["key"], previews)["layers"] == ["b.wav"]
     with pytest.raises(ValueError):
         library_previews.preview(lib, "sounds", str(tmp_path / "secret.wav"), previews)
 
@@ -758,25 +763,13 @@ def test_library_fast_previews_do_not_wait_for_a_tile_or_cache_cancelled_frames(
 
 
 def test_library_plays_every_kind(movie, tmp_path, monkeypatch):
-    import soundfile
-
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))
     monkeypatch.delenv("CLIPFLOW_DATA_DIR", raising=False)
-    tone = np.sin(np.arange(44100) / 44100 * 2 * np.pi * 220) * 0.4
-    (tmp_path / "sfxs").mkdir()
-    soundfile.write(str(tmp_path / "sfxs/hit.wav"), tone[:8000], 44100)
     (tmp_path / "mine").mkdir()
     cv2.imwrite(str(tmp_path / "mine/glow.png"), np.full((40, 60, 4), (0, 120, 255, 128), "uint8"))
     (tmp_path / "mine/leak.mp4").write_bytes(movie.read_bytes())
-    recipes = tmp_path / ".clipflow-library/sfx-recipes"
-    recipes.mkdir(parents=True)
-    event = dict(path="sfxs/hit.wav", at=-0.05, offset=0.0, duration=0.15, level_db=-12.0)
-    track = dict(name="Hit", role="sfx", events=[event], envelope=[])
-    (recipes / "a.json").write_text(json.dumps(dict(name="Hit stack", sources={}, tracks=[track])))
-    (recipes / "b.json").write_text(json.dumps(dict(name="Lost layer", sources={}, tracks=[
-        dict(track, events=[dict(event, path="sfxs/gone.wav")])])))
     settings.save(settings.PROJECT_DIR, str(tmp_path / "mine"))
-    soundfile.write(str(tmp_path / "mine/hit.wav"), tone[:8000], 44100)
+    _tone(tmp_path / "mine/hit.wav")
     ui = ReviewSession(tmp_path / "output/live", tmp_path / "tmp", base=tmp_path)
 
     def item(category, title):
@@ -786,13 +779,6 @@ def test_library_plays_every_kind(movie, tmp_path, monkeypatch):
 
     sound = item("sounds", "hit")
     assert sound["play"] == "audio" and cv2.imread(sound["image"]).shape == (120, 448, 3)
-
-    # A recipe renders to one WAV the way an edit plays it; a missing layer explains itself.
-    stack = item("sounds", "Hit stack")
-    assert stack["play"] == "audio" and soundfile.info(stack["media"]).duration >= 1
-    assert np.abs(soundfile.read(stack["media"])[0]).max() > 0.01
-    lost = item("sounds", "Lost layer")
-    assert lost["play"] is None and "missing" in lost["problem"]
 
     # Overlays play over the preview clip.
     for title in ("glow", "leak"):

@@ -24,7 +24,7 @@ def test_media_paths_and_exclusive_runs(tmp_path):
         with pytest.raises((ValueError, FileNotFoundError)):
             workspace.video(path)
     video.with_suffix(".edit_plan.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(ValueError, match="generated"):
+    with pytest.raises(ValueError, match="generated preview.*original video"):
         workspace.video(video.name)
     assert workspace.video(video.name, allow_generated=True) == video.resolve()
     with pytest.raises(ValueError):

@@ -38,7 +38,7 @@ ADVICE = (
     (("prepare_audio.search",),
      "Use English queries for material and action. Check best_window in the mix."),
     (("edit_visuals.render",),
-     "Check mapped_decisions and motion_review for distortion, lost holds and speech sync."),
+     "Check mapped_decisions and motion_review for distortion and repeated frames. Verify speech sync by playback."),
     (("edit_visuals.catalog",),
      "Test candidates against the original with clipflow.sdk.audition. Check timing and edges."),
     (("edit_visuals.segment",),

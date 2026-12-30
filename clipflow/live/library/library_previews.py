@@ -1,8 +1,6 @@
 """Draw and play the library's previews: thumbnails, waveforms and an item on the built-in clip."""
 
 import hashlib
-import json
-from copy import deepcopy
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -129,14 +127,6 @@ def preview(library: Library, category: str, key: str, folder: Path) -> dict:
             else:
                 _write_png(cv2.cvtColor(vfx.preview(Workspace(library.base), key), cv2.COLOR_RGB2BGR), target)
         image, result["motion"] = target, True
-    elif item["kind"] == "recipe" and path is not None:
-        data = json.loads(path.read_text(encoding="utf8"))
-        result["layers"] = [Path(k.split(":", 1)[-1]).name for k in data.get("sources", {})][:12]
-        try:
-            media = _recipe_audio(library.base, path, data, folder)
-            image, result["play"], result["media"] = waveform(media, folder), "audio", str(media)
-        except (OSError, ValueError, KeyError) as error:
-            result["problem"] = str(error)[:240]
     elif path is None or not present:
         result["missing"] = path is not None
     elif item["kind"] == "sound":
@@ -270,42 +260,3 @@ def _overlay_frames(path: Path, count: int, width: int, height: int) -> list:
     except OSError as error:
         raise ValueError("Cannot read this overlay image.") from error
     return [cover(image)]
-
-
-def _recipe_audio(base: Path, recipe: Path, data: dict, folder: Path) -> Path:
-    """Render a layered sound recipe the way an edit would play it, to a cached WAV.
-
-    Raises:
-        ValueError: When a layer's sound is missing or the recipe is malformed.
-    """
-    target = folder / f"{_name('recipe', recipe.resolve(), recipe.stat().st_mtime_ns)}.wav"
-    if target.is_file():
-        return target
-
-    from clipflow.core.contracts.sound.audio_timeline import AudioTimeline
-    from clipflow.sound.mix.mix_render import render_mix
-    from clipflow.sound.sound_timeline import audio_media
-
-    events = [event for track in data.get("tracks", []) for event in track.get("events", [])]
-    if not events:
-        raise ValueError("This recipe has no sounds.")
-    lead = max(0.0, -min(float(e["at"]) for e in events)) + 0.25
-    tail = max(float(e["at"]) + float(e.get("duration") or 1) * 2 for e in events)
-    duration = round(max(1.0, lead + tail + 0.75), 3)
-    tracks = deepcopy(data["tracks"])
-    for track in tracks:
-        for point in [*track["events"], *track["envelope"]]:
-            point["at"] = round(point["at"] + lead, 12)
-    plan = AudioTimeline.model_validate(dict(duration=duration, tracks=tracks))
-    workspace = Workspace(base)
-    try:
-        sources = {event.path: audio_media(workspace, event.path, sfx=True)
-                   for track in plan.tracks for event in track.events}
-    except (OSError, ValueError) as error:
-        raise ValueError(f"A layer of this recipe is missing: {error}") from error
-    folder.mkdir(parents=True, exist_ok=True)
-    staging = target.with_name(target.stem + "-part.wav")
-    staging.unlink(missing_ok=True)
-    render_mix(plan, sources, staging)
-    staging.replace(target)
-    return target

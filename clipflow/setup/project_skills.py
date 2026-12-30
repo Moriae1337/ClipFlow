@@ -104,6 +104,19 @@ def _install(ws: Workspace, record: Path, updates: dict[str, bytes]) -> list[str
         draft.replace(target)
         placed[name] = digest
         written.append(name)
-    if written:
+    skills = {Path(name).parent for name in updates if name.endswith("/SKILL.md")}
+    active = {Path(name) for name in updates}
+    for name in known.keys() - updates.keys():
+        path = Path(name)
+        if path in active or path.suffix != ".md" or path.parent.name != "references" or path.parent.parent not in skills:
+            continue
+        try:
+            target = ws.direct(ws.root / path)
+        except ValueError:
+            continue
+        if target.is_file() and _digest(target.read_bytes()) == known[name]:
+            target.unlink()
+            del placed[name]
+    if written or placed != known:
         write_json_atomic(record, dict(sorted(placed.items())))
     return written

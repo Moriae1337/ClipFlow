@@ -133,7 +133,7 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
     ("clipflow.sound.example", "from clipflow.sound.transcripts import open_transcripts"),
     ("clipflow.agent.example", "from clipflow.sound.whisper import FasterWhisperEngine"),
     ("clipflow.core.contracts.example", "from .project import ProjectPlan"),
-    ("clipflow.agent.example", "from clipflow.editing.dialogue.dialogue_timing import spoken_spans"),
+    ("clipflow.agent.example", "from clipflow.editing.dialogue.line_placement import find_lines"),
 ])
 def test_architecture_policy_allows_public_operations_and_composition(module, source):
     assert _architecture_violations(Module(module, source), module) == []

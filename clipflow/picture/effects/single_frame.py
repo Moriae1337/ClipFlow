@@ -53,25 +53,27 @@ def _stacked(rgb, stack, frame, frame_count):
     return render_stack(layer, stack, frame, frame_count=frame_count)[..., :3]
 
 
-def _saved(workspace: str | Path) -> dict[str, Any]:
-    """Map names to saved Python effects. The project's own copy hides a personal one."""
-    from clipflow.picture.effects.python.python_trials import packages
+def _saved_key(root: str, name: str) -> str:
+    """Resolve shorthand before caching so a new project copy supersedes a personal one."""
+    from clipflow.picture.effects.python.python_library import CustomVFXLibrary
 
-    found: dict[str, Any] = {}
-    for card in packages(Workspace(Path(workspace)))[0].values():
-        found.setdefault(card.slug, card)
-    return found
+    if name.startswith("python:"):
+        return name
+    library = CustomVFXLibrary(root)
+    for personal in (False, True):
+        try:
+            return "python:" + library.metadata(name, personal=personal)["revision"]
+        except (OSError, ValueError):
+            continue
+    raise ValueError(f"Unknown effect {name}. Print clipflow.sdk.effect_index('.') for names and parameters.")
 
 
 @lru_cache(maxsize=16)
-def _saved_stack(root: str, name: str, controls: str, fps: float) -> EffectStack:
+def _saved_stack(root: str, key: str, controls: str, fps: float) -> EffectStack:
     """Prepare one saved effect. Its worker still checks the user's approval on every frame."""
     from clipflow.picture.effects.python.runtime import prepare_python
 
-    card = _saved(root).get(name)
-    if card is None:
-        raise ValueError(f"Unknown effect {name}. Print clipflow.sdk.effect_index('.') for names and parameters.")
-    stack = EffectStack.model_validate({"effects": [dict(kind="python", id=card.key, params=json.loads(controls))]})
+    stack = EffectStack.model_validate({"effects": [dict(kind="python", id=key, params=json.loads(controls))]})
     prepare_python(Workspace(Path(root)), stack, fps)
     return stack
 
@@ -82,7 +84,7 @@ def effect(image: np.ndarray, kind: str, *, frame: int = 0, frame_count: int = 1
     """Return a copy of a BGR uint8 picture with one effect from `effect_index` applied.
 
     Args:
-        kind: Built-in name, or with `workspace` also the name of a saved Python effect the user approved.
+        kind: Built-in name, or with `workspace` an approved Python effect's name or exact `python:<revision>` ID.
         frame: Frame inside the effect, which drives grain, noise and shakes.
         frame_count: Length of the effect in frames.
         mix: Strength from 0 (original) to 1.
@@ -108,7 +110,8 @@ def effect(image: np.ndarray, kind: str, *, frame: int = 0, frame_count: int = 1
                 stack = EffectStack.model_validate({"effects": [dict(kind=kind, **params)]})
             else:
                 assert workspace is not None
-                stack = _saved_stack(str(Path(workspace).resolve()), kind, json.dumps(params, sort_keys=True), float(fps))
+                root = str(Path(workspace).resolve())
+                stack = _saved_stack(root, _saved_key(root, kind), json.dumps(params, sort_keys=True), float(fps))
             changed = _stacked(rgb, stack, frame, frame_count)
     except ValidationError as error:
         problems = "; ".join(f"{'.'.join(map(str, row['loc'][-1:]))}: {row['msg']}" for row in error.errors()[:3])
@@ -143,15 +146,21 @@ def _written_controls(source: bytes) -> dict[str, Any]:
 
 def _saved_lines(workspace: str | Path) -> list[str]:
     from clipflow.picture.effects.python.python_library import CustomVFXLibrary
+    from clipflow.picture.effects.python.python_trials import packages
 
     library, lines = CustomVFXLibrary(workspace), []
-    for name, card in sorted(_saved(workspace).items()):
+    cards, _ = packages(Workspace(library.root))
+    taken = set(_kinds())
+    for card in sorted(cards.values(), key=lambda c: c.slug):
+        name = card.slug if card.slug not in taken else card.key
+        taken.add(card.slug)
         try:
             controls = _written_controls(
-                library.verified_source(name, card.revision, personal=card.scope == "personal"))
+                library.verified_source(card.slug, card.revision, personal=card.scope == "personal"))
         except (ValueError, OSError, SyntaxError):
             continue  # A damaged package cannot run either. The catalog reports it.
-        lines.append(f"{name}({_shown(controls)}) - {card.description or card.title}")
+        label = f"{card.slug} ({card.scope}) - " if name == card.key else ""
+        lines.append(f"{name}({_shown(controls)}) - {label}{card.description or card.title}")
     return lines
 
 

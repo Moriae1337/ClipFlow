@@ -140,7 +140,7 @@ class Workspace:
         """Resolve source video; generated previews require explicit opt-in."""
         source = self._media(path, VIDEO_SUFFIXES)
         if not allow_generated and source.with_suffix(".edit_plan.json").is_file():
-            raise ValueError("Refusing generated preview as source; enable allow_generated_inputs explicitly")
+            raise ValueError("Refusing generated preview as source. Use the original video.")
         return source
 
     def audio(self, path: str) -> Path:

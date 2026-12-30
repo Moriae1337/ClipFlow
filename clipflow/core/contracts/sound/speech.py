@@ -15,8 +15,6 @@ DEFAULT_ASR_MODEL = "turbo"
 DEFAULT_SEPARATOR_MODEL = "htdemucs"
 AUDIO_CHANNELS = 2
 AUDIO_SAMPLE_RATE = 44100
-# A cited shot at or above this measured speech share shows a talking mouth unless a line owns it.
-MOSTLY_SPEECH = 0.5
 
 
 class WordTimestamp(BaseModel):

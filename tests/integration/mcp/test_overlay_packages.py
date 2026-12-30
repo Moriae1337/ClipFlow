@@ -29,6 +29,7 @@ def test_publication_and_checkout_from_catalog(studio, tmp_path):
     result = call(server, "catalog", types=["overlay"], images=False)
     item = result["items"][0]
     assert item["path"] == ref and item["editable"] == "python-overlay"
+    assert "adapt.parameters" not in result["next"] and "checkout_overlay_source" in result["next"]
     assert item["blend_mode"] == "screen"
     assert audition_controls(other_ws, ref)["controls"] == {"value": 0.4}
     info = sdk.checkout_overlay_source(other, ref)

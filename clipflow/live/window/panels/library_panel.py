@@ -78,7 +78,7 @@ class LibraryRow(QStyledItemDelegate):
 
 
 # Items whose own file plays, so a part of it means something to the agent.
-MARKABLE = ("shot", "music", "sound", "recipe")
+MARKABLE = ("shot", "music", "sound")
 
 
 def request_text(entry: dict, marked: Optional[tuple[float, float]] = None) -> str:
@@ -93,7 +93,7 @@ def request_text(entry: dict, marked: Optional[tuple[float, float]] = None) -> s
         return f"Use this shot here: {entry['reference']}{part}"
     if entry["kind"] == "audio_effect":
         return f"Apply this audio effect here: {entry['title']} ({entry['path']})"
-    kind = {"sound": "sound", "music": "song", "recipe": "sound recipe", "scene": "scene", "image": "overlay",
+    kind = {"sound": "sound", "music": "song", "scene": "scene", "image": "overlay",
             "video": "overlay"}.get(entry["kind"], "effect")
     return f"Use this {kind} here: {entry['title']} ({entry.get('reference') or entry['key']})" + (
         f", only {marked[0]:.2f}-{marked[1]:.2f}s of it" if marked else "")
@@ -116,7 +116,6 @@ class LibraryPanel(Panel):
         self.warmed = False
         self.items = Background()  # A slow preview of one item never holds up the next tab.
         self.waves = Background()
-        self.recipes = Background()
         self.cancelled = Event()
         self.reading = False  # One frame is read at a time, so scrolling never queues hidden shots.
         self.revision: Callable[[], Optional[str]] = lambda: None  # The version on screen.
@@ -489,9 +488,7 @@ class LibraryPanel(Panel):
                     self.preview.show_image(None, message)
 
         worker = self.items
-        if entry["kind"] == "recipe":
-            worker = self.recipes
-        elif entry["kind"] in ("sound", "music"):
+        if entry["kind"] in ("sound", "music"):
             worker = self.waves
             if entry.get("path") and not self.isHidden():
                 self.preview.play_media("audio", entry["path"], markable=True)
@@ -519,8 +516,6 @@ class LibraryPanel(Panel):
             part = f"{clock(result['start'])} - {clock(result['end'])}" if result["end"] else ""
             words = result["meta"] if result["meta"] != Path(result["path"]).name else ""
             lines = [f"\u201c{words}\u201d" if words else "", "  ".join(filter(None, (Path(result["path"]).name, part)))]
-        if result.get("layers"):
-            lines.append("Made of: " + ", ".join(result["layers"]))
         lines.append(result.get("problem") or ("The file is no longer there." if result.get("missing") else ""))
         if result.get("play"):
             if result["kind"] == "python":
@@ -594,7 +589,7 @@ class LibraryPanel(Panel):
         """Finish background work before the window closes."""
         self.session.library.meaning.close()
         self.cancelled.set()
-        for work in (self.catalog, self.motion, self.deep, self.pictures, self.items, self.recipes, self.waves):
+        for work in (self.catalog, self.motion, self.deep, self.pictures, self.items, self.waves):
             work.close()
 
     def eventFilter(self, watched, event):

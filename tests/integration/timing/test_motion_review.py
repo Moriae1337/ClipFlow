@@ -62,11 +62,11 @@ def test_blend_warning_does_not_discard_motion():
     pytest.importorskip("av")
     left, right = pair()
     plan = SimpleNamespace(music_start=10, clips=[SimpleNamespace(time_map=True, timeline_start=11)])
-    with motion_review(plan, targets={0: dict(source_event=0.5, target_beat=11)}) as report:
+    with motion_review(plan) as report:
         result = _observe(left, right, lambda a, b, alpha: (a + b) // 2, frame=30)
     assert result.timestamp == 0.5
     row = report["motion_review"][0]
-    assert row["event"]["offset_ms"] == 0
+    assert row["grid_offset_ms"] == 0
     assert row["issues"]["ghost"] == 1
     assert not row["samples"][0]["replaced"]
 

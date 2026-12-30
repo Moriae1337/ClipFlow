@@ -271,10 +271,6 @@ class InterpolationSession:
         """Count reused source timestamps separately from visually repeated pairs."""
         if self.clip is not None:
             self.clip["duplicates"] += int(self.previous == result.timestamp)
-            if "target" in self.clip:
-                distance = abs(result.timestamp - self.clip["target"]["source_event"])
-                if distance < self.clip.get("distance", float("inf")):
-                    self.clip.update(distance=distance, closest_frame=self.clip["first"] + self.clip["frames"])
             self.previous = result.timestamp
             self.clip["frames"] += 1
         return result

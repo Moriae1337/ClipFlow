@@ -83,13 +83,12 @@ def test_a_call_goes_to_the_project_its_files_lie_in(tmp_path):
     assert len(journal.entries(root)) == 1
 
 
-def test_background_results_and_session_boundaries(tmp_path):
+def test_call_status_and_session_boundaries(tmp_path):
     folder = _live(tmp_path)
     job = Observation(Workspace(tmp_path), "edit_visuals", dict(action="render", plan="cut.json"))
     job.send("started")
     assert journal.entries(folder)[-1]["phase"] == "working"
-    job.send("done", {"state": "done"}, background=True)
-    job.send("done", {"state": "rendering"})  # The first answer can arrive after the job has ended.
+    job.send("done", {"state": "done"})
     assert [row["phase"] for row in journal.entries(folder)] == ["done"]
     lost = Observation(Workspace(tmp_path), "edit_visuals", {"action": "render"})
     lost.started -= journal.STALE_SECONDS + 1
