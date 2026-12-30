@@ -786,7 +786,10 @@ def test_qt_review_keys_notes_range_loop_compare_and_open(tmp_path):
         panel.finished.click()
         assert window.note_panel.title.text().endswith("written on V02")
         assert not panel.compare_button.isEnabled()  # Nothing newer than V02 exists yet.
+        # Metadata can arrive before Qt finishes loading the previous playing version.
+        window.player.opening = (416, True)
         window.note_panel.original_button.click()
+        assert not window.player.playing()
         assert _wait(lambda: window.current["path"] == second and window.meta is not None and window.player.frame == 10), (window.current["path"].name, window.meta is not None, window.player.frame, window.note_panel.note())
         _key(window, Qt.Key.Key_Escape)
 

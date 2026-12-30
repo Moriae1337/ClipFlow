@@ -511,7 +511,7 @@ class NotePanel(QFrame):
             return
         index = self.viewer.version_index(note["revision"])
         if index is not None:
-            self.viewer.player.media.pause()
+            self.viewer.player.pause()
             if self.viewer.comparison.followers:
                 self.viewer.comparison.end()
             self.viewer.latest.setChecked(False)
@@ -532,7 +532,7 @@ class NotePanel(QFrame):
         if window.comparison.shows(window.items[index], window.items[last]):
             window.comparison.end()
             return
-        window.player.media.pause()
+        window.player.pause()
         if window.comparison.followers:
             window.comparison.end()
         window.select(last, note["seconds"])
