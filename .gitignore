@@ -88,3 +88,6 @@ Thumbs.db
 .idea/
 .DS_Store
 *.swp
+
+# README media
+!/.github/assets/*

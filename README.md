@@ -2,122 +2,240 @@
   <img src="clipflow/live/window/clipflow.svg" width="80" alt="">
 </p>
 <h1 align="center">ClipFlow</h1>
-<p align="center"><strong>A video editing harness for AI agents</strong></p>
+<p align="center"><strong>Your coding agent can edit video.</strong></p>
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#connect-your-agent">Connect your agent</a> ·
+  <a href="#make-your-first-edit">First edit</a> ·
+  <a href="#optional-extras">Optional extras</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
-Bring your own agent. ClipFlow gives it tools to inspect local footage, edit a timeline, mix sound and check the rendered result through the [Model Context Protocol (MCP)](#connect-an-agent). Your agent makes the editing decisions. You review the cut and decide what to keep.
+<p align="center">
+  <a href=".github/assets/clipflow-intro.mp4">
+    <img src=".github/assets/clipflow-intro.webp" width="720" alt="ClipFlow intro: an agent cuts a race, a note is drawn in Live, and two versions play side by side">
+  </a>
+</p>
+<p align="center"><a href=".github/assets/clipflow-intro.mp4"><strong>▶ Watch the intro with sound (1 min)</strong></a></p>
 
-## From a prompt to a reviewed cut
+ClipFlow gives Codex, Claude Code and Gemini the tools to edit video on your computer. You describe the cut in chat. The agent edits the footage, mixes the sound and checks the result. You review it in **ClipFlow Live** and draw on any frame that needs a change.
 
-After you [connect ClipFlow](#connect-an-agent), open your footage folder in Codex, Claude Code or Gemini through Antigravity. Try a short request with a moving shot and a music track.
+- **Edit by asking.** There is no timeline to learn.
+- **Point at the problem.** Draw on a frame, write a note and the agent reads it.
+- **Compare versions.** Play two cuts side by side, in sync.
+- **Reuse your work.** Save effects, overlays and sounds in a Library shared by all your projects.
 
-> Use ClipFlow to cut an eight-second race. Fix the freeze, add a position counter and show me a preview in Live.
+## Install
 
-The agent can inspect frames, locate beats and build a timeline. In **ClipFlow Live**, pause on a frame, press **M**, mark the change and save with **Enter**. Back in the same agent conversation, ask for a revision.
+You need [Git](https://git-scm.com/), [uv](https://docs.astral.sh/uv/), FFmpeg and one agent: [Codex](https://developers.openai.com/codex), [Claude Code](https://code.claude.com/docs) or Gemini. ClipFlow takes about 1 GB of disk space.
 
-> Read my Live note. Move the engine sound to the marked frame, add light trails on each pass and keep the first version for comparison.
+**1. Install the tools**
 
-Use `prepare_audio(action="lines", options={"video":"source.mp4","include_details":true})` for dialogue and word timestamps. The first request transcribes the source. Subsequent requests reuse the transcript. Use FFprobe to list streams and FFmpeg to extract a specific track.
+<details open>
+<summary><strong>Windows</strong> (PowerShell)</summary>
 
-Press **C** in Live to compare both cuts in sync. A model without native audio can use transcripts, beat times and level measurements. A client that supports audio can also pass a clip to the model for listening.
+```powershell
+winget install Git.Git
+winget install astral-sh.uv
+winget install Gyan.FFmpeg
+```
 
-## How the agent checks a fix
+Open a new terminal afterwards so it can find them.
 
-> Fix that hitch in the turn. Keep the headlight glow.
+</details>
+<details>
+<summary><strong>macOS</strong> (Homebrew)</summary>
 
-1. **Inspect the shot.** In our 30 fps driving demo, we inserted a one-second freeze. ClipFlow's render check found 31 still frames starting at 1.40 seconds.
-2. **Make the edit.** The agent kept the first frame and trimmed the 30 repeats. An intentional pause could stay in place.
-3. **Check the result.** The agent ran the same check on the revised shot. The freeze was gone. You can compare both versions in sync in **ClipFlow Live**, draw on a frame and attach a sound to your note.
+```sh
+brew install git uv ffmpeg-full
+echo 'export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"' >> ~/.zshrc
+```
 
-### What carries over
+Use `ffmpeg-full`. The plain `ffmpeg` formula lacks filters that ClipFlow needs. Open a new terminal afterwards.
 
-- **Reuse renders.** Tell ClipFlow which ranges changed. It can keep the other sections from the previous render.
-- **Save effects.** Keep a [custom effect](.agents/skills/clipflow-performance/references/python-rendering.md#custom-effect-packages) with its code, settings and preview. In the race demo, the agent saves Slipstream once and applies it to both overtakes.
-- **Build a library.** Share footage, graphics and sounds across projects. Agent Memory can carry forward editing preferences you approve.
+</details>
+<details>
+<summary><strong>Linux</strong> (Ubuntu or Debian)</summary>
 
-## Install and run
+```sh
+sudo apt install git ffmpeg curl
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
 
-Use Python 3.11 or later and [uv](https://docs.astral.sh/uv/). Put FFmpeg and FFprobe on your PATH. On macOS use Homebrew's `ffmpeg-full`, because the plain `ffmpeg` formula lacks filters that ClipFlow needs. The base installation includes Live and the MCP server.
+Open a new terminal afterwards.
+
+</details>
+
+**2. Install ClipFlow**
 
 ```sh
 git clone https://github.com/Moriae1337/ClipFlow.git
 cd ClipFlow
 uv sync --locked
-uv run --no-sync clipflow live
 ```
 
-Drop a video into the window or press **Ctrl+O**. ClipFlow keeps a playback copy and leaves the original untouched. Press **Space** to play, **←** or **→** to step, and **M** to draw and write a note. Press **Enter** to save it. **F1** opens the full shortcut list.
-
-Press **D** or click **changes** to see the project's history. Recent file events, MCP calls and SDK operations appear at the bottom with running tasks and render progress. When a version is published, expand the summary below it to see the work that preceded it. Click a version to compare it with the previous one, then click a change to jump to its place on the timeline. The journal stays local and needs no extra agent calls or messages.
-
-While Live has a project open, Changes also shows files created, modified or deleted by plain scripts and other programs. For a standard `output/live` folder it watches the project root using native notifications. It records relative paths, file types, actions and times for recent script, media, subtitle and project data changes. Repeated writes are combined and large batches are summarized. Hidden files, caches and ClipFlow's internal output folders are skipped. File events do not publish versions or identify which program made the change.
-
-Press **Ctrl+,** and choose **Appearance**. Click the color beside **Accent** to open the color picker, or use **Font** to change the monospace font and text size.
-
-Lower **Background opacity** from 100% to as little as 60% to see the desktop through the interface on supported displays. Text, controls and video stay opaque. Choose a local image to reveal **Wallpaper opacity** (0–100%), which adjusts how strongly the image appears against the theme color. Both sliders preview changes as you drag and save on release. Live remembers the image path across projects, so keep the file in place. **Reset appearance** restores the defaults.
-
-## Connect an agent
-
-ClipFlow provides editing tools over the Model Context Protocol (MCP). Codex, Claude Code and Gemini can work in the same media workspace at the same time. Give concurrent edits different output paths to keep their renders separate. The workspace can be outside this checkout.
-
-From the checkout, test the server with your own workspace path.
+**3. Check it**
 
 ```sh
-uv run --no-sync clipflow-mcp --workspace /absolute/path/to/your/edit
+uv run --no-sync clipflow live --check
 ```
 
-The server waits for a client on standard input. Stop the test with **Ctrl+C**. Configure your client to launch the server itself. For a client that accepts JSON, replace both paths below. On Windows the executable is `.venv/Scripts/clipflow-mcp.exe`.
+Every line should say `ok`. Keep the `ClipFlow` folder where it is, because your agent will start ClipFlow from there.
+
+## Connect your agent
+
+Make a folder for your video and put the footage in it. Open a terminal **in that folder** and run the command for your agent. Replace both example paths with your own full paths.
+
+**Claude Code**
+
+```powershell
+# Windows
+claude mcp add clipflow "--" "C:\path\to\ClipFlow\.venv\Scripts\clipflow-mcp.exe" --workspace "C:\path\to\my-video"
+```
+
+```sh
+# macOS and Linux
+claude mcp add clipflow -- /path/to/ClipFlow/.venv/bin/clipflow-mcp --workspace /path/to/my-video
+```
+
+**Codex**
+
+```powershell
+# Windows
+codex mcp add clipflow "--" "C:\path\to\ClipFlow\.venv\Scripts\clipflow-mcp.exe" --workspace "C:\path\to\my-video"
+```
+
+```sh
+# macOS and Linux
+codex mcp add clipflow -- /path/to/ClipFlow/.venv/bin/clipflow-mcp --workspace /path/to/my-video
+```
+
+Codex keeps one `clipflow` entry for all projects. Run the command again with the new folder when you start another video.
+
+<details>
+<summary><strong>Gemini and other clients</strong></summary>
+
+Add this entry to the client's MCP configuration. On Windows the command ends in `.venv/Scripts/clipflow-mcp.exe`. Forward slashes work there too.
 
 ```json
 {
   "mcpServers": {
     "clipflow": {
-      "command": "/absolute/path/to/ClipFlow/.venv/bin/clipflow-mcp",
-      "args": ["--workspace", "/absolute/path/to/your/edit"]
+      "command": "/path/to/ClipFlow/.venv/bin/clipflow-mcp",
+      "args": ["--workspace", "/path/to/my-video"]
     }
   }
 }
 ```
 
-Use the same executable, workspace and environment for each client. Merge the entry into any existing configuration.
-
-| Client | Where to configure ClipFlow |
+| Client | File in your video folder |
 | --- | --- |
-| Codex | In `~/.codex/config.toml`, set `command` and `args` under `[mcp_servers.clipflow]` using TOML. |
-| Claude Code | Use the JSON above in the project's `.mcp.json` or add the server with `claude mcp add`. |
-| Gemini in [Antigravity](https://antigravity.google/docs/mcp/?tab=cli) | Use `.agents/mcp_config.json` in the project or run `agy mcp add clipflow -- /absolute/path/to/clipflow-mcp --workspace /absolute/path/to/your/edit`. |
-| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | Use the JSON above in `.gemini/settings.json`. |
+| [Antigravity](https://antigravity.google/docs/mcp/?tab=cli) | `.agents/mcp_config.json` |
+| [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) | `.gemini/settings.json` |
+| Claude Code, shared with a team | `.mcp.json` |
 
-Start a new session after setup. In a separate media project, the first server launch installs shared editing skills, Claude's skill files and project instructions. ClipFlow preserves existing instructions and user changes. Set `CLIPFLOW_SKILLS=0` to skip installation. Codex and Gemini share `.agents/skills`. Claude Code receives timed sound measurements in place of audio clips, so listen to the final mix yourself.
+</details>
 
-This checkout includes optional end-of-turn reminders for Live descriptions and Library offers in [Codex](.codex/hooks.json), [Claude Code](.claude/settings.json) and [Antigravity](.agents/hooks.json). Antigravity needs `node` and `uv` on PATH. A small Node.js script filters repeated model calls so only the first request of a top-level turn starts the Python tracker. The Stop hook checks for reminders. The installer leaves hook configuration to each project.
+Start a new agent session in the video folder. On its first start ClipFlow adds editing skills and short project instructions there. It keeps files you have edited. Set `CLIPFLOW_SKILLS=0` to skip this.
 
-**Script-based edits.** Keep scripts and renders in `output/work/<edit-name>/`. Use ClipFlow for segmentation, stem separation and interpolation. Check picture and sound. Publish a Live revision with `review_edit(action="workflow", options={"op":"publish","video":"output/work/edit/v1.mp4","why":"Shortened opening"})`. Deliver the verified MP4 directly or use `clipflow.agent.project.deliver(ws, "output/work/edit/v1.mp4", "edit.mp4")` to copy it safely. See [INDEX.md](clipflow/setup/INDEX.md) for workspace setup. Keep the script and dependencies for revisions.
+## Make your first edit
 
-**MCP tools.** Use scripts for routine edits and final checks. Use `edit_visuals` for the catalog, masks, retiming and upscaling, and `prepare_audio` for local SFX, dialogue, stems and narration. Use `review_edit` for Live, preferences and Library offers. Online services require a separate `search_online` call.
+**1. Ask for a cut.** Name the length, the mood and anything that must stay.
 
-Open that workspace in your client and ask for a first cut. To review the same project manually, run `uv run --no-sync clipflow live --project /absolute/path/to/your/edit` from the checkout.
+> Use ClipFlow to cut a 20-second trailer from race.mp4 with song.mp3. Put the passes on the beat and keep the engine sound.
 
-Live stays closed by default. At the start of an edit or on its first published version, ClipFlow asks the agent to offer **Open Live** once. The chat client determines whether this appears as a button or text. You can also ask the agent to open Live later. Under **Settings → General → Live on new edits**, choose **Manual** to skip the offer or **Automatic** to launch Live on new edits. All three modes save versions.
+**2. Review it in ClipFlow Live.** The agent offers to open Live when the edit starts. You can also ask for it at any time.
 
-**Notes stay local until your agent checks them.** Ask it to read Live comments and publish a revision. Press **N** to see replies, **C** to compare cuts, **W** to wipe between them and **Shift+C** to add more versions.
+<p align="center">
+  <img src=".github/assets/clipflow-live.jpg" width="800" alt="ClipFlow Live with a car circled on a paused frame and the note: Add light trails on the pass">
+</p>
 
-To check the local MCP server, run `clipflow doctor --workspace /absolute/path/to/your/edit`.
-The `context.configured_agents` flags and Live settings show which client configurations ClipFlow found. Check each client's MCP status for approval and connectivity. Doctor uses the extended tool set.
-Add `--full` to check local models, GPU availability and output access. Use `--require-model sam` to require a model or `--video clip.mp4` to check image and audio delivery. The command prints JSON and exits with status 1 if a check fails.
+Pause on a frame, press **M**, draw on the picture, write what should change and press **Enter**.
 
-## Working with local media
+**3. Ask for the next version.**
 
-- Preview a short passage before exporting. Transitions can link adjacent shots, so changing one shot can require rendering its neighbors again.
-- Check what your agent sends to its provider and only run scripts you trust.
-- See [INDEX.md](clipflow/setup/INDEX.md) for examples and rendering references.
+> Read my notes in Live and make a new version.
+
+Notes stay on your computer until the agent reads them, so ask for it in chat. Then press **C** to compare the two versions.
+
+| Key | What it does |
+| --- | --- |
+| **Space**, **←**, **→** | Play, step one frame |
+| **M** | Draw and write a note |
+| **N** | Notes and the agent's replies |
+| **C**, **W** | Compare versions, wipe between them |
+| **D** | History of changes |
+| **Ctrl+L** | Library |
+| **Ctrl+,** | Settings |
+| **F1** | All shortcuts |
+
+To open Live yourself, run this from the `ClipFlow` folder:
+
+```sh
+uv run --no-sync clipflow live --project /path/to/my-video
+```
+
+## Optional extras
+
+Basic editing works without these. Open **Settings** in Live (**Ctrl+,**) to download a model, choose a program or add a key.
+
+| Extra | What it adds |
+| --- | --- |
+| **SAM 2** | Cut out people and objects, put text behind them |
+| **RIFE**, **FILM** | Smooth slow motion |
+| **BandIt**, **Demucs** | Separate voice, music and effects |
+| **CLAP** | Find sounds by description |
+| **Whisper** | Turn speech into timed text. First run `uv sync --locked --extra whisper` in the `ClipFlow` folder |
+| **[Blender](https://www.blender.org/)** | 3D scenes, titles and physics |
+| **HyperFrames** | Animated titles and motion graphics. Needs [Node.js](https://nodejs.org/) |
+| **ElevenLabs**, **Fish Audio**, **Gemini** | Voice-over, with your own API key |
+| **Pixabay**, **Freesound** | Stock footage and sounds, with your own API key |
+
+Models run on your computer. A graphics card makes them faster. Voice-over and stock services are online. API keys go to your system's credential store when one is available.
+
+**Agent Memory** carries editing preferences you approve into later projects. Edit its rules or turn it off in Settings.
+
+## Your files and privacy
+
+- ClipFlow leaves your original footage untouched. New files go to the `output` folder of your project.
+- Your agent may send frames, sound or text from your video to its provider. Check that provider's terms before you use private footage.
+- Agents can write and run scripts. Review what yours asks to run.
+
+## Troubleshooting
+
+**Check the installation and your project.** Run this from the `ClipFlow` folder:
+
+```sh
+uv run --no-sync clipflow doctor --workspace /path/to/my-video
+```
+
+Add `--full` to test the models, the graphics card and access to the output folder.
+
+| Problem | What to do |
+| --- | --- |
+| `uv` or `ffmpeg` is not found | Open a new terminal. On macOS check the `PATH` line from the install step. |
+| The agent does not see ClipFlow | Use full paths, start a new session and look at the agent's MCP list with `/mcp`. |
+| The agent works in the wrong folder | Check the `--workspace` path in its configuration. |
+| The agent ignores a note | Save the note with **Enter**, then ask the agent to read it. |
+| Live should open by itself, or never | Change **Settings → General → Live on new edits**. |
+
+**Update ClipFlow.** Close Live and your agent, then run this from the `ClipFlow` folder. If you use Whisper, add `--extra whisper` to the second command.
+
+```sh
+git pull
+uv sync --locked
+```
 
 ## Development
 
-Read the [package map](clipflow/README.md). Import directly from the defining module. Update imports in saved scripts when modules move.
+Read the [package map](clipflow/README.md) first. The [API examples](clipflow/setup/INDEX.md) cover MCP calls and Python scripts, and the [packaging guide](packaging/README.md) covers installers.
 
 ```sh
+uv sync --locked --extra dev
 uv run --no-sync ruff check .
 uv run --no-sync python -m pytest -q --capture=sys -m core
 ```
 
-[Packaging](packaging/README.md) · [MIT license](LICENSE)
+This checkout also has optional end-of-turn reminders for [Codex](.codex/hooks.json), [Claude Code](.claude/settings.json) and [Antigravity](.agents/hooks.json).
+
+[MIT license](LICENSE)
