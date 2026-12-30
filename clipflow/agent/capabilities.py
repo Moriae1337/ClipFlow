@@ -182,7 +182,7 @@ def get_capabilities(ws, probe_runtime: bool = False) -> dict:
                 **feature(("torch", "demucs"), "demucs"),
                 "weights_checked": False,
             },
-            "bandit": feature(("torch",), "bandit", bandit=lambda: _file(BanditEffectsSeparator().weights)),
+            "bandit": feature(("torch", "librosa"), "bandit", bandit=lambda: _file(BanditEffectsSeparator().weights)),
             "clap": feature(("torch", "transformers"), "clap", clap=lambda: _clap(ws)),
             "interpolation": feature(
                 ("torch",),

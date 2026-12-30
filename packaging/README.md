@@ -150,7 +150,7 @@ The Windows release job also runs this check on a fresh installation, including
 the uninstaller. The target is 300 decimal MB before downloading models.
 
 The standard Windows build uses the Hub's HTTPS download path without the
-Xet accelerator. It omits scikit-learn (unused librosa clustering), Pygments
+Xet accelerator. It omits librosa (only needed by PyTorch BandIt), scikit-learn, Pygments
 (colored developer diagnostics) and the legacy Requests TLS fallback when
 Python supports SNI. The optional ML build keeps its full dependency graph.
 

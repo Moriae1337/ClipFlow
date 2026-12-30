@@ -107,21 +107,6 @@ def measure_rgb(rgb: np.ndarray, *, bit_depth: int) -> dict:
     }
 
 
-def measure_palette(rgb: np.ndarray, *, bit_depth: int, colors: int = 5) -> list[dict]:
-    """Group similar RGB pixels and return up to eight swatches in descending area.
-
-    Args:
-        rgb: Nonempty height × width × 3 array of unpacked, full-range RGB codes.
-
-    Returns:
-        Eight-bit hex representatives and pixel shares in percent.
-    """
-    _check_depth(bit_depth)
-    _check_colors(colors)
-    _check_rgb(rgb, bit_depth)
-    return _palette(rgb, bit_depth, colors)
-
-
 def _palette(rgb: np.ndarray, bit_depth: int, colors: int) -> list[dict]:
     """Quantize a validated RGB frame without rescanning its codes."""
     if bit_depth == 10:

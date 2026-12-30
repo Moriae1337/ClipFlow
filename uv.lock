@@ -484,10 +484,9 @@ dependencies = [
     { name = "av" },
     { name = "huggingface-hub" },
     { name = "keyring" },
-    { name = "librosa", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
-    { name = "librosa", version = "1.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "mcp" },
     { name = "msgpack" },
+    { name = "numba" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "onnxruntime", marker = "sys_platform != 'win32' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
@@ -506,6 +505,8 @@ dependencies = [
 
 [package.optional-dependencies]
 bandit = [
+    { name = "librosa", version = "0.11.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
+    { name = "librosa", version = "1.0.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12' or (extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "torch", version = "2.11.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'extra-8-clipflow-cpu') or (platform_machine == 'x86_64' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (sys_platform != 'darwin' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda')" },
     { name = "torch", version = "2.11.0", source = { registry = "https://pypi.org/simple" }, marker = "(extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (extra != 'extra-8-clipflow-cpu' and extra != 'extra-8-clipflow-cuda')" },
     { name = "torch", version = "2.11.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "(platform_machine == 'x86_64' and extra == 'extra-8-clipflow-cpu') or (platform_machine != 'x86_64' and extra == 'extra-8-clipflow-cpu' and extra == 'extra-8-clipflow-cuda') or (sys_platform != 'darwin' and extra == 'extra-8-clipflow-cpu')" },
@@ -585,10 +586,11 @@ requires-dist = [
     { name = "faster-whisper", marker = "extra == 'whisper'", specifier = ">=1.1.0" },
     { name = "huggingface-hub", specifier = ">=0.23" },
     { name = "keyring", specifier = ">=24" },
-    { name = "librosa", specifier = ">=0.10.0" },
+    { name = "librosa", marker = "extra == 'bandit'", specifier = ">=0.10.0" },
     { name = "mcp", specifier = ">=1.28,<2" },
     { name = "msgpack", specifier = ">=1.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.10.0" },
+    { name = "numba", specifier = ">=0.58" },
     { name = "numpy", specifier = ">=1.20.0" },
     { name = "onnxruntime", marker = "sys_platform != 'win32'", specifier = ">=1.24,<2" },
     { name = "onnxruntime-directml", marker = "sys_platform == 'win32'", specifier = ">=1.24,<2" },

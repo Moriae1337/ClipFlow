@@ -376,6 +376,7 @@ def _passes(engine, stack, width: int, height: int, frame: int, frame_count: int
         for op in samples:
             if is_identity(op):
                 continue
+            call: Call | MaskSample | None
             if isinstance(engine, GraphicsCard) and isinstance(op, MaskSample):
                 call = op
             elif isinstance(engine, Processor) and isinstance(op, slow):

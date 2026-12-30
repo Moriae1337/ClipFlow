@@ -12,8 +12,9 @@ def test_negative_offset():
     clips = [dict(timeline_start=5, timeline_end=6), dict(timeline_start=6, timeline_end=7)]
     analysis = SpeechAnalysis(file_path="v", duration=10, segments=[])
     spans = line_placement.line_spans(analysis, [dict(source=[.5, 1], at_clip=1, offset=-.25, gain=.6, duck_db=0)])
-    picture, voices, issues = line_placement.place_lines(clips, spans, [None, None])
-    assert not issues and picture == clips
+    picture = [clip.copy() for clip in clips]
+    voices = line_placement.place_lines(clips, spans)
+    assert clips == picture
     assert voices == [dict(spans[0], at_music=5.75, at=5.75, at_clip=0)]
 
 

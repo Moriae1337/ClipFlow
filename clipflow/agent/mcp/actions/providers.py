@@ -18,9 +18,9 @@ def register_providers(server, workspace, read, write):
         Verify sound licenses. Credit Pixabay videos and include source links.
         """
         if provider == "pixabay":
-            from clipflow.picture.overlays.pixabay import search_online
+            from clipflow.picture.overlays import pixabay
 
-            return await run_sync(search_online, workspace, provider, query, page, 5 if limit is None else limit)
+            return await run_sync(pixabay.search_online, workspace, provider, query, page, 5 if limit is None else limit)
         if provider == "local":
             raise ValueError("Use prepare_audio.search for local sounds.")
         from clipflow.sound.sfx.registry import search_online

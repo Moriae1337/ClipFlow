@@ -47,11 +47,10 @@ def _anchor(line):
         return dict(at_music=at)
     if type(line.get("at_clip")) is not int:
         raise ValueError("give at_clip as a whole number or at_music in song seconds")
-    if "offset" in line:
-        if not is_number(line["offset"]):
-            raise ValueError("offset must be seconds relative to the clip start")
-        return dict(relative_clip=line["at_clip"], offset=line["offset"])
-    return dict(at_clip=line["at_clip"])
+    offset = line.get("offset", 0)
+    if not is_number(offset):
+        raise ValueError("offset must be seconds relative to the clip start")
+    return dict(relative_clip=line["at_clip"], offset=offset)
 
 
 def _word_anchor(analysis, line, start, end):

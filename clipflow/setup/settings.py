@@ -409,7 +409,7 @@ FEATURES = (
     ("sound_search", "CLAP", "find sound effects by description", ("CLIPFLOW_CLAP_DIR",),
      ("torch", "transformers"), "clap", "clap"),
     ("masks", "SAM", "cut out people and objects", ("CLIPFLOW_SAM_DIR",), ("torch", "sam2"), None, "sam"),
-    ("dialogue", "BANDIT", "separate voice from music", ("CLIPFLOW_BANDIT_DIR",), ("torch",), "bandit", "bandit"),
+    ("dialogue", "BANDIT", "separate voice from music", ("CLIPFLOW_BANDIT_DIR",), ("torch", "librosa"), "bandit", "bandit"),
     ("slow_motion", "RIFE", "smooth slow motion", ("CLIPFLOW_VFI_DIR",), ("torch",),
      "interpolation", "rife"),
     ("titles", "HyperFrames", "motion graphics from HTML", ("CLIPFLOW_HYPERFRAMES_CLI", "CLIPFLOW_NODE_EXE"),

@@ -4,12 +4,10 @@ from math import nextafter
 from pathlib import Path
 
 import numpy as np
-from scipy import signal
 
 from clipflow.core import processes
 from clipflow.core.contracts.scalar_curve import ScalarCurve
 from clipflow.core.contracts.sound.audio_timeline import AudioEvent, AudioTimeline, GainStage
-from clipflow.sound.mix.mix_measure import true_runs
 from clipflow.sound.mix.pcm import RATE, decode_excerpt, energy_anchor
 from clipflow.sound.mix.playback import pitch_tempo
 
@@ -84,11 +82,15 @@ def render_event(event: AudioEvent, read, *, dialogue=False):
     if event.rate != 1:
         from fractions import Fraction
 
+        from scipy import signal
+
         rate = Fraction(event.rate).limit_denominator(10000)
         x = signal.resample_poly(x, rate.denominator, rate.numerator, axis=0)
     x = pitch_tempo(x, event.pitch_semitones, event.tempo, event.preserve_formants)
     for cutoff, mode in ((event.highpass, "high"), (event.lowpass, "low")):
         if cutoff:
+            from scipy import signal
+
             sections = signal.butter(2, cutoff, mode, fs=RATE, output="sos")
             x = signal.sosfilt(sections, x, axis=0).astype(np.float32)
     if dialogue:
@@ -130,6 +132,8 @@ def _duck(envelope, event, left, right):
 
 def _duck_dialogue(music, duck, lines):
     """Hold nearby lines in one dip and make extra room in the speech band."""
+    from scipy import signal
+
     spans = []
     for left, right, db, attack in sorted(lines):
         if spans and left - spans[-1][1] < 2 * RATE:
@@ -230,7 +234,7 @@ def mix_timeline(plan: AudioTimeline, read):
 def _excess(pcm):
     """Locate the first 100 over-full-scale intervals before limiting, in stereo sample frames."""
     mask = np.max(abs(pcm), axis=1) > 1
-    edges = true_runs(mask)
+    edges = np.flatnonzero(np.diff(mask, prepend=False, append=False)).reshape(-1, 2)
     return dict(
         premaster_over_fs=int(mask.sum()),
         excess_intervals=edges[:100].tolist(),

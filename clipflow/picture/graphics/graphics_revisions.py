@@ -3,7 +3,6 @@
 import json
 import logging
 import os
-import posixpath
 import re
 import shutil
 import time
@@ -25,7 +24,6 @@ from clipflow.picture.graphics.hyperframes import (
 from clipflow.picture.graphics.sources import load_graphics_revision
 
 MAX_SCENE_FILES = 2000
-MIN_FREE_BYTES = 2 * 10**9
 
 
 def load_grants(raw: str) -> tuple:
@@ -185,25 +183,6 @@ def scene_assets(ws: Workspace, scene: str, assets: Optional[Sequence[str]], ent
             raise ValueError(f"The scene folder holds {len(found)} files. List the ones it needs in assets "
                              "or move renders out of it.")
     return tuple(dict.fromkeys(found))
-
-
-def check_render_inputs(ws: Workspace, scene: str, entrypoint: str, assets: Sequence[str]) -> None:
-    """Stop before a long render that is bound to fail.
-
-    Raises:
-        FileNotFoundError: The page loads a local script that is not among the scene files.
-        OSError: The workspace disk is almost full.
-    """
-    free = shutil.disk_usage(ws.root).free
-    if free < MIN_FREE_BYTES:
-        raise OSError(f"Only {free / 1e9:.1f} GB is free. A render needs at least {MIN_FREE_BYTES / 1e9:.0f} GB.")
-    page = scene_folder(ws, scene) / entrypoint
-    if page.suffix == ".html" and page.is_file():
-        text = re.sub(r"<!--.*?-->", "", page.read_text(encoding="utf-8", errors="replace"), flags=re.S)
-        for name in re.findall(r"""<script\b[^>]*\bsrc\s*=\s*["']([^"':?#]+)["']""", text):
-            if not name.startswith("/") and posixpath.normpath(name) not in assets:
-                raise FileNotFoundError(f"index.html loads {name}, which is not among the scene files. Copy it there. "
-                                        "clipflow doctor lists the installed gsap path.")
 
 
 def _folder_files(origin: Path, top: Path, entrypoint: str) -> list[str]:

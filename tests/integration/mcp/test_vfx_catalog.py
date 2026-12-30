@@ -91,7 +91,8 @@ def video(tmp_path):
 def _recorder(tmp_path, name, fps):
     from clipflow.sdk import EditSources
 
-    script = EditSources.script_directory(tmp_path, name) / "edit.py"
+    script = tmp_path / "output" / name / "scripts" / "edit.py"
+    script.parent.mkdir(parents=True)
     script.write_text("pass\n")
     return EditSources(tmp_path, script, fps=fps)
 

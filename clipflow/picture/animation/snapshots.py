@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from fractions import Fraction
 from pathlib import Path
 
-from clipflow.core.contracts.animation import Animation, Effect
+from clipflow.core.contracts.animation import Animation
 from clipflow.core.workspace import Workspace
 
 
@@ -38,33 +37,6 @@ def snapshot(directory: Path, plan: Animation) -> dict:
     with path.open("xb") as output:
         output.write(payload)
     return {"path": str(path), "revision": revision(plan), "order": [e.id for e in plan.effects]}
-
-
-def _fit_interval(effect: Effect, duration: int, frames: int) -> tuple[int, int]:
-    """Round source boundaries exactly and preserve single-frame events."""
-    end = effect.end or duration
-    left = round(Fraction(effect.start * frames, duration))
-    if end - effect.start == 1:
-        left = min(left, frames - 1)
-        return left, left + 1
-    right = round(Fraction(end * frames, duration))
-    if left >= right:
-        raise ValueError(f"{effect.id} collapses on the destination clock. Choose a longer window.")
-    return left, right
-
-
-def recipe(workspace: Workspace, frames: int, path: str, start: int = 0, prefix: str = "") -> dict:
-    """Fit the effects of a saved animation to a frame range."""
-    source = load_animation(workspace, path)
-    if type(start) is not int or start < 0 or type(frames) is not int or frames <= 0 or start + frames > 108000:
-        raise ValueError("Choose a nonempty destination within the 108000-frame timeline.")
-    rows = []
-    for effect in source.effects:
-        left, right = _fit_interval(effect, source.frames, frames)
-        fitted = Effect.model_validate({**effect.model_dump(), "id": prefix + effect.id,
-                                        "start": start + left, "end": start + right})
-        rows.append(fitted.model_dump(mode="json", exclude_none=True, exclude_defaults=True))
-    return {"effects": rows, "start": start, "end": start + frames}
 
 
 def needs_masks(plan: Animation) -> list[str]:

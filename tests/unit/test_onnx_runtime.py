@@ -9,9 +9,20 @@ from clipflow.picture.rendering.enhance.onnx_picture import spans
 from clipflow.picture.segmentation.sam2_backend import onnx_folder
 from clipflow.picture.segmentation.sam2_onnx import CONSTANTS, GRAPHS
 from clipflow.setup.exported import exported
+from clipflow.sound import bandit
 from clipflow.sound.bandit import _istft_numpy, _stft_numpy
 from clipflow.sound.sfx.indexing.clap_audio import features
 from clipflow.source.dialogue.demucs import _htd_ispec_numpy, _htd_spec_numpy
+
+
+def test_bandit_uses_onnx_when_only_torch_is_installed(tmp_path, monkeypatch):
+    separator = bandit.BanditEffectsSeparator(tmp_path)
+    separator.onnx_file.touch()
+    monkeypatch.setattr(bandit, "find_spec", lambda name: None)
+    monkeypatch.setattr(bandit, "prefer_pytorch", lambda *args, **kwargs: True)
+    monkeypatch.setattr(separator, "_separate_onnx", lambda audio, names: {"effects": audio})
+    audio = np.zeros((2, 128), dtype=np.float32)
+    assert separator.stems(audio)["effects"] is audio
 
 
 def test_select_providers_windows_prefers_dml_discrete_gpu():

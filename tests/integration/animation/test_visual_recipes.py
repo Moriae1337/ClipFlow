@@ -1,10 +1,8 @@
-"""Expand reusable visual recipes and animation files in a workspace."""
+"""Expand reusable visual recipes in a workspace."""
 
 import pytest
 
-from clipflow.core.contracts.animation import Animation
 from clipflow.core.workspace import Workspace
-from clipflow.picture.animation.snapshots import recipe
 from clipflow.picture.effects.custom_recipes import load_custom, save_custom
 
 
@@ -25,18 +23,6 @@ def test_visual_recipe_contexts(tmp_path):
         load_custom(ws, key, frames=5, revision="stale", after_clip=0)
     with pytest.raises(ValueError, match="post-only"):
         load_custom(ws, key=push["id"], frames=5, as_stack=True)
-
-
-def test_animation_file_placement(tmp_path):
-    (tmp_path / "shot.mp4").touch()
-    plan = Animation(video="shot.mp4", frames=10, effects=[dict(id="pulse", kind="flash")])
-    (tmp_path / "shot.animation.json").write_text(plan.model_dump_json())
-
-    ws = Workspace(tmp_path)
-    shifted = recipe(ws, path="shot.animation.json", frames=5, start=3, prefix="a_")
-    assert (shifted["start"], shifted["end"]) == (3, 8)
-    effect, = shifted["effects"]
-    assert (effect["id"], effect["start"], effect["end"]) == ("a_pulse", 3, 8)
 
 
 def test_recipe_timing_warnings(tmp_path):

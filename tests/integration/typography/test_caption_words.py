@@ -50,8 +50,8 @@ def test_report_missing_unreliable_clipped_and_overlapping_without_inventing_len
 def test_music_anchor_boundary_and_gap():
     clips = [dict(timeline_start=3, timeline_end=4), dict(timeline_start=4, timeline_end=5)]
     line = dict(line=0, at_music=4)
-    _, voices, _ = line_placement.place_lines(clips, [line], [None, None])
+    voices = line_placement.place_lines(clips, [line])
     assert voices == [dict(line, at=4, at_clip=1)]
     clips[1]["timeline_start"] = 4.1
     with pytest.raises(ValueError, match="at_music"):
-        line_placement.place_lines(clips, [line], [None, None])
+        line_placement.place_lines(clips, [line])

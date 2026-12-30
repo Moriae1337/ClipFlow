@@ -52,8 +52,6 @@ def test_frame_sampling_follows_curve_through_internal_keys():
     assert frames[90] == 13.1
     assert frames[-1] < 14
     assert all(a < b for a, b in zip(frames, frames[1:]))
-    for i, source in enumerate(frames):
-        assert curve.timeline_at(source) == pytest.approx(i / 60, abs=1e-9)
 
 
 def test_curve_eases_to_a_stop_holds_and_returns():
@@ -66,8 +64,6 @@ def test_curve_eases_to_a_stop_holds_and_returns():
     assert set(frames[60:91]) == {13}
     assert all(a > b for a, b in zip(frames[90:], frames[91:]))
     assert frames[60] - frames[59] < 1e-3  # The stop is gradual.
-    assert curve.timeline_at(12.75) < 1  # The first pass answers for a repeated source time.
-    assert curve.timeline_at(13) == 1
 
 
 @pytest.mark.parametrize("keys", [

@@ -44,26 +44,6 @@ def test_installed_gsap_is_copied_by_default(tmp_path, monkeypatch):
     assert (tmp_path / "art/gsap.min.js").read_text() == "gsap/dist/gsap.min.js"
 
 
-def test_a_render_that_must_fail_stops_early(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
-    from clipflow.core.workspace import Workspace
-    from clipflow.picture.graphics import graphics_revisions as revisions
-
-    ws = Workspace(tmp_path)
-    (tmp_path / "art").mkdir()
-    (tmp_path / "art/index.html").write_text(
-        '<!-- <script src="old.js"></script> --><script src="https://cdn.test/a.js"></script>'
-        '<script src="./lib/gsap.min.js"></script>')
-    monkeypatch.setattr(revisions.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**11))
-    with pytest.raises(FileNotFoundError, match="lib/gsap.min.js"):
-        revisions.check_render_inputs(ws, "art", "index.html", ())
-    revisions.check_render_inputs(ws, "art", "index.html", ("lib/gsap.min.js",))
-    monkeypatch.setattr(revisions.shutil, "disk_usage", lambda path: SimpleNamespace(free=10**9))
-    with pytest.raises(OSError, match="1.0 GB is free"):
-        revisions.check_render_inputs(ws, "art", "index.html", ("lib/gsap.min.js",))
-
-
 def test_missing_dependencies(tmp_path, monkeypatch):
     monkeypatch.delenv("CLIPFLOW_HYPERFRAMES_CLI", raising=False)
     monkeypatch.setenv("CLIPFLOW_SETTINGS", str(tmp_path / "settings.json"))

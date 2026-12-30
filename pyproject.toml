@@ -10,7 +10,7 @@ authors = [{ name = "ClipFlow Team" }]
 readme = "README.md"
 requires-python = ">=3.11"  # ONNX Runtime 1.24 has no build for 3.10.
 dependencies = [
-    "librosa>=0.10.0",
+    "numba>=0.58",  # Pixel kernels and compiled expressions.
     "pydantic>=2.0.0",
     "numpy>=1.20.0",
     "opencv-python>=4.8.0",
@@ -59,7 +59,7 @@ demucs = [
     "demucs>=4.0.1",
 ]
 dialogue = ["clipflow[whisper,demucs]"]
-bandit = ["torch>=2.5"]
+bandit = ["torch>=2.5", "librosa>=0.10.0"]
 clap = [
     "torch>=2.5",
     "transformers>=5.25,<6",

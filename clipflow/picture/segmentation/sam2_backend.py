@@ -218,9 +218,6 @@ class SamSegmenter:
     """Generate foreground masks using local SAM 2.1 weights."""
 
     def __init__(self, model: str = "balanced"):
-        self._box: Optional[np.ndarray] = None
-        self._size: Optional[tuple[int, int]] = None
-        self._ranked = False
         self.model_name, self.resolution = _preset(model)
         folder = active_onnx_folder(model)
         if folder is not None:
@@ -247,7 +244,6 @@ class SamSegmenter:
 
     def reset(self) -> None:
         """Release image embeddings and prompt state without unloading model weights."""
-        self._box = self._size = None
         self.predictor.reset_predictor()
 
     def segment(
@@ -269,7 +265,6 @@ class SamSegmenter:
         Returns:
             A uint8 mask at input resolution with foreground 255 and background 0.
         """
-        self._box = self._size = None
         if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
             raise ValueError("Expected a uint8 BGR frame.")
 
@@ -278,46 +273,24 @@ class SamSegmenter:
         if not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h):
             raise ValueError("Invalid segmentation box.")
 
-        self._validate_points(positive, negative, w, h)
-        rgb = np.ascontiguousarray(frame[:, :, ::-1])
-        self.predictor.set_image(rgb)
-        self._box = np.array(box, dtype=np.float32)
-        self._size = (w, h)
-        self._ranked = ranked
-        return self._predict(positive, negative)
-
-    @staticmethod
-    def _validate_points(positive: Points, negative: Points, w: int, h: int) -> None:
         for x, y in (*positive, *negative):
             if not (0 <= x < w and 0 <= y < h):
                 raise ValueError("Point outside frame.")
-
-    def refine(self, *, positive: Points = (), negative: Points = ()) -> np.ndarray:
-        """Replace all point prompts on the current frame, retaining its box.
-
-        Pass no points to restore the box-only prediction.
-
-        Raises:
-            RuntimeError: If no frame has been prepared.
-        """
-        if self._box is None or self._size is None:
-            raise RuntimeError("Segment a frame before refinement.")
-        self._validate_points(positive, negative, *self._size)
-        return self._predict(positive, negative)
-
-    def _predict(self, positive: Points, negative: Points) -> np.ndarray:
+        rgb = np.ascontiguousarray(frame[:, :, ::-1])
+        self.predictor.set_image(rgb)
+        bounds = np.array(box, dtype=np.float32)
         points = (*positive, *negative)
         labels = [1] * len(positive) + [0] * len(negative)
         prompts = dict(
-            box=self._box,
+            box=bounds,
             point_coords=np.asarray(points, dtype=np.float32) if points else None,
             point_labels=np.asarray(labels, dtype=np.int32) if points else None,
         )
         masks, scores, _ = self.predictor.predict(**prompts, multimask_output=False)
-        if not self._ranked:
+        if not ranked:
             return masks[0].astype(np.uint8) * 255
         # SAM's multimask output can omit the original single-mask prediction.
         extra, confidence, _ = self.predictor.predict(**prompts, multimask_output=True)
         options = [*masks, *extra]
-        index = select_mask(options, [*scores, *confidence], self._box, positive, negative)
+        index = select_mask(options, [*scores, *confidence], bounds, positive, negative)
         return options[index].astype(np.uint8) * 255

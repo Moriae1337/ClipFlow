@@ -22,9 +22,9 @@ def clip(start, end):
 
 def test_a_talking_clip_with_no_voice_is_a_problem():
     clips = [clip(10, 12), clip(2, 4), clip(5, 6)]
-    problems, offers = line_placement.cut_findings(clips, [(2.0, 4.0)])
+    problems = line_placement.cut_problems(clips, [(2.0, 4.0)])
     assert problems == ["clip 1 talks in the source (100%) and is silent here: pick another shot; "
-                        "verify visible speech in motion"] and offers == []
+                        "verify visible speech in motion"]
 
 
 def test_source_speech_uses_word_times_not_stretched_segments():
@@ -35,7 +35,7 @@ def test_source_speech_uses_word_times_not_stretched_segments():
     ])
     speech = dialogue_timing.spoken_spans(analysis)
     assert line_placement.cut_problems([clip(20, 30)], speech) == []
-    assert line_placement.cut_findings([clip(50, 51.2)], speech)[0][0].startswith("clip 0 talks in the source (83%)")
+    assert line_placement.cut_problems([clip(50, 51.2)], speech)[0].startswith("clip 0 talks in the source (83%)")
 
 
 def timed(t0, t1, s0, s1):
@@ -84,30 +84,13 @@ def test_a_clip_synced_to_its_line_is_quiet_but_off_sync_is_named():
     assert off[0].startswith("clip 0 is line 0's own shot but its mouth is off the voice")
 
 
-def test_place_lines_starts_on_the_clip_and_syncs_its_own_shot():
-    clips = [timed(0, 2, 10, 12), timed(2, 4, 50, 52)]
-    line = dict(line=0, at_clip=1, text="hi", source_start=51.0, source_end=52.0, duration=1.0)
-    placed, voices, problems = line_placement.place_lines(clips, [line], [(9, 13), (49, 60)])
-    assert placed[1]["source_start"] == 51.0 and voices[0]["at"] == 2 and problems == []
-    late = dict(line, source_start=58.5, source_end=59.5)
-    placed, voices, problems = line_placement.place_lines(clips, [late], [(9, 13), (49, 59.6)])
-    assert problems == [] and line_placement.in_sync(placed[1], voices[0])
-    assert placed[1]["source_start"] < 58.5 and voices[0]["at"] == pytest.approx(2 + 58.5 - placed[1]["source_start"])
-    early = dict(line, source_start=48.76, source_end=50.5)
-    placed, voices, problems = line_placement.place_lines(clips, [early], [(9, 13), (49, 60)])
-    assert placed[1]["source_start"] == 49 and voices[0]["at"] == pytest.approx(1.76)
-    assert line_placement.in_sync(placed[1], voices[0])
-    _, _, problems = line_placement.place_lines(clips, [dict(line, at_clip=5)], [None, None])
-    assert problems == ["line 0: at_clip 5 is not in this cut of 2 clips"]
-
-
 def test_line_spans_resolve_segments_and_reject_bad_lines():
     analysis = transcript([
         dict(text="a", start=10.0, end=11.0, words=[word("a", 10.0, 11.0)]),
         dict(text="b", start=12.0, end=13.0, words=[word("b", 12.0, 13.0)])
     ])
     spans = line_placement.line_spans(analysis, [dict(segments=[0, 1], at_clip=2)])
-    assert spans[0]["text"] == "a b" and spans[0]["at_clip"] == 2
+    assert spans[0]["text"] == "a b" and spans[0]["relative_clip"] == 2 and spans[0]["offset"] == 0
     assert spans[0]["source_start"] <= 10.0 and spans[0]["source_end"] >= 13.0
     with pytest.raises(ValueError, match="not in the transcript"):
         line_placement.line_spans(analysis, [dict(segments=[1, 5], at_clip=0)])
@@ -115,15 +98,15 @@ def test_line_spans_resolve_segments_and_reject_bad_lines():
         line_placement.line_spans(analysis, [dict(segments="0", at_clip=0)])
 
 
-def test_a_silent_talking_clip_is_offered_its_line_its_quiet_part_or_another_shot():
+def test_silent_speech_suggests_a_quiet_part():
     clips = [timed(0, 4, 10, 14)]
-    problems, _ = line_placement.cut_findings(clips, [(10.0, 12.0)], spoken=[(7, 9.5, 10.5), (8, 10.6, 11.8), (9, 20, 21)])
-    assert problems == ['clip 0 talks in the source (50%) and is silent here: give it its line ({"segments": [7, 8], '
-                        '"at_clip": 0}), trim it to its quiet part (12.00-14.00 s), or pick another shot; '
+    problems = line_placement.cut_problems(clips, [(10.0, 12.0)])
+    assert problems == ["clip 0 talks in the source (50%) and is silent here: "
+                        "trim it to its quiet part (12.00-14.00 s), or pick another shot; "
                         "verify visible speech in motion"]
     # A breath or a short word is not a sentence: no problem.
-    assert line_placement.cut_findings([timed(0, 1, 10, 11)], [(10.0, 10.45)])[0] == []
-    assert line_placement.cut_findings([timed(0, 4, 10, 14)], [(10.0, 11.0)])[0] == []  # 25% of the clip
+    assert line_placement.cut_problems([timed(0, 1, 10, 11)], [(10.0, 10.45)]) == []
+    assert line_placement.cut_problems([timed(0, 4, 10, 14)], [(10.0, 11.0)]) == []  # 25% of the clip
     assert line_placement.quiet_part(10, 14, [(10.5, 11.0), (13.8, 14.0)]) == (11.0, 13.8)
     assert line_placement.quiet_part(10, 11, [(10.2, 10.9)]) is None
 
@@ -133,7 +116,7 @@ def test_a_voice_starting_early_over_a_talking_clip_is_a_problem_and_named():
              dict(source_start=75.25, source_end=78.59, timeline_start=7.09, timeline_end=10.43)]
     voice = dict(line=1, at_clip=1, at=6.46, duration=1.48, source_start=74.62, source_end=76.1)
     speech = [(138.0, 139.4)]  # the night shot talks only at its end, under the early voice
-    problems, _ = line_placement.cut_findings(clips, speech, [voice])
+    problems = line_placement.cut_problems(clips, speech, [voice])
     assert problems == ["clip 0 shows another mouth talking (94%) while line 1 plays over it (6.5-7.1 s); pick a "
                         "quiet shot or move the line"]
 
@@ -142,7 +125,7 @@ def test_voice_overlap_uses_source_speed_and_reports_timeline_seconds():
     rate = 0.5
     clip = dict(timed(42, 46, 10, 10 + 4 * rate), speed=rate)
     over = dict(at=43, duration=0.5, line=1, source_start=80, source_end=80.5, at_clip=1)
-    issues, _ = line_placement.cut_findings([clip], [(10 + rate, 10 + 1.5 * rate)], [over])
+    issues = line_placement.cut_problems([clip], [(10 + rate, 10 + 1.5 * rate)], [over])
     assert len(issues) == 1 and "while line 1 plays over it (43.0-43.5 s)" in issues[0]
     assert line_placement.cut_problems([clip], [(11, 11 + 0.5 * rate)], [over]) == []
 

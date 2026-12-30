@@ -111,12 +111,6 @@ Add `--full` to check local models, GPU availability and output access. Use `--r
 - Check what your agent sends to its provider and only run scripts you trust.
 - See [INDEX.md](INDEX.md) for examples and rendering references.
 
-### Migrating visual edits
-
-Use `edit_visuals` for masks, the effect catalog and auditions. Use `placement="overlay"` or `category="blend"` to find blend modes. To replay a blend in a Python edit, pass the audition item's `settings` to `EditSources.overlay(**settings)`. Graphics from any program can be placed as a MOV with alpha or a PNG.
-
-Old projects with an empty `layers` list load normally. For a nonempty list or a standalone composition, export the original with the previous version before continuing with the rendered file. Keep the source project for future changes.
-
 ## Development
 
 Read the [package map](clipflow/README.md). Import directly from the defining module. Update imports in saved scripts when modules move.

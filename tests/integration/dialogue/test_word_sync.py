@@ -26,8 +26,9 @@ def test_word_lands_at_cue_across_a_cut_with_padding(speech):
     clips = [dict(timeline_start=10, timeline_end=12), dict(timeline_start=12, timeline_end=14)]
     lines = [selection()]
     spans = line_placement.line_spans(speech, lines)
-    picture, voices, problems = line_placement.place_lines(clips, spans, [None, None])
-    assert not problems and picture == clips
+    picture = [clip.copy() for clip in clips]
+    voices = line_placement.place_lines(clips, spans)
+    assert clips == picture
     voice, = line_revision.list_voices(voices)
     assert voice["at_clip"] == 0 and voice["song_start"] == pytest.approx(11.537)
     assert voice["song_end"] == pytest.approx(13.037)
@@ -42,4 +43,4 @@ def test_no_silent_trimming(speech):
     lines = [selection(10.1)]
     with pytest.raises(ValueError, match="would trim"):
         line_placement.place_lines([dict(timeline_start=10, timeline_end=14)],
-                              line_placement.line_spans(speech, lines), [None])
+                              line_placement.line_spans(speech, lines))

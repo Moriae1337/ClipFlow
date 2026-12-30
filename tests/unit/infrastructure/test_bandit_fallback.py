@@ -6,8 +6,13 @@ import pytest
 from clipflow.sound.bandit import BanditEffectsSeparator
 
 
-def test_cuda_retry_discards_model_and_restarts_excerpt(monkeypatch, caplog):
-    engine = BanditEffectsSeparator()
+@pytest.fixture
+def engine(tmp_path):
+    """Keep installed ONNX weights out of tests for the PyTorch path."""
+    return BanditEffectsSeparator(tmp_path)
+
+
+def test_cuda_retry_discards_model_and_restarts_excerpt(engine, monkeypatch, caplog):
     audio = np.zeros((16, 2), dtype=np.float32)
     attempts = []
 
@@ -33,8 +38,7 @@ def test_cuda_retry_discards_model_and_restarts_excerpt(monkeypatch, caplog):
     ("cuda", "invalid input", ["cuda"]),
     ("cuda", "CUDA out of memory", ["cuda", "cpu"]),
 ])
-def test_unrelated_errors_and_cpu_failure_propagate(monkeypatch, device, reason, expected):
-    engine = BanditEffectsSeparator()
+def test_unrelated_errors_and_cpu_failure_propagate(engine, monkeypatch, device, reason, expected):
     engine._device = device
     calls = []
 
@@ -49,11 +53,10 @@ def test_unrelated_errors_and_cpu_failure_propagate(monkeypatch, device, reason,
 
 
 @pytest.mark.parametrize("samples", [1000])
-def test_padding_only_chunks_are_skipped_without_changing_the_stems(monkeypatch, samples):
+def test_padding_only_chunks_are_skipped_without_changing_the_stems(engine, monkeypatch, samples):
     torch = pytest.importorskip("torch")
     from clipflow.sound import bandit
 
-    engine = BanditEffectsSeparator()
     starts = []
 
     def model(part):
@@ -72,9 +75,8 @@ def test_padding_only_chunks_are_skipped_without_changing_the_stems(monkeypatch,
 
 
 @pytest.mark.parametrize("samples", [1000, 200000])
-def test_paired_chunks_keep_their_places(monkeypatch, samples):
+def test_paired_chunks_keep_their_places(engine, monkeypatch, samples):
     torch = pytest.importorskip("torch")
-    engine = BanditEffectsSeparator()
     sizes = []
 
     def model(parts):

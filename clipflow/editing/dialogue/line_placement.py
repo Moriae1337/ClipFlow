@@ -1,6 +1,5 @@
 """Find spoken lines and place them on the music."""
 
-import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -99,13 +98,6 @@ def line_spans(analysis: Any, lines: List[dict]) -> List[dict]:
 SYNC_TOLERANCE = 0.15  # seconds a mouth may drift from its voice before it reads as out of sync
 
 
-def _sync_clip(clip: dict, line: dict, shot: Tuple[float, float]) -> dict:
-    """Shift a clip inside its own shot so the line's mouth matches its voice."""
-    length = clip["source_end"] - clip["source_start"]
-    start = max(shot[0], min(line["source_start"], shot[1] - 1 / 30 - length))
-    return dict(clip, source_start=start, source_end=start + length)
-
-
 def _source_overlap(clip: dict, voice: dict) -> bool:
     return clip["source_end"] > voice["source_start"] and clip["source_start"] < voice["source_end"]
 
@@ -129,7 +121,11 @@ def cut_problems(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
     Args:
         voices: Placed lines with `at` (timeline second), `duration` and their source span.
     """
-    return cut_findings(clips, speech, voices)[0]
+    problems = _voice_order(clips, voices)
+    for i, clip in enumerate(clips):
+        if problem := _clip_finding(i, clip, speech or [], voices):
+            problems.append(problem)
+    return problems
 
 
 def _voice_order(clips: List[dict], voices: Sequence[dict]) -> List[str]:
@@ -144,29 +140,13 @@ def _voice_order(clips: List[dict], voices: Sequence[dict]) -> List[str]:
                        for a, b in zip(ordered, ordered[1:]) if a["at"] + a["duration"] > b["at"] + 0.01]
 
 
-def _silent_mouth(i: int, share: float, quiet: Optional[Tuple[float, float]],
-                  said: List[int]) -> Tuple[str, Optional[dict]]:
-    """Name every way out of a clip that talks with no voice, and its own line when the source has one.
-
-    As a softer note this was skipped, and "pick a quieter shot" alone left silent mouths in the edit.
-    """
-    offer = dict(segments=[said[0], said[-1]], at_clip=i) if said else None
-    ways = [f"give it its line ({json.dumps(offer)})"] if offer else []
-    ways += [f"trim it to its quiet part ({quiet[0]:.2f}-{quiet[1]:.2f} s)"] if quiet else []
-    ways += ["pick another shot"]
-    return (f"clip {i} talks in the source ({share:.0%}) and is silent here: "
-            + (", ".join(ways[:-1]) + ", or " if len(ways) > 1 else "") + ways[-1]
-            + "; verify visible speech in motion"), offer
-
-
-def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices: Sequence[dict],
-                  spoken: Sequence[Tuple[int, float, float]]) -> Tuple[Optional[str], Optional[dict]]:
-    """Return the first mismatch between a clip's mouth and the voices over it, with a line to offer."""
+def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices: Sequence[dict]) -> str | None:
+    """Return the first mismatch between visible speech and the voices over a clip."""
     if clip.get("speed", 1.0) != 1.0:
         locked = next((v for v in voices if requires_normal_speed(clip, v)), None)
         if locked is not None:
             return (f"clip {i} plays its own line {locked['line']} "
-                    f"at {clip['speed']:g}x; use 1.0x to preserve lip sync"), None
+                    f"at {clip['speed']:g}x; use 1.0x to preserve lip sync")
     source = clip["source_start"], clip["source_end"]
     synced = [v for v in voices if in_sync(clip, v)]
     exempt = [(v["source_start"], v["source_end"]) for v in synced]
@@ -175,18 +155,20 @@ def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices:
     under = [(v, window) for v in voices if (window := voice_window(clip, v)) is not None]
     if share >= MOSTLY_SPEECH and own:
         return (f"clip {i} is line {own[0]['line']}'s own shot but its mouth is off the voice; "
-                f"start line {own[0]['line']} at this clip or use another shot"), None
+                f"start line {own[0]['line']} at this clip or use another shot")
     if share >= MOSTLY_SPEECH and under:
         return (f"clip {i} shows another mouth talking ({share:.0%}) under line "
-                f"{under[0][0]['line']}; pick a quiet shot"), None
+                f"{under[0][0]['line']}; pick a quiet shot")
     # Talk the edit plays no voice over: a line heard over part of the clip covers only that part.
     rate = clip.get("speed", 1.0)
     heard = [((a - clip["timeline_start"]) * rate + source[0], (b - clip["timeline_start"]) * rate + source[0])
              for _, (a, b) in under]
     silent = source_speech_fraction(*source, speech, exempt=exempt + heard)
     if silent >= SILENT_MOUTH_SHARE and silent * (source[1] - source[0]) >= SILENT_MOUTH_SECONDS:
-        said = [n for n, a, b in spoken if b > source[0] and a < source[1]]
-        return _silent_mouth(i, silent, quiet_part(*source, speech, exempt), said)
+        quiet = quiet_part(*source, speech, exempt)
+        trim = f"trim it to its quiet part ({quiet[0]:.2f}-{quiet[1]:.2f} s), or " if quiet else ""
+        return (f"clip {i} talks in the source ({silent:.0%}) and is silent here: "
+                f"{trim}pick another shot; verify visible speech in motion")
     # A clip that talks too little as a whole can still have its mouth open exactly where the voice plays.
     for (v, (a, b)), (source_a, source_b) in zip(under, heard):
         if v in synced:
@@ -194,21 +176,8 @@ def _clip_finding(i: int, clip: dict, speech: List[Tuple[float, float]], voices:
         part = source_speech_fraction(source_a, source_b, speech, exempt=exempt)
         if part >= MOSTLY_SPEECH:
             return (f"clip {i} shows another mouth talking ({part:.0%}) while line {v['line']} plays "
-                    f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line"), None
-    return None, None
-
-
-def cut_findings(clips: List[dict], speech: Optional[List[Tuple[float, float]]],
-                 voices: Sequence[dict] = (), spoken: Sequence[Tuple[int, float, float]] = ()) -> Tuple[List[str], List[dict]]:
-    """Return problems and candidate source lines in clip order.
-
-    Args:
-        spoken: `(line, start, end)` of the source's transcript lines in source seconds, as find_lines
-            numbers them.
-    """
-    found = [_clip_finding(i, clip, speech or [], voices, spoken) for i, clip in enumerate(clips)]
-    return (_voice_order(clips, voices) + [problem for problem, _ in found if problem],
-            [offer for _, offer in found if offer])
+                    f"over it ({a:.1f}-{b:.1f} s); pick a quiet shot or move the line")
+    return None
 
 
 LINE_TAIL_SECONDS = 0.5  # a line may ring on this long after its last word, over the next clip if need be
@@ -231,57 +200,31 @@ def quiet_part(start: float, end: float, speech: List[Tuple[float, float]],
     return best
 
 
-def place_lines(clips: List[dict], lines: List[dict], shot_of: List[Optional[Tuple[float, float]]]
-                ) -> Tuple[List[dict], List[dict], List[str]]:
-    """Sync clip-bound lines to their shots and place independent voices at their song times.
-
-    Args:
-        shot_of: Source range of each clip's shot, or `None` when unknown.
-
-    Returns:
-        The clips, the placed voices and problems found while placing.
-
-    Raises:
-        ValueError: An explicit song time falls outside the timed clips.
-    """
-    clips, voices, problems = [dict(c) for c in clips], [], []
+def place_lines(clips: List[dict], lines: List[dict]) -> List[dict]:
+    """Place voices on the music clock without changing the picture."""
+    voices = []
     for line in lines:
         if "relative_clip" in line:
             k = line["relative_clip"]
             if not 0 <= k < len(clips):
                 raise ValueError(f"line {line['line']}: unknown at_clip {k}")
             line = dict(line, at_music=clips[k]["timeline_start"] + line["offset"])
-        if "at_music" in line:
-            at = line["at_music"]
-            if "word_sync" in line:
-                origin, stop = clips[0]["timeline_start"], clips[-1]["timeline_end"]
-                if at < origin - 1e-9 or at + line["duration"] > stop + 1e-9:
-                    raise ValueError(f"line {line['line']}: word_sync would trim the selection. "
-                                     "Change the target, padding or word_range.")
-                at = max(origin, at)
-                sync = line["word_sync"]
-                # Match the mixer's millisecond delay without changing the requested picture timing.
-                predicted = origin + round((at - origin) * 1000) / 1000 + sync["source_time"] - line["source_start"]
-                line = dict(line, at_music=at, word_sync=dict(
-                    sync, predicted_song_time=round(predicted, 9),
-                    delay_error_ms=round((predicted - sync["at_music"]) * 1000, 6)))
-            # The covering clip provides review context only. It never drives this voice's timing.
-            index = next((i for i, c in enumerate(clips) if c["timeline_start"] <= at < c["timeline_end"]), None)
-            if index is None:
-                raise ValueError(f"line {line['line']}: at_music {at} falls outside the timed clips")
-            voices.append(dict(line, at=at, at_clip=index))
-            continue
-        k = line["at_clip"]
-        if not 0 <= k < len(clips):
-            problems.append(f"line {line['line']}: at_clip {k} is not in this cut of {len(clips)} clips")
-            continue
-        shot = shot_of[k]
-        at = clips[k]["timeline_start"]
-        if shot and shot[0] < line["source_end"] and line["source_start"] < shot[1]:
-            clips[k] = _sync_clip(clips[k], line, shot)
-            # A line late in its shot could not start at the clip's start, and "give it a longer
-            # piece" made it worse (0.5 -> 3.2 s off), so the agent dropped lines. The voice starts inside the clip;
-            # a line begun in the shot before leads in under the previous clip (a J-cut), never before the cut.
-            at = max(clips[0]["timeline_start"], at + line["source_start"] - clips[k]["source_start"])
-        voices.append(dict(line, at=at))
-    return clips, voices, problems
+        at = line["at_music"]
+        if "word_sync" in line:
+            origin, stop = clips[0]["timeline_start"], clips[-1]["timeline_end"]
+            if at < origin - 1e-9 or at + line["duration"] > stop + 1e-9:
+                raise ValueError(f"line {line['line']}: word_sync would trim the selection. "
+                                 "Change the target, padding or word_range.")
+            at = max(origin, at)
+            sync = line["word_sync"]
+            # Match the mixer's millisecond delay without changing the requested picture timing.
+            predicted = origin + round((at - origin) * 1000) / 1000 + sync["source_time"] - line["source_start"]
+            line = dict(line, at_music=at, word_sync=dict(
+                sync, predicted_song_time=round(predicted, 9),
+                delay_error_ms=round((predicted - sync["at_music"]) * 1000, 6)))
+        # The covering clip provides review context only. It never drives this voice's timing.
+        index = next((i for i, c in enumerate(clips) if c["timeline_start"] <= at < c["timeline_end"]), None)
+        if index is None:
+            raise ValueError(f"line {line['line']}: at_music {at} falls outside the timed clips")
+        voices.append(dict(line, at=at, at_clip=index))
+    return voices

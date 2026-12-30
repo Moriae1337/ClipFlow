@@ -161,26 +161,6 @@ class TimeMap:
         index = segment_index(keys, at)
         return source_at(keys[index], keys[index + 1], at)
 
-    def timeline_at(self, source: float) -> float:
-        """Return the first clip-local playback second that shows a source time in seconds."""
-        low, high = self.source_range
-        if not _finite(source) or not low <= source <= high:
-            raise ValueError("Sample time must be inside the segment.")
-        left, right = next((a, b) for a, b in zip(self.keyframes, self.keyframes[1:])
-                           if min(a.source, b.source) <= source <= max(a.source, b.source))
-        if source == left.source:
-            return left.at
-        if source == right.source:
-            return right.at
-        duration = right.at - left.at
-        span = right.source - left.source
-        position = (source - left.source) / span
-        if left.outgoing is not None or right.incoming is not None:
-            x1, x2, y1, y2 = _controls(left, right, abs(span) / duration)
-            u = solve_normalized(y1, y2, position)
-            position = cubic_bezier(0, x1, 1 - x2, 1, u)
-        return left.at + position * duration
-
     def sample_frames(self, frame_count: int) -> Tuple[float, ...]:
         """Return source seconds for an exact output frame budget.
 

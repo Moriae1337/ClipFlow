@@ -81,10 +81,18 @@ def test_python_revision_uses_selected_transcript_and_preserves_picture(source, 
     plan.write_text(json.dumps(picture), encoding="utf8")
     ws = Workspace(tmp_path)
     line = dict(segments=[4], at_clip=0, transcript_id=revision)
-    result = revise_dialogue(ws, plan.name, [line], catalog.name)
+    (tmp_path / "cut.check.json").write_text("invalid")
+    (tmp_path / "cut.chapter.json").write_text("invalid")
+    result = revise_dialogue(ws, plan.name, [line], catalog.name, include_words=True)
+    assert json.loads(Path(result["words_path"]).read_text(encoding="utf8"))["transcript_id"] == revision
     next_plan = Path(result["plan"])
+    assert not (next_plan.parent / "cut.check.json").exists()
+    assert not (next_plan.parent / "cut.chapter.json").exists()
     assert next_plan != plan and next_plan.read_bytes() == plan.read_bytes()
     assert result["voices"][0]["text"] == "No words"
+    assert result["voices"][0]["song_start"] == 0
+    with pytest.raises(ValueError, match="unknown at_clip"):
+        revise_dialogue(ws, plan.name, [dict(line, at_clip=1)], catalog.name)
     with pytest.raises(ValueError, match="transcript_id changed"):
         revise_dialogue(ws, plan.name, [dict(line, transcript_id="outdated")], catalog.name)
 

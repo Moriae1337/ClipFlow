@@ -1,6 +1,7 @@
 """BandIt Plus (Divide and Remaster) effects separation on the local GPU or CPU."""
 import logging
 import os
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Optional
 
@@ -109,7 +110,7 @@ class BanditEffectsSeparator:
             )
         except ImportError as error:
             raise RuntimeError(
-                "Source effects need BandIt. Download it in the Live player's Settings, or install torch."
+                "Source effects need BandIt. Download it in the Live player's Settings, or install clipflow[bandit]."
             ) from error
         with MODEL_BUILD:
             model = MultiMaskMultiSourceBandSplitRNNSimple(**MODEL_CONFIG)
@@ -125,7 +126,7 @@ class BanditEffectsSeparator:
     def stems(self, audio: np.ndarray) -> dict[str, np.ndarray]:
         """Separate stereo 44.1 kHz input into co-timed speech, music and effects."""
         names = MODEL_CONFIG["stems"]
-        if self.onnx_file.is_file() and not prefer_pytorch(self.weights, recurrent=True):
+        if self.onnx_file.is_file() and (find_spec("librosa") is None or not prefer_pytorch(self.weights, recurrent=True)):
             return self._separate_onnx(audio, names)
         try:
             return self._separate_once(audio, names)

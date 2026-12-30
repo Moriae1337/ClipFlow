@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from clipflow.core.contracts.effects.blur import Blur, BlurSample
 from clipflow.core.contracts.mask import Mask
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarHandle, ScalarKey
-from clipflow.source.color import measure_chroma, measure_luma, measure_palette, measure_rgb
+from clipflow.source.color import _palette, measure_chroma, measure_luma, measure_rgb
 
 
 @pytest.mark.parametrize("depth,low,high", [(8, 16, 235)])
@@ -26,11 +26,10 @@ def test_nominal_range(depth, low, high):
     json.dumps(result, allow_nan=False)
 
 
-@pytest.mark.parametrize("measure", [measure_rgb, measure_palette])
-def test_reject_rgb_codes_outside_declared_depth(measure):
+def test_reject_rgb_codes_outside_declared_depth():
     rgb = np.array([[[0, 1023, 1024]]], dtype=np.uint16)
     with pytest.raises(ValueError, match="declared depth"):
-        measure(rgb, bit_depth=10)
+        measure_rgb(rgb, bit_depth=10)
 
 
 def test_mismatched_planes():
@@ -93,6 +92,6 @@ def test_curves():
 def test_shares_and_depth(depth, dtype):
     peak = (1 << depth) - 1
     rgb = np.array([[[0, 0, peak], [peak, 0, 0], [peak, 0, 0], [peak, 0, 0]]], dtype=dtype)
-    assert measure_palette(rgb, bit_depth=depth) == [
+    assert _palette(rgb, depth, 5) == [
         {"hex": "#FF0000", "share_pct": 75.0}, {"hex": "#0000FF", "share_pct": 25.0},
     ]

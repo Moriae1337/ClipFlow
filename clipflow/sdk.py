@@ -17,7 +17,6 @@ from clipflow.core.contracts.effects.transition import Transition, TransitionWin
 from clipflow.core.files import file_digest
 from clipflow.core.workspace import Workspace
 from clipflow.editing.project import edit_sources
-from clipflow.editing.project.script_render import render_script
 from clipflow.live.review import journal
 from clipflow.picture.effects import basic as fx  # noqa: F401  Scripts import it from here.
 from clipflow.picture.effects.pixel_lab import check_pixel_code as check_pixel_code
@@ -30,9 +29,7 @@ from clipflow.picture.effects.single_frame import effect as effect
 from clipflow.picture.effects.single_frame import effect_index as effect_index
 from clipflow.picture.graphics import authoring, page_video
 from clipflow.picture.overlays import index, packages
-from clipflow.picture.overlays.generator import check_custom_overlay as check_custom_overlay
 from clipflow.picture.overlays.generator import render_overlay_draft as render_overlay_draft
-from clipflow.picture.overlays.generator import render_overlay_frame as render_overlay_frame
 from clipflow.picture.overlays.packages import checkout_overlay
 from clipflow.picture.rendering.raster.draw_temporal import echo as echo
 from clipflow.picture.rendering.raster.draw_temporal import pixel_motion_blur as pixel_motion_blur
@@ -256,16 +253,6 @@ class EditSources:
         fps: Output frames per second.
     """
 
-    @staticmethod
-    def script_directory(workspace, edit: str) -> Path:
-        """Create the conventional working directory for a named edit."""
-        ws = Workspace(Path(workspace))
-        if not edit.strip() or edit in (".", "..") or any(c in edit for c in "/\\:"):
-            raise ValueError("Expected a single edit folder name.")
-        path = ws.direct(ws.root / "output" / edit / "scripts")
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
     def __init__(self, workspace, script, *, fps, helpers=()):
         self.workspace = Workspace(Path(workspace))
         if type(fps) not in (int, float) or not isfinite(fps) or fps <= 0:
@@ -292,6 +279,8 @@ class EditSources:
         Returns:
             `frames`, `redrawn`, `workers` and `seconds`.
         """
+        from clipflow.editing.project.script_render import render_script
+
         ws = self.workspace
         own = dict(self.cues)
         with journal.sdk_activity(ws.root, "render", video) as progress:

@@ -23,15 +23,14 @@ _PROBED = 8  # Files with the most screen time that decide the footage's format.
 
 
 def _dialogue_revision(workspace: Workspace, plan: Path) -> str:
-    """Fingerprint the dialogue plan, sidecars and referenced media before and after revision."""
+    """Fingerprint the dialogue plan, voice track and referenced media before and after revision."""
     from clipflow.editing.dialogue import speech_review
 
     media: set[str] = set()
     data = plan.read_bytes()
     files: list = [(str(plan), hashlib.sha256(data).hexdigest())]
-    for suffix in (speech_review.VOICES, speech_review.CHECK):
-        path = speech_review.cut_artifact(plan, suffix)
-        files.append(hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None)
+    voices = speech_review.cut_artifact(plan, speech_review.VOICES)
+    files.append(hashlib.sha256(voices.read_bytes()).hexdigest() if voices.is_file() else None)
     edit = json.loads(data)
     if edit.get("music_path"):
         media.add(edit["music_path"])
@@ -56,7 +55,7 @@ def revise_dialogue(workspace: Workspace, plan: str, lines: list, catalog_path: 
     directory = workspace.create_run("cut-" + uuid4().hex)
     result = line_revision.revise_dialogue(parent, directory / "cut.edit_plan.json", lines, catalog, include_words)
     if revision != _dialogue_revision(workspace, parent):
-        raise ValueError("Chapter changed during dialogue revision. Review the current plan.")
+        raise ValueError("Plan changed during dialogue revision. Review the current plan.")
     return result
 
 
@@ -110,7 +109,8 @@ def fill_project(workspace: Workspace, plan: ProjectPlan | dict | str, *,
                  adjustments: list[dict] | None = None, clip_updates: list[dict] | None = None) -> tuple[ProjectPlan, dict]:
     """Apply revisions before changing the plan's clock to the user's chosen rate."""
     if isinstance(plan, str):
-        project, notes = load_project_plan(workspace, plan), {}
+        project = load_project_plan(workspace, plan)
+        notes: dict = {}
         if adjustments is not None:
             project = ProjectPlan.model_validate(dict(project.model_dump(mode="json"), adjustments=adjustments))
     else:

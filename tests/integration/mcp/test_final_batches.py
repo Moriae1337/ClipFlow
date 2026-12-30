@@ -13,17 +13,17 @@ from clipflow.picture.segmentation.sam2_backend import SamSegmenter
 from clipflow.sound import sound_timeline
 
 
-def test_refinement_preserves_ranking():
+def test_ranked_segmentation_prefers_a_mask_matching_the_points():
     sam = object.__new__(SamSegmenter)
     sam.predictor = Mock()
     full = np.ones((4, 5), dtype=bool)
     target = full.copy()
     target[:, 3:] = False
-    sam.predictor.predict.side_effect = [([full], [1], None), ([target], [0.8], None)] * 2
+    sam.predictor.predict.side_effect = [([full], [1], None), ([target], [0.8], None)]
     prompts = dict(positive=((1, 1),), negative=((4, 1),))
     first = sam.segment(np.zeros((4, 5, 3), np.uint8), (0, 0, 3, 4), ranked=True, **prompts)
     np.testing.assert_array_equal(first, target * 255)
-    np.testing.assert_array_equal(sam.refine(**prompts), first)
+    assert sam.predictor.predict.call_count == 2
     sam.predictor.set_image.assert_called_once()
 
 

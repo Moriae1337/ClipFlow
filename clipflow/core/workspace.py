@@ -125,12 +125,6 @@ class Workspace:
         identity = workspace_id(self.root)
         return direct(root.joinpath("workspaces", identity, *parts), "cache")
 
-    def portable(self, path: str) -> str:
-        """Shorten an absolute path inside the workspace to its relative form. Leave any other path unchanged."""
-        if not Path(path).is_absolute():
-            return path
-        return self.contained(Path(path)).relative_to(self.root).as_posix()
-
     def _media(self, path: str, suffixes: set) -> Path:
         candidate = Path(path)
         if not candidate.is_absolute():

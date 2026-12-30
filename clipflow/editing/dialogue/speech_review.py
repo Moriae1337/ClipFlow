@@ -1,28 +1,19 @@
-"""Read dialogue revision files and report speech intervals."""
+"""Save dialogue timings and report speech intervals."""
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
-from typing import Optional, TypeGuard
+from typing import TypeGuard
 
 from clipflow.core.files import write_json_atomic
 
 VOICES = ".voices.json"
-CHECK = ".check.json"
-CHAPTER = ".chapter.json"
 
 
 def cut_artifact(plan: Path, suffix: str) -> Path:
     """Replace only the plan suffix so dotted cut names retain their full identity."""
     return plan.with_name(plan.name.removesuffix(".edit_plan.json") + suffix)
-
-
-def read(plan: Path, suffix: str) -> dict:
-    """Read optional evidence for the exact chapter name."""
-    path = cut_artifact(plan, suffix)
-    return json.loads(path.read_bytes()) if path.exists() else {}
 
 
 def save_words(result: dict) -> None:
@@ -31,15 +22,6 @@ def save_words(result: dict) -> None:
     payload = {k: result[k] for k in ("plan", "transcript_id", "word_time_basis", "voices")}
     write_json_atomic(path, payload, ensure_ascii=False, overwrite=False)
     result["words_path"] = str(path)
-
-
-def cut_chapter(plan: Path) -> Optional[dict]:
-    """Return the plan chapter a saved plan was cut for (`brief`, `story`, `needs`, `clip_needs`, `saws`).
-
-    `None` for a cut made before plans were required.
-    """
-    path = cut_artifact(plan, CHAPTER)
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def is_number(value) -> TypeGuard[float]:
