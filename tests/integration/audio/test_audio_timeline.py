@@ -112,15 +112,15 @@ def test_automation_and_overlaps():
 
 
 def test_preserve_video_audio(monkeypatch, tmp_path):
+    from clipflow.sound import sound_timeline
     from clipflow.sound.sound_timeline import _video_mix
-    from clipflow.source import inventory
 
     video = "cut.mp4"
     source = tmp_path / video
     paths = {"hit.wav": tmp_path / "hit.wav"}
     hit = track("sfx", "hit.wav", at=.1, duration=.2)
     plan = AudioTimeline(duration=1, tracks=[hit])
-    monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [{}])
+    monkeypatch.setattr(sound_timeline, "_audio_stream_count", lambda _: 1)
     kept, action = _video_mix(plan, video, source, paths, None)
     assert action == "added" and len(plan.tracks) == 1
     assert kept.tracks[0].events[0].path == video
@@ -131,10 +131,10 @@ def test_preserve_video_audio(monkeypatch, tmp_path):
     assert _video_mix(kept, video, source, paths, "Intentional silence")[1] == "explicit"
     with pytest.raises(ValueError):
         _video_mix(plan, video, source, paths, " ")
-    monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [{}, {}])
+    monkeypatch.setattr(sound_timeline, "_audio_stream_count", lambda _: 2)
     with pytest.raises(ValueError, match="ffprobe"):
         _video_mix(plan, video, source, paths, None)
-    monkeypatch.setattr(inventory, "probe_audio_streams", lambda _: [])
+    monkeypatch.setattr(sound_timeline, "_audio_stream_count", lambda _: 0)
     assert _video_mix(plan, video, source, paths, None)[1] == "silent_video"
 
 

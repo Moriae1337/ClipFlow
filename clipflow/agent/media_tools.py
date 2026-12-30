@@ -21,7 +21,7 @@ def import_provider_overlay(workspace: Workspace, asset_id: str, quality: str) -
 
 def analyze_color(workspace: Workspace, video: str, timestamps: list[float], colors: int = 5) -> dict:
     """Measure color on workspace footage or a rendered preview."""
-    from clipflow.source.color import analyze_color
+    from clipflow.picture.rendering.color import analyze_color
 
     path = workspace.video(video, allow_generated=True)
     return analyze_color(path, timestamps, colors)

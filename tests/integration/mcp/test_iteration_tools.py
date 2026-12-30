@@ -28,7 +28,7 @@ def test_adaptive_voice_retains_environment_and_handles_unavailable_backup(tmp_p
     monkeypatch.setattr(sound_timeline, "read_audio", lambda *_: source)
     bandit, demucs = Mock(), Mock()
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", bandit)
-    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", demucs)
+    monkeypatch.setattr("clipflow.sound.demucs.DemucsDialogueSeparator", demucs)
     args = dict(path="voice.wav", start=0, end=0.2, model="adaptive")
 
     def separate():
@@ -120,7 +120,7 @@ def test_model_fallback_reuses_success_and_honors_explicit_selection(server, tmp
     fallback = Mock()
     fallback.return_value.vocals.return_value = audio
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", missing)
-    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", fallback)
+    monkeypatch.setattr("clipflow.sound.demucs.DemucsDialogueSeparator", fallback)
     args = dict(path="excerpt.wav", start=0, end=0.1)
     for _ in range(2):
         report = call(server, "prepare_audio", "separate", model="auto", **args)
@@ -135,7 +135,7 @@ def test_model_fallback_reuses_success_and_honors_explicit_selection(server, tmp
 
 
 def test_vector_snapshot_invalidates_changed_documents(tmp_path, monkeypatch):
-    from clipflow.source.catalog import encoder
+    from clipflow.picture.effects.search import encoder
 
     ws = Workspace(tmp_path)
     path = tmp_path / "vectors"

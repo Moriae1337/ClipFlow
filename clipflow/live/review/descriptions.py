@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from clipflow.core.file_lock import file_lock
 from clipflow.core.files import write_json_atomic
 from clipflow.live.edits.identity import revision_key
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 MIN_CHARS, MAX_CHARS = 15, 600
 HINT = 'what changed, where (seconds) and why, e.g. "Warmer grade on faces at 2.0-4.5s so the eyes read."'
@@ -70,7 +70,7 @@ def turn_started(root: Path, run: str, *, track_components=False) -> None:
     """
     if not track_components and not _live_folders(root):
         return
-    with catalog_lock(_turns(root), "turns", wait_seconds=1):
+    with file_lock(_turns(root), "turns", wait_seconds=1):
         turns = _load(root)
         turns[run] = dict(started=time.time(), asked=False)
         kept = sorted(turns.items(), key=lambda item: item[1].get("started", 0))[-TURNS_KEPT:]
@@ -101,7 +101,7 @@ def finish_turn(root: Path, run: str) -> Optional[float]:
     """Claim the turn once for end-of-turn reminders and return its start in seconds."""
     if not _turns(root).is_file():
         return None
-    with catalog_lock(_turns(root), "turns", wait_seconds=1):
+    with file_lock(_turns(root), "turns", wait_seconds=1):
         turns = _load(root)
         turn = turns.pop(run, None)
         if not turn or turn.get("asked"):

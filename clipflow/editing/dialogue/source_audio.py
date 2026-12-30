@@ -1,9 +1,12 @@
 """Read source dialogue and measure muted ranges."""
 
 import functools
+import json
+import math
 import subprocess
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, List, Optional, Tuple, Union
+from typing import List, Tuple, Union
 
 from clipflow.core import processes
 
@@ -14,13 +17,29 @@ MUTED_SECONDS = 2.0
 MUTED_DB = -70.0
 
 
-def transcript_snapshot(database: Any, source_id: str) -> Tuple[Optional[str], Optional[Any]]:
-    """Read the transcript and its identifier from the same revision."""
-    from clipflow.source.dialogue.transcript_store import get_transcript, latest_transcript_id
-
-    transcript_id = latest_transcript_id(database.connection, source_id)
-    analysis = None if transcript_id is None else get_transcript(database.connection, transcript_id)
-    return transcript_id, analysis
+def _video_audio_bounds(path: Path) -> tuple[float, bool]:
+    """Read source duration and audio presence, skipping attached cover images."""
+    result = processes.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    try:
+        data = json.loads(result.stdout)
+        video = next(s for s in data["streams"] if s["codec_type"] == "video"
+                     and not s.get("disposition", {}).get("attached_pic", 0))
+        duration = video.get("duration")
+        if duration in (None, "N/A"):
+            duration = data.get("format", {}).get("duration")
+        duration = float(duration)
+        rate = Fraction(video["avg_frame_rate"])
+        width, height = int(video["width"]), int(video["height"])
+        if not math.isfinite(duration) or duration <= 0 or rate <= 0 or min(width, height) <= 0:
+            raise ValueError("Invalid video metadata")
+        return duration, any(s["codec_type"] == "audio" for s in data["streams"])
+    except (KeyError, TypeError, ValueError, ZeroDivisionError, StopIteration) as error:
+        raise ValueError("Missing or invalid video duration, FPS or dimensions") from error
 
 
 @functools.lru_cache(maxsize=8)
@@ -35,13 +54,11 @@ def _muted_spans(path: str, stamp: Tuple[int, int]) -> Tuple[Tuple[float, float]
         capture_output=True,
     )
     if run.returncode != 0:
-        from clipflow.source.inventory import probe_video
-
         try:
-            meta = probe_video(Path(path))
+            duration, has_audio = _video_audio_bounds(Path(path))
         except (OSError, ValueError, subprocess.SubprocessError):
             return ()
-        return () if meta["has_audio"] else ((0.0, meta["duration_seconds"]),)
+        return () if has_audio else ((0.0, duration),)
     samples = np.frombuffer(run.stdout, np.int16).astype(np.float32) / 32768
     step = int(rate * MUTED_WINDOW)
     if len(samples) < step:
@@ -79,8 +96,7 @@ def muted_spans(video: PathLike) -> List[Tuple[float, float]]:
 def manual_audio(video, selections):
     """Provide source bounds without requiring transcript generation for manual excerpts."""
     from clipflow.core.contracts.sound.speech import SpeechAnalysis
-    from clipflow.source.inventory import probe_video
 
     if not selections or not all(isinstance(row, dict) and "source" in row for row in selections):
         raise ValueError(f"{Path(video).name} has no transcript; use source bounds or request prepare_audio lines first")
-    return SpeechAnalysis(file_path=str(video), duration=probe_video(Path(video))["duration_seconds"], segments=[])
+    return SpeechAnalysis(file_path=str(video), duration=_video_audio_bounds(Path(video))[0], segments=[])

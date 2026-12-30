@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
-from clipflow.source.dialogue.transcript_search import unreliable_segments
+from clipflow.editing.dialogue.speech_intervals import unreliable_segments
 
 
 def spoken_spans(transcript: SpeechAnalysis | None) -> list[tuple[float, float]] | None:

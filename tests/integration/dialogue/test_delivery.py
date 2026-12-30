@@ -7,11 +7,10 @@ import numpy as np
 import pytest
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.core.files import fingerprint_source
 from clipflow.editing.dialogue.line_placement import find_lines
-from clipflow.source.catalog.catalog_cache import fingerprint_source
-from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue import speech_levels
-from clipflow.source.dialogue.transcript_store import save_transcript
+from clipflow.sound import speech_levels
+from clipflow.sound.transcripts import open_transcripts, save_transcript
 
 
 @pytest.fixture
@@ -28,8 +27,8 @@ def source(tmp_path):
             dict(word="Still", start=2, end=2.25), dict(word="here", start=3.6, end=4),
         ],
     )])
-    with SourceCatalog(catalog) as db:
-        save_transcript(db.connection, fingerprint_source(video), speech)
+    with open_transcripts(catalog) as db:
+        save_transcript(db, fingerprint_source(video), speech)
     return video, catalog
 
 

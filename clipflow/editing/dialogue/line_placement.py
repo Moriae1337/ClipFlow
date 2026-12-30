@@ -4,15 +4,16 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from clipflow.core.contracts.sound.speech import MOSTLY_SPEECH
-from clipflow.editing.dialogue.source_audio import manual_audio, transcript_snapshot
-from clipflow.editing.dialogue.speech_review import voice_window
-from clipflow.editing.dialogue.voice_selection import measure
-from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_search import (
+from clipflow.core.files import fingerprint_source
+from clipflow.editing.dialogue.source_audio import manual_audio
+from clipflow.editing.dialogue.speech_intervals import (
     source_speech_fraction,
     speech_intervals,
     unreliable_segments,
 )
+from clipflow.editing.dialogue.speech_review import voice_window
+from clipflow.editing.dialogue.voice_selection import measure
+from clipflow.sound import transcripts
 
 PathLike = Union[Path, str]
 
@@ -29,25 +30,20 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
     Raises:
         ValueError: The range is empty or a transcript selection cannot be resolved.
     """
-    from clipflow.source.catalog.catalog_cache import fingerprint_source
-
     if not end > start:
         raise ValueError("end must be after start")
     video, catalog = Path(video), Path(catalog)
     if video.resolve() == catalog.resolve():
         raise ValueError("Catalog destination must differ from the source video")
     source_id = fingerprint_source(video)
-    with SourceCatalog(catalog) as database:
-        revision, analysis = transcript_snapshot(database, source_id)
+    with transcripts.open_transcripts(catalog) as database:
+        revision, analysis = transcripts.transcript_snapshot(database, source_id)
         if analysis is None and not selections:
-            from clipflow.source.dialogue.transcript_store import save_transcript
-            from clipflow.source.preparation import transcribe_document, validate_transcript
-
-            analysis = transcribe_document(video, cache_dir=catalog.parent / "speech-cache")
-            validate_transcript(analysis)
+            analysis = transcripts.transcribe_document(video)
+            transcripts.validate_transcript(analysis)
             if fingerprint_source(video) != source_id:
                 raise ValueError("Source changed during transcription")
-            revision = save_transcript(database.connection, source_id, analysis)
+            revision = transcripts.save_transcript(database, source_id, analysis)
     if analysis is None:
         analysis = manual_audio(video, selections)
     broken = unreliable_segments(analysis)
@@ -62,7 +58,7 @@ def find_lines(video: PathLike, start: float, end: float, *, catalog: PathLike,
     if selections is not None:
         result.update(transcript_id=revision, selections=measure(analysis, selections, LINE_TAIL_SECONDS, NEXT_WORD_GAP))
     if inspect_audio:
-        from clipflow.source.dialogue.speech_levels import inspect_delivery
+        from clipflow.sound.speech_levels import inspect_delivery
 
         reports = inspect_delivery(Path(video), analysis, selections or [], result.get("selections", []))
         if fingerprint_source(video) != source_id:

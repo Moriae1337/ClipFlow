@@ -1,14 +1,13 @@
 """Check numerical color inspection, stream timing and workspace boundaries."""
 import shutil
 import subprocess
-from fractions import Fraction
 
 import numpy as np
 import pytest
 
 from clipflow.agent import media_tools
 from clipflow.core.workspace import Workspace
-from clipflow.source import color
+from clipflow.picture.rendering import color
 
 
 @pytest.mark.parametrize("times", [[]])
@@ -34,10 +33,9 @@ def test_read_stays_in_workspace(tmp_path):
 
 @pytest.mark.parametrize("depth", [8, 10])
 def test_missing_range_preserves_native_codes(tmp_path, monkeypatch, depth):
-    meta = {"stream_index": 2, "pixel_format": "yuv420p" if depth == 8 else "yuv420p10le",
-            "bit_depth": None, "color_range": None}
-    monkeypatch.setattr(color, "probe_color_metadata", lambda path: meta)
-    monkeypatch.setattr(color, "_clock", lambda path, index: (20, Fraction(1, 100)))
+    stream = {"index": 2, "pix_fmt": "yuv420p" if depth == 8 else "yuv420p10le",
+              "start_pts": 20, "time_base": "1/100"}
+    monkeypatch.setattr(color, "probe_stream", lambda path: stream)
     raw = np.array([16, 16, 235, 235, 128, 128], dtype="u1" if depth == 8 else "<u2")
     raw = (raw * (1 << (depth - 8))).tobytes()
     calls = []

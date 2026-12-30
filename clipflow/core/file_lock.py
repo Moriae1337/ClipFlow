@@ -1,13 +1,10 @@
-"""Cache source fingerprints and lock concurrent writers."""
+"""Serialize concurrent writers across processes."""
 
 import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from threading import Lock
-from typing import Any, Union, cast
-
-from clipflow.core.files import file_digest
+from typing import Any, cast
 
 
 def _take(path, purpose):
@@ -34,7 +31,7 @@ def _take(path, purpose):
                 posix_lock = cast(Any, fcntl)
                 posix_lock.flock(handle.fileno(), posix_lock.LOCK_EX | posix_lock.LOCK_NB)
         except OSError as error:
-            raise RuntimeError(f"Another {purpose} job is already using this catalog") from error
+            raise RuntimeError(f"Another {purpose} job is already using this file") from error
     except BaseException:
         handle.close()
         raise
@@ -58,9 +55,9 @@ def _release(handle):
 
 
 @contextmanager
-def catalog_lock(catalog_path, purpose, *, wait_seconds=0):
+def file_lock(target, purpose, *, wait_seconds=0):
     """Serialize writers, failing immediately unless a wait limit is given."""
-    path = Path(catalog_path).with_suffix(f".{purpose}.lock")
+    path = Path(target).with_suffix(f".{purpose}.lock")
     deadline = time.monotonic() + wait_seconds
     while True:
         try:
@@ -74,40 +71,3 @@ def catalog_lock(catalog_path, purpose, *, wait_seconds=0):
         yield
     finally:
         _release(handle)
-
-
-_FINGERPRINTS: dict[tuple, str] = {}
-_FINGERPRINTS_GUARD = Lock()
-_FINGERPRINTS_LIMIT = 256
-
-
-def _fingerprint_key(path: Path, stat: os.stat_result) -> tuple:
-    return (str(path.resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
-
-
-def fingerprint_source(path: Union[str, Path]) -> str:
-    """Hash complete source bytes, rejecting detectable mutation during reading.
-
-    A file whose metadata fields are unchanged reuses its digest from earlier in this
-    process so repeated reviews avoid reading a whole episode.
-    """
-    path = Path(path)
-    before = path.stat()
-    key = _fingerprint_key(path, before)
-    with _FINGERPRINTS_GUARD:
-        known = _FINGERPRINTS.get(key)
-    if known is not None:
-        return known
-    result = file_digest(path)
-    after = path.stat()
-    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
-        after.st_size,
-        after.st_mtime_ns,
-        after.st_ctime_ns,
-    ):
-        raise ValueError("Source changed while hashing")
-    with _FINGERPRINTS_GUARD:
-        if len(_FINGERPRINTS) >= _FINGERPRINTS_LIMIT:
-            _FINGERPRINTS.pop(next(iter(_FINGERPRINTS)))
-        _FINGERPRINTS[key] = result
-    return result

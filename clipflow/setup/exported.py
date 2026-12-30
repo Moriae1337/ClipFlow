@@ -71,7 +71,7 @@ def _folder(profile: str, workspace) -> Path:
 
         return BanditEffectsSeparator().onnx_file.parent
     if profile == "demucs":
-        from clipflow.source.dialogue.demucs import onnx_file as demucs_file
+        from clipflow.sound.demucs import onnx_file as demucs_file
 
         return demucs_file().parent
     from clipflow.core.workspace import Workspace
@@ -94,7 +94,7 @@ def _files(profile: str) -> dict[str, tuple[int, str]]:
 def exported(profile: str, workspace=None) -> list[Path]:
     """Return the files of an installed ONNX model, or an empty list when one is missing."""
     if profile == "semantic":
-        from clipflow.source.catalog.encoder import exported_files
+        from clipflow.picture.effects.search.encoder import exported_files
 
         return list(exported_files() or ())
     if profile not in _PUBLISHED:

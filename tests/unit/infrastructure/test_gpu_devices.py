@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from clipflow.source.dialogue.whisper import FasterWhisperEngine
+from clipflow.sound.whisper import FasterWhisperEngine
 
 
 @pytest.mark.parametrize("cuda_count,device,precision", [(0, "cpu", "int8"), (1, "cuda", "float16")])
@@ -36,7 +36,7 @@ def test_whisper_uses_ctranslate2_device_even_when_torch_disagrees(
 def test_whisper_exposes_bundled_cuda12_dlls_without_duplicate_search_paths(
     tmp_path, monkeypatch, bundled_cuda,
 ):
-    from clipflow.source.dialogue import whisper as speech
+    from clipflow.sound import whisper as speech
 
     library_dir = tmp_path / "torch" / "lib"
     library_dir.mkdir(parents=True)
@@ -67,7 +67,7 @@ def test_cuda_fallback_only_recognizes_runtime_failures(error, recoverable):
 
 
 def _whisper_backend(monkeypatch, model):
-    from clipflow.source.dialogue import whisper as speech
+    from clipflow.sound import whisper as speech
 
     monkeypatch.setattr(speech, "_configure_cuda_libraries", lambda: None)
     monkeypatch.setitem(sys.modules, "ctranslate2", SimpleNamespace(get_cuda_device_count=lambda: 1))

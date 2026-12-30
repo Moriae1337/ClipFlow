@@ -1,13 +1,16 @@
-"""Check stream selection, missing tags and compatibility of the existing inventory."""
-import json
+"""Check that color inspection requires a video stream."""
+
+from types import SimpleNamespace
 
 import pytest
 
-from clipflow.source import inventory
+from clipflow.core import processes
+from clipflow.picture.rendering import color
 
 
 def test_no_video(monkeypatch, tmp_path):
-    response = json.dumps({"streams": [{"codec_type": "audio"}]})
-    monkeypatch.setattr(inventory, "_probe_json", lambda path, entries: response)
+    video = tmp_path / "audio.mp4"
+    video.touch()
+    monkeypatch.setattr(processes, "run", lambda *args, **kwargs: SimpleNamespace(stdout=b'{"streams": []}'))
     with pytest.raises(ValueError, match="video stream"):
-        inventory.probe_color_metadata(tmp_path / "audio.mp4")
+        color.analyze_color(video, [0])

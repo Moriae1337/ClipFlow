@@ -30,7 +30,7 @@ def excerpt(tmp_path, monkeypatch):
 
     monkeypatch.setattr(sound_timeline, "read_audio", decode)
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: pytest.fail("Unexpected BandIt call"))
-    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
+    monkeypatch.setattr("clipflow.sound.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
     return Workspace(tmp_path), audio, calls
 
 
@@ -65,7 +65,7 @@ def test_demucs_cached_tensor_preserves_input(tmp_path, monkeypatch):
     api = pytest.importorskip("demucs.api")
     hf = pytest.importorskip("demucs.hf")
     hub = pytest.importorskip("huggingface_hub")
-    from clipflow.source.dialogue.demucs import DemucsDialogueSeparator
+    from clipflow.sound.demucs import DemucsDialogueSeparator
 
     audio = np.arange(12, dtype=np.float32).reshape(6, 2)
     original = audio.copy()

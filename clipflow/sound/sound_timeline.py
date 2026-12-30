@@ -47,19 +47,28 @@ def audio_media(workspace, path, *, sfx=False):
     return workspace.sound_effect(path) if sfx else workspace.audio(path)
 
 
+def _audio_stream_count(source: Path) -> int:
+    """Count audio streams before deciding whether to preserve the original mix."""
+    result = processes.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+         "-of", "csv=p=0", str(source)],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    return len(result.stdout.splitlines())
+
+
 def _video_mix(plan, video, source, sources, reason):
     """Preserve a single soundtrack when adding effects to a finished video."""
     from clipflow.core.contracts.sound.audio_timeline import AudioEvent, AudioTrack
-    from clipflow.source.inventory import probe_audio_streams
 
     if reason is not None:
         if not reason.strip():
             raise ValueError("Explain why the original mix is being replaced.")
         return plan, "explicit"
-    streams = probe_audio_streams(source)
+    streams = _audio_stream_count(source)
     if not streams:
         return plan, "silent_video"
-    if len(streams) > 1:
+    if streams > 1:
         raise ValueError("Review all streams with ffprobe and supply replacement_reason.")
     uses = [(t, e) for t in plan.tracks for e in t.events
             if sources[e.path] == source or (e.stem and sources[e.stem] == source)]
@@ -140,10 +149,12 @@ def _valid_take(name, layers, audio) -> bool:
 def _infer(workspace, name, audio, *, reuse_take):
     """Serialize inference and retain one loaded instance per model per workspace."""
     from clipflow.core.contracts.sound.speech import AUDIO_SAMPLE_RATE
-    from clipflow.sound.bandit import BanditEffectsSeparator
-    from clipflow.source.dialogue.demucs import DemucsDialogueSeparator
 
-    factory = BanditEffectsSeparator if name == "bandit" else DemucsDialogueSeparator
+    if name == "bandit":
+        from clipflow.sound.bandit import BanditEffectsSeparator as factory
+    else:
+        from clipflow.sound.demucs import DemucsDialogueSeparator as factory
+
     key = None
     if reuse_take and len(audio) <= 5 * AUDIO_SAMPLE_RATE:
         key = (audio.shape, audio.dtype.str, sha256(audio.tobytes()).digest())

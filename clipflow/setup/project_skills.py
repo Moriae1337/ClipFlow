@@ -5,9 +5,9 @@ import os
 from hashlib import sha256
 from pathlib import Path
 
+from clipflow.core.file_lock import file_lock
 from clipflow.core.files import write_json_atomic
 from clipflow.core.workspace import Workspace
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 SOURCE = Path(__file__).resolve().parents[2]
 RECORD = Path(".agents/skills/.clipflow.json")
@@ -74,7 +74,7 @@ def install_skills(ws: Workspace, source: Path = SOURCE) -> list[str]:
     path = ws.root / "output/mcp/clipflow"
     ws.direct(path.with_suffix(".skills.lock"))
     try:
-        with catalog_lock(path, "skills", wait_seconds=2):
+        with file_lock(path, "skills", wait_seconds=2):
             return _install(ws, ws.contained(ws.root / RECORD), updates)
     except RuntimeError:
         return []  # Another server is installing the same resources.

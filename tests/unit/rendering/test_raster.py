@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from clipflow.core.contracts.effects.blur import Blur, BlurSample
 from clipflow.core.contracts.mask import Mask
 from clipflow.core.contracts.scalar_curve import ScalarCurve, ScalarHandle, ScalarKey
-from clipflow.source.color import _palette, measure_chroma, measure_luma, measure_rgb
+from clipflow.picture.rendering.color import _palette, measure_chroma, measure_luma, measure_rgb
 
 
 @pytest.mark.parametrize("depth,low,high", [(8, 16, 235)])

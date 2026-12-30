@@ -9,7 +9,7 @@ def test_concurrent_chapters_load_the_local_model_once(monkeypatch):
     import types
 
     from clipflow.core.hardware import MODEL_BUILD
-    from clipflow.source.catalog import encoder
+    from clipflow.picture.effects.search import encoder
 
     built, free = [], []
 

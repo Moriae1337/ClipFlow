@@ -626,7 +626,7 @@ def test_unsaved_recipe_shot_and_invalid_inputs(tmp_path):
 
 
 def test_semantic_cache_reuses_unchanged_labels(monkeypatch):
-    import clipflow.source.catalog.encoder as encoder
+    import clipflow.picture.effects.search.encoder as encoder
 
     calls = []
 

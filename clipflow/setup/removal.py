@@ -65,7 +65,7 @@ def _hub(profile: str):
 
 def _separate_demucs() -> list[Path]:
     """The Demucs files outside the Hub cache."""
-    from clipflow.source.dialogue.demucs import onnx_file
+    from clipflow.sound.demucs import onnx_file
 
     path = onnx_file()
     return [path] if path.is_file() and not path.is_symlink() else []

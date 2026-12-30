@@ -5,7 +5,7 @@ import pytest
 
 
 def test_speech_model_uninitialized_raises_runtime_error(tmp_path):
-    from clipflow.source.dialogue.whisper import FasterWhisperEngine
+    from clipflow.sound.whisper import FasterWhisperEngine
 
     audio_file = tmp_path / "sample.mp3"
     audio_file.write_bytes(b"dummy audio data")

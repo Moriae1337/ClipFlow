@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from clipflow.core.file_lock import file_lock
 from clipflow.core.workspace import Workspace
 from clipflow.sound.sfx import sound_search
 from clipflow.sound.sfx import worker as monitor
@@ -20,7 +21,6 @@ from clipflow.sound.sfx.indexing.clap_audio import Windows
 from clipflow.sound.sfx.indexing.index_store import open_index
 from clipflow.sound.sfx.indexing.retrieval import Snapshot, hybrid_top
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 
 @pytest.fixture
@@ -68,7 +68,7 @@ def worker(library, monkeypatch):
         def watch(ws, scope, mode):
             assert mode == "watch"
             process = locks.enter_context(ExitStack())
-            process.enter_context(catalog_lock(ws.cache_path("clap", "index-v1"), "monitor-" + scope))
+            process.enter_context(file_lock(ws.cache_path("clap", "index-v1"), "monitor-" + scope))
             return SimpleNamespace(poll=lambda: None, terminate=process.close)
 
         monkeypatch.setattr(monitor, "_spawn", watch)

@@ -83,8 +83,8 @@ def main(argv=None) -> int:
 
     settings.apply()  # The agent's own environment still wins over the file.
     api_keys.apply()  # Keys saved in the player, from the system's credential store.
+    from clipflow.core.file_lock import file_lock
     from clipflow.core.workspace import Workspace
-    from clipflow.source.catalog.catalog_cache import catalog_lock
 
     logging.basicConfig(level=logging.INFO, stream=sys.stderr)
     try:
@@ -95,7 +95,7 @@ def main(argv=None) -> int:
     with ExitStack() as stack:
         try:
             # Each editor window starts its own server; an older one may still run older code (2026-11-22).
-            stack.enter_context(catalog_lock(args.workspace / "output" / "mcp" / "clipflow", "server"))
+            stack.enter_context(file_lock(args.workspace / "output" / "mcp" / "clipflow", "server"))
         except RuntimeError:
             logging.warning(
                 "Another ClipFlow MCP server is sharing this workspace. Use distinct output paths "

@@ -8,7 +8,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 START_PADDING_SECONDS = 0.12
 END_PADDING_SECONDS = 0.18
-TRANSCRIPTION_VERSION = 1
 TRANSCRIPTION_BEAM_SIZE = 5
 TRANSCRIPTION_VAD_FILTER = True
 

@@ -2,6 +2,7 @@
 
 import ast
 import importlib
+import symtable
 
 import pytest
 
@@ -9,28 +10,26 @@ from tests.helpers.paths import PACKAGE
 
 # Lowest first: a package may import only packages listed before it, also inside functions.
 LAYERS = (
-    "core.contracts", "core", "source.catalog", "source.dialogue",
-    "picture.rendering", "picture.segmentation", "picture.animation", "source", "picture.graphics",
+    "core.contracts", "core",
+    "picture.rendering", "picture.segmentation", "picture.animation", "picture.graphics",
     "sound", "picture.blender", "picture.effects", "picture.overlays", "picture.trials", "editing", "setup", "live",
     "agent", "sdk", "cli",
 )
 # Folders that only group packages; importing anything inside them also imports these.
-GROUPS = {"clipflow", "clipflow.core", "clipflow.source", "clipflow.picture"}
+GROUPS = {"clipflow", "clipflow.core", "clipflow.picture"}
 
 
 def _package(module):
-    """Return the layer that owns a module: `clipflow.source.dialogue.whisper` belongs to `source.dialogue`."""
+    """Return the layer that owns a module: `clipflow.sound.whisper` belongs to `sound`."""
     parts = module.split(".")[1:]
     nested = ".".join(parts[:2])
     return nested if nested in LAYERS else parts[0] if parts else ""
 
 
 # Modules that drive models, decoders or FFmpeg; other features use their own feature's public modules instead.
-ENGINES = tuple(f"clipflow.source.{name}" for name in (
-    "dialogue.demucs", "dialogue.whisper",
-))
-FEATURES = {"source.dialogue", "picture.rendering"}
-LEGACY_PACKAGES = {"clipflow.adapters", "clipflow.render", "clipflow.agent.planning"}
+ENGINES = ("clipflow.sound.demucs", "clipflow.sound.whisper")
+FEATURES = {"sound", "picture.rendering"}
+LEGACY_PACKAGES = {"clipflow.source", "clipflow.adapters", "clipflow.render", "clipflow.agent.planning"}
 # Entry points over the interfaces; nothing else may import them (the player, setup and features stay below).
 ENTRY_MODULES = {"clipflow.cli"}
 INTERFACES = ("clipflow.agent.mcp", "clipflow.cli")
@@ -45,14 +44,18 @@ class Module:
         self.lines = len(source.splitlines())
         self.alias = "sys.modules[__name__]" in source
         self.references = []
+        self.imports = []
+        self.names = symtable.symtable(source, name, "exec").get_identifiers() if package else None
         self.commands = set()
         parent = name if package else name.rpartition(".")[0]
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.Import):
                 for item in node.names:
+                    self.imports.append((node.lineno, item.name))
                     self.references.append((node.lineno, item.name))
             elif isinstance(node, ast.ImportFrom):
                 base = importlib.util.resolve_name("." * node.level + (node.module or ""), parent)
+                self.imports.append((node.lineno, base))
                 self.references.append((node.lineno, base))
                 self.references.extend((node.lineno, f"{base}.{item.name}") for item in node.names)
             elif isinstance(node, ast.Call) and node.args and (
@@ -62,6 +65,7 @@ class Module:
             ):
                 arg = node.args[0]
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    self.imports.append((node.lineno, arg.value))
                     self.references.append((node.lineno, arg.value))
             elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("clipflow."):
                 self.commands.add(node.value)
@@ -111,12 +115,12 @@ def _architecture_violations(info, module):
 
 
 @pytest.mark.parametrize("module,source,reason", [
-    ("clipflow.picture.rendering.example", "from ...source.dialogue import whisper", "foreign engine"),
-    ("clipflow.source.dialogue.example", "from clipflow.cli import main", "interface dependency"),
-    ("clipflow.source.dialogue.example", "from clipflow.render.planner import build_plan", "legacy"),
-    ("clipflow.source.dialogue.example", "import importlib; importlib.import_module('clipflow.cli')", "interface dependency"),
-    ("clipflow.core.contracts.example", "from clipflow.source.dialogue.whisper import FasterWhisperEngine", "contract dependency"),
-    ("clipflow.core.example", "from clipflow.source.dialogue.transcript_search import speech_intervals", "feature dependency"),
+    ("clipflow.picture.rendering.example", "from ...sound import whisper", "foreign engine"),
+    ("clipflow.sound.example", "from clipflow.cli import main", "interface dependency"),
+    ("clipflow.sound.example", "from clipflow.render.planner import build_plan", "legacy"),
+    ("clipflow.sound.example", "import importlib; importlib.import_module('clipflow.cli')", "interface dependency"),
+    ("clipflow.core.contracts.example", "from clipflow.sound.whisper import FasterWhisperEngine", "contract dependency"),
+    ("clipflow.core.example", "from clipflow.sound.transcripts import open_transcripts", "feature dependency"),
     ("clipflow.live.example", "from clipflow.agent.mcp import tools", "interface dependency"),
     ("clipflow.setup.example", "import clipflow.cli", "interface dependency"),
 ])
@@ -125,11 +129,11 @@ def test_architecture_policy_rejects_absolute_and_relative_violations(module, so
 
 
 @pytest.mark.parametrize("module,source", [
-    ("clipflow.source.dialogue.example", "from ..catalog.catalog_store import SourceCatalog"),
-    ("clipflow.source.dialogue.example", "from clipflow.source.dialogue.transcript_search import speech_intervals"),
-    ("clipflow.agent.example", "from clipflow.source.dialogue.whisper import FasterWhisperEngine"),
+    ("clipflow.sound.example", "from ..core.files import fingerprint_source"),
+    ("clipflow.sound.example", "from clipflow.sound.transcripts import open_transcripts"),
+    ("clipflow.agent.example", "from clipflow.sound.whisper import FasterWhisperEngine"),
     ("clipflow.core.contracts.example", "from .project import ProjectPlan"),
-    ("clipflow.agent.example", "from clipflow.source.dialogue.story.timing import DialoguePlacementPolicy"),
+    ("clipflow.agent.example", "from clipflow.editing.dialogue.dialogue_timing import spoken_spans"),
 ])
 def test_architecture_policy_allows_public_operations_and_composition(module, source):
     assert _architecture_violations(Module(module, source), module) == []
@@ -140,6 +144,20 @@ def test_features_use_canonical_imports_and_do_not_access_foreign_engines(module
     violations = [f"{name}: {issue}" for name, info in modules.items()
                   for issue in _architecture_violations(info, name)]
     assert violations == []
+
+
+def test_internal_imports_resolve_to_existing_modules(modules):
+    missing = []
+    for name, info in modules.items():
+        for line, target in info.imports:
+            if target.startswith("clipflow.") and target not in modules:
+                missing.append(f"{name}:{line} imports missing {target}")
+        for line, target in info.references:
+            base, _, member = target.rpartition(".")
+            parent = modules.get(base)
+            if parent and parent.names is not None and target not in modules and member not in parent.names:
+                missing.append(f"{name}:{line} imports missing {target}")
+    assert not missing, "\n".join(sorted(set(missing)))
 
 
 def test_packages_import_only_lower_layers(modules):

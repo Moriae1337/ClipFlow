@@ -10,11 +10,11 @@ from pathlib import Path
 from time import monotonic, sleep, time
 
 from clipflow.core import processes
+from clipflow.core.file_lock import file_lock
 from clipflow.core.sqlite import connect_sqlite
 from clipflow.core.workspace import Workspace
 from clipflow.sound.sfx.indexing import folder_watch
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 HEARTBEAT = 5
 RECONCILE = 300
@@ -63,7 +63,7 @@ def _crash(ws, scope):
 
 def _locked(path, purpose):
     try:
-        with catalog_lock(path, purpose):
+        with file_lock(path, purpose):
             return False
     except RuntimeError:
         return True
@@ -196,7 +196,7 @@ def _pass(ws, scope, local, db):
     from clipflow.sound.sfx.indexing.background import index_library
     from clipflow.sound.sfx.sound_search import ClapBackend
 
-    with catalog_lock(ws.cache_path("clap", "index-v1"), "sfx-" + scope):
+    with file_lock(ws.cache_path("clap", "index-v1"), "sfx-" + scope):
         index_library(db, scope, local, ClapBackend(ws), lambda: _command(db, scope)[0])
 
 
@@ -328,7 +328,7 @@ def main(root, scope, mode):
             if mode == "pass":
                 while _command(db, scope)[0] == "running":
                     try:
-                        stack.enter_context(catalog_lock(path, "sfx-inference"))
+                        stack.enter_context(file_lock(path, "sfx-inference"))
                     except RuntimeError:
                         sleep(1)
                         continue
@@ -336,7 +336,7 @@ def main(root, scope, mode):
                     break
                 return
             try:
-                stack.enter_context(catalog_lock(path, "monitor-" + scope))
+                stack.enter_context(file_lock(path, "monitor-" + scope))
             except RuntimeError:
                 return
             try:

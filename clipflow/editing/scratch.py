@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
+from clipflow.core.file_lock import file_lock
 from clipflow.core.files import direct
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 logger = logging.getLogger(__name__)
 _DAY = 24 * 3600
@@ -24,7 +24,7 @@ def _discard(job: Path) -> None:
         return
     if lock.stat().st_size != len(job.name) or lock.read_bytes() != job.name.encode("ascii"):
         return
-    with catalog_lock(job / "owner", "scratch"):
+    with file_lock(job / "owner", "scratch"):
         files = direct(job / "files")
         if files.is_dir():
             shutil.rmtree(files)
@@ -61,7 +61,7 @@ def temporary_work(workspace: str | Path = ".") -> Iterator[Path]:
     with (job / _OWNER).open("xb") as marker:
         marker.write(job.name.encode("ascii"))
     try:
-        with catalog_lock(job / "owner", "scratch"):
+        with file_lock(job / "owner", "scratch"):
             files = job / "files"
             files.mkdir()
             yield files

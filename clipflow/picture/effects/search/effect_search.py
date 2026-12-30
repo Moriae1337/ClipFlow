@@ -243,7 +243,7 @@ def semantic(cards, query):
     """Rank with the locally cached text encoder."""
     import numpy as np
 
-    from clipflow.source.catalog.encoder import LocalTextEncoder
+    from clipflow.picture.effects.search.encoder import LocalTextEncoder
 
     with _ENCODE_LOCK:
         encoder = LocalTextEncoder()

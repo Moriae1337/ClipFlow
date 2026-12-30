@@ -1,6 +1,5 @@
 """Measure selected video frames in their native YUV codes and tagged SDR RGB."""
 
-import json
 import math
 import re
 from fractions import Fraction
@@ -11,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from clipflow.core import processes
-from clipflow.source.inventory import probe_color_metadata
+from clipflow.picture.rendering.stream_info import probe_stream
 
 
 def _check_depth(bit_depth: int) -> None:
@@ -122,14 +121,27 @@ def _palette(rgb: np.ndarray, bit_depth: int, colors: int) -> list[dict]:
     ]
 
 
-def _clock(video: Path, index: int) -> tuple[int, Fraction]:
+def _color_metadata(video: dict) -> dict:
+    """Normalize missing color tags and bit depth without guessing a range."""
+    def tag(key):
+        value = video.get(key)
+        return None if value in (None, "", "unknown", "unspecified", "N/A") else value
+
+    depth = str(video.get("bits_per_raw_sample", ""))
+    return {
+        "stream_index": video["index"],
+        "pixel_format": tag("pix_fmt"),
+        "bit_depth": int(depth) if depth.isdecimal() and int(depth) > 0 else None,
+        "color_space": tag("color_space"),
+        "color_primaries": tag("color_primaries"),
+        "color_transfer": tag("color_transfer"),
+        "color_range": tag("color_range"),
+    }
+
+
+def _clock(stream: dict) -> tuple[int, Fraction]:
     """Read the origin and tick duration of the selected non-cover stream."""
-    probe = processes.run([
-        "ffprobe", "-v", "error", "-select_streams", str(index),
-        "-show_entries", "stream=start_pts,time_base", "-of", "json", str(video),
-    ], capture_output=True, check=True, timeout=30)
     try:
-        stream = json.loads(probe.stdout)["streams"][0]
         origin, tick = int(stream["start_pts"]), Fraction(stream["time_base"])
         if tick <= 0:
             raise ValueError
@@ -196,7 +208,8 @@ def analyze_color(video: Path, timestamps: list[float], colors: int = 5) -> dict
     if not 1 <= len(timestamps) <= 16 or any(not math.isfinite(t) or t < 0 for t in timestamps):
         raise ValueError("Expected 1 to 16 finite nonnegative timestamps")
     _check_colors(colors)
-    meta = probe_color_metadata(video)
+    stream = probe_stream(video)
+    meta = _color_metadata(stream)
     depth = {"yuv420p": 8, "yuv420p10le": 10}.get(meta["pixel_format"])
     if depth is None or meta["bit_depth"] not in (None, depth):
         raise ValueError("Expected consistent yuv420p or yuv420p10le video")
@@ -204,7 +217,7 @@ def analyze_color(video: Path, timestamps: list[float], colors: int = 5) -> dict
         meta[key] == "bt709" for key in ("color_space", "color_transfer", "color_primaries")
     )
     warnings = [] if rgb_ok else ["RGB and palette require tagged BT.709 SDR and a known range."]
-    origin, tick = _clock(video, meta["stream_index"])
+    origin, tick = _clock(stream)
     cache = {}
     frames = []
     for t in timestamps:

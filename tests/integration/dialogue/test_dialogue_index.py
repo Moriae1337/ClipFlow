@@ -6,14 +6,13 @@ import sqlite3
 import pytest
 
 from clipflow.core.contracts.sound.speech import SpeechAnalysis, SpeechSegment, WordTimestamp
-from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_store import get_transcript, save_transcript
+from clipflow.sound.transcripts import open_transcripts, save_transcript, transcript_snapshot
 
 
 @pytest.fixture
 def connection(tmp_path):
-    with SourceCatalog(tmp_path / "library.sqlite3") as catalog:
-        yield catalog.connection
+    with open_transcripts(tmp_path / "library.sqlite3") as catalog:
+        yield catalog
 
 
 @pytest.fixture
@@ -37,11 +36,11 @@ def analysis():
     )
 
 
-def test_duplicate_import_reuses_the_revision_without_duplicating_segments(connection, analysis):
+def test_duplicate_import_reuses_the_revision(connection, analysis):
     first = save_transcript(connection, "source", analysis)
     assert save_transcript(connection, "source", analysis) == first
     assert connection.execute("SELECT count(*) FROM transcripts").fetchone() == (1,)
-    assert connection.execute("SELECT count(*) FROM speech_segments").fetchone() == (2,)
+    assert transcript_snapshot(connection, "source") == (first, analysis)
 
 
 def test_changed_words_create_a_new_revision_and_retain_the_original(connection, analysis):
@@ -57,20 +56,19 @@ def test_changed_words_create_a_new_revision_and_retain_the_original(connection,
         first: analysis.model_dump(mode="json"),
         second: revised.model_dump(mode="json"),
     }
-    assert connection.execute("SELECT count(*) FROM speech_segments").fetchone() == (4,)
+    assert transcript_snapshot(connection, "source") == (second, revised)
 
 
-def test_segment_write_failure_rolls_back_the_entire_new_revision(connection, analysis):
+def test_write_failure_rolls_back_the_entire_new_revision(connection, analysis):
     connection.execute(
-        "CREATE TRIGGER reject_second_segment BEFORE INSERT ON speech_segments "
-        "WHEN NEW.segment_index=1 BEGIN SELECT RAISE(ABORT, 'segment rejected'); END"
+        "CREATE TRIGGER reject_revision AFTER INSERT ON transcripts "
+        "BEGIN SELECT RAISE(ABORT, 'revision rejected'); END"
     )
-    with pytest.raises(sqlite3.IntegrityError, match="segment rejected"):
+    with pytest.raises(sqlite3.IntegrityError, match="revision rejected"):
         save_transcript(connection, "source", analysis)
     assert connection.execute("SELECT count(*) FROM transcripts").fetchone() == (0,)
-    assert connection.execute("SELECT count(*) FROM speech_segments").fetchone() == (0,)
     assert not connection.in_transaction
 
 
 def test_missing_transcript_returns_none(connection):
-    assert get_transcript(connection, "missing") is None
+    assert transcript_snapshot(connection, "missing") == (None, None)

@@ -4,12 +4,11 @@ import json
 from pathlib import Path
 
 from clipflow.core.contracts.plan import EditPlan
-from clipflow.core.files import write_json_atomic
+from clipflow.core.files import fingerprint_source, write_json_atomic
 from clipflow.editing.dialogue import line_placement, source_audio, speech_review
 from clipflow.editing.dialogue.dialogue_timing import caption_words, spoken_spans
 from clipflow.editing.dialogue.speech_review import cut_artifact
-from clipflow.source.catalog.catalog_cache import fingerprint_source
-from clipflow.source.catalog.catalog_store import SourceCatalog
+from clipflow.sound.transcripts import open_transcripts, transcript_snapshot
 
 
 def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, include_words: bool = False) -> dict:
@@ -34,8 +33,8 @@ def revise_dialogue(plan: Path, output: Path, lines: list, catalog: Path, includ
     if any(not isinstance(row, dict) for row in lines):
         raise ValueError("Each dialogue selection must be an object")
     if any("source" not in row or "transcript_id" in row for row in lines):
-        with SourceCatalog(catalog) as db:
-            revision, analysis = source_audio.transcript_snapshot(db, fingerprint_source(video))
+        with open_transcripts(catalog) as db:
+            revision, analysis = transcript_snapshot(db, fingerprint_source(video))
     if any("transcript_id" in row and (not revision or row["transcript_id"] != revision) for row in lines):
         raise ValueError("transcript_id changed; refresh find_lines")
     if lines and analysis is None:

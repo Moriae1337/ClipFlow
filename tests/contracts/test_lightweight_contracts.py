@@ -14,7 +14,7 @@ class BlockVideo(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {'cv2', 'librosa'}:
             raise AssertionError('Video dependency: ' + fullname)
 sys.meta_path.insert(0, BlockVideo())
-import clipflow.source.dialogue.whisper
+import clipflow.sound.whisper
 """
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

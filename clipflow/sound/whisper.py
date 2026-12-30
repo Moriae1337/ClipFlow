@@ -13,7 +13,6 @@ from clipflow.core.contracts.sound.speech import (
     DEFAULT_ASR_MODEL,
     TRANSCRIPTION_BEAM_SIZE,
     TRANSCRIPTION_VAD_FILTER,
-    TRANSCRIPTION_VERSION,
     SpeechAnalysis,
     SpeechSegment,
     WordTimestamp,
@@ -95,16 +94,6 @@ class FasterWhisperEngine:
         logger.warning("Faster-Whisper CPU fallback: %s", reason)
         self._load_model("cpu")
 
-    def transcription_settings(self) -> dict:
-        """Describe inputs that affect a reusable recognition result."""
-        return {
-            "version": TRANSCRIPTION_VERSION,
-            "model": self._model_size,
-            **_TRANSCRIPTION_OPTIONS,
-            "audio_channels": AUDIO_CHANNELS,
-            "audio_sample_rate": AUDIO_SAMPLE_RATE,
-        }
-
     def has_cuda(self) -> bool:
         """Check GPU visibility through the inference backend, independently of PyTorch."""
         try:
@@ -152,7 +141,7 @@ class FasterWhisperEngine:
             self._fallback_to_cpu(fallback_reason)
 
     def _transcribe(self, file_path: str) -> SpeechAnalysis:
-        """Consume one complete transcript before exposing or caching any segments."""
+        """Consume one complete transcript before returning any segments."""
         segments_gen, info = self._model.transcribe(file_path, **_TRANSCRIPTION_OPTIONS)
 
         segments = []

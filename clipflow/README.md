@@ -3,10 +3,9 @@
 | Folder | What it does |
 |---|---|
 | `agent/` | Commands the agent calls. **Start reading here** |
-| `source/` | Reads media metadata, speech and colors |
 | `editing/` | Plans, cuts and checks the edit |
 | `picture/` | Everything seen: rendering, effects, masks, titles, overlays, Blender |
-| `sound/` | Everything heard: mix, sound effects, voice-over, separation |
+| `sound/` | Speech recognition, mixing, sound effects, voice-over and separation |
 | `live/` | The ClipFlow Live player |
 | `setup/` | Settings, API keys, model downloads and the skills copied into video projects |
 | `core/` | Shared data formats in `core/contracts/`, plan readers in `core/plans.py`, files and paths |
@@ -16,10 +15,9 @@ Larger folders are divided by topic:
 | Folder | Inside |
 |---|---|
 | `agent/` | `mcp/tools/` what the agent sees, `mcp/actions/` what those tools run |
-| `source/` | `dialogue/` speech, `catalog/` what is already known |
 | `editing/` | `dialogue/` spoken lines, `review/` looks at sources and renders, `project/` the full render |
 | `picture/` | `rendering/` frames, `effects/` the effect library, `animation/` effects over time, `segmentation/` masks, `graphics/`, `blender/`, `overlays/`, `trials/` comparisons |
-| `sound/` | `mix/` tracks and levels, `sfx/` sound effects; voice-over is `narration.py`, separation is `bandit.py` |
+| `sound/` | `mix/` tracks and levels, `sfx/` sound effects; voice-over is `narration.py`, separation uses `bandit.py` and `demucs.py`, speech recognition uses `transcripts.py` and `whisper.py` |
 | `live/` | `window/` the window itself, `window/panels/` its side panels, `session/` answers the window without Qt widgets, `edits/` versions, projects and their files, `review/` notes, reasons and the agent's calls, `library/` what the Library panel lists |
 
 ## How one edit runs
@@ -27,7 +25,7 @@ Larger folders are divided by topic:
 1. `agent/mcp_server.py` starts the server. `agent/mcp/server.py` puts together the tools the agent sees.
 2. The server passes one workspace to the tools. Scripts use `agent/project.py` for preflight, dialogue
    revisions, rendering and delivery. `agent/media_tools.py` handles provider assets and color analysis.
-3. `source/preparation.py` recognizes dialogue only when requested through `prepare_audio.lines`.
+3. `sound/transcripts.py` recognizes dialogue only when requested through `prepare_audio.lines`.
 4. `editing/project/preview.py` renders the draft, `editing/project/project_render.py` the full project.
    Both mix an `AudioTimeline` in `sound/mix/mix_render.py`. `sound/sound_timeline.py` builds the default tracks from the cut.
 5. `live/edits/versions.py` publishes the finished version to the player.
@@ -68,7 +66,7 @@ The next job in that workspace retries abandoned runs over 24 hours old under
 | Ten fast effects for frame scripts (`clipflow.sdk.fx`) | `picture/effects/basic.py` |
 | One effect on one picture, and the index scripts read | `picture/effects/single_frame.py` |
 | Saved edit styles | `editing/styles.py` |
-| Color | `picture/rendering/grade.py` |
+| Color | `picture/rendering/color.py` for analysis, `picture/rendering/grade.py` for rendering |
 | Masks | `picture/segmentation/` |
 | Running exported ONNX models, choice of card | `core/onnx_runtime.py`; which are installed, `setup/exported.py` |
 | Volume, ducking, sound processing | `sound/mix/` |

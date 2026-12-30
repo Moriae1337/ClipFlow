@@ -5,7 +5,7 @@ from contextlib import closing
 
 import pytest
 
-from clipflow.source.catalog.catalog_store import initialize_catalog
+from clipflow.sound.transcripts import initialize_catalog
 
 
 def _schema(connection):
@@ -19,11 +19,7 @@ def test_schema_is_created_once_and_reopens_idempotently():
         initialize_catalog(connection)
         assert connection.execute("PRAGMA user_version").fetchone() == (9,)
         assert [sql for sql in trace if sql.startswith("PRAGMA user_version=")] == ["PRAGMA user_version=9"]
-        tables = {
-            name for kind, name, _ in _schema(connection)
-            if kind == "table" and not name.startswith("speech_search_")
-        }
-        assert tables == {"transcripts", "speech_segments", "speech_search"}
+        assert {name for kind, name, _ in _schema(connection) if kind == "table"} == {"transcripts"}
         connection.execute("CREATE TABLE unrelated(value TEXT)")
         before = _schema(connection)
         trace.clear()
@@ -65,12 +61,15 @@ def test_unrelated_database_is_rejected_without_changes(version):
         assert not connection.in_transaction
 
 
-def test_failed_initialization_rolls_back_the_entire_schema(monkeypatch):
-    from clipflow.source.catalog import catalog_store
+def test_failed_initialization_rolls_back_the_entire_schema():
+    def deny_version_write(action, name, value, database, trigger):
+        if action == sqlite3.SQLITE_PRAGMA and name == "user_version" and value is not None:
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
 
     with closing(sqlite3.connect(":memory:")) as connection:
-        monkeypatch.setattr(catalog_store, "_SCHEMA", (*catalog_store._SCHEMA, "INVALID SQL"))
-        with pytest.raises(sqlite3.OperationalError):
+        connection.set_authorizer(deny_version_write)
+        with pytest.raises(sqlite3.DatabaseError, match="authorized"):
             initialize_catalog(connection)
         assert connection.execute("PRAGMA user_version").fetchone() == (0,)
         assert _schema(connection) == []

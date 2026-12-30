@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from clipflow.core.file_lock import file_lock
 from clipflow.sound.sfx import worker as sfx_worker
 from clipflow.sound.sfx.indexing import folder_watch
 from clipflow.sound.sfx.indexing.background import _status
 from clipflow.sound.sfx.indexing.index_store import open_index
 from clipflow.sound.sfx.registry import LocalSFX
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def test_orphan_writer_is_not_replaced(workspace, control, monkeypatch):
     monkeypatch.setattr(sfx_worker, "_spawn", lambda *args: pytest.fail("duplicate worker"))
     with open_index(workspace) as db, db:
         db.execute("INSERT INTO sfx_progress VALUES('abc','[]','indexing',3,2,0,5,0,NULL)")
-    with catalog_lock(workspace.cache_path("clap", "index-v1"), "sfx-abc"):
+    with file_lock(workspace.cache_path("clap", "index-v1"), "sfx-abc"):
         for action in ("start", "pause"):
             with pytest.raises(RuntimeError, match="writer lock"):
                 control(action)

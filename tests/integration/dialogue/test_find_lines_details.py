@@ -8,11 +8,10 @@ import pytest
 
 from clipflow.agent.project import revise_dialogue
 from clipflow.core.contracts.sound.speech import SpeechAnalysis
+from clipflow.core.files import fingerprint_source
 from clipflow.core.workspace import Workspace
 from clipflow.editing.dialogue.line_placement import find_lines, line_spans
-from clipflow.source.catalog.catalog_cache import fingerprint_source
-from clipflow.source.catalog.catalog_store import SourceCatalog
-from clipflow.source.dialogue.transcript_store import save_transcript
+from clipflow.sound.transcripts import open_transcripts, save_transcript
 
 
 @pytest.fixture
@@ -39,8 +38,8 @@ def source(tmp_path):
             row("End", 11.7),
         ],
     )
-    with SourceCatalog(catalog) as database:
-        revision = save_transcript(database.connection, fingerprint_source(video), analysis)
+    with open_transcripts(catalog) as database:
+        revision = save_transcript(database, fingerprint_source(video), analysis)
     return video, catalog, analysis, revision
 
 
@@ -105,13 +104,13 @@ def test_lines_transcribe_once_on_demand(tmp_path, monkeypatch):
     video.write_bytes(b"source")
     calls = []
 
-    def transcribe(path, *, cache_dir):
+    def transcribe(path):
         calls.append(path)
         word = dict(word="Hello", start=0.2, end=0.8, probability=0.95)
         return SpeechAnalysis(file_path=str(path), duration=2,
                               segments=[dict(text="Hello", start=0.2, end=0.8, words=[word])])
 
-    monkeypatch.setattr("clipflow.source.preparation.transcribe_document", transcribe)
+    monkeypatch.setattr("clipflow.sound.transcripts.transcribe_document", transcribe)
     server = create_server(Workspace(tmp_path))
     options = dict(video="input/clip.mp4", include_details=True, catalog_path="test.sqlite3")
 
@@ -124,17 +123,24 @@ def test_lines_transcribe_once_on_demand(tmp_path, monkeypatch):
     assert first["transcript_id"] == second["transcript_id"]
     assert first["lines"] == second["lines"]
     assert first["lines"][0]["words"] == [dict(index=0, word="Hello", start=0.2, end=0.8)]
+    moved = video.rename(video.with_name("renamed.mp4"))
+    options["video"] = "input/renamed.mp4"
+    assert request()["transcript_id"] == first["transcript_id"]
     assert calls == [video]
+    assert not list(tmp_path.rglob("cf-speech-*.json"))
+    moved.write_bytes(b"new source")
+    assert request()["transcript_id"] != first["transcript_id"]
+    assert calls == [video, moved]
 
 
 def test_transcription_rejects_source_changes(tmp_path, monkeypatch):
     video = tmp_path / "clip.mp4"
     video.write_bytes(b"original")
 
-    def transcribe(path, *, cache_dir):
+    def transcribe(path):
         path.write_bytes(b"changed during transcription")
         return SpeechAnalysis(file_path=str(path), duration=2, segments=[])
 
-    monkeypatch.setattr("clipflow.source.preparation.transcribe_document", transcribe)
+    monkeypatch.setattr("clipflow.sound.transcripts.transcribe_document", transcribe)
     with pytest.raises(ValueError, match="Source changed"):
         find_lines(video, 0, 2, catalog=tmp_path / "catalog.sqlite3")

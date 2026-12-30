@@ -7,10 +7,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Optional
 
+from clipflow.core.file_lock import file_lock
 from clipflow.core.files import move_settled
 from clipflow.core.paths import data_root
 from clipflow.setup import settings
-from clipflow.source.catalog.catalog_cache import catalog_lock
 
 FILE = "memory.md"
 # The agent rereads every rule at each step of an edit, and a long list hides the rules that matter.
@@ -120,7 +120,7 @@ def _writing(path: Path):
     with ExitStack() as stack:
         while True:
             try:
-                stack.enter_context(catalog_lock(path.parent / "cache" / FILE, "write"))
+                stack.enter_context(file_lock(path.parent / "cache" / FILE, "write"))
                 break
             except RuntimeError as error:
                 if time.monotonic() >= limit:

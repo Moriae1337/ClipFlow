@@ -23,7 +23,7 @@ def test_dry_audio_order_gain_and_reuse(tmp_path, monkeypatch):
         return x / 8
 
     monkeypatch.setattr("clipflow.sound.bandit.BanditEffectsSeparator", lambda: SimpleNamespace(stems=bandit))
-    monkeypatch.setattr("clipflow.source.dialogue.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
+    monkeypatch.setattr("clipflow.sound.demucs.DemucsDialogueSeparator", lambda: SimpleNamespace(vocals=demucs))
 
     def audition(stems, level):
         sf.write(tmp_path / "input.wav", np.full((44100, 2), level), 44100)

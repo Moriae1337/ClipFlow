@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Optional
 
 from clipflow.core.contracts.sound.speech import DEFAULT_ASR_MODEL
+from clipflow.picture.effects.search.encoder import MODEL, REVISION
 from clipflow.setup import exported
-from clipflow.source.catalog.encoder import MODEL, REVISION
 
 _FILES = {
     "whisper": ("model.bin", "config.json", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"),

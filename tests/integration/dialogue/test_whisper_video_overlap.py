@@ -1,4 +1,4 @@
-"""Source transcription reuses cached words and releases the recognition model."""
+"""Source transcription retains words and releases the recognition model."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ import pytest
 def test_engine_close_releases_model_and_keeps_cpu_fallback(monkeypatch):
     import weakref
 
-    from clipflow.source.dialogue.whisper import FasterWhisperEngine
+    from clipflow.sound.whisper import FasterWhisperEngine
 
     class Model:
         pass
@@ -26,9 +26,9 @@ def test_engine_close_releases_model_and_keeps_cpu_fallback(monkeypatch):
     assert devices == ["cpu"]
 
 
-def test_transcription_caches_words_on_the_source_clock(tmp_path, monkeypatch):
-    from clipflow.source.dialogue import whisper
-    from clipflow.source.preparation import transcribe_document
+def test_transcription_preserves_words_on_the_source_clock(tmp_path, monkeypatch):
+    from clipflow.sound import whisper
+    from clipflow.sound.transcripts import transcribe_document
 
     video = tmp_path / "video.mp4"
     video.write_bytes(b"source identity")
@@ -47,18 +47,17 @@ def test_transcription_caches_words_on_the_source_clock(tmp_path, monkeypatch):
     monkeypatch.setattr(whisper, "run_checked", extract)
     monkeypatch.setattr(whisper.FasterWhisperEngine, "lazy_load",
                         lambda self: setattr(self, "_model", SimpleNamespace(transcribe=recognize)))
-    first = transcribe_document(video, cache_dir=tmp_path)
+    first = transcribe_document(video)
     assert first.file_path == str(video.resolve()) and first.segments[0].text == "Hello."
     word, = first.segments[0].words
     assert (word.word, word.start, word.end) == ("Hello.", 1.2, 1.8)
-    assert transcribe_document(video, cache_dir=tmp_path) == first
     assert len(commands) == 1 and commands[0][4] == str(video.resolve())
 
 
 @pytest.mark.parametrize("readable", [False, True])
 def test_transcription_releases_model_and_distinguishes_audio_failures(tmp_path, monkeypatch, readable):
-    from clipflow.source.dialogue import whisper
-    from clipflow.source.preparation import transcribe_document
+    from clipflow.sound import whisper
+    from clipflow.sound.transcripts import transcribe_document
 
     video = tmp_path / "video.mp4"
     video.touch()
@@ -76,5 +75,5 @@ def test_transcription_releases_model_and_distinguishes_audio_failures(tmp_path,
     monkeypatch.setattr(whisper.FasterWhisperEngine, "close", lambda self: closed.append(self))
     error, message = (RuntimeError, "recognition failure") if readable else (ValueError, "no readable dialogue audio")
     with pytest.raises(error, match=message):
-        transcribe_document(video, cache_dir=tmp_path)
+        transcribe_document(video)
     assert len(closed) == 1

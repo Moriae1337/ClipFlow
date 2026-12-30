@@ -182,6 +182,25 @@ def file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _file_identity(path: Path) -> tuple[int, ...]:
+    info = path.stat()
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+@lru_cache(maxsize=256)
+def _stable_digest(path: Path, identity: tuple[int, ...]) -> str:
+    digest = file_digest(path)
+    if _file_identity(path) != identity:
+        raise ValueError("Source changed while hashing")
+    return digest
+
+
+def fingerprint_source(path: str | Path) -> str:
+    """Reuse a full content hash until the source identity or metadata changes."""
+    source = Path(path).resolve()
+    return _stable_digest(source, _file_identity(source))
+
+
 def source_signature(path: Path, name: str | None = None) -> str:
     """Hash absolute path, size/mtime and bounded head/tail file samples.
 

@@ -175,14 +175,14 @@ def test_pixabay_media_preview_import_and_reuse(tmp_path, monkeypatch, pixabay_c
 def test_a_second_server_in_the_same_workspace_logs_a_warning(tmp_path, monkeypatch, caplog):
     # 2026-11-22: an older server kept running beside the restarted one, with older code.
     from clipflow.agent import mcp_server
-    from clipflow.source.catalog.catalog_cache import catalog_lock
+    from clipflow.core.file_lock import file_lock
 
     warning = "Another ClipFlow MCP server"
     monkeypatch.setattr(mcp_server, "create_server", lambda workspace: workspace)
     monkeypatch.setattr(mcp_server, "run_stdio", lambda server: None)
     assert mcp_server.main(["--workspace", str(tmp_path)]) == 0
     assert warning not in caplog.text
-    with catalog_lock(tmp_path / "output" / "mcp" / "clipflow", "server"):
+    with file_lock(tmp_path / "output" / "mcp" / "clipflow", "server"):
         assert mcp_server.main(["--workspace", str(tmp_path)]) == 0
     assert warning in caplog.text
 

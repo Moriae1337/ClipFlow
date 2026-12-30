@@ -11,8 +11,8 @@ from clipflow.picture.segmentation.sam2_onnx import CONSTANTS, GRAPHS
 from clipflow.setup.exported import exported
 from clipflow.sound import bandit
 from clipflow.sound.bandit import _istft_numpy, _stft_numpy
+from clipflow.sound.demucs import _htd_ispec_numpy, _htd_spec_numpy
 from clipflow.sound.sfx.indexing.clap_audio import features
-from clipflow.source.dialogue.demucs import _htd_ispec_numpy, _htd_spec_numpy
 
 
 def test_bandit_uses_onnx_when_only_torch_is_installed(tmp_path, monkeypatch):
