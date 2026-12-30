@@ -108,9 +108,11 @@ def test_pixabay_search_is_explicit_cached_and_redacted(tmp_path, monkeypatch, p
     item = cold["results"][0]
     assert cold["next_page"] == 2 and item["asset_id"] == "pixabay:125"
     assert item["source_url"].endswith("/id-125/") and set(item["variants"]) == {"small"}
-    assert search("pixabay", "glass") == cold
-    assert connection.return_value.request.call_count == 1
     cache, = tmp_path.rglob("*.json")
+    for age in (-0.01, 0, 86399):
+        monkeypatch.setattr(pixabay_overlays, "time", lambda age=age: cache.stat().st_mtime + age)
+        assert search("pixabay", "glass") == cold
+        assert connection.return_value.request.call_count == 1
     assert secret not in cache.read_text(encoding="utf-8")
     monkeypatch.setattr(pixabay_overlays, "time", lambda: cache.stat().st_mtime + 86400)
     response.status = 429
