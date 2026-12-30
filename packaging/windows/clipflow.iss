@@ -43,6 +43,7 @@ ChangesEnvironment=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
+Name: "mcp"; Description: "Connect ClipFlow MCP to Codex, Claude Code and Gemini CLI for this user (restart clients after setup)"; GroupDescription: "AI assistants:"; Check: OfferMcp
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addtopath"; Description: "Add clipflow and clipflow-mcp to user PATH (recommended for AI agents)"; GroupDescription: "Command-line tools:"
 
@@ -67,6 +68,12 @@ const
 
 var
   RuntimeFiles: String;
+
+function OfferMcp: Boolean;
+begin
+  { Silent Live updates should never opt users into new integrations. }
+  Result := (not WizardSilent) or (ExpandConstant('{param:MCP|0}') = '1');
+end;
 
 function LiveWorkspace(Param: String): String;
 begin
@@ -232,11 +239,31 @@ begin
   RegDeleteKeyIfEmpty(HKCU, InstallerKey);
 end;
 
+procedure ConfigureMcp(Remove: Boolean);
+var
+  Args: String;
+  ResultCode: Integer;
+begin
+  Args := 'setup-mcp --server "' + ExpandConstant('{app}\clipflow-mcp.exe') +
+          '" --workspace "' + LiveWorkspace('') + '"';
+  if Remove then
+    Args := Args + ' --remove';
+  if not Exec(ExpandConstant('{app}\clipflow.exe'), Args, ExpandConstant('{app}'),
+              SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+  begin
+    Log('Could not update all ClipFlow MCP registrations.');
+    if not Remove then
+      SuppressibleMsgBox('Some MCP clients could not be configured. Close the clients, check their settings and run setup again.', mbInformation, MB_OK, IDOK);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
   begin
     CompactRuntimeFiles;
+    if WizardIsTaskSelected('mcp') then
+      ConfigureMcp(False);
     if WizardIsTaskSelected('addtopath') then
       if not AddToUserPath(ExpandConstant('{app}')) then
       begin
@@ -250,5 +277,9 @@ end;
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
+    if FileExists(ExpandConstant('{app}\.clipflow-mcp.json')) then
+      ConfigureMcp(True);
     RemoveFromUserPath(ExpandConstant('{app}'));
+  end;
 end;

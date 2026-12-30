@@ -30,6 +30,97 @@ fn verify(path: &Path, expected: &str, size: u64) -> io::Result<File> {
     Ok(file)
 }
 
+enum Request {
+    Direct,
+    Metadata,
+    Asset,
+}
+
+fn download(
+    url: &str,
+    mut fetch: impl FnMut(&str, Request) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    match fetch(url, Request::Direct) {
+        Ok(_) => return Ok(()),
+        Err(error) => eprintln!("Direct download failed ({error}). Trying the GitHub API..."),
+    }
+    let invalid = || io::Error::other("Missing GitHub release asset");
+    let (repo, path) = url
+        .strip_prefix("https://github.com/")
+        .and_then(|s| s.split_once("/releases/download/"))
+        .ok_or_else(invalid)?;
+    let (tag, name) = path.split_once('/').ok_or_else(invalid)?;
+    let api = format!("https://api.github.com/repos/{repo}/releases");
+    let data = fetch(&format!("{api}/tags/{tag}"), Request::Metadata)?;
+    let release: serde_json::Value = serde_json::from_slice(&data)?;
+    // Never take a download URL or a checksum from the response.
+    let id = release["assets"]
+        .as_array()
+        .and_then(|assets| assets.iter().find(|asset| asset["name"] == name))
+        .and_then(|asset| asset["id"].as_u64())
+        .ok_or_else(invalid)?;
+    fetch(&format!("{api}/assets/{id}"), Request::Asset)?;
+    Ok(())
+}
+
+fn request(url: &str, kind: Request, path: &Path, size: u64) -> io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    let curl = std::path::PathBuf::from(
+        env::var_os("SystemRoot").ok_or_else(|| io::Error::other("Missing SystemRoot"))?,
+    )
+    .join("System32")
+    .join("curl.exe");
+    #[cfg(unix)]
+    let curl = "/usr/bin/curl";
+    let mut command = Command::new(curl);
+    command
+        .args([
+            "--disable",
+            "--fail",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "20",
+            "--speed-limit",
+            "1",
+            "--speed-time",
+            "60",
+            "--retry",
+            "2",
+            "--progress-bar",
+            "--max-filesize",
+        ])
+        .current_dir(path.parent().unwrap());
+    if matches!(kind, Request::Metadata) {
+        let response = command
+            .args([
+                "4194304",
+                "--max-time",
+                "45",
+                "--silent",
+                "--show-error",
+                url,
+            ])
+            .output()?;
+        if response.status.success() {
+            return Ok(response.stdout);
+        }
+        return Err(io::Error::other("GitHub release lookup failed"));
+    }
+    command.arg(size.to_string());
+    if matches!(kind, Request::Asset) {
+        command.args(["--header", "Accept: application/octet-stream", "--http1.1"]);
+    }
+    let status = command.arg("--output").arg(path).arg(url).status()?;
+    if !status.success() {
+        return Err(io::Error::other(format!("curl {status}")));
+    }
+    Ok(Vec::new())
+}
+
 fn install() -> Result<(), Box<dyn std::error::Error>> {
     let url = option_env!("CLIPFLOW_SETUP_URL").ok_or("Missing release URL.")?;
     let hash = option_env!("CLIPFLOW_SETUP_SHA256").ok_or("Missing release checksum.")?;
@@ -52,46 +143,14 @@ fn install() -> Result<(), Box<dyn std::error::Error>> {
     let path = dir.path().join("ClipFlow.dmg");
     #[cfg(target_os = "linux")]
     let path = dir.path().join("ClipFlow.tar.xz");
-    #[cfg(windows)]
-    let curl = std::path::PathBuf::from(env::var_os("SystemRoot").ok_or("Windows is required.")?)
-        .join("System32")
-        .join("curl.exe");
-    #[cfg(unix)]
-    let curl = "/usr/bin/curl";
     println!(
         "Downloading ClipFlow for {} ({:.1} MB)",
         env::consts::OS,
         size as f64 / 1e6
     );
-    let status = Command::new(curl)
-        .args([
-            "--disable",
-            "--fail",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "20",
-            "--speed-limit",
-            "1",
-            "--speed-time",
-            "60",
-            "--retry",
-            "2",
-            "--progress-bar",
-            "--max-filesize",
-            &size.to_string(),
-            "--output",
-        ])
-        .arg(&path)
-        .arg(url)
-        .current_dir(dir.path())
-        .status()?;
-    if !status.success() {
-        return Err("Download failed. Check your connection or use the offline installer.".into());
-    }
+    download(url, |address, kind| request(address, kind, &path, size)).map_err(|error| {
+        format!("Download failed ({error}). Download the full installer from {url}")
+    })?;
     println!("Verifying the installer...");
     let _lock = verify(&path, hash, size)?;
     println!("Opening ClipFlow Setup...");
@@ -147,6 +206,53 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "Downloads the published Windows installer from GitHub"]
+    fn verifies_public_installer_after_503() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("setup.exe");
+        let size = 198394965;
+        let url = "https://github.com/Moriae1337/ClipFlow/releases/download/v0.0.2/ClipFlow-0.0.2-windows-x64-setup.exe";
+        download(url, |address, kind| match kind {
+            Request::Direct => Err(io::Error::other("HTTP 503")),
+            _ => request(address, kind, &path, size),
+        })
+        .unwrap();
+        verify(
+            &path,
+            "5a47afc8bf860686502fcb13d29c5bcab595845d25a111389327dd7830b37532",
+            size,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn retries_failed_release_download_through_matching_api_asset() {
+        let url = "https://github.com/org/repo/releases/download/v1/setup.exe";
+        let mut requests = Vec::new();
+        download(url, |address, kind| {
+            requests.push(address.to_owned());
+            match kind {
+                Request::Direct => Err(io::Error::other("HTTP 503")),
+                Request::Metadata => Ok(
+                    br#"{"assets":[{"name":"other","id":3},{"name":"setup.exe","id":42}]}"#
+                        .to_vec(),
+                ),
+                Request::Asset => Ok(vec![]),
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            requests,
+            [
+                url,
+                "https://api.github.com/repos/org/repo/releases/tags/v1",
+                "https://api.github.com/repos/org/repo/releases/assets/42",
+            ]
+        );
+        assert!(download(url, |_, _| Err(io::Error::other("HTTP 503"))).is_err());
+    }
 
     #[test]
     fn extracts_portable_package_without_overwriting_an_installation() {

@@ -6,7 +6,6 @@ import tarfile
 import zlib
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import numpy as np
@@ -139,11 +138,8 @@ def _install(report: dict, path: Path, size: int, valid: Callable[[Path], bool],
         staged = Path(folder) / path.name
         try:
             error = build(staged)
-        except HTTPError as exc:
-            exc.close()
-            return dict(report, status="error", http_status=exc.code)
-        except OSError:
-            return dict(report, status="error", error="network")
+        except OSError as exc:
+            return dict(report, status="error", **download_status.failure(exc))
         if error is None and not verified(staged):
             error = "checksum_mismatch"
         if error:

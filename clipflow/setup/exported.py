@@ -6,11 +6,11 @@ import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.error import HTTPError
 from urllib.parse import quote
 
 from clipflow.core.files import StagingDirectory, publish_new
 from clipflow.core.paths import model_directory
+from clipflow.setup.downloads import failure
 
 # Folder of the published repository and its files, where `*` stands for anything.
 _PUBLISHED = {
@@ -143,11 +143,8 @@ def fetch(profile: str, workspace=None, opener: Optional[Callable] = None) -> di
             staged = Path(staging) / str(number)
             try:
                 error = stream(url, size, digest, staged, opener, done=done, total=total)
-            except HTTPError as exc:
-                exc.close()
-                return dict(profile=profile, status="error", http_status=exc.code)
-            except OSError:
-                error = "network"
+            except OSError as exc:
+                return dict(profile=profile, status="error", **failure(exc))
             if error:
                 return dict(profile=profile, status="error", error=error)
             (folder / name).parent.mkdir(parents=True, exist_ok=True)

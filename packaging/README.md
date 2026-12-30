@@ -35,6 +35,17 @@ iscc "/DAppVersion=$version" "/DSourceDir=..\..\dist\ClipFlow" packaging\windows
 Run the setup EXE as the current user. Restart terminals and agent sessions
 after enabling PATH registration. Uninstall preserves projects and existing PATH entries.
 
+The Windows wizard offers a preselected MCP task for Codex, Claude Code and Gemini CLI.
+It registers the absolute path to the installed server and the same workspace as Live
+(normally `%LOCALAPPDATA%\ClipFlow\Workspace`). Restart each client after installation.
+Existing ClipFlow registrations are preserved. A silent update skips registration.
+To opt in during a silent install, pass `/MCP=1 /TASKS="mcp,addtopath"`.
+Uninstall removes only unchanged registrations created by this installation.
+
+If the small downloader cannot reach a release URL, it retries through the GitHub
+asset API and verifies the same pinned size and SHA-256 before launch. Both routes
+can use the same CDN. For offline setup, download the full Windows setup EXE directly.
+
 ### macOS arm64
 
 Use Homebrew `ffmpeg-full` for the zscale and rubberband filters.

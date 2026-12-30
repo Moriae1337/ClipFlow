@@ -102,13 +102,25 @@ jobs:
           $target = Join-Path $env:RUNNER_TEMP ('ClipFlow installed ' + [char]0x407)
           if (Test-Path -LiteralPath $target) { throw 'Test directory already exists.' }
           $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
-          $options = $silent + ' /NOICONS /TASKS="addtopath,!desktopicon" /DIR="' + $target + '"'
+          $options = $silent + ' /MCP=1 /NOICONS /TASKS="mcp,addtopath,!desktopicon" /DIR="' + $target + '"'
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'codex-profile'
+          $env:CLAUDE_CONFIG_DIR = Join-Path $env:RUNNER_TEMP 'claude-profile'
+          $codex = Join-Path $env:CODEX_HOME 'config.toml'
+          $claude = Join-Path $env:CLAUDE_CONFIG_DIR '.claude.json'
+          $gemini = Join-Path $env:USERPROFILE '.gemini\settings.json'
           $before = [Environment]::GetEnvironmentVariable('Path', 'User')
           $sentinel = Join-Path $target 'user-file.txt'
           try {
             foreach ($pass in 1, 2) {
               $process = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru -WindowStyle Hidden
               if ($process.ExitCode -ne 0) { throw "Setup failed ($($process.ExitCode))" }
+              if ((Get-Content $codex -Raw) -notmatch 'mcp_servers\.clipflow') { throw 'Missing Codex MCP' }
+              foreach ($config in $claude, $gemini) {
+                $entry = (Get-Content $config -Raw | ConvertFrom-Json).mcpServers.clipflow
+                if ($entry.command -ne "$target\clipflow-mcp.exe" -or !(Test-Path $entry.args[1])) {
+                  throw "Invalid MCP registration in $config"
+                }
+              }
               $entries = [Environment]::GetEnvironmentVariable('Path', 'User') -split ';'
               if (@($entries -eq $target).Count -ne 1) { throw 'Missing or duplicate PATH entry.' }
               if ($pass -eq 1) { Set-Content -LiteralPath $sentinel -Value 'keep' }
@@ -128,6 +140,7 @@ jobs:
           }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $before) { throw 'User PATH changed.' }
           if ((Get-Content -LiteralPath $sentinel) -ne 'keep') { throw 'User file lost.' }
+          if (Select-String -Path $codex,$claude,$gemini -Pattern 'clipflow-mcp.exe') { throw 'Stale MCP' }
           if (Test-Path -LiteralPath (Join-Path $target 'ClipFlowLive.exe')) { throw 'Live was not removed.' }
 
       - name: Test and build Windows downloader

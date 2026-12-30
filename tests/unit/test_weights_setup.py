@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+from urllib.error import HTTPError, URLError
 
 import pytest
 
@@ -19,6 +20,34 @@ def _pin(monkeypatch, tmp_path, data: bytes):
     entry = weights.FILES["sam"]
     pinned = entry[:3] + ("https://example.invalid/tiny.pt", len(data), hashlib.sha256(data).hexdigest())
     monkeypatch.setitem(weights.FILES, "sam", pinned)
+
+
+@pytest.mark.parametrize(("error", "calls", "reason"), [
+    (HTTPError("private", 503, "secret", {}, None), 3, "HTTP 503"),
+    (HTTPError("private", 403, "secret", {}, None), 1, "HTTP 403"),
+    (URLError(TimeoutError()), 3, "timeout"),
+    (PermissionError("secret"), 1, "permission denied"),
+])
+def test_download_failures_show_safe_reason_and_retry_transient_errors(
+    monkeypatch, tmp_path, error, calls, reason
+):
+    _pin(monkeypatch, tmp_path, b"model")
+    attempts = []
+
+    def fail(*args, **kwargs):
+        attempts.append(1)
+        raise error
+
+    monkeypatch.setattr(models.exported, "published", lambda: False)
+    monkeypatch.setattr(models, "find_spec", lambda name: True)
+    monkeypatch.setattr(models.exported, "report", lambda *args: None)
+    monkeypatch.setattr(weights, "urlopen", fail)
+    monkeypatch.setattr("clipflow.setup.settings.apply", lambda: None)
+    monkeypatch.setattr("clipflow.setup.api_keys.apply", lambda: None)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    assert models.main(["sam"]) == 1
+    assert downloads.read("sam")["reason"] == reason
+    assert len(attempts) == calls
 
 
 def test_a_pinned_model_downloads_once_and_is_verified(monkeypatch, tmp_path):
