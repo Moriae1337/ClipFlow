@@ -58,9 +58,11 @@ async def editing_session(workspace: str | Path, *, timeout: float = 2400) -> As
                "HF_HOME", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "TORCH_HOME", "SENTENCE_TRANSFORMERS_HOME",
                "LOCALAPPDATA", "APPDATA", "XDG_CACHE_HOME", "CUDA_VISIBLE_DEVICES",
            }}
-    server = StdioServerParameters(
-        command=sys.executable, args=["-m", "clipflow.agent.mcp_server", "--workspace", str(root)], env=env
-    )
+    command, module = sys.executable, ["-m", "clipflow.agent.mcp_server"]
+    if getattr(sys, "frozen", False):
+        # An installed clipflow executable cannot run modules. The server is a separate program beside it.
+        command, module = str(Path(command).with_name("clipflow-mcp" + Path(command).suffix)), []
+    server = StdioServerParameters(command=command, args=[*module, "--workspace", str(root)], env=env)
     with _server_stderr(sys.stderr) as log:
         async with stdio_client(server, errlog=log) as (reader, writer):
             async with ClientSession(reader, writer, read_timeout_seconds=timedelta(seconds=timeout)) as session:
