@@ -20,11 +20,12 @@ from multiprocessing import get_context, parent_process
 from pathlib import Path
 from shutil import copy2
 from typing import Any, Callable, Iterable, Optional
+from uuid import uuid4
 
 import numpy as np
 
 from clipflow.core import processes
-from clipflow.core.files import move_settled, write_json_atomic
+from clipflow.core.files import StagingDirectory, file_digest, move_settled, write_json_atomic
 from clipflow.core.hardware import available_memory
 
 PART_FRAMES = 48
@@ -97,7 +98,7 @@ def _draw_part(draw: Callable[[int], np.ndarray], span: Span, ordered: bool, pat
     sample = first if ordered else (first + last) // 2
     if known is not None:
         image = _frame(draw, sample)
-        if zlib.crc32(image) == known["sample"]:
+        if list(image.shape) == known["shape"] and zlib.crc32(image) == known["sample"]:
             return dict(known, kept=True)
     # Replaying the first frame would advance a stateful drawing twice.
     if known is None or sample != first:
@@ -135,19 +136,59 @@ def _previous(folder: Path, settings: dict) -> dict[Span, dict]:
         parts = {}
         for row in saved["parts"]:
             span = row["first"], row["last"]
-            if {"sample", "shape"} <= row.keys() and (folder / _name(span)).is_file():
+            piece = folder / _name(span)
+            if ({"sample", "shape", "sha256"} <= row.keys() and piece.is_file()
+                    and not piece.is_symlink() and piece.resolve() == piece):
                 parts[span] = row
         return parts
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
 
-def _clear(folder: Path) -> None:
-    """Remove a parts folder; it holds only files this module wrote."""
-    if folder.is_dir():
-        for item in folder.iterdir():
-            item.unlink()
-        folder.rmdir()
+def _cache_files(folder: Path) -> list[Path]:
+    """Only replace a cache whose entire contents belong to its manifest."""
+    if not os.path.lexists(folder):
+        return []
+    if folder.resolve() != folder or not folder.is_dir():
+        raise ValueError(f"Unexpected render cache path: {folder}")
+    files = list(folder.iterdir())
+    if not files:
+        return []
+    try:
+        if any(not path.is_file() or path.is_symlink() for path in files):
+            raise ValueError
+        saved = json.loads((folder / "parts.json").read_text(encoding="utf8"))
+        names = {_name((row["first"], row["last"])) for row in saved["parts"]} | {"parts.json"}
+        if any(path.name not in names for path in files):
+            raise ValueError
+    except (OSError, TypeError, KeyError, ValueError) as error:
+        raise ValueError(f"Unrecognized render cache contents in {folder}. Choose another output.") from error
+    return files
+
+
+def _publish_render(staging: Path, finished: Path, video: Path) -> None:
+    """Restore the previous cache if the final video cannot be replaced."""
+    folder = _folder(video)
+    previous = _cache_files(folder)
+    backup = folder.with_name(f".parts-backup-{uuid4().hex}")
+    had_cache = folder.exists()
+    if had_cache:
+        move_settled(os.rename, folder, backup)
+    try:
+        move_settled(os.rename, staging, folder)
+        try:
+            move_settled(os.replace, finished, video)
+        except BaseException:
+            move_settled(os.rename, folder, staging)
+            raise
+    except BaseException:
+        if had_cache:
+            move_settled(os.rename, backup, folder)
+        raise
+    if had_cache:
+        for path in previous:
+            (backup / path.name).unlink()
+        backup.rmdir()
 
 
 @contextmanager
@@ -214,7 +255,7 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
                   output_size: tuple[int, int] | None = None, output_fps: int | None = None,
                   cuts: Iterable[int] = (), together: Iterable[Span] = (), changed: Optional[Iterable[Span]] = None,
                   base: Optional[Path] = None, workers: Optional[int] = None, crf: int = 14,
-                  progress: Optional[Callable[[int, int], None]] = None) -> dict:
+                  progress: Optional[Callable[[int, int], None]] = None, keep_parts: bool = True) -> dict:
     """Draw every frame with `draw(number)` and publish the finished video.
 
     Args:
@@ -232,6 +273,7 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         base: The earlier version to keep parts from; `video` itself by default.
         crf: H.264 quality, lower is better.
         progress: Called in the parent after each part with completed and total frames, including reused parts.
+        keep_parts: Save a reusable cache. Disable only for a disposable output without a cache.
 
     Returns:
         `frames`, `redrawn` (how many of them were drawn again), `workers` and `seconds`.
@@ -259,47 +301,55 @@ def render_script(draw: Callable[[int], np.ndarray], frame_count: int, video: Pa
         settings["size"] = list(output_size)
     if ratio != 1:
         settings["ratio"] = str(ratio)
+    if not keep_parts and os.path.lexists(_folder(video)):
+        raise ValueError("Choose a separate preview path to preserve the existing edit cache.")
     source = _folder(Path(base).resolve() if base else video)
     known = {} if changed is None else _previous(source, settings)
     touched = [(int(a), int(b)) for a, b in changed or ()]
     if any(not 0 <= a < b <= frame_count for a, b in touched):
         raise ValueError("Give changed as [start, end) ranges inside the film.")
-    folder, staging = _folder(video), video.parent / f".{video.stem}.parts-new"
-    _clear(staging)
-    staging.mkdir(parents=True)
-    tasks: list[Callable[..., dict]] = []
-    for span in parts:
-        row = None if any(a < span[1] and span[0] < b for a, b in touched) else known.get(span)
-        if row is not None:
-            copy2(source / _name(span), staging / _name(span))
-        tasks.append(partial(
-            _draw_part, draw, span, any(a <= span[0] and span[1] <= b for a, b in together), staging / _name(span),
-            str(rate), crf, row, output_size, ratio))
-    ready = 0
+    video.parent.mkdir(parents=True, exist_ok=True)
+    with StagingDirectory(video.parent, ".render-") as temp:
+        staging = Path(temp) / "parts"
+        staging.mkdir()
+        tasks: list[Callable[..., dict]] = []
+        for span in parts:
+            row = None if any(a < span[1] and span[0] < b for a, b in touched) else known.get(span)
+            if row is not None:
+                piece = staging / _name(span)
+                copy2(source / _name(span), piece)
+                if file_digest(piece) != row["sha256"]:
+                    piece.unlink()
+                    row = None
+            tasks.append(partial(
+                _draw_part, draw, span, any(a <= span[0] and span[1] <= b for a, b in together), staging / _name(span),
+                str(rate), crf, row, output_size, ratio))
+        ready = 0
 
-    def completed(row: dict) -> dict:
-        nonlocal ready
-        ready += _boundary(row["last"], ratio) - _boundary(row["first"], ratio)
-        if progress:
-            progress(ready, total)
-        return row
+        def completed(row: dict) -> dict:
+            nonlocal ready
+            ready += _boundary(row["last"], ratio) - _boundary(row["first"], ratio)
+            if progress:
+                progress(ready, total)
+            return row
 
-    try:
         rows, used = _run_parts(draw, tasks, _worker_count(len(tasks), workers), completed)
         if len({tuple(row["shape"]) for row in rows}) != 1:
             raise ValueError("Keep one width and height for the whole film.")
-        silent = staging / "joined.mp4"
+        silent = Path(temp) / "joined.mp4"
         if not _join_parts([staging / _name(span) for span in parts], silent, rate):
             raise RuntimeError("The drawn parts do not fit together; render again without changed.")
         finished = _add_sound(silent, audio, video.suffix, total / rate)
         silent.unlink(missing_ok=True)
-        write_json_atomic(staging / "parts.json", dict(
-            settings=settings, parts=[{k: v for k, v in row.items() if k != "kept"} for row in rows]))
-        _clear(folder)  # Old parts must never stay beside a new video.
-        move_settled(os.replace, finished, video)
-        move_settled(os.replace, staging, folder)
-    finally:
-        _clear(staging)
+        if keep_parts:
+            for row in rows:
+                if not row["kept"]:
+                    row["sha256"] = file_digest(staging / _name((row["first"], row["last"])))
+            write_json_atomic(staging / "parts.json", dict(
+                settings=settings, parts=[{k: v for k, v in row.items() if k != "kept"} for row in rows]))
+            _publish_render(staging, finished, video)
+        else:
+            move_settled(os.replace, finished, video)
     redrawn = sum(_boundary(row["last"], ratio) - _boundary(row["first"], ratio) for row in rows if not row["kept"])
     return dict(frames=total, redrawn=redrawn,
                 workers=used, seconds=round(time.monotonic() - clock, 1))

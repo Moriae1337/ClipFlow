@@ -81,3 +81,17 @@ def test_windows_sharing_lock_is_retried_without_rewriting_the_destination(tmp_p
     files.write_json_atomic(destination, {"new": True})
     assert retry.call_count == 3 and sleep.call_count == 2
     assert json.loads(destination.read_text()) == {"new": True}
+
+
+def test_metadata_cache_distinguishes_same_size_replacement(tmp_path):
+    import os
+
+    read = files.cached_by_file(Path.read_bytes)
+    first, second = tmp_path / "video", tmp_path / "other"
+    first.write_bytes(b"one")
+    assert read(first) == b"one"
+    second.write_bytes(b"two")
+    stamp = first.stat().st_mtime_ns
+    os.utime(second, ns=(stamp, stamp))
+    second.replace(first)
+    assert read(first) == b"two"

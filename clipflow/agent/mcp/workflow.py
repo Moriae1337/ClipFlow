@@ -15,7 +15,17 @@ from clipflow.agent.project import require_live_format
 from clipflow.core.files import digest_json
 from clipflow.core.workspace import Workspace
 from clipflow.live.edits import projects as live_projects
-from clipflow.live.edits.versions import current_session, existing_snapshot, publish, session_files
+from clipflow.live.edits.versions import (
+    active_files,
+    current_session,
+    existing_snapshot,
+    history,
+    materialize,
+    publish,
+    revisions,
+    session_files,
+    workspace_video,
+)
 from clipflow.live.media import FrameIndex
 from clipflow.live.review import descriptions as live_descriptions
 from clipflow.live.review import feedback as live_feedback
@@ -136,18 +146,28 @@ def live_folder(workspace: Workspace, project: Optional[str]) -> Path:
 
 def publish_version(workspace: Workspace, request: Publish) -> dict[str, str]:
     """Show a finished MP4 as a new version, or describe one that is already in the folder."""
-    # Validate the video before announcing so a missing file cannot start an empty session.
-    video = workspace.video(request.video, allow_generated=True)
+    video = workspace_video(workspace, request.video)
     folder = live_folder(workspace, request.live_project)
-    if request.title is not None or request.phrase is not None:
-        live_projects.announce(folder, request.title, request.phrase)
-    existing = video if video.parent == folder else existing_snapshot(workspace, folder, video)
-    if existing:
-        video = existing
-        live_descriptions.describe(existing, request.why)
-    else:
-        require_live_format(folder, video)
+    # A rejected render must not archive the active edit or hide its versions.
+    previous = None
+    if request.title is not None:
+        history(folder)  # Check the archive before exposing a new snapshot.
+        previous = revisions(folder) if folder.is_dir() else {}
+        if not active_files(folder, previous):
+            require_live_format(folder, video)
         video = publish(video, folder, why=request.why)
+    else:
+        if video.parent == folder and video not in revisions(folder).values():
+            raise ValueError("Choose a finished MP4 file.")
+        existing = video if video.parent == folder else existing_snapshot(workspace, folder, video)
+        if existing:
+            video = existing
+            live_descriptions.describe(existing, request.why)
+        else:
+            require_live_format(folder, video)
+            video = publish(video, folder, why=request.why)
+    if request.title is not None or request.phrase is not None:
+        live_projects.announce(folder, request.title, request.phrase, previous=previous)
     shown = video.relative_to(workspace.root).as_posix()
     open_for_render(folder, workspace.root)
     return dict(video=shown)
@@ -165,7 +185,7 @@ def _drawings(folder: Path, page: list[dict], pictures: bool) -> list[bytes]:
             continue
         try:
             if note["video"] not in clocks:
-                clocks[note["video"]] = FrameIndex(folder / note["video"])
+                clocks[note["video"]] = FrameIndex(materialize(folder / note["video"]))
             sheets.append(live_sketch.sheet(clocks[note["video"]].pixels(sketch["frame"]), sketch["marks"]))
             note["sketch"]["sheet"] = len(sheets)
         except Exception as exc:  # The comment and positions still reach the agent without the picture.
@@ -186,11 +206,11 @@ def _feedback(workspace: Workspace, request: Feedback) -> dict:
     if sheets:
         result["sheets"] = sheets
     for note in page:
-        note["video"] = (folder / note["video"]).relative_to(workspace.root).as_posix()
+        note["video"] = materialize(folder / note["video"]).relative_to(workspace.root).as_posix()
     result["feedback"] = dict(items=page, total=len(notes),
                               next_offset=offset + 8 if offset + 8 < len(notes) else None)
     if folder.is_dir() and (files := list(session_files(folder).values())):
-        result["feedback"].update(initial=files[0].relative_to(workspace.root).as_posix(),
+        result["feedback"].update(initial=materialize(files[0]).relative_to(workspace.root).as_posix(),
                                   latest=files[-1].relative_to(workspace.root).as_posix())
     return result
 

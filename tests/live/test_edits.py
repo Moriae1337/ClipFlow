@@ -490,3 +490,238 @@ def test_agent_publishes_and_describes_versions_through_the_workflow_tool(movie,
 
     assert live_projects.title(tmp_path / "output/live") == "Second look"
     assert len(session_files(tmp_path / "output/live")) == 1
+
+
+def test_archive_limit_never_strands_an_edit(tmp_path):
+    from tests.helpers.evidence import minimal_mp4
+
+    folder = tmp_path / "output/live"
+    folder.mkdir(parents=True)
+    (folder / "first.mp4").write_bytes(minimal_mp4(b"first"))
+    first = next(iter(revisions(folder)))
+    (folder / ".sessions.json").write_text(json.dumps([
+        dict(title=f"Edit {n}", started=n, revisions=[first]) for n in range(1, 51)]))
+    (folder / ".session.json").write_text(json.dumps(dict(title="Latest", started=51, previous=[first])))
+    (folder / "latest.mp4").write_bytes(minimal_mp4(b"last"))
+    live_projects.announce(folder, "Another edit")
+    live_projects.restore(folder, "1.0")
+    assert list(session_files(folder)) == [first]
+
+
+@pytest.mark.parametrize("bad", ["description", "container"])
+def test_invalid_publication_leaves_previous_session_active(movie, tmp_path, bad):
+    folder = tmp_path / "output/live"
+    why = "Keep the first cut for review."
+    publish(movie, folder, why=why)
+    original = session_files(folder)
+    if bad == "container":
+        movie.write_bytes(b"broken")
+    with pytest.raises(ValueError):
+        workflow(Workspace(tmp_path), dict(op="publish", video=movie.name, title="Rejected",
+                                          why="bad" if bad == "description" else why))
+    assert session_files(folder) == original
+    assert not (folder / ".sessions.json").exists()
+
+
+def test_malformed_ledger_row_keeps_description_on_copy(movie, tmp_path):
+    import shutil
+
+    folder = tmp_path / "output/live"
+    why = "Keep this reason after a transfer."
+    video = publish(movie, folder, why=why)
+    copied = tmp_path / "other/live"
+    shutil.copytree(folder, copied, copy_function=shutil.copyfile)
+    index = copied / ".versions.json"
+    ledger = json.loads(index.read_text())
+    ledger["other.mp4"] = {}
+    index.write_text(json.dumps(ledger))
+    revisions(copied)
+    assert descriptions.read(copied / video.name) == why
+
+
+def test_same_size_replacement_is_checked_again(tmp_path):
+    from tests.helpers.evidence import minimal_mp4
+
+    video = tmp_path / "first.mp4"
+    video.write_bytes(minimal_mp4(b"frame"))
+    assert revisions(tmp_path)
+    stamp = video.stat().st_mtime_ns
+    other = tmp_path / "other.part"
+    other.write_bytes(bytes(video.stat().st_size))
+    os.utime(other, ns=(stamp, stamp))
+    other.replace(video)
+    assert not revisions(tmp_path)
+
+
+def test_replacement_does_not_inherit_old_notes(tmp_path):
+    from tests.helpers.evidence import minimal_mp4
+
+    path = tmp_path / "a.mp4"
+    path.write_bytes(minimal_mp4(b"first"))
+    first = next(iter(revisions(tmp_path)))
+    stamp = path.stat().st_mtime_ns
+    other = tmp_path / "replacement"
+    other.write_bytes(minimal_mp4(b"other"))
+    os.utime(other, ns=(stamp, stamp))
+    other.replace(path)
+    assert first not in revisions(tmp_path)
+
+
+def test_truncated_extended_box_is_not_a_finished_movie(tmp_path):
+    from tests.helpers.evidence import minimal_mp4
+
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(minimal_mp4(b"frame") + b"\0\0\0\1free")
+    assert not revisions(tmp_path)
+
+
+def test_deletion_review_rejects_same_size_work_change(movie, tmp_path, monkeypatch):
+    project = tmp_path / "output/work/scene"
+    folder = project / "output/live"
+    publish(movie, folder, why="Check the project before deletion.")
+    ui = ReviewSession(tmp_path / "output/live", tmp_path, base=tmp_path)
+    (project / "work.txt").write_text("first")
+    target = dict(path=str(folder), session="0.0", files=True)
+    preview = ui.execute(dict(action="project_files", **target))
+    assert preview["whole"] == "output/work/scene"
+    replacement = project / "next.txt"
+    replacement.write_text("later")
+    replacement.replace(project / "work.txt")
+    monkeypatch.setattr("clipflow.live.session._trash", lambda path: pytest.fail("Stale deletion review"))
+    with pytest.raises(ValueError, match="changed"):
+        ui.execute(dict(action="delete_project", expected=preview, **target))
+
+
+def test_other_edit_keeps_nested_dependencies(movie, tmp_path):
+    folder = tmp_path / "output/work/scene/output/live"
+    publish(movie, folder, why="Keep all referenced work files.")
+    publish(movie, tmp_path / "output/live", why="Another cut using these files.")
+    script = tmp_path / "output/work/another/cut.py"
+    script.parent.mkdir(parents=True)
+    script.write_text('video = "output/work/scene/input.mp4"')
+    ui = ReviewSession(tmp_path / "output/live", tmp_path, base=tmp_path)
+    plan = ui.execute(dict(action="project_files", path=str(folder), session="0.0", files=True))
+    assert not plan["whole"]
+
+
+def test_published_snapshot_does_not_survive_failed_registration(movie, tmp_path, monkeypatch):
+    import clipflow.live.edits.versions as versions
+
+    folder = tmp_path / "output/live"
+    def refuse(*args):
+        raise OSError("Disk full")
+    monkeypatch.setattr(versions, "link_snapshot", refuse)
+    with pytest.raises(OSError, match="Disk full"):
+        publish(movie, folder, why="This publication cannot finish.")
+    assert not revisions(folder)
+    assert not list(folder.glob("*.part"))
+    assert not list(folder.glob(".why-*.json"))
+
+
+def test_broken_alias_does_not_block_republishing(movie, tmp_path):
+    folder = tmp_path / "output/live"
+    publish(movie, folder, why="Check the original alias file.")
+    alias, = folder.glob(".origin-*.json")
+    alias.write_text("{")
+    result = workflow(Workspace(tmp_path), dict(op="publish", video=movie.name, why="Fix a broken origin record."))
+    assert (tmp_path / result["video"]).is_file()
+    assert json.loads(alias.read_text())
+
+
+def test_failed_description_is_rolled_back(movie, tmp_path, monkeypatch):
+    folder = tmp_path / "output/live"
+
+    def fail(*args):
+        raise OSError("No space for description")
+
+    monkeypatch.setattr(descriptions, "describe", fail)
+    with pytest.raises(OSError, match="No space"):
+        publish(movie, folder, why="Visible only after successful publication.")
+    assert not revisions(folder)
+    assert not list(folder.glob(".origin-*"))
+
+
+def test_existing_live_rejects_incomplete_video(tmp_path):
+    folder = tmp_path / "output/live"
+    folder.mkdir(parents=True)
+    (folder / "bad.mp4").write_bytes(b"incomplete")
+    with pytest.raises(ValueError, match="finished"):
+        workflow(Workspace(tmp_path), dict(op="publish", video="output/live/bad.mp4",
+                                          why="Should not describe a broken video."))
+    assert not list(folder.glob(".why-*"))
+
+
+def test_name_portability():
+    from pathlib import PureWindowsPath
+
+    from clipflow.live.edits.versions import file_name
+
+    for title in ("aux", "COM1", "NUL.notes", "LPT1."):
+        assert not PureWindowsPath(file_name(title)).is_reserved()
+
+
+def test_damaged_history_is_not_overwritten(movie, tmp_path):
+    folder = tmp_path / "output/live"
+    publish(movie, folder, why="Keep the current review visible.")
+    old = session_files(folder)
+    history = folder / ".sessions.json"
+    history.write_text("[{")
+    with pytest.raises(ValueError, match="history"):
+        live_projects.announce(folder, "Next")
+    assert history.read_text() == "[{"
+    assert session_files(folder) == old
+
+
+def test_trash_exception_restores_files(movie, tmp_path):
+    from clipflow.live.edits import project_files
+
+    folder = tmp_path / "output/live"
+    version = publish(movie, folder, why="Restore this version on failure.")
+
+    def unavailable(path):
+        raise RuntimeError("Trash unavailable")
+
+    with pytest.raises(RuntimeError, match="Trash unavailable"):
+        project_files.delete(folder, "0.0", unavailable)
+    assert version.is_file() and descriptions.read(version)
+
+
+def test_shared_live_snapshots_preserve_order_notes_and_independent_source(movie, tmp_path):
+    folder = tmp_path / "output/live"
+    original = movie.read_bytes()
+    first = publish(movie, folder, why="First version for review.")
+    key = next(iter(session_files(folder)))
+    feedback.add(folder, key, "Keep this", 0, 0, 0, 0)
+    movie.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+    second = publish(movie, folder, why="Change one byte only.")
+    movie.write_bytes(original)
+    third = publish(movie, folder, why="Restore the original cut.")
+    from clipflow.live.edits.project_files import inventory
+
+    assert first.samefile(third) and not first.samefile(second) and not first.samefile(movie)
+    assert inventory([first, second, third])[0] == 2 * len(original)
+    assert inventory([first])[0] == 0
+    assert list(session_files(folder).values()) == [first, second, third]
+    assert [row["note"] for row in journal.entries(folder) if row["kind"] == "version"] == [
+        "First version for review.", "Change one byte only.", "Restore the original cut."]
+    assert feedback.notes(folder)[0]["video"] == first.name
+    movie.write_bytes(b"overwritten")
+    first.unlink()
+    assert third.read_bytes() == original
+    assert descriptions.read(third) == "Restore the original cut."
+
+
+def test_shared_snapshot_falls_back_without_links(movie, tmp_path, monkeypatch):
+    folder = tmp_path / "output/live"
+    first = publish(movie, folder, why="Check the first version.")
+
+    def unsupported(*args, **kwargs):
+        raise OSError("Links unavailable")
+
+    if os.name == "nt":
+        monkeypatch.setattr(os, "link", unsupported)
+    second = publish(movie, folder, why="Check another published version.")
+    assert first.read_bytes() == second.read_bytes()
+    if os.name == "nt":
+        assert not first.samefile(second)
+    assert len(session_files(folder)) == 2

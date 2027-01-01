@@ -159,21 +159,21 @@ _FINGERPRINT_BYTES = 65536
 
 
 def cached_by_file(read: Callable[..., Any]) -> Callable[..., Any]:
-    """Remember what `read(path)` returned until the file's size or modification time changes.
+    """Remember what `read(path)` returned until the file changes or is replaced.
 
     Failures are not remembered. Callers share the result and must not change it.
     """
     @lru_cache(maxsize=512)
-    def known(path, size, modified):
+    def known(path, identity):
         return read(path)
 
     @wraps(read)
     def cached(path):
         try:
-            info = os.stat(path)
+            identity = _file_identity(Path(path))
         except OSError:
             return read(path)
-        return known(path, info.st_size, info.st_mtime_ns)
+        return known(path, identity)
 
     return cached
 

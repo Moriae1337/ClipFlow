@@ -32,7 +32,17 @@ Each render applies the active edit's Live size and FPS. Cuts and draw indices s
 The encoder repeats or drops frames and scales to fill, cropping centrally when the aspect ratio changes.
 Use `cf.frame_format(edit.workspace, "shot.mp4")` to design the composition and motion at the target format.
 Check subject placement and titles in every shot after a change of aspect ratio.
-Keep the script for revisions.
+For previews, prefer `edit.render_live(draw, frames, why="Hold the final shot from 2s for readability.")`.
+Pass `title` only to start a new edit. Use the returned `video` for review or delivery.
+This path keeps no work MP4 or part cache. Identical managed Live versions share bytes when
+hard links are supported. Never edit a Live file in place. Export an independent copy before editing.
+Live keeps the latest two snapshots as MP4 files. After four seconds of idle time it can
+archive older managed snapshots with shared blocks if the projected saving is at least 20%.
+Open those versions in Live or export them with cf.deliver. For a backup, copy the entire
+output/live directory including hidden .cfv-* folders and .versions.json. These are project
+data. Never clean them as a render cache. Use a separate delivered MP4 for external programs.
+Keep the script for revisions. For a disposable preview with its own new path, pass
+`keep_parts=False` to `edit.render`. Leave caching on for edits you plan to revise.
 Pass `audio="mix.wav"` for a finished mix. Use `ws = edit.workspace` or `cf.open_workspace()` outside a cut.
 Deliver the verified file directly or use `cf.deliver(ws, video, filename)`.
 

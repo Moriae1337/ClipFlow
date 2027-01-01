@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from clipflow.core.files import write_json_atomic
-from clipflow.live.edits.versions import revision_key
+from clipflow.live.edits.versions import materialize, revision_key
 
 if TYPE_CHECKING:
     import numpy as np
@@ -24,7 +24,7 @@ GAP = 0.25  # Seconds of sameness that still join two differing spans into one.
 VERSION = 1  # Bump when the comparison changes, so cached results are recomputed.
 
 
-def thumbnails(video: Path) -> tuple[np.ndarray, np.ndarray]:
+def thumbnails(video: Path, cancelled: Callable[[], bool] = lambda: False) -> tuple[np.ndarray, np.ndarray]:
     """Decode grey thumbnails about every `1 / RATE` seconds.
 
     Returns:
@@ -40,6 +40,8 @@ def thumbnails(video: Path) -> tuple[np.ndarray, np.ndarray]:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"
         for frame in container.decode(stream):
+            if cancelled():
+                raise InterruptedError("Comparison superseded")
             if frame.time is None or frame.time + 1e-6 < next_time:
                 continue
             grey = frame.to_ndarray(format="gray")
@@ -96,7 +98,7 @@ def differing(old: tuple[np.ndarray, np.ndarray], new: tuple[np.ndarray, np.ndar
     return found
 
 
-def picture_changes(old: Path, new: Path) -> Optional[list[dict]]:
+def picture_changes(old: Path, new: Path, cancelled: Callable[[], bool] = lambda: False) -> Optional[list[dict]]:
     """Cached picture comparison of two snapshot files in the same folder, or None if they cannot be read."""
     try:
         cache = new.parent / f".diff-{revision_key(old)[:16]}-{revision_key(new)[:16]}.json"
@@ -104,7 +106,14 @@ def picture_changes(old: Path, new: Path) -> Optional[list[dict]]:
             data = json.loads(cache.read_text(encoding="utf8"))
             if data.get("version") == VERSION:
                 return data["changes"]
-        found = differing(thumbnails(old), thumbnails(new))
+        if cancelled():
+            return None
+        previous = thumbnails(materialize(old), cancelled)
+        if cancelled():
+            return None
+        found = differing(previous, thumbnails(materialize(new), cancelled))
+        if cancelled():
+            return None
         write_json_atomic(cache, dict(version=VERSION, changes=found))
         return found
     except (OSError, ValueError, LookupError):

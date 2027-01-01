@@ -18,11 +18,14 @@ from clipflow.live.edits.versions import (
     SESSIONS,
     active_files,
     current_session,
+    history,
+    materialize,
     publish,
+    published_at,
     revision_key,
     revisions,
-    session_files,
     session_id,
+    storage_files,
 )
 from clipflow.live.review import feedback as live_feedback
 
@@ -56,8 +59,8 @@ def details(folder: Path, session: Optional[str] = None) -> dict:
 
 
 def _saved_session(folder: Path, session: str) -> dict:
-    return next((s for s in stored(folder / SESSIONS, [])
-                 if isinstance(s, dict) and session_id(s.get("started")) == session), {})
+    return next((s for s in history(folder)
+                 if session_id(s.get("started")) == session), {})
 
 
 def title(folder: Path, session: Optional[str] = None) -> str:
@@ -66,19 +69,22 @@ def title(folder: Path, session: Optional[str] = None) -> str:
     return "" if name == "Live" else name
 
 
-def announce(folder: Path, title: Optional[str] = None, phrase: Optional[str] = None) -> None:
+def announce(folder: Path, title: Optional[str] = None, phrase: Optional[str] = None,
+             *, previous: Optional[dict[str, Path]] = None) -> None:
     """Show the agent's words in the player without opening it.
 
     Args:
         title: Starts a new session and hides earlier versions. Omit it to update the active session.
+        previous: Versions visible on disk before publishing the first video of the new edit.
     """
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / ".session.json"
     if title is not None:
         # A size picked before the first version is meant for the edit that starts now.
-        picked = {} if session_files(folder) else _picked(_current(folder))
-        archive(folder)
-        session = dict(title=title[:70], previous=list(revisions(folder)), started=time.time(), **picked)
+        available = revisions(folder) if previous is None else previous
+        picked = {} if active_files(folder, available) else _picked(_current(folder))
+        archive(folder, available)
+        session = dict(title=title[:70], previous=list(available), started=time.time(), **picked)
     else:
         session = json.loads(path.read_text(encoding="utf8")) if path.is_file() else dict(title="Live", previous=[])
     if phrase is not None:
@@ -97,20 +103,20 @@ def _kept(row: dict) -> dict:
     return _picked(row) | {key: row[key] for key in ("input", "initial") if row.get(key)}
 
 
-def archive(folder: Path) -> None:
+def archive(folder: Path, available: Optional[dict[str, Path]] = None) -> None:
     """Remember the active session before another one hides it."""
     if not folder.is_dir():
         return
-    active = list(session_files(folder))
+    active = list(active_files(folder, available))
     if not active:
         return
     current = _current(folder)
     started = float(current.get("started") or 0)
-    saved = [s for s in stored(folder / SESSIONS, []) if isinstance(s, dict) and s.get("started") != started]
+    saved = [s for s in history(folder) if s.get("started") != started]
     saved.append(dict(started=started, title=str(current.get("title") or "Live")[:70],
                       phrase=str(current.get("phrase") or "")[:80],
                       revisions=active, **_kept(current)))
-    write_json_atomic(folder / SESSIONS, saved[-50:])
+    write_json_atomic(folder / SESSIONS, saved)
 
 
 def sessions(folder: Path) -> list[dict]:
@@ -122,9 +128,7 @@ def _sessions(folder: Path, available: dict[str, Path]) -> list[dict]:
     current = _current(folder)
     active = list(active_files(folder, available)) if available else []
     rows = {}
-    for item in stored(folder / SESSIONS, []):
-        if not isinstance(item, dict):
-            continue
+    for item in history(folder):
         kept = [r for r in item.get("revisions", []) if r in available]
         if kept:
             rows[item.get("started")] = dict(id=session_id(item.get("started")), started=item.get("started"),
@@ -171,11 +175,11 @@ def reopen(folder: Path, source: str) -> Optional[Path]:
     """
     files = {path.name: path for path in revisions(folder).values()}
     current = _current(folder)
-    for row in (current, *reversed(stored(folder / SESSIONS, []))):
+    for row in (current, *reversed(history(folder))):
         if isinstance(row, dict) and row.get("input") == source and row.get("initial") in files:
             if row is not current:
                 restore(folder, session_id(row["started"]))
-            return files[row["initial"]]
+            return materialize(files[row["initial"]])
     return None
 
 
@@ -188,8 +192,8 @@ def change(folder: Path, key: str, **values) -> None:
         write_json_atomic(folder / ".session.json", {"previous": [], **_current(folder), **values})
         return
     write_json_atomic(folder / SESSIONS, [
-        {**s, **values} if isinstance(s, dict) and session_id(s.get("started")) == key else s
-        for s in stored(folder / SESSIONS, [])])
+        {**s, **values} if session_id(s.get("started")) == key else s
+        for s in history(folder)])
 
 
 def _edits(name: str, root: Path, base: Path) -> list[dict]:
@@ -209,14 +213,15 @@ def _edits(name: str, root: Path, base: Path) -> list[dict]:
         rows = []
         for entry in _sessions(folder, files):
             own = [files[r] for r in entry["revisions"]]
-            stats = [p.stat() for p in own]
+            stats = [file.stat() for p in own for root_path in storage_files(p)
+                     for file in (root_path.iterdir() if root_path.is_dir() else [root_path])]
             states = [status for revision, status in notes if revision in entry["revisions"]]
             # "Live" is the default title, so the folder says more.
             title = entry["title"] if entry["title"] not in ("", "Live") else name or "Untitled"
             rows.append(dict(
                 common, name=title, session=entry["id"], active=entry["active"],
-                versions=len(own), size=sum(s.st_size for s in stats), latest=str(own[-1]),
-                modified=max(s.st_mtime for s in stats),
+                versions=len(own), size=sum({(s.st_dev, s.st_ino): s.st_size for s in stats}.values()), latest=str(own[-1]),
+                modified=max(published_at(p) for p in own),
                 to_check=sum(s in ("addressed", "needs_review") for s in states),
                 waiting=sum(s in ("pending", "in_progress") for s in states),
                 agent=agent_seen(folder) if entry["active"] else None))

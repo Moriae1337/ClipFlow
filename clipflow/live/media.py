@@ -2,15 +2,89 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import subprocess
+import sys
 import threading
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 if TYPE_CHECKING:
     import numpy as np
+
+
+def _cuda() -> Any:
+    from av.codec.hwaccel import HWAccel
+
+    return HWAccel("cuda", options={"primary_ctx": "1"}, allow_software_fallback=False)
+
+
+def _wake_nvidia() -> None:
+    """Keep the Windows driver loader lock out of Live while a discrete GPU wakes."""
+    from clipflow.core import processes
+
+    root = Path(os.environ.get("SystemRoot", ""))
+    utility = root / "System32" / "nvidia-smi.exe"
+    if not root.is_absolute() or not utility.is_file():
+        return
+    processes.run([str(utility), "--query-gpu=name", "--format=csv,noheader"],
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                  timeout=8, check=True, creationflags=processes.HIDDEN)
+
+
+def _device() -> Any:
+    """Hold a primary device reference, without keeping any decoded surfaces alive."""
+    import av
+
+    try:
+        if sys.platform == "win32":
+            import ctypes
+
+            _wake_nvidia()
+            driver = ctypes.WinDLL("nvcuda.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+            if driver.cuInit(0) != 0:
+                return None
+        return _cuda().create(av.Codec("h264", "r"))
+    except Exception as exc:
+        logging.getLogger(__name__).debug("Live using software decoding: %s", exc)
+        return None
+
+
+@lru_cache(maxsize=1)
+def warm_cuda() -> Future:
+    """Start the driver once off the decoder queue. CPU seeks stay available during startup."""
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="live-video")
+    task = pool.submit(_device)
+    pool.shutdown(wait=False)
+    return task
+
+
+def _cuda_ready() -> bool:
+    task = warm_cuda()
+    return task.done() and task.result() is not None
+
+
+def _open_movie(path: Path, *, hwaccel: Any = None, fast: bool = True) -> tuple[Any, Optional[dict]]:
+    """Open a warm file or seek directly through a cold snapshot's verified blocks."""
+    import av
+
+    from clipflow.live.edits import segments
+    from clipflow.live.edits.versions import archived
+
+    # Skip decoding the first IDR during stream discovery only. PyAV opens a fresh decoder for seeking.
+    options = {"skip_frame": "all"} if fast and path.suffix.lower() == ".mp4" else {}
+    if path.is_file():
+        return av.open(str(path), options=options, hwaccel=hwaccel), None
+    row = archived(path)
+    manifest = segments.archive_path(path.parent, row) / segments.MANIFEST
+    source = segments.ArchiveStream(manifest, path.name, row)
+    options.update(probesize="32768", analyzeduration="1")
+    return av.open(source, format="mp4", options=options, hwaccel=hwaccel), source.timeline
 
 
 class FrameIndex:
@@ -20,9 +94,7 @@ class FrameIndex:
     BACK_FRAMES = 11
     SEEK_OVERHEAD = 8  # A short decode is cheaper than flushing and refilling the decoder.
 
-    def __init__(self, path: Path) -> None:
-        import av
-
+    def __init__(self, path: Path, *, live: bool = False) -> None:
         self.path = path
         self._lock = threading.Lock()
         self._cache: OrderedDict[int, tuple[Any, int]] = OrderedDict()
@@ -30,16 +102,30 @@ class FrameIndex:
         self._native_bytes = 0
         self._decoder: Any = None  # The open file, its frames and the index of the last one read.
         self._reformatter: Any = None
-        with av.open(str(path)) as movie:
+        self._hardware = False
+        container, timeline = _open_movie(path)
+        if not container.streams.video:
+            container.close()
+            raise ValueError("No video stream.")
+        first = container.streams.video[0]
+        if not (first.width and first.height and first.average_rate):
+            container.close()
+            container, timeline = _open_movie(path, fast=False)
+        with container as movie:
             stream = movie.streams.video[0]
             origin = stream.start_time or 0
-            self.pts = []
-            self._keys = []
-            for packet in movie.demux(stream):
-                if packet.pts is not None and packet.pts >= origin:
-                    self.pts.append(packet.pts)
-                    if packet.is_keyframe:
-                        self._keys.append(packet.pts)
+            self.pts: list[int] = []
+            self._keys: list[int] = []
+            unit = [stream.time_base.numerator, stream.time_base.denominator]
+            if timeline and timeline["origin"] == origin and timeline["unit"] == unit:
+                self.pts = timeline["pts"]
+                self._keys = timeline["keys"]
+            else:
+                for packet in movie.demux(stream):
+                    if packet.pts is not None and packet.pts >= origin:
+                        self.pts.append(packet.pts)
+                        if packet.is_keyframe:
+                            self._keys.append(packet.pts)
             self.pts.sort()
             self._keys.sort()
             if not self.pts or len(set(self.pts)) != len(self.pts):
@@ -48,7 +134,15 @@ class FrameIndex:
             self.times = [(p - origin) * num / den for p in self.pts]
             self.fps = float(stream.average_rate or stream.guessed_rate or 1)
             self.size = stream.width, stream.height
+            self._gpu = (live and sys.platform == "win32" and os.getenv("CLIPFLOW_LIVE_GPU") != "0"
+                         and path.suffix.lower() == ".mp4" and stream.codec_context.name == "h264"
+                         and stream.width * stream.height >= 3840 * 2160)
             self.duration = max(self.times[-1] + 1 / self.fps, float((stream.duration or 0) * stream.time_base))
+
+    @property
+    def gpu_candidate(self) -> bool:
+        """Whether this Live stream can use the NVIDIA decoder."""
+        return self._gpu
 
     def metadata(self) -> dict:
         """Describe the video: frame count, rate, frame times and length in seconds."""
@@ -73,39 +167,54 @@ class FrameIndex:
         Stepping forward continues the open decoder; frames passed on the way are kept in a
         bounded cache. Return `None` if `cancelled()` interrupts decoding between frames.
         """
+        with self._lock:
+            try:
+                return self._pixels(index, cancelled)
+            except Exception as exc:
+                if not self._hardware:
+                    raise
+                logging.getLogger(__name__).warning("Retrying Live seek on CPU: %s", exc)
+                self.close()
+                self._hardware = self._gpu = False
+                self._cache.clear()
+                self._bytes = 0
+                return self._pixels(index, cancelled)
+
+    def _pixels(self, index: int, cancelled: Optional[Callable[[], bool]]) -> Any:
         import av
 
-        with self._lock:
-            if index not in self._cache:
-                if self._can_continue(index):
-                    try:
-                        if not self._decode_to(index, cancelled):
-                            return None
-                    except ValueError:
-                        pass  # A broken continuation falls back to a fresh seek.
-                if index not in self._cache:
-                    self._seek(index)
+        if index not in self._cache:
+            if self._can_continue(index):
+                try:
                     if not self._decode_to(index, cancelled):
                         return None
-            frame, _ = self._cache[index]
-            # Protect the next reverse steps even if the decoder is already in an earlier block.
-            for previous in range(max(0, index - self.BACK_FRAMES), index):
-                if previous in self._cache:
-                    self._cache.move_to_end(previous)
-            self._cache.move_to_end(index)
-            if not isinstance(frame, av.VideoFrame):
-                return frame
-            # Reuse the color conversion context across decoded frames under the same lock.
-            if self._reformatter is None:
-                self._reformatter = av.video.reformatter.VideoReformatter()
-            pixels = self._reformatter.reformat(frame, format="bgr24").to_ndarray()
-            rotation = getattr(frame, "rotation", 0) % 360
-            if rotation:
-                import numpy as np
-
-                pixels = np.rot90(pixels, int(rotation // 90))
-            self._remember(index, pixels, pixels.nbytes)
-            return pixels
+                except ValueError:
+                    pass  # A broken continuation falls back to a fresh seek.
+            if index not in self._cache:
+                self._seek(index)
+                if not self._decode_to(index, cancelled):
+                    return None
+        frame, _ = self._cache[index]
+        # Protect the next reverse steps even if the decoder is already in an earlier block.
+        for previous in range(max(0, index - self.BACK_FRAMES), index):
+            if previous in self._cache:
+                self._cache.move_to_end(previous)
+        self._cache.move_to_end(index)
+        if not isinstance(frame, av.VideoFrame):
+            return frame
+        # Reuse the color conversion context across decoded frames under the same lock.
+        if self._reformatter is None:
+            self._reformatter = av.video.reformatter.VideoReformatter()
+        rotation = getattr(frame, "rotation", 0) % 360
+        # Preserve the CPU decoder's planar conversion and rounding for NVDEC output.
+        if frame.format.name == "nv12":
+            frame = frame.reformat(format="yuv420p")
+        pixels = self._reformatter.reformat(frame, format="bgr24").to_ndarray()
+        if rotation:
+            import numpy as np
+            pixels = np.rot90(pixels, int(rotation // 90))
+        self._remember(index, pixels, pixels.nbytes)
+        return pixels
 
     def prefetch(self, index: int) -> None:
         """Prepare one forward step only when the decoder is already in position."""
@@ -115,6 +224,9 @@ class FrameIndex:
                 return
             try:
                 self._decode_to(index + 1)
+                if self._hardware:
+                    # Keep the displayed picture and one ready-to-show forward step within the same budget.
+                    self._pixels(index + 1, None)
                 if index in self._cache:
                     self._cache.move_to_end(index)
             except Exception:
@@ -161,13 +273,16 @@ class FrameIndex:
             self._bytes -= self._cache.popitem(last=False)[1][1]
 
     def _seek(self, index: int) -> None:
-        import av
-
-        movie = self._decoder[0] if self._decoder else av.open(str(self.path))
-        stream = movie.streams.video[0]
         if not self._decoder:
-            stream.thread_type = "AUTO"
-            stream.thread_count = 8
+            self._hardware = self._gpu and _cuda_ready()
+            movie, _ = _open_movie(self.path, hwaccel=_cuda() if self._hardware else None)
+            self._decoder = [movie, None, -1]
+            stream = movie.streams.video[0]
+            if not self._hardware:
+                stream.thread_type = "AUTO"
+                stream.thread_count = 8
+        movie = self._decoder[0]
+        stream = movie.streams.video[0]
         movie.seek(self.pts[index], stream=stream, backward=True)
         self._decoder = [movie, movie.decode(stream), -1]
 
@@ -216,7 +331,9 @@ def decoded(sound: Path) -> Iterator[tuple[np.ndarray, int]]:
     import numpy as np
 
     total = 0
-    with av.open(str(sound)) as media:
+    # Waveform extraction needs no decoded video during MP4 probing.
+    options = {"skip_frame": "all"} if sound.suffix.lower() == ".mp4" else {}
+    with av.open(str(sound), options=options) as media:
         if not media.streams.audio:
             return
         stream = media.streams.audio[0]

@@ -9,7 +9,7 @@ from typing import Any, Callable, Optional
 from clipflow.core.workspace import VIDEO_SUFFIXES
 from clipflow.live.edits import edit_format, project_files
 from clipflow.live.edits import projects as live_projects
-from clipflow.live.edits.versions import current_session, session_files
+from clipflow.live.edits.versions import current_session, materialize, session_files
 from clipflow.live.library import library_data, library_previews
 from clipflow.live.library.footage import footage
 from clipflow.live.library.library_previews import thumbnail
@@ -33,7 +33,7 @@ class ReviewSession:
         self.tmp = tmp
         self.base = Path(base or Path.cwd())
         # Compare mode shows up to four versions.
-        self.load = lru_cache(maxsize=6)(lambda revision, path: FrameIndex(path))
+        self.load = lru_cache(maxsize=6)(lambda revision, path: FrameIndex(path, live=True))
         self.library = library = LibraryRequests(self)
         projects = ProjectRequests(self)
         self.settings = setup = SettingsRequests(self)
@@ -124,6 +124,8 @@ class ReviewSession:
         result: dict = dict(notes=live_feedback.notes(self.folder, session=self.viewed))
         if action == "load":
             result.update(clock.metadata(), size=clock.size, wanted=self.settings.wanted())
+            if clock.gpu_candidate:
+                result["gpu_candidate"] = True
         return result
 
     def execute(self, request: dict) -> Any:
@@ -175,7 +177,7 @@ class ProjectRequests:
             try:
                 from clipflow.picture.rendering.stream_info import probe_stream
 
-                stream = probe_stream(Path(row["latest"]))
+                stream = probe_stream(materialize(Path(row["latest"])))
                 top, bottom = map(int, stream["avg_frame_rate"].split("/"))
                 result["video"] = dict(width=stream["width"], height=stream["height"], fps=top / bottom,
                                        seconds=float(stream["duration"]))
@@ -196,7 +198,7 @@ class ProjectRequests:
         """Read one frame only for a listed project whose latest version still matches."""
         row = self.listed.get((request["path"], request.get("session")))
         if row and row["latest"] and row["latest"] == request["latest"]:
-            return str(thumbnail(Path(row["latest"]), self.session.tmp / "thumbs", width=448))
+            return str(thumbnail(materialize(Path(row["latest"])), self.session.tmp / "thumbs", width=448))
         return None
 
     def _find(self, request: dict) -> dict:
@@ -238,10 +240,12 @@ class ProjectRequests:
         _, videos, metadata = project_files.deletion_files(folder, row["session"])
         found = (project_files.working_files(folder, row["session"], self.session.base, list(self.listed.values()))
                  if files else None)
+        size, versions = project_files.inventory([*(p for p in videos.values() if p.is_file()), *metadata])
+        folders = found["paths"] if found else []
+        extra, work = project_files.inventory(folders)
         return dict(current=row["current"], videos=list(map(str, videos.values())), metadata=list(map(str, metadata)),
-                    size=sum(path.stat().st_size for path in [*videos.values(), *metadata]),
-                    folders=sorted(map(str, found["paths"])) if found else [],
-                    extra=found["size"] if found else 0, whole=found["whole"] if found else None)
+                    size=size, fingerprints=[versions, work], folders=sorted(map(str, folders)),
+                    extra=extra, whole=found["whole"] if found else None)
 
     def delete(self, request: dict) -> dict:
         """Delete an idle edit and detach the player if its reviewed session was removed."""
