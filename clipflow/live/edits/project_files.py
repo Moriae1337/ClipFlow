@@ -1,8 +1,10 @@
 """Find the files that belong to one edit, and delete an edit."""
 
+import hashlib
 import os
 import re
 import sqlite3
+import stat
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -10,9 +12,18 @@ from contextlib import closing
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-from clipflow.core.files import write_json_atomic
+from clipflow.core.files import direct, write_json_atomic
 from clipflow.live.edits.projects import OUTPUT_FOLDERS, sessions, stored
-from clipflow.live.edits.versions import SESSIONS, VERSIONS, file_name, revision_key, revisions, session_id
+from clipflow.live.edits.versions import (
+    SESSIONS,
+    VERSIONS,
+    file_name,
+    history,
+    revision_key,
+    revisions,
+    session_id,
+    storage_files,
+)
 from clipflow.live.review import feedback as live_feedback
 from clipflow.live.review import journal
 
@@ -21,19 +32,44 @@ _RUN = re.compile(r"(?<![A-Za-z0-9-])[A-Za-z][A-Za-z0-9-]*[-_][0-9a-f]{12,32}")
 _LIMIT = 8_000_000  # Bytes of one text file worth searching for names.
 
 
-def _size(folder: Path) -> int:
-    total, left = 0, [str(folder)]
+def inventory(paths: Sequence[Path]) -> tuple[int, str]:
+    """Count bytes and fingerprint the reviewed tree without following redirected entries."""
+    digest = hashlib.sha256()
+    total = 0
+    remaining: dict[tuple[int, int], int] = {}
+    left = sorted(paths)
     while left:
-        try:
-            with os.scandir(left.pop()) as entries:
-                for entry in entries:
-                    if entry.is_dir(follow_symlinks=False):
-                        left.append(entry.path)
-                    else:
-                        total += entry.stat(follow_symlinks=False).st_size
-        except OSError:
-            continue
-    return total
+        path = left.pop()
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError(f"Cannot review redirected project files: {path.name}")
+        digest.update(os.fsencode(path) + b"\0")
+        digest.update(str((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_nlink)).encode())
+        if stat.S_ISDIR(info.st_mode):
+            left.extend(sorted(path.iterdir()))
+        else:
+            # Space stays in use while a different version still owns a link.
+            key = (info.st_dev, info.st_ino)
+            remaining[key] = remaining.get(key, info.st_nlink) - 1
+            if remaining[key] == 0:
+                total += info.st_size
+    return total, digest.hexdigest()
+
+
+def _work_references(output: Path, exclude: Optional[Path] = None) -> list[str]:
+    """Include scripts and saved plans even for edits that have no published version."""
+    work = output / "work"
+    if not work.is_dir() or work.resolve() != work:
+        return []
+    texts = []
+    for folder, dirs, files in os.walk(work):
+        parent = Path(folder)
+        dirs[:] = [d for d in dirs if parent / d != exclude and (parent / d).resolve() == parent / d]
+        for name in files:
+            path = parent / name
+            if path.suffix.lower() in {".py", ".json", ".otio", ".html", ".jsx"} and not path.is_symlink():
+                texts.append(_text(path))
+    return texts
 
 
 def _text(path: Path) -> str:
@@ -65,7 +101,7 @@ def _calls(folder: Path) -> list[tuple[float, float, float, str]]:
 def _runs(root: Path) -> dict[str, Path]:
     folder = root / "output/mcp"
     return {path.name: path for path in folder.iterdir()
-            if _RUN.fullmatch(path.name) and path.is_dir() and not path.is_symlink()} if folder.is_dir() else {}
+            if _RUN.fullmatch(path.name) and path.is_dir() and path.resolve() == path} if folder.is_dir() else {}
 
 
 def _run_names(texts: Sequence[str]) -> set[str]:
@@ -107,9 +143,9 @@ def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Opt
         listed: Every edit of the workspace, as `clipflow.live.edits.projects.scan` returns them.
 
     Returns:
-        `paths`, their `size` in bytes and `whole`, the folder's place when all of it goes; None when nothing is known.
+        `paths` and `whole`, the folder's place when all of it goes; None when nothing is known.
     """
-    folder, base = folder.resolve(), base.resolve()
+    folder, base = direct(folder), base.resolve()
     rows = sessions(folder)
     row = next((s for s in rows if s["id"] == key), None)
     if row is None:
@@ -120,18 +156,20 @@ def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Opt
     if (alone and root.parent in (output, output / "work") and not (root.parent == output and root.name in OUTPUT_FOLDERS)
             and not any(root in other.parents for other in others)):
         place = root.relative_to(base).as_posix()
-        texts = [text for other in others for text in _sidecars(other, set())]
+        texts = _work_references(output, root)
+        texts.extend(text for other in others for text in _sidecars(other, set()))
         texts += [files for other in others for *_, files in _calls(other)]
         for other in {base, *(other.parent.parent for other in others)}:
             texts += _texts([path for run in _runs(other).values() for path in run.glob("*.json")])
         named = re.compile(re.escape(place).replace("/", r"[\\/]+") + r"[\\/]", re.IGNORECASE)
         if not any(named.search(text) for text in texts):
-            return dict(paths=[root], size=_size(root), whole=place)
+            return dict(paths=[root], whole=place)
     runs = _runs(root)
     own = set(runs) if alone else _made(runs, folder, row["started"])
     if not own:
         return None
     used = _run_names(_sidecars(folder, set(row["revisions"])))
+    used.update(_run_names(_work_references(output)))
     for other in others:
         used |= _run_names(_sidecars(other, set()))
     for session, _, _, files in _calls(folder):
@@ -148,7 +186,7 @@ def working_files(folder: Path, key: str, base: Path, listed: list[dict]) -> Opt
             kept.add(name)
             left.append(name)
     paths = [runs[name] for name in sorted(own - kept)]
-    return dict(paths=paths, size=sum(map(_size, paths)), whole=None) if paths else None
+    return dict(paths=paths, whole=None) if paths else None
 
 
 def deletion_files(folder: Path, key: str) -> tuple[dict, dict[str, Path], list[Path]]:
@@ -163,7 +201,7 @@ def deletion_files(folder: Path, key: str) -> tuple[dict, dict[str, Path], list[
     videos = list(files.values())
     keys = {revision_key(path) for path in videos}
     short = {key[:16] for key in keys}
-    metadata = []
+    metadata = [entry for video in videos for entry in storage_files(video) if entry != video]
     for path in folder.glob(".*-*.json"):
         kind, *parts = path.stem.split("-")
         if (kind == ".origin" and stored(path, None) in keys) or (kind == ".diff" and short & set(parts)) or keys & set(parts):
@@ -195,7 +233,7 @@ def delete(folder: Path, key: str, trash: Callable[[Path], bool], working: Seque
                           dict(title="Live", previous=list(revisions(folder)), started=time.time()))
     else:
         write_json_atomic(folder / SESSIONS, [
-            s for s in stored(folder / SESSIONS, []) if not isinstance(s, dict) or session_id(s.get("started")) != key])
+            s for s in history(folder) if session_id(s.get("started")) != key])
     live_feedback.forget(folder, list(files))
     journal.forget(folder, row["started"])
 
@@ -205,7 +243,9 @@ def _trash(folder: Path, title: str, videos: list[Path], trash: Callable[[Path],
     """Move versions and the files kept beside them to the trash as one folder, or put everything back."""
     if not videos and not working:
         return
-    own = [*videos, *working]
+    own = [*(path for path in videos if path.is_file()), *working]
+    if len({os.path.normcase(path.name) for path in own}) != len(own):
+        raise ValueError("Review the project files again. Two items have the same name.")
     # One named folder is easy to find in the trash, and the player ignores it if it is put back.
     box = Path(tempfile.mkdtemp(prefix=file_name(title)[:-4][:40] + "-", dir=folder))
     moved = []
@@ -215,11 +255,15 @@ def _trash(folder: Path, title: str, videos: list[Path], trash: Callable[[Path],
             moved.append(path)
         if not trash(box):
             raise OSError("The system trash did not take the videos.")
-    except OSError as error:
-        for path in moved:
-            (box / path.name).replace(path)
+    except BaseException as error:
+        for path in reversed(moved):
+            if os.path.lexists(path):
+                raise OSError(f"Original path is occupied. Recover remaining files from {box}.") from error
+            (box / path.name).rename(path)
         box.rmdir()
-        raise OSError(f"Nothing was deleted. {error.strerror or error}") from error
+        if isinstance(error, OSError):
+            raise OSError(f"Nothing was deleted. {error.strerror or error}") from error
+        raise
     names = {path.name for path in videos}
     write_json_atomic(folder / VERSIONS,
                       {name: row for name, row in stored(folder / VERSIONS, {}).items() if name not in names})

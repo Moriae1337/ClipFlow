@@ -9,10 +9,11 @@ from typing import Any, cast, get_args
 
 import numpy as np
 
-from clipflow.agent.project import saved_quality
+from clipflow.agent.live_launch import open_for_render
+from clipflow.agent.project import require_live_format, saved_quality
 from clipflow.core.workspace import Workspace
 from clipflow.editing.script_render import Span, render_script
-from clipflow.live.edits import edit_format
+from clipflow.live.edits import edit_format, projects, versions
 from clipflow.live.review import journal
 from clipflow.setup import settings
 
@@ -45,10 +46,42 @@ class Edit:
             raise ValueError("Specify the output fps.")
         self.fps = fps
 
+    def render_live(self, draw: Callable[[int], np.ndarray], frames: int, *, why: str, title: str | None = None,
+                    audio: str | Path | None = None, cuts: Iterable[int] = (), together: Iterable[Span] = (),
+                    workers: int | None = None, crf: int | None = None) -> dict:
+        """Publish a full preview directly to Live without retaining a second video or part cache.
+
+        Args:
+            why: Explain the change and its timing for this version.
+            title: Start a new edit when supplied. Omit to add a version to the current edit.
+
+        Returns:
+            The render report with the registered Live path in video.
+        """
+        ws = self.workspace
+        folder = ws.direct(ws.root / "output/live")
+        if title is not None:
+            if not title.strip() or len(title) > 70:
+                raise ValueError("Use a title of 1 to 70 characters.")
+            versions.history(folder)
+
+        def render_preview(staged: Path) -> dict:
+            report = self.render(draw, frames, staged.relative_to(ws.root), audio=audio, cuts=cuts,
+                                 together=together, workers=workers, crf=crf, keep_parts=False)
+            require_live_format(folder, staged)
+            return report
+
+        previous = versions.revisions(folder) if title is not None and folder.is_dir() else {}
+        result = versions.render_snapshot(folder, render_preview, why)
+        if title is not None:
+            projects.announce(folder, title, previous=previous)
+        open_for_render(folder, ws.root)
+        return result | dict(video=result["video"].relative_to(ws.root).as_posix())
+
     def render(self, draw: Callable[[int], np.ndarray], frames: int, output: str | Path, *,
                audio: str | Path | None = None, cuts: Iterable[int] = (), together: Iterable[Span] = (),
                changed: Iterable[Span] | None = None, base: str | Path | None = None,
-               workers: int | None = None, crf: int | None = None) -> dict:
+               workers: int | None = None, crf: int | None = None, keep_parts: bool = True) -> dict:
         """Draw output frames, add sound and save the video.
 
         Args:
@@ -61,6 +94,7 @@ class Edit:
             base: The earlier video to keep the other frames from, `output` itself by default.
             workers: Number of processes, chosen by processor and memory when omitted.
             crf: H.264 quality, lower is better. The quality saved in Settings by default, otherwise 14.
+            keep_parts: Set to False for a separate disposable preview that needs no revision cache.
 
         Returns:
             `frames`, `redrawn`, `workers`, `seconds` and `video`.
@@ -75,8 +109,8 @@ class Edit:
                 draw, frames, ws.direct(ws.root / output), fps=self.fps,
                 output_size=edit_format.chosen(folder), output_fps=edit_format.chosen_rate(folder),
                 audio=ws.contained(ws.root / str(audio)) if audio else None,
-                cuts=cuts, together=together, changed=changed, base=ws.video(str(base), allow_generated=True) if base else None,
-                workers=workers, crf=crf, progress=progress,
+                cuts=cuts, together=together, changed=changed, base=versions.workspace_video(ws, str(base)) if base else None,
+                workers=workers, crf=crf, progress=progress, keep_parts=keep_parts,
             )
             video = ws.video(str(output), allow_generated=True).relative_to(ws.root)
             return report | dict(video=video.as_posix())

@@ -17,7 +17,7 @@ from typing import Any, Callable, Optional
 from uuid import uuid4
 
 from clipflow.core.sqlite import connect_sqlite
-from clipflow.live.edits.versions import revision_key, session_files, session_start
+from clipflow.live.edits.versions import published_at, revision_key, session_files, session_start
 from clipflow.live.review import descriptions, feedback
 
 DB = ".journal.sqlite3"
@@ -300,7 +300,7 @@ def entries(folder: Path, session: Optional[str] = None) -> list[dict]:
                           found=json.loads(row["found"] or "[]"), tab=SEARCHES.get(row["route"], ("", ""))[1]))
     try:
         for path in session_files(folder, session).values():
-            found.append(dict(kind="version", at=path.stat().st_mtime, text="", note=descriptions.read(path) or "",
+            found.append(dict(kind="version", at=published_at(path), text="", note=descriptions.read(path) or "",
                               phase="done", ms=0, count=1, version=revision_key(path), seconds=None, found=[], tab=""))
     except OSError:
         pass

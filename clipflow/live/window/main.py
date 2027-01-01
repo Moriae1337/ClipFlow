@@ -43,6 +43,7 @@ from clipflow.live.window.player.fullscreen import FullScreen
 from clipflow.live.window.player.player import Player
 from clipflow.live.window.player.rail import Rail
 from clipflow.live.window.player.screen import Screen
+from clipflow.live.window.storage import LiveStorage
 from clipflow.live.window.strips.changes import ChangePanel
 from clipflow.live.window.strips.notes import NotePanel
 from clipflow.live.window.strips.replay import ReplayPanel
@@ -88,7 +89,8 @@ class LiveWindow(QWidget):
         self._comparisons = Background(skip_stale=True)
         self.background = Background()
         self.hearing = Background(skip_stale=True)
-        self.readers = (self.decoder, self._comparisons, self.hearing)  # Workers that hold a video open.
+        self.storage = LiveStorage(self)
+        self.readers = (self.decoder, self._comparisons, self.hearing, self.storage.read, self.storage.write)
 
         self.setObjectName("root")
         self.setWindowIcon(app_icon())
@@ -297,6 +299,7 @@ class LiveWindow(QWidget):
         self.versions.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.versions.setMinimumWidth(120)  # A long name must not widen the window.
         self.versions.activated.connect(self.pick_version)
+        self.versions.highlighted.connect(self.storage.highlight)
         self.compare = QPushButton("compare")
         self.compare.setToolTip("Several versions side by side (C)")
         self.compare.clicked.connect(self.comparison.toggle)
@@ -361,6 +364,7 @@ class LiveWindow(QWidget):
         """List the published versions, keeping the one on screen unless the newest is followed."""
         ids = list(files)
         if ids != [item["id"] for item in self.items]:
+            self.storage.touch(changed=True)
             self.items = [dict(id=key, path=path, name=path.stem.rsplit("-tmp", 1)[0]) for key, path in files.items()]
             self.versions.clear()
             for index, item in enumerate(self.items):
@@ -394,7 +398,7 @@ class LiveWindow(QWidget):
 
     def _cancel_version_replies(self) -> None:
         """Discard late results from the old video without interrupting pending writes."""
-        self.change_panel.delay.stop()
+        self.change_panel.cancel_comparison()
         self._comparisons.cancel("changes")
         self.hearing.cancel("loudness")
         for channel in ("load", "answered", "frame", "ahead"):
@@ -403,6 +407,7 @@ class LiveWindow(QWidget):
             self.background.cancel(channel)
 
     def _clear(self) -> None:
+        self.storage.reset()
         self._cancel_version_replies()
         self.current = self.meta = None
         if self.note_panel.writing:
@@ -435,11 +440,22 @@ class LiveWindow(QWidget):
     def select(self, index: int, at: Optional[float] = None) -> None:
         """Show version `index` at `at` seconds, or at the current moment."""
         item = self.items[index]
+
+        def resume() -> None:
+            current_index = self.version_index(item["id"])
+            if current_index is not None:
+                self.select(current_index, at)
+
         self.versions.setCurrentIndex(index)
+        if not item["path"].is_file():
+            self.change_panel.defer_comparison()
+        if self.storage.prepare("select", item, resume, at=at):
+            return
         if self.current and self.current["id"] == item["id"]:
             if at is not None:
                 self.player.go_to_time(at)
             return
+        self.storage.touch(changed=True)
         self._cancel_version_replies()
         self.player.leave_version(at)
         if self.note_panel.writing:
@@ -618,10 +634,11 @@ class LiveWindow(QWidget):
         for follower in self.comparison.followers:
             follower.stop()
         self.full.leave()  # Gives the pointer back.
+        self.storage.close()
         self.project.stop()
         self.player.stop()
         self.panels.stop("settings", "projects")
-        self.change_panel.delay.stop()
+        self.change_panel.cancel_comparison()
         self._comparisons.close(2000)
         self.decoder.close(2000)
         self.background.close()

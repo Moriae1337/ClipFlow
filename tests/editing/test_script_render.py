@@ -188,3 +188,150 @@ def test_a_failed_drawing_keeps_the_earlier_video(tmp_path):
     assert video.read_bytes() == b"earlier" and [p.name for p in tmp_path.iterdir()] == ["film.mp4"]
     with pytest.raises(ValueError, match="BGR uint8"):
         render_script(lambda n: np.zeros((16, 16, 3)), 8, video, fps=24)
+
+
+def test_renderer_never_clears_unrelated_files(tmp_path):
+    video = tmp_path / "film.mp4"
+    for name in (".film.parts-new", ".film.parts"):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "notes.txt").write_text("keep")
+    with pytest.raises(ValueError, match="cache"):
+        render_script(lambda n: np.zeros((16, 16, 3), "uint8"), 1, video, fps=24)
+    assert not video.exists()
+    assert len(list(tmp_path.glob("*/notes.txt"))) == 2
+
+
+def test_interrupted_render_keeps_cache(tmp_path, monkeypatch):
+    from clipflow.editing import script_render
+
+    video = tmp_path / "film.mp4"
+
+    def draw(n):
+        return np.full((16, 16, 3), 50, "uint8")
+
+    render_script(draw, 1, video, fps=24)
+    original = video.read_bytes()
+    move = script_render.move_settled
+
+    def fail_video(operation, source, target):
+        if target == video:
+            raise PermissionError("File is busy")
+        return move(operation, source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script_render, "move_settled", fail_video)
+        with pytest.raises(PermissionError):
+            render_script(draw, 1, video, fps=24)
+    assert video.read_bytes() == original
+    assert render_script(draw, 1, video, fps=24, changed=[])["redrawn"] == 0
+
+
+def test_failed_cache_copy_leaves_no_partial_render(tmp_path, monkeypatch):
+    from clipflow.editing import script_render
+
+    def draw(n):
+        return np.zeros((16, 16, 3), "uint8")
+
+    video = tmp_path / "film.mp4"
+    render_script(draw, 1, video, fps=24)
+    before = set(tmp_path.iterdir())
+
+    def fail_copy(source, target):
+        target.write_bytes(b"partial")
+        raise OSError("Disk full")
+
+    monkeypatch.setattr(script_render, "copy2", fail_copy)
+    with pytest.raises(OSError, match="Disk full"):
+        render_script(draw, 1, video, fps=24, changed=[])
+    assert set(tmp_path.iterdir()) == before
+
+
+def test_disposable_preview_has_no_parts_and_preserves_edit_cache(tmp_path):
+    import clipflow as cf
+
+    edit = cf.Edit(tmp_path, fps=24)
+
+    def draw(n):
+        return np.zeros((16, 16, 3), "uint8")
+
+    edit.render(draw, 1, "edit.mp4")
+    edit.render(draw, 1, "preview.mp4", keep_parts=False)
+    assert not (tmp_path / ".preview.parts").exists()
+    with av.open(str(tmp_path / "preview.mp4")) as movie:
+        assert len(list(movie.decode(video=0))) == 1
+    with pytest.raises(ValueError, match="cache"):
+        edit.render(draw, 1, "edit.mp4", keep_parts=False)
+    assert edit.render(draw, 1, "edit.mp4", changed=[])["redrawn"] == 0
+
+
+def test_reuse_observes_new_dimensions_for_identical_pixels(tmp_path):
+    video = tmp_path / "edit.mp4"
+    render_script(lambda n: np.zeros((16, 32, 3), "uint8"), 2, video, fps=24)
+    render_script(lambda n: np.zeros((32, 16, 3), "uint8"), 2, video, fps=24, changed=[])
+    with av.open(str(video)) as movie:
+        assert (movie.streams.video[0].width, movie.streams.video[0].height) == (16, 32)
+
+
+def test_damaged_cached_part_is_redrawn(tmp_path):
+    video = tmp_path / "edit.mp4"
+
+    def draw(n):
+        return np.zeros((16, 16, 3), "uint8")
+
+    render_script(draw, 2, video, fps=24)
+    part, = (tmp_path / ".edit.parts").glob("*.mp4")
+    part.write_bytes(b"broken")
+    assert render_script(draw, 2, video, fps=24, changed=[])["redrawn"] == 2
+
+
+def test_atomic_delivery_never_exposes_partial_video(tmp_path, monkeypatch):
+    from clipflow.agent import project
+    from tests.helpers.evidence import make_movie
+
+    source = tmp_path / "output/work/input.mp4"
+    source.parent.mkdir(parents=True)
+    make_movie(source)
+    target = tmp_path / "output/final/final.mp4"
+    original = hashlib.sha256
+
+    class Interrupt:
+        def update(self, data):
+            assert not target.exists()
+            raise OSError("Interrupted")
+
+    monkeypatch.setattr(project.hashlib, "sha256", Interrupt)
+    with pytest.raises(OSError, match="Interrupted"):
+        deliver(Workspace(tmp_path), str(source), target.name)
+    monkeypatch.setattr(project.hashlib, "sha256", original)
+    assert not list(target.parent.iterdir())
+
+
+def test_render_live_keeps_only_published_video(tmp_path, monkeypatch):
+    import clipflow as cf
+    from clipflow.live.edits.versions import session_files
+
+    monkeypatch.setenv("CLIPFLOW_OPEN_LIVE", "0")
+    edit = cf.Edit(tmp_path, fps=24)
+
+    def draw(n):
+        return np.full((16, 16, 3), n, "uint8")
+
+    a = edit.render_live(draw, 3, why="Set up the first cut.", title="Example")
+    b = edit.render_live(draw, 3, why="Review the same timing.")
+    paths = [tmp_path / item["video"] for item in (a, b)]
+    assert list(session_files(tmp_path / "output/live").values()) == paths
+    assert paths[0].samefile(paths[1])
+    assert set(tmp_path.rglob("*.mp4")) == set(paths)
+    assert not list(tmp_path.rglob("*.parts"))
+    with av.open(str(paths[1])) as video:
+        assert len(list(video.decode(video=0))) == 3
+    c = edit.render_live(draw, 3, why="Start a fresh review.", title="Another edit")
+    third = tmp_path / c["video"]
+    folder = tmp_path / "output/live"
+    assert list(session_files(folder).values()) == [third] and third.samefile(paths[0])
+    earlier = json.loads((folder / ".sessions.json").read_text())[0]
+    assert list(session_files(folder, str(earlier["started"])).values()) == paths
+    export = deliver(edit.workspace, a["video"], "final.mp4")
+    saved = tmp_path / export["output"]
+    assert saved.read_bytes() == third.read_bytes() and not saved.samefile(third)

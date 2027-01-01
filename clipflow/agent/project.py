@@ -6,8 +6,10 @@ from fractions import Fraction
 from pathlib import Path, PureWindowsPath
 from typing import Any, Literal, Optional
 
+from clipflow.core.files import StagingDirectory, publish_new
 from clipflow.core.workspace import Workspace
 from clipflow.live.edits import edit_format
+from clipflow.live.edits.versions import revisions, workspace_video
 from clipflow.live.review.journal import project_folder
 from clipflow.picture.rendering.stream_info import probe_stream, shown_size
 from clipflow.setup import settings
@@ -79,30 +81,32 @@ def deliver(workspace: Workspace, video: str, filename: str, *,
     if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _-]{0,119}\.mp4", filename):
         raise ValueError("Use a plain MP4 filename with letters, digits, spaces, hyphens or underscores")
     output = workspace.root / "output"
-    source = workspace.video(video, allow_generated=True)
-    if (not any(source.is_relative_to(output / name) for name in ("mcp", "work")) or source.suffix.lower() != ".mp4"
+    source = workspace_video(workspace, video)
+    live = output / "live"
+    allowed = any(source.is_relative_to(output / name) for name in ("mcp", "work"))
+    if source.parent == live:
+        allowed = source in revisions(live).values()
+    if (not allowed or source.suffix.lower() != ".mp4"
             or workspace.contained(output) != output or PureWindowsPath(filename).is_reserved()):
-        raise ValueError("Use an MP4 under output/mcp or output/work and a non-reserved destination name")
+        raise ValueError("Use a Live version or an MP4 under output/mcp or output/work and a non-reserved destination name")
     require_live_format(project_folder(workspace.root, [str(source)]), source)
     destination = workspace.contained(workspace.root / folder)
     destination.mkdir(exist_ok=True)
     target = destination / filename
+    if target.exists():
+        raise FileExistsError(target)
     digest = hashlib.sha256()
-    with source.open("rb") as reader:
+    with StagingDirectory(destination, ".delivery-") as staging, source.open("rb") as reader:
         with av.open(reader, format="mp4") as media:
             if not media.streams.video:
                 raise ValueError("Expected a video stream")
             facts = _facts(media)
         reader.seek(0)
-        with target.open("xb") as writer:
-            try:
-                while chunk := reader.read(1024 * 1024):
-                    writer.write(chunk)
-                    digest.update(chunk)
-                writer.flush()
-            except BaseException:
-                writer.close()
-                target.unlink(missing_ok=True)
-                raise
+        pending = Path(staging) / "video.part"
+        with pending.open("xb") as writer:
+            while chunk := reader.read(1024 * 1024):
+                writer.write(chunk)
+                digest.update(chunk)
+        publish_new(pending, target)
     return {"output": target.relative_to(workspace.root).as_posix(), "sha256": digest.hexdigest(),
             "bytes": target.stat().st_size, **facts}

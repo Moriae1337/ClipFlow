@@ -226,6 +226,8 @@ class Comparison:
         self._add_follower(spare)
 
     def _add_follower(self, item: dict, before: bool = False) -> None:
+        if self.window.storage.prepare("add", item, lambda: self._add_follower(item, before)):
+            return
         screen = Screen()
         screen.hint = "loading..."
         self.wire(screen)
@@ -261,6 +263,8 @@ class Comparison:
 
     def end(self) -> None:
         """Go back to the main picture alone."""
+        self.window.storage.read.cancel("add")
+        self.window.storage.touch(changed=True)
         if self.wiping:
             self.toggle_wipe()
         for follower in self.followers:
@@ -399,6 +403,9 @@ class Comparison:
             self.window.pick_version(index)
             return
         if follower := self._follower(screen):
-            follower.show(self.window.items[index])
+            item = self.window.items[index]
+            if self.window.storage.prepare(f"picture-{id(screen)}", item, lambda: self._show_version_in(screen, index)):
+                return
+            follower.show(item)
             self.label()
             self.sync()

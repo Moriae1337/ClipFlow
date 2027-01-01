@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from clipflow.core.files import file_lock, write_json_atomic
-from clipflow.live.edits.versions import revision_key, session_files
+from clipflow.live.edits.versions import published_at, revision_key, session_files
 
 MIN_CHARS, MAX_CHARS = 15, 600
 HINT = 'what changed, where (seconds) and why, e.g. "Warmer grade on faces at 2.0-4.5s so the eyes read."'
@@ -48,6 +48,11 @@ def describe(snapshot: Path, why: str) -> None:
     if not snapshot.is_file() or snapshot.parent.name != "live":
         raise ValueError("Choose a version inside an output/live folder.")
     write_json_atomic(_file(snapshot), dict(why=check(why), updated=time.time()))
+
+
+def discard(snapshot: Path) -> None:
+    """Roll back the description of a snapshot that could not be registered."""
+    _file(snapshot).unlink(missing_ok=True)
 
 
 def read(snapshot: Path) -> Optional[str]:
@@ -104,7 +109,7 @@ def _published(root: Path, since: float) -> list[Path]:
     for folder in _live_folders(root):
         try:
             found.extend(path for path in session_files(folder).values()
-                         if path.stat().st_mtime >= since)
+                         if published_at(path) >= since)
         except OSError:
             continue
     return found

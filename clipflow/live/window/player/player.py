@@ -11,6 +11,7 @@ from clipflow.live.window.player.playback import SystemAudioOutput, VideoFeed, f
 from clipflow.live.window.player.screen import bgr_image, picture_box
 
 if TYPE_CHECKING:
+    from clipflow.live.media import FrameIndex
     from clipflow.live.window.main import LiveWindow
 
 
@@ -39,7 +40,7 @@ class Player(QObject):
         super().__init__(window)
         self.window = window
         self._fixed_clock: tuple[float, list[float]] = (1.0, [])
-        self._active_clock = None
+        self._active_clock: Optional["FrameIndex"] = None
         self._retire = QTimer(self)
         self._retire.setSingleShot(True)
         self._retire.setInterval(1500)
@@ -60,6 +61,7 @@ class Player(QObject):
         self.settling: Optional[int] = None
         self.opening: Optional[tuple[int, bool]] = None
         self.loading = False
+        self._fast_open = False
         self.stepping: Optional[int] = None
         self.jump_at: Optional[float] = None
         self.range: list[Optional[int]] = [None, None]
@@ -98,6 +100,13 @@ class Player(QObject):
             if self._scrub_timer.isActive():
                 self._flush_scrub()
 
+    def retain_decoder(self, clock: "FrameIndex") -> None:
+        """Retain only one native decoder across speculative and committed seeks on the decoder queue."""
+        if self._active_clock is not clock:
+            if self._active_clock is not None:
+                self._active_clock.release()
+            self._active_clock = clock
+
     def _release_decoder(self) -> None:
         """Return the stepping decoder's buffers after playback has resumed."""
         def release():
@@ -119,6 +128,15 @@ class Player(QObject):
     def leave_version(self, at: Optional[float]) -> None:
         """Remember the moment the next version opens at: `at` seconds, or the one on screen."""
         self._cancel_scrub()
+        self.at = self.selection_time(at)
+        width, height = (self.window.meta or {}).get("size", (0, 0))
+        self._fast_open = width * height >= 3840 * 2160
+        self.jump_at = self.at if not self.playing() and (self.window.current or at is not None) else None
+
+    def selection_time(self, at: Optional[float]) -> float:
+        """Predict the next position without changing the current playback state."""
+        if at is not None:
+            return at
         # Until the previous version opens, keep the moment it was opened at.
         if self.opening is None and self.window.current and self.window.meta:
             # Paused or stepped, the moment is the shown frame's own time, so the next version lands on it exactly.
@@ -129,10 +147,8 @@ class Player(QObject):
             # moment they were at, so passing through a short version does not lose it.
             end = times[-1] if times else 0.0
             if not (self.at > end and abs(shown - end) < 0.1):
-                self.at = shown
-        if at is not None:
-            self.at = at
-        self.jump_at = self.at if not self.playing() and (self.window.current or at is not None) else None
+                return shown
+        return self.at
 
     def open(self, path: Path, playing: bool) -> None:
         """Load `path` at the remembered moment and play it or stay paused there."""
@@ -143,10 +159,22 @@ class Player(QObject):
         # _status repeats both once the media reports it is loaded.
         self.opening, self.loading = (ms, playing), False
         self.feed.drop()
+        # Local 4K MP4s carry their stream tables in the container. Avoid lengthy packet probing.
+        if hasattr(self.media, "playbackOptions"):
+            options = self.media.playbackOptions()
+            if self._fast_open and path.suffix.lower() == ".mp4":
+                options.setProbeSize(32768)
+                options.setPlaybackIntent(options.PlaybackIntent.LowLatencyStreaming)
+            else:
+                options.resetProbeSize()
+                options.resetPlaybackIntent()
+            self.media.setPlaybackOptions(options)
         self.media.setSource(QUrl.fromLocalFile(str(path)))
         self.media.setPosition(ms)
-        if not playing:
-            self.media.pause()  # Paused media still shows its first decoded frame.
+        # When jumping, the exact-frame decoder supplies the picture. Starting a second
+        # paused decoder in Qt would duplicate the seek and block the next setSource.
+        if not playing and self.jump_at is None:
+            self.media.pause()
 
     def close(self) -> None:
         """Stop and release the media player."""
@@ -169,8 +197,16 @@ class Player(QObject):
         if looping:
             self._set_looping(True)
 
+    def _prepare_gpu(self) -> None:
+        """Let Qt finish opening the initial video before waking a sleeping discrete adapter."""
+        if self.opening is None and (self.window.meta or {}).get("gpu_candidate"):
+            from clipflow.live.media import warm_cuda
+
+            QTimer.singleShot(250, self, warm_cuda)
+
     def show_opened(self) -> None:
         """Show the exact frame a version was opened at, unless it plays."""
+        self._prepare_gpu()
         if self.jump_at is not None and not self.playing():
             self.show_frame(self.frame_at(self.jump_at))
         self.jump_at = None  # Play pressed while the version opened: the paused jump no longer applies.
@@ -262,6 +298,7 @@ class Player(QObject):
 
     def scrub(self, ms: int) -> None:
         """Allow one pending preview per decoded picture, with an immediate seek on release."""
+        self.window.storage.touch()
         self._pending_seek = ms
         if not self.window.seek.isSliderDown() or not self._scrub_timer.isActive():
             self._flush_scrub()
@@ -293,6 +330,8 @@ class Player(QObject):
         self.stepping = None
         self.window.view.show_still(None)
         self.feed.drop()
+        if self.media.playbackState() == QMediaPlayer.PlaybackState.StoppedState and not self.playing():
+            self.media.pause()  # Scrubbing needs Qt pictures again after an exact paused jump.
         self.media.setPosition(ms)
 
     def go_to_time(self, seconds: float) -> None:
@@ -303,7 +342,8 @@ class Player(QObject):
         """Move by a number of frames and pause."""
         if not self.window.meta:
             return
-        self.media.pause()
+        if self.playing():
+            self.pause()
         times = self.frame_times()
         if times:
             self.at = times[max(0, min(len(times) - 1, self.frame + delta))]  # The user picked a new moment.
@@ -311,17 +351,20 @@ class Player(QObject):
 
     def show_frame(self, index: int) -> None:
         """Decode the exact frame by timestamp; playback resumes from it."""
+        self.window.storage.touch()
         times = self.frame_times()
         if not times or self.window.current is None:
             return
         index = max(0, min(len(times) - 1, index))
-        backward = index == self.frame - 1
+        backward = self.jump_at is None and index == self.frame - 1
         repeated_back = backward and self._back_ms is not None
         self._cancel_scrub()
         self._retire.stop()
         forward = index == self.frame + 1
         self.frame = self.stepping = index
         ms = int(times[index] * 1000)
+        if self.opening is not None:
+            self.opening = (ms, self.opening[1])
         self.settle(ms)
         self.window.seek.follow(ms)
         self.show_clock()
@@ -329,10 +372,7 @@ class Player(QObject):
 
         def decode():
             clock = self.window.session.load(item["id"], item["path"])
-            if self._active_clock is not clock:
-                if self._active_clock is not None:
-                    self._active_clock.release()
-                self._active_clock = clock
+            self.retain_decoder(clock)
             pixels = clock.pixels(index, cancelled=lambda: self.stepping != index or self.window.current is not item)
             return None if pixels is None else (bgr_image(pixels), clock)
 
@@ -349,7 +389,7 @@ class Player(QObject):
                     self._back_timer.start()
                 else:
                     self.media.setPosition(ms)
-                if forward:
+                if forward or (clock.gpu_candidate and not backward):
                     self.window.run_job("ahead", lambda: clock.prefetch(index), lambda _: None)
                 elif repeated_back:
                     def prepare_previous():
@@ -465,6 +505,7 @@ class Player(QObject):
     def _state(self, state: QMediaPlayer.PlaybackState) -> None:
         if state == QMediaPlayer.PlaybackState.PlayingState:
             self._retire.start()
+            self.window.change_panel.defer_comparison()
         self.window.play.set_active(state == QMediaPlayer.PlaybackState.PlayingState)
         if state != QMediaPlayer.PlaybackState.StoppedState:
             self.window.comparison.sync()
@@ -476,6 +517,11 @@ class Player(QObject):
         if status == QMediaPlayer.MediaStatus.LoadedMedia and self.opening is not None and self.loading:
             ms, playing = self.opening
             self.opening, self.loading = None, False
+            self._prepare_gpu()
+            if playing:
+                # Play can arrive after the exact picture, but before Qt finishes loading.
+                self.jump_at = self.stepping = None
+                self.window.view.show_still(None)
             if self.stepping is None:
                 self.media.setPosition(ms)
             if playing:

@@ -2,6 +2,7 @@
 
 import time
 from html import escape
+from threading import Event
 from typing import Any, Optional
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
@@ -72,6 +73,8 @@ class ChangePanel(QFrame):
     def __init__(self, viewer: Any = None) -> None:
         super().__init__()
         self.viewer = viewer
+        self._large_video = False
+        self._stop = Event()
         self.delay = QTimer(self)
         self.delay.setSingleShot(True)
         self.delay.timeout.connect(self._compare)
@@ -149,14 +152,32 @@ class ChangePanel(QFrame):
         self.show_reason(None)
         if not self.isHidden():
             self._fill()
+        self._large_video = False
         if index > 0 and self.isHidden():
             # Skip full video comparisons for versions the viewer just passes through.
-            self.delay.start(350)
+            width, height = (self.viewer.meta or {}).get("size", (0, 0))
+            self._large_video = width * height >= 3840 * 2160
+            self.delay.start(5000 if self._large_video else 350)
         else:
             self._compare()
 
+    def cancel_comparison(self) -> None:
+        """Stop decoding obsolete frames, including comparisons already running."""
+        self.delay.stop()
+        self._stop.set()
+
+    def defer_comparison(self) -> None:
+        """Give playback priority until the viewer requests the Changes panel."""
+        if self._large_video and self.isHidden() and self.changes is None:
+            self.cancel_comparison()
+            self.viewer._comparisons.cancel("changes")
+            self.delay.start(5000)
+
     def _compare(self) -> None:
         if self.viewer.current is None:
+            return
+        if self.isHidden() and self._large_video and self.viewer.player.playing():
+            self.delay.start()
             return
         paths = [item["path"] for item in self.viewer.items]
         path = self.viewer.current["path"]
@@ -165,9 +186,13 @@ class ChangePanel(QFrame):
         index = paths.index(path)
         folder, viewed = self.viewer.session.folder, self.viewer.session.viewed
 
+        self._stop.set()
+        self._stop = stop = Event()
+
         def work():
             said = descriptions.read(path)
-            return index, picture_changes(paths[index - 1], path) if index else None, said, answered(folder, viewed)
+            changes = picture_changes(paths[index - 1], path, stop.is_set) if index else None
+            return index, changes, said, answered(folder, viewed)
 
         self.viewer.run_job("changes", work, self._loaded)
 
@@ -218,6 +243,9 @@ class ChangePanel(QFrame):
             if not self.viewer.close_strips(self):
                 return
             self.show()
+            if self.delay.isActive():
+                self.delay.stop()
+                self._compare()
             self._fill()
             self.load_history()
         else:

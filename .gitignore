@@ -23,6 +23,8 @@ output/
 /article/
 /benchmarks/*
 !/benchmarks/basic_*.py
+!/benchmarks/segment_store.py
+!/benchmarks/live_versions.py
 /examples/
 /extensions/
 /scripts/
