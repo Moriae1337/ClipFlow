@@ -41,6 +41,14 @@ paths = ['''^clipflow/(?:setup/clap|application/clap_setup)\.py$''']
 regexes = ['''^[0-9a-f]{40}$''', '''^[0-9a-f]{64}$''']
 
 [[allowlists]]
+description = "SHA-256 checksums of the CLAP tokenizer files"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^clipflow/setup/pytorch_models\.py$''']
+regexTarget = "line"
+regexes = ['''^\s*"(?:special_tokens_map|tokenizer|tokenizer_config)\.json": "[0-9a-f]{64}",\s*$''']
+
+[[allowlists]]
 description = "Recorded cache keys and content hashes, not credentials"
 targetRules = ["generic-api-key"]
 condition = "AND"
