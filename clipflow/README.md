@@ -20,6 +20,9 @@ Paths are relative to this directory. Start with [the Python exports](__init__.p
 3. [retiming.py](editing/retiming.py) retimes or reframes shots for `edit_visuals.prepare_video`. Clips use `timeline_start` and `timeline_end` in seconds. [EditPlan](core/contracts/plan.py) converts each boundary to a frame relative to the in-point.
 4. The script mixes sound itself with FFmpeg or NumPy.
 5. [live/edits/versions.py](live/edits/versions.py) publishes the result to Live.
+   [window/storage.py](live/window/storage.py) schedules idle compaction and restores via
+   [edits/segments.py](live/edits/segments.py). Each archive owns its recipe and all block
+   names. Hard links share bytes across versions without a global reference counter.
 
 ## Where to make a change
 
